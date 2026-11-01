@@ -98,6 +98,7 @@ These 0.30 notes below no longer hold as written:
 - New: `headscale_policy_compiles_total` by result, `headscale_world_commit_panics_total` and `headscale_graph_map_log_misses_total`.
 - `/debug/capability-sources`, the `headscale_policy_address_form_*` metrics and `headscale_policy_filter_deliveries_total` show which nodes and rules are sent addresses, and why. `headscale_policy_capability_sources_enabled` is 1 while `policy.capability_sources` is on. [Debugging reference](docs/ref/debug.md#capability-sources-and-filter-delivery)
 - `HEADSCALE_DEBUG_POLICY_AUDIT=1` holds every policy recompile, and what is served, against a compile from scratch and logs any difference.
+- Debug builds (`nix build .#headscale-debug`) serve a graph explorer at `/debug/graph/` on the metrics and debug listener, gated like `/debug/policy`; release builds omit it. See [the debugging reference](docs/ref/debug.md#graph-explorer) for its access gate and per-viewer cost [#38](https://github.com/kradalby/headscale/pull/38)
 
 ## 0.30.0 (202x-xx-xx)
 
