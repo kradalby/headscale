@@ -532,6 +532,7 @@ func (s *Snapshot) DebugGraphDetail(id, serverURL string) (any, bool) {
 		}
 
 		props["expired"] = strconv.FormatBool(n.IsExpiredAt(s.Time()))
+		props["keyExpiryDisabled"] = strconv.FormatBool(n.KeyExpiryDisabled())
 
 		props["ephemeral"] = strconv.FormatBool(n.IsEphemeral())
 		for name, routes := range map[string][]netip.Prefix{

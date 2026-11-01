@@ -38,6 +38,9 @@ func hasGraphEdge(scene DebugGraphScene, source, target, kind string) bool {
 
 func TestDebugGraphWorldRelationshipsAndDetails(t *testing.T) {
 	owned := createTestNode(1, 1, "alice", "laptop")
+	expiry := time.Now().Add(-time.Hour).UTC()
+	owned.Expiry = &expiry
+	owned.KeyExpiryDisabled = true
 	tagged := createTestNode(2, 1, "alice", "router")
 	tagged.AuthKey = &types.Credential{Identifier: "private-credential-identifier", Hash: []byte("private-credential-hash")}
 	tagged.Tags = []string{"tag:router"}
@@ -72,6 +75,16 @@ func TestDebugGraphWorldRelationshipsAndDetails(t *testing.T) {
 	require.True(t, ok)
 	d, ok := detail.(map[string]any)
 	require.True(t, ok)
+
+	ownedDetail, ok := s.DebugGraphDetail("node:1", "")
+	require.True(t, ok)
+	ownedData, ok := ownedDetail.(map[string]any)
+	require.True(t, ok)
+	props, ok := ownedData["properties"].(map[string]string)
+	require.True(t, ok)
+	assert.Equal(t, expiry.Format(time.RFC3339Nano), props["expiry"])
+	assert.Equal(t, "true", props["keyExpiryDisabled"])
+	assert.Equal(t, "false", props["expired"])
 
 	n, _ := s.GetNode(2)
 	filter, err := s.FilterForNode(n.ID())

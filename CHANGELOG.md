@@ -36,6 +36,7 @@ Grants with different `via` tag sets elect routers independently for each subnet
 - Skip database file locking for in-memory SQLite.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
 - Integration artifacts omit per-client status dumps.
+- Debug builds (`nix build .#headscale-debug`) serve a graph explorer at `/debug/graph/` on the metrics and debug listener, gated like `/debug/policy`; release builds omit it. See [the debugging reference](docs/ref/debug.md#graph-explorer) for its access gate and per-viewer cost [#38](https://github.com/kradalby/headscale/pull/38)
 
 ## 0.30.0 (202x-xx-xx)
 
