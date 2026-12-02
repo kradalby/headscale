@@ -46,6 +46,11 @@
         <changefreq>daily</changefreq>
     </url>
     <url>
+        <loc>https://juanfont.github.io/headscale/development/ref/cli/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+    </url>
+    <url>
         <loc>https://juanfont.github.io/headscale/development/ref/configuration-options/</loc>
         <lastmod>2026-12-02</lastmod>
         <changefreq>daily</changefreq>
@@ -97,6 +102,11 @@
     </url>
     <url>
         <loc>https://juanfont.github.io/headscale/development/ref/tls/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+    </url>
+    <url>
+        <loc>https://juanfont.github.io/headscale/development/ref/api/problems/</loc>
         <lastmod>2026-12-02</lastmod>
         <changefreq>daily</changefreq>
     </url>
