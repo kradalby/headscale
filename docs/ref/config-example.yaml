@@ -110,6 +110,12 @@ node:
       # The maximum time to wait for a probe response before declaring a node
       # unhealthy; at least 1s and less than `node.routes.ha.probe_interval`.
       probe_timeout: 5s
+  # Refuses nodes that run an older Tailscale client, as a `major.minor`
+  # version. `1.106` keeps out clients without post-quantum WireGuard
+  # handshakes, so that no tunnel falls back to the classic one. Empty, or a
+  # version older than the oldest client headscale supports, leaves that oldest
+  # client as the minimum.
+  minimum_client_version: ""
 
 # Covers the removal of revoked auth keys, API keys and OAuth clients.
 credentials:
@@ -352,6 +358,11 @@ tls:
     # Where certificates and ACME account data are stored, relative to the
     # configuration file.
     cache_dir: /var/lib/headscale/cache
+  # Refuses a TLS connection without a hybrid ML-KEM key exchange, which also
+  # means TLS 1.3. Tailscale clients, current browsers and Go programs offer
+  # one; an older client or a reverse proxy that does not is turned away. Needs
+  # TLS turned on.
+  post_quantum_only: false
 
 # Login through an OpenID Connect provider. Setting `oidc.issuer` turns it on
 # and requires `oidc.client_id` and `oidc.client_secret`. See [OpenID

@@ -565,6 +565,7 @@ Covers node key expiry, ephemeral nodes and subnet routes.
         ha:
           probe_interval: 10s
           probe_timeout: 5s
+      minimum_client_version: ""
     ```
 
 ### `node.expiry` { #node.expiry data-toc-label="expiry" }
@@ -722,6 +723,33 @@ The maximum time to wait for a probe response before declaring a node unhealthy;
 
     ```nix
     services.headscale.settings.node.routes.ha.probe_timeout = "3s";
+    ```
+
+### `node.minimum_client_version` { #node.minimum_client_version data-toc-label="minimum_client_version" }
+
+- **Type:** [string](#type-string)
+- **Default:** `""`
+- **Env:** `HEADSCALE_NODE_MINIMUM_CLIENT_VERSION`
+
+Refuses nodes that run an older Tailscale client, as a `major.minor` version. `1.106` keeps out clients without post-quantum WireGuard handshakes, so that no tunnel falls back to the classic one. Empty, or a version older than the oldest client headscale supports, leaves that oldest client as the minimum.
+
+=== "YAML"
+
+    ```yaml
+    node:
+      minimum_client_version: "1.106"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_NODE_MINIMUM_CLIENT_VERSION=1.106
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.node.minimum_client_version = "1.106";
     ```
 
 ## `credentials` { #credentials data-toc-label="credentials" }
@@ -2320,6 +2348,7 @@ Headscale's own HTTPS certificate on [`listen_addr`](#listen_addr): from the fil
         url: ""
         email: ""
         cache_dir: /var/lib/headscale/cache
+      post_quantum_only: false
     ```
 
 ### `tls.cert_path` { #tls.cert_path data-toc-label="cert_path" }
@@ -2582,6 +2611,33 @@ Where certificates and ACME account data are stored, relative to the configurati
     ```
 
 Replaces `tls_letsencrypt_cache_dir` ([removed](#tls_letsencrypt_cache_dir)).
+
+### `tls.post_quantum_only` { #tls.post_quantum_only data-toc-label="post_quantum_only" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_TLS_POST_QUANTUM_ONLY`
+
+Refuses a TLS connection without a hybrid ML-KEM key exchange, which also means TLS 1.3. Tailscale clients, current browsers and Go programs offer one; an older client or a reverse proxy that does not is turned away. Needs TLS turned on.
+
+=== "YAML"
+
+    ```yaml
+    tls:
+      post_quantum_only: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_TLS_POST_QUANTUM_ONLY=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.tls.post_quantum_only = true;
+    ```
 
 ## `oidc` { #oidc data-toc-label="oidc" }
 

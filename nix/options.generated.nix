@@ -246,6 +246,14 @@ in
         };
       };
     };
+    minimum_client_version = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = ''
+        Refuses nodes that run an older Tailscale client, as a `major.minor` version. `1.106` keeps out clients without post-quantum WireGuard handshakes, so that no tunnel falls back to the classic one. Empty, or a version older than the oldest client headscale supports, leaves that oldest client as the minimum.
+      '';
+      example = "1.106";
+    };
   };
   credentials = {
     revoked_retention = lib.mkOption {
@@ -809,6 +817,14 @@ in
         '';
         example = "/var/cache/headscale/acme";
       };
+    };
+    post_quantum_only = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Refuses a TLS connection without a hybrid ML-KEM key exchange, which also means TLS 1.3. Tailscale clients, current browsers and Go programs offer one; an older client or a reverse proxy that does not is turned away. Needs TLS turned on.
+      '';
+      example = true;
     };
   };
   oidc = {
