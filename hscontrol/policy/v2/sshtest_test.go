@@ -11,6 +11,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/util/multierr"
 )
 
 // sshTestUsers/sshTestNodes are reused across the table below to keep
@@ -1202,4 +1203,57 @@ func TestRunSSHTestsManyNamesAndPrincipals(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("sshTests did not finish in time")
 	}
+}
+
+func TestTestFailuresAggregate(t *testing.T) {
+	users := sshTestUsers()
+	nodes := sshTestNodes(users)
+
+	// Both blocks fail: acls only allow alice but tests assert bob;
+	// ssh only allows alice but sshTests assert bob.
+	bad := `{
+		"tagOwners": { "tag:server": ["alice@headscale.net"] },
+		"acls": [{
+			"action": "accept",
+			"src":    ["alice@headscale.net"],
+			"dst":    ["tag:server:22"]
+		}],
+		"ssh": [{
+			"action": "accept",
+			"src":    ["alice@headscale.net"],
+			"dst":    ["tag:server"],
+			"users":  ["root"]
+		}],
+		"tests": [{
+			"src":    "bob@headscale.net",
+			"accept": ["tag:server:22"]
+		}],
+		"sshTests": [{
+			"src":    "bob@headscale.net",
+			"dst":    ["tag:server"],
+			"accept": ["root"]
+		}]
+	}`
+
+	pm, err := NewPolicyManager([]byte(bad), users, nodes.ViewSlice())
+	require.NoError(t, err)
+
+	err = multierr.New(pm.RunTests(), pm.RunSSHTests())
+	require.Error(t, err)
+	require.ErrorIs(t, err, errPolicyTestsFailed,
+		"aggregated error must wrap the ACL test sentinel")
+	require.ErrorIs(t, err, errSSHPolicyTestsFailed,
+		"aggregated error must wrap the SSH test sentinel")
+
+	body := err.Error()
+	assert.Contains(t, body, "tag:server:22",
+		"aggregated error must include the ACL failure message")
+	assert.Contains(t, body, "bob@headscale.net",
+		"aggregated error must include the bob src")
+	// The SSH renderer emits "src/user -> dst" form; the ACL renderer
+	// emits "src -> dst". Substring "/root -> " is unique to the SSH
+	// body, so finding it inside the aggregated error proves the SSH
+	// failure rendering was concatenated alongside the ACL body.
+	assert.Contains(t, body, "/root -> ",
+		"aggregated error must include the SSH-shape src/user -> dst rendering")
 }
