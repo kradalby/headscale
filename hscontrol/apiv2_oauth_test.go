@@ -48,9 +48,7 @@ func newOAuthTestServer(t *testing.T) (*Headscale, string, string) {
 	_, err = app.state.ReloadPolicy()
 	require.NoError(t, err)
 
-	mux, _ := apiv2.Handler(
-		apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg},
-	)
+	mux, _ := apiv2.Handler(apiv2.Backend{State: app.state, Cfg: app.cfg})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -162,12 +160,8 @@ func mintToken(
 		form.Set("client_secret", secret)
 	}
 
-	req, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		baseURL+"/api/v2/oauth/token",
-		strings.NewReader(form.Encode()),
-	)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		baseURL+"/api/v2/oauth/token", strings.NewReader(form.Encode()))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -290,12 +284,8 @@ func TestAPIv2OAuth_TokenEndpoint(t *testing.T) {
 	// The token response carries a bearer credential and must not be cached
 	// (RFC 6749 §5.1). mintToken consumes the body, so probe the header raw.
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {secret}}
-	req, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		baseURL+"/api/v2/oauth/token",
-		strings.NewReader(form.Encode()),
-	)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		baseURL+"/api/v2/oauth/token", strings.NewReader(form.Encode()))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := http.DefaultClient.Do(req)
@@ -316,13 +306,8 @@ func TestAPIv2OAuth_RequestBodiesBounded(t *testing.T) {
 	assert.Equal(t, "invalid_request", m["error"])
 
 	tok := mintScopedToken(t, baseURL, admin, scope.AuthKeys)
-	status, _ = apiReq(
-		t,
-		http.MethodPost,
-		baseURL+"/api/v2/tailnet/-/keys",
-		tok,
-		map[string]any{"tags": make([]int, 40000)},
-	)
+	status, _ = apiReq(t, http.MethodPost, baseURL+"/api/v2/tailnet/-/keys", tok,
+		map[string]any{"tags": make([]int, 40000)})
 	assert.Equal(t, http.StatusRequestEntityTooLarge, status)
 }
 
@@ -414,14 +399,11 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, string(body), `"userId":"`+owner.StringID()+`"`)
 
-	node, _, err := app.state.HandleNodeFromPreAuthKey(
-		tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
-			NodeKey:  tskey.NewNode().Public(),
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "made-by-odin"},
-		},
-		tskey.NewMachine().Public(),
-	)
+	node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
+		NodeKey:  tskey.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "made-by-odin"},
+	}, tskey.NewMachine().Public())
 	require.NoError(t, err)
 	assert.True(t, node.IsTagged())
 	assert.Equal(t, []string{"tag:ci"}, node.Tags().AsSlice())
@@ -430,7 +412,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	assert.Empty(t, create(tok).UserID)
 
 	// The key and the node's copy of it outlive the creator.
-	_, err = app.state.DeleteUser(*owner.TypedID())
+	err = app.state.DeleteUser(*owner.TypedID())
 	require.NoError(t, err)
 
 	status, body = apiReq(
@@ -478,14 +460,11 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		var key apiv2.Key
 		require.NoError(t, json.Unmarshal(body, &key))
 
-		node, _, err := app.state.HandleNodeFromPreAuthKey(
-			tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
-				NodeKey:  tskey.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "tagged"},
-			},
-			tskey.NewMachine().Public(),
-		)
+		node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
+			NodeKey:  tskey.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "tagged"},
+		}, tskey.NewMachine().Public())
 		require.NoError(t, err)
 		require.True(t, node.IsTagged())
 
@@ -515,7 +494,7 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		}
 
 		// The creator's rename reaches the devices its keys made.
-		renamed, _, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
+		renamed, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
 		require.NoError(t, err)
 
 		status, body = apiReq(
@@ -654,11 +633,8 @@ func TestAPIv2OAuth_UnknownPropertiesIgnored(t *testing.T) {
 			"deviceDescription": "x",
 			"capabilities": map[string]any{"devices": map[string]any{
 				"create": map[string]any{
-					"reusable":      true,
-					"ephemeral":     false,
-					"preauthorized": true,
-					"tags":          []string{"tag:ci"},
-					"unknown":       true,
+					"reusable": true, "ephemeral": false, "preauthorized": true,
+					"tags": []string{"tag:ci"}, "unknown": true,
 				},
 			}},
 		},
@@ -684,13 +660,8 @@ func TestAPIv2OAuth_GeneratedClientNilTags(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, app.state.SetAPIKeyUser(apiKey.ID, *owner.TypedID()))
 
-	status, body := apiReq(
-		t,
-		http.MethodPost,
-		baseURL+"/api/v2/tailnet/-/keys",
-		ownerKey,
-		clientv2.CreateKeyRequest{Capabilities: &clientv2.KeyCapabilities{}},
-	)
+	status, body := apiReq(t, http.MethodPost, baseURL+"/api/v2/tailnet/-/keys", ownerKey,
+		clientv2.CreateKeyRequest{Capabilities: &clientv2.KeyCapabilities{}})
 	require.Equalf(t, http.StatusOK, status, "body: %s", body)
 }
 
@@ -864,12 +835,9 @@ func TestAPIv2OAuth_TaggedAllClientStaysInTags(t *testing.T) {
 	)
 
 	tok := tokenFor(t, baseURL, secret)
-	assert.Equal(
-		t,
-		http.StatusBadRequest,
+	assert.Equal(t, http.StatusBadRequest,
 		createTaggedKey(t, baseURL, tok, []string{"tag:b"}),
-		"the token is held to its tags",
-	)
+		"the token is held to its tags")
 
 	// A tagged child stays inside its tags.
 	_, childSecret := createClient(t, baseURL, tok, []string{"all"}, []string{"tag:a"})
@@ -922,12 +890,8 @@ func TestAPIv2OAuth_TagOwnedBy(t *testing.T) {
 	)
 
 	// Owned-by tag: allowed (tag:k8s is owned by tag:k8s-operator).
-	assert.Equal(
-		t,
-		http.StatusOK,
-		createTaggedKey(t, baseURL, tok, []string{"tag:k8s"}),
-		"a token may use a tag owned by its tag",
-	)
+	assert.Equal(t, http.StatusOK, createTaggedKey(t, baseURL, tok, []string{"tag:k8s"}),
+		"a token may use a tag owned by its tag")
 
 	// Unrelated tag: denied.
 	assert.Equal(
@@ -1168,18 +1132,15 @@ func TestAPIv2OAuth_DenialBranches(t *testing.T) {
 
 	// Bearer dispatch: every malformed/unknown bearer is unauthorized.
 	for _, bearer := range []string{
-		"hskey-oauthtok-deadbeefdead-" + stringOf("0", 64), // well-formed prefix, unknown token
-		"hskey-oauthtok-garbage",                           // malformed OAuth token
-		"hskey-client-deadbeefdead-" + stringOf("0", 64),   // client secret presented as API bearer
+		// well-formed prefix, unknown token
+		"hskey-oauthtok-deadbeefdead-" + stringOf("0", 64),
+		"hskey-oauthtok-garbage", // malformed OAuth token
+		// client secret presented as API bearer
+		"hskey-client-deadbeefdead-" + stringOf("0", 64),
 		"totally-bogus",
 	} {
-		assert.Equalf(
-			t,
-			http.StatusUnauthorized,
-			apiGet(t, keysURL, bearer),
-			"bearer %q must be unauthorized",
-			bearer,
-		)
+		assert.Equalf(t, http.StatusUnauthorized, apiGet(t, keysURL, bearer),
+			"bearer %q must be unauthorized", bearer)
 	}
 }
 
@@ -1389,12 +1350,6 @@ type changeOnFirstAsk struct {
 	between func()
 }
 
-func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.once.Do(c.between)
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
-}
-
 // changeOnAsks runs between[n] when a check asks for the n-th time (from 1)
 // whether a token owns a tag.
 type changeOnAsks struct {
@@ -1403,19 +1358,6 @@ type changeOnAsks struct {
 	mu      sync.Mutex
 	asks    int
 	between map[int]func()
-}
-
-func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.mu.Lock()
-	c.asks++
-	f := c.between[c.asks]
-	c.mu.Unlock()
-
-	if f != nil {
-		f()
-	}
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }
 
 // TestAPIv2SetDeviceTagsChangedBetween: each change of the device that
@@ -1585,4 +1527,23 @@ func TestAPIv2SetDeviceTagsGuarded(t *testing.T) {
 			assert.Equal(t, []string{"tag:c"}, got.Tags().AsSlice())
 		})
 	}
+}
+
+func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.once.Do(c.between)
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
+}
+
+func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.mu.Lock()
+	c.asks++
+	f := c.between[c.asks]
+	c.mu.Unlock()
+
+	if f != nil {
+		f()
+	}
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }

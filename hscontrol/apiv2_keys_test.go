@@ -36,7 +36,10 @@ func newKeyTestAPI(t *testing.T) (*Headscale, humatest.TestAPI) {
 	app := createTestApp(t)
 
 	// A key may only carry tags the policy defines.
-	_, _, err := app.state.UpdatePolicy([]byte(`{"tagOwners":{"tag:test":[]}}`))
+	_, _, err := app.state.UpdatePolicyContext(
+		t.Context(),
+		[]byte(`{"tagOwners":{"tag:test":[]}}`),
+	)
 	require.NoError(t, err)
 
 	_, api := humatest.New(t, apiv2.Config())
@@ -232,21 +235,13 @@ func TestAPIv2Key_Create_Permutations(t *testing.T) {
 			app, api := newKeyTestAPI(t)
 
 			created := createKey(t, api, tt.req)
-			assert.Equal(
-				t,
-				tt.wantReusable,
-				created.Capabilities.Devices.Create.Reusable,
-			)
+			assert.Equal(t, tt.wantReusable, created.Capabilities.Devices.Create.Reusable)
 			assert.Equal(
 				t,
 				tt.wantEphemeral,
 				created.Capabilities.Devices.Create.Ephemeral,
 			)
-			assert.Equal(
-				t,
-				tt.wantDesc,
-				created.Description,
-			)
+			assert.Equal(t, tt.wantDesc, created.Description)
 			assert.InDelta(t, tt.wantSeconds, float64(created.ExpirySeconds), 2)
 
 			pak := srvKey(t, app, created.ID)

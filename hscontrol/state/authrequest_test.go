@@ -43,7 +43,7 @@ func pendingSSHCheck(t *testing.T, s *State) (types.AuthID, *types.AuthRequest) 
 }
 
 func register(s *State, id types.AuthID, user *types.User) (types.NodeView, error) {
-	nv, _, err := s.HandleNodeFromAuthPath(
+	nv, err := s.HandleNodeFromAuthPath(
 		id,
 		types.UserID(user.ID),
 		nil,
@@ -198,7 +198,7 @@ func TestAuthRequestAnswers(t *testing.T) {
 
 		t.Run("register for a user that is gone keeps the request", func(t *testing.T) {
 			gone := s.CreateUserForTest("gone")
-			_, _, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
+			_, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
 			require.NoError(t, err)
 
 			id, req := pendingRegistration(t, s)
@@ -420,7 +420,7 @@ func TestAuthRequestTimesOutWhileHeld(t *testing.T) {
 		// The answer is told why it failed; the machine, that it timed out.
 		t.Run("a register that then fails", func(t *testing.T) {
 			gone := s.CreateUserForTest("gone-meanwhile")
-			_, _, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
+			_, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
 			require.NoError(t, err)
 
 			id, req := pendingRegistration(t, s)
@@ -466,7 +466,7 @@ func TestAuthRequestFailedHoldHandsOn(t *testing.T) {
 
 		alice := s.CreateUserForTest("alice")
 		gone := s.CreateUserForTest("gone-meanwhile")
-		_, _, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
+		_, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
 		require.NoError(t, err)
 
 		for _, timesOut := range []bool{false, true} {
@@ -503,11 +503,7 @@ func TestAuthRequestFailedHoldHandsOn(t *testing.T) {
 						within(t, reject),
 						hsdb.ErrNodeNotFoundRegistrationCache,
 					)
-					require.ErrorIs(
-						t,
-						verdict(t, req).Err,
-						ErrRegistrationExpired,
-					)
+					require.ErrorIs(t, verdict(t, req).Err, ErrRegistrationExpired)
 
 					return
 				}
@@ -556,7 +552,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 
 		alice := s.CreateUserForTest("alice")
 		gone := s.CreateUserForTest("gone-meanwhile")
-		_, _, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
+		_, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
 		require.NoError(t, err)
 
 		// pending is a registration whose eviction waits until the test ends;
@@ -613,7 +609,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 			})
 			require.NoError(t, s.SetAuthCacheEntry(id, again))
 
-			_, _, _, err := s.HandleNodeFromAuthPathBy(
+			_, _, err := s.HandleNodeFromAuthPathBy(
 				t.Context(),
 				id,
 				req,
@@ -633,7 +629,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 
 			due(t, id, req)
 
-			_, _, _, err := s.HandleNodeFromAuthPathBy(
+			_, _, err := s.HandleNodeFromAuthPathBy(
 				t.Context(),
 				id,
 				req,
@@ -670,7 +666,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 				s.SetAuthRequestClaimedHookForTesting(nil)
 
 				other = waitingAnswer(t, req, func() error {
-					_, _, _, err := s.HandleNodeFromAuthPathBy(
+					_, _, err := s.HandleNodeFromAuthPathBy(
 						t.Context(),
 						id,
 						req,
@@ -678,7 +674,6 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 						nil,
 						util.RegisterMethodCLI,
 					)
-
 					return err
 				})
 

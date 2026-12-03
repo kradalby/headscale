@@ -380,13 +380,11 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 		Description:  "Changes the fields that are sent, as JSON Merge Patch (RFC 7396); both change, or neither. A name another node has is name_taken.",
 		Tags:         tags,
 		MaxBodyBytes: maxNodeBody,
-	}, needs(scope.DevicesCore), append(
-		[]answer{
-			nodeChanged,
-			{code: CodeNameTaken},
-			{code: CodeExpiryInPast},
-		},
-		nodeNotFound...), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
+	}, needs(scope.DevicesCore), append([]answer{
+		nodeChanged,
+		{code: CodeNameTaken},
+		{code: CodeExpiryInPast},
+	}, nodeNotFound...), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
 		var patch state.NodePatch
 
 		body := in.Body
@@ -422,8 +420,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.PatchNode(id, rev, patch)
-		b.Change(c)
+		nv, err := b.State.PatchNode(id, rev, patch)
 
 		switch {
 		case errors.Is(err, state.ErrNodeNameNotUnique):
@@ -461,9 +458,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 
 		obj := nodeObject(id, b.State)
 
-		cs, err := b.State.DeleteNodeIf(id, rev)
-		b.Change(cs...)
-
+		err = b.State.DeleteNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, obj)
 		}
@@ -484,9 +479,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.ExpireNodeIf(id, rev)
-		b.Change(c)
-
+		nv, err := b.State.ExpireNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -534,7 +527,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Change)
+		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Ping)
 		if refused, ok := errors.AsType[*state.ClientUpdateRefusedError](err); ok {
 			p := newProblem(
 				CodeUpdateRefused,
@@ -561,13 +554,11 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		Description:  "A user-owned node becomes a tagged node, and the API cannot undo that. Key expiry stays as it was.",
 		Tags:         tags,
 		MaxBodyBytes: maxNodeBody,
-	}, needs(scope.DevicesCore).withTokenRules(&tokenMustOwnTags), append(
-		[]answer{
-			nodeChanged,
-			{code: CodeTagsRequired},
-			{code: CodeTagsNotPermitted},
-		},
-		nodeNotFound...), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
+	}, needs(scope.DevicesCore).withTokenRules(&tokenMustOwnTags), append([]answer{
+		nodeChanged,
+		{code: CodeTagsRequired},
+		{code: CodeTagsNotPermitted},
+	}, nodeNotFound...), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
 		want := in.Body.Tags
 
 		// Answered in the check, after the tags.
@@ -618,7 +609,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		// The check's errors are answered as it made them.
 		var refused error
 
-		nv, c, err := b.State.SetNodeTagsIf(
+		nv, err := b.State.SetNodeTagsIf(
 			id,
 			want,
 			func(pol state.TagPolicy) (string, error) {
@@ -628,7 +619,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return rev, err
 			},
 		)
-		b.Change(c)
 
 		switch {
 		case refused != nil:
@@ -678,9 +668,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetApprovedRoutesIf(id, routes, rev)
-		b.Change(c)
-
+		nv, err := b.State.SetApprovedRoutesIf(id, routes, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}

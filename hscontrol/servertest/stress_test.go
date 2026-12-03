@@ -14,12 +14,9 @@ import (
 	"tailscale.com/types/netmap"
 )
 
-// TestStress hammers the control plane with concurrent operations,
-// rapid mutations, and edge cases to surface race conditions and
-// consistency bugs.
-
 // TestStressConnectDisconnect exercises rapid connect/disconnect
-// patterns that stress the grace period, batcher, and [state.NodeStore].
+// patterns that stress the grace period, the map session hub and the
+// world's group commits.
 func TestStressConnectDisconnect(t *testing.T) {
 	t.Parallel()
 
@@ -58,11 +55,8 @@ func TestStressConnectDisconnect(t *testing.T) {
 		for _, nm := range h.Client(0).History()[start:] {
 			for _, p := range nm.Peers {
 				online, known := p.Online().GetOk()
-				assert.False(
-					t,
-					known && !online,
-					"peer should never appear offline during rapid reconnect cycles",
-				)
+				assert.False(t, known && !online,
+					"peer should never appear offline during rapid reconnect cycles")
 			}
 		}
 	})
@@ -76,8 +70,10 @@ func TestStressConnectDisconnect(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "delpoll-user")
 
-		c1 := servertest.NewClient(t, srv, "delpoll-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "delpoll-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "delpoll-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "delpoll-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -87,9 +83,8 @@ func TestStressConnectDisconnect(t *testing.T) {
 		nv, ok := srv.State().GetNodeByID(nodeID)
 		require.True(t, ok)
 
-		deleteChange, err := srv.State().DeleteNode(nv)
+		err := srv.State().DeleteNode(nv)
 		require.NoError(t, err)
-		srv.App.Change(deleteChange...)
 
 		// c2 should see c1 disappear.
 		c2.WaitForCondition(t, "deleted node gone", 10*time.Second,
@@ -104,7 +99,8 @@ func TestStressConnectDisconnect(t *testing.T) {
 				return true
 			})
 
-		assert.Empty(t, c2.Peers(), "c2 should have no peers after c1 is deleted")
+		assert.Empty(t, c2.Peers(),
+			"c2 should have no peers after c1 is deleted")
 	})
 
 	// Connect many nodes, then disconnect half simultaneously.
@@ -119,12 +115,9 @@ func TestStressConnectDisconnect(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, total)
 		for i := range total {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("halfdisc-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		// Wait for full mesh.
@@ -172,23 +165,28 @@ func TestStressStateMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rapidrt-user")
 
-		c1 := servertest.NewClient(t, srv, "rapidrt-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "rapidrt-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rapidrt-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "rapidrt-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
+
+		routes := make([]netip.Prefix, 10)
+		for i := range routes {
+			routes[i] = netip.MustParsePrefix(fmt.Sprintf("10.%d.0.0/24", i))
+		}
+
+		// Advertise every route, so each approval changes what c2 sees.
+		advertiseRoutes(t, c1, routes)
 
 		nodeID := findNodeID(t, srv, "rapidrt-node1")
 
 		// Rapidly change routes 10 times.
-		for i := range 10 {
-			route := netip.MustParsePrefix(fmt.Sprintf("10.%d.0.0/24", i))
-
-			_, routeChange, err := srv.State().SetApprovedRoutes(
-				nodeID,
-				[]netip.Prefix{route},
-			)
+		for _, route := range routes {
+			_, err := srv.State().SetApprovedRoutes(
+				nodeID, []netip.Prefix{route})
 			require.NoError(t, err)
-			srv.App.Change(routeChange)
 		}
 
 		// Final route should be 10.9.0.0/24.
@@ -198,24 +196,19 @@ func TestStressStateMutations(t *testing.T) {
 
 		finalRoutes := nv.ApprovedRoutes().AsSlice()
 		expected := netip.MustParsePrefix("10.9.0.0/24")
-		assert.Contains(
-			t,
-			finalRoutes,
-			expected,
-			"final approved routes should contain the last route set",
-		)
-		assert.Len(
-			t,
-			finalRoutes,
-			1,
-			"should have exactly 1 approved route (the last one set)",
-		)
+		assert.Contains(t, finalRoutes, expected,
+			"final approved routes should contain the last route set")
+		assert.Len(t, finalRoutes, 1,
+			"should have exactly 1 approved route (the last one set)")
 
-		// c2 should eventually see the update.
+		// c2 should eventually see exactly the last route.
 		c2.WaitForCondition(t, "final route update received",
 			10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
-				return c2.UpdateCount() > 2
+				p, ok := peerByHostname(nm, "rapidrt-node1")
+
+				return ok && p.PrimaryRoutes().Len() == 1 &&
+					p.PrimaryRoutes().At(0) == expected
 			})
 	})
 
@@ -227,8 +220,10 @@ func TestStressStateMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rapidname-user")
 
-		c1 := servertest.NewClient(t, srv, "rapidname-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "rapidname-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rapidname-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "rapidname-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -239,20 +234,15 @@ func TestStressStateMutations(t *testing.T) {
 		for i := range 5 {
 			finalName = fmt.Sprintf("renamed-%d", i)
 
-			_, renameChange, err := srv.State().RenameNode(nodeID, finalName)
+			_, err := srv.State().RenameNode(nodeID, finalName)
 			require.NoError(t, err)
-			srv.App.Change(renameChange)
 		}
 
 		// Server state should have the final name.
 		nv, ok := srv.State().GetNodeByID(nodeID)
 		require.True(t, ok)
-		assert.Equal(
-			t,
-			finalName,
-			nv.AsStruct().GivenName,
-			"server should have the final renamed value",
-		)
+		assert.Equal(t, finalName, nv.AsStruct().GivenName,
+			"server should have the final renamed value")
 
 		// c2 should see the final name.
 		c2.WaitForCondition(t, "final name visible", 10*time.Second,
@@ -275,32 +265,30 @@ func TestStressStateMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rapidpol-user")
 
-		c1 := servertest.NewClient(t, srv, "rapidpol-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rapidpol-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
 		countBefore := c1.UpdateCount()
 
-		// Change policy 5 times rapidly.
-		for range 5 {
-			changed, err := srv.State().SetPolicy([]byte(`{
-				"acls": [
-					{"action": "accept", "src": ["*"], "dst": ["*:*"]}
-				]
-			}`))
-			require.NoError(t, err)
-
-			if changed {
-				changes, err := srv.State().ReloadPolicy()
-				require.NoError(t, err)
-				srv.App.Change(changes...)
+		// Each write changes the filter; the final deny cannot coalesce back to the default.
+		for i := range 5 {
+			document := []byte(`{"acls":[]}`)
+			if i%2 != 0 {
+				document = []byte(
+					`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`,
+				)
 			}
+
+			_, err := srv.State().SetPolicy(document)
+			require.NoError(t, err)
 		}
 
 		// Client should have received at least some updates.
 		c1.WaitForCondition(t, "updates after policy changes",
 			10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
-				return c1.UpdateCount() > countBefore
+				return c1.UpdateCount() > countBefore && len(nm.PacketFilter) == 0
 			})
 	})
 }
@@ -321,12 +309,9 @@ func TestStressDataIntegrity(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("addrmatch-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -373,14 +358,9 @@ func TestStressDataIntegrity(t *testing.T) {
 					peerAddrs = append(peerAddrs, peer.Addresses().At(i))
 				}
 
-				assert.Equal(
-					t,
-					expected,
-					peerAddrs,
+				assert.Equal(t, expected, peerAddrs,
 					"client %s: peer %s addresses should match that peer's self-view",
-					c.Name,
-					peerName,
-				)
+					c.Name, peerName)
 			}
 		}
 	})
@@ -394,21 +374,13 @@ func TestStressDataIntegrity(t *testing.T) {
 			nm := c.Netmap()
 			require.NotNil(t, nm)
 
-			assert.False(
-				t,
-				nm.SelfNode.Expired(),
-				"client %s: self should not be expired",
-				c.Name,
-			)
+			assert.False(t, nm.SelfNode.Expired(),
+				"client %s: self should not be expired", c.Name)
 
 			for _, peer := range nm.Peers {
-				assert.False(
-					t,
-					peer.Expired(),
+				assert.False(t, peer.Expired(),
 					"client %s: peer %d should not be expired",
-					c.Name,
-					peer.ID(),
-				)
+					c.Name, peer.ID())
 			}
 		}
 	})
@@ -421,12 +393,8 @@ func TestStressDataIntegrity(t *testing.T) {
 		for _, c := range h.Clients() {
 			nm := c.Netmap()
 			require.NotNil(t, nm)
-			assert.True(
-				t,
-				nm.SelfNode.MachineAuthorized(),
-				"client %s: self should be machine-authorized",
-				c.Name,
-			)
+			assert.True(t, nm.SelfNode.MachineAuthorized(),
+				"client %s: self should be machine-authorized", c.Name)
 		}
 
 		// After reconnect, should still be authorized.
@@ -436,11 +404,8 @@ func TestStressDataIntegrity(t *testing.T) {
 
 		nm := h.Client(0).Netmap()
 		require.NotNil(t, nm)
-		assert.True(
-			t,
-			nm.SelfNode.MachineAuthorized(),
-			"after reconnect: self should be machine-authorized",
-		)
+		assert.True(t, nm.SelfNode.MachineAuthorized(),
+			"after reconnect: self should be machine-authorized")
 	})
 
 	// Node IDs in the server state should match what clients see.
@@ -450,8 +415,10 @@ func TestStressDataIntegrity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "idcheck-user")
 
-		c1 := servertest.NewClient(t, srv, "idcheck-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "idcheck-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "idcheck-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "idcheck-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -471,29 +438,17 @@ func TestStressDataIntegrity(t *testing.T) {
 		clientID2 := nm2.SelfNode.ID()
 
 		//nolint:gosec // G115: test-only, IDs won't overflow
-		assert.Equal(
-			t,
-			int64(serverID1),
-			int64(clientID1),
-			"node 1: server ID should match client self ID",
-		)
+		assert.Equal(t, int64(serverID1), int64(clientID1),
+			"node 1: server ID should match client self ID")
 		//nolint:gosec // G115: test-only, IDs won't overflow
-		assert.Equal(
-			t,
-			int64(serverID2),
-			int64(clientID2),
-			"node 2: server ID should match client self ID",
-		)
+		assert.Equal(t, int64(serverID2), int64(clientID2),
+			"node 2: server ID should match client self ID")
 
 		// c1's view of c2's ID should also match.
 		require.Len(t, nm1.Peers, 1)
 		//nolint:gosec // G115: test-only, IDs won't overflow
-		assert.Equal(
-			t,
-			int64(serverID2),
-			int64(nm1.Peers[0].ID()),
-			"c1's view of c2's ID should match server",
-		)
+		assert.Equal(t, int64(serverID2), int64(nm1.Peers[0].ID()),
+			"c1's view of c2's ID should match server")
 	})
 
 	// After hostinfo update, ALL peers should see the updated
@@ -508,12 +463,9 @@ func TestStressDataIntegrity(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("hiall-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -558,26 +510,24 @@ func TestStressDataIntegrity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "mkey-user")
 
-		c1 := servertest.NewClient(t, srv, "mkey-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "mkey-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
 		nm := c1.Netmap()
 		require.NotNil(t, nm)
 
 		// The client's [netmap.NetworkMap.MachineKey] should be non-zero.
-		assert.False(t, nm.MachineKey.IsZero(), "client's MachineKey should be non-zero")
+		assert.False(t, nm.MachineKey.IsZero(),
+			"client's MachineKey should be non-zero")
 
 		// Server should have the same key.
 		nodeID := findNodeID(t, srv, "mkey-node1")
 		nv, ok := srv.State().GetNodeByID(nodeID)
 		require.True(t, ok)
 
-		assert.Equal(
-			t,
-			nm.MachineKey.String(),
-			nv.MachineKey().String(),
-			"client and server should agree on MachineKey",
-		)
+		assert.Equal(t, nm.MachineKey.String(), nv.MachineKey().String(),
+			"client and server should agree on MachineKey")
 	})
 
 	// [netmap.NetworkMap.NodeKey] should be consistent between client and server.
@@ -587,24 +537,22 @@ func TestStressDataIntegrity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "nkey-user")
 
-		c1 := servertest.NewClient(t, srv, "nkey-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "nkey-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
 		nm := c1.Netmap()
 		require.NotNil(t, nm)
 
-		assert.False(t, nm.NodeKey.IsZero(), "client's NodeKey should be non-zero")
+		assert.False(t, nm.NodeKey.IsZero(),
+			"client's NodeKey should be non-zero")
 
 		nodeID := findNodeID(t, srv, "nkey-node1")
 		nv, ok := srv.State().GetNodeByID(nodeID)
 		require.True(t, ok)
 
-		assert.Equal(
-			t,
-			nm.NodeKey.String(),
-			nv.NodeKey().String(),
-			"client and server should agree on NodeKey",
-		)
+		assert.Equal(t, nm.NodeKey.String(), nv.NodeKey().String(),
+			"client and server should agree on NodeKey")
 	})
 }
 
@@ -625,12 +573,9 @@ func TestStressChurn(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("rolling-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -640,19 +585,13 @@ func TestStressChurn(t *testing.T) {
 		// Replace each node one at a time.
 		for i := range n {
 			clients[i].Disconnect(t)
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("rolling-new-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		// Wait for the new set to converge.
-		for _, c := range clients {
-			c.WaitForPeers(t, n-1, 30*time.Second)
-		}
-
+		waitForMutualVisibility(t, clients, 30*time.Second)
 		servertest.AssertSymmetricVisibility(t, clients)
 	})
 
@@ -667,12 +606,9 @@ func TestStressChurn(t *testing.T) {
 		clients := make([]*servertest.TestClient, 0, 8)
 
 		for i := range 8 {
-			c := servertest.NewClient(
-				t,
-				srv,
+			c := servertest.NewClient(t, srv,
 				fmt.Sprintf("incr-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 			clients = append(clients, c)
 
 			// After each addition, verify all existing clients see
@@ -695,18 +631,10 @@ func TestStressChurn(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "repeat-user")
 
-		observer := servertest.NewClient(
-			t,
-			srv,
-			"repeat-observer",
-			servertest.WithUser(user),
-		)
-		flapper := servertest.NewClient(
-			t,
-			srv,
-			"repeat-flapper",
-			servertest.WithUser(user),
-		)
+		observer := servertest.NewClient(t, srv, "repeat-observer",
+			servertest.WithUser(user))
+		flapper := servertest.NewClient(t, srv, "repeat-flapper",
+			servertest.WithUser(user))
 
 		observer.WaitForPeers(t, 1, 10*time.Second)
 
@@ -716,12 +644,8 @@ func TestStressChurn(t *testing.T) {
 			flapper.WaitForPeers(t, 1, 10*time.Second)
 
 			if i%3 == 0 {
-				t.Logf(
-					"cycle %d: flapper sees %d peers, observer sees %d peers",
-					i,
-					len(flapper.Peers()),
-					len(observer.Peers()),
-				)
+				t.Logf("cycle %d: flapper sees %d peers, observer sees %d peers",
+					i, len(flapper.Peers()), len(observer.Peers()))
 			}
 		}
 
@@ -729,11 +653,8 @@ func TestStressChurn(t *testing.T) {
 		observer.WaitForPeers(t, 1, 10*time.Second)
 
 		_, found := observer.PeerByName("repeat-flapper")
-		assert.True(
-			t,
-			found,
-			"observer should still see flapper after 10 reconnect cycles",
-		)
+		assert.True(t, found,
+			"observer should still see flapper after 10 reconnect cycles")
 	})
 
 	// All nodes disconnect and reconnect simultaneously.
@@ -750,12 +671,9 @@ func TestStressChurn(t *testing.T) {
 
 				clients := make([]*servertest.TestClient, n)
 				for i := range n {
-					clients[i] = servertest.NewClient(
-						t,
-						srv,
+					clients[i] = servertest.NewClient(t, srv,
 						fmt.Sprintf("massrecon-%d", i),
-						servertest.WithUser(user),
-					)
+						servertest.WithUser(user))
 				}
 
 				for _, c := range clients {

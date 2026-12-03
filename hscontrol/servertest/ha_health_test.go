@@ -9,7 +9,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
@@ -38,9 +37,8 @@ func advertiseAndApproveRoute(
 
 	nodeID := findNodeID(t, srv, c.Name)
 
-	_, rc, err := srv.State().SetApprovedRoutes(nodeID, []netip.Prefix{route})
+	_, err := srv.State().SetApprovedRoutes(nodeID, []netip.Prefix{route})
 	require.NoError(t, err)
-	srv.App.Change(rc)
 
 	return nodeID
 }
@@ -71,13 +69,14 @@ func TestHAHealthProbe_HealthyNodes(t *testing.T) {
 			ProbeTimeout:  5 * time.Second,
 		},
 		srv.URL,
-		srv.App.MapBatcher().IsConnected,
+		srv.App.MapHub().IsConnected,
+		srv.App.MapHub().Ping,
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	prober.ProbeOnce(ctx, srv.App.Change)
+	prober.ProbeOnce(ctx)
 
 	// Both nodes should be healthy, primary unchanged (node 1).
 	assert.True(t, srv.State().IsNodeHealthy(nodeID1))
@@ -183,11 +182,8 @@ func TestHAHealthProbe_ConnectClearsUnhealthy(t *testing.T) {
 
 	c1.WaitForPeers(t, 1, 10*time.Second)
 
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(nodeID1),
-		"reconnect should clear unhealthy state",
-	)
+	assert.True(t, srv.State().IsNodeHealthy(nodeID1),
+		"reconnect should clear unhealthy state")
 }
 
 // TestHAHealthProbe_SetApprovedRoutesEmptyClearsUnhealthy verifies
@@ -215,14 +211,11 @@ func TestHAHealthProbe_SetApprovedRoutesEmptyClearsUnhealthy(t *testing.T) {
 	srv.State().SetNodeHealth(nodeID1, false)
 	require.False(t, srv.State().IsNodeHealthy(nodeID1))
 
-	_, _, err := srv.State().SetApprovedRoutes(nodeID1, nil)
+	_, err := srv.State().SetApprovedRoutes(nodeID1, nil)
 	require.NoError(t, err)
 
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(nodeID1),
-		"clearing approved routes should drop stale Unhealthy bit",
-	)
+	assert.True(t, srv.State().IsNodeHealthy(nodeID1),
+		"clearing approved routes should drop stale Unhealthy bit")
 }
 
 // TestHAHealthProbe_DisconnectClearsUnhealthy verifies that
@@ -281,16 +274,13 @@ func TestHAHealthProbe_SetUnhealthyNoRoutesIsNoOp(t *testing.T) {
 	nodeID1 := advertiseAndApproveRoute(t, srv, c1, route)
 	advertiseAndApproveRoute(t, srv, c2, route)
 
-	_, _, err := srv.State().SetApprovedRoutes(nodeID1, nil)
+	_, err := srv.State().SetApprovedRoutes(nodeID1, nil)
 	require.NoError(t, err)
 
 	srv.State().SetNodeHealth(nodeID1, false)
 
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(nodeID1),
-		"SetNodeHealth(false) on node with no approved routes should be a no-op",
-	)
+	assert.True(t, srv.State().IsNodeHealthy(nodeID1),
+		"SetNodeHealth(false) on node with no approved routes should be a no-op")
 }
 
 // TestHAHealthProbe_ReconnectDuringProbeKeepsHealthy reproduces the
@@ -320,12 +310,9 @@ func TestHAHealthProbe_ReconnectDuringProbeKeepsHealthy(t *testing.T) {
 	advertiseAndApproveRoute(t, srv, c2, route)
 
 	// Node 1 is primary (older session, healthy).
-	require.Contains(
-		t,
-		srv.State().GetNodePrimaryRoutes(nodeID1),
-		route,
-		"node 1 should be primary initially",
-	)
+	require.Contains(t,
+		srv.State().GetNodePrimaryRoutes(nodeID1), route,
+		"node 1 should be primary initially")
 
 	prober := state.NewHAHealthProber(
 		srv.State(),
@@ -334,7 +321,8 @@ func TestHAHealthProbe_ReconnectDuringProbeKeepsHealthy(t *testing.T) {
 			ProbeTimeout:  2 * time.Second,
 		},
 		srv.URL,
-		srv.App.MapBatcher().IsConnected,
+		srv.App.MapHub().IsConnected,
+		srv.App.MapHub().Ping,
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -350,7 +338,7 @@ func TestHAHealthProbe_ReconnectDuringProbeKeepsHealthy(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		prober.ProbeOnce(ctx, srv.App.Change)
+		prober.ProbeOnce(ctx)
 	}()
 
 	c1.Disconnect(t)
@@ -359,17 +347,11 @@ func TestHAHealthProbe_ReconnectDuringProbeKeepsHealthy(t *testing.T) {
 
 	<-done
 
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(nodeID1),
-		"reconnect during probe must not flip node unhealthy",
-	)
-	assert.Contains(
-		t,
-		srv.State().GetNodePrimaryRoutes(nodeID1),
-		route,
-		"node 1 should remain primary after stale-probe timeout",
-	)
+	assert.True(t, srv.State().IsNodeHealthy(nodeID1),
+		"reconnect during probe must not flip node unhealthy")
+	assert.Contains(t,
+		srv.State().GetNodePrimaryRoutes(nodeID1), route,
+		"node 1 should remain primary after stale-probe timeout")
 }
 
 // TestHAHealthProbe_NoHARoutes verifies that the prober is a no-op
@@ -390,6 +372,8 @@ func TestHAHealthProbe_NoHARoutes(t *testing.T) {
 	advertiseAndApproveRoute(t, srv, c1, netip.MustParsePrefix("10.90.0.0/24"))
 	advertiseAndApproveRoute(t, srv, c2, netip.MustParsePrefix("10.91.0.0/24"))
 
+	var pinged bool
+
 	prober := state.NewHAHealthProber(
 		srv.State(),
 		types.HARouteConfig{
@@ -397,18 +381,19 @@ func TestHAHealthProbe_NoHARoutes(t *testing.T) {
 			ProbeTimeout:  5 * time.Second,
 		},
 		srv.URL,
-		srv.App.MapBatcher().IsConnected,
+		srv.App.MapHub().IsConnected,
+		func(id types.NodeID, pr *tailcfg.PingRequest) bool {
+			pinged = true
+
+			return srv.App.MapHub().Ping(id, pr)
+		},
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var dispatched bool
-
-	prober.ProbeOnce(ctx, func(_ ...change.Change) {
-		dispatched = true
-	})
-	assert.False(t, dispatched, "no HA routes should produce no changes")
+	prober.ProbeOnce(ctx)
+	assert.False(t, pinged, "no HA routes should probe no node")
 }
 
 func TestHAHealthProbe_DeferralScopedToPrefix(t *testing.T) {
@@ -443,38 +428,27 @@ func TestHAHealthProbe_DeferralScopedToPrefix(t *testing.T) {
 			ProbeTimeout:  2 * time.Second,
 		},
 		srv.URL,
-		srv.App.MapBatcher().IsConnected,
+		srv.App.MapHub().IsConnected,
+		func(id types.NodeID, pr *tailcfg.PingRequest) bool {
+			if id == officeID1 {
+				return true
+			}
+
+			return srv.App.MapHub().Ping(id, pr)
+		},
 	)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	// Only the fresh office session misses its probe; lab recovery can proceed.
-	prober.ProbeOnce(ctx, func(changes ...change.Change) {
-		for _, c := range changes {
-			if c.PingRequest != nil && c.TargetNode == officeID1 {
-				continue
-			}
+	prober.ProbeOnce(ctx)
 
-			srv.App.Change(c)
-		}
-	})
-
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(officeID1),
-	)
-	assert.True(
-		t,
-		srv.State().IsNodeHealthy(labID1),
-		"a deferral on another prefix must not withhold the lab node's recovery",
-	)
-	assert.Contains(
-		t,
-		srv.State().GetNodePrimaryRoutes(labID1),
-		labRoute,
-		"the recovered lab node has the older session and takes its route back",
-	)
+	assert.True(t, srv.State().IsNodeHealthy(officeID1))
+	assert.True(t, srv.State().IsNodeHealthy(labID1),
+		"a deferral on another prefix must not withhold the lab node's recovery")
+	assert.Contains(t, srv.State().GetNodePrimaryRoutes(labID1), labRoute,
+		"the recovered lab node has the older session and takes its route back")
 }
 
 func TestHAHealthProbe_LastAdvertiserRecovers(t *testing.T) {
@@ -496,9 +470,9 @@ func TestHAHealthProbe_LastAdvertiserRecovers(t *testing.T) {
 	require.Contains(t, srv.State().GetNodePrimaryRoutes(nodeID2), route)
 
 	// The remaining advertiser needs a probe before its route can return.
-	_, rc, err := srv.State().SetApprovedRoutes(nodeID2, nil)
+	_, err := srv.State().SetApprovedRoutes(nodeID2, nil)
 	require.NoError(t, err)
-	srv.App.Change(rc)
+
 	require.Empty(t, srv.State().GetNodePrimaryRoutes(nodeID1))
 
 	prober := state.NewHAHealthProber(
@@ -508,13 +482,14 @@ func TestHAHealthProbe_LastAdvertiserRecovers(t *testing.T) {
 			ProbeTimeout:  5 * time.Second,
 		},
 		srv.URL,
-		srv.App.MapBatcher().IsConnected,
+		srv.App.MapHub().IsConnected,
+		srv.App.MapHub().Ping,
 	)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	prober.ProbeOnce(ctx, srv.App.Change)
+	prober.ProbeOnce(ctx)
 
 	assert.True(t, srv.State().IsNodeHealthy(nodeID1))
 	assert.Contains(t, srv.State().GetNodePrimaryRoutes(nodeID1), route)

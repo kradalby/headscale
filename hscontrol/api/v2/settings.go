@@ -59,22 +59,19 @@ type (
 func registerSettings(api huma.API, b Backend) {
 	settingsTags := []string{"TailnetSettings", "Tailscale compat"}
 
-	huma.Register(api, requireScope(
-		huma.Operation{
-			OperationID: "getTailnetSettings",
-			Method:      http.MethodGet,
-			Path:        "/api/v2/tailnet/{tailnet}/settings",
-			Summary:     "Get tailnet settings",
-			Tags:        settingsTags,
-			Security:    security,
-			Errors: []int{
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusNotFound,
-			},
+	huma.Register(api, requireScope(huma.Operation{
+		OperationID: "getTailnetSettings",
+		Method:      http.MethodGet,
+		Path:        "/api/v2/tailnet/{tailnet}/settings",
+		Summary:     "Get tailnet settings",
+		Tags:        settingsTags,
+		Security:    security,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
 		},
-		scope.FeatureSettingsRead,
-	), func(ctx context.Context, in *getSettingsInput) (*settingsOutput, error) {
+	}, scope.FeatureSettingsRead), func(ctx context.Context, in *getSettingsInput) (*settingsOutput, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
 			return nil, err
@@ -118,13 +115,18 @@ func registerSettings(api huma.API, b Backend) {
 func currentSettings(b Backend) TailnetSettings {
 	cfg := b.Cfg
 
+	certsEnabled := cfg.DNSConfig.Certificates.Enabled
+	if b.State != nil {
+		certsEnabled = b.State.Snapshot().DNS().CertificatesEnabled()
+	}
+
 	return TailnetSettings{
 		// File-mode policy is genuinely externally managed (read-only via API).
 		ACLsExternallyManagedOn: cfg.Policy.Mode == types.PolicyModeFile,
 		DevicesApprovalOn:       b.State.DeviceApproval(),
 		DevicesKeyDurationDays:  int(cfg.Node.Expiry / (24 * time.Hour)),
 		// Tailscale's toggle for node certificates, not headscale's own TLS.
-		HTTPSEnabled:                           cfg.DNSConfig.Certificates.Enabled,
+		HTTPSEnabled:                           certsEnabled,
 		UsersRoleAllowedToJoinExternalTailnets: "none",
 		RouteSelection:                         routeSelectionFailover,
 	}

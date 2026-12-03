@@ -24,10 +24,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/mapper"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -72,12 +75,7 @@ func TestViaGrantHACompat(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(
-				"..",
-				"policy",
-				"v2",
-				"testdata",
-				"grant_results",
-				tc.id+".hujson",
+				"..", "policy", "v2", "testdata", "grant_results", tc.id+".hujson",
 			)
 
 			c, err := testcapture.Read(path)
@@ -107,9 +105,18 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 	require.NoError(t, err, "failed to set policy")
 
 	if changed {
-		changes, err := srv.State().ReloadPolicy()
+		_, err := srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
+	}
+
+	var delayed *delayedInitialPoll
+	if c.TestID == "via-grant-v38" {
+		delayed = &delayedInitialPoll{
+			TB:       t,
+			captured: make(chan struct{}),
+			release:  make(chan struct{}),
+		}
+		defer delayed.unblock()
 	}
 
 	// Create nodes in SaaS node ID order so headscale assigns
@@ -127,13 +134,32 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 			continue
 		}
 
-		clients[name] = servertest.NewClient(
-			t,
-			srv,
-			name,
+		var clientTB testing.TB = t
+		if delayed != nil && name == "ha-b2" {
+			clientTB = delayed
+		}
+
+		options := []servertest.ClientOption{
 			servertest.WithUser(tagUser),
 			servertest.WithTags(topoNode.Tags...),
-		)
+		}
+		if clientTB == delayed {
+			options = append(options, servertest.WithoutInitialMapWait())
+		}
+
+		clients[name] = servertest.NewClient(clientTB, srv, name, options...)
+		if clientTB == delayed {
+			select {
+			case <-delayed.captured:
+				require.Nil(
+					t,
+					clients[name].Netmap(),
+					"the deliberately gated first map has not arrived",
+				)
+			case <-time.After(5 * time.Second):
+				t.Fatal("initial poll did not capture Hostinfo")
+			}
+		}
 	}
 
 	require.NotEmpty(t, clients, "no relevant nodes created")
@@ -163,12 +189,8 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 		})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		require.NoError(
-			t,
-			cl.Direct().SendUpdate(ctx),
-			"route advertisement for %s should succeed",
-			name,
-		)
+		require.NoError(t, cl.Direct().SendUpdate(ctx),
+			"route advertisement for %s should succeed", name)
 
 		cancel()
 
@@ -179,9 +201,14 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 
 		nodeID := findNodeID(t, srv, name)
 
-		_, routeChange, err := srv.State().SetApprovedRoutes(nodeID, approved)
+		_, err := srv.State().SetApprovedRoutes(nodeID, approved)
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
+	}
+
+	if delayed != nil {
+		// Deliver the old streaming request only after the explicit route
+		// updates completed, as concurrent Auto map/update routines can do.
+		delayed.unblock()
 	}
 
 	// Wait for peers.
@@ -214,6 +241,36 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 	}
 
 	saasAddrs := saasAddrsByNode(c, clients)
+
+	if delayed != nil {
+		snap := srv.State().Snapshot()
+		node, ok := snap.GetNode(findNodeID(t, srv, "ha-b2"))
+		require.True(t, ok)
+
+		route := netip.MustParsePrefix("10.55.0.0/16")
+		require.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes())
+		require.Equal(t, []netip.Prefix{route}, node.ApprovedRoutes().AsSlice())
+
+		// A fresh hub rules out cached renders hiding an overwritten input.
+		fresh, err := mapper.NewStream(srv.State().DebugConfig(), mapper.NewHub(), node.ID(), tailcfg.CurrentCapabilityVersion).
+			Initial(snap)
+		require.NoError(t, err)
+		require.Len(t, fresh, 1)
+		require.Len(t, policyv2.FilterChunks{}.ApplyResponse(fresh[0]).Rules(), 2)
+		primary := findNodeID(t, srv, "ha-b1").NodeID()
+		found := false
+
+		for _, peer := range fresh[0].Peers {
+			if peer.ID == primary {
+				found = true
+
+				require.Contains(t, peer.AllowedIPs, route)
+				require.Equal(t, []netip.Prefix{route}, peer.PrimaryRoutes)
+			}
+		}
+
+		require.True(t, found, "HA primary must remain visible")
+	}
 
 	// Compare each viewer's [tailcfg.MapResponse] against golden [netmap.NetworkMap].
 	// Route approvals reach clients asynchronously, so the peer-count wait
@@ -493,38 +550,20 @@ func compareCaptureNetmap(
 	for name, wantPeer := range wantPeers {
 		gotPeer, visible := gotPeers[name]
 		if !visible {
-			t.Errorf(
-				"peer %s: visible in SaaS, missing in headscale (routes=%v)",
-				name,
-				wantPeer.RoutePrefixes,
-			)
+			t.Errorf("peer %s: visible in SaaS, missing in headscale (routes=%v)",
+				name, wantPeer.RoutePrefixes)
 
 			continue
 		}
 
-		assert.Equalf(
-			t,
-			wantPeer.RoutePrefixes,
-			gotPeer.RoutePrefixes,
-			"peer %s: route prefixes in AllowedIPs mismatch",
-			name,
-		)
+		assert.Equalf(t, wantPeer.RoutePrefixes, gotPeer.RoutePrefixes,
+			"peer %s: route prefixes in AllowedIPs mismatch", name)
 
-		assert.Lenf(
-			t,
-			gotPeer.TailscaleIPs,
-			len(wantPeer.TailscaleIPs),
-			"peer %s: Tailscale IP count mismatch",
-			name,
-		)
+		assert.Lenf(t, gotPeer.TailscaleIPs, len(wantPeer.TailscaleIPs),
+			"peer %s: Tailscale IP count mismatch", name)
 
-		assert.ElementsMatchf(
-			t,
-			wantPeer.PrimaryRoutes,
-			gotPeer.PrimaryRoutes,
-			"peer %s: PrimaryRoutes mismatch",
-			name,
-		)
+		assert.ElementsMatchf(t, wantPeer.PrimaryRoutes, gotPeer.PrimaryRoutes,
+			"peer %s: PrimaryRoutes mismatch", name)
 	}
 
 	// Check for extra peers.
@@ -537,13 +576,9 @@ func compareCaptureNetmap(
 	// The triples below drop multiplicity; the count keeps it.
 	if len(want.PacketFilterRules) > 0 {
 		gotLen := nm.PacketFilterRules.Len()
-		assert.Equalf(
-			t,
-			len(want.PacketFilterRules),
-			gotLen,
+		assert.Equalf(t, len(want.PacketFilterRules), gotLen,
 			"PacketFilter rule count mismatch (SaaS=%d, headscale=%d)",
-			len(want.PacketFilterRules),
-			gotLen,
+			len(want.PacketFilterRules), gotLen,
 		)
 	}
 
@@ -566,6 +601,33 @@ type capturePeerSummary struct {
 	TailscaleIPs  []netip.Prefix
 	RoutePrefixes []string
 	PrimaryRoutes []string
+}
+
+// delayedInitialPoll gates Direct.sendMapRequest after it captures Hostinfo
+// and releases its mutex, so a newer non-streaming update can finish first.
+type delayedInitialPoll struct {
+	testing.TB
+
+	captured    chan struct{}
+	release     chan struct{}
+	captureOnce sync.Once
+	releaseOnce sync.Once
+}
+
+func (d *delayedInitialPoll) Logf(format string, args ...any) {
+	// The client renders its lines before logging them.
+	if strings.HasPrefix(fmt.Sprintf(format, args...), "[v1] PollNetMap: stream=true") {
+		d.captureOnce.Do(func() {
+			close(d.captured)
+			<-d.release
+		})
+	}
+
+	d.TB.Logf(format, args...)
+}
+
+func (d *delayedInitialPoll) unblock() {
+	d.releaseOnce.Do(func() { close(d.release) })
 }
 
 // captureNodeOrder returns node names from a [testcapture.Capture]
@@ -690,12 +752,8 @@ func requireSkipCaptures(t *testing.T, skips map[string]string, ids ...string) {
 
 	for k := range skips {
 		id, rest, _ := strings.Cut(k, "/")
-		assert.True(
-			t,
-			slices.Contains(ids, id) && strings.Contains(rest, "/"),
-			"skip entry %q names no replayed capture and step",
-			k,
-		)
+		assert.True(t, slices.Contains(ids, id) && strings.Contains(rest, "/"),
+			"skip entry %q names no replayed capture and step", k)
 	}
 }
 
@@ -937,9 +995,13 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			r.clients[a.Node].Disconnect(t)
 
 			for _, nv := range r.machineNodes(a.Node) {
-				changes, err := r.srv.State().DeleteNode(nv)
-				require.NoError(t, err, "%s: retire %s", step.Name, a.Node)
-				r.srv.App.Change(changes...)
+				require.NoError(
+					t,
+					r.srv.State().DeleteNode(nv),
+					"%s: retire %s",
+					step.Name,
+					a.Node,
+				)
 			}
 
 		case "token":
@@ -1248,9 +1310,8 @@ func (r *stepReplay) setPolicy(t *testing.T, stepName, policy string) {
 	require.NoError(t, err, "%s: policy", stepName)
 
 	if changed {
-		changes, err := r.srv.State().ReloadPolicy()
+		_, err = r.srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		r.srv.App.Change(changes...)
 	}
 }
 
@@ -1372,6 +1433,12 @@ func (r *stepReplay) api(t *testing.T, stepName string, i int, a testcapture.Act
 	case a.Method == http.MethodPost && strings.HasSuffix(a.Path, "/role"):
 		// Headscale has no user roles; a role decides only what the user's
 		// own API key may call, and the replay mints for him directly.
+	case a.Method == http.MethodPost && strings.HasSuffix(a.Path, "/expire"):
+		now := time.Now()
+
+		_, err := r.srv.State().
+			SetNodeExpiry(r.node(t, deviceAlias(t, a.Path)).ID(), &now)
+		require.NoError(t, err, "%s: expire", stepName)
 
 	case strings.HasPrefix(a.Path, "/device/"):
 		path, ok := r.v2Path(a.Path)

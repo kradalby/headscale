@@ -159,6 +159,9 @@ var (
 	ErrNodeAttrTargetUnsupported = errors.New(
 		"nodeAttrs target alias type is not supported",
 	)
+	ErrCapReserved = errors.New(
+		"capabilities under " + selectorCapPrefix + " are reserved for headscale's source capabilities",
+	)
 )
 
 // NextDNSAttrPrefix is the form Tailscale uses for per-node NextDNS profile
@@ -517,18 +520,6 @@ func approvedSubnetRoutes(nodes views.Slice[types.NodeView]) []string {
 	slices.Sort(routes)
 
 	return routes
-}
-
-// approvedSubnetPrefixes is [approvedSubnetRoutes] as prefixes.
-func approvedSubnetPrefixes(nodes views.Slice[types.NodeView]) []netip.Prefix {
-	routes := approvedSubnetRoutes(nodes)
-	prefixes := make([]netip.Prefix, 0, len(routes))
-
-	for _, route := range routes {
-		prefixes = append(prefixes, netip.MustParsePrefix(route))
-	}
-
-	return prefixes
 }
 
 // Username is a string that represents a username, it must contain an @.
@@ -1103,6 +1094,8 @@ func (ag *AutoGroup) resolve(
 	var build netipx.IPSetBuilder
 
 	switch *ag {
+	// An address set like any other, as on SaaS: a subnet router serving a
+	// public prefix takes rules to it.
 	case AutoGroupInternet:
 		return util.TheInternet(), nil
 
@@ -1225,9 +1218,7 @@ func (ve *AliasWithPorts) UnmarshalJSON(b []byte) error {
 			if err != nil {
 				return fmt.Errorf(
 					"dst=%q: port range %q: %w",
-					originalDst,
-					portsPart,
-					err,
+					originalDst, portsPart, err,
 				)
 			}
 
@@ -1923,8 +1914,8 @@ func resolveAutoApprovers(
 				)
 			}
 			// If it does not resolve, that means the autoApprover is not associated with any IP addresses.
-			ips, _ := aa.resolve(p, users, nodes)
-			routes[prefix].AddSet(ips)
+			ips, _ := p.resolveAlias(aa, users, nodes)
+			addResolved(routes[prefix], ips)
 		}
 	}
 
@@ -2371,6 +2362,8 @@ func uniqueDestinations(dsts []AliasWithPorts) []AliasWithPorts {
 // Everything referred to in [ACL]s exists in other
 // entities.
 type Policy struct {
+	aliases aliasCache
+
 	// validated is set if the policy has been validated.
 	// It is not safe to use before it is validated, and
 	// callers using it should panic if not
@@ -3129,6 +3122,12 @@ func (p *Policy) validate() error {
 		// Tailscale requires cap names to be {domain}/{path} (no URL scheme)
 		// and rejects caps in the tailscale.com domain.
 		for capName := range grant.App {
+			if IsSourceCap(string(capName)) {
+				errs = append(errs, fmt.Errorf("%w: app %q", ErrCapReserved, capName))
+
+				continue
+			}
+
 			err := validateCapabilityName(string(capName))
 			if err != nil {
 				errs = append(errs, err)
@@ -3155,8 +3154,7 @@ func (p *Policy) validate() error {
 				if prefix.Bits() == 0 {
 					errs = append(errs, fmt.Errorf(
 						"dst %q: %w",
-						prefix.String(),
-						ErrGrantDefaultRouteCIDR,
+						prefix.String(), ErrGrantDefaultRouteCIDR,
 					))
 
 					break
@@ -3273,10 +3271,7 @@ func (p *Policy) validate() error {
 
 	if dstPorts > maxDstPorts {
 		errs = append(errs, fmt.Errorf(
-			"%w: %d, limit %d",
-			ErrTooManyDstPorts,
-			dstPorts,
-			maxDstPorts,
+			"%w: %d, limit %d", ErrTooManyDstPorts, dstPorts, maxDstPorts,
 		))
 	}
 
@@ -3332,6 +3327,10 @@ func (p *Policy) validate() error {
 		}
 
 		for _, attr := range na.Attrs {
+			if IsSourceCap(string(attr)) {
+				errs = append(errs, fmt.Errorf("%w: nodeAttrs %q", ErrCapReserved, attr))
+			}
+
 			issue, ok := nodeAttrUnsupportedCaps[attr]
 			if ok {
 				errs = append(
@@ -3370,21 +3369,13 @@ func (p *Policy) validate() error {
 				}
 			case *Tag:
 				if _, ok := p.TagOwners[*tagOwner]; !ok {
-					errs = append(errs, fmt.Errorf(
-						"tagOwners[%q]: %q: %w",
-						string(tag),
-						string(*tagOwner),
-						ErrUndefinedTagReference,
-					))
+					errs = append(errs, fmt.Errorf("tagOwners[%q]: %q: %w",
+						string(tag), string(*tagOwner), ErrUndefinedTagReference))
 				}
 			case *Username:
 				if strings.HasPrefix(string(*tagOwner), "user:*@") {
-					errs = append(errs, fmt.Errorf(
-						"tagOwners[%q]: %q: %w",
-						string(tag),
-						string(*tagOwner),
-						ErrTagOwnerUserWildcard,
-					))
+					errs = append(errs, fmt.Errorf("tagOwners[%q]: %q: %w",
+						string(tag), string(*tagOwner), ErrTagOwnerUserWildcard))
 				}
 			}
 		}
@@ -4087,12 +4078,8 @@ func validateSSHTests(pol *Policy, tests []SSHPolicyTest) error {
 			errs = append(errs, testEntryErr("sshTests", i, "", ErrSSHTestEmptySrc))
 		} else if isAddressRange(pol, t.Src) {
 			// Tailscale SaaS refuses a range: a test speaks for one source.
-			errs = append(errs, testEntryErr(
-				"sshTests",
-				i,
-				"",
-				fmt.Errorf("%w %q", ErrSSHTestSrcDisallowedElement, t.Src.String()),
-			))
+			errs = append(errs, testEntryErr("sshTests", i, "",
+				fmt.Errorf("%w %q", ErrSSHTestSrcDisallowedElement, t.Src.String())))
 		}
 
 		if len(t.Dst) == 0 {

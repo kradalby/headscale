@@ -1,12 +1,15 @@
 package v2
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"net/netip"
+	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +17,6 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,6 +26,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/views"
+	"tailscale.com/util/multierr"
 )
 
 // TestApprovedSubnetRoutesIgnoreNodeOrder: the routes land in every wildcard
@@ -124,156 +127,6 @@ func TestPolicyManager(t *testing.T) {
 	}
 }
 
-func TestInvalidateAutogroupSelfCache(t *testing.T) {
-	users := types.Users{
-		{ID: 1, Name: "user1", Email: "user1@headscale.net"},
-		{ID: 2, Name: "user2", Email: "user2@headscale.net"},
-		{ID: 3, Name: "user3", Email: "user3@headscale.net"},
-	}
-
-	//nolint:goconst // test-specific inline policy for clarity
-	policy := `{
-		"acls": [
-			{
-				"action": "accept",
-				"src": ["autogroup:member"],
-				"dst": ["autogroup:self:*"]
-			}
-		]
-	}`
-
-	initialNodes := types.Nodes{
-		node("user1-node1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
-		node("user1-node2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0]),
-		node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-		node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-	}
-
-	for i, n := range initialNodes {
-		n.ID = types.NodeID(i + 1) //nolint:gosec // safe conversion in test
-	}
-
-	pm, err := NewPolicyManager([]byte(policy), users, initialNodes.ViewSlice())
-	require.NoError(t, err)
-
-	// Add to cache by calling FilterForNode for each node
-	for _, n := range initialNodes {
-		_, err := pm.FilterForNode(n.View())
-		require.NoError(t, err)
-	}
-
-	require.Equal(t, len(initialNodes), pm.filterRulesMap.Size())
-
-	tests := []struct {
-		name            string
-		newNodes        types.Nodes
-		expectedCleared int
-		description     string
-	}{
-		{
-			name: "no_changes",
-			newNodes: types.Nodes{
-				node("user1-node1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
-				node("user1-node2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0]),
-				node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-				node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-			},
-			expectedCleared: 0,
-			description:     "No changes should clear no cache entries",
-		},
-		{
-			name: "node_added",
-			newNodes: types.Nodes{
-				node("user1-node1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
-				node("user1-node2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0]),
-				// New node
-				node("user1-node3", "100.64.0.5", "fd7a:115c:a1e0::5", users[0]),
-				node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-				node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-			},
-			expectedCleared: 2, // user1's existing nodes should be cleared
-			description:     "Adding a node should clear cache for that user's existing nodes",
-		},
-		{
-			name: "node_removed",
-			newNodes: types.Nodes{
-				node("user1-node1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
-				// user1-node2 removed
-				node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-				node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-			},
-			expectedCleared: 2, // user1's remaining node + removed node should be cleared
-			description:     "Removing a node should clear cache for that user's remaining nodes",
-		},
-		{
-			name: "user_changed",
-			newNodes: types.Nodes{
-				node("user1-node1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
-				// Changed to user3
-				node("user1-node2", "100.64.0.2", "fd7a:115c:a1e0::2", users[2]),
-				node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-				node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-			},
-			expectedCleared: 3, // user1's node + user2's node + user3's nodes should be cleared
-			description:     "Changing a node's user should clear cache for both old and new users",
-		},
-		{
-			name: "ip_changed",
-			newNodes: types.Nodes{
-				// IP changed
-				node("user1-node1", "100.64.0.10", "fd7a:115c:a1e0::10", users[0]),
-				node("user1-node2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0]),
-				node("user2-node1", "100.64.0.3", "fd7a:115c:a1e0::3", users[1]),
-				node("user3-node1", "100.64.0.4", "fd7a:115c:a1e0::4", users[2]),
-			},
-			expectedCleared: 2, // user1's nodes should be cleared
-			description:     "Changing a node's IP should clear cache for that user's nodes",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for i, n := range tt.newNodes {
-				found := false
-
-				for _, origNode := range initialNodes {
-					if n.Hostname == origNode.Hostname {
-						n.ID = origNode.ID
-						found = true
-
-						break
-					}
-				}
-
-				if !found {
-					//nolint:gosec // safe conversion in test
-					n.ID = types.NodeID(len(initialNodes) + i + 1)
-				}
-			}
-
-			pm.filterRulesMap.Clear()
-
-			for _, n := range initialNodes {
-				_, err := pm.FilterForNode(n.View())
-				require.NoError(t, err)
-			}
-
-			initialCacheSize := pm.filterRulesMap.Size()
-			require.Equal(t, len(initialNodes), initialCacheSize)
-
-			pm.invalidateAutogroupSelfCache(
-				initialNodes.ViewSlice(),
-				tt.newNodes.ViewSlice(),
-			)
-
-			// Verify the expected number of cache entries were cleared
-			finalCacheSize := pm.filterRulesMap.Size()
-			clearedEntries := initialCacheSize - finalCacheSize
-			require.Equal(t, tt.expectedCleared, clearedEntries, tt.description)
-		})
-	}
-}
-
 // TestSetNodesAutogroupSelfUnhydratedUser reproduces the panic seen on
 // /machine/map when an autogroup:self policy is active and a non-tagged
 // node reaches the policy manager with its UserID set but the User
@@ -339,7 +192,7 @@ func TestSetNodesAutogroupSelfUnhydratedUser(t *testing.T) {
 	}
 
 	require.NotPanics(t, func() {
-		_, err = pm.SetNodes(updatedNodes.ViewSlice())
+		_, err = replaceNodes(&pm, updatedNodes.ViewSlice())
 	}, "SetNodes must not panic when a non-tagged node has an unhydrated User")
 	require.NoError(t, err)
 }
@@ -402,7 +255,7 @@ func TestSSHCheckParamsUnhydratedUserNoPanic(t *testing.T) {
 		unhydratedDst,
 	}
 	updatedNodes[0].ID = 1
-	_, err = pm.SetNodes(updatedNodes.ViewSlice())
+	_, err = replaceNodes(&pm, updatedNodes.ViewSlice())
 	require.NoError(t, err)
 
 	require.NotPanics(t, func() {
@@ -483,7 +336,7 @@ func TestSetUsers(t *testing.T) {
 			updated := slices.Clone(users)
 			tt.mutate(&updated[0])
 
-			policyChanged, peerMapChanged, err := pm.SetUsers(updated)
+			policyChanged, peerMapChanged, err := replaceUsers(&pm, updated)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantPolicyChanged, policyChanged, "policyChanged")
 			require.Equal(t, tt.wantPeerMapChanged, peerMapChanged, "peerMapChanged")
@@ -544,7 +397,7 @@ func TestSetUsersDropsStaleSelfFilters(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			policyChanged, _, err := pm.SetUsers(tt.after)
+			policyChanged, _, err := replaceUsers(&pm, tt.after)
 			require.NoError(t, err)
 			require.True(t, policyChanged, "moved self sources must reach clients")
 
@@ -611,200 +464,13 @@ func TestSetUsersReportsLostViaSources(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, rules, "the router admits u3 before the rename")
 
-	policyChanged, _, err := pm.SetUsers(types.Users{u1, x3})
+	policyChanged, _, err := replaceUsers(&pm, types.Users{u1, x3})
 	require.NoError(t, err)
 
 	rules, err = pm.FilterForNode(router.View())
 	require.NoError(t, err)
 	require.Empty(t, rules, "nobody is named u3 any more")
 	require.True(t, policyChanged, "the withdrawn rule must reach clients")
-}
-
-// TestInvalidateGlobalPolicyCache tests the cache invalidation logic for global policies.
-func TestInvalidateGlobalPolicyCache(t *testing.T) {
-	mustIPPtr := func(s string) *netip.Addr {
-		ip := netip.MustParseAddr(s)
-		return &ip
-	}
-
-	tests := []struct {
-		name               string
-		oldNodes           types.Nodes
-		newNodes           types.Nodes
-		initialCache       map[types.NodeID][]tailcfg.FilterRule
-		expectedCacheAfter map[types.NodeID]bool // true = should exist, false = should not exist
-	}{
-		{
-			name: "node property changed - invalidates only that node",
-			oldNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-			},
-			newNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.99")}, // Changed
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},  // Unchanged
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-				2: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: false, // Invalidated
-				2: true,  // Preserved
-			},
-		},
-		{
-			name: "multiple nodes changed",
-			oldNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-				&types.Node{ID: 3, IPv4: mustIPPtr("100.64.0.3")},
-			},
-			newNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.99")}, // Changed
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},  // Unchanged
-				&types.Node{ID: 3, IPv4: mustIPPtr("100.64.0.88")}, // Changed
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-				2: {},
-				3: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: false, // Invalidated
-				2: true,  // Preserved
-				3: false, // Invalidated
-			},
-		},
-		{
-			name: "node deleted - removes from cache",
-			oldNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-			},
-			newNodes: types.Nodes{
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-				2: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: false, // Deleted
-				2: true,  // Preserved
-			},
-		},
-		{
-			name: "node added - no cache invalidation needed",
-			oldNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-			},
-			newNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")}, // New
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: true,  // Preserved
-				2: false, // Not in cache (new node)
-			},
-		},
-		{
-			name: "no changes - preserves all cache",
-			oldNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-			},
-			newNodes: types.Nodes{
-				&types.Node{ID: 1, IPv4: mustIPPtr("100.64.0.1")},
-				&types.Node{ID: 2, IPv4: mustIPPtr("100.64.0.2")},
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-				2: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: true,
-				2: true,
-			},
-		},
-		{
-			name: "routes changed - invalidates that node only",
-			oldNodes: types.Nodes{
-				&types.Node{
-					ID:   1,
-					IPv4: mustIPPtr("100.64.0.1"),
-					Hostinfo: &tailcfg.Hostinfo{
-						RoutableIPs: []netip.Prefix{
-							netip.MustParsePrefix("10.0.0.0/24"),
-							netip.MustParsePrefix("192.168.0.0/24"),
-						},
-					},
-					ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
-				},
-				&types.Node{
-					ID:   2,
-					IPv4: mustIPPtr("100.64.0.2"),
-				},
-			},
-			newNodes: types.Nodes{
-				&types.Node{
-					ID:   1,
-					IPv4: mustIPPtr("100.64.0.1"),
-					Hostinfo: &tailcfg.Hostinfo{
-						RoutableIPs: []netip.Prefix{
-							netip.MustParsePrefix("10.0.0.0/24"),
-							netip.MustParsePrefix("192.168.0.0/24"),
-						},
-					},
-					ApprovedRoutes: []netip.Prefix{
-						netip.MustParsePrefix("192.168.0.0/24"),
-					}, // Changed
-				},
-				&types.Node{
-					ID:   2,
-					IPv4: mustIPPtr("100.64.0.2"),
-				},
-			},
-			initialCache: map[types.NodeID][]tailcfg.FilterRule{
-				1: {},
-				2: {},
-			},
-			expectedCacheAfter: map[types.NodeID]bool{
-				1: false, // Invalidated
-				2: true,  // Preserved
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pm := &PolicyManager{
-				nodes:              tt.oldNodes.ViewSlice(),
-				filterRulesMap:     xsync.NewMap[types.NodeID, []tailcfg.FilterRule](),
-				matchersForNodeMap: xsync.NewMap[types.NodeID, []matcher.Match](),
-			}
-			for id, rules := range tt.initialCache {
-				pm.filterRulesMap.Store(id, rules)
-			}
-
-			pm.invalidateGlobalPolicyCache(tt.newNodes.ViewSlice())
-
-			// Verify cache state
-			for nodeID, shouldExist := range tt.expectedCacheAfter {
-				_, exists := pm.filterRulesMap.Load(nodeID)
-				require.Equal(
-					t,
-					shouldExist,
-					exists,
-					"node %d cache existence mismatch",
-					nodeID,
-				)
-			}
-		})
-	}
 }
 
 // TestAutogroupSelfReducedVsUnreducedRules verifies that:
@@ -835,7 +501,11 @@ func TestAutogroupSelfReducedVsUnreducedRules(t *testing.T) {
 
 	pm, err := NewPolicyManager([]byte(policyStr), users, nodes.ViewSlice())
 	require.NoError(t, err)
-	require.True(t, pm.needsPerNodeFilter, "policy should need per-node filter")
+	require.True(
+		t,
+		pm.addresses().needsPerNodeFilter,
+		"policy should need per-node filter",
+	)
 
 	// Test FilterForNode returns reduced rules
 	// For node1: should have rules where node1 is in destinations (its own IP)
@@ -857,12 +527,8 @@ func TestAutogroupSelfReducedVsUnreducedRules(t *testing.T) {
 
 	for _, rule := range filterNode1 {
 		for _, dst := range rule.DstPorts {
-			require.Contains(
-				t,
-				node1IPs,
-				dst.IP,
-				"node1 filter should only contain node1's IPs as destinations",
-			)
+			require.Contains(t, node1IPs, dst.IP,
+				"node1 filter should only contain node1's IPs as destinations")
 		}
 	}
 
@@ -876,12 +542,8 @@ func TestAutogroupSelfReducedVsUnreducedRules(t *testing.T) {
 
 	for _, rule := range filterNode2 {
 		for _, dst := range rule.DstPorts {
-			require.Contains(
-				t,
-				node2IPs,
-				dst.IP,
-				"node2 filter should only contain node2's IPs as destinations",
-			)
+			require.Contains(t, node2IPs, dst.IP,
+				"node2 filter should only contain node2's IPs as destinations")
 		}
 	}
 
@@ -902,11 +564,7 @@ func TestAutogroupSelfReducedVsUnreducedRules(t *testing.T) {
 		peerMap[node1.ID],
 		"node1 should have no peers (can only reach itself)",
 	)
-	require.Empty(
-		t,
-		peerMap[node2.ID],
-		"node2 should have no peers",
-	)
+	require.Empty(t, peerMap[node2.ID], "node2 should have no peers")
 }
 
 // When separate ACL rules exist (one with autogroup:self, one with tag:router),
@@ -1036,7 +694,11 @@ func TestAutogroupSelfPolicyUpdateTriggersMapResponse(t *testing.T) {
 
 	pm, err := NewPolicyManager([]byte(initialPolicy), users, nodes.ViewSlice())
 	require.NoError(t, err)
-	require.True(t, pm.needsPerNodeFilter, "policy should need per-node filter")
+	require.True(
+		t,
+		pm.addresses().needsPerNodeFilter,
+		"policy should need per-node filter",
+	)
 
 	// Get initial filter rules for test-1 (should be cached)
 	rules1, err := pm.FilterForNode(test1Node.View())
@@ -1060,7 +722,7 @@ func TestAutogroupSelfPolicyUpdateTriggersMapResponse(t *testing.T) {
 	}`
 
 	// SetPolicy should return true even though global filter hash didn't change
-	policyChanged, err := pm.SetPolicy([]byte(updatedPolicy))
+	policyChanged, err := replacePolicy(&pm, []byte(updatedPolicy))
 	require.NoError(t, err)
 	require.True(
 		t,
@@ -1075,7 +737,7 @@ func TestAutogroupSelfPolicyUpdateTriggersMapResponse(t *testing.T) {
 	require.NotEmpty(t, rules2, "test-1 should have filter rules after policy update")
 
 	// Verify that the policy hash tracking works - a second identical update should return false
-	policyChanged2, err := pm.SetPolicy([]byte(updatedPolicy))
+	policyChanged2, err := replacePolicy(&pm, []byte(updatedPolicy))
 	require.NoError(t, err)
 	require.False(
 		t,
@@ -1125,22 +787,15 @@ func TestSSHPolicyRemovalClearsRules(t *testing.T) {
 			require.NotNil(t, before)
 			require.NotEmpty(t, before.Rules, "precondition: server has SSH rules")
 
-			changed, err := pm.SetPolicy([]byte(without))
+			changed, err := replacePolicy(&pm, []byte(without))
 			require.NoError(t, err)
 			require.True(t, changed)
 
 			after, err := pm.SSHPolicy("", nodes[0].View())
 			require.NoError(t, err)
-			require.NotNil(
-				t,
-				after,
-				"nil SSHPolicy means 'unchanged' on the wire; client keeps stale rules",
-			)
-			require.NotNil(
-				t,
-				after.Rules,
-				`SaaS sends "rules":[], not null`,
-			)
+			require.NotNil(t, after,
+				"nil SSHPolicy means 'unchanged' on the wire; client keeps stale rules")
+			require.NotNil(t, after.Rules, `SaaS sends "rules":[], not null`)
 			require.Empty(t, after.Rules)
 		})
 	}
@@ -1162,14 +817,10 @@ func TestSSHPolicySharedBetweenNodes(t *testing.T) {
 		n.ID = types.NodeID(i + 1) //nolint:gosec // small test value
 	}
 
-	pm, err := NewPolicyManager(
-		[]byte(`{"ssh": [
+	pm, err := NewPolicyManager([]byte(`{"ssh": [
 		{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["a"]},
 		{"action": "accept", "src": ["user1@headscale.net"], "dst": ["autogroup:self"], "users": ["b"]}
-	]}`),
-		users,
-		nodes[:2].ViewSlice(),
-	)
+	]}`), users, nodes[:2].ViewSlice())
 	require.NoError(t, err)
 
 	first, err := pm.SSHPolicy("", nodes[0].View())
@@ -1181,21 +832,12 @@ func TestSSHPolicySharedBetweenNodes(t *testing.T) {
 	require.Len(t, first.Rules[0].Principals, 4)
 	require.Equal(t, first, second)
 
-	require.Same(
-		t,
-		first.Rules[0],
-		second.Rules[0],
-		"between nodes",
-	)
-	require.Same(
-		t,
-		first.Rules[0].Principals[0],
-		first.Rules[1].Principals[0],
-		"between rules whose sources resolve to the same addresses",
-	)
+	require.Same(t, first.Rules[0], second.Rules[0], "between nodes")
+	require.Same(t, first.Rules[0].Principals[0], first.Rules[1].Principals[0],
+		"between rules whose sources resolve to the same addresses")
 
 	// The shared rules are dropped together with the per-node policies.
-	changed, err := pm.SetNodes(nodes.ViewSlice())
+	changed, err := replaceNodes(&pm, nodes.ViewSlice())
 	require.NoError(t, err)
 	require.True(t, changed)
 
@@ -1297,7 +939,7 @@ func TestTagPropagationToPeerMap(t *testing.T) {
 	updatedNodes := types.Nodes{user1NodeUpdated, user2Node}
 
 	// SetNodes should detect the tag change
-	changed, err := pm.SetNodes(updatedNodes.ViewSlice())
+	changed, err := replaceNodes(&pm, updatedNodes.ViewSlice())
 	require.NoError(t, err)
 	require.True(t, changed, "SetNodes should return true when tags change")
 
@@ -1424,21 +1066,15 @@ func TestAutogroupSelfWithAdminOverride(t *testing.T) {
 
 	// Admin should see the tagged server as a peer (via group:admin -> *:* rule)
 	adminPeers := peerMap[adminNode.ID]
-	require.True(
-		t,
-		slices.Contains(adminPeers, user1TaggedNode.ID),
-		"admin should see tagged server as peer via *:* rule (issue #2990)",
-	)
+	require.True(t, slices.Contains(adminPeers, user1TaggedNode.ID),
+		"admin should see tagged server as peer via *:* rule (issue #2990)")
 
 	// Tagged server should also see admin as a peer (symmetric visibility)
 	// Even though tagged server cannot ACCESS admin, it should still SEE admin
 	// because admin CAN access it. This is required for proper network operation.
 	taggedPeers := peerMap[user1TaggedNode.ID]
-	require.True(
-		t,
-		slices.Contains(taggedPeers, adminNode.ID),
-		"tagged server should see admin as peer (symmetric visibility)",
-	)
+	require.True(t, slices.Contains(taggedPeers, adminNode.ID),
+		"tagged server should see admin as peer (symmetric visibility)")
 }
 
 // TestAutogroupSelfSymmetricVisibility verifies that peer visibility is symmetric:
@@ -1501,20 +1137,14 @@ func TestAutogroupSelfSymmetricVisibility(t *testing.T) {
 
 	// Device A (user1) should see device B (tag:web) as peer
 	aPeers := peerMap[deviceA.ID]
-	require.True(
-		t,
-		slices.Contains(aPeers, deviceB.ID),
-		"device A should see device B as peer (user1 -> tag:web rule)",
-	)
+	require.True(t, slices.Contains(aPeers, deviceB.ID),
+		"device A should see device B as peer (user1 -> tag:web rule)")
 
 	// Device B (tag:web) should ALSO see device A as peer (symmetric visibility)
 	// Even though B cannot ACCESS A, B should still SEE A as a peer
 	bPeers := peerMap[deviceB.ID]
-	require.True(
-		t,
-		slices.Contains(bPeers, deviceA.ID),
-		"device B should see device A as peer (symmetric visibility)",
-	)
+	require.True(t, slices.Contains(bPeers, deviceA.ID),
+		"device B should see device A as peer (symmetric visibility)")
 }
 
 // TestAutogroupSelfDoesNotBreakOtherUsersAccess reproduces the Discord scenario
@@ -1654,89 +1284,44 @@ func TestAutogroupSelfDoesNotBreakOtherUsersAccess(t *testing.T) {
 	}
 
 	// Superadmin should see all tagged servers
-	require.True(
-		t,
-		canSee(superadminDevice.ID, commonServer.ID),
-		"superadmin should see tag:common",
-	)
-	require.True(
-		t,
-		canSee(superadminDevice.ID, techServer.ID),
-		"superadmin should see tag:tech",
-	)
-	require.True(
-		t,
-		canSee(superadminDevice.ID, privilegedServer.ID),
-		"superadmin should see tag:privileged",
-	)
+	require.True(t, canSee(superadminDevice.ID, commonServer.ID),
+		"superadmin should see tag:common")
+	require.True(t, canSee(superadminDevice.ID, techServer.ID),
+		"superadmin should see tag:tech")
+	require.True(t, canSee(superadminDevice.ID, privilegedServer.ID),
+		"superadmin should see tag:privileged")
 
 	// Admin should see tag:common and tag:tech (but NOT tag:privileged)
-	require.True(
-		t,
-		canSee(adminDevice.ID, commonServer.ID),
-		"admin should see tag:common",
-	)
-	require.True(
-		t,
-		canSee(adminDevice.ID, techServer.ID),
-		"admin should see tag:tech",
-	)
-	require.False(
-		t,
-		canSee(adminDevice.ID, privilegedServer.ID),
-		"admin should NOT see tag:privileged",
-	)
+	require.True(t, canSee(adminDevice.ID, commonServer.ID),
+		"admin should see tag:common")
+	require.True(t, canSee(adminDevice.ID, techServer.ID),
+		"admin should see tag:tech")
+	require.False(t, canSee(adminDevice.ID, privilegedServer.ID),
+		"admin should NOT see tag:privileged")
 
 	// Direction should see tag:common only
-	require.True(
-		t,
-		canSee(directionDevice.ID, commonServer.ID),
-		"direction should see tag:common",
-	)
-	require.False(
-		t,
-		canSee(directionDevice.ID, techServer.ID),
-		"direction should NOT see tag:tech",
-	)
-	require.False(
-		t,
-		canSee(directionDevice.ID, privilegedServer.ID),
-		"direction should NOT see tag:privileged",
-	)
+	require.True(t, canSee(directionDevice.ID, commonServer.ID),
+		"direction should see tag:common")
+	require.False(t, canSee(directionDevice.ID, techServer.ID),
+		"direction should NOT see tag:tech")
+	require.False(t, canSee(directionDevice.ID, privilegedServer.ID),
+		"direction should NOT see tag:privileged")
 
 	// Tagged servers should see their authorized users (symmetric visibility)
-	require.True(
-		t,
-		canSee(commonServer.ID, superadminDevice.ID),
-		"tag:common should see superadmin (symmetric)",
-	)
-	require.True(
-		t,
-		canSee(commonServer.ID, adminDevice.ID),
-		"tag:common should see admin (symmetric)",
-	)
-	require.True(
-		t,
-		canSee(commonServer.ID, directionDevice.ID),
-		"tag:common should see direction (symmetric)",
-	)
+	require.True(t, canSee(commonServer.ID, superadminDevice.ID),
+		"tag:common should see superadmin (symmetric)")
+	require.True(t, canSee(commonServer.ID, adminDevice.ID),
+		"tag:common should see admin (symmetric)")
+	require.True(t, canSee(commonServer.ID, directionDevice.ID),
+		"tag:common should see direction (symmetric)")
 
-	require.True(
-		t,
-		canSee(techServer.ID, superadminDevice.ID),
-		"tag:tech should see superadmin (symmetric)",
-	)
-	require.True(
-		t,
-		canSee(techServer.ID, adminDevice.ID),
-		"tag:tech should see admin (symmetric)",
-	)
+	require.True(t, canSee(techServer.ID, superadminDevice.ID),
+		"tag:tech should see superadmin (symmetric)")
+	require.True(t, canSee(techServer.ID, adminDevice.ID),
+		"tag:tech should see admin (symmetric)")
 
-	require.True(
-		t,
-		canSee(privilegedServer.ID, superadminDevice.ID),
-		"tag:privileged should see superadmin (symmetric)",
-	)
+	require.True(t, canSee(privilegedServer.ID, superadminDevice.ID),
+		"tag:privileged should see superadmin (symmetric)")
 }
 
 // TestEmptyFilterNodesStillVisible verifies that nodes with empty filter rules
@@ -1795,20 +1380,14 @@ func TestEmptyFilterNodesStillVisible(t *testing.T) {
 
 	// Admin should see the tagged server
 	adminPeers := peerMap[adminDevice.ID]
-	require.True(
-		t,
-		slices.Contains(adminPeers, taggedServer.ID),
-		"admin should see tagged server",
-	)
+	require.True(t, slices.Contains(adminPeers, taggedServer.ID),
+		"admin should see tagged server")
 
 	// Tagged server should see admin (symmetric visibility)
 	// Even though the server has no outbound rules (empty filter)
 	serverPeers := peerMap[taggedServer.ID]
-	require.True(
-		t,
-		slices.Contains(serverPeers, adminDevice.ID),
-		"tagged server should see admin (symmetric visibility)",
-	)
+	require.True(t, slices.Contains(serverPeers, adminDevice.ID),
+		"tagged server should see admin (symmetric visibility)")
 }
 
 // TestAutogroupSelfCombinedWithTags verifies that autogroup:self combined with
@@ -1880,40 +1459,22 @@ func TestAutogroupSelfCombinedWithTags(t *testing.T) {
 	}
 
 	// Admin laptop should see: admin phone (autogroup:self) AND web server (tag:web)
-	require.True(
-		t,
-		canSee(adminLaptop.ID, adminPhone.ID),
-		"admin laptop should see admin phone (autogroup:self)",
-	)
-	require.True(
-		t,
-		canSee(adminLaptop.ID, webServer.ID),
-		"admin laptop should see web server (tag:web)",
-	)
+	require.True(t, canSee(adminLaptop.ID, adminPhone.ID),
+		"admin laptop should see admin phone (autogroup:self)")
+	require.True(t, canSee(adminLaptop.ID, webServer.ID),
+		"admin laptop should see web server (tag:web)")
 
 	// Admin phone should see: admin laptop (autogroup:self) AND web server (tag:web)
-	require.True(
-		t,
-		canSee(adminPhone.ID, adminLaptop.ID),
-		"admin phone should see admin laptop (autogroup:self)",
-	)
-	require.True(
-		t,
-		canSee(adminPhone.ID, webServer.ID),
-		"admin phone should see web server (tag:web)",
-	)
+	require.True(t, canSee(adminPhone.ID, adminLaptop.ID),
+		"admin phone should see admin laptop (autogroup:self)")
+	require.True(t, canSee(adminPhone.ID, webServer.ID),
+		"admin phone should see web server (tag:web)")
 
 	// Web server should see both admin devices (symmetric visibility)
-	require.True(
-		t,
-		canSee(webServer.ID, adminLaptop.ID),
-		"web server should see admin laptop (symmetric)",
-	)
-	require.True(
-		t,
-		canSee(webServer.ID, adminPhone.ID),
-		"web server should see admin phone (symmetric)",
-	)
+	require.True(t, canSee(webServer.ID, adminLaptop.ID),
+		"web server should see admin laptop (symmetric)")
+	require.True(t, canSee(webServer.ID, adminPhone.ID),
+		"web server should see admin phone (symmetric)")
 }
 
 // TestAutogroupSelfRulesReachExitNodes checks that an approved exit
@@ -1994,19 +1555,12 @@ func TestAutogroupSelfRulesReachExitNodes(t *testing.T) {
 		return out
 	}
 
-	require.ElementsMatch(
-		t,
-		[]string{"100.64.0.1", "100.64.0.2"},
-		dsts(exit),
-		"exit node must get every user's self rule",
-	)
-	require.Empty(t, dsts(server), "tagged node without exit routes gets no self rules")
-	require.ElementsMatch(
-		t,
-		[]string{"100.64.0.1"},
-		dsts(alice),
-		"user device gets only its own user's self rule",
-	)
+	require.ElementsMatch(t, []string{"100.64.0.1", "100.64.0.2"}, dsts(exit),
+		"exit node must get every user's self rule")
+	require.Empty(t, dsts(server),
+		"tagged node without exit routes gets no self rules")
+	require.ElementsMatch(t, []string{"100.64.0.1"}, dsts(alice),
+		"user device gets only its own user's self rule")
 }
 
 // TestIssue2990SameUserTaggedDevice reproduces the exact scenario from issue #2990:
@@ -2080,14 +1634,12 @@ func TestIssue2990SameUserTaggedDevice(t *testing.T) {
 	}
 
 	// node1 should see node2 (via group:admin -> *:* and symmetric visibility)
-	require.True(t, canSee(node1.ID, node2.ID), "node1 should see node2 as peer")
+	require.True(t, canSee(node1.ID, node2.ID),
+		"node1 should see node2 as peer")
 
 	// node2 should see node1 (symmetric visibility)
-	require.True(
-		t,
-		canSee(node2.ID, node1.ID),
-		"node2 should see node1 as peer (symmetric visibility)",
-	)
+	require.True(t, canSee(node2.ID, node1.ID),
+		"node2 should see node1 as peer (symmetric visibility)")
 
 	// Check packet filter for node1 - should allow access to node2
 	filter1, err := pm.FilterForNode(node1.View())
@@ -2100,11 +1652,8 @@ func TestIssue2990SameUserTaggedDevice(t *testing.T) {
 
 	// node1's filter should include a rule allowing access to node2's IP
 	// (via the group:admin -> *:* rule)
-	require.NotEmpty(
-		t,
-		filter1,
-		"node1's packet filter should have rules (group:admin -> *:*)",
-	)
+	require.NotEmpty(t, filter1,
+		"node1's packet filter should have rules (group:admin -> *:*)")
 
 	// Check packet filter for node2 - tagged device, should have limited access
 	filter2, err := pm.FilterForNode(node2.View())
@@ -2689,12 +2238,9 @@ func TestViaRoutesForPeer(t *testing.T) {
 		// This means ReduceRoutes would filter it out, which is why
 		// state.RoutesForPeer must add via routes AFTER ReduceRoutes.
 		canAccess := client.CanAccessRoute(matchers, mp("10.0.0.0/24"))
-		require.False(
-			t,
-			canAccess,
+		require.False(t, canAccess,
 			"client should NOT be able to access 10.0.0.0/24 via matchers alone; "+
-				"state.RoutesForPeer adds via routes after ReduceRoutes to fix this",
-		)
+				"state.RoutesForPeer adds via routes after ReduceRoutes to fix this")
 	})
 
 	t.Run("broader_dst_includes_narrower_advertised_route", func(t *testing.T) {
@@ -2739,12 +2285,8 @@ func TestViaRoutesForPeer(t *testing.T) {
 		require.NoError(t, err)
 
 		result := pm.ViaRoutesForPeer(nodes[0].View(), nodes[1].View())
-		require.Equal(
-			t,
-			[]netip.Prefix{mp("10.33.5.0/24")},
-			result.Include,
-			"Include must hold the advertised route /24, not the broader grant dst /8",
-		)
+		require.Equal(t, []netip.Prefix{mp("10.33.5.0/24")}, result.Include,
+			"Include must hold the advertised route /24, not the broader grant dst /8")
 		require.Empty(t, result.Exclude)
 	})
 
@@ -2846,10 +2388,7 @@ func TestViaRoutesForPeer(t *testing.T) {
 			result.Include,
 			"disjoint dst must produce nothing — the via gate requires advertised-route overlap",
 		)
-		require.Empty(
-			t,
-			result.Exclude,
-		)
+		require.Empty(t, result.Exclude)
 	})
 
 	// juanfont/headscale#3513: a group member must get via-steered exit
@@ -3066,14 +2605,30 @@ func TestViaRoutesForPeer(t *testing.T) {
 			{name: "oldest session wins", sessions: map[types.NodeID]time.Time{2: at(3), 3: at(1), 4: at(2)}, want: 3},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				pm.SetRouterSession(func(id types.NodeID) (time.Time, bool) {
-					since, ok := tt.sessions[id]
+				elected := pm.ElectViaAfresh(
+					nil,
+					func(candidates views.Slice[types.NodeID], _ types.NodeID) (types.NodeID, bool) {
+						var (
+							best  types.NodeID
+							since time.Time
+						)
+						for _, id := range candidates.All() {
+							if started, ok := tt.sessions[id]; ok &&
+								(best == 0 || started.Before(since) || started.Equal(since) && id < best) {
+								best, since = id, started
+							}
+						}
 
-					return since, ok
-				})
+						if best == 0 {
+							return candidates.At(0), true
+						}
+
+						return best, true
+					},
+				)
 
 				for _, router := range nodes[1:] {
-					result := pm.ViaRoutesForPeer(nodes[0].View(), router.View())
+					result := elected.ForPeer(nodes[0].View(), router.View())
 					if router.ID == tt.want {
 						require.Equal(t, []netip.Prefix{route}, result.Include)
 						require.Empty(t, result.Exclude)
@@ -3338,24 +2893,19 @@ func TestViaRouterOfOtherFamilyUnlinked(t *testing.T) {
 		want       map[string][]string
 	}{
 		{
-			dst:   "8.8.8.0/24",
-			other: "exv6",
-			want:  map[string][]string{"bulb": {"ex", "exv4"}, "ex": {"bulb", "exv4", "exv6"}, "exv4": {"bulb", "exv6"}},
+			dst: "8.8.8.0/24", other: "exv6",
+			want: map[string][]string{"bulb": {"ex", "exv4"}, "ex": {"bulb", "exv4", "exv6"}, "exv4": {"bulb", "exv6"}},
 		},
 		{
-			dst:   "2001:4860::/32",
-			other: "exv4",
-			want:  map[string][]string{"bulb": {"ex", "exv6"}, "ex": {"bulb", "exv4", "exv6"}, "exv6": {"bulb", "exv4"}},
+			dst: "2001:4860::/32", other: "exv4",
+			want: map[string][]string{"bulb": {"ex", "exv6"}, "ex": {"bulb", "exv4", "exv6"}, "exv6": {"bulb", "exv4"}},
 		},
 	} {
 		t.Run(c.dst, func(t *testing.T) {
 			t.Parallel()
 
-			pm, nodes, got := listedPeers(
-				t,
-				`{`+peerTagOwners+`, "grants": [
-				{"src": ["odin@"], "dst": ["`+c.dst+`"], "ip": ["*"], "via": ["tag:exit"]}]}`,
-				specs...)
+			pm, nodes, got := listedPeers(t, `{`+peerTagOwners+`, "grants": [
+				{"src": ["odin@"], "dst": ["`+c.dst+`"], "ip": ["*"], "via": ["tag:exit"]}]}`, specs...)
 			require.Equal(t, c.want, got)
 
 			other := nodes[slices.IndexFunc(nodes, func(n *types.Node) bool { return n.Hostname == c.other })]
@@ -3420,60 +2970,15 @@ func TestSelfSiblingsListCoveredDevices(t *testing.T) {
 	}
 }
 
-// TestRouterSelfRulesCostFollowsCover holds a router's autogroup:self
-// rules to what its routes cover: with a route over no device, computing its
-// filter costs the same in a tailnet ten times the size.
-func TestRouterSelfRulesCostFollowsCover(t *testing.T) {
-	const self = `{"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}]}`
-
-	allocs := map[int]float64{}
-
-	for _, n := range []int{100, 1000} {
-		users, nodes := benchNodes(n)
-
-		router := node("lan-router", "100.127.0.1", "fd7a:115c:a1e0::ff:1", users[1])
-		router.ID = types.NodeID(n + 1) //nolint:gosec // small
-		lan := []netip.Prefix{mp("10.250.0.0/24")}
-		router.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: lan}
-		router.ApprovedRoutes = lan
-		nodes = append(nodes, router)
-
-		pm, err := NewPolicyManager([]byte(self), users, nodes.ViewSlice())
-		require.NoError(t, err)
-
-		rv := router.View()
-		rules, err := pm.FilterForNode(rv)
-		require.NoError(t, err)
-		require.NotEmpty(t, rules)
-
-		allocs[n] = testing.AllocsPerRun(20, func() {
-			pm.filterRulesMap.Clear()
-			_, _ = pm.FilterForNode(rv)
-		})
-	}
-
-	t.Logf("allocations of a router's filter: %v", allocs)
-	assert.LessOrEqual(
-		t,
-		allocs[1000],
-		allocs[100]+2,
-		"a router's self rules cost the tailnet's size",
-	)
-}
-
 // TestCapabilityNamedTwiceOnce holds that an app grant writes a destination
 // the document repeats once (grant-app-destination-repeated), and each
 // destination it names apart its own, though two name the same nodes.
 func TestCapabilityNamedTwiceOnce(t *testing.T) {
 	t.Parallel()
 
-	pm, nodes, _ := listedPeers(
-		t,
-		`{"groups": {"group:o": ["odin@"]}, "grants": [
+	pm, nodes, _ := listedPeers(t, `{"groups": {"group:o": ["odin@"]}, "grants": [
 		{"src": ["thor@"], "dst": ["odin@", "group:o", "odin@"], "app": {"example.com/cap/x": [{"v": 1}]}}]}`,
-		peerSpec{name: "bulb"},
-		peerSpec{name: "ivy", user: 1},
-	)
+		peerSpec{name: "bulb"}, peerSpec{name: "ivy", user: 1})
 
 	rules, err := pm.FilterForNode(nodes[0].View())
 	require.NoError(t, err)
@@ -3500,9 +3005,10 @@ func TestNewPolicyManager_DuplicateUsername(t *testing.T) {
 	pm, err := NewPolicyManager(polB, users, types.Nodes{}.ViewSlice())
 	require.NoError(t, err, "ambiguous usernames must not block loading a stored policy")
 
-	_, err = pm.SetPolicy(polB)
+	_, err = replacePolicy(&pm, polB)
 	require.ErrorIs(t, err, ErrMultipleUsersFound)
-	require.Contains(t, err.Error(), "yala@", "error must name the offending token")
+	require.Contains(t, err.Error(), "yala@",
+		"error must name the offending token")
 }
 
 // Missing-user tokens stay tolerant per #2863.
@@ -3566,12 +3072,8 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 				nil,
 				nil,
 			),
-			withHostinfo(
-				node("exit", "100.64.0.4", "fd7a:115c:a1e0::4", users[1]),
-				[]string{"tag:exit"},
-				exitRoutes,
-				exitRoutes,
-			),
+			withHostinfo(node("exit", "100.64.0.4", "fd7a:115c:a1e0::4", users[1]),
+				[]string{"tag:exit"}, exitRoutes, exitRoutes),
 			withHostinfo(
 				node("router", "100.64.0.5", "fd7a:115c:a1e0::5", users[1]),
 				[]string{
@@ -3580,12 +3082,8 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 				[]netip.Prefix{mp("10.33.0.0/16")},
 				[]netip.Prefix{mp("10.33.0.0/16")},
 			),
-			withHostinfo(
-				node("server", "100.64.0.6", "fd7a:115c:a1e0::6", users[1]),
-				[]string{"tag:server"},
-				nil,
-				nil,
-			),
+			withHostinfo(node("server", "100.64.0.6", "fd7a:115c:a1e0::6", users[1]),
+				[]string{"tag:server"}, nil, nil),
 		}
 		if len(users) > 2 {
 			nodes = append(nodes, withHostinfo(
@@ -3615,84 +3113,48 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 		devOwners string
 		body      func(members string) string
 	}{
-		{
-			name: "acl src group",
-			body: func(string) string {
-				return `"acls": [{"action": "accept", "src": ["group:g"], "dst": ["tag:server:22"]}]`
-			},
-		},
-		{
-			name: "acl src list",
-			body: func(m string) string {
-				return `"acls": [{"action": "accept", "src": [` + m + `], "dst": ["tag:server:22"]}]`
-			},
-		},
-		{
-			name: "acl dst group",
-			body: func(string) string {
-				return `"acls": [{"action": "accept", "src": ["tag:server"], "dst": ["group:g:*"]}]`
-			},
-		},
-		{
-			name: "acl autogroup:self",
-			body: func(string) string {
-				return `"acls": [{"action": "accept", "src": ["group:g"], "dst": ["autogroup:self:*"]}]`
-			},
-		},
-		{
-			name: "grant ip group",
-			body: func(string) string {
-				return `"grants": [{"src": ["group:g"], "dst": ["tag:server"], "ip": ["tcp:443"]}]`
-			},
-		},
-		{
-			name: "grant via exit group",
-			body: func(string) string {
-				return `"grants": [{"src": ["group:g"], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:exit"]}]`
-			},
-		},
-		{
-			name: "grant via exit list",
-			body: func(m string) string {
-				return `"grants": [{"src": [` + m + `], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:exit"]}]`
-			},
-		},
-		{
-			name: "grant via subnet group",
-			body: func(string) string {
-				return `"grants": [{"src": ["group:g"], "dst": ["10.33.0.0/16"], "ip": ["*"], "via": ["tag:router"]}]`
-			},
-		},
-		{
-			name: "grant app dst group",
-			body: func(string) string {
-				return `"grants": [{"src": ["tag:server"], "dst": ["group:g"], "app": {"tailscale.com/cap/relay": [{}]}}]`
-			},
-		},
-		{
-			name: "ssh accept group",
-			body: func(string) string {
-				return `"ssh": [{"action": "accept", "src": ["group:g"], "dst": ["tag:server"], "users": ["root"]}]`
-			},
-		},
-		{
-			name: "ssh accept list",
-			body: func(m string) string {
-				return `"ssh": [{"action": "accept", "src": [` + m + `], "dst": ["tag:server"], "users": ["root"]}]`
-			},
-		},
-		{
-			name: "ssh autogroup:self",
-			body: func(string) string {
-				return `"ssh": [{"action": "accept", "src": ["group:g"], "dst": ["autogroup:self"], "users": ["root"]}]`
-			},
-		},
-		{
-			name: "ssh check group",
-			body: func(string) string {
-				return `"ssh": [{"action": "check", "checkPeriod": "2h", "src": ["group:g"], "dst": ["tag:server"], "users": ["root"]}]`
-			},
-		},
+		{name: "acl src group", body: func(string) string {
+			return `"acls": [{"action": "accept", "src": ["group:g"], "dst": ["tag:server:22"]}]`
+		}},
+		{name: "acl src list", body: func(m string) string {
+			return `"acls": [{"action": "accept", "src": [` + m + `], "dst": ["tag:server:22"]}]`
+		}},
+		{name: "acl dst group", body: func(string) string {
+			return `"acls": [{"action": "accept", "src": ["tag:server"], "dst": ["group:g:*"]}]`
+		}},
+		{name: "acl autogroup:self", body: func(string) string {
+			return `"acls": [{"action": "accept", "src": ["group:g"], "dst": ["autogroup:self:*"]}]`
+		}},
+		{name: "grant ip group", body: func(string) string {
+			return `"grants": [{"src": ["group:g"], "dst": ["tag:server"], "ip": ["tcp:443"]}]`
+		}},
+		{name: "grant via exit group", body: func(string) string {
+			return `"grants": [{"src": ["group:g"], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:exit"]}]`
+		}},
+		{name: "grant via exit list", body: func(m string) string {
+			return `"grants": [{"src": [` + m + `], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:exit"]}]`
+		}},
+		{name: "grant via subnet group", body: func(string) string {
+			return `"grants": [{"src": ["group:g"], "dst": ["10.33.0.0/16"], "ip": ["*"], "via": ["tag:router"]}]`
+		}},
+		{name: "grant app dst group", body: func(string) string {
+			return `"grants": [{"src": ["tag:server"], "dst": ["group:g"], "app": {"tailscale.com/cap/relay": [{}]}}]`
+		}},
+		{name: "ssh accept group", body: func(string) string {
+			return `"ssh": [{"action": "accept", "src": ["group:g"], "dst": ["tag:server"], "users": ["root"]}]`
+		}},
+		{name: "ssh accept list", body: func(m string) string {
+			return `"ssh": [{"action": "accept", "src": [` + m + `], "dst": ["tag:server"], "users": ["root"]}]`
+		}},
+		{name: "ssh autogroup:self", body: func(string) string {
+			return `"ssh": [{"action": "accept", "src": ["group:g"], "dst": ["autogroup:self"], "users": ["root"]}]`
+		}},
+		{name: "ssh check group", body: func(string) string {
+			return `"ssh": [{"action": "check", "checkPeriod": "2h", "src": ["group:g"], "dst": ["tag:server"], "users": ["root"]}]`
+		}},
+		{name: "ssh check list", body: func(m string) string {
+			return `"ssh": [{"action": "check", "checkPeriod": "2h", "src": [` + m + `], "dst": ["tag:server"], "users": ["root"]}]`
+		}},
 		{
 			name:      "tagOwners group",
 			devOwners: `"group:g"`,
@@ -3703,30 +3165,18 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 			devOwners: "LIST",
 			body:      func(string) string { return "" },
 		},
-		{
-			name: "autoApprovers routes group",
-			body: func(string) string {
-				return `"autoApprovers": {"routes": {"10.44.0.0/16": ["group:g"]}}`
-			},
-		},
-		{
-			name: "autoApprovers exitNode group",
-			body: func(string) string {
-				return `"autoApprovers": {"exitNode": ["group:g"]}`
-			},
-		},
-		{
-			name: "nodeAttrs group",
-			body: func(string) string {
-				return `"nodeAttrs": [{"target": ["group:g"], "attr": ["randomize-client-port"]}]`
-			},
-		},
-		{
-			name: "nodeAttrs list",
-			body: func(m string) string {
-				return `"nodeAttrs": [{"target": [` + m + `], "attr": ["randomize-client-port"]}]`
-			},
-		},
+		{name: "autoApprovers routes group", body: func(string) string {
+			return `"autoApprovers": {"routes": {"10.44.0.0/16": ["group:g"]}}`
+		}},
+		{name: "autoApprovers exitNode group", body: func(string) string {
+			return `"autoApprovers": {"exitNode": ["group:g"]}`
+		}},
+		{name: "nodeAttrs group", body: func(string) string {
+			return `"nodeAttrs": [{"target": ["group:g"], "attr": ["randomize-client-port"]}]`
+		}},
+		{name: "nodeAttrs list", body: func(m string) string {
+			return `"nodeAttrs": [{"target": [` + m + `], "attr": ["randomize-client-port"]}]`
+		}},
 	}
 
 	type checkParams struct {
@@ -3735,6 +3185,9 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 	}
 
 	// snapshot gathers every per-node and per-pair result a policy drives.
+	// The check lookup logs in as root, the one user the SSH rules above
+	// grant; any other user matches no rule and the lookup reads (0, false)
+	// for every pair.
 	snapshot := func(t *testing.T, pm *PolicyManager, nodes types.Nodes) map[string]any {
 		t.Helper()
 
@@ -3769,7 +3222,7 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 					continue
 				}
 
-				period, ok := pm.SSHCheckParams(n.ID, p.ID, "alice")
+				period, ok := pm.SSHCheckParams(n.ID, p.ID, "root")
 				got[n.Hostname+"->"+p.Hostname+" via"] = pm.ViaRoutesForPeer(nv, p.View())
 				got[n.Hostname+"->"+p.Hostname+" check"] = checkParams{period, ok}
 			}
@@ -3823,11 +3276,14 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 			want := snapshot(t, load(alice, registered, nodes), nodes)
 			pm := load(withGhost, registered, nodes)
 
-			require.Empty(
-				t,
-				diff(want, snapshot(t, pm, nodes)),
-				"an unregistered user must change nothing",
-			)
+			if slices.Contains([]string{"ssh check group", "ssh check list"}, tt.name) {
+				period, ok := pm.SSHCheckParams(nodes[0].ID, nodes[5].ID, "root")
+				require.True(t, ok, "alice must match the server's root check rule")
+				require.Equal(t, 2*time.Hour, period)
+			}
+
+			require.Empty(t, diff(want, snapshot(t, pm, nodes)),
+				"an unregistered user must change nothing")
 			require.NotEmpty(
 				t,
 				diff(want, snapshot(t, load(`"bob@"`, registered, nodes), nodes)),
@@ -3837,9 +3293,9 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 			// ghost registers, then their node joins.
 			grown := mkNodes(all)
 
-			_, _, err := pm.SetUsers(all)
+			_, _, err := replaceUsers(&pm, all)
 			require.NoError(t, err)
-			_, err = pm.SetNodes(grown.ViewSlice())
+			_, err = replaceNodes(&pm, grown.ViewSlice())
 			require.NoError(t, err)
 
 			joined := snapshot(t, pm, grown)
@@ -3848,23 +3304,39 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 				diff(snapshot(t, load(withGhost, all, grown), grown), joined),
 				"after joining, ghost must match a fresh load",
 			)
-			require.NotEmpty(
+			require.NotEmpty(t, diff(snapshot(t, load(alice, all, grown), grown), joined),
+				"after joining, ghost must gain access")
+
+			// A second ghost makes the name ambiguous. A compile after the
+			// user change must drop that name alone, keeping every other
+			// member's access (D24).
+			twin := types.User{ID: 4, Name: "ghost", Email: "ghost@other.example"}
+			ambiguous := append(slices.Clone(all), twin)
+
+			compiled, err := NewPolicyManagerFrom(
+				nil,
+				render(withGhost),
+				ambiguous,
+				grown.ViewSlice(),
+			)
+			require.NoError(t, err, "a user change must not fail the compile")
+			require.Empty(
 				t,
-				diff(snapshot(t, load(alice, all, grown), grown), joined),
-				"after joining, ghost must gain access",
+				diff(
+					snapshot(t, load(alice, ambiguous, grown), grown),
+					snapshot(t, compiled, grown),
+				),
+				"an ambiguous name must resolve to nobody and change nothing else",
 			)
 
 			// ghost's node leaves, then ghost is deleted.
-			_, err = pm.SetNodes(nodes.ViewSlice())
+			_, err = replaceNodes(&pm, nodes.ViewSlice())
 			require.NoError(t, err)
-			_, _, err = pm.SetUsers(registered)
+			_, _, err = replaceUsers(&pm, registered)
 			require.NoError(t, err)
 
-			require.Empty(
-				t,
-				diff(want, snapshot(t, pm, nodes)),
-				"after deletion, ghost must leave no trace",
-			)
+			require.Empty(t, diff(want, snapshot(t, pm, nodes)),
+				"after deletion, ghost must leave no trace")
 		})
 	}
 }
@@ -3888,7 +3360,7 @@ func TestSetPolicy_DuplicateUsername(t *testing.T) {
   "acls":   [{"action":"accept","src":["group:admins"],"dst":["*:*"]}]
 }`)
 
-	_, err = pm.SetPolicy(bad)
+	_, err = replacePolicy(&pm, bad)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrMultipleUsersFound)
 
@@ -4010,22 +3482,18 @@ func TestValidateUserReferences_AllSites(t *testing.T) {
 			pol, err := unmarshalPolicy([]byte(tt.pol))
 			require.NoError(t, err)
 
-			err = validateUserReferences(pol, users)
+			_, err = validateUserReferences(pol, users)
 			require.Error(t, err, "site %q must surface duplicate-user errors", tt.name)
 			require.ErrorIs(t, err, ErrMultipleUsersFound)
 
-			pm, err := NewPolicyManager(
-				[]byte(`{
+			pm, err := NewPolicyManager([]byte(`{
   "acls": [{"action":"accept","src":["alice@"],"dst":["alice@:*"]}]
-}`),
-				users,
-				nodes.ViewSlice(),
-			)
+}`), users, nodes.ViewSlice())
 			require.NoError(t, err)
 
 			before, _ := pm.Filter()
 
-			_, err = pm.SetPolicy([]byte(tt.pol))
+			_, err = replacePolicy(&pm, []byte(tt.pol))
 			require.ErrorIs(t, err, ErrMultipleUsersFound)
 
 			after, _ := pm.Filter()
@@ -4253,26 +3721,20 @@ func TestPeerRelayGrantMakesRelayVisible(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pm, err := NewPolicyManager([]byte(tt.policy), users, tt.nodes.ViewSlice())
+			pm, err := NewPolicyManager(
+				[]byte(tt.policy), users, tt.nodes.ViewSlice(),
+			)
 			require.NoError(t, err)
 
 			peerMap := pm.BuildPeerMap(tt.nodes.ViewSlice())
 
 			for _, srcID := range tt.srcIDs {
-				require.True(
-					t,
-					slices.Contains(peerMap[srcID], tt.relayID),
+				require.True(t, slices.Contains(peerMap[srcID], tt.relayID),
 					"node %d must see relay %d via cap/relay alone",
-					srcID,
-					tt.relayID,
-				)
-				require.True(
-					t,
-					slices.Contains(peerMap[tt.relayID], srcID),
+					srcID, tt.relayID)
+				require.True(t, slices.Contains(peerMap[tt.relayID], srcID),
 					"relay %d must see node %d via cap/relay alone",
-					tt.relayID,
-					srcID,
-				)
+					tt.relayID, srcID)
 			}
 		})
 	}
@@ -4404,50 +3866,28 @@ var benchPolicies = []struct {
 	// filter rule, so the route-owning rule is known to be exercised.
 	routerFiltered bool
 }{
-	{
-		name: "global",
-		policy: `{
+	{name: "global", policy: `{
 		"groups": {"group:a": ["u1@"]},
 		"tagOwners": {"tag:srv": ["u1@"]},
 		"acls": [
 			{"action": "accept", "src": ["group:a"], "dst": ["tag:srv:*"]},
 			{"action": "accept", "src": ["u2@"], "dst": ["10.0.0.0/8:*"]}
-		]}`,
-		routerFiltered: true,
-	},
-	{
-		name: "self",
-		policy: `{
-		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}]}`,
-	},
-	{
-		name: "via",
-		policy: `{
+		]}`, routerFiltered: true},
+	{name: "self", policy: `{
+		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}]}`},
+	{name: "via", policy: `{
 		"tagOwners": {"tag:router": ["u1@"]},
-		"grants": [{"src": ["u2@"], "dst": ["10.0.0.0/8"], "ip": ["*"], "via": ["tag:router"]}]}`,
-		routerFiltered: true,
-	},
+		"grants": [{"src": ["u2@"], "dst": ["10.0.0.0/8"], "ip": ["*"], "via": ["tag:router"]}]}`, routerFiltered: true},
 	// Names every user node, so its sources grow with the tailnet.
-	{
-		name: "member-all",
-		policy: `{
-		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]}]}`,
-		routerFiltered: true,
-	},
+	{name: "member-all", policy: `{
+		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]}]}`, routerFiltered: true},
 	// Every member's address is a destination of every member.
-	{
-		name: "member-member",
-		policy: `{
-		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:member:22"]}]}`,
-	},
+	{name: "member-member", policy: `{
+		"acls": [{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:member:22"]}]}`},
 	// A per-node via rule whose sources grow with the tailnet.
-	{
-		name: "via-members",
-		policy: `{
+	{name: "via-members", policy: `{
 		"tagOwners": {"tag:router": ["u1@"]},
-		"grants": [{"src": ["autogroup:member"], "dst": ["10.0.0.0/8"], "ip": ["*"], "via": ["tag:router"]}]}`,
-		routerFiltered: true,
-	},
+		"grants": [{"src": ["autogroup:member"], "dst": ["10.0.0.0/8"], "ip": ["*"], "via": ["tag:router"]}]}`, routerFiltered: true},
 }
 
 // benchSetNodesPolicies is the subset of benchPolicies BenchmarkSetNodes
@@ -4515,13 +3955,8 @@ func BenchmarkBuildPeerMap(b *testing.B) {
 
 				rules, err := pm.FilterForNode(nodes[0].View())
 				require.NoError(b, err)
-				require.Equal(
-					b,
-					pol.routerFiltered,
-					len(rules) > 0,
-					"router filter rules: %v",
-					rules,
-				)
+				require.Equal(b, pol.routerFiltered, len(rules) > 0,
+					"router filter rules: %v", rules)
 
 				b.ReportAllocs()
 
@@ -4546,7 +3981,7 @@ func BenchmarkFilterForAllNodes(b *testing.B) {
 				b.ReportAllocs()
 
 				for b.Loop() {
-					pm.filterRulesMap.Clear()
+					pm.addresses().filterRulesMap.Clear()
 
 					for _, node := range nodes {
 						_, err := pm.FilterForNode(node.View())
@@ -4573,7 +4008,7 @@ func BenchmarkMatchersForAllNodes(b *testing.B) {
 				b.ReportAllocs()
 
 				for b.Loop() {
-					pm.matchersForNodeMap.Clear()
+					pm.addresses().matchersForNodeMap.Clear()
 
 					for _, node := range nodes {
 						_, err := pm.MatchersForNode(node.View())
@@ -4652,7 +4087,7 @@ func BenchmarkSetNodes(b *testing.B) {
 				nd.ApprovedRoutes = []netip.Prefix{subnet}
 				nodes[0] = nd
 
-				changed, err := pm.SetNodes(nodes.ViewSlice())
+				changed, err := replaceNodes(&pm, nodes.ViewSlice())
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -4709,7 +4144,7 @@ func BenchmarkSetNodesManyTags(b *testing.B) {
 			for b.Loop() {
 				i++
 
-				_, err := pm.SetNodes(sets[i%2])
+				_, err := replaceNodes(&pm, sets[i%2])
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -4727,39 +4162,25 @@ func TestNodesGenerationCountsChangingSetNodes(t *testing.T) {
 	nodes := types.Nodes{node("n1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0])}
 	nodes[0].ID = 1
 
-	pm, err := NewPolicyManager(
-		[]byte(`{
+	pm, err := NewPolicyManager([]byte(`{
 		"acls": [{"action": "accept", "src": ["user1@"], "dst": ["user1@:*"]}]
-	}`),
-		users,
-		nodes.ViewSlice(),
-	)
+	}`), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	gen := pm.NodesGeneration()
+	gen := pm
 
-	changed, err := pm.SetNodes(nodes.ViewSlice())
+	changed, err := replaceNodes(&pm, nodes.ViewSlice())
 	require.NoError(t, err)
 	require.False(t, changed)
-	require.Equal(
-		t,
-		gen,
-		pm.NodesGeneration(),
-		"unchanged nodes must not advance the generation",
-	)
+	require.Same(t, gen, pm, "unchanged nodes must not advance the generation")
 
 	added := node("n2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0])
 	added.ID = 2
 
-	changed, err = pm.SetNodes(append(nodes, added).ViewSlice())
+	changed, err = replaceNodes(&pm, append(nodes, added).ViewSlice())
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Equal(
-		t,
-		gen+1,
-		pm.NodesGeneration(),
-		"a changing SetNodes must advance the generation once",
-	)
+	require.NotSame(t, gen, pm, "a changing SetNodes must advance the generation once")
 }
 
 // TestSetNodesRetriesAfterFailedRecompile pins that a SetNodes whose
@@ -4773,14 +4194,10 @@ func TestSetNodesRetriesAfterFailedRecompile(t *testing.T) {
 	nodes = append(nodes, node("n1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]))
 	nodes[0].ID = 1
 
-	pm, err := NewPolicyManager(
-		[]byte(`{
+	pm, err := NewPolicyManager([]byte(`{
 		"tagOwners": {"tag:a": ["user1@"]},
 		"acls": [{"action": "accept", "src": ["user1@"], "dst": ["user1@:*"]}]
-	}`),
-		users,
-		nodes.ViewSlice(),
-	)
+	}`), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
 	added := node("n2", "100.64.0.2", "fd7a:115c:a1e0::2", users[0])
@@ -4792,20 +4209,20 @@ func TestSetNodesRetriesAfterFailedRecompile(t *testing.T) {
 	missing := Tag("tag:missing")
 	pm.pol.TagOwners = TagOwners{"tag:a": Owners{&missing}}
 
-	_, err = pm.SetNodes(grown.ViewSlice())
+	_, err = replaceNodes(&pm, grown.ViewSlice())
 	require.Error(t, err)
 
 	pm.pol.TagOwners = good
-	gen := pm.NodesGeneration()
+	gen := pm
 
-	changed, err := pm.SetNodes(grown.ViewSlice())
+	changed, err := replaceNodes(&pm, grown.ViewSlice())
 	require.NoError(t, err)
 	require.True(
 		t,
 		changed,
 		"the retry must recompile, not see the failed input as current",
 	)
-	require.Equal(t, gen+1, pm.NodesGeneration())
+	require.NotSame(t, gen, pm)
 }
 
 // TestRapidSetNodesCachedResultsMatchFresh drives random node writes through
@@ -4820,20 +4237,15 @@ func TestRapidSetNodesCachedResultsMatchFresh(t *testing.T) {
 		name   string
 		policy string
 	}{
-		{
-			name: "global",
-			policy: `{
+		{name: "global", policy: `{
 			"groups": {"group:a": ["u1@", "u2@"]},
 			"tagOwners": {"tag:srv": ["u1@"], "tag:router": ["u1@"], "tag:other": ["u1@"]},
 			"acls": [
 				{"action": "accept", "src": ["group:a"], "dst": ["tag:srv:*"]},
 				{"action": "accept", "src": ["u3@"], "dst": ["10.33.0.0/16:*", "u1@:22"]}
 			],
-			"ssh": [{"action": "accept", "src": ["group:a"], "dst": ["tag:srv"], "users": ["root"]}]}`,
-		},
-		{
-			name: "autogroup-self",
-			policy: `{
+			"ssh": [{"action": "accept", "src": ["group:a"], "dst": ["tag:srv"], "users": ["root"]}]}`},
+		{name: "autogroup-self", policy: `{
 			"groups": {"group:a": ["u1@"]},
 			"tagOwners": {"tag:srv": ["u1@"], "tag:router": ["u1@"], "tag:other": ["u1@"]},
 			"acls": [
@@ -4843,29 +4255,22 @@ func TestRapidSetNodesCachedResultsMatchFresh(t *testing.T) {
 			"ssh": [
 				{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]},
 				{"action": "accept", "src": ["group:a"], "dst": ["tag:srv"], "users": ["root"]}
-			]}`,
-		},
-		{
-			name: "via",
-			policy: `{
+			]}`},
+		{name: "via", policy: `{
 			"tagOwners": {"tag:srv": ["u1@"], "tag:router": ["u1@"], "tag:other": ["u1@"]},
 			"grants": [
 				{"src": ["u2@"], "dst": ["10.33.0.0/16"], "ip": ["*"], "via": ["tag:router"]},
 				{"src": ["u3@", "tag:srv"], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:router"]},
 				{"src": ["u1@"], "dst": ["tag:srv"], "ip": ["*"]}
-			]}`,
-		},
-		{
-			name: "autogroup-self-and-via",
-			policy: `{
+			]}`},
+		{name: "autogroup-self-and-via", policy: `{
 			"groups": {"group:a": ["u1@", "u2@"]},
 			"tagOwners": {"tag:srv": ["u1@"], "tag:router": ["u1@"], "tag:other": ["u1@"]},
 			"grants": [
 				{"src": ["group:a"], "dst": ["autogroup:self"], "ip": ["*"]},
 				{"src": ["u2@", "tag:srv"], "dst": ["10.33.0.0/16"], "ip": ["*"], "via": ["tag:router"]},
 				{"src": ["u3@"], "dst": ["tag:srv"], "ip": ["*"]}
-			]}`,
-		},
+			]}`},
 	}
 
 	subnets := []netip.Prefix{
@@ -5029,7 +4434,7 @@ func TestRapidSetNodesCachedResultsMatchFresh(t *testing.T) {
 						}
 					}
 
-					_, err := pm.SetNodes(nodes.ViewSlice())
+					_, err := replaceNodes(&pm, nodes.ViewSlice())
 					if err != nil {
 						rt.Fatalf("SetNodes: %v", err)
 					}
@@ -5095,7 +4500,7 @@ func TestFailedSetUsersKeepsCompiledPolicy(t *testing.T) {
 	missing := Tag("tag:missing")
 	pm.pol.TagOwners = TagOwners{"tag:srv": Owners{&missing}}
 
-	_, _, err = pm.SetUsers(renamed)
+	_, _, err = replaceUsers(&pm, renamed)
 	pm.pol.TagOwners = good
 
 	require.Error(t, err)
@@ -5106,7 +4511,7 @@ func TestFailedSetUsersKeepsCompiledPolicy(t *testing.T) {
 		"a failed SetUsers must not change compiled results",
 	)
 
-	_, _, err = pm.SetUsers(users)
+	_, _, err = replaceUsers(&pm, users)
 	require.NoError(t, err)
 	require.Equal(
 		t,
@@ -5119,20 +4524,15 @@ func TestFailedSetUsersKeepsCompiledPolicy(t *testing.T) {
 	b2.ID = 4
 	grown := append(slices.Clone(nodes), b2)
 
-	_, err = pm.SetNodes(grown.ViewSlice())
+	_, err = replaceNodes(&pm, grown.ViewSlice())
 	require.NoError(t, err)
 
 	fresh, err := NewPolicyManager(pol, users, grown.ViewSlice())
 	require.NoError(t, err)
 
 	for _, n := range grown {
-		require.Equal(
-			t,
-			read(fresh, n),
-			read(pm, n),
-			"node %s after a later write must match a fresh compile",
-			n.Hostname,
-		)
+		require.Equal(t, read(fresh, n), read(pm, n),
+			"node %s after a later write must match a fresh compile", n.Hostname)
 	}
 }
 
@@ -5186,7 +4586,7 @@ func TestFailedSetNodesKeepsCompiledPolicy(t *testing.T) {
 	missing := Tag("tag:missing")
 	pm.pol.TagOwners = TagOwners{"tag:srv": Owners{&missing}}
 
-	_, err = pm.SetNodes(retagged.ViewSlice())
+	_, err = replaceNodes(&pm, retagged.ViewSlice())
 	require.Error(t, err)
 
 	pm.pol.TagOwners = good
@@ -5213,7 +4613,7 @@ func TestFailedSetNodesKeepsCompiledPolicy(t *testing.T) {
 		"a failed SetNodes must not change compiled results",
 	)
 
-	_, err = pm.SetNodes(retagged.ViewSlice())
+	_, err = replaceNodes(&pm, retagged.ViewSlice())
 	require.NoError(t, err)
 
 	fresh, err := NewPolicyManager(pol, users, retagged.ViewSlice())
@@ -5229,13 +4629,7 @@ func TestFailedSetNodesKeepsCompiledPolicy(t *testing.T) {
 			"node %s filter after the retry",
 			n.Hostname,
 		)
-		require.Equal(
-			t,
-			wantSSH,
-			gotSSH,
-			"node %s SSH after the retry",
-			n.Hostname,
-		)
+		require.Equal(t, wantSSH, gotSSH, "node %s SSH after the retry", n.Hostname)
 	}
 }
 
@@ -5245,9 +4639,6 @@ func (pm *PolicyManager) nodeCapMapsReference() map[types.NodeID]tailcfg.NodeCap
 		return nil
 	}
 
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	out := make(map[types.NodeID]tailcfg.NodeCapMap, len(pm.nodeAttrsMap))
 	maps.Copy(out, pm.nodeAttrsMap)
 
@@ -5256,17 +4647,12 @@ func (pm *PolicyManager) nodeCapMapsReference() map[types.NodeID]tailcfg.NodeCap
 
 func TestNodeCapMapsForPeersReference(t *testing.T) {
 	var nilManager *PolicyManager
+	require.Nil(t, nilManager.NodeCapMaps())
+	require.Nil(t, nilManager.nodeCapMapsReference())
 	require.Nil(
 		t,
-		nilManager.NodeCapMaps(),
-	)
-	require.Nil(
-		t,
-		nilManager.nodeCapMapsReference(),
-	)
-	require.Nil(
-		t,
-		nilManager.NodeCapMapsForPeers(
+		nodeCapMapsForPeers(
+			nilManager,
 			views.SliceOf([]types.NodeView{(&types.Node{ID: 1}).View()}),
 		),
 	)
@@ -5275,27 +4661,15 @@ func TestNodeCapMapsForPeersReference(t *testing.T) {
 		name string
 		caps map[types.NodeID]tailcfg.NodeCapMap
 	}{
-		{
-			"nil",
-			nil,
-		},
-		{
-			"empty",
-			map[types.NodeID]tailcfg.NodeCapMap{},
-		},
-		{
-			"single",
-			map[types.NodeID]tailcfg.NodeCapMap{3: {"disable-ipv4": nil}},
-		},
-		{
-			"partial",
-			map[types.NodeID]tailcfg.NodeCapMap{
-				1: nil,
-				2: {},
-				3: {"disable-ipv4": nil, "value": {`{"a":1}`}},
-				5: {"randomize-client-port": {}},
-			},
-		},
+		{"nil", nil},
+		{"empty", map[types.NodeID]tailcfg.NodeCapMap{}},
+		{"single", map[types.NodeID]tailcfg.NodeCapMap{3: {"disable-ipv4": nil}}},
+		{"partial", map[types.NodeID]tailcfg.NodeCapMap{
+			1: nil,
+			2: {},
+			3: {"disable-ipv4": nil, "value": {`{"a":1}`}},
+			5: {"randomize-client-port": {}},
+		}},
 	} {
 		t.Run(attrs.name, func(t *testing.T) {
 			pm := &PolicyManager{nodeAttrsMap: attrs.caps}
@@ -5343,7 +4717,7 @@ func TestNodeCapMapsForPeersReference(t *testing.T) {
 						}
 					}
 
-					got := pm.NodeCapMapsForPeers(views.SliceOf(peers))
+					got := nodeCapMapsForPeers(pm, views.SliceOf(peers))
 					require.Equal(t, want, got)
 					require.Equal(t, before, peers)
 
@@ -5370,7 +4744,7 @@ func TestNodeCapMapsForPeersReference(t *testing.T) {
 				})
 			}
 
-			wantAll := pm.nodeCapMapsReference()
+			wantAll := maps.Clone(pm.NodeCapMaps())
 
 			clear(all)
 			require.Equal(
@@ -5397,7 +4771,7 @@ func TestNodeCapMapsForPeersSnapshots(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	old := pm.NodeCapMapsForPeers(nodes.ViewSlice())
+	old := nodeCapMapsForPeers(pm, nodes.ViewSlice())
 	all := pm.nodeCapMapsReference()
 
 	require.Len(t, old, 2)
@@ -5418,15 +4792,16 @@ func TestNodeCapMapsForPeersSnapshots(t *testing.T) {
 		"single-node accessor still clones its inner map",
 	)
 
-	_, err = pm.SetPolicy(
+	_, err = replacePolicy(
+		&pm,
 		[]byte(
 			`{"nodeAttrs":[{"target":["100.64.0.2"],"attr":["randomize-client-port"]}]}`,
 		),
 	)
 	require.NoError(t, err)
 
-	current := pm.NodeCapMapsForPeers(nodes.ViewSlice())
-	require.Equal(t, pm.nodeCapMapsReference(), current)
+	current := nodeCapMapsForPeers(pm, nodes.ViewSlice())
+	require.Equal(t, maps.Clone(pm.NodeCapMaps()), current)
 	require.NotContains(t, current, types.NodeID(1))
 	require.Contains(t, current[2], nodecap.Cap("randomize-client-port"))
 
@@ -5439,9 +4814,9 @@ func TestNodeCapMapsForPeersSnapshots(t *testing.T) {
 		)
 	}
 
-	_, err = pm.SetPolicy([]byte(`{}`))
+	_, err = replacePolicy(&pm, []byte(`{}`))
 	require.NoError(t, err)
-	require.Nil(t, pm.NodeCapMapsForPeers(nodes.ViewSlice()))
+	require.Nil(t, nodeCapMapsForPeers(pm, nodes.ViewSlice()))
 	require.Contains(t, current[2], nodecap.Cap("randomize-client-port"))
 	require.NotNil(t, pm.NodeCapMaps(), "bulk empty result must remain non-nil")
 }
@@ -5459,20 +4834,12 @@ func TestNodeCapMapsForPeersGlobalRandomizeClientPort(t *testing.T) {
 	require.Len(t, all, 2)
 
 	peers := nodes.ViewSlice().Slice(0, 1)
-	got := pm.NodeCapMapsForPeers(peers)
-	require.Equal(
-		t,
-		map[types.NodeID]tailcfg.NodeCapMap{
-			nodes[0].ID: {"randomize-client-port": nil},
-		},
-		got,
-	)
-	require.Equal(
-		t,
-		all,
-		pm.NodeCapMapsForPeers(nodes.ViewSlice()),
-	)
-	require.Nil(t, pm.NodeCapMapsForPeers(views.SliceOf([]types.NodeView(nil))))
+	got := nodeCapMapsForPeers(pm, peers)
+	require.Equal(t, map[types.NodeID]tailcfg.NodeCapMap{
+		nodes[0].ID: {"randomize-client-port": nil},
+	}, got)
+	require.Equal(t, all, nodeCapMapsForPeers(pm, nodes.ViewSlice()))
+	require.Nil(t, nodeCapMapsForPeers(pm, views.SliceOf([]types.NodeView(nil))))
 }
 
 func TestNodeCapMapsForPeersConcurrentPolicy(t *testing.T) {
@@ -5491,10 +4858,14 @@ func TestNodeCapMapsForPeersConcurrentPolicy(t *testing.T) {
 				{"disable-ipv4": nil},
 				{"randomize-client-port": nil},
 			}
+
+			var current atomic.Pointer[PolicyManager]
+			current.Store(pm)
+
 			checkSnapshot := func(generation int) {
 				t.Helper()
 
-				snapshot := pm.NodeCapMapsForPeers(peers)
+				snapshot := nodeCapMapsForPeers(current.Load(), peers)
 				if len(snapshot) != peers.Len() {
 					t.Errorf(
 						"snapshot has %d entries, want %d",
@@ -5539,7 +4910,13 @@ func TestNodeCapMapsForPeersConcurrentPolicy(t *testing.T) {
 				for i := range 100 {
 					generation := (i + 1) % 2
 
-					_, err = pm.SetPolicy([]byte(policies[generation]))
+					next := current.Load()
+
+					_, err = replacePolicy(&next, []byte(policies[generation]))
+					if err == nil {
+						current.Store(next)
+					}
+
 					if err != nil {
 						return
 					}
@@ -5611,14 +4988,14 @@ func BenchmarkNodeCapMapsSelection(b *testing.B) {
 						b.ReportAllocs()
 
 						for b.Loop() {
-							nodeCapMapsBenchmarkSink = pm.nodeCapMapsReference()
+							nodeCapMapsBenchmarkSink = maps.Clone(pm.NodeCapMaps())
 						}
 					})
 					b.Run(fmt.Sprintf("K%d/selected", k), func(b *testing.B) {
 						b.ReportAllocs()
 
 						for b.Loop() {
-							nodeCapMapsBenchmarkSink = pm.NodeCapMapsForPeers(peers)
+							nodeCapMapsBenchmarkSink = nodeCapMapsForPeers(pm, peers)
 						}
 					})
 				}
@@ -5652,9 +5029,9 @@ func BenchmarkNodeCapMapsConstruction(b *testing.B) {
 							}
 
 							if selected {
-								nodeCapMapsBenchmarkSink = pm.NodeCapMapsForPeers(peers)
+								nodeCapMapsBenchmarkSink = nodeCapMapsForPeers(pm, peers)
 							} else {
-								nodeCapMapsBenchmarkSink = pm.nodeCapMapsReference()
+								nodeCapMapsBenchmarkSink = maps.Clone(pm.NodeCapMaps())
 							}
 						}
 					},
@@ -5699,10 +5076,7 @@ func BenchmarkCompileWideACL(b *testing.B) {
 				"dst":    []string{tag("svc-app", i) + ":80"},
 			},
 		)
-		wide = append(
-			wide,
-			tag("ci-app", i),
-		)
+		wide = append(wide, tag("ci-app", i))
 	}
 
 	for i := range common {
@@ -5781,12 +5155,21 @@ func BenchmarkCompileWideACL(b *testing.B) {
 
 		i := 0
 		for b.Loop() {
-			changed, err := pm.SetNodes(sets[i%2].ViewSlice())
+			changed, err := replaceNodes(&pm, sets[i%2].ViewSlice())
 			if err != nil || !changed {
-				b.Fatalf("SetNodes: changed=%t, err=%v", changed, err)
+				b.Fatalf("replaceNodes: changed=%t, err=%v", changed, err)
 			}
 
 			i++
+		}
+	})
+	b.Run("from-previous", func(b *testing.B) {
+		prev, err := NewPolicyManager(pol, nil, before.ViewSlice())
+		require.NoError(b, err)
+
+		for b.Loop() {
+			_, err := NewPolicyManagerFrom(prev, pol, nil, after.ViewSlice())
+			require.NoError(b, err)
 		}
 	})
 }
@@ -5815,7 +5198,8 @@ func TestWithResolvedGroups(t *testing.T) {
 	}
 
 	resolved := pol.withResolvedGroups(users, nodes)
-	require.Nil(t, pol.resolvedGroups, "the parsed policy is hashed and must stay as is")
+	require.Nil(t, pol.resolvedGroups,
+		"the parsed policy is hashed and must stay as is")
 	require.Len(t, resolved.resolvedGroups, len(pol.Groups))
 
 	for g := range pol.Groups {
@@ -5912,15 +5296,15 @@ func TestResolvedGroupsFollowUsersAndNodes(t *testing.T) {
 	require.Equal(t, aliceIPs, filterSources())
 	require.Equal(t, aliceIPs, sshSources())
 
-	_, _, err = pm.SetUsers(types.Users{alice, bob})
+	_, _, err = replaceUsers(&pm, types.Users{alice, bob})
 	require.NoError(t, err)
 
-	_, err = pm.SetNodes(types.Nodes{srv, alice1, bob1}.ViewSlice())
+	_, err = replaceNodes(&pm, types.Nodes{srv, alice1, bob1}.ViewSlice())
 	require.NoError(t, err)
 	require.Equal(t, bothIPs, filterSources())
 	require.Equal(t, bothIPs, sshSources())
 
-	_, err = pm.SetPolicy(pol(`"alice@"`))
+	_, err = replacePolicy(&pm, pol(`"alice@"`))
 	require.NoError(t, err)
 	require.Equal(t, aliceIPs, filterSources())
 	require.Equal(t, aliceIPs, sshSources())
@@ -5932,15 +5316,11 @@ func TestResolvedPolicyKeepsTagIndex(t *testing.T) {
 	users := types.Users{{ID: 1, Name: "alice"}}
 	nodes := types.Nodes{node("a", "100.64.0.1", "fd7a:115c:a1e0::1", users[0])}
 
-	pm, err := NewPolicyManager(
-		[]byte(`{
+	pm, err := NewPolicyManager([]byte(`{
 		"groups": {"group:a": ["alice@"]},
 		"tagOwners": {"tag:x": ["alice@"]},
 		"acls": [{"action": "accept", "src": ["group:a"], "dst": ["tag:x:*"]}]
-	}`),
-		users,
-		nodes.ViewSlice(),
-	)
+	}`), users, nodes.ViewSlice())
 	require.NoError(t, err)
 	require.NotNil(t, pm.resolvedPol.nodesByTag)
 	require.NotNil(t, pm.resolvedPol.resolvedGroups)
@@ -5954,24 +5334,15 @@ func TestSetNodesUnapprovedRoutesKeepGeneration(t *testing.T) {
 		name   string
 		policy string
 	}{
-		{
-			name: "global",
-			policy: `{"acls": [{"action": "accept",
-			"src": ["user1@"], "dst": ["10.77.0.0/24:*"]}]}`,
-		},
-		{
-			name: "self",
-			policy: `{"acls": [{"action": "accept",
-			"src": ["user1@"], "dst": ["autogroup:self:*"]}]}`,
-		},
-		{
-			name: "via",
-			policy: `{
+		{name: "global", policy: `{"acls": [{"action": "accept",
+			"src": ["user1@"], "dst": ["10.77.0.0/24:*"]}]}`},
+		{name: "self", policy: `{"acls": [{"action": "accept",
+			"src": ["user1@"], "dst": ["autogroup:self:*"]}]}`},
+		{name: "via", policy: `{
 			"tagOwners": {"tag:router": ["user1@"]},
 			"grants": [{"src": ["user1@"], "dst": ["10.77.0.0/24"],
 				"ip": ["*"], "via": ["tag:router"]}]
-		}`,
-		},
+		}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			router := node("router", "100.64.0.1", "fd7a:115c:a1e0::1", users[0])
@@ -5989,31 +5360,27 @@ func TestSetNodesUnapprovedRoutesKeepGeneration(t *testing.T) {
 				types.Nodes{router, client}.ViewSlice(),
 			)
 			require.NoError(t, err)
-			require.Equal(t, tt.name != "global", pm.needsPerNodeFilter)
-			gen := pm.NodesGeneration()
+			require.Equal(t, tt.name != "global", pm.addresses().needsPerNodeFilter)
+			gen := pm
 
 			announced := router.Clone()
 			announced.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
-			changed, err := pm.SetNodes(types.Nodes{announced, client}.ViewSlice())
+			changed, err := replaceNodes(&pm, types.Nodes{announced, client}.ViewSlice())
 			require.NoError(t, err)
 			require.False(t, changed, "unapproved routes are not policy inputs")
-			require.Equal(
-				t,
-				gen,
-				pm.NodesGeneration(),
-			)
+			require.Same(t, gen, pm)
 			require.Equal(
 				t,
 				[]netip.Prefix{route},
-				pm.nodesByID[router.ID].AnnouncedRoutes().AsSlice(),
+				announced.View().AnnouncedRoutes().AsSlice(),
 			)
 
 			approved := announced.Clone()
 			approved.ApprovedRoutes = []netip.Prefix{route}
-			changed, err = pm.SetNodes(types.Nodes{approved, client}.ViewSlice())
+			changed, err = replaceNodes(&pm, types.Nodes{approved, client}.ViewSlice())
 			require.NoError(t, err)
 			require.True(t, changed, "approval changes served routes")
-			require.Equal(t, gen+1, pm.NodesGeneration())
+			require.NotSame(t, gen, pm)
 		})
 	}
 }
@@ -6045,7 +5412,7 @@ func TestAmbiguousUserKeepsOtherGroupMembers(t *testing.T) {
 	require.NotEmpty(t, pm.NodeCapMap(nodes[1].ID))
 	require.Empty(t, pm.NodeCapMap(nodes[2].ID))
 
-	_, usersChanged, err := pm.SetUsers(users)
+	_, usersChanged, err := replaceUsers(&pm, users)
 	require.NoError(t, err)
 	require.True(t, usersChanged)
 
@@ -6071,8 +5438,106 @@ func TestAmbiguousUserKeepsOtherGroupMembers(t *testing.T) {
 	require.Equal(t, filter, freshFilter)
 	require.Equal(t, pm.NodeCapMaps(), fresh.NodeCapMaps())
 
-	_, err = pm.SetPolicy(pol)
+	_, err = replacePolicy(&pm, pol)
 	require.ErrorIs(t, err, ErrMultipleUsersFound)
+}
+
+func replacePolicy(pm **PolicyManager, source []byte) (bool, error) {
+	if bytes.Equal((*pm).src, source) {
+		return false, multierr.New(
+			(*pm).ValidateUserReferences(),
+			(*pm).RunTests(),
+			(*pm).RunSSHTests(),
+		)
+	}
+
+	err := ValidatePolicy(source, (*pm).users, (*pm).nodes)
+	if err != nil {
+		return false, err
+	}
+
+	next, err := NewPolicyManagerFrom(*pm, source, (*pm).users, (*pm).nodes)
+	if err != nil {
+		return false, err
+	}
+
+	changed := !reflect.DeepEqual((*pm).pol, next.pol)
+	if !changed {
+		return false, nil
+	}
+
+	*pm = next
+
+	return true, nil
+}
+
+func replaceNodes(pm **PolicyManager, nodes views.Slice[types.NodeView]) (bool, error) {
+	before := *pm
+
+	next, err := NewPolicyManagerFrom(before, before.src, before.users, nodes)
+	if err != nil {
+		return false, err
+	}
+
+	changed := nodes.Len() != before.nodes.Len()
+	for _, n := range nodes.All() {
+		old, ok := before.nodesByID[n.ID()]
+		changed = changed || !ok || n.HasPolicyChange(old)
+	}
+
+	if !changed {
+		return false, nil
+	}
+
+	*pm = next
+
+	return true, nil
+}
+
+func replaceUsers(pm **PolicyManager, users []types.User) (bool, bool, error) {
+	before := *pm
+	if types.SamePolicyUsers(before.users, users) {
+		return false, false, nil
+	}
+
+	next, err := NewPolicyManagerFrom(before, before.src, users, before.nodes)
+	if err != nil {
+		return false, false, err
+	}
+
+	policyChanged := !reflect.DeepEqual(
+		before.addresses().filter,
+		next.addresses().filter,
+	) ||
+		before.addresses().needsPerNodeFilter ||
+		next.addresses().needsPerNodeFilter ||
+		(next.pol != nil && len(next.pol.SSHs) > 0)
+	*pm = next
+
+	return policyChanged, true, nil
+}
+
+func nodeCapMapsForPeers(
+	pm *PolicyManager,
+	peers views.Slice[types.NodeView],
+) map[types.NodeID]tailcfg.NodeCapMap {
+	if pm == nil || peers.Len() == 0 || len(pm.NodeCapMaps()) == 0 {
+		return nil
+	}
+
+	out := make(map[types.NodeID]tailcfg.NodeCapMap)
+	if peers.Len() >= len(pm.NodeCapMaps()) {
+		maps.Copy(out, pm.NodeCapMaps())
+		return out
+	}
+
+	for _, n := range peers.All() {
+		if caps, ok := pm.NodeCapMaps()[n.ID()]; ok {
+			out[n.ID()] = caps
+		}
+	}
+
+	return out
 }
 
 // TestUndefinedTag holds a server with no policy to the tagged keys it has

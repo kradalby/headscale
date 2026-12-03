@@ -154,7 +154,7 @@ func apiv2DevicesGoClient(
 
 	// SetKey — seed a real expiry first so disabling it is a state transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err = srv.State().SetNodeExpiry(id, &future)
+	_, err = srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 	require.True(t, srvNodeView(t, srv, id).Expiry().Valid())
 
@@ -342,11 +342,7 @@ func apiv2DevicesTSCLI(
 		run("list", "routes", "--device", deviceID, "-o", "json"),
 		"10.0.0.0/24",
 	)
-	assert.Contains(
-		t,
-		approvedRoutesOf(srvNodeView(t, srv, id)),
-		"10.0.0.0/24",
-	)
+	assert.Contains(t, approvedRoutesOf(srvNodeView(t, srv, id)), "10.0.0.0/24")
 
 	run(
 		"set",
@@ -372,7 +368,7 @@ func apiv2DevicesTSCLI(
 
 	// Key — seed a real expiry first so disabling it is a transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err := srv.State().SetNodeExpiry(id, &future)
+	_, err := srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 
 	run("set", "device", "key", "--device", deviceID, "--disable-expiry")
@@ -609,12 +605,7 @@ func TestNoChangePolicyWrite(t *testing.T) {
 
 	post(policy)
 
-	desk := servertest.NewClient(
-		t,
-		srv,
-		"desk",
-		servertest.WithUser(odin),
-	)
+	desk := servertest.NewClient(t, srv, "desk", servertest.WithUser(odin))
 	server := servertest.NewClient(
 		t,
 		srv,

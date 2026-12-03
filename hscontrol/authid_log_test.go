@@ -77,7 +77,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 				),
 			)
 
-			_, _, err := app.state.HandleNodeFromAuthPath(
+			_, err := app.state.HandleNodeFromAuthPath(
 				authID,
 				types.UserID(user.ID),
 				nil,
@@ -158,7 +158,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)
 
-		_, err = b.app.state.DeleteNode(nodes[0].View())
+		err = b.app.state.DeleteNode(nodes[0].View())
 		require.NoError(t, err)
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)

@@ -68,9 +68,7 @@ func updatableHarness(t *testing.T, updater *fakeUpdater) *servertest.TestHarnes
 	}
 
 	return servertest.NewHarness(t, 1, servertest.WithDefaultClientOptions(
-		servertest.WithHostinfo(hi),
-		servertest.WithC2NHandler(updater),
-	))
+		servertest.WithHostinfo(hi), servertest.WithC2NHandler(updater)))
 }
 
 // updateDeviceClient calls POST /api/v2/device/{id}/update-client, with no
@@ -161,11 +159,8 @@ func TestAPIv2DeviceUpdateClientNotAllowed(t *testing.T) {
 	updater := &fakeUpdater{
 		res: tailcfg.C2NUpdateResponse{Enabled: true, Supported: true, Started: true},
 	}
-	h := servertest.NewHarness(
-		t,
-		1,
-		servertest.WithDefaultClientOptions(servertest.WithC2NHandler(updater)),
-	)
+	h := servertest.NewHarness(t, 1,
+		servertest.WithDefaultClientOptions(servertest.WithC2NHandler(updater)))
 
 	nodeID := types.NodeID(h.Client(0).Netmap().SelfNode.ID()) //nolint:gosec
 
@@ -211,14 +206,11 @@ func TestAPIv2DeviceUpdateClientDuringDisconnectGrace(t *testing.T) {
 	h.Client(0).Disconnect(t)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.False(c, h.Server.App.MapBatcher().IsConnected(nodeID))
+		assert.False(c, h.Server.App.MapHub().IsConnected(nodeID))
 	}, 5*time.Second, 50*time.Millisecond)
 
 	nv, ok := h.Server.State().GetNodeByID(nodeID)
-	require.True(
-		t,
-		ok,
-	)
+	require.True(t, ok)
 	require.True(
 		t,
 		nv.IsOnline().Get(),

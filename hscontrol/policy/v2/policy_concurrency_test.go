@@ -96,7 +96,7 @@ func TestPolicyManagerConcurrentReads(t *testing.T) {
 	// caches the readers are populating.
 	wg.Go(func() {
 		for range mutatorReloads {
-			_, err := pm.SetNodes(nodes.ViewSlice())
+			_, err := replaceNodes(&pm, nodes.ViewSlice())
 			//nolint:testifylint // assert (not require) is correct off the test goroutine
 			assert.NoError(t, err)
 		}

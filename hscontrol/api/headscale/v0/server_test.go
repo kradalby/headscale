@@ -14,6 +14,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 )
 
 func TestGetVersion(t *testing.T) {
@@ -36,7 +37,7 @@ func TestGetMe(t *testing.T) {
 	require.NoError(t, err)
 
 	// Each name of the owner differs, so /me shows which one it read.
-	bob, _, err := b.State.CreateUser(
+	bob, err := b.State.CreateUser(
 		types.User{Name: "bob", DisplayName: "Bob Builder", Email: "bob@example.com"},
 	)
 	require.NoError(t, err)
@@ -134,15 +135,11 @@ func TestGetMe(t *testing.T) {
 
 		got, err := json.Marshal(me)
 		require.NoError(t, err)
-		require.JSONEq(
-			t,
-			`{
+		require.JSONEq(t, `{
 			"principal": {"kind": "local", "identity": null, "user": null},
 			"credential": null,
 			"authorization": {"scopes": ["all"], "tags": null, "resources": "all"}
-		}`,
-			string(got),
-		)
+		}`, string(got))
 	})
 
 	t.Run("a token with no tags may give none", func(t *testing.T) {
@@ -195,14 +192,10 @@ func TestGetHealth(t *testing.T) {
 
 	rec = api.Get(Prefix+"/health", auth)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.JSONEq(
-		t,
-		`{"healthy": true, "databaseConnectivity": true, "warnings": [
+	require.JSONEq(t, `{"healthy": true, "databaseConnectivity": true, "warnings": [
 		{"code": "node_name_invalid", "message": "2 nodes have a name that is not valid.", "details": {"count": 2}},
 		{"code": "node_expiry_invalid", "message": "1 node has a key expiry that is not valid.", "details": {"count": 1}}
-	]}`,
-		rec.Body.String(),
-	)
+	]}`, rec.Body.String())
 
 	t.Run("a database that does not answer is unhealthy", func(t *testing.T) {
 		down := newBackend(t)
@@ -215,17 +208,13 @@ func TestGetHealth(t *testing.T) {
 		).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, Prefix+"/health", nil))
 
 		p := decodeProblem(t, rec, CodeUnhealthy)
-		require.Equal(
-			t,
-			map[string]any{"reasons": []any{
-				map[string]any{
-					"code":    "database_unreachable",
-					"message": "The database does not answer.",
-					"details": map[string]any{},
-				},
-			}},
-			p.Details,
-		)
+		require.Equal(t, map[string]any{"reasons": []any{
+			map[string]any{
+				"code":    "database_unreachable",
+				"message": "The database does not answer.",
+				"details": map[string]any{},
+			},
+		}}, p.Details)
 	})
 }
 
@@ -236,6 +225,9 @@ func TestGetHealth(t *testing.T) {
 func TestGetConfig(t *testing.T) {
 	b := newBackend(t)
 	b.Cfg.OIDC.ClientSecret = "marker-oidc-secret"
+	b.State.SetExtraRecords(
+		[]tailcfg.DNSRecord{{Name: "live.example.com", Type: "A", Value: "192.0.2.1"}},
+	)
 	api := newTestAPI(t, b)
 
 	key, _, err := b.State.CreateAPIKey(nil)
@@ -251,8 +243,9 @@ func TestGetConfig(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
 
+		require.Contains(t, rec.Body.String(), "live.example.com")
 		want, err := config.GenerateExample(
-			b.Cfg,
+			b.State.DebugConfig(),
 			config.ExampleOptions{Docs: docs, Redact: true, OmitClientOnly: true},
 		)
 		require.NoError(t, err)
@@ -290,12 +283,6 @@ func TestGetConfig(t *testing.T) {
 // GET /config. A secret that a new key declares as a plain string fails
 // here; TestSecretNamesAreSecrets says which key.
 func TestGetConfigHidesEverySecret(t *testing.T) {
-	b := newBackend(t)
-	api := newTestAPI(t, b)
-
-	key, _, err := b.State.CreateAPIKey(nil)
-	require.NoError(t, err)
-
 	d := config.Default()
 
 	file := map[string]any{}
@@ -389,7 +376,15 @@ func TestGetConfigHidesEverySecret(t *testing.T) {
 				source,
 			)
 
-			*b.Cfg = *cfg
+			b := newBackend(t, func(c *types.Config) {
+				dbType, dbPath := c.Database.Type, c.Database.Sqlite.Path
+				*c = *cfg
+				c.Database.Type, c.Database.Sqlite.Path = dbType, dbPath
+				c.Policy.Mode = types.PolicyModeDB
+			})
+			api := newTestAPI(t, b)
+			key, _, err := b.State.CreateAPIKey(nil)
+			require.NoError(t, err)
 
 			for _, path := range []string{Prefix + "/config", Prefix + "/config?docs=false"} {
 				rec := api.Get(path, "Authorization: Bearer "+key)

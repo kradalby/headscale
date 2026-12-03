@@ -73,23 +73,20 @@ type setACLInput struct {
 func registerACL(api huma.API, b Backend) {
 	aclTags := []string{"Policy", "Tailscale compat"}
 
-	huma.Register(api, requireScope(
-		huma.Operation{
-			OperationID: "getACL",
-			Method:      http.MethodGet,
-			Path:        "/api/v2/tailnet/{tailnet}/acl",
-			Summary:     "Get the policy file",
-			Tags:        aclTags,
-			Security:    security,
-			Errors: []int{
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusNotFound,
-				http.StatusInternalServerError,
-			},
+	huma.Register(api, requireScope(huma.Operation{
+		OperationID: "getACL",
+		Method:      http.MethodGet,
+		Path:        "/api/v2/tailnet/{tailnet}/acl",
+		Summary:     "Get the policy file",
+		Tags:        aclTags,
+		Security:    security,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusInternalServerError,
 		},
-		scope.PolicyFileRead,
-	), func(ctx context.Context, in *getACLInput) (*huma.StreamResponse, error) {
+	}, scope.PolicyFileRead), func(ctx context.Context, in *getACLInput) (*huma.StreamResponse, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
 			return nil, err
@@ -137,8 +134,7 @@ func registerACL(api huma.API, b Backend) {
 
 		if b.Cfg.Policy.Mode != types.PolicyModeDB {
 			return nil, huma.Error400BadRequest(
-				types.ErrPolicyUpdateIsDisabled.Error(),
-				types.ErrPolicyUpdateIsDisabled,
+				types.ErrPolicyUpdateIsDisabled.Error(), types.ErrPolicyUpdateIsDisabled,
 			)
 		}
 
@@ -170,8 +166,7 @@ func registerACL(api huma.API, b Backend) {
 
 		// A stale ETag is refused before the policy is found invalid, as
 		// SaaS answers.
-		updated, cs, err := b.State.UpdatePolicyIf(ctx, in.RawBody, match)
-		b.Change(cs...)
+		updated, _, err := b.State.UpdatePolicyIfContext(ctx, in.RawBody, match)
 
 		if loadErr != nil {
 			return nil, mapError(

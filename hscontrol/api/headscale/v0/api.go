@@ -49,7 +49,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
+	"tailscale.com/tailcfg"
 )
 
 // Prefix is the path every v0 operation is under.
@@ -58,12 +58,13 @@ const Prefix = "/api/headscale/v0"
 // Backend is what v0 needs from the control plane.
 type Backend struct {
 	State *state.State
-	// Change sends the change of a write to the connected nodes.
-	Change func(...change.Change)
-	Cfg    *types.Config
+
+	Cfg *types.Config
 	// Connected reports whether a node has a live map stream, which alone
 	// can carry a request to the node.
 	Connected func(types.NodeID) bool
+	// Ping delivers a control request to a live map stream.
+	Ping func(types.NodeID, *tailcfg.PingRequest) bool
 	// ConnectedSeen is the last seen v0 reports for a connected node, which
 	// is "now"; nil is the wall clock. Nothing else reads it: a test sets it
 	// so the minute it expects is the minute the server prints.

@@ -197,20 +197,25 @@ func TestSchemaTypes(t *testing.T) {
 			def: true,
 		},
 		{
-			path: "tuning.batcher_workers",
+			path: "tuning.node_store_batch_size",
 			want: typeInfo{
 				Label:  "integer",
 				Anchor: "#type-integer",
 				Nix:    "lib.types.int",
 			},
-			def:     0,
-			defText: "three quarters of the CPU cores, at least one",
+			def:     100,
+			defText: "chosen at start",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			k, ok := byPath[tt.path]
 			require.True(t, ok)
+
+			if tt.defText != "" {
+				k.Field.Tag += ` defaulttext:"chosen at start"`
+				require.NoError(t, k.describeLeaf(tt.def, nil))
+			}
 
 			if diff := gocmp.Diff(tt.want, k.Type); diff != "" {
 				t.Errorf("type (-want +got):\n%s", diff)
@@ -458,7 +463,9 @@ func TestExamples(t *testing.T) {
 
 			l, err := Load(writeConfig(t, string(file)), true, nil)
 			require.NoError(t, err)
+
 			require.Empty(t, l.Warnings)
+
 			require.JSONEq(
 				t,
 				example,
@@ -471,7 +478,9 @@ func TestExamples(t *testing.T) {
 
 			l, err = Load(empty, true, []string{env})
 			require.NoError(t, err)
+
 			require.Empty(t, l.Warnings)
+
 			require.JSONEq(
 				t,
 				example,
@@ -527,18 +536,8 @@ func TestEnvValue(t *testing.T) {
 		want string
 		keys []string
 	}{
-		{
-			name: "list",
-			v:    []any{"a", "b"},
-			want: `["a","b"]`,
-			keys: lists,
-		},
-		{
-			name: "empty element",
-			v:    []any{""},
-			want: `[""]`,
-			keys: lists,
-		},
+		{name: "list", v: []any{"a", "b"}, want: `["a","b"]`, keys: lists},
+		{name: "empty element", v: []any{""}, want: `[""]`, keys: lists},
 		{
 			name: "empty and name",
 			v:    []any{"", "example.com"},
@@ -557,30 +556,15 @@ func TestEnvValue(t *testing.T) {
 			want: `["[2001:db8::53]:53"]`,
 			keys: lists,
 		},
-		{
-			name: "empty list",
-			v:    []any{},
-			want: `[]`,
-			keys: lists,
-		},
+		{name: "empty list", v: []any{}, want: `[]`, keys: lists},
 		{
 			name: "map",
 			v:    map[string]any{"b": "y", "a": "x"},
 			want: `{"a":"x","b":"y"}`,
 			keys: []string{"oidc.extra_params"},
 		},
-		{
-			name: "bool",
-			v:    true,
-			want: "true",
-			keys: []string{"logtail.enabled"},
-		},
-		{
-			name: "int",
-			v:    5,
-			want: "5",
-			keys: []string{"tuning.batcher_workers"},
-		},
+		{name: "bool", v: true, want: "true", keys: []string{"logtail.enabled"}},
+		{name: "int", v: 5, want: "5", keys: []string{"tuning.node_store_batch_size"}},
 	}
 
 	empty := writeConfig(t, "")
@@ -593,7 +577,9 @@ func TestEnvValue(t *testing.T) {
 			for _, key := range tt.keys {
 				l, err := Load(empty, true, []string{configEnvName(key) + "=" + got})
 				require.NoError(t, err)
+
 				require.Empty(t, l.Warnings)
+
 				require.JSONEq(
 					t,
 					jsonText(t, tt.v),
@@ -631,33 +617,16 @@ func TestReplaces(t *testing.T) {
 		path string
 		want []string
 	}{
-		{
-			path: "tls.cert_path",
-			want: []string{"tls_cert_path"},
-		},
-		{
-			path: "prefixes.v4",
-			want: []string{"ip_prefixes"},
-		},
-		{
-			path: "prefixes.v6",
-			want: []string{"ip_prefixes"},
-		},
-		{
-			path: "dns",
-			want: []string{"dns_config"},
-		},
-		{
-			path: "log.format",
-			want: []string{"json_logs"},
-		},
+		{path: "tls.cert_path", want: []string{"tls_cert_path"}},
+		{path: "prefixes.v4", want: []string{"ip_prefixes"}},
+		{path: "prefixes.v6", want: []string{"ip_prefixes"}},
+		{path: "dns", want: []string{"dns_config"}},
+		{path: "log.format", want: []string{"json_logs"}},
 		{
 			path: "noise.private_key_path",
 			want: []string{"private_key_path", "noise_private_key_path"},
 		},
-		{
-			path: "server_url",
-		},
+		{path: "server_url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

@@ -184,7 +184,7 @@ func TestSetPolicy(t *testing.T) {
 func TestSetPolicyInvalid(t *testing.T) {
 	b, api, auth := policyAPI(t)
 
-	alice, _, err := b.State.CreateUser(types.User{Name: "alice"})
+	alice, err := b.State.CreateUser(types.User{Name: "alice"})
 	require.NoError(t, err)
 
 	_, _, err = b.State.UpdatePolicy([]byte(policyOpen))
@@ -195,7 +195,7 @@ func TestSetPolicyInvalid(t *testing.T) {
 	bobNode.User = bob
 	b.State.PutNodeInStoreForTest(*bobNode)
 
-	other, _, err := b.State.CreateUser(types.User{
+	other, err := b.State.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -340,45 +340,41 @@ func TestSetPolicyInvalid(t *testing.T) {
 			putPolicy(api, auth, "?dryRun=true", tests[3].pol),
 			CodePolicyInvalid,
 		)
-		require.Equal(
-			t,
-			[]any{
-				map[string]any{
-					"kind":   "acl",
-					"index":  0.0,
-					"src":    "bob@",
-					"dst":    "bob@:80",
-					"user":   nil,
-					"want":   "accept",
-					"got":    "deny",
-					"line":   4.0,
-					"column": 13.0,
-				},
-				map[string]any{
-					"kind":   "acl",
-					"index":  0.0,
-					"src":    "bob@",
-					"dst":    "bob@:22",
-					"user":   nil,
-					"want":   "deny",
-					"got":    "accept",
-					"line":   4.0,
-					"column": 13.0,
-				},
-				map[string]any{
-					"kind":   "ssh",
-					"index":  0.0,
-					"src":    "bob@",
-					"dst":    "bob@",
-					"user":   "root",
-					"want":   "deny",
-					"got":    "check",
-					"line":   5.0,
-					"column": 16.0,
-				},
+		require.Equal(t, []any{
+			map[string]any{
+				"kind":   "acl",
+				"index":  0.0,
+				"src":    "bob@",
+				"dst":    "bob@:80",
+				"user":   nil,
+				"want":   "accept",
+				"got":    "deny",
+				"line":   4.0,
+				"column": 13.0,
 			},
-			p.Details["failedTests"],
-		)
+			map[string]any{
+				"kind":   "acl",
+				"index":  0.0,
+				"src":    "bob@",
+				"dst":    "bob@:22",
+				"user":   nil,
+				"want":   "deny",
+				"got":    "accept",
+				"line":   4.0,
+				"column": 13.0,
+			},
+			map[string]any{
+				"kind":   "ssh",
+				"index":  0.0,
+				"src":    "bob@",
+				"dst":    "bob@",
+				"user":   "root",
+				"want":   "deny",
+				"got":    "check",
+				"line":   5.0,
+				"column": 16.0,
+			},
+		}, p.Details["failedTests"])
 		require.InDelta(t, 3, p.Details["failedTestCount"], 0)
 		require.InDelta(t, 0, p.Details["testsNotRun"], 0, "they ran")
 		require.Equal(t, []any{}, p.Details["policyErrors"])
@@ -416,11 +412,7 @@ func TestSetPolicyDryRun(t *testing.T) {
 		after.Body.String(),
 		"a dry run stores nothing",
 	)
-	require.Equal(
-		t,
-		before.Header().Get("ETag"),
-		after.Header().Get("ETag"),
-	)
+	require.Equal(t, before.Header().Get("ETag"), after.Header().Get("ETag"))
 
 	afterFilter, _ := b.State.Filter()
 	require.Equal(t, filter, afterFilter, "a dry run installs nothing")
@@ -520,11 +512,7 @@ func TestSetPolicyIfMatch(t *testing.T) {
 	})
 
 	t.Run("none, and *", func(t *testing.T) {
-		require.Equal(
-			t,
-			http.StatusOK,
-			putPolicy(api, auth, "", pol).Code,
-		)
+		require.Equal(t, http.StatusOK, putPolicy(api, auth, "", pol).Code)
 		require.Equal(
 			t,
 			http.StatusOK,
@@ -608,12 +596,7 @@ func TestSetPolicyIfMatchOverSeveralLines(t *testing.T) {
 				send(strings.Join(tt.lines, ", ")),
 				"the list on one line",
 			)
-			require.Equal(
-				t,
-				tt.want,
-				send(tt.lines...),
-				"the same list on two lines",
-			)
+			require.Equal(t, tt.want, send(tt.lines...), "the same list on two lines")
 		})
 	}
 }
@@ -688,17 +671,13 @@ func TestPolicyFileMode(t *testing.T) {
 		decodePolicy(t, api.Get(Prefix+"/policy", auth)),
 		"the last valid policy stays",
 	)
-	require.Equal(
-		t,
-		[]HealthMessage{
-			{
-				Code:    WarningPolicyFileInvalid,
-				Message: "The policy file is not valid; the last valid policy, or none, is in force.",
-				Details: map[string]any{},
-			},
+	require.Equal(t, []HealthMessage{
+		{
+			Code:    WarningPolicyFileInvalid,
+			Message: "The policy file is not valid; the last valid policy, or none, is in force.",
+			Details: map[string]any{},
 		},
-		warnings(),
-	)
+	}, warnings())
 
 	require.NoError(t, os.Remove(path))
 
@@ -792,13 +771,13 @@ func TestReloadPolicyDatabase(t *testing.T) {
 func TestHealthPolicyUserAmbiguous(t *testing.T) {
 	b, api, auth := policyAPI(t)
 
-	_, _, err := b.State.CreateUser(types.User{Name: "alice"})
+	_, err := b.State.CreateUser(types.User{Name: "alice"})
 	require.NoError(t, err)
 
 	_, _, err = b.State.UpdatePolicy([]byte(policyAlice))
 	require.NoError(t, err)
 
-	_, _, err = b.State.CreateUser(types.User{
+	_, err = b.State.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -810,17 +789,13 @@ func TestHealthPolicyUserAmbiguous(t *testing.T) {
 
 	var h Health
 	require.NoError(t, json.Unmarshal(api.Get(Prefix+"/health", auth).Body.Bytes(), &h))
-	require.Equal(
-		t,
-		[]HealthMessage{
-			{
-				Code:    WarningPolicyUserAmbiguous,
-				Message: "The policy in force names 1 text that more than one user matches; it matches nobody.",
-				Details: map[string]any{"count": 1.0},
-			},
+	require.Equal(t, []HealthMessage{
+		{
+			Code:    WarningPolicyUserAmbiguous,
+			Message: "The policy in force names 1 text that more than one user matches; it matches nobody.",
+			Details: map[string]any{"count": 1.0},
 		},
-		h.Warnings,
-	)
+	}, h.Warnings)
 }
 
 // TestPolicyFileModeWithoutPath: the default config reads the policy from
@@ -841,11 +816,7 @@ func TestPolicyFileModeWithoutPath(t *testing.T) {
 		"No policy file is set (policy.path), and the policy cannot be written while policy.mode is file.",
 		p.Detail,
 	)
-	require.Equal(
-		t,
-		map[string]any{"path": ""},
-		p.Details,
-	)
+	require.Equal(t, map[string]any{"path": ""}, p.Details)
 }
 
 // TestSetPolicyBodyForms: both forms of the body get the same answer, an
@@ -875,17 +846,13 @@ func TestSetPolicyBodyForms(t *testing.T) {
 		putPolicy(api, auth, "", "\ufeff"+policyOpen),
 		CodePolicyInvalid,
 	)
-	require.Equal(
-		t,
-		[]any{
-			map[string]any{
-				"message": "the text has a byte-order mark, which HuJSON does not allow; save the file without it",
-				"line":    1.0,
-				"column":  1.0,
-			},
+	require.Equal(t, []any{
+		map[string]any{
+			"message": "the text has a byte-order mark, which HuJSON does not allow; save the file without it",
+			"line":    1.0,
+			"column":  1.0,
 		},
-		p.Details["policyErrors"],
-	)
+	}, p.Details["policyErrors"])
 }
 
 // TestAcceptHuJSON: HuJSON is a request format of PUT /policy alone; as an
@@ -993,17 +960,13 @@ func TestHealthPolicyStoredInvalid(t *testing.T) {
 
 	var h Health
 	require.NoError(t, json.Unmarshal(api.Get(Prefix+"/health", auth).Body.Bytes(), &h))
-	require.Equal(
-		t,
-		[]HealthMessage{
-			{
-				Code:    WarningPolicyStoredInvalid,
-				Message: "The stored policy is not valid; the last valid policy, or none, is in force.",
-				Details: map[string]any{},
-			},
+	require.Equal(t, []HealthMessage{
+		{
+			Code:    WarningPolicyStoredInvalid,
+			Message: "The stored policy is not valid; the last valid policy, or none, is in force.",
+			Details: map[string]any{},
 		},
-		h.Warnings,
-	)
+	}, h.Warnings)
 
 	require.Equal(t, http.StatusOK, putPolicy(api, auth, "", policyOpen).Code)
 

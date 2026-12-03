@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,17 +74,18 @@ func TestDebugHostGuard(t *testing.T) {
 // config.Marshal writes it, without credentials; the running values keep
 // theirs.
 func TestDebugConfigRedacts(t *testing.T) {
-	app := createTestApp(t)
-	app.cfg.ServerURL = "https://marker-user:marker-pass@localhost:8080"
-	app.cfg.CLI.Address = "https://marker-cli@cli.example.com"
-	app.cfg.DNSConfig.Nameservers.Global = []string{
-		"1.1.1.1",
-		"https://marker-dns-user:marker-dns-pass@dns.example.com/q",
-	}
-	app.cfg.DNSConfig.Nameservers.Split = map[string][]string{
-		"corp.example.com": {"https://marker-split@dns.example.com/q"},
-	}
-	app.cfg.Database.Postgres.Pass = "marker-pg-pass"
+	app := createTestApp(t, func(cfg *types.Config) {
+		cfg.ServerURL = "https://marker-user:marker-pass@localhost:8080"
+		cfg.CLI.Address = "https://marker-cli@cli.example.com"
+		cfg.DNSConfig.Nameservers.Global = []string{
+			"1.1.1.1",
+			"https://marker-dns-user:marker-dns-pass@dns.example.com/q",
+		}
+		cfg.DNSConfig.Nameservers.Split = map[string][]string{
+			"corp.example.com": {"https://marker-split@dns.example.com/q"},
+		}
+		cfg.Database.Postgres.Pass = "marker-pg-pass"
+	})
 
 	req := httptest.NewRequestWithContext(
 		t.Context(),
@@ -99,19 +101,11 @@ func TestDebugConfigRedacts(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.NotContains(t, rec.Body.String(), "marker")
-	assert.Contains(
-		t,
-		rec.Body.String(),
-		`"server_url":"https://localhost:8080"`,
-	)
+	assert.Contains(t, rec.Body.String(), `"server_url":"https://localhost:8080"`)
 	assert.Contains(
 		t,
 		rec.Body.String(),
 		`"global":["1.1.1.1","https://dns.example.com/q"]`,
 	)
-	assert.Contains(
-		t,
-		app.cfg.ServerURL,
-		"marker-pass",
-	)
+	assert.Contains(t, app.cfg.ServerURL, "marker-pass")
 }

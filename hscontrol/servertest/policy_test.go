@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
-	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
@@ -41,6 +40,16 @@ func TestPolicyChanges(t *testing.T) {
 	t.Run("explicit_allow_all_policy", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
+
+		for _, client := range h.Clients() {
+			client.WaitForCondition(
+				t,
+				"deny baseline delivered",
+				10*time.Second,
+				func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 },
+			)
+		}
 
 		// Record update counts before policy change.
 		countBefore := h.Client(0).UpdateCount()
@@ -75,9 +84,8 @@ func TestPolicyChanges(t *testing.T) {
 		require.NoError(t, err)
 
 		if changed {
-			changes, err := srv.State().ReloadPolicy()
+			_, err := srv.State().ReloadPolicy()
 			require.NoError(t, err)
-			srv.App.Change(changes...)
 		}
 
 		c := servertest.NewClient(t, srv, "pf-node", servertest.WithUser(user))
@@ -88,16 +96,23 @@ func TestPolicyChanges(t *testing.T) {
 
 		// The netmap should have packet filter rules from the
 		// allow-all policy.
-		assert.NotNil(
-			t,
-			nm.PacketFilter,
-			"PacketFilter should be populated with allow-all rules",
-		)
+		assert.NotNil(t, nm.PacketFilter,
+			"PacketFilter should be populated with allow-all rules")
 	})
 
 	t.Run("policy_change_triggers_update_on_all_nodes", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 3)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
+
+		for _, client := range h.Clients() {
+			client.WaitForCondition(
+				t,
+				"deny baseline delivered",
+				10*time.Second,
+				func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 },
+			)
+		}
 
 		counts := make([]int, len(h.Clients()))
 		for i, c := range h.Clients() {
@@ -124,16 +139,28 @@ func TestPolicyChanges(t *testing.T) {
 	t.Run("multiple_policy_changes", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
 
-		// Apply policy twice and verify updates arrive both times.
-		for round := range 2 {
+		for _, client := range h.Clients() {
+			client.WaitForCondition(
+				t,
+				"deny baseline delivered",
+				10*time.Second,
+				func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 },
+			)
+		}
+
+		// Apply two different policies in turn and verify an update
+		// arrives for each. A client is only sent what changed, so each
+		// round changes the packet filter.
+		for round, dst := range []string{"*:*", "*:22"} {
 			countBefore := h.Client(0).UpdateCount()
 
-			h.ChangePolicy(t, []byte(`{
+			h.ChangePolicy(t, fmt.Appendf(nil, `{
 				"acls": [
-					{"action": "accept", "src": ["*"], "dst": ["*:*"]}
+					{"action": "accept", "src": ["*"], "dst": [%q]}
 				]
-			}`))
+			}`, dst))
 
 			h.Client(0).WaitForCondition(t, "update after policy change",
 				10*time.Second,
@@ -179,24 +206,21 @@ func TestPolicyChanges(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
 
-		withSSH := func(group string) []byte {
-			return fmt.Appendf(
-				nil,
-				`{
-				"groups": {%q: []},
-				"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
+		// Only the ACL destination differs, so the second policy reaches
+		// the client as a packet-filter change without an SSHPolicy.
+		withSSH := func(dst string) []byte {
+			return fmt.Appendf(nil, `{
+				"acls": [{"action": "accept", "src": ["*"], "dst": [%q]}],
 				"ssh": [{
 					"action": "accept",
 					"src":    ["autogroup:member"],
 					"dst":    ["autogroup:self"],
 					"users":  ["root"]
 				}]
-			}`,
-				"group:"+group,
-			)
+			}`, dst)
 		}
 
-		h.ChangePolicy(t, withSSH("a"))
+		h.ChangePolicy(t, withSSH("*:*"))
 		h.Client(0).WaitForCondition(t, "SSH rules present", 10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
 				return nm.SSHPolicy != nil && len(nm.SSHPolicy.Rules) > 0
@@ -204,7 +228,7 @@ func TestPolicyChanges(t *testing.T) {
 
 		countBefore := h.Client(0).UpdateCount()
 
-		h.ChangePolicy(t, withSSH("b"))
+		h.ChangePolicy(t, withSSH("*:22"))
 		h.Client(0).
 			WaitForCondition(t, "policy update with SSH rules kept", 10*time.Second,
 				func(nm *netmap.NetworkMap) bool {
@@ -230,7 +254,8 @@ func TestPolicyChanges(t *testing.T) {
 		c2.WaitForPeers(t, 2, 15*time.Second)
 		c3.WaitForPeers(t, 2, 15*time.Second)
 
-		servertest.AssertMeshComplete(t, []*servertest.TestClient{c1, c2, c3})
+		servertest.AssertMeshComplete(t,
+			[]*servertest.TestClient{c1, c2, c3})
 	})
 }
 
@@ -248,7 +273,7 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 
 			srv := servertest.NewServer(t)
 			st := srv.State()
-			user, _, err := st.CreateUser(
+			user, err := st.CreateUser(
 				types.User{Name: "alice@example.com", Email: "alice@example.com"},
 			)
 			require.NoError(t, err)
@@ -259,12 +284,7 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 	}`))
 			require.NoError(t, err)
 
-			source := servertest.NewClient(
-				t,
-				srv,
-				"source",
-				servertest.WithUser(user),
-			)
+			source := servertest.NewClient(t, srv, "source", servertest.WithUser(user))
 			target := servertest.NewClient(
 				t,
 				srv,
@@ -319,7 +339,7 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 
 							packetFilter := filter.New(
 								nm.PacketFilter,
-								nil,
+								servertest.CapLookup(nm),
 								local,
 								nil,
 								nil,
@@ -351,16 +371,11 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 			waitForAccess(true)
 
 			for _, email := range []string{revokedEmail, "alice@example.com"} {
-				_, c, err := st.UpdateUser(
-					types.UserID(user.ID),
-					func(u *types.User) error {
-						u.Email = email
-						return nil
-					},
-				)
+				_, err := st.UpdateUser(types.UserID(user.ID), func(u *types.User) error {
+					u.Email = email
+					return nil
+				})
 				require.NoError(t, err)
-				// OIDC dispatches the returned change before registration confirmation.
-				srv.App.Change(c)
 				waitForAccess(email == "alice@example.com")
 			}
 		})
@@ -396,13 +411,14 @@ func TestIPv6OnlyPrefixACL(t *testing.T) {
 	require.NoError(t, err)
 
 	if changed {
-		changes, err := srv.State().ReloadPolicy()
+		_, err := srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 
-	c1 := servertest.NewClient(t, srv, "test1", servertest.WithUser(user))
-	c2 := servertest.NewClient(t, srv, "test2", servertest.WithUser(user))
+	c1 := servertest.NewClient(t, srv, "test1",
+		servertest.WithUser(user))
+	c2 := servertest.NewClient(t, srv, "test2",
+		servertest.WithUser(user))
 
 	c1.WaitForPeers(t, 1, 10*time.Second)
 	c2.WaitForPeers(t, 1, 10*time.Second)
@@ -410,15 +426,9 @@ func TestIPv6OnlyPrefixACL(t *testing.T) {
 	// [netmap.NetworkMap.PacketFilter] is an INBOUND filter: test2 (the destination) should
 	// have the rule allowing traffic FROM test1's IPv6.
 	nm2 := c2.Netmap()
-	require.NotNil(
-		t,
-		nm2,
-	)
-	require.NotNil(
-		t,
-		nm2.PacketFilter,
-		"c2 PacketFilter should not be nil with IPv6-only policy",
-	)
+	require.NotNil(t, nm2)
+	require.NotNil(t, nm2.PacketFilter,
+		"c2 PacketFilter should not be nil with IPv6-only policy")
 
 	// Verify that IPv6 destination is present in the filter rules on test2.
 	var foundIPv6Dst bool
@@ -534,32 +544,16 @@ func TestRejectedPolicyLeavesLivePolicyCompat(t *testing.T) {
 					"headscale refuses this policy; delete rejectedPolicySkipReasons[%q]",
 					key,
 				)
-				require.Equalf(
-					t,
-					http.StatusOK,
-					rec.Code,
-					"listed as accepted; headscale answered %d: %s",
-					rec.Code,
-					rec.Body,
-				)
+				require.Equalf(t, http.StatusOK, rec.Code,
+					"listed as accepted; headscale answered %d: %s", rec.Code, rec.Body)
 				t.Skip(reason)
 			}
 
-			require.Equalf(
-				t,
-				http.StatusBadRequest,
-				rec.Code,
-				"SaaS refused this policy; headscale answered %d: %s",
-				rec.Code,
-				rec.Body,
-			)
+			require.Equalf(t, http.StatusBadRequest, rec.Code,
+				"SaaS refused this policy; headscale answered %d: %s", rec.Code, rec.Body)
 
-			assert.Equal(
-				t,
-				before,
-				livePolicy(t, srv, handler, apiKey),
-				"a refused policy must leave the live policy as it was",
-			)
+			assert.Equal(t, before, livePolicy(t, srv, handler, apiKey),
+				"a refused policy must leave the live policy as it was")
 		})
 	}
 }
@@ -574,10 +568,7 @@ func rejectedPolicyServer(
 
 	// Every staged node waits out a NodeStore batch; with no streams to
 	// coalesce, the default wait only adds time.
-	srv := servertest.NewServer(
-		t,
-		servertest.WithNodeStoreBatchTimeout(state.TestBatchTimeout),
-	)
+	srv := servertest.NewServer(t)
 	users := createCaptureUsers(t, srv)
 
 	owners := map[string][]string{}

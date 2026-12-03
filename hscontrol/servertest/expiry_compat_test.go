@@ -95,10 +95,8 @@ func runNodeExpiryCompat(t *testing.T, id, observer string) {
 			case <-t.Context().Done():
 				return
 			case <-tick.C:
-				next, changes, _ := r.srv.State().ExpireExpiredNodes(last)
+				next, _ := r.srv.State().ExpireExpiredNodes(last)
 				last = next
-
-				r.srv.App.Change(changes...)
 			}
 		}
 	}()
@@ -257,10 +255,7 @@ func (e *expiryStep) selfChecks(t *testing.T, x string) []stepCheck {
 					return "no netmap"
 				}
 
-				return strings.Join(
-					hsFilterTriples(nm.PacketFilter, e.r.addrNames()),
-					"\n",
-				)
+				return strings.Join(hsFilterTriples(nm, e.r.addrNames()), "\n")
 			},
 		},
 		{
@@ -846,18 +841,15 @@ func renderSSHRules(nm *netmap.NetworkMap, names map[netip.Addr]string) string {
 // x: a login, a restart or a reconnect.
 func opensStream(step testcapture.Step, x string) bool {
 	return slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
-		return a.Node == x && slices.Contains(
-			[]string{
-				"join",
-				"relogin",
-				"login",
-				"restart",
-				"start",
-				"break_tcp_conns",
-				"rotate_disco_key",
-			},
-			a.Kind,
-		)
+		return a.Node == x && slices.Contains([]string{
+			"join",
+			"relogin",
+			"login",
+			"restart",
+			"start",
+			"break_tcp_conns",
+			"rotate_disco_key",
+		}, a.Kind)
 	})
 }
 

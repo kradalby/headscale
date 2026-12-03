@@ -21,18 +21,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/capver"
-	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/dns/dnstest"
+	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/control/ts2021"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/netutil"
@@ -109,12 +111,8 @@ func TestNoiseRouter_DoesNotExposeAdministrativeEndpoints(t *testing.T) {
 				nil,
 			)
 			require.NoError(t, err)
-			assert.Equal(
-				t,
-				http.StatusNotImplemented,
-				resp.StatusCode,
-				"the Noise protocol router must remain reachable before registration",
-			)
+			assert.Equal(t, http.StatusNotImplemented, resp.StatusCode,
+				"the Noise protocol router must remain reachable before registration")
 			require.NoError(t, resp.Body.Close())
 
 			paths := slices.Concat(privateDiagnosticPaths, []string{
@@ -140,17 +138,9 @@ func TestNoiseRouter_DoesNotExposeAdministrativeEndpoints(t *testing.T) {
 
 						defer resp.Body.Close()
 
-						assert.Equal(
-							t,
-							2,
-							resp.ProtoMajor,
-						)
-						assert.Equal(
-							t,
-							http.StatusNotFound,
-							resp.StatusCode,
-							"administrative endpoints must not be mounted on Noise",
-						)
+						assert.Equal(t, 2, resp.ProtoMajor)
+						assert.Equal(t, http.StatusNotFound, resp.StatusCode,
+							"administrative endpoints must not be mounted on Noise")
 					})
 				}
 			}
@@ -172,12 +162,8 @@ func TestMetricsRouterIsolation(t *testing.T) {
 			rec := httptest.NewRecorder()
 			public.ServeHTTP(rec, req)
 
-			assert.Equal(
-				t,
-				http.StatusNotFound,
-				rec.Code,
-				"diagnostic endpoints must not be mounted on the public router",
-			)
+			assert.Equal(t, http.StatusNotFound, rec.Code,
+				"diagnostic endpoints must not be mounted on the public router")
 		})
 	}
 
@@ -489,12 +475,8 @@ func TestPollNetMapHandler_LastControlAddress(t *testing.T) {
 	)
 	encodedAttrs, err := json.Marshal(attrs)
 	require.NoError(t, err)
-	assert.NotContains(
-		t,
-		string(encodedAttrs),
-		"198.51.100.77",
-		"reported Magicsock endpoints must not influence posture attributes",
-	)
+	assert.NotContains(t, string(encodedAttrs), "198.51.100.77",
+		"reported Magicsock endpoints must not influence posture attributes")
 }
 
 // TestRegistrationHandler_OversizedBody calls the real handler with a
@@ -663,34 +645,22 @@ func TestRegistrationHandler_BelowFloorLeavesNoStateChange(t *testing.T) {
 			name string
 			req  tailcfg.RegisterRequest
 		}{
-			{
-				"interactive",
-				tailcfg.RegisterRequest{
-					NodeKey:  key.NewNode().Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "floor-interactive"},
-				},
-			},
-			{
-				"authkey",
-				tailcfg.RegisterRequest{
-					NodeKey: key.NewNode().Public(),
-					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: "floor-authkey"},
-				},
-			},
-			{
-				"followup",
-				tailcfg.RegisterRequest{
-					NodeKey:  key.NewNode().Public(),
-					Followup: "http://localhost:8080/register/" + authID.Raw(),
-				},
-			},
-			{
-				"logout",
-				tailcfg.RegisterRequest{
-					NodeKey: key.NewNode().Public(),
-					Expiry:  time.Unix(123, 0),
-				},
-			},
+			{"interactive", tailcfg.RegisterRequest{
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "floor-interactive"},
+			}},
+			{"authkey", tailcfg.RegisterRequest{
+				NodeKey: key.NewNode().Public(),
+				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: "floor-authkey"},
+			}},
+			{"followup", tailcfg.RegisterRequest{
+				NodeKey:  key.NewNode().Public(),
+				Followup: "http://localhost:8080/register/" + authID.Raw(),
+			}},
+			{"logout", tailcfg.RegisterRequest{
+				NodeKey: key.NewNode().Public(),
+				Expiry:  time.Unix(123, 0),
+			}},
 		}
 
 		for _, rc := range requests {
@@ -826,14 +796,11 @@ func TestRegistrationHandler_BelowFloorLeavesNoStateChange(t *testing.T) {
 				machineKey := key.NewMachine().Public()
 				nodeKey := key.NewNode().Public()
 
-				_, err = app.handleRegisterWithAuthKey(
-					tailcfg.RegisterRequest{
-						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-						NodeKey:  nodeKey,
-						Hostinfo: &tailcfg.Hostinfo{Hostname: "floor-logout-node"},
-					},
-					machineKey,
-				)
+				_, err = app.handleRegisterWithAuthKey(tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey:  nodeKey,
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "floor-logout-node"},
+				}, machineKey)
 				require.NoError(t, err)
 
 				before, ok := app.state.GetNodeByNodeKey(nodeKey)
@@ -915,12 +882,8 @@ const sshTestLocalUser = "alice"
 func newSSHActionRequest(t *testing.T, src, dst types.NodeID) *http.Request {
 	t.Helper()
 
-	url := fmt.Sprintf(
-		"/machine/ssh/action/%d/to/%d?local_user=%s",
-		src.Uint64(),
-		dst.Uint64(),
-		sshTestLocalUser,
-	)
+	url := fmt.Sprintf("/machine/ssh/action/%d/to/%d?local_user=%s",
+		src.Uint64(), dst.Uint64(), sshTestLocalUser)
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 
 	rctx := chi.NewRouteContext()
@@ -932,8 +895,8 @@ func newSSHActionRequest(t *testing.T, src, dst types.NodeID) *http.Request {
 }
 
 // putTestNodeInStore creates a node via the database test helper and
-// also stages it into the in-memory [state.NodeStore] so handlers that read
-// [state.NodeStore]-backed APIs (e.g. [state.State.GetNodeByID]) can see it.
+// also stages it in memory so handlers that read the snapshot (e.g.
+// [state.State.GetNodeByID]) can see it.
 func putTestNodeInStore(
 	t *testing.T,
 	app *Headscale,
@@ -951,15 +914,12 @@ func putTestNodeInStore(
 // sshCheckPolicy subjects every same-user pair of userName's nodes to an
 // SSH check.
 func sshCheckPolicy(userName string) string {
-	return fmt.Sprintf(
-		`{"ssh": [{
+	return fmt.Sprintf(`{"ssh": [{
 		"action": "check",
 		"src":    [%q],
 		"dst":    ["autogroup:self"],
 		"users":  ["autogroup:nonroot"]
-	}]}`,
-		userName+"@",
-	)
+	}]}`, userName+"@")
 }
 
 // putSSHCheckNodes stages one node per hostname for a new user and sets
@@ -1029,12 +989,8 @@ func TestSSHActionHandler_RejectsRogueMachineKey(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ns.SSHActionHandler(rec, newSSHActionRequest(t, src.ID, dst.ID))
 
-	assert.Equal(
-		t,
-		http.StatusUnauthorized,
-		rec.Code,
-		"rogue machine key must be rejected with 401",
-	)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code,
+		"rogue machine key must be rejected with 401")
 
 	// And the auth cache must not have been mutated by the rejected request.
 	if last, ok := app.state.GetLastSSHAuth(src.ID, dst.ID); ok {
@@ -1059,12 +1015,8 @@ func TestSSHActionHandler_RejectsUnknownDst(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ns.SSHActionHandler(rec, newSSHActionRequest(t, src.ID, 9999))
 
-	assert.Equal(
-		t,
-		http.StatusNotFound,
-		rec.Code,
-		"unknown dst node id must be rejected with 404",
-	)
+	assert.Equal(t, http.StatusNotFound, rec.Code,
+		"unknown dst node id must be rejected with 404")
 }
 
 // TestSSHActionFollowUp_RejectsBindingMismatch verifies that the
@@ -1076,15 +1028,8 @@ func TestSSHActionFollowUp_RejectsBindingMismatch(t *testing.T) {
 	t.Parallel()
 
 	app := createTestApp(t)
-	nodes := putSSHCheckNodes(
-		t,
-		app,
-		"ssh-binding-user",
-		"src-cached",
-		"dst-cached",
-		"src-other",
-		"dst-other",
-	)
+	nodes := putSSHCheckNodes(t, app, "ssh-binding-user",
+		"src-cached", "dst-cached", "src-other", "dst-other")
 	srcCached, dstCached, srcOther, dstOther := nodes[0], nodes[1], nodes[2], nodes[3]
 
 	// Mint an SSH-check auth request bound to (srcCached, dstCached).
@@ -1105,10 +1050,7 @@ func TestSSHActionFollowUp_RejectsBindingMismatch(t *testing.T) {
 
 	url := fmt.Sprintf(
 		"/machine/ssh/action/%d/to/%d?local_user=%s&auth_id=%s",
-		srcOther.ID.Uint64(),
-		dstOther.ID.Uint64(),
-		sshTestLocalUser,
-		authID.Raw(),
+		srcOther.ID.Uint64(), dstOther.ID.Uint64(), sshTestLocalUser, authID.Raw(),
 	)
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 
@@ -1120,12 +1062,8 @@ func TestSSHActionFollowUp_RejectsBindingMismatch(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ns.SSHActionHandler(rec, req)
 
-	assert.Equal(
-		t,
-		http.StatusUnauthorized,
-		rec.Code,
-		"binding mismatch must be rejected with 401",
-	)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code,
+		"binding mismatch must be rejected with 401")
 }
 
 // TestOverrideRemoteAddr asserts the middleware used inside the Noise
@@ -1243,12 +1181,8 @@ func TestSSHActionFollowUp_RejectsVerdictAfterCheckRemoved(t *testing.T) {
 	const userName = "ssh-verdict-user"
 
 	nonrootOnly := sshCheckPolicy(userName)
-	rootAndNonroot := strings.Replace(
-		nonrootOnly,
-		`["autogroup:nonroot"]`,
-		`["root", "autogroup:nonroot"]`,
-		1,
-	)
+	rootAndNonroot := strings.Replace(nonrootOnly,
+		`["autogroup:nonroot"]`, `["root", "autogroup:nonroot"]`, 1)
 
 	for name, tc := range map[string]struct {
 		after     string // policy once the user has authenticated; "" keeps it
@@ -1292,13 +1226,8 @@ func TestSSHActionFollowUp_RejectsVerdictAfterCheckRemoved(t *testing.T) {
 			// Call the follow-up directly: the verdict is already in, as if
 			// the policy changed while the user was authenticating.
 			action, err := ns.sshActionFollowUp(
-				t.Context(),
-				zerolog.Nop(),
-				&tailcfg.SSHAction{},
-				authID.Raw(),
-				src.ID,
-				dst.ID,
-				tc.localUser,
+				t.Context(), zerolog.Nop(), &tailcfg.SSHAction{},
+				authID.Raw(), src.ID, dst.ID, tc.localUser,
 			)
 			require.NoError(t, err)
 
@@ -1361,12 +1290,8 @@ func TestTS2021Route_AcceptsGETAndPOST(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			req := httptest.NewRequestWithContext(
-				context.Background(),
-				tt.method,
-				"/ts2021?X-Tailscale-Handshake=AAAA",
-				nil,
-			)
+			req := httptest.NewRequestWithContext(context.Background(), tt.method,
+				"/ts2021?X-Tailscale-Handshake=AAAA", nil)
 			for k, v := range tt.headers {
 				req.Header.Set(k, v)
 			}
@@ -1411,11 +1336,7 @@ var sshVerdictCases = []struct {
 	verdict types.AuthVerdict
 	accept  bool
 }{
-	{
-		name:    "accept",
-		verdict: types.AuthVerdict{},
-		accept:  true,
-	},
+	{name: "accept", verdict: types.AuthVerdict{}, accept: true},
 	{
 		name:    "reject",
 		verdict: types.AuthVerdict{Err: errSSHCheckRejectedForTest},
@@ -1448,17 +1369,13 @@ func newSSHVerdictFixture(
 		// autogroup:self compares hydrated users.
 		node.User = user
 
-		// SaveNode refreshes the policy manager's nodes, which
-		// SSHCheckParams resolves against.
-		_, _, err := app.state.SaveNode(node.View())
-		require.NoError(t, err)
+		// SSHCheckParams resolves against the nodes in memory.
+		app.state.PutNodeInStoreForTest(*node)
 
 		ids[i] = node.ID
 	}
 
-	_, err := app.state.SetPolicy(fmt.Appendf(
-		nil,
-		`{
+	_, err := app.state.SetPolicy(fmt.Appendf(nil, `{
 		"ssh": [{
 			"action": "check",
 			"checkPeriod": "always",
@@ -1466,9 +1383,7 @@ func newSSHVerdictFixture(
 			"dst": ["autogroup:self"],
 			"users": ["autogroup:nonroot"]
 		}]
-	}`,
-		user.Name+"@",
-	))
+	}`, user.Name+"@"))
 	require.NoError(t, err)
 
 	period, checkFound := app.state.SSHCheckParams(ids[0], ids[1], sshTestLocalUser)
@@ -1585,12 +1500,8 @@ func TestSSHActionFollowUp_ConsumedVerdictNotReplayed(t *testing.T) {
 			auth.FinishAuth(tc.verdict)
 
 			first := sshActionFromRecorder(t, f.followUp(t, authID))
-			require.True(
-				t,
-				carriesSSHVerdict(first, tc.accept),
-				"first follow-up must carry the verdict, got %+v",
-				first,
-			)
+			require.True(t, carriesSSHVerdict(first, tc.accept),
+				"first follow-up must carry the verdict, got %+v", first)
 
 			second := sshActionFromRecorder(t, f.followUp(t, authID))
 			replayID := requireSSHHold(t, second)
@@ -1618,12 +1529,8 @@ func TestSSHActionFollowUp_ConsumedVerdictNotReplayed(t *testing.T) {
 			auth.FinishAuth(tc.verdict)
 
 			first := sshActionFromRecorder(t, f.followUp(t, authID))
-			require.True(
-				t,
-				carriesSSHVerdict(first, tc.accept),
-				"first follow-up must carry the verdict, got %+v",
-				first,
-			)
+			require.True(t, carriesSSHVerdict(first, tc.accept),
+				"first follow-up must carry the verdict, got %+v", first)
 
 			_, err := f.ns.headscale.state.SetPolicy([]byte(`{}`))
 			require.NoError(t, err)
@@ -1728,24 +1635,15 @@ func TestSSHActionFollowUp_CancelledWaiterLeavesVerdict(t *testing.T) {
 			cancel()
 
 			rec1 := <-done1
-			require.Equal(
-				t,
-				http.StatusUnauthorized,
-				rec1.Code,
-				"cancelled follow-up must return 401, body=%s",
-				rec1.Body.String(),
-			)
+			require.Equal(t, http.StatusUnauthorized, rec1.Code,
+				"cancelled follow-up must return 401, body=%s", rec1.Body.String())
 
 			// The handler has returned, so its select could only take ctx.Done.
 			auth.FinishAuth(tc.verdict)
 
 			second := sshActionFromRecorder(t, f.followUp(t, authID))
-			require.True(
-				t,
-				carriesSSHVerdict(second, tc.accept),
-				"retry must carry the verdict, got %+v",
-				second,
-			)
+			require.True(t, carriesSSHVerdict(second, tc.accept),
+				"retry must carry the verdict, got %+v", second)
 
 			third := sshActionFromRecorder(t, f.followUp(t, authID))
 			requireSSHHold(t, third)
@@ -1790,12 +1688,8 @@ func TestSSHActionFollowUp_CancelRacingVerdictAtMostOnce(t *testing.T) {
 				}
 
 				first := sshActionFromRecorder(t, rec1)
-				require.True(
-					t,
-					carriesSSHVerdict(first, tc.accept),
-					"cancelled follow-up consumed the verdict, got %+v",
-					first,
-				)
+				require.True(t, carriesSSHVerdict(first, tc.accept),
+					"cancelled follow-up consumed the verdict, got %+v", first)
 				requireSSHHold(t, retry)
 			}
 		})
@@ -1839,12 +1733,8 @@ func TestSSHActionFollowUp_LostResponseRedecides(t *testing.T) {
 	fresh.FinishAuth(types.AuthVerdict{})
 
 	final := sshActionFromRecorder(t, f.followUp(t, freshID))
-	assert.True(
-		t,
-		carriesSSHVerdict(final, true),
-		"fresh session must complete with its verdict, got %+v",
-		final,
-	)
+	assert.True(t, carriesSSHVerdict(final, true),
+		"fresh session must complete with its verdict, got %+v", final)
 }
 
 // TestSSHActionFollowUp_RetiresOnlyItsOwnSession: a follow-up acts on the
@@ -1936,7 +1826,7 @@ func TestPollNetMapHandler_DeletedNodeGetsNotFound(t *testing.T) {
 			nodeView, ok := app.state.GetNodeByID(node.ID)
 			require.True(t, ok)
 
-			_, err := app.state.DeleteNode(nodeView)
+			err := app.state.DeleteNode(nodeView)
 			require.NoError(t, err)
 
 			ns := &noiseServer{headscale: app, machineKey: node.MachineKey}
@@ -1991,16 +1881,17 @@ func challengeValue(seed string) string {
 func setDNSTestApp(t *testing.T) (*Headscale, *dnstest.Provider) {
 	t.Helper()
 
-	app := createTestApp(t)
-	app.cfg.DNSConfig.BaseDomain = setDNSZone
-	app.cfg.DNSConfig.Certificates = types.CertificatesConfig{
-		Enabled: true,
-		Zone:    setDNSZone,
-	}
-
 	provider := &dnstest.Provider{}
-	app.challenges = dns.NewChallenges(provider, setDNSZone, nil, 0)
-
+	app := createTestApp(t, func(cfg *types.Config) {
+		cfg.DNSConfig.BaseDomain = setDNSZone
+		cfg.DNSConfig.Certificates = types.CertificatesConfig{
+			Enabled: true,
+			Zone:    setDNSZone,
+		}
+		cfg.DNSConfig.Challenge.Provider = provider
+		cfg.DNSConfig.Challenge.PropagationTimeout = 0
+		cfg.DNSConfig.MagicDNS = true
+	})
 	t.Cleanup(func() { app.challenges.Close(context.Background()) })
 
 	return app, provider
@@ -2050,11 +1941,7 @@ func setDNSWithContext(
 
 	rec := httptest.NewRecorder()
 	ns.SetDNSHandler(rec, httptest.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		"/machine/set-dns",
-		bytes.NewReader(body),
-	))
+		ctx, http.MethodPost, "/machine/set-dns", bytes.NewReader(body)))
 
 	return rec
 }
@@ -2361,7 +2248,9 @@ func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("report-map-user")
-	node := putTestNodeInStore(t, app, user, "report-map-node")
+	// Registered, so it has addresses and its peer below sees it.
+	node := app.state.CreateRegisteredNodeForTest(user, "report-map-node")
+	app.state.PutNodeInStoreForTest(*node)
 
 	endpoints := make([]netip.AddrPort, types.MaxEndpoints+1)
 	for i := range endpoints {
@@ -2408,14 +2297,38 @@ func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 		"accepted Hostinfo must remain unchanged, including lists longer than 256 entries",
 	)
 
-	c, err := app.state.UpdateNodeFromMapRequest(node.ID, report)
-	require.NoError(t, err)
-	assert.True(
-		t,
-		c.IsEmpty(),
-		"an unchanged report must not be a change, got %s",
-		c.Type(),
+	// Online, as a reporting client is: a disconnected node's render
+	// carries the LastSeen every report stamps.
+	app.state.Connect(node.ID)
+
+	peer := app.state.CreateRegisteredNodeForTest(user, "report-map-peer")
+	app.state.PutNodeInStoreForTest(*peer)
+
+	stream := mapper.NewStream(
+		app.cfg,
+		app.MapHub(),
+		peer.ID,
+		tailcfg.CurrentCapabilityVersion,
 	)
+	_, err := stream.Initial(app.state.Snapshot())
+	require.NoError(t, err)
+
+	var rowWrites atomic.Int32
+
+	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
+		Register("count_node_update", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" {
+				rowWrites.Add(1)
+			}
+		}))
+
+	err = app.state.UpdateNodeFromMapRequest(node.ID, report)
+	require.NoError(t, err)
+
+	resps, err := stream.Update(app.state.Snapshot())
+	require.NoError(t, err)
+	assert.Empty(t, resps, "an unchanged report must not be a change")
+	assert.Zero(t, rowWrites.Load(), "an unchanged report must not rewrite the row")
 }
 
 func TestPollNetMapHandler_RejectsOversizedClientReport(t *testing.T) {
@@ -2531,15 +2444,11 @@ func TestRegistrationHandler_ValidatesClientReport(t *testing.T) {
 
 		entry, ok := app.state.GetAuthCacheEntry(authID)
 		require.True(t, ok)
-		assert.Equal(
-			t,
-			&tailcfg.Hostinfo{
-				Hostname:    "report-pending-node",
-				OS:          "linux",
-				RequestTags: []string{"tag:test"},
-			},
-			entry.RegistrationData().Hostinfo,
-		)
+		assert.Equal(t, &tailcfg.Hostinfo{
+			Hostname:    "report-pending-node",
+			OS:          "linux",
+			RequestTags: []string{"tag:test"},
+		}, entry.RegistrationData().Hostinfo)
 	})
 
 	t.Run("followup discards unused request data", func(t *testing.T) {
@@ -2566,13 +2475,9 @@ func TestRegistrationHandler_ValidatesClientReport(t *testing.T) {
 
 		entry, ok := app.state.GetAuthCacheEntry(authID)
 		require.True(t, ok)
-		assert.Equal(
-			t,
-			&tailcfg.Hostinfo{
-				Hostname: "followup-node", OS: "linux", RequestTags: []string{"tag:test"},
-			},
-			entry.RegistrationData().Hostinfo,
-		)
+		assert.Equal(t, &tailcfg.Hostinfo{
+			Hostname: "followup-node", OS: "linux", RequestTags: []string{"tag:test"},
+		}, entry.RegistrationData().Hostinfo)
 	})
 
 	t.Run("oversized report", func(t *testing.T) {
@@ -2738,10 +2643,7 @@ func TestNoiseHTTPServerTimeouts(t *testing.T) {
 		defer cancel()
 
 		req, err := http.NewRequestWithContext(
-			ctx,
-			http.MethodPost,
-			"http://noise/machine/register",
-			body,
+			ctx, http.MethodPost, "http://noise/machine/register", body,
 		)
 		require.NoError(t, err)
 
@@ -2772,9 +2674,7 @@ func TestNoiseHTTPServerTimeouts(t *testing.T) {
 		}))
 
 		req, err := http.NewRequestWithContext(
-			context.Background(),
-			http.MethodPost,
-			"http://noise/machine/set-dns",
+			context.Background(), http.MethodPost, "http://noise/machine/set-dns",
 			strings.NewReader("{}"),
 		)
 		require.NoError(t, err)
@@ -2811,9 +2711,7 @@ func TestNoiseHTTPServerTimeouts(t *testing.T) {
 		}))
 
 		req, err := http.NewRequestWithContext(
-			context.Background(),
-			http.MethodPost,
-			"http://noise/machine/map",
+			context.Background(), http.MethodPost, "http://noise/machine/map",
 			strings.NewReader("{}"),
 		)
 		require.NoError(t, err)
@@ -2824,12 +2722,8 @@ func TestNoiseHTTPServerTimeouts(t *testing.T) {
 		got, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		require.NoError(t, err)
-		assert.Equal(
-			t,
-			strings.Repeat("chunk\n", chunks),
-			string(got),
-			"a stream that outlives the timeout must not be cut",
-		)
+		assert.Equal(t, strings.Repeat("chunk\n", chunks), string(got),
+			"a stream that outlives the timeout must not be cut")
 
 		select {
 		case <-closed:
@@ -2867,13 +2761,8 @@ func TestSSHActionFollowUp_ParksOneRequestPerSession(t *testing.T) {
 	for range followups {
 		go func() {
 			action, err := ns.sshActionFollowUp(
-				t.Context(),
-				zerolog.Nop(),
-				&tailcfg.SSHAction{},
-				authID.Raw(),
-				src.ID,
-				dst.ID,
-				sshTestLocalUser,
+				t.Context(), zerolog.Nop(), &tailcfg.SSHAction{},
+				authID.Raw(), src.ID, dst.ID, sshTestLocalUser,
 			)
 			answered <- answer{action, err}
 		}()
@@ -2895,12 +2784,8 @@ func TestSSHActionFollowUp_ParksOneRequestPerSession(t *testing.T) {
 	for range followups - 1 {
 		a := next("more than one follow-up is parked on the session")
 		require.NoError(t, a.err)
-		assert.NotEqual(
-			t,
-			authID,
-			requireSSHHold(t, *a.action),
-			"re-delegation must mint a new session",
-		)
+		assert.NotEqual(t, authID, requireSSHHold(t, *a.action),
+			"re-delegation must mint a new session")
 	}
 
 	select {

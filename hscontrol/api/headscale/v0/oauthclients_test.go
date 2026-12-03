@@ -111,27 +111,15 @@ func TestCreateOAuthClient(t *testing.T) {
 		require.Equal(t, Prefix+"/oauth-clients/"+c.ID, rec.Header().Get("Location"))
 		require.Len(t, c.ID, clientIDLength)
 		require.True(t, strings.HasPrefix(c.Key, "hskey-client-"+c.ID+"-"))
-		require.Equal(
-			t,
-			[]string{"auth_keys", "devices:core"},
-			c.Scopes,
-		)
-		require.Equal(
-			t,
-			[]string{"tag:build", "tag:ci"},
-			c.Tags,
-		)
+		require.Equal(t, []string{"auth_keys", "devices:core"}, c.Scopes)
+		require.Equal(t, []string{"tag:build", "tag:ci"}, c.Tags)
 		require.Equal(
 			t,
 			"bob",
 			c.CreatedBy.LoginName,
 			"the owner of the API key that made it",
 		)
-		require.Equal(
-			t,
-			OAuthClientValid,
-			c.State,
-		)
+		require.Equal(t, OAuthClientValid, c.State)
 		require.Zero(t, c.Created.Nanosecond()%int(time.Microsecond))
 		require.Equal(t, c.OAuthClient, getClient(t, api, auth, c.ID))
 
@@ -374,11 +362,7 @@ func TestDeleteOAuthClient(t *testing.T) {
 			http.StatusNoContent,
 			api.Delete(Prefix+"/oauth-clients/"+c.ID, auth).Code,
 		)
-		require.Equal(
-			t,
-			got,
-			getClient(t, api, auth, c.ID),
-		)
+		require.Equal(t, got, getClient(t, api, auth, c.ID))
 	})
 
 	t.Run("a token revokes its own client", func(t *testing.T) {
@@ -401,7 +385,7 @@ func TestDeleteOAuthClient(t *testing.T) {
 		other, _, err := b.State.CreateAPIKey(nil)
 		require.NoError(t, err)
 
-		_, err = b.State.DeleteUser(types.UserID(bob.ID))
+		err = b.State.DeleteUser(types.UserID(bob.ID))
 		require.NoError(t, err)
 
 		decodeProblem(t, api.Get(Prefix+"/me", auth), CodeUnauthorized)
@@ -420,11 +404,7 @@ func TestDeleteOAuthClient(t *testing.T) {
 				api.Delete(Prefix+"/oauth-clients/"+id, auth),
 				CodeNotFound,
 			)
-			decodeProblem(
-				t,
-				api.Get(Prefix+"/oauth-clients/"+id, auth),
-				CodeNotFound,
-			)
+			decodeProblem(t, api.Get(Prefix+"/oauth-clients/"+id, auth), CodeNotFound)
 		})
 	}
 }

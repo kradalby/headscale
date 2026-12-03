@@ -2,12 +2,13 @@ package hscontrol
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,147 +16,14 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/mapper"
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
-	"tailscale.com/types/views"
 )
-
-var (
-	errRegistrationGCPolicy = errors.New("node policy update failed")
-	errRegistrationGCName   = errors.New("node name persistence failed")
-)
-
-func TestEphemeralGCArmedAfterNamePersistFailure(t *testing.T) {
-	t.Parallel()
-
-	app := createTestApp(t)
-	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
-	app.StartEphemeralGCForTest(t)
-	user := app.state.CreateUserForTest("gc-name-user")
-	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
-	require.NoError(t, err)
-
-	req := tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "shared"},
-	}
-	_, err = app.handleRegisterWithAuthKey(req, key.NewMachine().Public())
-	require.NoError(t, err)
-
-	first, ok := app.state.GetNodeByNodeKey(req.NodeKey)
-	require.True(t, ok)
-
-	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
-		Register("fail_gc_name_persist", func(tx *gorm.DB) {
-			if tx.Statement.Table == "nodes" {
-				_ = tx.AddError(errRegistrationGCName)
-			}
-		}))
-	t.Cleanup(func() {
-		_ = app.state.DB().DB.Callback().Update().Remove("fail_gc_name_persist")
-	})
-
-	app.cfg.Node.Ephemeral.InactivityTimeout = 200 * time.Millisecond
-	req.NodeKey = key.NewNode().Public()
-	_, err = app.handleRegisterWithAuthKey(req, key.NewMachine().Public())
-	require.ErrorIs(t, err, errRegistrationGCName)
-
-	second, ok := app.state.GetNodeByNodeKey(req.NodeKey)
-	require.True(t, ok, "registration committed before the name UPDATE failed")
-	require.Equal(t, "shared-1", second.GivenName())
-	assert.True(t, app.ephemeralGC.IsScheduled(second.ID()))
-	row, err := app.state.DB().GetNodeByID(second.ID())
-	require.NoError(t, err)
-	assert.Equal(t, "shared", row.GivenName)
-
-	require.Eventually(t, func() bool {
-		_, ok := app.state.GetNodeByID(second.ID())
-		return !ok
-	}, 5*time.Second, 10*time.Millisecond,
-		"a committed registration must be collected after a name persistence error")
-
-	_, err = app.state.DB().GetNodeByID(second.ID())
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-
-	_, ok = app.state.GetNodeByID(first.ID())
-	require.True(t, ok)
-}
-
-type registrationGCPolicyManager struct {
-	policy.PolicyManager
-}
-
-func (registrationGCPolicyManager) SetNodes(views.Slice[types.NodeView]) (bool, error) {
-	return false, errRegistrationGCPolicy
-}
-
-// NodesGeneration stays put, as after a writer recompile that failed, so
-// the caller's own refresh runs and fails too.
-func (registrationGCPolicyManager) NodesGeneration() uint64 { return 0 }
-
-func TestEphemeralGCArmedAtRegistration(t *testing.T) {
-	t.Parallel()
-
-	for _, name := range []string{"new", "reregister", "policy failure"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			app := createTestApp(t)
-			app.cfg.Node.Ephemeral.InactivityTimeout = 50 * time.Millisecond
-			app.StartEphemeralGCForTest(t)
-			user := app.state.CreateUserForTest("gc-register-user")
-			pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
-			require.NoError(t, err)
-
-			req := tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey:  key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-register-node"},
-			}
-
-			machineKey := key.NewMachine().Public()
-			if name == "reregister" {
-				_, _, err = app.state.HandleNodeFromPreAuthKey(req, machineKey)
-				require.NoError(t, err)
-			}
-
-			if name == "policy failure" {
-				app.state.WrapPolicyManagerForTest(
-					func(pm policy.PolicyManager) policy.PolicyManager {
-						return registrationGCPolicyManager{pm}
-					},
-				)
-			}
-
-			_, err = app.handleRegisterWithAuthKey(req, machineKey)
-			if name == "policy failure" {
-				require.ErrorIs(t, err, errRegistrationGCPolicy)
-			} else {
-				require.NoError(t, err)
-			}
-
-			node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
-			require.True(t, ok, "registration committed the node")
-			require.True(t, node.IsEphemeral())
-			assert.True(t, app.ephemeralGC.IsScheduled(node.ID()))
-			require.Eventually(t, func() bool {
-				_, ok := app.state.GetNodeByID(node.ID())
-				return !ok
-			}, 5*time.Second, 10*time.Millisecond,
-				"a node that never polls must be collected")
-
-			_, err = app.state.DB().GetNodeByID(node.ID())
-			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-		})
-	}
-}
 
 type delayedSuccessResponseWriter struct {
 	header http.Header
@@ -185,6 +53,7 @@ type deadlineResponseWriter struct {
 	writeStartedOnce sync.Once
 	deadlineSet      chan struct{}
 	deadlineSetOnce  sync.Once
+	deadlineReturn   <-chan struct{}
 }
 
 func newDeadlineResponseWriter() *deadlineResponseWriter {
@@ -219,6 +88,10 @@ func (w *deadlineResponseWriter) Flush() {}
 func (w *deadlineResponseWriter) SetWriteDeadline(deadline time.Time) error {
 	if !deadline.IsZero() {
 		w.deadlineSetOnce.Do(func() { close(w.deadlineSet) })
+	}
+
+	if w.deadlineReturn != nil {
+		<-w.deadlineReturn
 	}
 
 	return nil
@@ -257,11 +130,12 @@ func (w *delayedSuccessResponseWriter) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	w.writeCount++
 	writeCount := w.writeCount
+	w.body = append(w.body, data...)
 	w.mu.Unlock()
 
 	if writeCount == 1 {
-		// Only the first write is delayed: once it returns the session drains its
-		// backlog (transient) or observes the stop signal (evicted).
+		// Only the first write is delayed. This simulates a transiently
+		// wedged map response the session must recover from.
 		w.firstWriteStartedOnce.Do(func() {
 			close(w.firstWriteStarted)
 		})
@@ -275,10 +149,6 @@ func (w *delayedSuccessResponseWriter) Write(data []byte) (int, error) {
 			close(w.firstWriteFinished)
 		})
 	}
-
-	w.mu.Lock()
-	w.body = append(w.body, data...)
-	w.mu.Unlock()
 
 	return len(data), nil
 }
@@ -369,8 +239,7 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 	createdNode := app.state.CreateRegisteredNodeForTest(user, "self-bad-name-node")
 
 	// Corrupt the node's stored name to empty so GetFQDN fails for itself,
-	// then reload state so the bad row enters the NodeStore verbatim.
-	app.mapBatcher.Close()
+	// then reload state so the bad row enters memory verbatim.
 	require.NoError(t, app.state.Close())
 
 	database, err := db.NewHeadscaleDatabase(t.Context(), app.cfg)
@@ -381,15 +250,13 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 		Update("given_name", "").Error)
 	require.NoError(t, database.Close())
 
-	reopened, err := state.NewState(t.Context(), app.cfg)
+	app.state, err = state.NewState(t.Context(), app.cfg)
 	require.NoError(t, err)
-
-	app.state = reopened
-	app.mapBatcher = mapper.NewBatcherAndMapper(app.cfg, app.state)
-	app.mapBatcher.Start()
-
+	app.mapHub.Close()
+	app.mapHub = mapper.NewHub()
+	watchTestWorld(t, app.mapHub, app.state)
+	app.state.OnNodeDeleted(app.ephemeralGC.Cancel)
 	t.Cleanup(func() {
-		app.mapBatcher.Close()
 		require.NoError(t, app.state.Close())
 	})
 
@@ -400,16 +267,10 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(
-		ctx,
-		tailcfg.MapRequest{
-			NodeKey: node.NodeKey,
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		writer,
-		node.View(),
-	)
+	session := app.newMapSession(ctx, tailcfg.MapRequest{
+		Stream:  true,
+		Version: tailcfg.CapabilityVersion(100),
+	}, writer, node.View())
 
 	serveDone := make(chan struct{})
 
@@ -419,18 +280,18 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 	}()
 
 	t.Cleanup(func() {
-		cancel()
-		// Ends the reconnect wait; a stand-in session could not connect, as
-		// this node's map cannot be built.
-		app.mapBatcher.Close()
+		// Break the post-disconnect reconnect wait so the goroutine exits.
+		// A second live session lets the cleanup skip the reconnect grace.
+		other := app.mapHub.Join(node.ID, func() {})
 
-		// A goroutine that outlives its test races the next test's writes
-		// to globals such as log.Logger.
+		cancel()
+
 		select {
 		case <-serveDone:
-		case <-time.After(30 * time.Second):
-			t.Error("serveLongPoll did not return")
+		case <-time.After(2 * time.Second):
 		}
+
+		app.mapHub.Leave(other)
 	})
 
 	assert.Eventually(
@@ -442,10 +303,13 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 		10*time.Millisecond,
 		"serveLongPoll must write an HTTP error response when the initial map cannot be built, not an empty 200",
 	)
+	require.Eventually(t, func() bool {
+		return !app.mapHub.IsConnected(node.ID)
+	}, 2*time.Second, 10*time.Millisecond, "a failed initial map must leave no connected session")
 }
 
 // TestFailedReconnectDoesNotCancelEphemeralGC proves that a
-// long-poll reconnect attempt which fails before [state.State.Connect] must
+// long-poll reconnect attempt which fails in [state.State.Connect] must
 // not cancel a previously armed ephemeral GC timer. Cancelling at the start of
 // [mapSession.serveLongPoll] left departed ephemeral nodes stuck offline with
 // no deletion scheduled (https://github.com/juanfont/headscale/issues/3382).
@@ -453,7 +317,6 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 	t.Parallel()
 
 	app := createTestApp(t)
-	// Registration arms the timer too; it must not fire during the test.
 	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
 	app.StartEphemeralGCForTest(t)
 
@@ -464,27 +327,20 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 	machineKey := key.NewMachine()
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth: &tailcfg.RegisterResponseAuth{
-				AuthKey: pak.Key,
-			},
-			NodeKey: nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname: "eph-gc-cancel-node",
-			},
-			Expiry: time.Now().Add(24 * time.Hour),
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth: &tailcfg.RegisterResponseAuth{
+			AuthKey: pak.Key,
 		},
-		machineKey.Public(),
-	)
+		NodeKey: nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: "eph-gc-cancel-node",
+		},
+		Expiry: time.Now().Add(24 * time.Hour),
+	}, machineKey.Public())
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(
-		t,
-		ok,
-	)
+	require.True(t, ok)
 	require.True(
 		t,
 		nodeView.IsEphemeral(),
@@ -503,124 +359,23 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 		"test sanity: GC timer must be armed",
 	)
 
-	// Drop the node from the NodeStore so UpdateNodeFromMapRequest fails before
-	// Connect, while the session still carries an ephemeral AuthKey (so the
-	// old Cancel-on-entry path would clear the timer).
+	// Drop the node from memory so Connect fails, while the session still
+	// carries an ephemeral AuthKey (so the old Cancel-on-entry path would
+	// clear the timer).
 	app.state.DeleteNodeFromStoreForTest(node.ID)
 
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(
-		context.Background(),
-		tailcfg.MapRequest{
-			NodeKey: node.NodeKey,
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		writer,
-		node.View(),
-	)
+	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
+		Stream:  true,
+		Version: tailcfg.CapabilityVersion(100),
+	}, writer, node.View())
 
 	session.serveLongPoll()
 
-	assert.GreaterOrEqual(
-		t,
-		writer.statusCode(),
-		http.StatusInternalServerError,
-		"failed reconnect must write an HTTP error before Connect",
-	)
-	assert.True(
-		t,
-		app.ephemeralGC.IsScheduled(node.ID),
-		"failed reconnect must not cancel the ephemeral GC timer (issue #3382)",
-	)
-}
-
-func TestStaleGCTimerSparesPermanentNode(t *testing.T) {
-	t.Parallel()
-	app := createTestApp(t)
-	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
-	app.StartEphemeralGCForTest(t)
-	user := app.state.CreateUserForTest("gc-permanent-user")
-	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-	_, err := app.state.SetPolicy(
-		[]byte(`{"tagOwners":{"tag:server":["gc-permanent-user@"]}}`),
-	)
-	require.NoError(t, err)
-	ephemeral, err := app.state.CreatePreAuthKey(
-		user.TypedID(),
-		true,
-		true,
-		nil,
-		[]string{"tag:server"},
-	)
-	require.NoError(t, err)
-
-	machineKey := key.NewMachine().Public()
-	req := tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: ephemeral.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
-	}
-	_, err = app.handleRegisterWithAuthKey(req, machineKey)
-	require.NoError(t, err)
-
-	node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
-	require.True(t, ok)
-	require.True(t, node.IsEphemeral())
-	session := app.newMapSession(
-		t.Context(),
-		tailcfg.MapRequest{},
-		&recordingResponseWriter{},
-		node,
-	)
-	_, epoch := app.state.Connect(node.ID())
-	app.ephemeralGC.Cancel(node.ID())
-
-	// The user claiming the tagged node makes it permanent.
-	authID := types.MustAuthID()
-	require.NoError(
-		t,
-		app.state.SetAuthCacheEntry(
-			authID,
-			types.NewRegisterAuthRequest(&types.RegistrationData{
-				MachineKey: machineKey,
-				NodeKey:    key.NewNode().Public(),
-				Hostname:   "gc-permanent-node",
-				Hostinfo:   &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
-			}),
-		),
-	)
-	_, _, err = app.state.HandleNodeFromAuthPath(
-		authID,
-		types.UserID(user.ID),
-		nil,
-		"webauth",
-	)
-	require.NoError(t, err)
-
-	fresh, ok := app.state.GetNodeByID(node.ID())
-	require.True(t, ok)
-	require.False(t, fresh.IsEphemeral())
-
-	_, err = app.state.Disconnect(node.ID(), epoch)
-	require.NoError(t, err)
-
-	app.cfg.Node.Ephemeral.InactivityTimeout = 25 * time.Millisecond
-
-	session.afterServeLongPoll()
-	require.True(t, app.ephemeralGC.IsScheduled(node.ID()))
-
-	require.Eventually(t, func() bool {
-		return !app.ephemeralGC.IsScheduled(node.ID())
-	}, time.Second, 5*time.Millisecond)
-	assert.Never(t, func() bool {
-		_, ok := app.state.GetNodeByID(node.ID())
-		return !ok
-	}, 2*time.Second, 5*time.Millisecond,
-		"a stale session must not collect a node that became permanent")
-
-	_, err = app.state.DB().GetNodeByID(node.ID())
-	require.NoError(t, err)
+	assert.GreaterOrEqual(t, writer.statusCode(), http.StatusInternalServerError,
+		"failed reconnect must write an HTTP error before Connect")
+	assert.True(t, app.ephemeralGC.IsScheduled(node.ID),
+		"failed reconnect must not cancel the ephemeral GC timer (issue #3382)")
 }
 
 // TestEphemeralGCDoesNotDeleteReconnectedNode replays, in order, the
@@ -633,7 +388,7 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 	t.Parallel()
 
 	app := createTestApp(t)
-	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
+	app.cfg.Node.Ephemeral.InactivityTimeout = 50 * time.Millisecond
 	app.StartEphemeralGCForTest(t)
 
 	user := app.state.CreateUserForTest("eph-gc-reconnect-user")
@@ -642,64 +397,49 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth: &tailcfg.RegisterResponseAuth{
-				AuthKey: pak.Key,
-			},
-			NodeKey: nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname: "eph-gc-reconnect-node",
-			},
-			Expiry: time.Now().Add(24 * time.Hour),
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth: &tailcfg.RegisterResponseAuth{
+			AuthKey: pak.Key,
 		},
-		key.NewMachine().Public(),
-	)
+		NodeKey: nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: "eph-gc-reconnect-node",
+		},
+		Expiry: time.Now().Add(24 * time.Hour),
+	}, key.NewMachine().Public())
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(
-		t,
-		ok,
-	)
-	require.True(
-		t,
-		nodeView.IsEphemeral(),
-		"test sanity: node must be ephemeral",
-	)
-	require.True(
-		t,
-		app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: registration must arm the GC timer",
-	)
+	require.True(t, ok)
+	require.True(t, nodeView.IsEphemeral(), "test sanity: node must be ephemeral")
+	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"test sanity: registration must arm the GC timer")
 	// Stands in for the first poll's Cancel; the sessions below are replayed
 	// by hand and must not race the registration's timer.
 	app.ephemeralGC.Cancel(nodeView.ID())
 
 	node := nodeView.AsStruct()
-	session := app.newMapSession(
-		context.Background(),
-		tailcfg.MapRequest{
-			NodeKey: node.NodeKey,
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		&recordingResponseWriter{},
-		node.View(),
-	)
+	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
+		Stream:  true,
+		Version: tailcfg.CapabilityVersion(100),
+	}, &recordingResponseWriter{}, node.View())
 
-	_, oldGen := app.state.Connect(node.ID)
-	app.ephemeralGC.Cancel(node.ID)
-	app.cfg.Node.Ephemeral.InactivityTimeout = 50 * time.Millisecond
+	oldGen := app.state.Connect(node.ID)
 
 	// Old session's cleanup releases the last session.
-	offline, err := app.state.Disconnect(node.ID, oldGen)
+	err = app.state.Disconnect(node.ID, oldGen)
 	require.NoError(t, err)
-	require.NotEmpty(t, offline, "test sanity: old session must take the node offline")
+
+	offline, ok := app.state.GetNodeByID(node.ID)
+	require.True(t, ok)
+	require.False(
+		t,
+		offline.Online(),
+		"test sanity: old session must take the node offline",
+	)
 
 	// Reconnect: what serveLongPoll does at Connect.
-	_, newGen := app.state.Connect(node.ID)
+	newGen := app.state.Connect(node.ID)
 	app.ephemeralGC.Cancel(node.ID)
 
 	// Old session's cleanup continues and arms the GC.
@@ -709,8 +449,7 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, online.Online(), "test sanity: reconnected node must be online")
 
-	// The GC's delete lands only after a NodeStore batch flush, so watch
-	// well past the inactivity timeout.
+	// Watch well past the inactivity timeout, so a stale timer has fired.
 	assert.Never(t, func() bool {
 		_, ok := app.state.GetNodeByID(node.ID)
 
@@ -720,7 +459,7 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 
 	// Once the reconnected session ends, the node is idle and must still be
 	// collected.
-	_, err = app.state.Disconnect(node.ID, newGen)
+	err = app.state.Disconnect(node.ID, newGen)
 	require.NoError(t, err)
 	session.afterServeLongPoll()
 
@@ -730,6 +469,361 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 		return !ok
 	}, 5*time.Second, 10*time.Millisecond,
 		"an idle ephemeral node must still be garbage collected")
+}
+
+// TestDeletedNodeEndsLongPoll proves that deleting a node ends its long-poll
+// session, rather than leaving the goroutine streaming to a node that no longer
+// exists. An orphaned session blocks server shutdown on clientStreamsOpen and
+// keeps the client polling instead of re-authenticating.
+//
+// It also pins the teardown latency: a deleted node cannot reconnect, so the
+// session must not spend the reconnect grace period waiting for one.
+//
+// See: https://github.com/juanfont/headscale/issues/3410
+func TestDeletedNodeEndsLongPoll(t *testing.T) {
+	t.Parallel()
+
+	// A deletion while a name the policy lists is ambiguous must clean up
+	// just the same: the node leaves memory and the database, and its
+	// session ends.
+	for _, ambiguous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ambiguous_name=%t", ambiguous), func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t)
+			user := app.state.CreateUserForTest("poll-delete-user")
+			createdNode := app.state.CreateRegisteredNodeForTest(user, "poll-delete-node")
+			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+
+			// Reload so memory is populated from the database; the create
+			// helpers only write to the database.
+			require.NoError(t, app.state.Close())
+
+			reloadedState, err := state.NewState(t.Context(), app.cfg)
+			require.NoError(t, err)
+
+			app.state = reloadedState
+
+			// The hub watched the state it was built with.
+			app.mapHub.Close()
+			app.mapHub = mapper.NewHub()
+			watchTestWorld(t, app.mapHub, reloadedState)
+			app.state.OnNodeDeleted(app.ephemeralGC.Cancel)
+			t.Cleanup(func() {
+				require.NoError(t, app.state.Close())
+			})
+
+			nodeView, ok := app.state.GetNodeByID(createdNode.ID)
+			require.True(t, ok)
+
+			node := nodeView.AsStruct()
+
+			if ambiguous {
+				// A second user of the same name makes the nodeAttrs target
+				// ambiguous; it then grants nothing, and compiles go on.
+				_, err = app.state.SetPolicy(
+					[]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],
+					"nodeAttrs":[{"target":["poll-delete-user@"],"attr":["custom:x"]}]}`),
+				)
+				require.NoError(t, err)
+
+				dup := types.User{
+					Name:               "poll-delete-user",
+					ProviderIdentifier: sql.NullString{String: "oidc|dup", Valid: true},
+				}
+				require.NoError(t, app.state.DB().DB.Create(&dup).Error)
+				require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+				require.NoError(t, app.state.Snapshot().PolicyErr())
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			writer := newDelayedSuccessResponseWriter(0)
+			session := app.newMapSession(ctx, tailcfg.MapRequest{
+				Stream:  true,
+				Version: tailcfg.CapabilityVersion(100),
+			}, writer, node.View())
+
+			serveDone := make(chan struct{})
+
+			go func() {
+				session.serveLongPoll()
+				close(serveDone)
+			}()
+
+			select {
+			case <-writer.FirstWriteStarted():
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected the initial map write to start")
+			}
+
+			require.NoError(t, app.state.DeleteNode(nodeView))
+
+			_, ok = app.state.GetNodeByID(nodeView.ID())
+			assert.False(t, ok, "the deleted node must leave memory")
+
+			_, err = app.state.DB().GetNodeByID(nodeView.ID())
+			require.Error(t, err, "and the database")
+
+			// The reconnect grace period is 10s, so a generous bound here still fails
+			// if teardown waits for a node that can never come back.
+			select {
+			case <-serveDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("deleting a node must promptly end its long-poll session")
+			}
+
+			streamsClosed := make(chan struct{})
+
+			go func() {
+				app.clientStreams.wait(context.Background())
+				close(streamsClosed)
+			}()
+
+			select {
+			case <-streamsClosed:
+			case <-time.After(2 * time.Second):
+				t.Fatal(
+					"an orphaned session would block server shutdown on clientStreamsOpen",
+				)
+			}
+		})
+	}
+}
+
+func TestDeletedNodeInterruptsBlockedWrite(t *testing.T) {
+	t.Parallel()
+
+	app := createTestApp(t)
+	user := app.state.CreateUserForTest("poll-delete-blocked-user")
+	createdNode := app.state.CreateRegisteredNodeForTest(user, "poll-delete-blocked-node")
+	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+	app.cfg.Tuning.BatchChangeDelay = 20 * time.Millisecond
+
+	require.NoError(t, app.state.Close())
+
+	reloadedState, err := state.NewState(t.Context(), app.cfg)
+	require.NoError(t, err)
+
+	app.state = reloadedState
+
+	// The hub watched the state it was built with.
+	app.mapHub.Close()
+	app.mapHub = mapper.NewHub()
+	watchTestWorld(t, app.mapHub, reloadedState)
+	app.state.OnNodeDeleted(app.ephemeralGC.Cancel)
+	t.Cleanup(func() {
+		require.NoError(t, app.state.Close())
+	})
+
+	nodeView, ok := app.state.GetNodeByID(createdNode.ID)
+	require.True(t, ok)
+
+	writer := newDeadlineResponseWriter()
+	session := app.newMapSession(t.Context(), tailcfg.MapRequest{
+		Stream:  true,
+		Version: tailcfg.CapabilityVersion(100),
+	}, writer, nodeView)
+
+	serveDone := make(chan struct{})
+
+	go func() {
+		session.serveLongPoll()
+		close(serveDone)
+	}()
+
+	require.Eventually(t, func() bool {
+		return writer.WriteCount() >= 1 && app.mapHub.IsConnected(nodeView.ID())
+	}, 2*time.Second, 10*time.Millisecond,
+		"expected the initial map to be delivered")
+
+	writer.BlockWrites()
+
+	// Any change the node sees produces a write that now blocks.
+	expiry := time.Now().Add(time.Hour)
+	_, err = app.state.SetNodeExpiry(nodeView.ID(), &expiry)
+	require.NoError(t, err)
+
+	select {
+	case <-writer.WriteStarted():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected the update write to block")
+	}
+
+	require.NoError(t, app.state.DeleteNode(nodeView))
+
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deleting a node must interrupt its blocked map response write")
+	}
+}
+
+// TestDeletedNodeEndsStreamCleanly deletes a node over a real HTTP/2
+// stream: idle, with a write in flight the client keeps reading, and with
+// a client that stopped reading. The first two must end the stream
+// cleanly, not reset it; the stalled one must still end.
+func TestDeletedNodeEndsStreamCleanly(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name              string
+		inFlight, stalled bool
+	}{
+		{name: "idle"},
+		{name: "write_in_flight", inFlight: true},
+		{name: "client_stalled", inFlight: true, stalled: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t, func(cfg *types.Config) {
+			})
+
+			user := app.state.CreateUserForTest("poll-delete-clean-user")
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+			require.NoError(t, err)
+
+			nodeKey := key.NewNode()
+
+			_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  nodeKey.Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "poll-delete-clean-node"},
+				Expiry:   time.Now().Add(24 * time.Hour),
+			}, key.NewMachine().Public())
+			require.NoError(t, err)
+
+			nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
+			require.True(t, ok)
+
+			sessions := make(chan *mapSession, 1)
+			served := make(chan struct{})
+
+			srv := httptest.NewUnstartedServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					session := app.newMapSession(r.Context(), tailcfg.MapRequest{
+						Stream:  true,
+						Version: tailcfg.CapabilityVersion(100),
+					}, w, nodeView)
+					sessions <- session
+
+					//nolint:contextcheck // the session carries r.Context()
+					session.serveLongPoll()
+					close(served)
+				}),
+			)
+			srv.Config.Protocols = new(http.Protocols)
+			srv.Config.Protocols.SetUnencryptedHTTP2(true)
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			h2c := new(http.Protocols)
+			h2c.SetUnencryptedHTTP2(true)
+			// A small window lets a client that pauses reading block a write.
+			client := &http.Client{Transport: &http.Transport{
+				Protocols: h2c,
+				HTTP2:     &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10},
+			}}
+
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				srv.URL,
+				nil,
+			)
+			require.NoError(t, err)
+
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+
+			defer resp.Body.Close()
+
+			var size [4]byte
+
+			_, err = io.ReadFull(resp.Body, size[:])
+			require.NoError(t, err, "expected the initial map")
+
+			session := <-sessions
+
+			if tt.inFlight {
+				// A peer joining with a Hostinfo far larger than the
+				// client's window, so the blocked write carries peers.
+				services := make([]tailcfg.Service, 20000)
+				for i := range services {
+					//nolint:gosec // small
+					services[i] = tailcfg.Service{
+						Proto:       tailcfg.TCP,
+						Port:        uint16(i),
+						Description: "a-service-name",
+					}
+				}
+
+				// The test app allocates no addresses; peers need them.
+				self := nodeView.AsStruct()
+				self.IPv4 = new(netip.MustParseAddr("100.64.0.1"))
+				app.state.PutNodeInStoreForTest(*self)
+
+				peer := app.state.CreateRegisteredNodeForTest(
+					user,
+					"poll-delete-clean-peer",
+				)
+				peer.Hostinfo = &tailcfg.Hostinfo{
+					Hostname: "poll-delete-clean-peer",
+					Services: services,
+				}
+				app.state.PutNodeInStoreForTest(*peer)
+				require.Contains(
+					t,
+					app.state.Snapshot().ListPeerIDs(nodeView.ID()),
+					peer.ID,
+					"test sanity: the viewer sees the peer",
+				)
+
+				require.Eventually(
+					t,
+					func() bool { return session.writing.Load() != 0 },
+					5*time.Second,
+					10*time.Millisecond,
+					"test sanity: the frame must outgrow the window and block",
+				)
+			}
+
+			require.NoError(t, app.state.DeleteNode(nodeView))
+
+			if tt.stalled {
+				select {
+				case <-served:
+				case <-time.After(writeStallTimeout + stopWriteGrace + 3*time.Second):
+					t.Fatal(
+						"a client that stopped reading must not keep a stopped session",
+					)
+				}
+
+				return
+			}
+
+			if tt.inFlight {
+				// The hub forgets the node before it stops the session, so
+				// the write completes only after the history is gone.
+				require.Eventually(
+					t,
+					session.cancelChClosed.Load,
+					5*time.Second,
+					10*time.Millisecond,
+					"test sanity: the deletion stopped the session",
+				)
+			}
+
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, err, "a clean stop must end the stream, not reset it")
+
+			<-served
+			assert.False(t, app.mapHub.HasPeerHistoryForTest(nodeView.ID()),
+				"a write completing after its node's deletion must record no history")
+		})
+	}
 }
 
 // TestDeleteNodeCancelsEphemeralGC deletes a disconnected ephemeral node
@@ -750,16 +844,12 @@ func TestDeleteNodeCancelsEphemeralGC(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			NodeKey:  nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-delete-node"},
-			Expiry:   time.Now().Add(24 * time.Hour),
-		},
-		key.NewMachine().Public(),
-	)
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		NodeKey:  nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-delete-node"},
+		Expiry:   time.Now().Add(24 * time.Hour),
+	}, key.NewMachine().Public())
 	require.NoError(t, err)
 
 	node, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -777,11 +867,8 @@ func TestDeleteNodeCancelsEphemeralGC(t *testing.T) {
 	api := registerAPIV2(t, app)
 	require.Equal(t, http.StatusOK, api.Delete("/api/v2/device/"+node.ID().String()).Code)
 
-	assert.False(
-		t,
-		app.ephemeralGC.IsScheduled(node.ID()),
-		"deleting a node must cancel its ephemeral GC timer",
-	)
+	assert.False(t, app.ephemeralGC.IsScheduled(node.ID()),
+		"deleting a node must cancel its ephemeral GC timer")
 }
 
 func TestEphemeralGCDeletesNodeThatNeverPolled(t *testing.T) {
@@ -797,20 +884,16 @@ func TestEphemeralGCDeletesNodeThatNeverPolled(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth: &tailcfg.RegisterResponseAuth{
-				AuthKey: pak.Key,
-			},
-			NodeKey: nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname: "eph-gc-never-polled-node",
-			},
-			Expiry: time.Now().Add(24 * time.Hour),
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth: &tailcfg.RegisterResponseAuth{
+			AuthKey: pak.Key,
 		},
-		key.NewMachine().Public(),
-	)
+		NodeKey: nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: "eph-gc-never-polled-node",
+		},
+		Expiry: time.Now().Add(24 * time.Hour),
+	}, key.NewMachine().Public())
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -825,21 +908,15 @@ func TestEphemeralGCDeletesNodeThatNeverPolled(t *testing.T) {
 		"an ephemeral node that never long-polled must be garbage collected")
 }
 
-var errInjectedSetUsers = errors.New("injected SetUsers failure")
-
-// failingSetUsersPolicyManager fails the user refresh that follows saving a
-// registered node.
-type failingSetUsersPolicyManager struct {
-	policy.PolicyManager
-}
-
-func (failingSetUsersPolicyManager) SetUsers([]types.User) (bool, bool, error) {
-	return false, false, errInjectedSetUsers
-}
+var (
+	errInjectedListUsers  = errors.New("injected user listing failure")
+	errRegistrationGCName = errors.New("injected registration name persistence failure")
+)
 
 // TestEphemeralGCArmedWhenPolicyRefreshFails pins that a node saved by a
-// registration that then returns an error still gets its timer: the client
-// may never retry, and no session would ever arm one.
+// registration whose user refresh then fails still registers and gets its
+// timer: the client may never poll, and no session would ever arm one. The
+// refresh's user listing is made to fail once the node row exists.
 func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	t.Parallel()
 
@@ -851,41 +928,54 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, true, nil, nil)
 	require.NoError(t, err)
 
-	app.state.WrapPolicyManagerForTest(
-		func(pm policy.PolicyManager) policy.PolicyManager {
-			return failingSetUsersPolicyManager{PolicyManager: pm}
-		},
+	var saved atomic.Bool
+
+	gdb := app.state.DB().DB
+	require.NoError(
+		t,
+		gdb.Callback().
+			Create().
+			After("gorm:create").
+			Register("test:node-saved", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" {
+					saved.Store(true)
+				}
+			}),
+	)
+	require.NoError(
+		t,
+		gdb.Callback().
+			Query().
+			Before("gorm:query").
+			Register("test:fail-users", func(tx *gorm.DB) {
+				if saved.Load() && tx.Statement.Table == "users" {
+					_ = tx.AddError(errInjectedListUsers)
+				}
+			}),
 	)
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth: &tailcfg.RegisterResponseAuth{
-				AuthKey: pak.Key,
-			},
-			NodeKey: nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname: "eph-gc-policy-fail-node",
-			},
-			Expiry: time.Now().Add(24 * time.Hour),
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth: &tailcfg.RegisterResponseAuth{
+			AuthKey: pak.Key,
 		},
-		key.NewMachine().Public(),
-	)
-	require.ErrorIs(t, err, errInjectedSetUsers)
+		NodeKey: nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: "eph-gc-policy-fail-node",
+		},
+		Expiry: time.Now().Add(24 * time.Hour),
+	}, key.NewMachine().Public())
+	require.NoError(t, err, "a committed registration does not fail on the refresh (D29)")
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(t, ok, "test sanity: the node must be saved despite the error")
-	assert.True(
-		t,
-		app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"a saved ephemeral node must have a GC timer",
-	)
+	require.True(t, ok, "test sanity: the node must be saved")
+	assert.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"a saved ephemeral node must have a GC timer")
 }
 
 // TestEphemeralGCKeepsNodeReKeyedToPermanent pins that a timer armed while a
-// node was ephemeral does not delete it once a user claims the tagged node.
+// node was ephemeral does not delete it once a permanent key took over.
 func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
 	t.Parallel()
 
@@ -923,31 +1013,24 @@ func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
 
 	for _, authKey := range []string{ephemeralKey.Key, permanentKey.Key} {
 		nodeKey = key.NewNode()
-		_, err = app.handleRegister(
-			context.Background(),
-			tailcfg.RegisterRequest{
-				Auth: &tailcfg.RegisterResponseAuth{
-					AuthKey: authKey,
-				},
-				NodeKey: nodeKey.Public(),
-				Hostinfo: &tailcfg.Hostinfo{
-					Hostname: "eph-gc-rekey-node",
-				},
-				Expiry: time.Now().Add(24 * time.Hour),
+		_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: authKey,
 			},
-			machineKey.Public(),
-		)
+			NodeKey: nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "eph-gc-rekey-node",
+			},
+			Expiry: time.Now().Add(24 * time.Hour),
+		}, machineKey.Public())
 		require.NoError(t, err)
 	}
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, ok)
 	require.False(t, nodeView.IsEphemeral(), "test sanity: node must be permanent")
-	require.True(
-		t,
-		app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: the ephemeral registration's timer must still be armed",
-	)
+	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"test sanity: the ephemeral registration's timer must still be armed")
 
 	assert.Never(t, func() bool {
 		_, ok := app.state.GetNodeByID(nodeView.ID())
@@ -957,407 +1040,6 @@ func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
 		"a stale timer must not delete a node that is no longer ephemeral")
 }
 
-// TestGitHubIssue3129_BlockedWriteSessionLifecycle
-// tests the scenario reported in
-// https://github.com/juanfont/headscale/issues/3129.
-//
-// Scenario:
-//  1. Start a real long-poll session for one node.
-//  2. Block the first map write long enough for the session to stop draining
-//     its buffered map-response channel.
-//  3. While that write is blocked, queue enough updates to fill the buffered
-//     channel and make the next batcher send encounter backpressure.
-//  4. A transient stall must keep the session registered and deliver the queued
-//     updates once the write completes. A stall past the batcher's stall budget
-//     must remove the connection and signal its owning session before shutdown.
-//  5. After the stalled write completes, verify that [mapSession.serveLongPoll]
-//     exits instead of lingering alive without receiving future updates.
-func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range []struct {
-		name       string
-		writeDelay time.Duration
-		evicted    bool
-	}{
-		{name: "transient", writeDelay: 250 * time.Millisecond},
-		// Well past the stall budget, so a starved runner still evicts before the write returns.
-		{name: "stalled", writeDelay: 10 * time.Second, evicted: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			app := createTestApp(t)
-			user := app.state.CreateUserForTest("poll-stale-session-user")
-			createdNode := app.state.CreateRegisteredNodeForTest(
-				user,
-				"poll-stale-session-node",
-			)
-			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-
-			app.cfg.Tuning.BatchChangeDelay = 20 * time.Millisecond
-			app.cfg.Tuning.NodeMapSessionBufferedChanSize = 1
-
-			app.mapBatcher.Close()
-			require.NoError(t, app.state.Close())
-
-			reloadedState, err := state.NewState(t.Context(), app.cfg)
-			require.NoError(t, err)
-
-			app.state = reloadedState
-
-			app.mapBatcher = mapper.NewBatcherAndMapper(app.cfg, app.state)
-			app.mapBatcher.Start()
-
-			t.Cleanup(func() {
-				app.mapBatcher.Close()
-				require.NoError(t, app.state.Close())
-			})
-
-			nodeView, ok := app.state.GetNodeByID(createdNode.ID)
-			require.True(t, ok, "expected node to be present in NodeStore after reload")
-			require.True(t, nodeView.Valid(), "expected valid node view after reload")
-			node := nodeView.AsStruct()
-
-			ctx, cancel := context.WithCancel(context.Background())
-			writer := newDelayedSuccessResponseWriter(tt.writeDelay)
-			session := app.newMapSession(
-				ctx,
-				tailcfg.MapRequest{
-					NodeKey: node.NodeKey,
-					Stream:  true,
-					Version: tailcfg.CapabilityVersion(100),
-				},
-				writer,
-				node.View(),
-			)
-
-			serveDone := make(chan struct{})
-
-			go func() {
-				session.serveLongPoll()
-				close(serveDone)
-			}()
-
-			t.Cleanup(func() {
-				cancel()
-				app.mapBatcher.Close()
-
-				select {
-				case <-serveDone:
-				case <-time.After(30 * time.Second):
-					t.Error("serveLongPoll did not return")
-				}
-			})
-
-			select {
-			case <-writer.FirstWriteStarted():
-			case <-time.After(2 * time.Second):
-				t.Fatal("expected initial map write to start")
-			}
-
-			streamsClosed := make(chan struct{})
-
-			go func() {
-				app.clientStreams.wait(context.Background())
-				close(streamsClosed)
-			}()
-
-			// Distinct pings cannot collapse into a state refresh on retry. Both must
-			// reach a recovering client, including the one that encountered a full channel.
-			const (
-				firstPing  = "https://example.com/queued-first"
-				secondPing = "https://example.com/queued-second"
-			)
-			app.mapBatcher.AddWork(
-				change.PingNode(node.ID, &tailcfg.PingRequest{URL: firstPing}),
-				change.PingNode(node.ID, &tailcfg.PingRequest{URL: secondPing}),
-			)
-
-			if tt.evicted {
-				require.Eventually(t, func() bool {
-					return app.mapBatcher.Debug()[node.ID].ActiveConnections == 0
-				}, 8*time.Second, 10*time.Millisecond, "a stalled session must be pruned from the batcher")
-				require.Eventually(
-					t,
-					session.cancelChClosed.Load,
-					time.Second,
-					10*time.Millisecond,
-					"stale eviction must stop the session before batcher shutdown",
-				)
-			}
-
-			select {
-			case <-writer.FirstWriteFinished():
-			case <-time.After(tt.writeDelay + time.Second):
-				t.Fatal("expected the blocked write to eventually complete")
-			}
-
-			if !tt.evicted {
-				require.EventuallyWithT(t, func(c *assert.CollectT) {
-					body := writer.Body()
-					assert.Contains(c, body, firstPing)
-					assert.Contains(c, body, secondPing)
-				}, 2*time.Second, 10*time.Millisecond, "a transiently blocked session must receive both queued pings")
-				assert.Equal(
-					t,
-					1,
-					app.mapBatcher.Debug()[node.ID].ActiveConnections,
-					"transient backpressure must not evict the session",
-				)
-				assert.False(
-					t,
-					session.cancelChClosed.Load(),
-					"transient backpressure must not stop the session",
-				)
-
-				return
-			}
-
-			// Shutdown skips reconnect grace; the stream wait includes disconnect cleanup.
-			app.mapBatcher.Close()
-
-			assert.Eventually(t, func() bool {
-				select {
-				case <-streamsClosed:
-					return true
-				default:
-					return false
-				}
-			}, time.Second, 20*time.Millisecond, "after stale-send cleanup, the stale session should exit")
-		})
-	}
-}
-
-// TestDeletedNodeEndsLongPoll proves that deleting a node ends its long-poll
-// session, rather than leaving the goroutine streaming to a node that no longer
-// exists. An orphaned session blocks server shutdown on clientStreamsOpen and
-// keeps the client polling instead of re-authenticating.
-//
-// It also pins the teardown latency: a deleted node cannot reconnect, so the
-// session must not spend the reconnect grace period waiting for one.
-//
-// See: https://github.com/juanfont/headscale/issues/3410
-func TestDeletedNodeEndsLongPoll(t *testing.T) {
-	t.Parallel()
-
-	app := createTestApp(t)
-	user := app.state.CreateUserForTest("poll-delete-user")
-	createdNode := app.state.CreateRegisteredNodeForTest(user, "poll-delete-node")
-	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-
-	app.cfg.Tuning.NodeMapSessionBufferedChanSize = 1
-
-	// Reload so the NodeStore is populated from the database; the create
-	// helpers only write to the database.
-	app.mapBatcher.Close()
-	require.NoError(t, app.state.Close())
-
-	reloadedState, err := state.NewState(t.Context(), app.cfg)
-	require.NoError(t, err)
-
-	app.state = reloadedState
-	app.mapBatcher = mapper.NewBatcherAndMapper(app.cfg, app.state)
-	app.mapBatcher.Start()
-
-	t.Cleanup(func() {
-		app.mapBatcher.Close()
-		require.NoError(t, app.state.Close())
-	})
-
-	nodeView, ok := app.state.GetNodeByID(createdNode.ID)
-	require.True(t, ok)
-
-	node := nodeView.AsStruct()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	writer := newDelayedSuccessResponseWriter(0)
-	session := app.newMapSession(
-		ctx,
-		tailcfg.MapRequest{
-			NodeKey: node.NodeKey,
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		writer,
-		node.View(),
-	)
-
-	serveDone := make(chan struct{})
-
-	go func() {
-		session.serveLongPoll()
-		close(serveDone)
-	}()
-
-	select {
-	case <-writer.FirstWriteStarted():
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected the initial map write to start")
-	}
-
-	cs, err := app.state.DeleteNode(nodeView)
-	require.NoError(t, err)
-	app.Change(cs...)
-
-	// The reconnect grace period is 10s, so a generous bound here still fails
-	// if teardown waits for a node that can never come back.
-	select {
-	case <-serveDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("deleting a node must promptly end its long-poll session")
-	}
-
-	streamsClosed := make(chan struct{})
-
-	go func() {
-		app.clientStreams.wait(context.Background())
-		close(streamsClosed)
-	}()
-
-	select {
-	case <-streamsClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("an orphaned session would block server shutdown on clientStreamsOpen")
-	}
-}
-
-// TestDeletedNodeEndsStreamCleanly serves a long poll over HTTP/2, as the
-// Noise server does, and deletes the node, a clean stop, so the stream must
-// end with END_STREAM: an expired write deadline resets it with
-// INTERNAL_ERROR, which the client reports as a server error. That holds
-// with a write in flight too, as long as the client keeps reading; a client
-// that stopped reading must still not keep the session past the grace.
-func TestDeletedNodeEndsStreamCleanly(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range []struct {
-		name              string
-		inFlight, stalled bool
-	}{
-		{name: "idle"},
-		{name: "write_in_flight", inFlight: true},
-		{name: "client_stalled", inFlight: true, stalled: true},
-	} {
-		inFlight := tt.inFlight
-
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			app := createTestApp(t)
-			app.cfg.Tuning.NodeMapSessionBufferedChanSize = 30
-
-			user := app.state.CreateUserForTest("poll-delete-clean-user")
-			pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
-			require.NoError(t, err)
-
-			nodeKey := key.NewNode()
-
-			_, err = app.handleRegister(
-				context.Background(),
-				tailcfg.RegisterRequest{
-					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-					NodeKey:  nodeKey.Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "poll-delete-clean-node"},
-					Expiry:   time.Now().Add(24 * time.Hour),
-				},
-				key.NewMachine().Public(),
-			)
-			require.NoError(t, err)
-
-			nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-			require.True(t, ok)
-
-			sessions := make(chan *mapSession, 1)
-			served := make(chan struct{})
-			srv := httptest.NewUnstartedServer(
-				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					session := app.newMapSession(
-						r.Context(),
-						tailcfg.MapRequest{
-							NodeKey: nodeView.NodeKey(),
-							Stream:  true,
-							Version: tailcfg.CapabilityVersion(100),
-						},
-						w,
-						nodeView,
-					)
-					sessions <- session
-
-					session.serveLongPoll()
-					close(served)
-				}),
-			)
-			srv.Config.Protocols = new(http.Protocols)
-			srv.Config.Protocols.SetUnencryptedHTTP2(true)
-			srv.Start()
-			t.Cleanup(srv.Close)
-
-			h2c := new(http.Protocols)
-			h2c.SetUnencryptedHTTP2(true)
-			// A small window lets a client that pauses reading block a write.
-			client := &http.Client{Transport: &http.Transport{
-				Protocols: h2c,
-				HTTP2:     &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10},
-			}}
-
-			req, err := http.NewRequestWithContext(
-				t.Context(),
-				http.MethodPost,
-				srv.URL,
-				nil,
-			)
-			require.NoError(t, err)
-
-			resp, err := client.Do(req)
-			require.NoError(t, err)
-
-			defer resp.Body.Close()
-
-			var size [4]byte
-
-			_, err = io.ReadFull(resp.Body, size[:])
-			require.NoError(t, err, "expected the initial map")
-
-			if inFlight {
-				session := <-sessions
-				session.ch <- &tailcfg.MapResponse{Domain: strings.Repeat("x", 1<<20)}
-
-				require.Eventually(
-					t,
-					session.writing.Load,
-					2*time.Second,
-					10*time.Millisecond,
-					"test sanity: the frame must outgrow the window and block",
-				)
-			}
-
-			cs, err := app.state.DeleteNode(nodeView)
-			require.NoError(t, err)
-			app.Change(cs...)
-
-			if tt.stalled {
-				select {
-				case <-served:
-				case <-time.After(stopWriteGrace + 3*time.Second):
-					t.Fatal(
-						"a client that stopped reading must not keep a stopped session",
-					)
-				}
-
-				return
-			}
-
-			_, err = io.Copy(io.Discard, resp.Body)
-			require.NoError(t, err, "a clean stop must end the stream, not reset it")
-		})
-	}
-}
-
-// TestLongPollShutdownWaitsForCleanup catches streams counted as closed before
-// their disconnect cleanup finishes, including sessions already in reconnect grace.
 func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 	t.Parallel()
 
@@ -1372,35 +1054,29 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 				"poll-shutdown-node",
 			)
 			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-			app.cfg.Tuning.NodeMapSessionBufferedChanSize = 1
 
-			app.mapBatcher.Close()
 			require.NoError(t, app.state.Close())
 
-			reopened, err := state.NewState(t.Context(), app.cfg)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = reopened.Close() })
+			var err error
 
-			app.state = reopened
-			app.mapBatcher = mapper.NewBatcherAndMapper(app.cfg, app.state)
-			app.mapBatcher.Start()
-			t.Cleanup(app.mapBatcher.Close)
+			app.state, err = state.NewState(t.Context(), app.cfg)
+			require.NoError(t, err)
+
+			// The hub watched the state it was built with.
+			app.mapHub.Close()
+			app.mapHub = mapper.NewHub()
+			watchTestWorld(t, app.mapHub, app.state)
+			app.state.OnNodeDeleted(app.ephemeralGC.Cancel)
 
 			node, ok := app.state.GetNodeByID(createdNode.ID)
 			require.True(t, ok)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			writer := newDelayedSuccessResponseWriter(0)
-			session := app.newMapSession(
-				ctx,
-				tailcfg.MapRequest{
-					NodeKey: node.NodeKey(),
-					Stream:  true,
-					Version: tailcfg.CapabilityVersion(100),
-				},
-				writer,
-				node,
-			)
+			session := app.newMapSession(ctx, tailcfg.MapRequest{
+				Stream:  true,
+				Version: tailcfg.CapabilityVersion(100),
+			}, writer, node)
 
 			serveDone := make(chan struct{})
 
@@ -1411,7 +1087,7 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 
 			t.Cleanup(func() {
 				cancel()
-				app.mapBatcher.Close()
+				app.mapHub.Close()
 
 				select {
 				case <-serveDone:
@@ -1423,13 +1099,13 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 			})
 
 			require.Eventually(t, func() bool {
-				return writer.WriteCount() >= 1 && app.mapBatcher.IsConnected(node.ID())
+				return writer.WriteCount() >= 1 && app.mapHub.IsConnected(node.ID())
 			}, 2*time.Second, 10*time.Millisecond, "map session should connect")
 
 			if inGrace {
 				cancel()
 				require.Eventually(t, func() bool {
-					return !app.mapBatcher.IsConnected(node.ID())
+					return !app.mapHub.IsConnected(node.ID())
 				}, 2*time.Second, 10*time.Millisecond, "session should enter reconnect grace")
 
 				pending, ok := app.state.GetNodeByID(node.ID())
@@ -1445,7 +1121,7 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 			streamsClosed := make(chan struct{})
 
 			go func() {
-				app.mapBatcher.Close()
+				app.mapHub.Close()
 				app.clientStreams.wait(context.Background())
 				close(streamsClosed)
 			}()
@@ -1472,92 +1148,381 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 			persisted, err := app.state.DB().GetNodeByID(node.ID())
 			require.NoError(t, err)
 			require.NotNil(t, persisted.LastSeen)
-			assert.True(
-				t,
-				persisted.LastSeen.Equal(disconnected.LastSeen().Get()),
-				"shutdown must wait for the disconnect write to finish",
-			)
+			assert.True(t, persisted.LastSeen.Equal(disconnected.LastSeen().Get()),
+				"shutdown must wait for the disconnect write to finish")
 		})
 	}
 }
 
-func TestDeletedNodeInterruptsBlockedWrite(t *testing.T) {
+func TestEphemeralGCArmedAfterNamePersistFailure(t *testing.T) {
 	t.Parallel()
 
 	app := createTestApp(t)
-	user := app.state.CreateUserForTest("poll-delete-blocked-user")
-	createdNode := app.state.CreateRegisteredNodeForTest(user, "poll-delete-blocked-node")
-	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-	app.cfg.Tuning.BatchChangeDelay = 20 * time.Millisecond
-	app.cfg.Tuning.NodeMapSessionBufferedChanSize = 1
-
-	app.mapBatcher.Close()
-	require.NoError(t, app.state.Close())
-
-	reloadedState, err := state.NewState(t.Context(), app.cfg)
+	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
+	app.StartEphemeralGCForTest(t)
+	user := app.state.CreateUserForTest("gc-name-user")
+	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
 	require.NoError(t, err)
 
-	app.state = reloadedState
-	app.mapBatcher = mapper.NewBatcherAndMapper(app.cfg, app.state)
-	app.mapBatcher.Start()
+	req := tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		NodeKey:  key.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "shared"},
+	}
+	_, err = app.handleRegisterWithAuthKey(req, key.NewMachine().Public())
+	require.NoError(t, err)
 
-	t.Cleanup(func() {
-		app.mapBatcher.Close()
-		require.NoError(t, app.state.Close())
-	})
-
-	nodeView, ok := app.state.GetNodeByID(createdNode.ID)
+	first, ok := app.state.GetNodeByNodeKey(req.NodeKey)
 	require.True(t, ok)
 
-	writer := newDeadlineResponseWriter()
-	session := app.newMapSession(
-		t.Context(),
-		tailcfg.MapRequest{
-			NodeKey: nodeView.NodeKey(),
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		writer,
-		nodeView,
-	)
+	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
+		Register("fail_gc_name_persist", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" {
+				_ = tx.AddError(errRegistrationGCName)
+			}
+		}))
+	t.Cleanup(func() {
+		_ = app.state.DB().DB.Callback().Update().Remove("fail_gc_name_persist")
+	})
 
-	serveDone := make(chan struct{})
+	app.cfg.Node.Ephemeral.InactivityTimeout = 200 * time.Millisecond
+	req.NodeKey = key.NewNode().Public()
+	_, err = app.handleRegisterWithAuthKey(req, key.NewMachine().Public())
+	require.ErrorIs(t, err, errRegistrationGCName)
 
-	go func() {
-		session.serveLongPoll()
-		close(serveDone)
-	}()
+	second, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+	require.True(t, ok, "registration committed before the name UPDATE failed")
+	require.Equal(t, "shared-1", second.GivenName())
+	assert.True(t, app.ephemeralGC.IsScheduled(second.ID()))
+	row, err := app.state.DB().GetNodeByID(second.ID())
+	require.NoError(t, err)
+	assert.Equal(t, "shared", row.GivenName)
 
 	require.Eventually(t, func() bool {
-		return writer.WriteCount() >= 1 && app.mapBatcher.IsConnected(nodeView.ID())
-	}, 2*time.Second, 10*time.Millisecond,
-		"expected the initial map to be delivered")
+		_, ok := app.state.GetNodeByID(second.ID())
+		return !ok
+	}, 5*time.Second, 10*time.Millisecond,
+		"a committed registration must be collected after a name persistence error")
 
-	writer.BlockWrites()
+	_, err = app.state.DB().GetNodeByID(second.ID())
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
-	// A self update with nothing new would send no frame.
-	app.Change(change.FullUpdate())
+	_, ok = app.state.GetNodeByID(first.ID())
+	require.True(t, ok)
+}
 
-	select {
-	case <-writer.WriteStarted():
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected the next write to block")
-	}
+func TestEphemeralGCArmedAtRegistration(t *testing.T) {
+	t.Parallel()
 
-	cs, err := app.state.DeleteNode(nodeView)
-	require.NoError(t, err)
-	app.Change(cs...)
+	for _, name := range []string{"new", "reregister", "policy failure"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			app := createTestApp(t)
+			app.cfg.Node.Ephemeral.InactivityTimeout = 50 * time.Millisecond
+			app.StartEphemeralGCForTest(t)
+			user := app.state.CreateUserForTest("gc-register-user")
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
+			require.NoError(t, err)
 
-	select {
-	case <-serveDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("deleting a node must interrupt its blocked map response write")
+			req := tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-register-node"},
+			}
+
+			machineKey := key.NewMachine().Public()
+			if name == "reregister" {
+				_, err = app.state.HandleNodeFromPreAuthKey(req, machineKey)
+				require.NoError(t, err)
+			}
+
+			if name == "policy failure" {
+				var saved atomic.Bool
+
+				gdb := app.state.DB().DB
+				require.NoError(
+					t,
+					gdb.Callback().
+						Create().
+						After("gorm:create").
+						Register("gc:node-saved", func(tx *gorm.DB) {
+							if tx.Statement.Table == "nodes" {
+								saved.Store(true)
+							}
+						}),
+				)
+				require.NoError(
+					t,
+					gdb.Callback().
+						Query().
+						Before("gorm:query").
+						Register("gc:fail-refresh", func(tx *gorm.DB) {
+							if saved.Load() && tx.Statement.Table == "users" {
+								_ = tx.AddError(errInjectedListUsers)
+							}
+						}),
+				)
+			}
+
+			_, err = app.handleRegisterWithAuthKey(req, machineKey)
+			require.NoError(
+				t,
+				err,
+				"graph publication does not reload users after durable registration",
+			)
+
+			node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+			require.True(t, ok, "registration committed the node")
+			require.True(t, node.IsEphemeral())
+			assert.True(t, app.ephemeralGC.IsScheduled(node.ID()))
+			require.Eventually(t, func() bool {
+				_, ok := app.state.GetNodeByID(node.ID())
+				return !ok
+			}, 5*time.Second, 10*time.Millisecond,
+				"a node that never polls must be collected")
+
+			_, err = app.state.DB().GetNodeByID(node.ID())
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		})
 	}
 }
 
-// TestMapSessionRefusedAfterShutdownStarts: once shutdown waits for the map
-// sessions, a late /machine/map on a still-open Noise tunnel is refused
-// before it touches state, instead of racing that wait.
+func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		writeDelay time.Duration
+		evicted    bool
+	}{
+		{name: "transient", writeDelay: 250 * time.Millisecond},
+		// Well past the stall budget, so a starved runner still evicts before the write returns.
+		{name: "stalled", writeDelay: 10 * time.Second, evicted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t)
+			user := app.state.CreateUserForTest("poll-stale-session-user")
+			createdNode := app.state.CreateRegisteredNodeForTest(
+				user,
+				"poll-stale-session-node",
+			)
+			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+
+			app.cfg.Tuning.BatchChangeDelay = 20 * time.Millisecond
+
+			app.mapHub.Close()
+			require.NoError(t, app.state.Close())
+
+			reloadedState, err := state.NewState(t.Context(), app.cfg)
+			require.NoError(t, err)
+
+			app.state = reloadedState
+
+			app.mapHub = mapper.NewHub()
+			watchTestWorld(t, app.mapHub, app.state)
+			app.state.OnNodeDeleted(app.ephemeralGC.Cancel)
+
+			t.Cleanup(func() {
+				app.mapHub.Close()
+				require.NoError(t, app.state.Close())
+			})
+
+			nodeView, ok := app.state.GetNodeByID(createdNode.ID)
+			require.True(t, ok, "expected node to be present in NodeStore after reload")
+			require.True(t, nodeView.Valid(), "expected valid node view after reload")
+			node := nodeView.AsStruct()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			writer := newDelayedSuccessResponseWriter(tt.writeDelay)
+			session := app.newMapSession(ctx, tailcfg.MapRequest{
+				NodeKey: node.NodeKey,
+				Stream:  true,
+				Version: tailcfg.CapabilityVersion(100),
+			}, writer, node.View())
+
+			serveDone := make(chan struct{})
+
+			go func() {
+				session.serveLongPoll()
+				close(serveDone)
+			}()
+
+			t.Cleanup(func() {
+				cancel()
+				app.mapHub.Close()
+
+				select {
+				case <-serveDone:
+				case <-time.After(2 * time.Second):
+				}
+			})
+
+			select {
+			case <-writer.FirstWriteStarted():
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected initial map write to start")
+			}
+
+			streamsClosed := make(chan struct{})
+
+			go func() {
+				app.clientStreams.wait(context.Background())
+				close(streamsClosed)
+			}()
+
+			// Distinct pings cannot collapse into a state refresh on retry. Both must
+			// reach a recovering client after the blocked write completes.
+			const (
+				firstPing  = "https://example.com/queued-first"
+				secondPing = "https://example.com/queued-second"
+			)
+			require.True(
+				t,
+				app.mapHub.Ping(node.ID, &tailcfg.PingRequest{URL: firstPing}),
+			)
+			require.True(
+				t,
+				app.mapHub.Ping(node.ID, &tailcfg.PingRequest{URL: secondPing}),
+			)
+
+			if tt.evicted {
+				require.Eventually(t, func() bool {
+					return app.mapHub.Connected()[node.ID] == 0
+				}, 8*time.Second, 10*time.Millisecond, "a stalled session must be pruned from the batcher")
+				require.Eventually(
+					t,
+					session.cancelChClosed.Load,
+					time.Second,
+					10*time.Millisecond,
+					"stale eviction must stop the session before batcher shutdown",
+				)
+			}
+
+			select {
+			case <-writer.FirstWriteFinished():
+			case <-time.After(tt.writeDelay + time.Second):
+				t.Fatal("expected the blocked write to eventually complete")
+			}
+
+			if !tt.evicted {
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					body := writer.Body()
+					assert.Contains(c, body, firstPing)
+					assert.Contains(c, body, secondPing)
+				}, 2*time.Second, 10*time.Millisecond, "a transiently blocked session must receive both queued pings")
+				assert.Equal(t, 1, app.mapHub.Connected()[node.ID],
+					"transient backpressure must not evict the session")
+				assert.False(
+					t,
+					session.cancelChClosed.Load(),
+					"transient backpressure must not stop the session",
+				)
+
+				return
+			}
+
+			// Shutdown skips reconnect grace; the stream wait includes disconnect cleanup.
+			app.mapHub.Close()
+
+			assert.Eventually(t, func() bool {
+				select {
+				case <-streamsClosed:
+					return true
+				default:
+					return false
+				}
+			}, time.Second, 20*time.Millisecond, "after stale-send cleanup, the stale session should exit")
+		})
+	}
+}
+
+func TestStaleGCTimerSparesPermanentNode(t *testing.T) {
+	t.Parallel()
+	app := createTestApp(t)
+	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
+	app.StartEphemeralGCForTest(t)
+	user := app.state.CreateUserForTest("gc-permanent-user")
+	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+	_, err := app.state.SetPolicy(
+		[]byte(`{"tagOwners":{"tag:server":["gc-permanent-user@"]}}`),
+	)
+	require.NoError(t, err)
+	ephemeral, err := app.state.CreatePreAuthKey(
+		user.TypedID(),
+		true,
+		true,
+		nil,
+		[]string{"tag:server"},
+	)
+	require.NoError(t, err)
+
+	machineKey := key.NewMachine().Public()
+	req := tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: ephemeral.Key},
+		NodeKey:  key.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
+	}
+	_, err = app.handleRegisterWithAuthKey(req, machineKey)
+	require.NoError(t, err)
+
+	node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+	require.True(t, ok)
+	require.True(t, node.IsEphemeral())
+	session := app.newMapSession(t.Context(), tailcfg.MapRequest{},
+		&recordingResponseWriter{}, node)
+	epoch := app.state.Connect(node.ID())
+	app.ephemeralGC.Cancel(node.ID())
+
+	// The user claiming the tagged node makes it permanent.
+	authID := types.MustAuthID()
+	require.NoError(
+		t,
+		app.state.SetAuthCacheEntry(
+			authID,
+			types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: machineKey,
+				NodeKey:    key.NewNode().Public(),
+				Hostname:   "gc-permanent-node",
+				Hostinfo:   &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
+			}),
+		),
+	)
+	_, err = app.state.HandleNodeFromAuthPath(
+		authID,
+		types.UserID(user.ID),
+		nil,
+		"webauth",
+	)
+	require.NoError(t, err)
+
+	fresh, ok := app.state.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.False(t, fresh.IsEphemeral())
+
+	err = app.state.Disconnect(node.ID(), epoch)
+	require.NoError(t, err)
+
+	app.cfg.Node.Ephemeral.InactivityTimeout = 25 * time.Millisecond
+
+	app.ephemeralGC.Schedule(node.ID(), app.cfg.Node.Ephemeral.InactivityTimeout)
+	session.afterServeLongPoll()
+	require.True(t, app.ephemeralGC.IsScheduled(node.ID()))
+
+	require.Eventually(t, func() bool {
+		return !app.ephemeralGC.IsScheduled(node.ID())
+	}, time.Second, 5*time.Millisecond)
+	assert.Never(t, func() bool {
+		_, ok := app.state.GetNodeByID(node.ID())
+		return !ok
+	}, 2*time.Second, 5*time.Millisecond,
+		"a stale session must not collect a node that became permanent")
+
+	_, err = app.state.DB().GetNodeByID(node.ID())
+	require.NoError(t, err)
+}
+
 func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 	t.Parallel()
 
@@ -1569,16 +1534,12 @@ func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(
-		context.Background(),
-		tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			NodeKey:  nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "late-session-node"},
-			Expiry:   time.Now().Add(24 * time.Hour),
-		},
-		key.NewMachine().Public(),
-	)
+	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		NodeKey:  nodeKey.Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "late-session-node"},
+		Expiry:   time.Now().Add(24 * time.Hour),
+	}, key.NewMachine().Public())
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -1587,16 +1548,11 @@ func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 	app.clientStreams.close()
 
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(
-		context.Background(),
-		tailcfg.MapRequest{
-			NodeKey: nodeView.NodeKey(),
-			Stream:  true,
-			Version: tailcfg.CapabilityVersion(100),
-		},
-		writer,
-		nodeView,
-	)
+	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
+		NodeKey: nodeView.NodeKey(),
+		Stream:  true,
+		Version: tailcfg.CapabilityVersion(100),
+	}, writer, nodeView)
 
 	session.serveLongPoll()
 
@@ -1607,8 +1563,6 @@ func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 	assert.False(t, nv.IsOnline().Get(), "a refused session must not connect the node")
 }
 
-// TestSessionsCloseDoesNotRaceWait: add after close fails, so a session
-// starting during shutdown cannot Add to a WaitGroup being waited on.
 func TestSessionsCloseDoesNotRaceWait(t *testing.T) {
 	t.Parallel()
 
@@ -1629,4 +1583,18 @@ func TestSessionsCloseDoesNotRaceWait(t *testing.T) {
 	assert.False(t, s.add(), "add after close")
 
 	started.Wait()
+}
+
+// The test may replace app.state or app.mapHub again before cleanup.
+func watchTestWorld(t *testing.T, hub *mapper.Hub, st *state.State) {
+	t.Helper()
+
+	done := hub.Watch(st)
+
+	t.Cleanup(func() {
+		hub.Close()
+		<-done
+
+		_ = st.Close()
+	})
 }

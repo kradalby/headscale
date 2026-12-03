@@ -25,13 +25,13 @@ import (
 
 // registerAPIV2 builds a humatest API with the v2 operations registered over the
 // app's state, with no auth middleware (the contract tests exercise wire shapes;
-// auth is covered by TestAPIv2). The full Backend (Change + Cfg) is wired so the
+// auth is covered by TestAPIv2). The full Backend (State + Cfg) is wired so the
 // device/acl write handlers work.
 func registerAPIV2(t *testing.T, app *Headscale) humatest.TestAPI {
 	t.Helper()
 
 	_, api := humatest.New(t, apiv2.Config())
-	apiv2.Register(api, apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg})
+	apiv2.Register(api, apiv2.Backend{State: app.state, Cfg: app.cfg})
 
 	return api
 }
@@ -92,7 +92,7 @@ func (e deviceTestEnv) srvNode(t *testing.T) types.NodeView {
 func (e deviceTestEnv) seedExpiry(t *testing.T, at time.Time) {
 	t.Helper()
 
-	_, _, err := e.app.state.SetNodeExpiry(e.nodeID, &at)
+	_, err := e.app.state.SetNodeExpiry(e.nodeID, &at)
 	require.NoError(t, err)
 }
 
@@ -252,16 +252,10 @@ func TestAPIv2Device_GetPostureAttributes(t *testing.T) {
 func TestAPIv2Device_GetPostureAttributes_UnknownID_404(t *testing.T) {
 	e := newDeviceTestEnv(t)
 
-	assert.Equal(
-		t,
-		http.StatusNotFound,
-		e.api.Get("/api/v2/device/999999/attributes").Code,
-	)
-	assert.Equal(
-		t,
-		http.StatusNotFound,
-		e.api.Get("/api/v2/device/not-a-number/attributes").Code,
-	)
+	assert.Equal(t, http.StatusNotFound,
+		e.api.Get("/api/v2/device/999999/attributes").Code)
+	assert.Equal(t, http.StatusNotFound,
+		e.api.Get("/api/v2/device/not-a-number/attributes").Code)
 }
 
 func TestAPIv2Device_List(t *testing.T) {
@@ -357,12 +351,8 @@ func TestAPIv2Device_SetTags(t *testing.T) {
 	assert.True(t, n.IsTagged())
 	assert.Equal(t, []string{"tag:ci"}, n.Tags().AsSlice())
 	assert.False(t, n.User().Valid())
-	assert.Equal(
-		t,
-		e.user.Username(),
-		getDevice(t, e.api, e.deviceID).User,
-		"a tagged device shows the login that made its key",
-	)
+	assert.Equal(t, e.user.Username(), getDevice(t, e.api, e.deviceID).User,
+		"a tagged device shows the login that made its key")
 
 	// Two tags (sorted).
 	require.Equal(t, http.StatusOK, setTags([]string{"tag:ci", "tag:prod"}))

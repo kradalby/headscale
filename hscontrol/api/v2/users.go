@@ -67,22 +67,19 @@ type (
 func registerUsers(api huma.API, b Backend) {
 	usersTags := []string{"Users", tagTailscaleCompat}
 
-	huma.Register(api, requireScope(
-		huma.Operation{
-			OperationID: "getUser",
-			Method:      http.MethodGet,
-			Path:        "/api/v2/users/{id}",
-			Summary:     "Get a user",
-			Tags:        usersTags,
-			Security:    security,
-			Errors: []int{
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusNotFound,
-			},
+	huma.Register(api, requireScope(huma.Operation{
+		OperationID: "getUser",
+		Method:      http.MethodGet,
+		Path:        "/api/v2/users/{id}",
+		Summary:     "Get a user",
+		Tags:        usersTags,
+		Security:    security,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
 		},
-		scope.UsersRead,
-	), func(ctx context.Context, in *userByIDInput) (*userOutput, error) {
+	}, scope.UsersRead), func(ctx context.Context, in *userByIDInput) (*userOutput, error) {
 		view, err := lookupUser(b, in.UserID)
 		if err != nil {
 			return nil, err
@@ -93,22 +90,19 @@ func registerUsers(api huma.API, b Backend) {
 		}, nil
 	})
 
-	huma.Register(api, requireScope(
-		huma.Operation{
-			OperationID: "listUsers",
-			Method:      http.MethodGet,
-			Path:        "/api/v2/tailnet/{tailnet}/users",
-			Summary:     "List users",
-			Tags:        usersTags,
-			Security:    security,
-			Errors: []int{
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusNotFound,
-			},
+	huma.Register(api, requireScope(huma.Operation{
+		OperationID: "listUsers",
+		Method:      http.MethodGet,
+		Path:        "/api/v2/tailnet/{tailnet}/users",
+		Summary:     "List users",
+		Tags:        usersTags,
+		Security:    security,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
 		},
-		scope.UsersRead,
-	), func(ctx context.Context, in *listUsersInput) (*listUsersOutput, error) {
+	}, scope.UsersRead), func(ctx context.Context, in *listUsersInput) (*listUsersOutput, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
 			return nil, err
@@ -173,7 +167,7 @@ func matchesMember(filter string) bool {
 
 // userFromView maps a Headscale user onto the Tailscale User through the
 // UserView accessors. deviceCount, lastSeen, and currentlyConnected are
-// aggregated from nodes, the user's nodes in one NodeStore snapshot.
+// aggregated from nodes, the user's nodes in one snapshot.
 func userFromView(view types.UserView, nodes views.Slice[types.NodeView]) User {
 	u := User{
 		ID:            strconv.FormatUint(uint64(view.ID()), 10),

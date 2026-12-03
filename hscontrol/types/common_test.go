@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
@@ -108,15 +111,10 @@ func TestAuthRequestPrepareForCacheOwnsRegistration(t *testing.T) {
 			},
 			TPM: &tailcfg.TPMInfo{Manufacturer: "MSFT", Model: 1},
 		},
-		Endpoints: []netip.AddrPort{
-			netip.MustParseAddrPort("192.0.2.1:41641"),
-			netip.MustParseAddrPort("[2001:db8::1]:41641"),
-		},
 		Expiry: &expiry,
 	}
 	want := *data
 	want.Hostinfo = data.Hostinfo.Clone()
-	want.Endpoints = append([]netip.AddrPort(nil), data.Endpoints...)
 	wantExpiry := expiry
 	want.Expiry = &wantExpiry
 
@@ -134,7 +132,6 @@ func TestAuthRequestPrepareForCacheOwnsRegistration(t *testing.T) {
 	data.Hostinfo.NetInfo.DERPLatency["1-v4"] = 1
 	data.Hostinfo.Location.City = "changed"
 	data.Hostinfo.TPM.Manufacturer = "changed"
-	data.Endpoints[0] = netip.MustParseAddrPort("192.0.2.2:1")
 	*data.Expiry = time.Time{}
 
 	assert.Equal(
@@ -149,7 +146,6 @@ func TestAuthRequestPrepareForCacheOwnsRegistration(t *testing.T) {
 	got.Hostinfo.RequestTags[0] = "tag:consumer"
 	got.Hostinfo.Services[0].Description = "changed by consumer"
 	got.Hostinfo.NetInfo.DERPLatency["1-v4"] = 2
-	got.Endpoints[0] = netip.MustParseAddrPort("192.0.2.3:1")
 	*got.Expiry = time.Time{}
 
 	require.NoError(t, req.PrepareForCache())
@@ -214,6 +210,51 @@ func TestAuthRequestPrepareForCachePayloadLimit(t *testing.T) {
 	}
 }
 
+// TestAuthRequestPrepareForCacheLogsOversizeOnce pins the operator-visible
+// signal for a rejected registration: the rejection is otherwise
+// indistinguishable from a server bug, and the size says whether a real client
+// is hitting the limit.
+func TestAuthRequestPrepareForCacheLogsOversizeOnce(t *testing.T) {
+	previous, previousLevel := log.Logger, zerolog.GlobalLevel()
+
+	t.Cleanup(func() {
+		log.Logger = previous
+
+		zerolog.SetGlobalLevel(previousLevel)
+	})
+
+	var output bytes.Buffer
+
+	log.Logger = zerolog.New(&output)
+
+	// Test binaries default to error level, which hides the warning.
+	zerolog.SetGlobalLevel(zerolog.WarnLevel)
+
+	data := &RegistrationData{Hostname: strings.Repeat("x", MaxRegistrationPayloadBytes)}
+	encoded, err := json.Marshal(data)
+	require.NoError(t, err)
+
+	err = NewRegisterAuthRequest(data).PrepareForCache()
+	require.ErrorIs(t, err, ErrRegistrationPayloadTooLarge)
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	require.Len(t, lines, 1, "one rejection logs once")
+
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &entry))
+	assert.Equal(t, "warn", entry["level"])
+	assert.InDelta(t, len(encoded), entry["payload_bytes"], 0)
+	assert.InDelta(t, MaxRegistrationPayloadBytes, entry["payload_limit"], 0)
+
+	output.Reset()
+
+	require.NoError(
+		t,
+		NewRegisterAuthRequest(&RegistrationData{Hostname: "ok"}).PrepareForCache(),
+	)
+	assert.Empty(t, output.String(), "an admitted registration logs nothing")
+}
+
 func TestAuthRequestPrepareForCacheRouteAndServiceMetadata(t *testing.T) {
 	data := &RegistrationData{
 		MachineKey: key.NewMachine().Public(),
@@ -228,11 +269,9 @@ func TestAuthRequestPrepareForCacheRouteAndServiceMetadata(t *testing.T) {
 		},
 	}
 	for i := range 128 {
-		data.Hostinfo.RoutableIPs = append(
-			data.Hostinfo.RoutableIPs,
+		data.Hostinfo.RoutableIPs = append(data.Hostinfo.RoutableIPs,
 			netip.MustParsePrefix(fmt.Sprintf("10.42.%d.0/24", i)),
-			netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i)),
-		)
+			netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i)))
 	}
 
 	for port := uint16(8000); port < 8064; port++ {
@@ -256,16 +295,10 @@ func TestAuthRequestPrepareForCacheInvalidPayload(t *testing.T) {
 		name string
 		data *RegistrationData
 	}{
-		{
-			name: "invalid expiry",
-			data: &RegistrationData{Expiry: &invalidExpiry},
-		},
-		{
-			name: "invalid latency",
-			data: &RegistrationData{Hostinfo: &tailcfg.Hostinfo{
-				NetInfo: &tailcfg.NetInfo{DERPLatency: map[string]float64{"1-v4": math.NaN()}},
-			}},
-		},
+		{name: "invalid expiry", data: &RegistrationData{Expiry: &invalidExpiry}},
+		{name: "invalid latency", data: &RegistrationData{Hostinfo: &tailcfg.Hostinfo{
+			NetInfo: &tailcfg.NetInfo{DERPLatency: map[string]float64{"1-v4": math.NaN()}},
+		}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := NewRegisterAuthRequest(test.data)
@@ -282,7 +315,6 @@ func TestAuthRequestPrepareForCacheNilValues(t *testing.T) {
 		{Hostinfo: &tailcfg.Hostinfo{}},
 		{Hostinfo: &tailcfg.Hostinfo{NetInfo: &tailcfg.NetInfo{}}},
 		{Expiry: &time.Time{}},
-		{Endpoints: []netip.AddrPort{}},
 	} {
 		req := NewRegisterAuthRequest(data)
 		require.NoError(t, req.PrepareForCache())
@@ -325,11 +357,8 @@ func TestNewAuthRequestEmptyPayload(t *testing.T) {
 func TestPendingRegistrationConfirmation(t *testing.T) {
 	req := NewRegisterAuthRequest(&RegistrationData{Hostname: "phish-test"})
 
-	require.Nil(
-		t,
-		req.PendingConfirmation(),
-		"new AuthRequest must have no pending confirmation",
-	)
+	require.Nil(t, req.PendingConfirmation(),
+		"new AuthRequest must have no pending confirmation")
 
 	pending := &PendingRegistrationConfirmation{
 		UserID: 42,
@@ -341,42 +370,6 @@ func TestPendingRegistrationConfirmation(t *testing.T) {
 	require.NotNil(t, got, "PendingConfirmation must return the stored value")
 	assert.Equal(t, uint(42), got.UserID)
 	assert.Equal(t, "csrf-marker", got.CSRF)
-}
-
-func TestDefaultBatcherWorkersFor(t *testing.T) {
-	tests := []struct {
-		cpuCount int
-		expected int
-	}{
-		{1, 1},   // (1*3)/4 = 0, should be minimum 1
-		{2, 1},   // (2*3)/4 = 1
-		{4, 3},   // (4*3)/4 = 3
-		{8, 6},   // (8*3)/4 = 6
-		{12, 9},  // (12*3)/4 = 9
-		{16, 12}, // (16*3)/4 = 12
-		{20, 15}, // (20*3)/4 = 15
-		{24, 18}, // (24*3)/4 = 18
-	}
-
-	for _, test := range tests {
-		result := DefaultBatcherWorkersFor(test.cpuCount)
-		if result != test.expected {
-			t.Errorf(
-				"DefaultBatcherWorkersFor(%d) = %d, expected %d",
-				test.cpuCount,
-				result,
-				test.expected,
-			)
-		}
-	}
-}
-
-func TestDefaultBatcherWorkers(t *testing.T) {
-	// Just verify it returns a valid value (>= 1)
-	result := DefaultBatcherWorkers()
-	if result < 1 {
-		t.Errorf("DefaultBatcherWorkers() = %d, expected value >= 1", result)
-	}
 }
 
 func TestAuthIDFromStringRejectsNonHex(t *testing.T) {

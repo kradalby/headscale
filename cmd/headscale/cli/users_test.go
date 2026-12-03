@@ -67,7 +67,7 @@ func people(tb testing.TB, f *fixture) {
 			ProviderIdentifier: sql.NullString{String: "https://idp.example.com/d", Valid: true},
 		},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 
@@ -116,22 +116,17 @@ var usersListCases = []cliCase{
 		stdout: usersTable,
 		check: func(tb testing.TB, _ *fixture, r result) {
 			tb.Helper()
-			require.Equal(
-				tb,
-				[]string{
-					"GET /api/headscale/v0/users?pageSize=2",
-					"GET /api/headscale/v0/users?pageSize=2&pageToken=" + strings.TrimPrefix(
-						r.asked[1],
-						"GET /api/headscale/v0/users?pageSize=2&pageToken=",
-					),
-					"GET /api/headscale/v0/users?pageSize=2&pageToken=" + strings.TrimPrefix(
-						r.asked[2],
-						"GET /api/headscale/v0/users?pageSize=2&pageToken=",
-					),
-				},
-				r.asked,
-				"three pages of two",
-			)
+			require.Equal(tb, []string{
+				"GET /api/headscale/v0/users?pageSize=2",
+				"GET /api/headscale/v0/users?pageSize=2&pageToken=" + strings.TrimPrefix(
+					r.asked[1],
+					"GET /api/headscale/v0/users?pageSize=2&pageToken=",
+				),
+				"GET /api/headscale/v0/users?pageSize=2&pageToken=" + strings.TrimPrefix(
+					r.asked[2],
+					"GET /api/headscale/v0/users?pageSize=2&pageToken=",
+				),
+			}, r.asked, "three pages of two")
 			require.NotEqual(tb, r.asked[1], r.asked[2])
 		},
 	},
@@ -646,7 +641,7 @@ Created:          100d ago ({aliceCreated})
 func escapes(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.DisplayName = "Alice\x1b[2J\u202e\\x1b\u0085"
 
 		return nil
@@ -660,7 +655,7 @@ func marked(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint64]string{3: "Ω", 4: "\u0301x"} {
-		_, _, err := f.srv.State().
+		_, err := f.srv.State().
 			UpdateUser(types.UserID(id), func(u *types.User) error {
 				u.DisplayName = name
 
@@ -681,7 +676,7 @@ func forged(tb testing.TB, f *fixture) {
 		// or an old row can hold one.
 		{ID: 24, Name: "y\nfake line"},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 }
@@ -691,7 +686,7 @@ func forged(tb testing.TB, f *fixture) {
 func namedLikeProviderID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().
+	_, err := f.srv.State().
 		CreateUser(types.User{ID: 12, Name: "https://idp.example.com/d"})
 	require.NoError(tb, err)
 }
@@ -708,7 +703,7 @@ func namedLikeID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint]string{10: "3", 11: "33"} {
-		_, _, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
+		_, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
 		require.NoError(tb, err)
 	}
 }
@@ -975,7 +970,7 @@ func usersToken(tb testing.TB, f *fixture) {
 func picture(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.ProfilePicURL = "https://example.com/a.png"
 
 		return nil
@@ -1033,10 +1028,7 @@ func keyless(tb testing.TB, f *fixture, n types.NodeView) {
 		tb,
 		db.Exec("UPDATE nodes SET auth_key_id = NULL WHERE id = ?", n.ID()).Error,
 	)
-	require.NoError(
-		tb,
-		db.Exec("DELETE FROM credentials WHERE id = ?", id).Error,
-	)
+	require.NoError(tb, db.Exec("DELETE FROM credentials WHERE id = ?", id).Error)
 }
 
 // gone holds that the user is gone, with every node it owned.

@@ -78,9 +78,7 @@ func (r SSHPolicyTestResults) Errors() string {
 			for _, dst := range res.AcceptFail[user] {
 				failures.addf(
 					"%s/%s -> %s: expected ALLOWED, got DENIED",
-					src,
-					clipTestLabel(displayUser(user)),
-					clipTestLabel(dst),
+					src, clipTestLabel(displayUser(user)), clipTestLabel(dst),
 				)
 			}
 		}
@@ -89,9 +87,7 @@ func (r SSHPolicyTestResults) Errors() string {
 			for _, dst := range res.DenyFail[user] {
 				failures.addf(
 					"%s/%s -> %s: expected DENIED, got ALLOWED",
-					src,
-					clipTestLabel(displayUser(user)),
-					clipTestLabel(dst),
+					src, clipTestLabel(displayUser(user)), clipTestLabel(dst),
 				)
 			}
 		}
@@ -107,9 +103,7 @@ func (r SSHPolicyTestResults) Errors() string {
 
 				failures.addf(
 					"%s/%s -> %s: expected ALLOWED via check, got %s",
-					src,
-					clipTestLabel(displayUser(user)),
-					clipTestLabel(dst),
+					src, clipTestLabel(displayUser(user)), clipTestLabel(dst),
 					reason,
 				)
 			}
@@ -226,10 +220,7 @@ func (pm *PolicyManager) RunSSHTests() error {
 		return nil
 	}
 
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
-	results := runSSHPolicyTests(pm.resolvedPol, pm.users, pm.nodes)
+	results := runSSHPolicyTests(pm.pol, pm.users, pm.nodes)
 
 	return wrapTestResult(errSSHPolicyTestsFailed, results.AllPassed, results)
 }
@@ -259,7 +250,7 @@ func runSSHPolicyTests(
 ) SSHPolicyTestResults {
 	// baseURL is empty because reachability only checks for the presence
 	// of [tailcfg.SSHAction.HoldAndDelegate], not its value.
-	rules, err := pol.compileSSHRules("", users, nodes)
+	rules, err := pol.prepareSSH("", users, nodes)
 	cache := &sshTestCache{
 		rules:  rules,
 		err:    err,
@@ -305,10 +296,8 @@ func runSSHPolicyTest(
 	srcAddrs, srcUserID, err := resolveSSHTestSource(test.Src, pol, users, nodes)
 	if err != nil {
 		res.Passed = false
-		res.Errors = append(
-			res.Errors,
-			fmt.Sprintf("failed to resolve source %q: %v", srcLabel, err),
-		)
+		res.Errors = append(res.Errors,
+			fmt.Sprintf("failed to resolve source %q: %v", srcLabel, err))
 		res.sourceErr = err
 
 		return res
@@ -316,10 +305,8 @@ func runSSHPolicyTest(
 
 	if len(srcAddrs) == 0 {
 		res.Passed = false
-		res.Errors = append(
-			res.Errors,
-			fmt.Sprintf("source %q resolved to no IP addresses", srcLabel),
-		)
+		res.Errors = append(res.Errors,
+			fmt.Sprintf("source %q resolved to no IP addresses", srcLabel))
 
 		return res
 	}
@@ -327,7 +314,8 @@ func runSSHPolicyTest(
 	// An entry with no assertion arrays would silently pass.
 	if len(test.Accept) == 0 && len(test.Deny) == 0 && len(test.Check) == 0 {
 		res.Passed = false
-		res.Errors = append(res.Errors, "no accept, deny, or check assertions specified")
+		res.Errors = append(res.Errors,
+			"no accept, deny, or check assertions specified")
 
 		return res
 	}
@@ -335,10 +323,8 @@ func runSSHPolicyTest(
 	dsts, err := resolveSSHTestDests(test.Dst, pol, users, nodes, srcUserID)
 	if err != nil {
 		res.Passed = false
-		res.Errors = append(
-			res.Errors,
-			fmt.Sprintf("failed to resolve destinations: %v", err),
-		)
+		res.Errors = append(res.Errors,
+			fmt.Sprintf("failed to resolve destinations: %v", err))
 
 		return res
 	}
@@ -356,7 +342,10 @@ func runSSHPolicyTest(
 		seen := make(map[sshTestKey]sshTestOutcome)
 
 		for _, user := range g.users {
-			evaluateAssertion(cache, srcAddrs, dsts, user.String(), g.kind, seen, &res)
+			evaluateAssertion(
+				cache, srcAddrs, dsts, user.String(),
+				g.kind, seen, &res,
+			)
 		}
 	}
 
@@ -392,18 +381,12 @@ func evaluateAssertion(
 		o, ok := seen[key]
 		if !ok {
 			passed, notReached, onlyCheck, err := sshTestAliasOutcome(
-				cache,
-				srcAddrs,
-				dst.nodes,
-				user,
-				kind,
+				cache, srcAddrs, dst.nodes, user, kind,
 			)
 			if err != nil {
 				res.Passed = false
-				res.Errors = append(
-					res.Errors,
-					fmt.Sprintf("compiling SSH policy for %s: %v", dst.label, err),
-				)
+				res.Errors = append(res.Errors,
+					fmt.Sprintf("compiling SSH policy for %s: %v", dst.label, err))
 			}
 
 			o = sshTestOutcome{passed, notReached, onlyCheck, err != nil}
@@ -710,7 +693,7 @@ func prefixesToIPSet(prefixes []netip.Prefix) (*netipx.IPSet, error) {
 // sshTestCache holds one sshTests pass's compiled SSH rules and, per dst,
 // the rules selected from them.
 type sshTestCache struct {
-	rules  []compiledSSHRule
+	rules  *sshPrep
 	err    error
 	byNode map[types.NodeID]sshRulesBySrc
 }
@@ -736,7 +719,7 @@ func compiledSSHPolicy(
 
 	rules := make(sshRulesBySrc)
 
-	for _, rule := range sshPolicyForNode(cache.rules, node).Rules {
+	for _, rule := range cache.rules.forNode(node).Rules {
 		for _, p := range rule.Principals {
 			if p == nil {
 				continue

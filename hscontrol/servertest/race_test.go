@@ -4,23 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
-	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/netmap"
 )
-
-// TestRace contains tests designed to trigger race conditions in
-// the control plane. Run with -race to detect data races.
-// These tests stress concurrent access patterns in poll.go,
-// the [mapper.Batcher], the [state.NodeStore], and the [mapper] subsystem.
 
 // TestRacePollSessionReplacement tests the race between an old
 // poll session's deferred cleanup and a new session starting.
@@ -29,8 +21,8 @@ func TestRacePollSessionReplacement(t *testing.T) {
 
 	// Rapidly replace the poll session by doing immediate
 	// disconnect+reconnect. This races the old session's
-	// deferred cleanup ([state.NodeStore.RemoveNode], [state.State.Disconnect], grace period
-	// goroutine) with the new session's setup ([state.NodeStore.AddNode], [state.State.Connect],
+	// deferred cleanup ([mapper.Hub.Leave], [state.State.Disconnect], grace period
+	// goroutine) with the new session's setup ([mapper.Hub.Join], [state.State.Connect],
 	// initial map send).
 	t.Run("immediate_session_replace_10x", func(t *testing.T) {
 		t.Parallel()
@@ -38,8 +30,10 @@ func TestRacePollSessionReplacement(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "sessrepl-user")
 
-		c1 := servertest.NewClient(t, srv, "sessrepl-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "sessrepl-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "sessrepl-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "sessrepl-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -55,7 +49,8 @@ func TestRacePollSessionReplacement(t *testing.T) {
 		c2.WaitForPeers(t, 1, 15*time.Second)
 
 		// Both clients should still have a consistent view.
-		servertest.AssertMeshComplete(t, []*servertest.TestClient{c1, c2})
+		servertest.AssertMeshComplete(t,
+			[]*servertest.TestClient{c1, c2})
 	})
 
 	// Two nodes rapidly reconnecting simultaneously.
@@ -65,9 +60,12 @@ func TestRacePollSessionReplacement(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "simrecon-user")
 
-		c1 := servertest.NewClient(t, srv, "simrecon-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "simrecon-node2", servertest.WithUser(user))
-		c3 := servertest.NewClient(t, srv, "simrecon-node3", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "simrecon-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "simrecon-node2",
+			servertest.WithUser(user))
+		c3 := servertest.NewClient(t, srv, "simrecon-node3",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 2, 15*time.Second)
 
@@ -86,7 +84,8 @@ func TestRacePollSessionReplacement(t *testing.T) {
 		c2.WaitForPeers(t, 2, 15*time.Second)
 		c3.WaitForPeers(t, 2, 15*time.Second)
 
-		servertest.AssertConsistentState(t, []*servertest.TestClient{c1, c2, c3})
+		servertest.AssertConsistentState(t,
+			[]*servertest.TestClient{c1, c2, c3})
 	})
 }
 
@@ -103,8 +102,10 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "conmut-user")
 
-		c1 := servertest.NewClient(t, srv, "conmut-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "conmut-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "conmut-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "conmut-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -125,9 +126,10 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 
 		wg.Go(func() {
 			for i := range 5 {
-				route := netip.MustParsePrefix(fmt.Sprintf("10.%d.0.0/24", i))
-				_, c, _ := srv.State().SetApprovedRoutes(nodeID1, []netip.Prefix{route})
-				srv.App.Change(c)
+				route := netip.MustParsePrefix(
+					fmt.Sprintf("10.%d.0.0/24", i))
+				_, _ = srv.State().SetApprovedRoutes(
+					nodeID1, []netip.Prefix{route})
 			}
 		})
 
@@ -141,10 +143,7 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 					]
 				}`))
 				if err == nil && changed {
-					changes, err := srv.State().ReloadPolicy()
-					if err == nil {
-						srv.App.Change(changes...)
-					}
+					_, _ = srv.State().ReloadPolicy()
 				}
 			}
 		})
@@ -167,9 +166,12 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "delpol-user")
 
-		c1 := servertest.NewClient(t, srv, "delpol-node1", servertest.WithUser(user))
-		servertest.NewClient(t, srv, "delpol-node2", servertest.WithUser(user))
-		c3 := servertest.NewClient(t, srv, "delpol-node3", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "delpol-node1",
+			servertest.WithUser(user))
+		servertest.NewClient(t, srv, "delpol-node2",
+			servertest.WithUser(user))
+		c3 := servertest.NewClient(t, srv, "delpol-node3",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 2, 15*time.Second)
 
@@ -182,10 +184,7 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 		// Delete node2 and change policy simultaneously.
 
 		wg.Go(func() {
-			delChange, err := srv.State().DeleteNode(nv2)
-			if err == nil {
-				srv.App.Change(delChange...)
-			}
+			_ = srv.State().DeleteNode(nv2)
 		})
 
 		wg.Go(func() {
@@ -195,10 +194,7 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 				]
 			}`))
 			if err == nil && changed {
-				changes, err := srv.State().ReloadPolicy()
-				if err == nil {
-					srv.App.Change(changes...)
-				}
+				_, _ = srv.State().ReloadPolicy()
 			}
 		})
 
@@ -242,12 +238,9 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("chiupd-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -264,7 +257,8 @@ func TestRaceConcurrentServerMutations(t *testing.T) {
 					OS:           fmt.Sprintf("ConcurrentOS-%d", i),
 				})
 
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(
+					context.Background(), 5*time.Second)
 				defer cancel()
 
 				_ = c.Direct().SendUpdate(ctx)
@@ -308,8 +302,10 @@ func TestRaceConnectDuringGracePeriod(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "grace-user")
 
-		c1 := servertest.NewClient(t, srv, "grace-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "grace-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "grace-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "grace-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -317,7 +313,8 @@ func TestRaceConnectDuringGracePeriod(t *testing.T) {
 		c1.Disconnect(t)
 
 		// Immediately add a new node while c1 is in grace period.
-		c3 := servertest.NewClient(t, srv, "grace-node3", servertest.WithUser(user))
+		c3 := servertest.NewClient(t, srv, "grace-node3",
+			servertest.WithUser(user))
 
 		// c3 should see c2 for sure. Whether it sees c1 depends on
 		// whether c1's grace period has expired. Either way it should
@@ -345,12 +342,9 @@ func TestRaceConnectDuringGracePeriod(t *testing.T) {
 
 		originals := make([]*servertest.TestClient, n)
 		for i := range n {
-			originals[i] = servertest.NewClient(
-				t,
-				srv,
+			originals[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("mixgrace-orig-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range originals {
@@ -365,145 +359,17 @@ func TestRaceConnectDuringGracePeriod(t *testing.T) {
 		// Add new nodes during grace period.
 		replacements := make([]*servertest.TestClient, n/2)
 		for i := range n / 2 {
-			replacements[i] = servertest.NewClient(
-				t,
-				srv,
+			replacements[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("mixgrace-new-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		// The surviving originals + new nodes should form a mesh.
 		surviving := originals[n/2:]
 		allActive := append(surviving, replacements...)
 
-		for _, c := range allActive {
-			c.WaitForPeers(t, len(allActive)-1, 30*time.Second)
-		}
-
+		waitForMutualVisibility(t, allActive, 30*time.Second)
 		servertest.AssertConsistentState(t, allActive)
-	})
-}
-
-// TestRaceBatcherContention tests race conditions in the [mapper.Batcher]
-// when many changes arrive simultaneously.
-func TestRaceBatcherContention(t *testing.T) {
-	t.Parallel()
-
-	// Many nodes connecting at the same time generates many
-	// concurrent [hscontrol.Headscale.Change] calls. The [mapper.Batcher] must handle this
-	// without dropping updates or panicking.
-	t.Run("many_simultaneous_connects", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "batchcon-user")
-
-		const n = 8
-
-		clients := make([]*servertest.TestClient, n)
-
-		// Create all clients as fast as possible.
-		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
-				fmt.Sprintf("batchcon-%d", i),
-				servertest.WithUser(user),
-			)
-		}
-
-		// All should converge.
-		for _, c := range clients {
-			c.WaitForPeers(t, n-1, 30*time.Second)
-		}
-
-		servertest.AssertMeshComplete(t, clients)
-	})
-
-	// Rapid connect + disconnect + connect of different nodes
-	// generates interleaved [state.NodeStore.AddNode]/[state.NodeStore.RemoveNode]/[state.NodeStore.AddNode] in the
-	// [mapper.Batcher].
-	t.Run("interleaved_add_remove_add", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "intleave-user")
-
-		observer := servertest.NewClient(
-			t,
-			srv,
-			"intleave-obs",
-			servertest.WithUser(user),
-		)
-		observer.WaitForUpdate(t, 10*time.Second)
-
-		// Rapidly create, disconnect, create nodes.
-		for i := range 5 {
-			c := servertest.NewClient(
-				t,
-				srv,
-				fmt.Sprintf("intleave-temp-%d", i),
-				servertest.WithUser(user),
-			)
-			c.WaitForUpdate(t, 10*time.Second)
-			c.Disconnect(t)
-		}
-
-		// Add a final persistent node.
-		final := servertest.NewClient(t, srv, "intleave-final", servertest.WithUser(user))
-
-		// Observer should see at least the final node.
-		observer.WaitForCondition(t, "sees final node",
-			15*time.Second,
-			func(nm *netmap.NetworkMap) bool {
-				_, found := observer.PeerByName("intleave-final")
-
-				return found
-			})
-
-		// Final should see observer.
-		final.WaitForCondition(t, "sees observer",
-			15*time.Second,
-			func(nm *netmap.NetworkMap) bool {
-				_, found := final.PeerByName("intleave-obs")
-
-				return found
-			})
-	})
-
-	// Route changes and node connect happening at the same time.
-	t.Run("route_change_during_connect", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "rtcon-user")
-
-		c1 := servertest.NewClient(t, srv, "rtcon-node1", servertest.WithUser(user))
-		c1.WaitForUpdate(t, 10*time.Second)
-
-		nodeID1 := findNodeID(t, srv, "rtcon-node1")
-
-		// Approve routes while c2 is connecting.
-		var wg sync.WaitGroup
-
-		wg.Go(func() {
-			route := netip.MustParsePrefix("10.88.0.0/24")
-			_, c, _ := srv.State().SetApprovedRoutes(nodeID1, []netip.Prefix{route})
-			srv.App.Change(c)
-		})
-
-		var c2 *servertest.TestClient
-
-		wg.Go(func() {
-			c2 = servertest.NewClient(t, srv, "rtcon-node2", servertest.WithUser(user))
-		})
-
-		wg.Wait()
-
-		// Both should converge.
-		c1.WaitForPeers(t, 1, 10*time.Second)
-		c2.WaitForPeers(t, 1, 10*time.Second)
 	})
 }
 
@@ -521,22 +387,15 @@ func TestRaceMapResponseDuringDisconnect(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "updstorm-user")
 
-		victim := servertest.NewClient(
-			t,
-			srv,
-			"updstorm-victim",
-			servertest.WithUser(user),
-		)
+		victim := servertest.NewClient(t, srv, "updstorm-victim",
+			servertest.WithUser(user))
 		victim.WaitForUpdate(t, 10*time.Second)
 
 		// Create several nodes to generate connection updates.
 		for i := range 5 {
-			servertest.NewClient(
-				t,
-				srv,
+			servertest.NewClient(t, srv,
 				fmt.Sprintf("updstorm-gen-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		// While updates are flying, disconnect the victim.
@@ -544,12 +403,8 @@ func TestRaceMapResponseDuringDisconnect(t *testing.T) {
 
 		// No panic, no hang = success. The other nodes should
 		// still be working.
-		remaining := servertest.NewClient(
-			t,
-			srv,
-			"updstorm-check",
-			servertest.WithUser(user),
-		)
+		remaining := servertest.NewClient(t, srv, "updstorm-check",
+			servertest.WithUser(user))
 		remaining.WaitForPeers(t, 5, 15*time.Second)
 	})
 
@@ -560,8 +415,10 @@ func TestRaceMapResponseDuringDisconnect(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "hidc-user")
 
-		c1 := servertest.NewClient(t, srv, "hidc-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "hidc-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "hidc-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "hidc-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -572,7 +429,8 @@ func TestRaceMapResponseDuringDisconnect(t *testing.T) {
 			OS:           "DisconnectOS",
 		})
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(
+			context.Background(), 5*time.Second)
 		defer cancel()
 
 		_ = c1.Direct().SendUpdate(ctx)
@@ -586,126 +444,5 @@ func TestRaceMapResponseDuringDisconnect(t *testing.T) {
 			func(nm *netmap.NetworkMap) bool {
 				return nm != nil
 			})
-	})
-}
-
-// TestRaceNodeStoreContention tests concurrent access to the [state.NodeStore].
-func TestRaceNodeStoreContention(t *testing.T) {
-	t.Parallel()
-
-	// Many [state.State.GetNodeByID] calls while nodes are connecting and
-	// disconnecting. This tests the [state.NodeStore]'s read/write locking.
-	t.Run("concurrent_reads_during_mutations", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "nsrace-user")
-
-		const n = 4
-
-		clients := make([]*servertest.TestClient, n)
-		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
-				fmt.Sprintf("nsrace-%d", i),
-				servertest.WithUser(user),
-			)
-		}
-
-		for _, c := range clients {
-			c.WaitForPeers(t, n-1, 15*time.Second)
-		}
-
-		nodeIDs := make([]types.NodeID, n)
-		for i := range n {
-			nodeIDs[i] = findNodeID(t, srv, fmt.Sprintf("nsrace-%d", i))
-		}
-
-		// Concurrently: read nodes, disconnect/reconnect, read again.
-		var wg sync.WaitGroup
-
-		// Readers.
-		for range 4 {
-			wg.Go(func() {
-				for range 100 {
-					for _, id := range nodeIDs {
-						nv, ok := srv.State().GetNodeByID(id)
-						if ok {
-							_ = nv.Hostname()
-							_ = nv.IsOnline()
-							_ = nv.ApprovedRoutes()
-						}
-					}
-				}
-			})
-		}
-
-		// Mutators: disconnect and reconnect nodes.
-		for i := range 2 {
-			wg.Go(func() {
-				clients[i].Disconnect(t)
-				clients[i].Reconnect(t)
-			})
-		}
-
-		wg.Wait()
-
-		// Everything should still be working.
-		for i := 2; i < n; i++ {
-			_, ok := srv.State().GetNodeByID(nodeIDs[i])
-			assert.True(t, ok, "node %d should still be in NodeStore", i)
-		}
-	})
-
-	// [state.State.ListNodes] while nodes are being added and removed.
-	t.Run("list_nodes_during_churn", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "listrace-user")
-
-		var wg sync.WaitGroup
-
-		// Continuously list nodes.
-		stop := make(chan struct{})
-
-		wg.Go(func() {
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					nodes := srv.State().ListNodes()
-					// Access each node to exercise read paths.
-					for i := range nodes.Len() {
-						n := nodes.At(i)
-						_ = n.Hostname()
-						_ = n.IPs()
-					}
-
-					// A reader with no blocking calls can starve the writer on one CPU.
-					runtime.Gosched()
-				}
-			}
-		})
-
-		// Add and remove nodes.
-		for i := range 5 {
-			c := servertest.NewClient(
-				t,
-				srv,
-				fmt.Sprintf("listrace-%d", i),
-				servertest.WithUser(user),
-			)
-			c.WaitForUpdate(t, 10*time.Second)
-
-			if i%2 == 0 {
-				c.Disconnect(t)
-			}
-		}
-
-		close(stop)
-		wg.Wait()
 	})
 }

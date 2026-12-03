@@ -64,10 +64,7 @@ func TestLogNoConfigFile(t *testing.T) {
 				},
 			},
 		},
-		{
-			name: "file",
-			file: "/x/config.yaml",
-		},
+		{name: "file", file: "/x/config.yaml"},
 	}
 
 	for _, tt := range tests {
@@ -118,9 +115,7 @@ func TestRunServerDropsTheCLIKey(t *testing.T) {
 	)
 
 	file := filepath.Join(dir, "config.yaml")
-	require.NoError(t, os.WriteFile(
-		file,
-		[]byte(`server_url: http://127.0.0.1:8080
+	require.NoError(t, os.WriteFile(file, []byte(`server_url: http://127.0.0.1:8080
 listen_addr: 127.0.0.1:0
 metrics_listen_addr: ""
 unix_socket: `+short+`/s
@@ -138,9 +133,7 @@ auto_update:
   check_client_versions: false
 cli:
   api_key: file:/run/secrets/headscale_api_key
-`),
-		0o600,
-	))
+`), 0o600))
 
 	l, err := config.Load(file, true, nil)
 	require.NoError(t, err)
@@ -321,7 +314,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 }
 
 // TestServeWaitsForScheduledTasks: shutdown lets a scheduled task in flight
-// end before it closes the batcher or the state, and Serve returns after it.
+// end before it closes the map hub or the state, and Serve returns after it.
 // A log hook holds the task, in its own goroutine, as it stops.
 func TestServeWaitsForScheduledTasks(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
@@ -394,22 +387,22 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 		t.Fatal("the scheduled tasks never saw the cancel")
 	}
 
-	batcher := app.MapBatcher()
+	hub := app.MapHub()
 
 	// Judge only once shutdown is parked waiting for the task, or has closed
-	// the batcher without waiting.
+	// the map hub without waiting.
 	require.Eventually(t, func() bool {
 		select {
-		case <-batcher.Done():
+		case <-hub.Done():
 			return true
 		default:
 			return serveParkedInWait()
 		}
-	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the batcher")
+	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the map hub")
 
 	select {
-	case <-batcher.Done():
-		t.Fatal("the batcher closed while a scheduled task was running")
+	case <-hub.Done():
+		t.Fatal("the map hub closed while a scheduled task was running")
 	default:
 	}
 
@@ -432,7 +425,7 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 // serveParkedInWait reports whether a goroutine of [Headscale.Serve] is
 // blocked in a [sync.WaitGroup.Wait] it calls itself. It matches by frame
 // name: moving tasks.Wait out of startTasks's stop needs a new prefix here,
-// or the test passes only because the batcher closed.
+// or the test passes only because the map hub closed.
 func serveParkedInWait() bool {
 	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]

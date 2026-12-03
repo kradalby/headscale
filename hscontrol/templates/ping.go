@@ -27,7 +27,7 @@ type PingResult struct {
 	Message string
 }
 
-// ConnectedNode is a node currently connected to the [mapper.Batcher],
+// ConnectedNode is a node currently connected to the [mapper.Hub],
 // displayed as a quick-ping link on the debug ping page.
 type ConnectedNode struct {
 	ID       types.NodeID
@@ -111,12 +111,9 @@ func pingForm(query string) *elem.Element {
 				styles.Color:        "var(--md-default-fg-color)",
 			}.ToInline(),
 		}),
-		elem.Button(
-			attrs.Props{
-				attrs.Type: "submit",
-			},
-			elem.Text("Ping"),
-		),
+		elem.Button(attrs.Props{
+			attrs.Type: "submit",
+		}, elem.Text("Ping")),
 	)
 }
 
@@ -130,10 +127,7 @@ func connectedNodeList(nodes []ConnectedNode) *elem.Element {
 			n.ID,
 			strings.Join(n.IPs, ", "),
 		)
-		href := fmt.Sprintf(
-			"/debug/ping?node=%d",
-			n.ID,
-		)
+		href := fmt.Sprintf("/debug/ping?node=%d", n.ID)
 
 		items = append(items, elem.Li(nil, A(href, elem.Text(label))))
 	}
@@ -150,14 +144,11 @@ func connectedNodeList(nodes []ConnectedNode) *elem.Element {
 }
 
 func pingResultSection(result *PingResult) *elem.Element {
-	return elem.Div(
-		attrs.Props{
-			attrs.Style: styles.Props{
-				styles.MarginTop: spaceXL,
-			}.ToInline(),
-		},
-		pingResultBox(result),
-	)
+	return elem.Div(attrs.Props{
+		attrs.Style: styles.Props{
+			styles.MarginTop: spaceXL,
+		}.ToInline(),
+	}, pingResultBox(result))
 }
 
 func pingResultBox(result *PingResult) *elem.Element {
@@ -165,11 +156,8 @@ func pingResultBox(result *PingResult) *elem.Element {
 	case "ok":
 		return successBox(
 			"Pong",
-			elem.Text(fmt.Sprintf(
-				"Node %d responded in %s",
-				result.NodeID,
-				result.Latency.Round(time.Millisecond),
-			)),
+			elem.Text(fmt.Sprintf("Node %d responded in %s",
+				result.NodeID, result.Latency.Round(time.Millisecond))),
 		)
 	case "timeout":
 		return warningBox(

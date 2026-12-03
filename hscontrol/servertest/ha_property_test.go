@@ -26,9 +26,9 @@ type haPropClient struct {
 	id    types.NodeID
 	name  string
 	route netip.Prefix
-	// connected mirrors the prober's view (mapBatcher.IsConnected).
-	// Tracked alongside the runtime read so the invariants can reason
-	// about the candidate set the prober actually evaluates.
+	// connected mirrors the prober's view (Hub.IsConnected).
+	// Tracked alongside the runtime read so anti-flap invariants can
+	// reason about the candidate set the prober actually evaluates.
 	connected bool
 	// freshSinceReconnect is true between a successful Reconnect and
 	// the prober's second observation of the new SessionEpoch — the
@@ -98,9 +98,8 @@ func haReadvertise(
 
 	_ = c.tc.Direct().SendUpdate(ctx)
 
-	_, ch, err := srv.State().SetApprovedRoutes(c.id, []netip.Prefix{c.route})
+	_, err := srv.State().SetApprovedRoutes(c.id, []netip.Prefix{c.route})
 	require.NoError(tb, err)
-	srv.App.Change(ch)
 }
 
 // readPrimaries builds the prefix→owner map by inverting
@@ -124,9 +123,7 @@ func readPrimaries(
 				rt.Fatalf(
 					"prefix %s has two owners: %d and %d "+
 						"(GetNodePrimaryRoutes claimed both)",
-					p,
-					prev,
-					c.id,
+					p, prev, c.id,
 				)
 			}
 
@@ -162,10 +159,10 @@ func checkHAInvariants(
 		prefixSet[c.route] = struct{}{}
 	}
 
-	// Build the candidate set per prefix from the NodeStore: a node is a
+	// Build the candidate set per prefix from state: a node is a
 	// candidate when it is IsOnline=true and AllApprovedRoutes contains
 	// the prefix. This is exactly the input to electPrimaryRoutes; the
-	// prober's mapBatcher.IsConnected view is a separate gate the
+	// prober's Hub.IsConnected view is a separate gate the
 	// prober consults before dispatching a probe, not part of the
 	// election input.
 	// approversByPrefix also holds the offline routers, which keep a
@@ -200,10 +197,7 @@ func checkHAInvariants(
 		if !slices.Contains(got, prefix) {
 			rt.Fatalf(
 				"prefix %s primary=%d but GetNodePrimaryRoutes(%d)=%v missing it",
-				prefix,
-				owner,
-				owner,
-				got,
+				prefix, owner, owner, got,
 			)
 		}
 	}
@@ -211,7 +205,10 @@ func checkHAInvariants(
 	for prefix, owner := range primaries {
 		nv, ok := st.GetNodeByID(owner)
 		if !ok || !nv.Valid() {
-			rt.Fatalf("prefix %s primary %d missing from NodeStore", prefix, owner)
+			rt.Fatalf(
+				"prefix %s primary %d missing from NodeStore",
+				prefix, owner,
+			)
 		}
 
 		// Invariant 1: primary IsOnline in the NodeStore view while any
@@ -229,11 +226,7 @@ func checkHAInvariants(
 			rt.Fatalf(
 				"prefix %s primary %d is not online (IsOnline=%v known=%v) "+
 					"but %v has a healthy candidate",
-				prefix,
-				owner,
-				online,
-				known,
-				advertisersByPrefix[prefix],
+				prefix, owner, online, known, advertisersByPrefix[prefix],
 			)
 		}
 
@@ -243,18 +236,14 @@ func checkHAInvariants(
 		if !slices.Contains(approved, prefix) {
 			rt.Fatalf(
 				"prefix %s primary %d does not advertise it (approved=%v)",
-				prefix,
-				owner,
-				approved,
+				prefix, owner, approved,
 			)
 		}
 
 		if healthyCandidate && !slices.Contains(advertisersByPrefix[prefix], owner) {
 			rt.Fatalf(
 				"prefix %s primary %d not in advertiser set %v",
-				prefix,
-				owner,
-				advertisersByPrefix[prefix],
+				prefix, owner, advertisersByPrefix[prefix],
 			)
 		}
 
@@ -267,9 +256,7 @@ func checkHAInvariants(
 			if st.IsNodeHealthy(c) && cv.SessionStart().Before(nv.SessionStart()) {
 				rt.Fatalf(
 					"prefix %s primary %d holds it over %d, whose session is older",
-					prefix,
-					owner,
-					c,
+					prefix, owner, c,
 				)
 			}
 		}
@@ -291,9 +278,7 @@ func checkHAInvariants(
 		if hasPrimary && anyHealthy && !st.IsNodeHealthy(owner) {
 			rt.Fatalf(
 				"prefix %s primary %d unhealthy but %v has a healthy candidate",
-				prefix,
-				owner,
-				candidates,
+				prefix, owner, candidates,
 			)
 		}
 
@@ -309,9 +294,7 @@ func checkHAInvariants(
 			rt.Fatalf(
 				"prefix %s with no router available elected %d, "+
 					"but prev primary %d still approves it",
-				prefix,
-				owner,
-				prevOwner,
+				prefix, owner, prevOwner,
 			)
 		}
 
@@ -320,8 +303,7 @@ func checkHAInvariants(
 			rt.Fatalf(
 				"prefix %s with no router available moved to %d, "+
 					"which the prober declared unreachable",
-				prefix,
-				owner,
+				prefix, owner,
 			)
 		}
 	}
@@ -345,15 +327,15 @@ func snapshotPrimaries(
 // asserts that the live PrimaryRoutes() snapshot honours every HA
 // invariant after each step.
 //
-// Coverage versus the unit-level NodeStore property test:
+// Coverage versus the unit-level primaries property test:
 //
-//   - This test exercises the FULL seam: real prober → real PingNode
+//   - This test exercises the FULL seam: real prober → real Hub.Ping
 //     dispatch → real responseCh handling → State.BatchSetNodeHealth
-//     → NodeStore election → mapper batcher updates. The unit test
+//     → graph election → map stream updates. The unit test
 //     bypasses the prober entirely.
 //
 //   - Disconnect/Reconnect goes through the real poll-session
-//     lifecycle: mapBatcher.RemoveNode flips IsConnected, the 15s
+//     lifecycle: Hub.Leave flips IsConnected, the 15s
 //     grace period defers state.Disconnect, and state.Connect bumps
 //     SessionEpoch on rejoin. The prober defers fresh-session probes
 //     so a reconnect mid-cycle does not install a stale Unhealthy.
@@ -464,7 +446,8 @@ func TestRapidHAProber(t *testing.T) {
 				ProbeTimeout:  50 * time.Millisecond,
 			},
 			srv.URL,
-			srv.App.MapBatcher().IsConnected,
+			srv.App.MapHub().IsConnected,
+			srv.App.MapHub().Ping,
 		)
 
 		// Sanity: every client should now be an advertiser of route,
@@ -526,19 +509,19 @@ func TestRapidHAProber(t *testing.T) {
 					c.tc.Reconnect(tb)
 
 					// Wait for the new poll session to register with
-					// the batcher so the prober's IsConnected gate
+					// the hub so the prober's IsConnected gate
 					// reflects the reconnect on the next ProberTick.
-					// WaitForUpdate adds ~1s per call; polling
-					// IsConnected directly converges in <100ms.
+					// Polling IsConnected converges faster than
+					// waiting for a netmap update.
 					require.Eventually(
 						tb,
 						func() bool {
-							return srv.App.MapBatcher().
+							return srv.App.MapHub().
 								IsConnected(c.id)
 						},
 						10*time.Second,
 						5*time.Millisecond,
-						"reconnect: batcher should see %s online",
+						"reconnect: hub should see %s online",
 						c.name,
 					)
 
@@ -567,11 +550,10 @@ func TestRapidHAProber(t *testing.T) {
 					5*time.Second,
 				)
 
-				// Use App.Change as the dispatcher — the prober batches
-				// its results through BatchSetNodeHealth and emits a
-				// single PolicyChange. The real wiring is what we want
-				// to test.
-				prober.ProbeOnce(ctx, srv.App.Change)
+				// The prober applies the cycle's results in one
+				// BatchSetNodeHealth write, so the election sees a
+				// single transition.
+				prober.ProbeOnce(ctx)
 				cancel()
 
 				// Session-stability rule: the first probe against a
@@ -596,8 +578,7 @@ func TestRapidHAProber(t *testing.T) {
 								"the first probe after reconnect; "+
 								"session-stability guard should have "+
 								"deferred",
-							c.id,
-							c.name,
+							c.id, c.name,
 						)
 					}
 

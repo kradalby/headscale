@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	hsdns "github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/libdns/cloudflare"
 	"github.com/rs/zerolog"
@@ -124,36 +125,15 @@ func TestConfigJSONOmitsSecrets(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, secret := range secrets {
-		assert.NotContains(
-			t,
-			string(out),
-			secret,
-			"marshalled Config must not contain secret %q",
-			secret,
-		)
+		assert.NotContains(t, string(out), secret,
+			"marshalled Config must not contain secret %q", secret)
 	}
 
 	// The URLs are still shown, without userinfo; the running values keep it.
-	assert.Contains(
-		t,
-		string(out),
-		`"https://derp.example/map"`,
-	)
-	assert.Contains(
-		t,
-		string(out),
-		`"https://derp.example/token-map"`,
-	)
-	assert.Contains(
-		t,
-		string(out),
-		`"ServerURL":"https://headscale.example.com"`,
-	)
-	assert.Contains(
-		t,
-		string(out),
-		`"Address":"https://cli.example.com"`,
-	)
+	assert.Contains(t, string(out), `"https://derp.example/map"`)
+	assert.Contains(t, string(out), `"https://derp.example/token-map"`)
+	assert.Contains(t, string(out), `"ServerURL":"https://headscale.example.com"`)
+	assert.Contains(t, string(out), `"Address":"https://cli.example.com"`)
 	assert.Contains(
 		t,
 		string(out),
@@ -164,26 +144,10 @@ func TestConfigJSONOmitsSecrets(t *testing.T) {
 		string(out),
 		`"Split":{"corp.example.com":["https://dns.example.com/q"]}`,
 	)
-	assert.Contains(
-		t,
-		string(cfg.DERP.URLs[0]),
-		secretDERPUser+":"+secretDERPPass,
-	)
-	assert.Contains(
-		t,
-		string(cfg.DERP.URLs[1]),
-		secretDERPToken,
-	)
-	assert.Contains(
-		t,
-		cfg.ServerURL,
-		secretServerUser+":"+secretServerPass,
-	)
-	assert.Contains(
-		t,
-		cfg.CLI.Address,
-		secretCLIToken,
-	)
+	assert.Contains(t, string(cfg.DERP.URLs[0]), secretDERPUser+":"+secretDERPPass)
+	assert.Contains(t, string(cfg.DERP.URLs[1]), secretDERPToken)
+	assert.Contains(t, cfg.ServerURL, secretServerUser+":"+secretServerPass)
+	assert.Contains(t, cfg.CLI.Address, secretCLIToken)
 	assert.Contains(
 		t,
 		cfg.DNSConfig.Nameservers.Global[1],
@@ -211,13 +175,8 @@ func TestConfigJSONOmitsSecrets(t *testing.T) {
 	require.Contains(t, logged.String(), `"config":{`)
 
 	for _, secret := range secrets {
-		assert.NotContains(
-			t,
-			logged.String(),
-			secret,
-			"logged Config must not contain secret %q",
-			secret,
-		)
+		assert.NotContains(t, logged.String(), secret,
+			"logged Config must not contain secret %q", secret)
 	}
 }
 
@@ -245,6 +204,10 @@ func TestExtraRecordsAreLowercased(t *testing.T) {
 	cfg := &Config{}
 	cfg.StartDNS(nil)
 	cfg.SetExtraRecords(mixed)
+	assert.Equal(t, []tailcfg.DNSRecord{
+		{Name: "nas.fritz.box", Type: "A", Value: "192.168.1.3"},
+		{Name: "printer.fritz.box", Type: "A", Value: "192.168.1.2"},
+	}, cfg.DNSView().WithExtraRecords(mixed).ExtraRecords().AsSlice(), "graph publications are sorted and lowercased")
 
 	if diff := cmp.Diff(want, cfg.CloneTailcfgDNSConfig().ExtraRecords); diff != "" {
 		t.Errorf("SetExtraRecords mismatch (-want +got):\n%s", diff)
@@ -440,9 +403,7 @@ func TestPostgresConfigDSN(t *testing.T) {
 		{
 			name: "ssl true leaves the driver default",
 			cfg:  PostgresConfig{Host: "db", Name: "headscale", User: "hs", Ssl: "true"},
-			host: "db",
-			user: "hs",
-			path: "/headscale",
+			host: "db", user: "hs", path: "/headscale",
 			want: map[string]string{},
 		},
 		{
@@ -483,17 +444,13 @@ func TestPostgresConfigDSN(t *testing.T) {
 				Name: "headscale",
 				User: "hs",
 			},
-			user: "hs",
-			path: "/headscale",
+			user: "hs", path: "/headscale",
 			want: map[string]string{"host": "/var/run/postgresql", "port": "5433"},
 		},
 		{
 			name: "ipv6 host is bracketed",
 			cfg:  PostgresConfig{Host: "::1", Port: 5432, Name: "headscale", User: "hs"},
-			host: "::1",
-			port: "5432",
-			user: "hs",
-			path: "/headscale",
+			host: "::1", port: "5432", user: "hs", path: "/headscale",
 			want: map[string]string{},
 		},
 	}
@@ -610,61 +567,15 @@ func TestDerivedValues(t *testing.T) {
 		name      string
 		got, want any
 	}{
-		{
-			"relative path",
-			etc.AbsPath("./noise.key"),
-			"/etc/hs/noise.key",
-		},
-		{
-			"absolute path",
-			etc.AbsPath("/var/lib/hs/noise.key"),
-			"/var/lib/hs/noise.key",
-		},
-		{
-			"no config dir",
-			(&Config{}).AbsPath("./noise.key"),
-			"./noise.key",
-		},
-		{
-			"empty path",
-			etc.AbsPath(""),
-			"",
-		},
-		{
-			"sqlite relative",
-			sqlite("db.sqlite").SQLitePath(),
-			"/etc/hs/db.sqlite",
-		},
-		{
-			"sqlite memory",
-			sqlite(":memory:").SQLitePath(),
-			":memory:",
-		},
-		{
-			"sqlite",
-			DatabaseConfig{Type: "sqlite"}.IsSQLite(),
-			true,
-		},
-		{
-			"sqlite3",
-			DatabaseConfig{Type: "sqlite3"}.IsSQLite(),
-			true,
-		},
-		{
-			"postgres",
-			DatabaseConfig{Type: "postgres"}.IsSQLite(),
-			false,
-		},
-		{
-			"workers unset",
-			Tuning{}.BatcherWorkerCount(),
-			DefaultBatcherWorkers(),
-		},
-		{
-			"workers set",
-			Tuning{BatcherWorkers: 7}.BatcherWorkerCount(),
-			7,
-		},
+		{"relative path", etc.AbsPath("./noise.key"), "/etc/hs/noise.key"},
+		{"absolute path", etc.AbsPath("/var/lib/hs/noise.key"), "/var/lib/hs/noise.key"},
+		{"no config dir", (&Config{}).AbsPath("./noise.key"), "./noise.key"},
+		{"empty path", etc.AbsPath(""), ""},
+		{"sqlite relative", sqlite("db.sqlite").SQLitePath(), "/etc/hs/db.sqlite"},
+		{"sqlite memory", sqlite(":memory:").SQLitePath(), ":memory:"},
+		{"sqlite", DatabaseConfig{Type: "sqlite"}.IsSQLite(), true},
+		{"sqlite3", DatabaseConfig{Type: "sqlite3"}.IsSQLite(), true},
+		{"postgres", DatabaseConfig{Type: "postgres"}.IsSQLite(), false},
 		{
 			"zone unset",
 			DNSConfig{BaseDomain: "ts.example.com"}.CertificateZone(),
@@ -780,4 +691,152 @@ func TestConfigFieldsDocumented(t *testing.T) {
 	}
 
 	assert.Empty(t, missing, "fields without a doc comment")
+}
+
+func TestDNSViewWireCopies(t *testing.T) {
+	resolver := &dnstype.Resolver{
+		Addr:                "1.1.1.1",
+		BootstrapResolution: []netip.Addr{netip.MustParseAddr("1.0.0.1")},
+	}
+	cfg := &Config{}
+	cfg.StartDNS(nil)
+	cfg.dns.dns = &tailcfg.DNSConfig{
+		Resolvers:         []*dnstype.Resolver{resolver},
+		FallbackResolvers: []*dnstype.Resolver{resolver},
+		Routes:            map[string][]*dnstype.Resolver{"split.test": {resolver}},
+		Domains:           []string{"example.com"},
+		ExtraRecords: []tailcfg.DNSRecord{
+			{Name: "Service.Example.COM", Value: "100.64.0.99"},
+		},
+	}
+	view := cfg.DNSView()
+	resolver.Addr = "9.9.9.9"
+	resolver.BootstrapResolution[0] = netip.MustParseAddr("9.9.9.10")
+	cfg.dns.dns.ExtraRecords[0].Name = "input.example.com"
+
+	first := view.AsStruct()
+	second := view.AsStruct()
+
+	for _, resolvers := range [][]*dnstype.Resolver{first.Resolvers, first.FallbackResolvers, first.Routes["split.test"]} {
+		resolvers[0].Addr = "8.8.8.8"
+		resolvers[0].BootstrapResolution[0] = netip.MustParseAddr("8.8.4.4")
+	}
+
+	first.Domains[0] = "output.test"
+	first.ExtraRecords[0].Name = "output.test"
+	delete(first.Routes, "split.test")
+
+	for _, out := range []*tailcfg.DNSConfig{second, view.AsStruct()} {
+		for _, resolvers := range [][]*dnstype.Resolver{out.Resolvers, out.FallbackResolvers, out.Routes["split.test"]} {
+			require.Len(t, resolvers, 1)
+			assert.Equal(t, "1.1.1.1", resolvers[0].Addr)
+			assert.Equal(
+				t,
+				[]netip.Addr{netip.MustParseAddr("1.0.0.1")},
+				resolvers[0].BootstrapResolution,
+			)
+		}
+
+		assert.Equal(t, []string{"example.com"}, out.Domains)
+		assert.Equal(
+			t,
+			[]tailcfg.DNSRecord{{Name: "service.example.com", Value: "100.64.0.99"}},
+			out.ExtraRecords,
+		)
+	}
+}
+
+func TestDNSViewNilTemplate(t *testing.T) {
+	node := (&Node{GivenName: "laptop"}).View()
+
+	for _, enabled := range []bool{false, true} {
+		cfg := &Config{
+			DNSConfig: DNSConfig{
+				BaseDomain:   "example.com",
+				Certificates: CertificatesConfig{Enabled: enabled},
+			},
+		}
+		cfg.StartDNS(nil)
+		cfg.dns.dns = nil
+		view := cfg.DNSView()
+		assert.Nil(t, view.AsStruct())
+		assert.Equal(t, "example.com", view.BaseDomain())
+		name, ok := node.CertDomain(view)
+		assert.Equal(
+			t,
+			enabled,
+			ok,
+			"nil wire config alone does not disable certificate eligibility",
+		)
+
+		if ok {
+			assert.Equal(t, "laptop.example.com", name)
+		}
+
+		// Records live outside the wire config, so an operator record at
+		// the node's name must block the certificate even with a nil wire.
+		blocked, ok := node.CertDomain(
+			view.WithExtraRecords([]tailcfg.DNSRecord{{Name: "laptop.example.com"}}),
+		)
+		assert.False(
+			t,
+			ok,
+			"an operator record at the node's name blocks the certificate name",
+		)
+		assert.Empty(t, blocked)
+	}
+
+	var zero DNSView
+	assert.Nil(t, zero.AsStruct())
+	assert.Empty(t, zero.BaseDomain())
+	assert.Empty(t, zero.ExtraRecordsPath())
+	_, ok := node.CertDomain(zero)
+	assert.False(t, ok)
+}
+
+func TestDNSViewNilRoutesNormalized(t *testing.T) {
+	cfg := &Config{
+		DNSConfig: DNSConfig{
+			Nameservers: Nameservers{Split: map[string][]string{"svc.example.com": nil}},
+		},
+	}
+
+	out := cfg.DNSView().AsStruct()
+	require.Len(t, out.Routes, 1)
+	assert.NotNil(
+		t,
+		out.Routes["svc.example.com"],
+		"nil routes must not reach the wire as null",
+	)
+	assert.Empty(t, out.Routes["svc.example.com"])
+}
+
+func TestDNSViewCapturesProviderIsolation(t *testing.T) {
+	provider, err := hsdns.NewProvider("acmedns", map[string]any{"config": map[string]any{
+		"laptop.example.com": map[string]any{
+			"username":   "user",
+			"password":   "pass",
+			"subdomain":  "reg",
+			"server_url": "https://auth.example.com",
+		},
+	}}, func(string) (any, bool) { return nil, false }, ResolveSecret)
+	require.NoError(t, err)
+
+	cfg := &Config{
+		DNSConfig: DNSConfig{
+			BaseDomain:   "example.com",
+			Certificates: CertificatesConfig{Enabled: true},
+			Challenge:    DNSChallengeConfig{Provider: provider},
+		},
+	}
+	view := cfg.DNSView()
+	cfg.DNSConfig.Challenge.Provider = nil
+	cfg.DNSConfig.Certificates.Enabled = false
+	cfg.DNSConfig.BaseDomain = "changed.test"
+	name, ok := (&Node{GivenName: "laptop"}).View().CertDomain(view)
+	assert.True(t, ok)
+	assert.Equal(t, "laptop.example.com", name)
+
+	_, ok = (&Node{GivenName: "other"}).View().CertDomain(view)
+	assert.False(t, ok, "replacing the builder's provider must not bypass isolation")
 }

@@ -180,14 +180,10 @@ func TestSSHDataCompat(t *testing.T) {
 		filepath.Join("testdata", "ssh_results", "*.hujson"),
 	)
 	require.NoError(t, err, "failed to glob all hujson files")
-	require.Lenf(
-		t,
-		files,
-		len(allHujson),
+	require.Lenf(t, files, len(allHujson),
 		"ssh_results/ contains hujson files not picked up by the ssh-*.hujson loader; "+
 			"loader sees %d, directory has %d. Stale fixtures should be deleted.",
-		len(files),
-		len(allHujson),
+		len(files), len(allHujson),
 	)
 
 	t.Logf("Loaded %d SSH test files", len(files))
@@ -249,12 +245,8 @@ func TestSSHDataCompat(t *testing.T) {
 			for nodeName, capture := range tf.Captures {
 				t.Run(nodeName, func(t *testing.T) {
 					node := findNodeByGivenName(nodes, nodeName)
-					require.NotNilf(
-						t,
-						node,
-						"golden node %s not found in test setup",
-						nodeName,
-					)
+					require.NotNilf(t, node,
+						"golden node %s not found in test setup", nodeName)
 
 					key := tf.TestID + "/" + nodeName + "/"
 
@@ -290,20 +282,12 @@ func testSSHRefusedUnlikeSaaS(
 ) {
 	t.Helper()
 
-	require.Equal(
-		t,
-		200,
-		tf.Input.APIResponseCode,
-		"SaaS now refuses this policy; drop it from sshRefusedUnlikeSaaS",
-	)
+	require.Equal(t, 200, tf.Input.APIResponseCode,
+		"SaaS now refuses this policy; drop it from sshRefusedUnlikeSaaS")
 
 	for name, capture := range tf.Captures {
-		assert.Emptyf(
-			t,
-			capture.SSHRules,
-			"SaaS now sends SSH rules to %s; revisit validateSSHSrcDstCombination",
-			name,
-		)
+		assert.Emptyf(t, capture.SSHRules,
+			"SaaS now sends SSH rules to %s; revisit validateSSHSrcDstCombination", name)
 	}
 
 	_, err := NewPolicyManager([]byte(tf.Input.FullPolicy), users, nodes.ViewSlice())
@@ -324,7 +308,7 @@ func testSSHRefusal(
 
 	pm, err := NewPolicyManager(policyJSON, users, nodes.ViewSlice())
 	if err == nil {
-		_, err = pm.SetPolicy(policyJSON)
+		_, err = replacePolicy(&pm, policyJSON)
 	}
 
 	key := tf.TestID + "/"
@@ -597,15 +581,8 @@ func assertSSHCheckParamsMatchRules(
 		for _, src := range nodes {
 			for _, user := range candidates {
 				_, got := pm.SSHCheckParams(src.ID, dst.ID, user)
-				assert.Equalf(
-					t,
-					want[src.ID][user],
-					got,
-					"SSHCheckParams(%s -> %s as %s)",
-					src.Hostname,
-					dst.Hostname,
-					user,
-				)
+				assert.Equalf(t, want[src.ID][user], got,
+					"SSHCheckParams(%s -> %s as %s)", src.Hostname, dst.Hostname, user)
 			}
 		}
 	}
@@ -644,9 +621,7 @@ func TestSSHCheckParamsMatchesCaptures(t *testing.T) {
 			nodes := buildGrantsNodesFromCapture(users, tf)
 
 			pm, err := NewPolicyManager(
-				[]byte(tf.Input.FullPolicy),
-				users,
-				nodes.ViewSlice(),
+				[]byte(tf.Input.FullPolicy), users, nodes.ViewSlice(),
 			)
 			require.NoError(t, err)
 
@@ -707,10 +682,8 @@ func TestSSHCheckParamsMatchesCompiledRules(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			pol := fmt.Sprintf(
-				`{"tagOwners": {"tag:server": ["alice@"]}, "ssh": [%s]}`,
-				strings.Join(rules, ","),
-			)
+			pol := fmt.Sprintf(`{"tagOwners": {"tag:server": ["alice@"]}, "ssh": [%s]}`,
+				strings.Join(rules, ","))
 
 			pm, err := NewPolicyManager([]byte(pol), users, nodes.ViewSlice())
 			require.NoError(t, err)

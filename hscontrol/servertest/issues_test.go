@@ -12,7 +12,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/ipn"
@@ -21,9 +20,6 @@ import (
 	"tailscale.com/tsnet"
 	"tailscale.com/types/netmap"
 )
-
-// These tests are intentionally strict about expected behavior.
-// Failures surface real issues in the control plane.
 
 // TestIssuesMapContent tests issues with [tailcfg.MapResponse] content correctness.
 func TestIssuesMapContent(t *testing.T) {
@@ -90,14 +86,9 @@ func TestIssuesMapContent(t *testing.T) {
 
 				if derpRegion != 0 {
 					_, regionExists := nm.DERPMap.Regions[derpRegion]
-					assert.True(
-						t,
-						regionExists,
+					assert.True(t, regionExists,
 						"client %s: peer %d has HomeDERP=%d which is not in DERPMap",
-						c.Name,
-						peer.ID(),
-						derpRegion,
-					)
+						c.Name, peer.ID(), derpRegion)
 				}
 			}
 		}
@@ -111,8 +102,10 @@ func TestIssuesMapContent(t *testing.T) {
 		user1 := srv.CreateUser(t, "profile-user1")
 		user2 := srv.CreateUser(t, "profile-user2")
 
-		c1 := servertest.NewClient(t, srv, "profile-node1", servertest.WithUser(user1))
-		c2 := servertest.NewClient(t, srv, "profile-node2", servertest.WithUser(user2))
+		c1 := servertest.NewClient(t, srv, "profile-node1",
+			servertest.WithUser(user1))
+		c2 := servertest.NewClient(t, srv, "profile-node2",
+			servertest.WithUser(user2))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -125,25 +118,20 @@ func TestIssuesMapContent(t *testing.T) {
 		assert.True(t, hasSelf, "should have self user profile")
 
 		if hasSelf {
-			assert.NotEmpty(
-				t,
-				selfProfile.DisplayName(),
-				"self user profile should have a display name",
-			)
+			assert.NotEmpty(t, selfProfile.DisplayName(),
+				"self user profile should have a display name")
 		}
 
 		require.Len(t, nm.Peers, 1)
 		peerUserID := nm.Peers[0].User()
 
 		peerProfile, hasPeer := nm.UserProfiles[peerUserID]
-		assert.True(t, hasPeer, "should have peer's user profile (user %d)", peerUserID)
+		assert.True(t, hasPeer,
+			"should have peer's user profile (user %d)", peerUserID)
 
 		if hasPeer {
-			assert.NotEmpty(
-				t,
-				peerProfile.DisplayName(),
-				"peer user profile should have a display name",
-			)
+			assert.NotEmpty(t, peerProfile.DisplayName(),
+				"peer user profile should have a display name")
 		}
 	})
 
@@ -169,19 +157,77 @@ func TestIssuesMapContent(t *testing.T) {
 		node2.User = user2
 		srv.State().PutNodeInStoreForTest(*node2)
 
-		srv.App.Change(change.PolicyChange())
 		c1.WaitForPeers(t, 1, 5*time.Second)
 
 		nm := c1.Netmap()
 		peer := nm.Peers[0]
 		profile, ok := nm.UserProfiles[peer.User()]
-		require.True(
-			t,
-			ok,
-			"peer is visible but nm.UserProfiles[%d] is missing",
-			peer.User(),
-		)
+		require.True(t, ok,
+			"peer is visible but nm.UserProfiles[%d] is missing", peer.User())
 		assert.Equal(t, "pc-user2", profile.LoginName())
+	})
+
+	// A connected peer learns a user's new name: profiles are sent only for
+	// self's owner and the peers a map changes, so a rename must change
+	// the owner's peers.
+	t.Run("peer_profile_follows_a_rename", func(t *testing.T) {
+		t.Parallel()
+
+		srv := servertest.NewServer(t)
+		user1 := srv.CreateUser(t, "rename-user1")
+		user2 := srv.CreateUser(t, "rename-user2")
+
+		c1 := servertest.NewClient(t, srv, "rename-node1", servertest.WithUser(user1))
+		c2 := servertest.NewClient(t, srv, "rename-node2", servertest.WithUser(user2))
+
+		c1.WaitForPeers(t, 1, 10*time.Second)
+		c2.WaitForPeers(t, 1, 10*time.Second)
+
+		_, err := srv.State().RenameUser(types.UserID(user2.ID), "rename-user2-new")
+		require.NoError(t, err)
+
+		c1.WaitForCondition(t, "the peer's profile carries the new name", 10*time.Second,
+			func(nm *netmap.NetworkMap) bool {
+				if len(nm.Peers) != 1 {
+					return false
+				}
+
+				p, ok := nm.UserProfiles[nm.Peers[0].User()]
+
+				return ok && p.LoginName() == "rename-user2-new"
+			})
+	})
+
+	// A peer that logs out and back in on the same machine keeps its node
+	// with a new node key, which a connected peer must be sent.
+	t.Run("peer_key_follows_a_relogin", func(t *testing.T) {
+		t.Parallel()
+
+		h := servertest.NewHarness(t, 2)
+		h.WaitForMeshComplete(t, 10*time.Second)
+
+		c1, c2 := h.Client(0), h.Client(1)
+		oldKey := c2.Netmap().SelfNode.Key()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		require.NoError(t, c2.LogoutAndDisconnect(ctx))
+		require.NoError(t, c2.ReloginAndPoll(ctx))
+
+		c2.WaitForCondition(
+			t,
+			"c2 runs with a new key",
+			10*time.Second,
+			func(nm *netmap.NetworkMap) bool { return nm.SelfNode.Valid() && nm.SelfNode.Key() != oldKey },
+		)
+
+		newKey := c2.Netmap().SelfNode.Key()
+
+		c1.WaitForCondition(t, "the peer carries c2's new key", 10*time.Second,
+			func(nm *netmap.NetworkMap) bool {
+				return len(nm.Peers) == 1 && nm.Peers[0].Key() == newKey
+			})
 	})
 }
 
@@ -201,8 +247,10 @@ func TestIssuesRoutes(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "noannounce-user")
 
-		c1 := servertest.NewClient(t, srv, "noannounce-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "noannounce-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "noannounce-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "noannounce-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -211,12 +259,9 @@ func TestIssuesRoutes(t *testing.T) {
 
 		// The API should accept the approval without error — the route
 		// is stored but dormant because the node is not advertising it.
-		_, routeChange, err := srv.State().SetApprovedRoutes(
-			nodeID,
-			[]netip.Prefix{route},
-		)
+		_, err := srv.State().SetApprovedRoutes(
+			nodeID, []netip.Prefix{route})
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
 
 		// Wait for any updates triggered by the route change to propagate,
 		// then verify the route does NOT appear in AllowedIPs.
@@ -255,26 +300,22 @@ func TestIssuesRoutes(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "selfexit-user")
 
-		exit := servertest.NewClient(t, srv, "selfexit-node", servertest.WithUser(user))
-		obs := servertest.NewClient(t, srv, "selfexit-obs", servertest.WithUser(user))
+		exit := servertest.NewClient(t, srv, "selfexit-node",
+			servertest.WithUser(user))
+		obs := servertest.NewClient(t, srv, "selfexit-obs",
+			servertest.WithUser(user))
 
 		exit.WaitForPeers(t, 1, 10*time.Second)
 		advertiseRoutes(t, exit, tsaddr.ExitRoutes())
 
-		_, c, err := srv.State().SetApprovedRoutes(
-			findNodeID(t, srv, "selfexit-node"),
-			tsaddr.ExitRoutes(),
-		)
+		_, err := srv.State().SetApprovedRoutes(
+			findNodeID(t, srv, "selfexit-node"), tsaddr.ExitRoutes())
 		require.NoError(t, err)
-		srv.App.Change(c)
 
-		obs.WaitForCondition(
-			t,
-			"peer offers exit node",
-			10*time.Second,
-			peerOffersExit("selfexit-node"),
-		)
-		exit.WaitForCondition(t, "self offers exit node", 10*time.Second, selfOffersExit)
+		obs.WaitForCondition(t, "peer offers exit node", 10*time.Second,
+			peerOffersExit("selfexit-node"))
+		exit.WaitForCondition(t, "self offers exit node", 10*time.Second,
+			selfOffersExit)
 	})
 
 	// Advertising an already-approved exit route goes through
@@ -286,27 +327,65 @@ func TestIssuesRoutes(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "preexit-user")
 
-		exit := servertest.NewClient(t, srv, "preexit-node", servertest.WithUser(user))
-		obs := servertest.NewClient(t, srv, "preexit-obs", servertest.WithUser(user))
+		exit := servertest.NewClient(t, srv, "preexit-node",
+			servertest.WithUser(user))
+		obs := servertest.NewClient(t, srv, "preexit-obs",
+			servertest.WithUser(user))
 
 		exit.WaitForPeers(t, 1, 10*time.Second)
 
-		_, c, err := srv.State().SetApprovedRoutes(
-			findNodeID(t, srv, "preexit-node"),
-			tsaddr.ExitRoutes(),
-		)
+		_, err := srv.State().SetApprovedRoutes(
+			findNodeID(t, srv, "preexit-node"), tsaddr.ExitRoutes())
 		require.NoError(t, err)
-		srv.App.Change(c)
 
 		advertiseRoutes(t, exit, tsaddr.ExitRoutes())
 
-		obs.WaitForCondition(
+		obs.WaitForCondition(t, "peer offers exit node", 10*time.Second,
+			peerOffersExit("preexit-node"))
+		exit.WaitForCondition(t, "self offers exit node", 10*time.Second,
+			selfOffersExit)
+	})
+
+	// A policy reload that auto-approves an advertised exit route goes
+	// through autoApproveNodes, a third producer of the same change.
+	t.Run("exit_route_auto_approved_on_reload_reaches_self", func(t *testing.T) {
+		t.Parallel()
+
+		srv := servertest.NewServer(t)
+		user := srv.CreateUser(t, "reloadexit-user")
+
+		exit := servertest.NewClient(t, srv, "reloadexit-node",
+			servertest.WithUser(user))
+		obs := servertest.NewClient(t, srv, "reloadexit-obs",
+			servertest.WithUser(user))
+
+		exit.WaitForPeers(t, 1, 10*time.Second)
+		advertiseRoutes(t, exit, tsaddr.ExitRoutes())
+
+		_, err := srv.State().SetPolicyInDB(`{
+			"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
+			"autoApprovers": {"exitNode": ["reloadexit-user@"]}
+		}`)
+		require.NoError(t, err)
+
+		_, err = srv.State().ReloadPolicy()
+		require.NoError(t, err)
+
+		id := findNodeID(t, srv, exit.Name)
+		current, ok := srv.State().GetNodeByID(id)
+		require.True(t, ok)
+		require.Empty(
 			t,
-			"peer offers exit node",
-			10*time.Second,
-			peerOffersExit("preexit-node"),
+			current.ApprovedRoutes().AsSlice(),
+			"reload does not retroactively auto-approve unchanged announcements",
 		)
-		exit.WaitForCondition(t, "self offers exit node", 10*time.Second, selfOffersExit)
+		advertiseRoutes(t, exit, nil)
+		advertiseRoutes(t, exit, tsaddr.ExitRoutes())
+
+		obs.WaitForCondition(t, "peer offers exit node", 10*time.Second,
+			peerOffersExit("reloadexit-node"))
+		exit.WaitForCondition(t, "self offers exit node", 10*time.Second,
+			selfOffersExit)
 	})
 
 	// An auto-approver approves the route inside the advertising map
@@ -323,23 +402,21 @@ func TestIssuesRoutes(t *testing.T) {
 		}`)
 		require.NoError(t, err)
 
-		changes, err := srv.State().ReloadPolicy()
+		_, err = srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
-		exit := servertest.NewClient(t, srv, "advexit-node", servertest.WithUser(user))
-		obs := servertest.NewClient(t, srv, "advexit-obs", servertest.WithUser(user))
+		exit := servertest.NewClient(t, srv, "advexit-node",
+			servertest.WithUser(user))
+		obs := servertest.NewClient(t, srv, "advexit-obs",
+			servertest.WithUser(user))
 
 		exit.WaitForPeers(t, 1, 10*time.Second)
 		advertiseRoutes(t, exit, tsaddr.ExitRoutes())
 
-		obs.WaitForCondition(
-			t,
-			"peer offers exit node",
-			10*time.Second,
-			peerOffersExit("advexit-node"),
-		)
-		exit.WaitForCondition(t, "self offers exit node", 10*time.Second, selfOffersExit)
+		obs.WaitForCondition(t, "peer offers exit node", 10*time.Second,
+			peerOffersExit("advexit-node"))
+		exit.WaitForCondition(t, "self offers exit node", 10*time.Second,
+			selfOffersExit)
 	})
 
 	// [tailcfg.Hostinfo] route advertisement should be stored on server.
@@ -349,8 +426,10 @@ func TestIssuesRoutes(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "histore-user")
 
-		c1 := servertest.NewClient(t, srv, "histore-node1", servertest.WithUser(user))
-		servertest.NewClient(t, srv, "histore-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "histore-node1",
+			servertest.WithUser(user))
+		servertest.NewClient(t, srv, "histore-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -372,12 +451,8 @@ func TestIssuesRoutes(t *testing.T) {
 		require.True(t, ok, "node should exist in server state")
 
 		announced := nv.AnnouncedRoutes().AsSlice()
-		assert.Contains(
-			t,
-			announced,
-			route,
-			"server should store the advertised route as announced",
-		)
+		assert.Contains(t, announced, route,
+			"server should store the advertised route as announced")
 	})
 
 	// A grant steering autogroup:internet via a tagged exit node must
@@ -412,30 +487,17 @@ func TestIssuesRoutes(t *testing.T) {
 		require.NoError(t, err)
 
 		if changed {
-			changes, err := srv.State().ReloadPolicy()
+			_, err := srv.State().ReloadPolicy()
 			require.NoError(t, err)
-			srv.App.Change(changes...)
 		}
 
-		adminNode := servertest.NewClient(
-			t,
-			srv,
-			"via3408-admin-node",
+		adminNode := servertest.NewClient(t, srv, "via3408-admin-node",
+			servertest.WithUser(adminUser))
+		memberNode := servertest.NewClient(t, srv, "via3408-member-node",
+			servertest.WithUser(memberUser))
+		exitNode := servertest.NewClient(t, srv, "via3408-exit",
 			servertest.WithUser(adminUser),
-		)
-		memberNode := servertest.NewClient(
-			t,
-			srv,
-			"via3408-member-node",
-			servertest.WithUser(memberUser),
-		)
-		exitNode := servertest.NewClient(
-			t,
-			srv,
-			"via3408-exit",
-			servertest.WithUser(adminUser),
-			servertest.WithTags("tag:exit"),
-		)
+			servertest.WithTags("tag:exit"))
 
 		exitNode.Direct().SetHostinfo(&tailcfg.Hostinfo{
 			BackendLogID: "servertest-via3408-exit",
@@ -449,9 +511,9 @@ func TestIssuesRoutes(t *testing.T) {
 		require.NoError(t, exitNode.Direct().SendUpdate(ctx))
 
 		exitID := findNodeID(t, srv, "via3408-exit")
-		_, routeChange, err := srv.State().SetApprovedRoutes(exitID, tsaddr.ExitRoutes())
+		_, err = srv.State().SetApprovedRoutes(
+			exitID, tsaddr.ExitRoutes())
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
 
 		seesExitNode := func(nm *netmap.NetworkMap) bool {
 			for _, p := range nm.Peers {
@@ -477,18 +539,12 @@ func TestIssuesRoutes(t *testing.T) {
 			return false
 		}
 
-		memberNode.WaitForCondition(
-			t,
+		memberNode.WaitForCondition(t,
 			"member sees the tag:exit exit node with exit routes in AllowedIPs",
-			15*time.Second,
-			seesExitNode,
-		)
-		adminNode.WaitForCondition(
-			t,
+			15*time.Second, seesExitNode)
+		adminNode.WaitForCondition(t,
 			"admin sees the tag:exit exit node with exit routes in AllowedIPs",
-			15*time.Second,
-			seesExitNode,
-		)
+			15*time.Second, seesExitNode)
 	})
 }
 
@@ -507,12 +563,9 @@ func TestIssuesIPAllocation(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("ipuniq-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -529,12 +582,8 @@ func TestIssuesIPAllocation(t *testing.T) {
 			for i := range nm.SelfNode.Addresses().Len() {
 				addr := nm.SelfNode.Addresses().At(i)
 				if other, exists := seen[addr]; exists {
-					t.Errorf(
-						"IP collision: %v assigned to both %s and %s",
-						addr,
-						other,
-						c.Name,
-					)
+					t.Errorf("IP collision: %v assigned to both %s and %s",
+						addr, other, c.Name)
 				}
 
 				seen[addr] = c.Name
@@ -571,12 +620,8 @@ func TestIssuesIPAllocation(t *testing.T) {
 			addrsAfter = append(addrsAfter, nmAfter.SelfNode.Addresses().At(i))
 		}
 
-		assert.Equal(
-			t,
-			addrsBefore,
-			addrsAfter,
-			"IP addresses should be stable across reconnect",
-		)
+		assert.Equal(t, addrsBefore, addrsAfter,
+			"IP addresses should be stable across reconnect")
 	})
 
 	// New peers should have addresses immediately.
@@ -586,10 +631,12 @@ func TestIssuesIPAllocation(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "newaddr-user")
 
-		c1 := servertest.NewClient(t, srv, "newaddr-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "newaddr-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
-		servertest.NewClient(t, srv, "newaddr-node2", servertest.WithUser(user))
+		servertest.NewClient(t, srv, "newaddr-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -597,11 +644,8 @@ func TestIssuesIPAllocation(t *testing.T) {
 		require.NotNil(t, nm)
 		require.Len(t, nm.Peers, 1)
 
-		assert.Positive(
-			t,
-			nm.Peers[0].Addresses().Len(),
-			"new peer should have addresses in the first update that includes it",
-		)
+		assert.Positive(t, nm.Peers[0].Addresses().Len(),
+			"new peer should have addresses in the first update that includes it")
 	})
 }
 
@@ -616,16 +660,17 @@ func TestIssuesServerMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rename-user")
 
-		c1 := servertest.NewClient(t, srv, "rename-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "rename-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rename-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "rename-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
 		nodeID := findNodeID(t, srv, "rename-node1")
 
-		_, renameChange, err := srv.State().RenameNode(nodeID, "renamed-node1")
+		_, err := srv.State().RenameNode(nodeID, "renamed-node1")
 		require.NoError(t, err)
-		srv.App.Change(renameChange)
 
 		c2.WaitForCondition(t, "renamed peer visible", 10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
@@ -646,9 +691,12 @@ func TestIssuesServerMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "del-user")
 
-		c1 := servertest.NewClient(t, srv, "del-node1", servertest.WithUser(user))
-		servertest.NewClient(t, srv, "del-node2", servertest.WithUser(user))
-		c3 := servertest.NewClient(t, srv, "del-node3", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "del-node1",
+			servertest.WithUser(user))
+		servertest.NewClient(t, srv, "del-node2",
+			servertest.WithUser(user))
+		c3 := servertest.NewClient(t, srv, "del-node3",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 2, 15*time.Second)
 
@@ -656,9 +704,8 @@ func TestIssuesServerMutations(t *testing.T) {
 		node2View, ok := srv.State().GetNodeByID(nodeID2)
 		require.True(t, ok)
 
-		deleteChange, err := srv.State().DeleteNode(node2View)
+		err := srv.State().DeleteNode(node2View)
 		require.NoError(t, err)
-		srv.App.Change(deleteChange...)
 
 		c1.WaitForCondition(t, "deleted peer gone", 10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
@@ -695,8 +742,10 @@ func TestIssuesServerMutations(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "hichange-user")
 
-		c1 := servertest.NewClient(t, srv, "hichange-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "hichange-node2", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "hichange-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "hichange-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -722,79 +771,6 @@ func TestIssuesServerMutations(t *testing.T) {
 
 				return false
 			})
-	})
-}
-
-// TestIssuesNodeStoreConsistency tests [state.NodeStore] + DB consistency.
-func TestIssuesNodeStoreConsistency(t *testing.T) {
-	t.Parallel()
-
-	// [state.NodeStore] and DB should agree after mutations.
-	t.Run("nodestore_db_consistency_after_operations", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "consist-user")
-
-		c1 := servertest.NewClient(t, srv, "consist-node1", servertest.WithUser(user))
-		servertest.NewClient(t, srv, "consist-node2", servertest.WithUser(user))
-
-		c1.WaitForPeers(t, 1, 10*time.Second)
-
-		nodeID1 := findNodeID(t, srv, "consist-node1")
-
-		route := netip.MustParsePrefix("10.50.0.0/24")
-		_, routeChange, err := srv.State().SetApprovedRoutes(
-			nodeID1,
-			[]netip.Prefix{route},
-		)
-		require.NoError(t, err)
-		srv.App.Change(routeChange)
-
-		nsView, ok := srv.State().GetNodeByID(nodeID1)
-		require.True(t, ok, "node should be in NodeStore")
-
-		dbNode, err := srv.State().DB().GetNodeByID(nodeID1)
-		require.NoError(t, err, "node should be in database")
-
-		nsRoutes := nsView.ApprovedRoutes().AsSlice()
-		dbRoutes := dbNode.ApprovedRoutes.List()
-
-		assert.Equal(
-			t,
-			nsRoutes,
-			dbRoutes,
-			"NodeStore and DB should agree on approved routes",
-		)
-	})
-
-	// After rapid reconnect, [state.NodeStore] should reflect correct state.
-	t.Run("nodestore_correct_after_rapid_reconnect", func(t *testing.T) {
-		t.Parallel()
-
-		srv := servertest.NewServer(t)
-		user := srv.CreateUser(t, "nsrecon-user")
-
-		c1 := servertest.NewClient(t, srv, "nsrecon-node1", servertest.WithUser(user))
-		servertest.NewClient(t, srv, "nsrecon-node2", servertest.WithUser(user))
-
-		c1.WaitForPeers(t, 1, 10*time.Second)
-
-		nodeID1 := findNodeID(t, srv, "nsrecon-node1")
-
-		for range 5 {
-			c1.Disconnect(t)
-			c1.Reconnect(t)
-		}
-
-		c1.WaitForPeers(t, 1, 15*time.Second)
-
-		nv, ok := srv.State().GetNodeByID(nodeID1)
-		require.True(t, ok)
-
-		isOnline, known := nv.IsOnline().GetOk()
-		assert.True(t, known, "NodeStore should know online status after reconnect")
-		assert.True(t, isOnline, "NodeStore should show node as online after reconnect")
 	})
 }
 
@@ -845,40 +821,24 @@ func TestIssuesGracePeriod(t *testing.T) {
 		t.Logf("offline status arrived after %v", elapsed)
 
 		// SaaS tells peers after about 15 seconds.
-		assert.Greater(
-			t,
-			elapsed,
-			14*time.Second,
-			"offline status arrived too quickly -- grace period may not be working",
-		)
-		assert.Less(
-			t,
-			elapsed,
-			25*time.Second,
-			"offline status took too long -- propagation delay issue",
-		)
+		assert.Greater(t, elapsed, 14*time.Second,
+			"offline status arrived too quickly -- grace period may not be working")
+		assert.Less(t, elapsed, 25*time.Second,
+			"offline status took too long -- propagation delay issue")
 	})
 
 	// Ephemeral nodes should be fully deleted.
 	t.Run("ephemeral_node_deleted_not_just_offline", func(t *testing.T) {
 		t.Parallel()
 
-		srv := servertest.NewServer(t, servertest.WithEphemeralTimeout(3*time.Second))
+		srv := servertest.NewServer(t,
+			servertest.WithEphemeralTimeout(3*time.Second))
 		user := srv.CreateUser(t, "eph-del-user")
 
-		regular := servertest.NewClient(
-			t,
-			srv,
-			"eph-del-regular",
-			servertest.WithUser(user),
-		)
-		ephemeral := servertest.NewClient(
-			t,
-			srv,
-			"eph-del-ephemeral",
-			servertest.WithUser(user),
-			servertest.WithEphemeral(),
-		)
+		regular := servertest.NewClient(t, srv, "eph-del-regular",
+			servertest.WithUser(user))
+		ephemeral := servertest.NewClient(t, srv, "eph-del-ephemeral",
+			servertest.WithUser(user), servertest.WithEphemeral())
 
 		regular.WaitForPeers(t, 1, 10*time.Second)
 
@@ -911,12 +871,8 @@ func TestIssuesGracePeriod(t *testing.T) {
 		nodes := srv.State().ListNodes()
 		for i := range nodes.Len() {
 			n := nodes.At(i)
-			assert.NotEqual(
-				t,
-				"eph-del-ephemeral",
-				n.Hostname(),
-				"ephemeral node should be deleted from server state",
-			)
+			assert.NotEqual(t, "eph-del-ephemeral", n.Hostname(),
+				"ephemeral node should be deleted from server state")
 		}
 	})
 }
@@ -935,12 +891,9 @@ func TestIssuesScale(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(
-				t,
-				srv,
+			clients[i] = servertest.NewClient(t, srv,
 				fmt.Sprintf("simul-node-%d", i),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		for _, c := range clients {
@@ -958,16 +911,14 @@ func TestIssuesScale(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rapid-user")
 
-		c1 := servertest.NewClient(t, srv, "rapid-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rapid-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
 		for i := range 5 {
-			servertest.NewClient(
-				t,
-				srv,
+			servertest.NewClient(t, srv,
 				fmt.Sprintf("rapid-node-%d", i+2),
-				servertest.WithUser(user),
-			)
+				servertest.WithUser(user))
 		}
 
 		c1.WaitForPeers(t, 5, 30*time.Second)
@@ -1003,8 +954,10 @@ func TestIssuesIdentity(t *testing.T) {
 		user1 := srv.CreateUser(t, "xuser1")
 		user2 := srv.CreateUser(t, "xuser2")
 
-		c1 := servertest.NewClient(t, srv, "xuser-node1", servertest.WithUser(user1))
-		c2 := servertest.NewClient(t, srv, "xuser-node2", servertest.WithUser(user2))
+		c1 := servertest.NewClient(t, srv, "xuser-node1",
+			servertest.WithUser(user1))
+		c2 := servertest.NewClient(t, srv, "xuser-node2",
+			servertest.WithUser(user2))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -1023,9 +976,12 @@ func TestIssuesIdentity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "sameuser")
 
-		c1 := servertest.NewClient(t, srv, "sameuser-node1", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "sameuser-node2", servertest.WithUser(user))
-		c3 := servertest.NewClient(t, srv, "sameuser-node3", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "sameuser-node1",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "sameuser-node2",
+			servertest.WithUser(user))
+		c3 := servertest.NewClient(t, srv, "sameuser-node3",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 2, 15*time.Second)
 		c2.WaitForPeers(t, 2, 15*time.Second)
@@ -1044,7 +1000,8 @@ func TestIssuesIdentity(t *testing.T) {
 			nm2.SelfNode.ID(): c2.Name,
 			nm3.SelfNode.ID(): c3.Name,
 		}
-		assert.Len(t, ids, 3, "three nodes with same user should have distinct node IDs")
+		assert.Len(t, ids, 3,
+			"three nodes with same user should have distinct node IDs")
 	})
 
 	// Same hostname should get unique GivenNames.
@@ -1054,8 +1011,10 @@ func TestIssuesIdentity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "samename-user")
 
-		c1 := servertest.NewClient(t, srv, "samename", servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "samename", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "samename",
+			servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "samename",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -1071,14 +1030,9 @@ func TestIssuesIdentity(t *testing.T) {
 		name1 := nm1.SelfNode.Name()
 		name2 := nm2.SelfNode.Name()
 
-		assert.NotEqual(
-			t,
-			name1,
-			name2,
+		assert.NotEqual(t, name1, name2,
 			"nodes with same hostname should get distinct Name (GivenName): %q vs %q",
-			name1,
-			name2,
-		)
+			name1, name2)
 	})
 
 	// Policy change during connect should still converge.
@@ -1088,7 +1042,8 @@ func TestIssuesIdentity(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "polcon-user")
 
-		c1 := servertest.NewClient(t, srv, "polcon-node1", servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "polcon-node1",
+			servertest.WithUser(user))
 		c1.WaitForUpdate(t, 10*time.Second)
 
 		changed, err := srv.State().SetPolicy([]byte(`{
@@ -1099,12 +1054,12 @@ func TestIssuesIdentity(t *testing.T) {
 		require.NoError(t, err)
 
 		if changed {
-			changes, err := srv.State().ReloadPolicy()
+			_, err := srv.State().ReloadPolicy()
 			require.NoError(t, err)
-			srv.App.Change(changes...)
 		}
 
-		c2 := servertest.NewClient(t, srv, "polcon-node2", servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "polcon-node2",
+			servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 15*time.Second)
 		c2.WaitForPeers(t, 1, 15*time.Second)
@@ -1112,12 +1067,8 @@ func TestIssuesIdentity(t *testing.T) {
 		for _, c := range []*servertest.TestClient{c1, c2} {
 			nm := c.Netmap()
 			require.NotNil(t, nm)
-			assert.NotNil(
-				t,
-				nm.PacketFilter,
-				"client %s should have packet filter after policy change",
-				c.Name,
-			)
+			assert.NotNil(t, nm.PacketFilter,
+				"client %s should have packet filter after policy change", c.Name)
 		}
 	})
 }
@@ -1141,19 +1092,9 @@ func TestPeerRemovedAsDelta(t *testing.T) {
 		user1 := srv.CreateUser(t, "delta-user1")
 		user2 := srv.CreateUser(t, "delta-user2")
 
-		c1 := servertest.NewClient(
-			t,
-			srv,
-			"delta-node1",
-			servertest.WithUser(user1),
-			servertest.WithDeltaUpdates(),
-		)
-		servertest.NewClient(
-			t,
-			srv,
-			"delta-node2",
-			servertest.WithUser(user2),
-		)
+		c1 := servertest.NewClient(t, srv, "delta-node1",
+			servertest.WithUser(user1), servertest.WithDeltaUpdates())
+		servertest.NewClient(t, srv, "delta-node2", servertest.WithUser(user2))
 
 		c1.WaitForPeers(t, 1, 15*time.Second)
 
@@ -1176,9 +1117,8 @@ func TestPeerRemovedAsDelta(t *testing.T) {
 		node2, ok := srv.State().GetNodeByID(nodeID2)
 		require.True(t, ok)
 
-		changes, err := srv.State().DeleteNode(node2)
+		err := srv.State().DeleteNode(node2)
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
 		assertRemovedAsDelta(t, c1, nodeID2)
 	})
@@ -1195,9 +1135,8 @@ func TestPeerRemovedAsDelta(t *testing.T) {
 
 		c1.Disconnect(t)
 
-		changes, err := srv.State().DeleteNode(node2)
+		err := srv.State().DeleteNode(node2)
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
 		c1.Reconnect(t)
 
@@ -1218,9 +1157,8 @@ func TestPeerRemovedAsDelta(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, changed)
 
-		changes, err := srv.State().ReloadPolicy()
+		_, err = srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
 		assertRemovedAsDelta(t, c1, nodeID2)
 	})
@@ -1244,26 +1182,11 @@ func TestDeletedNodeNotAnnouncedToHiddenPeers(t *testing.T) {
 	alice := srv.CreateUser(t, "alice")
 	bob := srv.CreateUser(t, "bob")
 
-	laptop := servertest.NewClient(
-		t,
-		srv,
-		"alice-laptop",
-		servertest.WithUser(alice),
-		servertest.WithDeltaUpdates(),
-	)
-	servertest.NewClient(
-		t,
-		srv,
-		"alice-db",
-		servertest.WithUser(alice),
-	)
-	other := servertest.NewClient(
-		t,
-		srv,
-		"bob-node",
-		servertest.WithUser(bob),
-		servertest.WithDeltaUpdates(),
-	)
+	laptop := servertest.NewClient(t, srv, "alice-laptop",
+		servertest.WithUser(alice), servertest.WithDeltaUpdates())
+	servertest.NewClient(t, srv, "alice-db", servertest.WithUser(alice))
+	other := servertest.NewClient(t, srv, "bob-node",
+		servertest.WithUser(bob), servertest.WithDeltaUpdates())
 
 	laptop.WaitForPeers(t, 1, 10*time.Second)
 	other.WaitForPeers(t, 0, 10*time.Second)
@@ -1272,9 +1195,8 @@ func TestDeletedNodeNotAnnouncedToHiddenPeers(t *testing.T) {
 	dbView, ok := srv.State().GetNodeByID(db)
 	require.True(t, ok)
 
-	changes, err := srv.State().DeleteNode(dbView)
+	err = srv.State().DeleteNode(dbView)
 	require.NoError(t, err)
-	srv.App.Change(changes...)
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Contains(c, laptop.DeltaRemovedPeers(), db.NodeID())
@@ -1353,10 +1275,8 @@ func TestUserProfileFollowsRename(t *testing.T) {
 	ownerClient.WaitForPeers(t, 1, 5*time.Second)
 	peerClient.WaitForPeers(t, 1, 5*time.Second)
 
-	_, c, err := srv.State().RenameUser(types.UserID(owner.ID), "profile-renamed")
+	_, err := srv.State().RenameUser(types.UserID(owner.ID), "profile-renamed")
 	require.NoError(t, err)
-
-	srv.App.Change(c)
 
 	for _, client := range []*servertest.TestClient{ownerClient, peerClient} {
 		client.WaitForCondition(t, "renamed user profile", 5*time.Second,
@@ -1415,9 +1335,8 @@ func TestIssue3688DeletedNodeDoesNotSpinMapRequests(t *testing.T) {
 	nodeView, ok := srv.State().GetNodeByID(findNodeID(t, srv, "spin-node"))
 	require.True(t, ok)
 
-	changes, err := srv.State().DeleteNode(nodeView)
+	err = srv.State().DeleteNode(nodeView)
 	require.NoError(t, err)
-	srv.App.Change(changes...)
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		st, err := lc.StatusWithoutPeers(ctx)

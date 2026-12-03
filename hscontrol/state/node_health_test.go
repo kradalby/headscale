@@ -14,13 +14,13 @@ func TestGivenNameMapsToValidFQDNCheck(t *testing.T) {
 
 	_, _, ok := givenNameMapsToValidFQDN.check(
 		(&types.Node{ID: 1, GivenName: "valid"}).View(),
-		cfg,
+		cfg.DNSView(),
 	)
 	require.True(t, ok, "a valid given name must pass the check")
 
 	problem, fixHint, ok := givenNameMapsToValidFQDN.check(
 		(&types.Node{ID: 7, GivenName: ""}).View(),
-		cfg,
+		cfg.DNSView(),
 	)
 	require.False(t, ok, "an empty given name must fail the check")
 	require.NotEmpty(t, problem)
@@ -28,9 +28,7 @@ func TestGivenNameMapsToValidFQDNCheck(t *testing.T) {
 }
 
 func TestExpiryIsEncodableCheck(t *testing.T) {
-	cfg := &types.Config{}
-
-	_, _, ok := expiryIsEncodable.check((&types.Node{ID: 1}).View(), cfg)
+	_, _, ok := expiryIsEncodable.check((&types.Node{ID: 1}).View(), types.DNSView{})
 	require.True(t, ok, "a node without expiry must pass the check")
 
 	earliest := time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -46,17 +44,13 @@ func TestExpiryIsEncodableCheck(t *testing.T) {
 		{latest.Add(time.Second), false},
 	} {
 		node := &types.Node{ID: 7, Expiry: &tt.expiry}
-		problem, fixHint, ok := expiryIsEncodable.check(node.View(), cfg)
+		problem, fixHint, ok := expiryIsEncodable.check(node.View(), types.DNSView{})
 		require.Equal(t, tt.ok, ok, "expiry %s", tt.expiry)
 
 		if !ok {
 			require.NotEmpty(t, problem)
-			require.Equal(
-				t,
-				"headscale nodes expire 7",
-				fixHint,
-				"the fix must name the node and keep an expired one expired",
-			)
+			require.Equal(t, "headscale nodes expire 7", fixHint,
+				"the fix must name the node and keep an expired one expired")
 		}
 	}
 }
@@ -125,17 +119,15 @@ func TestScanNodeHealthReportsInvalidNameWithoutMutating(t *testing.T) {
 }
 
 // TestBatchSetNodeHealthUnchangedSkipsWrite ensures asking for the health
-// value already stored publishes no snapshot — no peersFunc invocation, no
-// peer-map rebuild.
+// value already stored commits nothing, so no map stream wakes for it.
 func TestBatchSetNodeHealthUnchangedSkipsWrite(t *testing.T) {
 	_, s, nodeID := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
 
-	// Use the State's nodeStore directly to confirm the node exists.
-	_, exists := s.nodeStore.GetNode(nodeID)
+	_, exists := s.GetNodeByID(nodeID)
 	require.True(t, exists)
 
-	initialSnapshot := s.nodeStore.data.Load()
+	rev := s.Snapshot().Rev()
 
 	// The node starts with Unhealthy=false. Asking for "healthy=true"
 	// means Unhealthy stays false — no change.
@@ -143,22 +135,15 @@ func TestBatchSetNodeHealthUnchangedSkipsWrite(t *testing.T) {
 		changed := s.BatchSetNodeHealth(
 			map[types.NodeID]HealthVerdict{nodeID: {Healthy: true}},
 		)
-		require.False(
-			t,
-			changed,
-			"unchanged health write must not report a route-primary change",
-		)
-		require.Same(
-			t,
-			initialSnapshot,
-			s.nodeStore.data.Load(),
-			"unchanged health write must not publish a new snapshot",
-		)
+		require.False(t, changed,
+			"unchanged health write must not report a route-primary change")
+		require.Equal(t, rev, s.Snapshot().Rev(),
+			"unchanged health write must not publish a new snapshot")
 	}
 }
 
 func TestNodeProblems(t *testing.T) {
-	s := &State{cfg: &types.Config{DNSConfig: types.DNSConfig{BaseDomain: "example.com"}}}
+	s := &State{world: newTestWorld(t)}
 
 	require.Equal(
 		t,
@@ -167,11 +152,8 @@ func TestNodeProblems(t *testing.T) {
 	)
 
 	far := time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)
-	require.Equal(
-		t,
-		[]string{"node_name_invalid", "node_expiry_invalid"},
-		s.NodeProblems((&types.Node{ID: 2, Expiry: &far}).View()),
-	)
+	require.Equal(t, []string{"node_name_invalid", "node_expiry_invalid"},
+		s.NodeProblems((&types.Node{ID: 2, Expiry: &far}).View()))
 
 	// With key expiry disabled the stored time is never sent, so it breaks
 	// nothing.

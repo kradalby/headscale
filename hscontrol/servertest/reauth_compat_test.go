@@ -249,13 +249,8 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 			continue
 		}
 
-		require.Contains(
-			t,
-			[]string{"observed", "expected-refusal"},
-			step.Result,
-			"%s: the replay follows every step",
-			step.Name,
-		)
+		require.Contains(t, []string{"observed", "expected-refusal"}, step.Result,
+			"%s: the replay follows every step", step.Name)
 
 		run.step(t, step)
 	}
@@ -1113,7 +1108,7 @@ func (r *stepReplay) filterChecks(
 				var got []string
 
 				for _, m := range nm.PacketFilter {
-					got = append(got, matchLines(m, names)...)
+					got = append(got, matchLines(nm, m, names)...)
 				}
 
 				return filterLines(got)
@@ -1124,10 +1119,26 @@ func (r *stepReplay) filterChecks(
 	return checks
 }
 
-func matchLines(m filter.Match, names map[netip.Addr]string) []string {
+// matchLines renders m's destinations, a capability source standing for
+// the addresses the client holding nm admits for it; a rule that admits no
+// one renders as no rule.
+func matchLines(
+	nm *netmap.NetworkMap,
+	m filter.Match,
+	names map[netip.Addr]string,
+) []string {
+	srcs := slices.Clone(m.Srcs)
+	for _, c := range m.SrcCaps {
+		srcs = append(srcs, servertest.CapHolders(nm, c)...)
+	}
+
+	if len(srcs) == 0 {
+		return nil
+	}
+
 	out := make([]string, 0, len(m.Dsts))
 	for _, d := range m.Dsts {
-		out = append(out, filterLine(m.Srcs, names, d.Ports.First, d.Ports.Last))
+		out = append(out, filterLine(srcs, names, d.Ports.First, d.Ports.Last))
 	}
 
 	return out
@@ -1386,8 +1397,6 @@ func (r *stepReplay) storeLegacyHash(t *testing.T, label string) {
 	require.NoError(t, err)
 
 	require.NoError(t, r.srv.State().DB().DB.Exec(
-		"UPDATE credentials SET hash = ? WHERE id = ?",
-		hash,
-		r.keyIDs[label],
+		"UPDATE credentials SET hash = ? WHERE id = ?", hash, r.keyIDs[label],
 	).Error)
 }

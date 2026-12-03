@@ -265,10 +265,10 @@ func ambiguous(tb testing.TB, f *fixture) {
 
 	st := f.srv.State()
 
-	_, _, err := st.CreateUser(types.User{Name: "alice"})
+	_, err := st.CreateUser(types.User{Name: "alice"})
 	require.NoError(tb, err)
 
-	_, _, err = st.CreateUser(types.User{
+	_, err = st.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -572,16 +572,13 @@ func stopped(mode, text string, env ...string) func(testing.TB, *fixture) {
 
 		dir := tb.TempDir()
 		f.vars["db"] = filepath.Join(dir, "db.sqlite")
-		f.env = append(
-			f.env,
+		f.env = append(f.env,
 			"HEADSCALE_UNIX_SOCKET=/nonexistent/headscale.sock",
 			"HEADSCALE_DATABASE_SQLITE_PATH="+f.vars["db"],
 			"HEADSCALE_NOISE_PRIVATE_KEY_PATH="+filepath.Join(dir, "noise.key"),
 			"HEADSCALE_POLICY_MODE="+mode,
 		)
-		f.env = append(
-			f.env,
-			env...)
+		f.env = append(f.env, env...)
 
 		d := openStopped(tb, f)
 		defer d.Close()
@@ -793,12 +790,8 @@ func crashed(setup func(testing.TB, *fixture)) func(testing.TB, *fixture) {
 			// the commit, the pages it replaced into the journal.
 			suffix = "-journal"
 
-			exec(
-				"PRAGMA cache_size = 10",
-			)
-			exec(
-				"BEGIN",
-			)
+			exec("PRAGMA cache_size = 10")
+			exec("BEGIN")
 			exec(
 				"UPDATE policies SET data = '// uncommitted' || ?",
 				strings.Repeat(" ", 4<<20),
@@ -943,10 +936,7 @@ func migrated(
 				Scan(&last).
 				Error,
 		)
-		require.NoError(
-			tb,
-			d.DB.Exec(stmt).Error,
-		)
+		require.NoError(tb, d.DB.Exec(stmt).Error)
 
 		f.vars["last"] = last
 	}
@@ -1536,11 +1526,7 @@ func TestPolicyRefusedBothWays(t *testing.T) {
 			file(t, f, "bad.hujson", p.policy)
 
 			server := f.run(t, cliCase{args: "policy set {dir}/bad.hujson"})
-			require.Equal(
-				t,
-				1,
-				server.code,
-			)
+			require.Equal(t, 1, server.code)
 			require.Equal(
 				t,
 				server.stderr,
@@ -1759,7 +1745,7 @@ func TestPolicyHealth(t *testing.T) {
 
 				st := f.srv.State()
 
-				_, _, err := st.CreateUser(types.User{Name: "alice"})
+				_, err := st.CreateUser(types.User{Name: "alice"})
 				require.NoError(tb, err)
 				inForce(
 					`{"acls": [{"action": "accept", "src": ["alice@"], "dst": ["*:*"]}]}`,
@@ -1768,7 +1754,7 @@ func TestPolicyHealth(t *testing.T) {
 					f,
 				)
 
-				_, _, err = st.CreateUser(types.User{
+				_, err = st.CreateUser(types.User{
 					Name:     "alice",
 					Provider: util.RegisterMethodOIDC,
 					ProviderIdentifier: sql.NullString{
@@ -1976,8 +1962,7 @@ func TestPolicyBypassPostgres(t *testing.T) {
 	f := newFixture(t, false)
 	policyServer(t, f)
 
-	f.env = append(
-		f.env,
+	f.env = append(f.env,
 		"HEADSCALE_UNIX_SOCKET=/nonexistent/headscale.sock",
 		"HEADSCALE_NOISE_PRIVATE_KEY_PATH="+filepath.Join(f.vars["dir"], "noise.key"),
 		"HEADSCALE_POLICY_MODE=database",
@@ -2029,9 +2014,7 @@ func TestPolicyBypassPostgres(t *testing.T) {
 		}
 	}
 
-	step(
-		cliCase{args: "policy get --force" + bypass, stdout: "{}"},
-	)
+	step(cliCase{args: "policy get --force" + bypass, stdout: "{}"})
 	step(
 		cliCase{
 			args:   "policy set {dir}/good.hujson --dry-run --force" + bypass,

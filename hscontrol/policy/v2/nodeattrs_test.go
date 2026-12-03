@@ -3,6 +3,7 @@ package v2
 import (
 	"bytes"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -292,10 +293,7 @@ func TestNodeAttrsIPPoolValidator(t *testing.T) {
 		prefix  string
 		wantErr error
 	}{
-		{
-			name:   "in cgnat",
-			prefix: "100.81.0.0/16",
-		},
+		{name: "in cgnat", prefix: "100.81.0.0/16"},
 		{
 			name:    "outside cgnat",
 			prefix:  "10.0.0.0/8",
@@ -357,14 +355,12 @@ func TestNodesWithChangedCapMap(t *testing.T) {
 	pm, err := NewPolicyManager([]byte(policyA), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	initial := pm.NodesWithChangedCapMap()
+	initial := capMapChanges(nil, pm)
+	previous := pm
+
 	slices.Sort(initial)
-	assert.Equal(
-		t,
-		[]types.NodeID{3},
-		initial,
-		"first build reports every node with a non-empty CapMap",
-	)
+	assert.Equal(t, []types.NodeID{3}, initial,
+		"first build reports every node with a non-empty CapMap")
 
 	// Swap targets: server loses the attr, client and prod gain it.
 	policyB := `{
@@ -375,11 +371,13 @@ func TestNodesWithChangedCapMap(t *testing.T) {
 		}]
 	}`
 
-	changed, err := pm.SetPolicy([]byte(policyB))
+	changed, err := replacePolicy(&pm, []byte(policyB))
 	require.NoError(t, err)
 	require.True(t, changed)
 
-	delta := pm.NodesWithChangedCapMap()
+	delta := capMapChanges(previous, pm)
+	previous = pm
+
 	slices.Sort(delta)
 	assert.Equal(
 		t,
@@ -388,22 +386,16 @@ func TestNodesWithChangedCapMap(t *testing.T) {
 		"server lost the cap, client and prod gained it -- diff is the symmetric difference",
 	)
 
-	assert.Empty(
-		t,
-		pm.NodesWithChangedCapMap(),
-		"NodesWithChangedCapMap drains its buffer on read",
-	)
+	assert.Empty(t, capMapChanges(previous, pm),
+		"NodesWithChangedCapMap drains its buffer on read")
 
 	// Reload the same bytes. updateLocked still runs, but no node's
 	// CapMap hash should change.
-	_, err = pm.SetPolicy([]byte(policyB))
+	_, err = replacePolicy(&pm, []byte(policyB))
 	require.NoError(t, err)
 
-	assert.Empty(
-		t,
-		pm.NodesWithChangedCapMap(),
-		"reloading the same policy must not produce CapMap diffs",
-	)
+	assert.Empty(t, capMapChanges(previous, pm),
+		"reloading the same policy must not produce CapMap diffs")
 }
 
 // TestMalformedNextDNSAttrWarnsOnceAtLoad pins that a nextdns: attr whose
@@ -436,10 +428,31 @@ func TestMalformedNextDNSAttrWarnsOnceAtLoad(t *testing.T) {
 	require.NoError(t, err)
 
 	// The write path reloads the bytes it just set.
-	_, err = pm.SetPolicy(pol)
+	_, err = replacePolicy(&pm, pol)
 	require.NoError(t, err)
 
 	assert.Contains(t, pm.NodeCapMap(1), nodecap.Cap("nextdns:a/b?c"))
 	assert.Equal(t, 1, strings.Count(buf.String(), "nextdns:a/b?c"), buf.String())
 	assert.NotContains(t, buf.String(), "nextdns:abc123")
+}
+
+func capMapChanges(before, after *PolicyManager) []types.NodeID {
+	ids := map[types.NodeID]bool{}
+	for id := range before.NodeCapMaps() {
+		ids[id] = true
+	}
+
+	for id := range after.NodeCapMaps() {
+		ids[id] = true
+	}
+
+	var changed []types.NodeID
+
+	for id := range ids {
+		if !reflect.DeepEqual(before.NodeCapMap(id), after.NodeCapMap(id)) {
+			changed = append(changed, id)
+		}
+	}
+
+	return changed
 }

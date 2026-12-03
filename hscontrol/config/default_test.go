@@ -38,7 +38,6 @@ func TestDefaultHoldsDefaults(t *testing.T) {
 	assert.Equal(t, 1024, d.Tuning.RegisterCacheMaxEntries)
 	assert.Equal(t, 100, d.Tuning.NodeStoreBatchSize)
 	assert.Equal(t, 500*time.Millisecond, d.Tuning.NodeStoreBatchTimeout)
-	assert.Zero(t, d.Tuning.BatcherWorkers, "auto: its count depends on the host")
 	require.Equal(
 		t,
 		[]string{"9.9.9.9:53", "149.112.112.112:53"},
@@ -50,46 +49,18 @@ func TestDefaultHoldsDefaults(t *testing.T) {
 	assert.Equal(t, "/var/lib/headscale/noise_private.key", d.Noise.PrivateKeyPath)
 	require.NotNil(t, d.Prefixes.V4)
 	require.NotNil(t, d.Prefixes.V6)
-	assert.Equal(
-		t,
-		netip.MustParsePrefix("100.64.0.0/10"),
-		*d.Prefixes.V4,
-	)
-	assert.Equal(
-		t,
-		netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
-		*d.Prefixes.V6,
-	)
-	assert.Equal(
-		t,
-		types.DatabaseSqliteShort,
-		d.Database.Type,
-	)
-	assert.Equal(
-		t,
-		"/var/lib/headscale/db.sqlite",
-		d.Database.Sqlite.Path,
-	)
+	assert.Equal(t, netip.MustParsePrefix("100.64.0.0/10"), *d.Prefixes.V4)
+	assert.Equal(t, netip.MustParsePrefix("fd7a:115c:a1e0::/48"), *d.Prefixes.V6)
+	assert.Equal(t, types.DatabaseSqliteShort, d.Database.Type)
+	assert.Equal(t, "/var/lib/headscale/db.sqlite", d.Database.Sqlite.Path)
 	assert.Equal(
 		t,
 		[]types.HTTPURL{"https://controlplane.tailscale.com/derpmap/default"},
 		d.DERP.URLs,
 	)
-	assert.Equal(
-		t,
-		3*time.Hour,
-		d.DERP.RefreshInterval,
-	)
-	assert.Equal(
-		t,
-		30*time.Minute,
-		d.Node.Ephemeral.InactivityTimeout,
-	)
-	assert.Equal(
-		t,
-		"tailnet.internal",
-		d.DNSConfig.BaseDomain,
-	)
+	assert.Equal(t, 3*time.Hour, d.DERP.RefreshInterval)
+	assert.Equal(t, 30*time.Minute, d.Node.Ephemeral.InactivityTimeout)
+	assert.Equal(t, "tailnet.internal", d.DNSConfig.BaseDomain)
 	assert.Empty(
 		t,
 		d.DNSConfig.Nameservers.Global,
@@ -138,11 +109,7 @@ func TestValidateHintsNameDefaults(t *testing.T) {
 	cfg.TLS.ACME.CacheDir = ""
 
 	err := Validate(&cfg)
-	require.ErrorContains(
-		t,
-		err,
-		fmt.Sprintf("(default: %s)", d.Tuning.BatchChangeDelay),
-	)
+	require.ErrorContains(t, err, fmt.Sprintf("(default: %s)", d.Tuning.BatchChangeDelay))
 	require.ErrorContains(
 		t,
 		err,
@@ -185,10 +152,7 @@ func TestValidateGoData(t *testing.T) {
 		wantErr string // "" validates
 		hidden  string // never in the error
 	}{
-		{
-			name: "valid",
-			set:  func(*types.Config) {},
-		},
+		{name: "valid", set: func(*types.Config) {}},
 		{
 			name:    "log level",
 			set:     func(c *types.Config) { c.Log.Level = "verbose" },
