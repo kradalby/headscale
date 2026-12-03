@@ -15,6 +15,20 @@ headscale.
 | iOS     | Yes (see [docs](../usage/connect/apple.md#ios) and `/apple` on your headscale for more information)   |
 | tvOS    | Yes (see [docs](../usage/connect/apple.md#tvos) and `/apple` on your headscale for more information)  |
 
+## Post-quantum encryption
+
+Run **[Tailscale v1.106.3](https://tailscale.com/changelog#2026-12-02) or newer on every node**. From that release, two nodes set up their WireGuard tunnel with a
+hybrid post-quantum handshake, which protects traffic recorded today from being decrypted later. Both ends need it: a
+tunnel to an older node falls back to the classic handshake. List the nodes still to update, and see
+[Update clients](#update-clients) below:
+
+```console
+headscale nodes list --filter 'version<1.106.3'
+```
+
+Headscale needs no configuration for it. Its own TLS listener negotiates the post-quantum `X25519MLKEM768` key
+exchange with these clients as well.
+
 ## Update clients
 
 Tailscale clients can update themselves. `auto_update.enabled: true` in the configuration file turns auto-updates on

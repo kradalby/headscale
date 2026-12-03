@@ -1310,6 +1310,7 @@ Every option below is under `services.headscale`.
 - A stop with `tailsql.enabled` exits 0 instead of 1. A failed start closes the database and removes the unix socket it bound. [#3782](https://github.com/juanfont/headscale/pull/3782)
 - A SIGHUP reloads the certificate from `tls.cert_path` and `tls.key_path` without a restart. A certificate that cannot be loaded or is not valid is logged as an error, and the previous one keeps serving. [#3027](https://github.com/juanfont/headscale/issues/3027)
 - ACME certificates use a P-384 key from their next renewal, not P-256. TLS already negotiates the post-quantum `X25519MLKEM768` key exchange with clients that offer it.
+- [Tailscale v1.106.3](https://tailscale.com/changelog#2026-12-02) or newer is recommended on every node: two such nodes use a hybrid post-quantum WireGuard handshake. See [client support](https://headscale.net/stable/about/clients/#post-quantum-encryption).
 - The NixOS module's `headscale` service supports `systemctl reload`.
 - Peers carry their own capability version, not the version of the node that receives the map. Newer clients use it to pick per-peer features such as hybrid WireGuard handshakes. With the wrong version, a newer client could not connect to an older one.
 - DERP map refreshes keep the node order. Clients keep their home relay. [#3649](https://github.com/juanfont/headscale/pull/3649)
