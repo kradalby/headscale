@@ -1962,3 +1962,80 @@ func Test2118DeletingOnlineNodePanics(t *testing.T) {
 	assert.True(t, nodeListAfter[0].ConnectedToControl)
 	assert.Equal(t, nodeList[1].Id, nodeListAfter[0].Id)
 }
+
+// TestHybridHandshake holds headscale to what lets two clients pick the
+// post-quantum WireGuard handshake: each peer's own capability version. The
+// older client keeps its tunnels, set up the classic way.
+func TestHybridHandshake(t *testing.T) {
+	IntegrationSkip(t)
+
+	spec := ScenarioSpec{
+		NodesPerUser: 3,
+		Users:        []string{"user1"},
+		Versions:     []string{"1.106", "1.106", "1.104"},
+		MaxWait:      dockertestMaxWait(),
+	}
+
+	scenario, err := NewScenario(spec)
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	err = scenario.CreateHeadscaleEnv([]tsic.Option{}, hsic.WithTestName("hybridhandshake"))
+	requireNoErrHeadscaleEnv(t, err)
+
+	allClients, err := scenario.ListTailscaleClients()
+	requireNoErrListClients(t, err)
+
+	allIps, err := scenario.ListTailscaleClientsIPs()
+	requireNoErrListClientIPs(t, err)
+
+	err = scenario.WaitForTailscaleSync()
+	requireNoErrSync(t, err)
+
+	assertPingAll(t, allClients, lo.Map(allIps, func(x netip.Addr, _ int) string { return x.String() }))
+
+	// A disco ping sets up no tunnel; TSMP travels through WireGuard.
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		for _, client := range allClients {
+			for _, ip := range allIps {
+				_, _, err := client.Execute([]string{"tailscale", "ping", "--tsmp", "--c", "1", ip.String()})
+				assert.NoError(c, err, "%s to %s", client.Hostname(), ip)
+			}
+		}
+	}, integrationutil.ScaledTimeout(60*time.Second), time.Second, "every client reaches every peer through WireGuard")
+
+	// hybridHandshakes counts the hybrid handshakes a client completed, as
+	// either end.
+	hybridHandshakes := func(c *assert.CollectT, client TailscaleClient) int {
+		out, _, err := client.Execute([]string{"tailscale", "debug", "metrics"})
+		if !assert.NoError(c, err) {
+			return 0
+		}
+
+		var total int
+
+		for line := range strings.Lines(out) {
+			name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if strings.HasPrefix(name, "wireguard_handshake_hybrid_") {
+				n, err := strconv.Atoi(value)
+				assert.NoError(c, err)
+
+				total += n
+			}
+		}
+
+		return total
+	}
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		for _, client := range allClients {
+			got := hybridHandshakes(c, client)
+			if strings.HasPrefix(client.Version(), "1.106") {
+				assert.Positive(c, got, "%s (%s) should complete a hybrid handshake", client.Hostname(), client.Version())
+			} else {
+				assert.Zero(c, got, "%s (%s) has no hybrid handshake", client.Hostname(), client.Version())
+			}
+		}
+	}, integrationutil.ScaledTimeout(30*time.Second), time.Second, "clients on v1.106 use hybrid handshakes with each other")
+}

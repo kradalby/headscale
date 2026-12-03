@@ -320,6 +320,7 @@ jobs:
           - TestPingAllByIPManyUpDown
           - TestNodeDeletionEndsLongPoll
           - Test2118DeletingOnlineNodePanics
+          - TestHybridHandshake
           - TestGrantCapRelay
           - TestGrantCapDrive
           - TestK8sOperator
