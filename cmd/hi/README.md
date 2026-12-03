@@ -77,6 +77,12 @@ CGO_ENABLED=0 GOOS=linux go test -c ./integration -o integration.test
 go run ./cmd/hi run --test-binary=./integration.test "^TestHeadscale$"
 ```
 
+`HEADSCALE_INTEGRATION_CAPABILITY_SOURCES=true` runs every Headscale a test
+starts with `policy.capability_sources` on, as `hsic.WithCapabilitySources`
+does for one, and `HEADSCALE_INTEGRATION_FILTER_CHUNKS=true` with
+`policy.filter_chunks` on, as `hsic.WithFilterChunks` does; like every
+`HEADSCALE_INTEGRATION_*` variable, `hi` passes them to the test container.
+
 With `--test-binary`, the runner mounts the executable read-only and uses
 `HEADSCALE_INTEGRATION_HEADSCALE_IMAGE` as its runtime image when set.
 Otherwise it uses the usual Go image. Build the binary with `CGO_ENABLED=0`
@@ -180,8 +186,7 @@ control_logs/20260409-104215-mdjtzx/
 ├── hs-<test>-<hash>_metrics.txt       # Prometheus metrics dump
 ├── hs-<test>-<hash>-mapresponses/     # MapResponse protocol captures
 ├── ts-<client>-<hash>.stderr.log      # tailscale client errors
-├── ts-<client>-<hash>.stdout.log      # tailscale client output
-└── ts-<client>-<hash>_status.json     # client network-status dump
+└── ts-<client>-<hash>.stdout.log      # tailscale client output
 ```
 
 Artefacts persist after cleanup. Old runs accumulate fast — delete
@@ -211,9 +216,7 @@ When a test fails, read the artefacts **in this order**:
        control_logs/*/hs-*-mapresponses/001.json
    ```
 
-4. **`*_status.json`** — client peer-connectivity state.
-
-5. **`hs-*.db`** — SQLite snapshot for post-mortem consistency checks.
+4. **`hs-*.db`** — SQLite snapshot for post-mortem consistency checks.
 
    ```bash
    sqlite3 control_logs/<runID>/hs-*.db
@@ -222,14 +225,15 @@ When a test fails, read the artefacts **in this order**:
    sqlite> SELECT id, hostname, user_id, tags FROM nodes WHERE hostname LIKE '%problematic%';
    ```
 
-6. **`*_metrics.txt`** — Prometheus dumps for latency, NodeStore
-   operation timing, database query performance, memory usage.
+5. **`*_metrics.txt`** — Prometheus dumps for latency, graph commits and
+   policy compiles (`headscale_world_*`, `headscale_policy_compiles_total`),
+   database query performance, memory usage.
 
 ## Heuristic: infrastructure vs code
 
 **Before blaming Docker, disk, or network: read `hs-*.stderr.log` in
 full.** In practice, well over 99% of failures are code bugs (policy
-evaluation, NodeStore sync, route approval) rather than infrastructure.
+evaluation, map-request sync, route approval) rather than infrastructure.
 
 Actual infrastructure failures have signature error messages:
 
@@ -255,9 +259,9 @@ the test expects a route.
 - **Right fix**: wrap the assertion in `EventuallyWithT`. See
   [`../../integration/README.md`](../../integration/README.md).
 
-### NodeStore sync issues
+### Map-request sync issues
 
-Route changes not reflected in the NodeStore snapshot. Symptom: route
+Route changes not reflected in the world snapshot. Symptom: route
 advertisements in logs but no tracking updates in subsequent reads.
 
 The sync point is `State.UpdateNodeFromMapRequest()` in
@@ -275,10 +279,9 @@ connectivity.
 ### Policy evaluation race
 
 Symptom: tests that change policy and immediately assert peer visibility
-fail intermittently. Policy changes trigger async recomputation.
-
-- See recent fixes in `git log -- hscontrol/state/` for examples (e.g.
-  the `PolicyChange` trigger on every Connect/Disconnect).
+fail intermittently. The policy compiles in the commit that stores it, but
+each session renders and sends its new map afterwards, and the client
+applies it later still: assert inside `EventuallyWithT`.
 
 ### SQLite vs PostgreSQL timing differences
 
