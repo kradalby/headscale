@@ -3,6 +3,7 @@ package mapper
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"runtime/pprof"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 )
 
 func TestMapSessionOverlapLimitConcurrent(t *testing.T) {
@@ -157,6 +159,57 @@ func TestOlderInitialMapLeavesNewerStreamsPeers(t *testing.T) {
 			require.Empty(t, quiet, "old stream completion must not subtract newer stream peers")
 		})
 	}
+}
+
+// TestRedeliveredRevisionClearsHistoryAttempts pins the promise
+// hubCore.setLastPeers makes: only an older render is refused, so a
+// delivery of the revision the hub already holds confirms it. A reconnect's
+// first map shares that recorded view, and the unconfirmed views a failed
+// write leaves behind are gone once one delivery lands — otherwise every
+// first map would merge them again, for nothing, and a node that keeps
+// reconnecting folds them into its history until the hub's bound evicts
+// other nodes'.
+func TestRedeliveredRevisionClearsHistoryAttempts(t *testing.T) {
+	cfg, s, ids := streamTestState(t, ownUserOnly)
+
+	h := NewHub()
+	defer h.Close()
+
+	history := func() sentView {
+		t.Helper()
+
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		return h.core.sentPeers[ids[0]]
+	}
+
+	first := NewStream(cfg, h, ids[0], capVer)
+	first.Attach(h.Join(ids[0], func() {}))
+
+	snap := s.Snapshot()
+	_, err := first.Initial(snap)
+	require.NoError(t, err)
+	first.Delivered()
+
+	view := history()
+	require.Equal(t, snap.Rev(), view.rev, "test sanity: the render is the node's history")
+	require.Equal(t, []types.NodeID{ids[0], ids[1]}, view.ids, "test sanity: the delivered view is recorded")
+	require.Empty(t, view.attempts, "a delivery of the revision the hub holds confirms it")
+
+	// A second session of the node first-maps the same revision: it shares
+	// the recorded view rather than merging anything into it.
+	second := NewStream(cfg, h, ids[0], capVer)
+	second.Attach(h.Join(ids[0], func() {}))
+
+	_, previous := h.firstMap(ids[0], second.sess, snap)
+	require.Equal(t, view.ids, previous, "a reconnect shares the recorded view")
+
+	_, err = second.Initial(snap)
+	require.NoError(t, err)
+	second.Delivered()
+
+	require.Empty(t, history().attempts, "a redelivered revision clears the attempts the next reconnect would merge")
 }
 
 func TestNodeDeletedWhileChangesPending(t *testing.T) {
@@ -392,6 +445,444 @@ func TestInvisiblePeerChangeSendsNoFrame(t *testing.T) {
 	require.Empty(t, out)
 }
 
+func TestConnectDisconnectOrdinaryNodeNoRuntimeRecompute(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	_, err := st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	var gen uint64
+
+	for _, online := range []bool{true, false} {
+		before := s.Snapshot()
+		if online {
+			gen = s.Connect(ids[1])
+			require.NotZero(t, gen)
+		} else {
+			require.NoError(t, s.Disconnect(ids[1], gen))
+		}
+
+		after := s.Snapshot()
+		all, wake := Route(before, after, after.Since(before))
+		require.False(t, all, "ordinary connectivity must not fan out to unrelated sessions")
+		require.Contains(t, wake, ids[0])
+
+		out, err := st.Update(after)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Len(t, out[0].PeersChangedPatch, 1)
+		patch := out[0].PeersChangedPatch[0]
+		require.Equal(t, ids[1].NodeID(), patch.NodeID)
+		require.Equal(t, online, *patch.Online)
+
+		if !online {
+			require.NotNil(t, patch.LastSeen)
+		}
+
+		require.Nil(t, out[0].Node)
+		require.Nil(t, out[0].SSHPolicy)
+		require.Nil(t, out[0].PacketFilters)
+		require.Nil(t, out[0].DNSConfig)
+		require.Empty(t, out[0].Peers)
+		require.Empty(t, out[0].PeersChanged)
+	}
+}
+
+func TestConnectDisconnectRelayTargetTriggersRecompute(t *testing.T) {
+	cfg, s, ids := streamTestState(t, `{"grants":[{"src":["*"],"dst":["u1@"],"ip":["*"],"app":{"tailscale.com/cap/relay":[{}]}}]}`)
+	st := NewStream(cfg, NewHub(), ids[2], capVer)
+	_, err := st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	var gen uint64
+
+	for _, online := range []bool{true, false} {
+		before := s.Snapshot()
+		if online {
+			gen = s.Connect(ids[0])
+		} else {
+			require.NoError(t, s.Disconnect(ids[0], gen))
+		}
+
+		after := s.Snapshot()
+		all, wake := Route(before, after, after.Since(before))
+		_, woke := wake[ids[2]]
+		require.True(t, all || woke, "relay change must reach its viewer")
+
+		out, err := st.Update(after)
+		require.NoError(t, err)
+		require.NotEmpty(t, out)
+
+		peer, ok := st.sent.peer(ids[0].NodeID())
+		require.True(t, ok)
+		require.NotNil(t, peer.Online)
+		require.Equal(t, online, *peer.Online, "clients revoke PeerRelay allocation when their relay goes offline")
+		require.True(t, mentions(out, ids[0]), "the online/offline state must reach the client")
+	}
+}
+
+func TestConnectDisconnectSubnetRouterForcesRecompute(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	route := netip.MustParsePrefix("10.0.0.0/24")
+	require.NoError(t, s.UpdateNodeFromMapRequest(ids[1], tailcfg.MapRequest{NodeKey: mustNode(t, s, ids[1]).NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}}))
+	_, err := s.SetApprovedRoutes(ids[1], []netip.Prefix{route})
+	require.NoError(t, err)
+
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	_, err = st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	var gen uint64
+
+	for _, online := range []bool{true, false} {
+		before := s.Snapshot()
+		if online {
+			gen = s.Connect(ids[1])
+		} else {
+			require.NoError(t, s.Disconnect(ids[1], gen))
+		}
+
+		after := s.Snapshot()
+		all, wake := Route(before, after, after.Since(before))
+		_, woke := wake[ids[0]]
+		require.True(t, all || woke)
+
+		out, err := st.Update(after)
+		require.NoError(t, err)
+		require.Len(t, out, 1, "one response carries route transition and online state")
+		require.Nil(t, out[0].DNSConfig)
+		require.Nil(t, out[0].DERPMap)
+		require.Nil(t, out[0].Node)
+		require.Nil(t, out[0].Debug)
+		require.Empty(t, out[0].Peers)
+
+		peer, ok := st.sent.peer(ids[1].NodeID())
+		require.True(t, ok)
+		require.Equal(t, online, *peer.Online)
+		require.Contains(t, peer.AllowedIPs, route, "a sole offline approved router remains the fallback")
+	}
+}
+
+func TestReconnectWhileOnlineAnnouncesNothing(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	route := netip.MustParsePrefix("10.0.0.0/24")
+	require.NoError(t, s.UpdateNodeFromMapRequest(ids[1], tailcfg.MapRequest{NodeKey: mustNode(t, s, ids[1]).NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}}))
+	_, err := s.SetApprovedRoutes(ids[1], []netip.Prefix{route})
+	require.NoError(t, err)
+
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	_, err = st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	check := func(online bool, changed bool) {
+		t.Helper()
+
+		out, err := st.Update(s.Snapshot())
+		require.NoError(t, err)
+
+		if !changed {
+			require.Empty(t, out)
+			return
+		}
+
+		require.Len(t, out, 1)
+
+		peer, ok := st.sent.peer(ids[1].NodeID())
+		require.True(t, ok)
+		require.Equal(t, online, *peer.Online)
+		require.Contains(t, peer.AllowedIPs, route, "a sole offline approved router remains the fallback")
+		require.Nil(t, out[0].DNSConfig)
+		require.Nil(t, out[0].Node)
+		require.Nil(t, out[0].DERPMap)
+	}
+	first := s.Connect(ids[1])
+	require.NotZero(t, first)
+	check(true, true)
+
+	second := s.Connect(ids[1])
+	require.NotZero(t, second)
+	check(true, false)
+	require.NoError(t, s.Disconnect(ids[1], first))
+	check(true, false)
+	require.NoError(t, s.Disconnect(ids[1], second))
+	check(false, true)
+	s.Connect(ids[1])
+	check(true, true)
+}
+
+// requirePeerWireShape is shared by the wire normalization regression cases.
+func requirePeerWireShape(t *testing.T, p *tailcfg.Node) {
+	t.Helper()
+	require.True(t, p.Machine.IsZero())
+	require.False(t, p.MachineAuthorized)
+
+	if !p.Hostinfo.Valid() {
+		return
+	}
+
+	require.Empty(t, p.Hostinfo.RoutableIPs().AsSlice())
+	require.False(t, p.Hostinfo.NetInfo().Valid())
+	require.False(t, p.Hostinfo.Location().Valid())
+}
+
+func TestStreamWireEntriesMatchMain(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	hi := &tailcfg.Hostinfo{Hostname: "node", OS: "linux", DeviceModel: "private", IPNVersion: "private", RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}, RequestTags: []string{"tag:x"}, Services: []tailcfg.Service{{Proto: tailcfg.PeerAPI4, Port: 1}, {Proto: tailcfg.PeerAPIDNS, Port: 2}}, SSH_HostKeys: []string{"", "key"}, NetInfo: &tailcfg.NetInfo{PreferredDERP: 1}}
+	require.NoError(t, s.UpdateNodeFromMapRequest(ids[1], tailcfg.MapRequest{NodeKey: mustNode(t, s, ids[1]).NodeKey(), Hostinfo: hi, Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")}}))
+	s.Connect(ids[1])
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	out, err := st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	self := out[0].Node
+	require.True(t, self.Machine.IsZero())
+	require.True(t, self.MachineAuthorized)
+	require.False(t, self.Expired)
+	require.Zero(t, self.Cap)
+	require.Nil(t, self.Online)
+	require.Nil(t, self.LastSeen)
+
+	for _, p := range out[0].Peers {
+		requirePeerWireShape(t, p)
+	}
+
+	peer, _ := st.sent.peer(ids[1].NodeID())
+	require.Len(t, peer.Hostinfo.Services().AsSlice(), 1)
+	require.Equal(t, []string{"", "key"}, peer.Hostinfo.SSH_HostKeys().AsSlice())
+
+	past := time.Now().Add(-time.Hour)
+	_, err = s.SetNodeExpiry(ids[1], &past)
+	require.NoError(t, err)
+	out, err = st.Update(s.Snapshot())
+	require.NoError(t, err)
+	require.NotEmpty(t, out)
+
+	peer, _ = st.sent.peer(ids[1].NodeID())
+	require.True(t, peer.Expired)
+	require.True(t, *peer.Online)
+	require.Nil(t, peer.LastSeen)
+	require.Empty(t, peer.Endpoints)
+	require.Zero(t, peer.HomeDERP)
+}
+
+func TestTaggedSelfIdentityIsIsolated(t *testing.T) {
+	cfg, s, ids := streamTestState(t, `{"tagOwners":{"tag:x":["u1@"]},"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`)
+	for _, id := range ids[:2] {
+		_, err := s.SetNodeTags(id, []string{"tag:x"})
+		require.NoError(t, err)
+	}
+
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	out, err := st.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	self := out[0].Node
+	require.Equal(t, taggedSelfUserID(ids[0]), self.User)
+	require.NotContains(t, self.CapMap, nodecap.Admin)
+
+	for _, p := range out[0].Peers {
+		require.NotEqual(t, self.User, p.User)
+	}
+
+	profile, ok := st.sent.profile(self.User)
+	require.True(t, ok)
+	require.Equal(t, "n1.headscale.test", profile.LoginName)
+	require.Equal(t, "n1", profile.DisplayName)
+
+	_, err = s.RenameNode(ids[0], "tagged-renamed")
+	require.NoError(t, err)
+	_, err = st.Update(s.Snapshot())
+	require.NoError(t, err)
+
+	profile, ok = st.sent.profile(self.User)
+	require.True(t, ok)
+	require.Equal(t, "tagged-renamed.headscale.test", profile.LoginName)
+	require.Equal(t, "tagged-renamed", profile.DisplayName)
+}
+
+func TestStreamViewerDisableIPv4Toggle(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	route := netip.MustParsePrefix("10.0.0.0/24")
+	require.NoError(t, s.UpdateNodeFromMapRequest(ids[1], tailcfg.MapRequest{NodeKey: mustNode(t, s, ids[1]).NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}}))
+	_, err := s.SetApprovedRoutes(ids[1], []netip.Prefix{route})
+	require.NoError(t, err)
+	s.Connect(ids[1])
+
+	h := NewHub()
+	st := NewStream(cfg, h, ids[0], capVer)
+	other := NewStream(cfg, h, ids[2], capVer)
+	_, err = st.Initial(s.Snapshot())
+	require.NoError(t, err)
+	_, err = other.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	for _, disabled := range []bool{true, false} {
+		policy := `{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`
+		if disabled {
+			policy = `{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],"nodeAttrs":[{"target":["100.64.0.1"],"attr":["disable-ipv4"]}]}`
+		}
+
+		_, err = s.SetPolicy([]byte(policy))
+		require.NoError(t, err)
+		out, err := st.Update(s.Snapshot())
+		require.NoError(t, err)
+		require.NotEmpty(t, out)
+
+		_, err = other.Update(s.Snapshot())
+		require.NoError(t, err)
+
+		for _, id := range ids[1:] {
+			peer, ok := st.sent.peer(id.NodeID())
+			require.True(t, ok)
+
+			has4 := slices.ContainsFunc(peer.Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() })
+			require.Equal(t, !disabled, has4)
+
+			for _, p := range peer.Addresses {
+				require.Contains(t, peer.AllowedIPs, p)
+			}
+		}
+
+		router, _ := st.sent.peer(ids[1].NodeID())
+		require.Contains(t, router.AllowedIPs, route)
+
+		shared, _ := other.sent.peer(ids[1].NodeID())
+		require.True(t, slices.ContainsFunc(shared.Addresses, func(p netip.Prefix) bool { return p.Addr().Is4() }), "viewer overlay must not mutate shared peer")
+	}
+}
+
+func TestOlderInitialPreservesRemovalAfterNewerFailedAttempt(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+
+	h := NewHub()
+	defer h.Close()
+
+	original := NewStream(cfg, h, ids[0], preNetmapRemovalsVer)
+	full, err := original.Initial(s.Snapshot())
+	require.NoError(t, err)
+
+	client := newModelClient(full[0])
+
+	original.Delivered()
+	require.Contains(t, client.deltaPeers, ids[1].NodeID())
+	require.NoError(t, s.DeleteNode(mustNode(t, s, ids[1])))
+	olderSnapshot := s.Snapshot()
+	_, err = s.RenameNode(ids[2], "unrelated-newer-commit")
+	require.NoError(t, err)
+
+	newerSnapshot := s.Snapshot()
+	require.Greater(t, newerSnapshot.Rev(), olderSnapshot.Rev())
+
+	failed := NewStream(cfg, h, ids[0], preNetmapRemovalsVer)
+	attempted, err := failed.Initial(newerSnapshot)
+	require.NoError(t, err)
+	require.Len(t, attempted, 2)
+	require.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, attempted[1].PeersRemoved)
+	client.apply(attempted[0]) // The socket fails before the removal, without Delivered.
+	require.Contains(t, client.deltaPeers, ids[1].NodeID())
+	older := NewStream(cfg, h, ids[0], preNetmapRemovalsVer)
+	retry, err := older.Initial(olderSnapshot)
+	require.NoError(t, err)
+	require.Len(t, retry, 2, "newer failed attempt cannot discard confirmed removal history")
+	require.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, retry[1].PeersRemoved)
+
+	for _, resp := range retry {
+		client.apply(resp)
+	}
+
+	older.Delivered()
+	require.NotContains(t, client.deltaPeers, ids[1].NodeID())
+
+	update, err := older.Update(newerSnapshot)
+	require.NoError(t, err)
+
+	for _, resp := range update {
+		client.apply(resp)
+	}
+
+	fresh, err := NewStream(cfg, NewHub(), ids[0], preNetmapRemovalsVer).Initial(newerSnapshot)
+	require.NoError(t, err)
+	require.Equal(t, peerSet(fresh[0]), client.deltaPeers)
+	require.Empty(t, client.sameAs(newModelClient(fresh[0])))
+}
+
+func TestHubBelongsToOneWorldAcrossReconstruction(t *testing.T) {
+	cfg, original, ids := streamTestState(t, "")
+
+	oldHub := NewHub()
+	defer oldHub.Close()
+
+	for i := range 8 {
+		_, err := original.RenameNode(ids[0], fmt.Sprintf("older-world-%d", i))
+		require.NoError(t, err)
+	}
+
+	oldHub.Watch(original)
+	oldHub.Watch(original) // Repeated attachment cannot start duplicate watchers.
+	oldHub.mu.Lock()
+	observed := oldHub.latest
+	oldHub.mu.Unlock()
+	require.True(t, observed.SameWorld(original.Snapshot()))
+	require.Equal(t, original.Snapshot().Rev(), observed.Rev(), "Watch must observe its initial snapshot before any event")
+	_, err := NewStream(cfg, oldHub, ids[0], capVer).Initial(original.Snapshot())
+	require.NoError(t, err)
+	reloadedCfg, reloaded, reloadedIDs := streamTestState(t, "")
+	require.Greater(t, observed.Rev(), reloaded.Snapshot().Rev(), "reconstructed world's local revision starts lower")
+	require.PanicsWithValue(t, hubWorldMismatch, func() { oldHub.Watch(reloaded) })
+	require.PanicsWithValue(t, hubWorldMismatch, func() { _, _ = NewStream(reloadedCfg, oldHub, reloadedIDs[0], capVer).Initial(reloaded.Snapshot()) })
+	require.PanicsWithValue(t, hubWorldMismatch, func() { oldHub.observe(reloaded.Snapshot()) })
+
+	freshHub := NewHub()
+	defer freshHub.Close()
+
+	freshHub.Watch(reloaded)
+	out, err := NewStream(reloadedCfg, freshHub, reloadedIDs[0], capVer).Initial(reloaded.Snapshot())
+	require.NoError(t, err)
+	require.Equal(t, "n1.headscale.test.", out[0].Node.Name)
+	require.Equal(t, mustNode(t, reloaded, reloadedIDs[0]).NodeKey(), out[0].Node.Key)
+}
+
+func TestScale1000AllToAllGraphMaps(t *testing.T) {
+	const count = 1000
+
+	s, streams := scalingTailnet(t, count, "allow-all")
+	for _, st := range streams {
+		peers := 0
+
+		for id := range st.sent.allPeers() {
+			require.NotEqual(t, st.nodeID.NodeID(), id)
+
+			peers++
+		}
+
+		require.Equal(t, count-1, peers, "every initial graph map contains every other node")
+	}
+
+	target := streams[count/2].nodeID
+	before := s.Snapshot()
+	require.NotZero(t, s.Connect(target))
+	after := s.Snapshot()
+	all, wake := Route(before, after, after.Since(before))
+	require.True(t, all || len(wake) == count, "online update must reach every viewer in this class")
+
+	for _, st := range streams {
+		out, err := st.Update(after)
+		require.NoError(t, err)
+
+		if st.nodeID == target {
+			require.Empty(t, out, "self online metadata is omitted")
+			continue
+		}
+
+		require.Len(t, out, 1)
+		require.Len(t, out[0].PeersChangedPatch, 1)
+		require.Equal(t, target.NodeID(), out[0].PeersChangedPatch[0].NodeID)
+		require.True(t, *out[0].PeersChangedPatch[0].Online)
+		require.Nil(t, out[0].Node)
+		require.Nil(t, out[0].DNSConfig)
+	}
+}
+
 // stopAtTB is the test object of a setup that [stopEach] stops: it keeps
 // the cleanups to run them itself as the test's end would, and records each
 // failure the setup reports.
@@ -402,8 +893,7 @@ type stopAtTB struct {
 	failure  []string
 }
 
-func (s *stopAtTB) Helper() {}
-
+func (s *stopAtTB) Helper()          {}
 func (s *stopAtTB) Cleanup(f func()) { s.cleanups = append(s.cleanups, f) }
 
 func (s *stopAtTB) Errorf(format string, args ...any) {
@@ -501,6 +991,19 @@ func stopEach(t *testing.T, setup func(tb testing.TB, before func(part string)))
 	}
 
 	return fmt.Errorf("%w within %d parts", errSetupNeverDone, stopMarks)
+}
+
+func TestStreamFixtureStoppedHalfWay(t *testing.T) {
+	made := map[string]bool{}
+
+	require.NoError(t, stopEach(t, func(tb testing.TB, before func(string)) {
+		tb.Helper()
+		streamTestStateAt(tb, ownUserOnly, func(part string) {
+			made[part] = true
+			before(part)
+		})
+	}))
+	require.Equal(t, map[string]bool{"database": true, "populate": true, "state": true, "world": true}, made)
 }
 
 // TestStopEachReportsTheSetup: a setup that fails for a reason of its own,
