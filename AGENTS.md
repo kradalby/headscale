@@ -11,6 +11,7 @@ what the code cannot tell you. Directories with their own rules carry a nested
 nix develop                  # pinned toolchain (Go, golangci-lint, prek)
 make dev                     # fmt + lint + test + build
 make test                    # CGO_ENABLED=1 go test -race ./...
+make test-options CAPABILITY_SOURCES=false FILTER_CHUNKS=true   # either policy option off
 make fmt                     # format Go, docs, Nix and config files
 make lint                    # golangci-lint
 make generate                # go generate ./... + API clients in gen/
@@ -37,6 +38,9 @@ zizmor, `golangci-lint --new-from-rev=HEAD~1`, vendor hash). Never skip them
   `node.IsTagged()` (`hscontrol/types/node.go`) is authoritative: a tagged node
   has no `UserID`; who registered a node is `CreatedByUserID`, which says
   nothing of its owner.
+  `node.IsTagged()` (`hscontrol/types/node.go`) is authoritative. `State`
+  clears `UserID` when a node becomes tagged, and who created it is its auth
+  key's `UserID`; fixtures and hand-built nodes can still carry both.
 
   ```go
   if node.UserID().Valid() { /* assume user-owned */ }       // WRONG
@@ -48,8 +52,25 @@ zizmor, `golangci-lint --new-from-rev=HEAD~1`, vendor hash). Never skip them
   `validateNodeOwnership()` (`hscontrol/state/tags.go`).
 
 - **Cross-subsystem work goes through `State`** (`hscontrol/state/state.go`),
-  not the database directly. `NodeStore` writes rebuild a full snapshot;
-  measure before changing hot-path code.
+  not the database directly. The world (`hscontrol/state/world.go`) is a
+  `graph.Graph`: nodes, users, policy source, DERP map and DNS view are inputs,
+  everything served is derived, and every read takes one immutable `Snapshot`.
+  Node writes go through `world.update`.
+
+- **Cost follows what changed, not tailnet size.** A commit and the sessions
+  it wakes are the hot path. Measure before changing `world.go`, `mapper/` or
+  the policy pipeline: `BenchmarkScalingWrites`, `BenchmarkFirstMapShapes` and
+  `BenchmarkFirstMap` (`hscontrol/mapper`), `BenchmarkWorldEndpointWrite`
+  (`hscontrol/state`).
+
+- **Packet filters, peers, routes and via never come from the policy
+  compile.** They are derived cells; the compile serves SSH, node attributes,
+  tag owners, auto-approvers and DERP.
+
+- **`hscontrol/policy/v2/fallback.go` alone decides** whether a source goes as
+  a capability or as addresses, and how a session is sent its filter. Its
+  `TODO(capsrc/<reason>)` lines are matched byte-exact by
+  `TestFallbackReasonsComplete`: do not reword them.
 
 - **`hscontrol/policy/v2` is the only policy implementation.**
   `hscontrol/policy/policy.go` is thin wrappers.
@@ -110,6 +131,20 @@ zizmor, `golangci-lint --new-from-rev=HEAD~1`, vendor hash). Never skip them
 - `.github/workflows/soak.yml` runs every property and fuzz target nightly
   with a long budget, found by name alone: call a property `TestRapid*`,
   and nothing but a property.
+- Property tests (`hscontrol/policy/policymodel`, `*_property_test.go`) hold
+  filters, peers, routes, change routing and delivery to a reference. Read
+  `hscontrol/policy/policymodel/README.md` before changing them or when one
+  fails. A failing seed is never fixed by widening a tolerance.
+- `policy.capability_sources` and `policy.filter_chunks` are on in test
+  binaries unless `HEADSCALE_TEST_CAPABILITY_SOURCES` or
+  `HEADSCALE_TEST_FILTER_CHUNKS` is `false`. A test that needs a mode pins it:
+  on through its configuration or the switch, off only through the switch
+  (`t.Setenv`, so not in a parallel test). Docker runs take
+  `HEADSCALE_INTEGRATION_CAPABILITY_SOURCES` and
+  `HEADSCALE_INTEGRATION_FILTER_CHUNKS`.
+- `HEADSCALE_DEBUG_POLICY_AUDIT=1` (on in integration tests) holds everything
+  served to a policy compiled from scratch; a mismatch fails the test. With it,
+  the mapper package needs a `-timeout` well past 10 minutes.
 
 ## Public contract
 
@@ -124,3 +159,5 @@ region, `HEADSCALE_DEBUG_INSECURE_TLS_LISTEN_ADDR`, the CLI commands
 Go style: `package: imperative description`, e.g.
 `state: fix policy change race in UpdateNodeFromMapRequest`. Not Conventional
 Commits.
+
+Integrate branches by rebase only (`gh pr merge --rebase`); no merge commits.

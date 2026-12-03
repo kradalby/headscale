@@ -1,5 +1,42 @@
 # CHANGELOG
 
+## Unreleased
+
+### Upgrade notes
+
+- **Policy memberships are visible to peers by default.** Clients can read their own and visible peers' source memberships and `autogroup:self` owner IDs in `tailscale debug netmap`. Set `policy.capability_sources: false` to keep these off the wire. [Policy reference](docs/ref/policy.md#what-peers-can-read)
+- **ICMP can bypass destination rules when a node starts advertising routes or becomes an app connector.** This lasts until the client installs its address filter and can persist if Headscale is unreachable or rejects the update. Set `policy.capability_sources: false` before restarting to avoid it. [Policy reference](docs/ref/policy.md#icmp-window-when-a-node-starts-announcing-routes)
+- Remove capabilities under `https://headscale.net/cap/src/` from `nodeAttrs` and app grants. Stored policies using this prefix stop startup in either mode.
+- Remove `tuning.batcher_workers` and `tuning.node_mapsession_buffered_chan_size` from your config. Both stop startup.
+- Raw map readers must handle source capabilities in filters and `CapMap`, and named chunks in `PacketFilters`. At startup, set `policy.capability_sources: false` for address rules and `policy.filter_chunks: false` for the whole filter under `"base"`. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+- Replace `headscale_nodestore_*` and `headscale_mapper_changes_dropped_total` in dashboards. [Metrics reference](docs/ref/debug.md#checking-control-plane-progress)
+
+### Map updates
+
+Headscale builds maps from one consistent view and scopes wakeups to affected sessions. Slow clients catch up to the latest state. [#37](https://github.com/kradalby/headscale/pull/37)
+
+### Packet filters
+
+Supported clients match source identities by capability and receive only changed filter chunks. Membership changes travel with peer updates. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+
+### Subnet routing
+
+Grants with different `via` tag sets elect routers independently for each subnet. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
+
+### Changes
+
+- Streaming map requests are read-only. Non-streaming reports apply endpoint changes and removals, including STUN-only changes.
+- Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
+- Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)
+- File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
+- Fix concurrent registration deadlock and reject writes and logouts from replaced node keys.
+- Reject expiry writes after node deletion and persist node reports retried after a failed write.
+- Read the HTTPS certificates setting from live DNS in API v2.
+- Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
+- Skip database file locking for in-memory SQLite.
+- Embedded nodes reauthenticate when sent a login URL, even with a cached map.
+- Integration artifacts omit per-client status dumps.
+
 ## 0.30.0 (202x-xx-xx)
 
 **Minimum supported Tailscale client version: v1.86.0**
