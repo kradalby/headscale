@@ -918,6 +918,10 @@ func TestGenerateMapResponseDebugOnlyOnFullMaps(t *testing.T) {
 	}
 }
 
+// TestCertDomains pins the name sent in DNSConfig.CertDomains: the
+// client only runs `tailscale cert` for a name it finds there exactly,
+// compared against its own MagicDNS name without the trailing dot.
+
 func TestCertDomains(t *testing.T) {
 	enabled := types.DNSConfig{Certificates: types.CertificatesConfig{Enabled: true}}
 
@@ -1419,6 +1423,126 @@ func profilesForFixture(self types.NodeView, peers views.Slice[types.NodeView]) 
 	return out
 }
 
+// These rows retain the upstream builder event matrix through real snapshot
+// edits; full refreshes are new streams, and live streams send wire deltas.
+func TestGenerateMapResponseDebugEventMatrix(t *testing.T) {
+	for _, logTail := range []bool{false, true} {
+		for _, event := range []string{"full_update", "full_self", "user_removed", "self_update", "self_node_added", "policy_change", "derp_map", "dns_config", "peer_added", "peer_online"} {
+			t.Run(fmt.Sprintf("logtail=%t/%s", logTail, event), func(t *testing.T) {
+				cfg, s, ids := streamTestState(t, "", func(c *types.Config) { c.LogTail.Enabled = logTail })
+
+				h := NewHub()
+				defer h.Close()
+
+				st := NewStream(cfg, h, ids[0], capVer)
+				_, err := st.Initial(s.Snapshot())
+				require.NoError(t, err)
+
+				full := event == "full_update" || event == "full_self" || event == "user_removed"
+				switch event {
+				case "user_removed":
+					owner := mustNode(t, s, ids[2]).User().ID()
+					require.NoError(t, s.DeleteNode(mustNode(t, s, ids[2])))
+					require.NoError(t, s.DeleteUser(types.UserID(owner)))
+				case "self_update", "self_node_added":
+					_, err = s.RenameNode(ids[0], "self-event")
+					require.NoError(t, err)
+				case "policy_change":
+					_, err = s.SetPolicy([]byte(ownUserOnly))
+					require.NoError(t, err)
+				case "derp_map":
+					s.SetDERPMap(&tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{1: {RegionID: 1}}})
+				case "dns_config":
+					s.SetExtraRecords([]tailcfg.DNSRecord{{Name: "service.headscale.test", Type: "A", Value: "100.64.0.99"}})
+				case "peer_added":
+					u := s.CreateUserForTest("new-owner")
+					n := s.CreateRegisteredNodeForTest(u, "new-peer")
+					n.User = u
+					s.PutNodeInStoreForTest(*n)
+				case "peer_online":
+					s.Connect(ids[1])
+				}
+
+				var out []*tailcfg.MapResponse
+				if full {
+					out, err = NewStream(cfg, h, ids[0], capVer).Initial(s.Snapshot())
+				} else {
+					out, err = st.Update(s.Snapshot())
+				}
+
+				require.NoError(t, err)
+				require.NotEmpty(t, out, "real event must reach the stream")
+
+				for _, resp := range out {
+					if full && resp.Node != nil && !logTail {
+						require.Equal(t, &tailcfg.Debug{DisableLogTail: true}, resp.Debug)
+					} else {
+						require.Nil(t, resp.Debug)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMapResponseNeverContainsSelfAsPeerEventMatrix(t *testing.T) {
+	for _, shape := range policyShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			cfg, s, ids := streamTestState(t, shape.policy)
+
+			var streams []*Stream
+
+			for _, id := range ids {
+				st := NewStream(cfg, NewHub(), id, capVer)
+				out, err := st.Initial(s.Snapshot())
+				require.NoError(t, err)
+
+				for _, resp := range out {
+					assertSelfNotAPeer(t, id, resp, "full self/full update")
+				}
+
+				streams = append(streams, st)
+			}
+
+			generations := map[types.NodeID]uint64{}
+
+			for _, event := range []string{"self added", "self online", "self offline", "reconnect", "all peers changed", "policy change"} {
+				t.Run(event, func(t *testing.T) {
+					for _, id := range ids {
+						switch event {
+						case "self added":
+							_, err := s.RenameNode(id, fmt.Sprintf("renamed-%d", id))
+							require.NoError(t, err)
+						case "self online", "reconnect":
+							generations[id] = s.Connect(id)
+						case "self offline":
+							require.NoError(t, s.Disconnect(id, generations[id]))
+						case "all peers changed":
+							n := mustNode(t, s, id).AsStruct()
+							n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")}
+							s.PutNodeInStoreForTest(*n)
+						}
+					}
+
+					if event == "policy change" {
+						_, err := s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`))
+						require.NoError(t, err)
+					}
+
+					for i, st := range streams {
+						out, err := st.Update(s.Snapshot())
+						require.NoError(t, err)
+
+						for _, resp := range out {
+							assertSelfNotAPeer(t, ids[i], resp, event)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestBuildFromChangeFiltersPeerPatchesByVisibility(t *testing.T) {
 	cfg, s, ids := streamTestState(t, ownUserOnly)
 	st := NewStream(cfg, NewHub(), ids[0], capVer)
@@ -1627,4 +1751,52 @@ func TestBuildTailPeersCapMapsReference(t *testing.T) {
 			require.Equal(t, want, again[0].Peers)
 		})
 	}
+}
+
+func TestInvalidPeerExpiryUpdateKeepsValidPeerUpdates(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	_, err := st.Initial(s.Snapshot())
+	require.NoError(t, err)
+	bad := mustNode(t, s, ids[1]).AsStruct()
+	latest := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+	bad.Expiry = new(latest.Add(time.Second))
+	s.PutNodeInStoreForTest(*bad)
+	good := mustNode(t, s, ids[2]).AsStruct()
+	good.Expiry = &latest
+	good.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:1234")}
+	s.PutNodeInStoreForTest(*good)
+	out, err := st.Update(s.Snapshot())
+	require.NoError(t, err)
+	require.NotEmpty(t, out)
+	require.True(t, mentions(out, ids[2]), "valid peer's update must survive a corrupt sibling expiry")
+
+	removed := false
+
+	for _, resp := range out {
+		encoded, err := Marshal(resp)
+		require.NoError(t, err)
+
+		var decoded tailcfg.MapResponse
+		require.NoError(t, json.Unmarshal(encoded, &decoded))
+
+		if slices.Contains(decoded.PeersRemoved, ids[1].NodeID()) {
+			removed = true
+		}
+
+		for _, p := range append(decoded.Peers, decoded.PeersChanged...) {
+			require.NotEqual(t, ids[1].NodeID(), p.ID)
+		}
+
+		for _, p := range decoded.PeersChangedPatch {
+			require.NotEqual(t, ids[1].NodeID(), p.NodeID)
+		}
+	}
+
+	require.True(t, removed, "previously visible corrupt peer must leave client state")
+
+	valid, ok := st.sent.peer(ids[2].NodeID())
+	require.True(t, ok)
+	require.Equal(t, latest, valid.KeyExpiry)
+	require.Equal(t, []netip.AddrPort(good.Endpoints), valid.Endpoints)
 }
