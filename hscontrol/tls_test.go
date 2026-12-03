@@ -286,6 +286,9 @@ func TestACMETLSSettings(t *testing.T) {
 
 				conn, err := d.DialContext(t.Context(), "tcp", string(h.cfg.Addr))
 				if assert.NoError(c, err) {
+					state := conn.(*tls.Conn).ConnectionState() //nolint:forcetypeassert // tls dialer
+					assertPostQuantumReady(c, state)
+
 					_ = conn.Close()
 				}
 			}, 30*time.Second, 200*time.Millisecond, "headscale should serve a certificate from the ACME CA")
@@ -391,8 +394,33 @@ func testKeypair(t *testing.T, notBefore, notAfter time.Time) ([]byte, []byte, [
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
+// assertPostQuantumReady holds a connection to what headscale can offer
+// before CAs sign ML-DSA: a hybrid ML-KEM key exchange, and no 256-bit
+// curve in the certificate.
+func assertPostQuantumReady(t assert.TestingT, state tls.ConnectionState) {
+	assert.Equal(t, tls.X25519MLKEM768, state.CurveID, "key exchange")
+
+	if pub, ok := state.PeerCertificates[0].PublicKey.(*ecdsa.PublicKey); ok {
+		assert.GreaterOrEqual(t, pub.Curve.Params().BitSize, 384, "certificate key")
+	}
+}
+
+func TestSelfSignedTLSPostQuantumReady(t *testing.T) {
+	cfg, err := selfSignedTLSConfig()
+	require.NoError(t, err)
+
+	assertPostQuantumReady(t, servedState(t, cfg, "headscale"))
+}
+
 // servedCertificate returns the certificate a new connection gets.
 func servedCertificate(t *testing.T, cfg *tls.Config, serverName string) []byte {
+	t.Helper()
+
+	return servedState(t, cfg, serverName).PeerCertificates[0].Raw
+}
+
+// servedState returns the state of a new connection.
+func servedState(t *testing.T, cfg *tls.Config, serverName string) tls.ConnectionState {
 	t.Helper()
 
 	clientEnd, serverEnd := net.Pipe()
@@ -405,7 +433,7 @@ func servedCertificate(t *testing.T, cfg *tls.Config, serverName string) []byte 
 	client := tls.Client(clientEnd, &tls.Config{ServerName: serverName, InsecureSkipVerify: true}) //nolint:gosec // reads the served certificate, trusts nothing
 	require.NoError(t, client.HandshakeContext(t.Context()))
 
-	return client.ConnectionState().PeerCertificates[0].Raw
+	return client.ConnectionState()
 }
 
 func TestStaticTLSReload(t *testing.T) {

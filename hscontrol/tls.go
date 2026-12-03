@@ -134,7 +134,10 @@ func (h *Headscale) acmeTLSSettings(ctx context.Context) (*tlsBundle, error) {
 	})
 	magic = certmagic.New(cache, certmagic.Config{
 		Storage: &certmagic.FileStorage{Path: h.cfg.AbsPath(acmeCfg.CacheDir)},
-		Logger:  logger,
+		// 256-bit curves are outside CNSA; P-384 is the strongest key public
+		// CAs issue for until they sign ML-DSA.
+		KeySource: certmagic.StandardKeyGenerator{KeyType: certmagic.P384},
+		Logger:    logger,
 	})
 
 	bundle := &tlsBundle{
@@ -268,7 +271,7 @@ func (h *Headscale) getTLSSettings(ctx context.Context) (*tlsBundle, error) {
 // dialer, which authenticates the server itself), so the subject and validity
 // are arbitrary.
 func selfSignedTLSConfig() (*tls.Config, error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
