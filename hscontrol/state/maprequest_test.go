@@ -20,6 +20,146 @@ import (
 	"tailscale.com/types/views"
 )
 
+func TestMapRequestChecksNodeKeyInsideWriter(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	node, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+
+	before := s.Snapshot()
+	rowUpdates := countNodeRowUpdates(t, s)
+	newKey := key.NewNode().Public()
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+
+	var wg sync.WaitGroup
+
+	t.Cleanup(func() { unblock(); wg.Wait() })
+	wg.Go(func() {
+		s.world.UpdateNode(id, func(n *types.Node) {
+			close(entered)
+			<-release
+
+			n.NodeKey = newKey
+		})
+	})
+	<-entered
+
+	result := make(chan error, 1)
+
+	wg.Go(func() {
+		result <- s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+			NodeKey: node.NodeKey(), DiscoKey: key.NewDisco().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "stale"},
+		})
+	})
+	require.Eventually(t, func() bool {
+		s.world.writeMu.Lock()
+		defer s.world.writeMu.Unlock()
+
+		return len(s.world.writes) == 1
+	}, 5*time.Second, time.Millisecond, "map request must queue before the key change commits")
+	unblock()
+	wg.Wait()
+	require.ErrorIs(t, <-result, ErrNodeKeyChanged)
+
+	expected := node.AsStruct()
+	expected.NodeKey = newKey
+	live, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+	assert.Equal(t, expected, live.AsStruct())
+	assert.Equal(t, before.Rev()+1, s.Snapshot().Rev(), "only the key change may publish")
+	assert.Zero(t, rowUpdates.Load())
+
+	// A zero key is not a trusted internal bypass.
+	require.ErrorIs(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{}), ErrNodeKeyChanged)
+	assert.Equal(t, before.Rev()+1, s.Snapshot().Rev())
+	assert.Zero(t, rowUpdates.Load())
+}
+
+func TestMapRequestDeletedInSameBatch(t *testing.T) {
+	for _, substantive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("substantive=%v", substantive), func(t *testing.T) {
+			_, s, id := persistTestSetup(t)
+			t.Cleanup(func() { _ = s.Close() })
+
+			node, ok := s.GetNodeByID(id)
+			require.True(t, ok)
+
+			req := tailcfg.MapRequest{NodeKey: node.NodeKey(), DiscoKey: node.DiscoKey()}
+			if substantive {
+				req.Hostinfo = &tailcfg.Hostinfo{Hostname: "changed"}
+			}
+
+			rowUpdates := countNodeRowUpdates(t, s)
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+
+			var wg sync.WaitGroup
+
+			t.Cleanup(func() { unblock(); wg.Wait() })
+			wg.Go(func() {
+				s.world.update(func(*nodeEdit) { close(entered); <-release })
+			})
+			<-entered
+
+			result := make(chan error, 1)
+
+			wg.Go(func() { result <- s.UpdateNodeFromMapRequest(id, req) })
+
+			queued := func(count int) bool {
+				s.world.writeMu.Lock()
+				defer s.world.writeMu.Unlock()
+
+				return len(s.world.writes) == count
+			}
+
+			require.Eventually(t, func() bool { return queued(1) }, 5*time.Second, time.Millisecond)
+			wg.Go(func() { s.world.DeleteNode(id) })
+			require.Eventually(t, func() bool { return queued(2) }, 5*time.Second, time.Millisecond)
+			unblock()
+			wg.Wait()
+			require.ErrorIs(t, <-result, ErrNodeNotInNodeStore)
+
+			_, ok = s.GetNodeByID(id)
+			require.False(t, ok)
+			require.Zero(t, rowUpdates.Load())
+		})
+	}
+}
+
+// TestVanishedRowSurfacesInPersists pins that a persist against a deleted
+// row reports the row gone instead of silent success. The lifetime deletes
+// drop the row first and the world node a beat later; a map-request persist
+// or an expiry landing in that window writes zero rows, and the database is
+// the source of truth — callers must see ErrNodeNotInNodeStore, not a no-op
+// reported as success.
+func TestVanishedRowSurfacesInPersists(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	node, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+
+	// The window between the row delete and the world delete, as the
+	// lifetime deletes leave it: row gone, memory still has the node.
+	require.NoError(t, s.db.DeleteNode(node.AsStruct()))
+
+	err := s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+		NodeKey:  node.NodeKey(),
+		DiscoKey: key.NewDisco().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "vanished"},
+	})
+	require.ErrorIs(t, err, ErrNodeNotInNodeStore, "a persist that wrote zero rows is not a success")
+
+	_, err = s.SetNodeExpiry(id, new(time.Now().Add(time.Hour)))
+	require.ErrorIs(t, err, ErrNodeNotInNodeStore, "an expiry that wrote zero rows is not a success")
+
+	// Manual cleanup: the row is already gone, drop the world node too.
+	s.world.DeleteNode(id)
+}
+
 func TestMapRequestOwnsRequestData(t *testing.T) {
 	_, s, nodeID := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
@@ -244,6 +384,75 @@ func TestNoOpMapRequestSkipsPersist(t *testing.T) {
 		nodeUpdateCount.Load())
 }
 
+// TestNoOpMapRequestOnlyStampsLastSeen ensures an identical, no-op MapRequest
+// changes nothing but LastSeen: it keeps the stored Hostinfo and neither
+// recompiles the policy nor moves peers or primaries.
+func TestNoOpMapRequestOnlyStampsLastSeen(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	nv, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok, "node should exist")
+
+	stored := nv.AsStruct()
+
+	req := func() tailcfg.MapRequest {
+		return tailcfg.MapRequest{
+			Version:  tailcfg.CurrentCapabilityVersion,
+			NodeKey:  stored.NodeKey,
+			DiscoKey: stored.DiscoKey,
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: stored.Hostname,
+				NetInfo:  &tailcfg.NetInfo{PreferredDERP: 1},
+			},
+		}
+	}
+
+	// First request establishes the Hostinfo/DERP state.
+	err := s.UpdateNodeFromMapRequest(nodeID, req())
+	require.NoError(t, err)
+
+	beforeSeen := mustLastSeen(t, s, nodeID)
+	before := s.Snapshot()
+	beforeNode, _ := before.GetNode(nodeID)
+
+	// Second request is value-identical: a no-op.
+	err = s.UpdateNodeFromMapRequest(nodeID, req())
+	require.NoError(t, err)
+
+	after := s.Snapshot()
+	afterNode, _ := after.GetNode(nodeID)
+	require.True(t, beforeNode.Hostinfo().Equal(afterNode.Hostinfo()), "no-op request must keep the stored Hostinfo")
+	require.Equal(t, before.PolicyRev(), after.PolicyRev(), "no-op request must not recompile the policy")
+	require.Equal(t, before.PeersRev(), after.PeersRev(), "no-op request must not move peers")
+	require.Equal(t, before.PrimariesRev(), after.PrimariesRev(), "no-op request must not move primaries")
+
+	require.True(t, mustLastSeen(t, s, nodeID).After(beforeSeen),
+		"no-op request must still stamp LastSeen in memory")
+
+	// Peers read the version as Cap, so a client upgrade resends the node.
+	upgraded := req()
+	upgraded.Version++
+
+	err = s.UpdateNodeFromMapRequest(nodeID, upgraded)
+	require.NoError(t, err)
+
+	upgradedNode, _ := s.Snapshot().GetNode(nodeID)
+	require.Equal(t, upgraded.Version, upgradedNode.CapVer())
+
+	// An offline node renders LastSeen, which every request stamps: leave
+	// it out, so only the version tells the renders apart.
+	rendered := func(n types.NodeView) types.NodeView {
+		c := n.AsStruct()
+		c.LastSeen = nil
+
+		return c.View()
+	}
+
+	require.True(t, rendered(beforeNode).SameRender(rendered(afterNode)), "a repeated capability version must stay quiet")
+	require.False(t, rendered(afterNode).SameRender(rendered(upgradedNode)), "a new capability version must reach peers")
+}
+
 // TestFirstEndpointsReachPeersEvenWhenSTUNOnly pins that the first endpoint
 // set a node announces is stored and persisted even when it is STUN-only.
 // Peers render the node from memory, so an endpoint not stored leaves them
@@ -276,6 +485,59 @@ func TestFirstEndpointsReachPeersEvenWhenSTUNOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []netip.AddrPort{stun}, row.Endpoints.List(),
 		"a node's first endpoints must be persisted")
+}
+
+// TestMapRequestDERPLatencyJitterIsNoChange pins the wiring between
+// [State.UpdateNodeFromMapRequest] and the Hostinfo comparison: DERP latency
+// is transport diagnostics that no peer reads, so jitter must neither
+// replace the stored Hostinfo, which every map stream would then re-render,
+// nor be persisted. hostinfoEqual covers the comparison itself; this covers
+// the path.
+func TestMapRequestDERPLatencyJitterIsNoChange(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	nv, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok, "node should exist")
+
+	stored := nv.AsStruct()
+
+	hi := func(latency float64) *tailcfg.Hostinfo {
+		return &tailcfg.Hostinfo{
+			Hostname: stored.Hostname,
+			NetInfo: &tailcfg.NetInfo{
+				PreferredDERP: 1,
+				DERPLatency:   map[string]float64{"1-v4": latency},
+			},
+		}
+	}
+
+	// Establish the Hostinfo, DERP region and a first latency sample.
+	err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		NodeKey:  stored.NodeKey,
+		DiscoKey: stored.DiscoKey,
+		Hostinfo: hi(0.010),
+	})
+	require.NoError(t, err)
+
+	rowUpdates := countNodeRowUpdates(t, s)
+
+	// Only the latency sample moves.
+	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		NodeKey:  stored.NodeKey,
+		DiscoKey: stored.DiscoKey,
+		Hostinfo: hi(0.025),
+	})
+	require.NoError(t, err)
+
+	after, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	require.Equal(t, 1, int(after.Hostinfo().NetInfo().PreferredDERP()),
+		"the DERP region must survive a latency-only request")
+
+	latency, _ := after.Hostinfo().NetInfo().DERPLatency().GetOk("1-v4")
+	require.InDelta(t, 0.010, latency, 1e-9, "latency jitter must not replace the stored Hostinfo")
+	require.Zero(t, rowUpdates.Load(), "latency jitter must not be persisted")
 }
 
 // TestMapRequestOmittedNetInfoIsNoChange pins that a MapRequest carrying
@@ -343,6 +605,60 @@ func TestMapRequestOmittedNetInfoIsNoChange(t *testing.T) {
 		"omitted NetInfo must not replace the stored Hostinfo")
 	require.Equal(t, tailcfg.DERPRegionID(1), hostinfoDERP(after.AsStruct().Hostinfo),
 		"stored NetInfo must survive a request that omits it")
+}
+
+// TestMapRequestDERPClearToZeroIsStoredAndPersisted pins that a node reporting
+// PreferredDERP 0 has its home region cleared. tailcfg.PeerChange.DERPRegion
+// zero means "unchanged" on the wire, so the clear is invisible to the peer
+// change and has to be detected on its own.
+func TestMapRequestDERPClearToZeroIsStoredAndPersisted(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var nodeUpdateCount atomic.Int64
+
+	gdb := s.DB().DB
+	cbName := "derp_clear_count_node_updates"
+	err := gdb.Callback().Update().After("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "nodes" {
+			nodeUpdateCount.Add(1)
+		}
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gdb.Callback().Update().Remove(cbName) })
+
+	nv, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+
+	stored := nv.AsStruct()
+
+	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		NodeKey:  stored.NodeKey,
+		DiscoKey: stored.DiscoKey,
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: stored.Hostname,
+			NetInfo:  &tailcfg.NetInfo{PreferredDERP: 1},
+		},
+	})
+	require.NoError(t, err)
+
+	nodeUpdateCount.Store(0)
+
+	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		NodeKey:  stored.NodeKey,
+		DiscoKey: stored.DiscoKey,
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname: stored.Hostname,
+			NetInfo:  &tailcfg.NetInfo{PreferredDERP: 0},
+		},
+	})
+	require.NoError(t, err)
+
+	after, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	require.Equal(t, tailcfg.DERPRegionID(0), hostinfoDERP(after.AsStruct().Hostinfo),
+		"clearing PreferredDERP must be stored")
+	require.Positive(t, nodeUpdateCount.Load(), "clearing PreferredDERP must be persisted")
 }
 
 // TestMapRequestDERPOnlyChangeKeepsGivenName pins that a request changing only
@@ -481,6 +797,69 @@ func TestConcurrentMapRequestDERPUsesPersistedState(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestMapRequestPeerInvisibleHostinfoChangeIsStored pins that a Hostinfo
+// field no peer reads is still stored and persisted: the node itself and the
+// admin API read it.
+func TestMapRequestPeerInvisibleHostinfoChangeIsStored(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var nodeUpdateCount atomic.Int64
+
+	gdb := s.DB().DB
+	cbName := "peer_invisible_count_node_updates"
+	err := gdb.Callback().Update().After("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "nodes" {
+			nodeUpdateCount.Add(1)
+		}
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gdb.Callback().Update().Remove(cbName) })
+
+	nv, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+
+	stored := nv.AsStruct()
+
+	req := func(model string) tailcfg.MapRequest {
+		return tailcfg.MapRequest{
+			NodeKey:  stored.NodeKey,
+			DiscoKey: stored.DiscoKey,
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname:    stored.Hostname,
+				OS:          "linux",
+				DeviceModel: model,
+				NetInfo:     &tailcfg.NetInfo{PreferredDERP: 1},
+			},
+		}
+	}
+
+	err = s.UpdateNodeFromMapRequest(nodeID, req("a"))
+	require.NoError(t, err)
+
+	nodeUpdateCount.Store(0)
+
+	err = s.UpdateNodeFromMapRequest(nodeID, req("b"))
+	require.NoError(t, err)
+	require.Positive(t, nodeUpdateCount.Load(), "the new DeviceModel must be persisted")
+
+	after, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	require.Equal(t, "b", after.Hostinfo().DeviceModel(), "the new DeviceModel must be stored")
+}
+
+func mustLastSeen(t *testing.T, s *State, id types.NodeID) time.Time {
+	t.Helper()
+
+	nv, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+
+	seen, ok := nv.LastSeen().GetOk()
+	require.True(t, ok, "LastSeen must be stamped")
+
+	return seen
 }
 
 func TestHostinfoEqual(t *testing.T) {
@@ -915,6 +1294,41 @@ func TestSetApprovedRoutesReportsVisibility(t *testing.T) {
 			checkPeersMatchFullBuild(t, after)
 		})
 	}
+}
+
+// TestRoutesChanged compares announced routes order-insensitively, with no
+// routes and an empty list the same, and leaves the stored node unsorted.
+func TestRoutesChanged(t *testing.T) {
+	a, b := netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("10.1.0.0/24")
+
+	node := func(routes ...netip.Prefix) types.NodeView {
+		n := &types.Node{}
+		if routes != nil {
+			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: routes}
+		}
+
+		return n.View()
+	}
+
+	for name, tc := range map[string]struct {
+		old     types.NodeView
+		new     []netip.Prefix
+		changed bool
+	}{
+		"no hostinfo, none": {node(), nil, false},
+		"none, empty":       {node(), []netip.Prefix{}, false},
+		"same, reordered":   {node(b, a), []netip.Prefix{a, b}, false},
+		"added":             {node(a), []netip.Prefix{a, b}, true},
+		"removed":           {node(a, b), []netip.Prefix{a}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.changed, routesChanged(tc.old, &tailcfg.Hostinfo{RoutableIPs: tc.new}))
+		})
+	}
+
+	stored := node(b, a)
+	routesChanged(stored, &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{a, b}})
+	assert.Equal(t, []netip.Prefix{b, a}, stored.Hostinfo().RoutableIPs().AsSlice(), "the stored node stays as it was")
 }
 
 func TestPeerHostinfoEqual(t *testing.T) {

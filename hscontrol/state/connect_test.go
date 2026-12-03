@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 // requireOnline asserts the node's online state in the latest snapshot.
@@ -22,6 +23,87 @@ func requireOnline(t *testing.T, s *State, id types.NodeID, want bool) {
 	online, known := nv.IsOnline().GetOk()
 	require.True(t, known)
 	require.Equal(t, want, online, "node %d online", id)
+}
+
+// TestConnectDisconnectOrdinaryNodeKeepsPolicy asserts that an ordinary node
+// coming online or going offline recompiles neither the policy nor the peer
+// map. Online state is not a policy input; recompiling on it would make
+// each reconnect an O(N) rebuild for every peer, and a reconnect storm
+// O(N^2).
+func TestConnectDisconnectOrdinaryNodeKeepsPolicy(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	before := s.Snapshot()
+
+	epoch := s.Connect(nodeID)
+	require.NotZero(t, epoch, "Connect should return a session epoch")
+	requireOnline(t, s, nodeID, true)
+
+	drainSessions(t, s, nodeID, epoch)
+
+	after := s.Snapshot()
+	require.Greater(t, after.Rev(), before.Rev(), "connect and disconnect must commit")
+	assert.Equal(t, before.PolicyRev(), after.PolicyRev(), "online state must not recompile the policy")
+	assert.Equal(t, before.PeersRev(), after.PeersRev(), "online state must not rebuild the peer map")
+}
+
+// TestConnectDisconnectSubnetRouterMovesPrimary guards the sole announced and
+// approved router's fallback across connect/disconnect. Availability changes
+// must not remove its route when no alternative is available.
+func TestConnectDisconnectSubnetRouterMovesPrimary(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	route := netip.MustParsePrefix("10.0.0.0/24")
+	_, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
+		n.ApprovedRoutes = []netip.Prefix{route}
+	})
+	require.True(t, ok)
+
+	primary, ok := s.Snapshot().PrimaryRouteFor(route)
+	require.True(t, ok, "the sole offline announced and approved router is the fallback")
+	assert.Equal(t, nodeID, primary)
+
+	epoch := s.Connect(nodeID)
+	require.NotZero(t, epoch)
+
+	primary, ok = s.Snapshot().PrimaryRouteFor(route)
+	require.True(t, ok, "subnet router connect keeps it primary")
+	assert.Equal(t, nodeID, primary)
+
+	drainSessions(t, s, nodeID, epoch)
+
+	primary, ok = s.Snapshot().PrimaryRouteFor(route)
+	require.True(t, ok, "subnet router disconnect retains the sole approved fallback")
+	assert.Equal(t, nodeID, primary)
+}
+
+// drainSessions releases poll sessions on nodeID until the node goes
+// offline. Fails the test if the node is still online after releasing as
+// many sessions as Connect calls could plausibly have acquired.
+func drainSessions(t *testing.T, s *State, nodeID types.NodeID, epoch uint64) {
+	t.Helper()
+
+	// Arbitrary upper bound: comfortably above the number of Connect
+	// calls any test here makes. It only guards against looping
+	// forever when the node never goes offline.
+	const maxSessions = 16
+
+	for range maxSessions {
+		err := s.Disconnect(nodeID, epoch)
+		require.NoError(t, err)
+
+		nv, ok := s.GetNodeByID(nodeID)
+		require.True(t, ok)
+
+		if !nv.IsOnline().Get() {
+			return
+		}
+	}
+
+	t.Fatalf("node %d still online after releasing %d sessions", nodeID, maxSessions)
 }
 
 // TestDisconnectOutOfOrderSessionsCannotStrandNodeOnline reproduces the
@@ -176,4 +258,34 @@ func TestReconnectWhileOnlineAnnouncesNothing(t *testing.T) {
 	assert.Equal(t, 1, restored.ActiveSessions())
 	assert.False(t, offline.SameRender(restored))
 	assert.True(t, restored.SessionStart().After(firstNode.SessionStart()))
+}
+
+func TestConnectForMapRequestRejectsRotatedKey(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	original, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+
+	rotated := key.NewNode().Public()
+	_, ok = s.world.UpdateNode(id, func(n *types.Node) { n.NodeKey = rotated })
+	require.True(t, ok)
+
+	before := s.Snapshot()
+	assert.Zero(t, s.ConnectForMapRequest(id, original.NodeKey(), tailcfg.CurrentCapabilityVersion))
+	assert.Zero(t, s.ConnectForMapRequest(id, key.NodePublic{}, tailcfg.CurrentCapabilityVersion))
+	after := s.Snapshot()
+	assert.Equal(t, before.Rev(), after.Rev(), "refused admission publishes nothing")
+	current, ok := after.GetNode(id)
+	require.True(t, ok)
+	assert.Equal(t, original.ActiveSessions(), current.ActiveSessions())
+
+	epoch := s.ConnectForMapRequest(id, rotated, tailcfg.CurrentCapabilityVersion)
+	require.NotZero(t, epoch)
+
+	current, ok = s.GetNodeByID(id)
+	require.True(t, ok)
+	assert.Equal(t, original.ActiveSessions()+1, current.ActiveSessions())
+	assert.Equal(t, tailcfg.CurrentCapabilityVersion, current.CapVer(), "a stream says what version its node speaks")
+	require.NoError(t, s.Disconnect(id, epoch))
 }
