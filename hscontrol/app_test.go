@@ -19,6 +19,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/dnstype"
 )
 
 // TestNewHeadscaleDNSProvider pins that startup builds the provider
@@ -463,4 +465,51 @@ func TestNewHeadscaleCancelledBeforeStart(t *testing.T) {
 	_, err := NewHeadscale(ctx, &cfg)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, openFiles(t, cfg.Database.Sqlite.Path), "database still open")
+}
+
+func TestNewHeadscaleFreezesDNS(t *testing.T) {
+	for _, mode := range []string{"magic", "disabled", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			split := map[string][]string{"split.test": {"1.1.1.1"}}
+			if mode == "empty" {
+				split = nil
+			}
+
+			app := createTestApp(t, func(cfg *types.Config) {
+				cfg.DNSConfig.MagicDNS = mode == "magic"
+				cfg.DNSConfig.BaseDomain = "frozen.example.com"
+				cfg.DNSConfig.Nameservers.Split = split
+				cfg.DNSConfig.ExtraRecordsPath = "original.json"
+			})
+			app.cfg.DNSConfig.ExtraRecordsPath = "changed.json"
+			view := app.state.Snapshot().DNS()
+			assert.Equal(t, "original.json", view.ExtraRecordsPath())
+			out := view.AsStruct()
+			require.NotNil(t, out)
+
+			if mode == "empty" {
+				assert.Empty(t, out.Routes)
+				return
+			}
+
+			require.Len(t, split, 1, "startup must not mutate the builder")
+			assert.Equal(t, []*dnstype.Resolver{{Addr: "1.1.1.1"}}, out.Routes["split.test"])
+		})
+	}
+}
+
+func TestDebugConfigUsesSnapshot(t *testing.T) {
+	app := createTestApp(t)
+	before := app.state.Snapshot()
+	app.state.SetExtraRecords([]tailcfg.DNSRecord{{Name: "Live.Example.com", Type: "A", Value: "100.64.0.99"}})
+	require.Empty(t, before.DNS().ExtraRecords().AsSlice(), "publishing records must leave the old snapshot unchanged")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/config", nil)
+	req.Host = "localhost"
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	app.debugHTTPServer().Handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "live.example.com")
+	assert.Contains(t, rec.Body.String(), "100.64.0.99")
+	assert.Empty(t, app.cfg.DNSConfig.ExtraRecords, "the startup builder is not the running revision")
 }

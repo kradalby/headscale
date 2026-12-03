@@ -46,6 +46,24 @@ func getSettings(t *testing.T, api humatest.TestAPI) apiv2.TailnetSettings {
 	return s
 }
 
+func TestAPIv2SettingsUsesFrozenDNS(t *testing.T) {
+	cfg := &types.Config{DNSConfig: types.DNSConfig{Certificates: types.CertificatesConfig{Enabled: true}}}
+	api := settingsAPIWithConfig(t, cfg)
+	cfg.DNSConfig.Certificates.Enabled = false
+
+	assert.True(t, getSettings(t, api).HTTPSEnabled)
+}
+
+// A Backend without a State (the ACL test wiring) must keep the settings GET
+// serving from the startup config instead of panicking.
+func TestAPIv2SettingsWithoutState(t *testing.T) {
+	cfg := &types.Config{DNSConfig: types.DNSConfig{Certificates: types.CertificatesConfig{Enabled: true}}}
+	_, api := humatest.New(t, apiv2.Config())
+	apiv2.Register(api, apiv2.Backend{Cfg: cfg})
+
+	assert.True(t, getSettings(t, api).HTTPSEnabled)
+}
+
 // TestAPIv2SettingsComputedFields validates the GET mapping for each field that
 // is computed from config — the branches the default-config roundtrip never
 // exercises. Expectations live in struct fields, not name branches.
