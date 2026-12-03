@@ -21,6 +21,9 @@ import (
 	"tailscale.com/types/netmap"
 )
 
+// These tests are intentionally strict about expected behavior.
+// Failures surface real issues in the control plane.
+
 // TestIssuesMapContent tests issues with [tailcfg.MapResponse] content correctness.
 func TestIssuesMapContent(t *testing.T) {
 	t.Parallel()
@@ -759,6 +762,77 @@ func TestIssuesServerMutations(t *testing.T) {
 
 				return false
 			})
+	})
+}
+
+// TestIssuesNodeStateConsistency tests that in-memory nodes and the
+// database agree.
+func TestIssuesNodeStateConsistency(t *testing.T) {
+	t.Parallel()
+
+	// Memory and DB should agree after mutations.
+	t.Run("nodestore_db_consistency_after_operations", func(t *testing.T) {
+		t.Parallel()
+
+		srv := servertest.NewServer(t)
+		user := srv.CreateUser(t, "consist-user")
+
+		c1 := servertest.NewClient(t, srv, "consist-node1",
+			servertest.WithUser(user))
+		servertest.NewClient(t, srv, "consist-node2",
+			servertest.WithUser(user))
+
+		c1.WaitForPeers(t, 1, 10*time.Second)
+
+		nodeID1 := findNodeID(t, srv, "consist-node1")
+
+		route := netip.MustParsePrefix("10.50.0.0/24")
+		_, err := srv.State().SetApprovedRoutes(
+			nodeID1, []netip.Prefix{route})
+		require.NoError(t, err)
+
+		nsView, ok := srv.State().GetNodeByID(nodeID1)
+		require.True(t, ok, "node should be in NodeStore")
+
+		dbNode, err := srv.State().DB().GetNodeByID(nodeID1)
+		require.NoError(t, err, "node should be in database")
+
+		nsRoutes := nsView.ApprovedRoutes().AsSlice()
+		dbRoutes := dbNode.ApprovedRoutes.List()
+
+		assert.Equal(t, nsRoutes, dbRoutes,
+			"NodeStore and DB should agree on approved routes")
+	})
+
+	// After rapid reconnect, memory should reflect correct state.
+	t.Run("nodestore_correct_after_rapid_reconnect", func(t *testing.T) {
+		t.Parallel()
+
+		srv := servertest.NewServer(t)
+		user := srv.CreateUser(t, "nsrecon-user")
+
+		c1 := servertest.NewClient(t, srv, "nsrecon-node1",
+			servertest.WithUser(user))
+		servertest.NewClient(t, srv, "nsrecon-node2",
+			servertest.WithUser(user))
+
+		c1.WaitForPeers(t, 1, 10*time.Second)
+
+		nodeID1 := findNodeID(t, srv, "nsrecon-node1")
+
+		for range 5 {
+			c1.Disconnect(t)
+			c1.Reconnect(t)
+		}
+
+		c1.WaitForPeers(t, 1, 15*time.Second)
+
+		nv, ok := srv.State().GetNodeByID(nodeID1)
+		require.True(t, ok)
+
+		isOnline, known := nv.IsOnline().GetOk()
+		assert.True(t, known, "NodeStore should know online status after reconnect")
+		assert.True(t, isOnline, "NodeStore should show node as online after reconnect")
 	})
 }
 

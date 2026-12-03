@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/netmap"
 )
 
 // TestPingNode verifies the full ping round-trip: the server sends a
@@ -133,6 +134,77 @@ func TestPingTwoSameNode(t *testing.T) {
 			t.Fatalf("timed out: got1=%v got2=%v", got1, got2)
 		}
 	}
+}
+
+// TestPingSurvivesConcurrentUpdate verifies that a ping is delivered while
+// the node's view is also changing, whether the change lands just before
+// the ping or just after it.
+func TestPingSurvivesConcurrentUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		send func(t *testing.T, h *servertest.TestHarness, id types.NodeID, pr *tailcfg.PingRequest)
+	}{
+		{
+			name: "ping then update",
+			send: func(t *testing.T, h *servertest.TestHarness, id types.NodeID, pr *tailcfg.PingRequest) {
+				t.Helper()
+				require.True(t, h.Server.App.MapHub().Ping(id, pr))
+				expireInAnHour(t, h, id)
+			},
+		},
+		{
+			name: "update then ping",
+			send: func(t *testing.T, h *servertest.TestHarness, id types.NodeID, pr *tailcfg.PingRequest) {
+				t.Helper()
+				expireInAnHour(t, h, id)
+				require.True(t, h.Server.App.MapHub().Ping(id, pr))
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := servertest.NewHarness(t, 1)
+
+			nm := h.Client(0).Netmap()
+			require.NotNil(t, nm)
+
+			nodeID := types.NodeID(nm.SelfNode.ID()) //nolint:gosec
+
+			st := h.Server.State()
+			pingID, responseCh := st.RegisterPing(nodeID)
+
+			defer st.CancelPing(pingID)
+
+			tt.send(t, h, nodeID, &tailcfg.PingRequest{
+				URL: h.Server.URL + "/machine/ping-response?id=" + pingID,
+				Log: true,
+			})
+
+			select {
+			case latency := <-responseCh:
+				assert.GreaterOrEqual(t, latency, time.Duration(0))
+			case <-time.After(15 * time.Second):
+				t.Fatal("ping lost to the concurrent update")
+			}
+
+			h.Client(0).WaitForCondition(t, "update delivered", 10*time.Second,
+				func(nm *netmap.NetworkMap) bool { return !nm.SelfKeyExpiry().IsZero() })
+		})
+	}
+}
+
+// expireInAnHour sets a key expiry on id, a change its own client sees.
+func expireInAnHour(t *testing.T, h *servertest.TestHarness, id types.NodeID) {
+	t.Helper()
+
+	expiry := time.Now().Add(time.Hour)
+	_, err := h.Server.State().SetNodeExpiry(id, &expiry)
+	require.NoError(t, err)
 }
 
 // TestPingResolveByHostname verifies that [state.State.ResolveNode] can find a node

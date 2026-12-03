@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -761,4 +762,44 @@ func TestAPIv2AuthKeyHoldsThePolicy(t *testing.T) {
 	for _, k := range keys {
 		require.NotContains(t, k.Tags, "tag:gone", "no key was stored for a tag the policy dropped")
 	}
+}
+
+func TestAPIv2UserRenameUnsupported(t *testing.T) {
+	t.Parallel()
+	srv := servertest.NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	key := srv.CreateAPIKey(t, user)
+	handler := srv.App.HTTPHandler()
+
+	path := "/api/v2/users/" + user.StringID()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPatch, path, http.StatusMethodNotAllowed},
+		{http.MethodPost, path + "/rename/bob", http.StatusNotFound},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(`{"name":"bob"}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, tc.want, rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var got struct {
+		ID        string `json:"id"`
+		LoginName string `json:"loginName"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, user.StringID(), got.ID)
+	require.Equal(t, user.Name, got.LoginName)
 }

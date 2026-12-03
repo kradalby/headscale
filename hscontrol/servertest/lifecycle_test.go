@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -22,6 +24,89 @@ import (
 	"tailscale.com/types/netmap"
 	"tailscale.com/types/persist"
 )
+
+func TestServerCloseWaitsForLastSeenPersistence(t *testing.T) {
+	h := servertest.NewHarness(t, 1)
+	id := findNodeID(t, h.Server, h.Client(0).Name)
+	entered, unblock := make(chan struct{}), make(chan struct{})
+
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	// A second nodes write in the window must fail with context, not
+	// "close of closed channel".
+	enter := sync.OnceFunc(func() { close(entered) })
+
+	var persisted atomic.Bool
+
+	sqlDB := h.Server.State().DB().DB
+	require.NoError(t, sqlDB.Callback().Update().Before("gorm:update").Register("pause_last_seen", func(tx *gorm.DB) {
+		if tx.Statement.Table == "nodes" {
+			enter()
+			<-unblock
+		}
+	}))
+	require.NoError(t, sqlDB.Callback().Update().After("gorm:update").Register("last_seen_persisted", func(tx *gorm.DB) {
+		if tx.Statement.Table == "nodes" {
+			persisted.Store(true)
+		}
+	}))
+	t.Cleanup(func() {
+		_ = sqlDB.Callback().Update().Remove("pause_last_seen")
+		_ = sqlDB.Callback().Update().Remove("last_seen_persisted")
+	})
+
+	// Close waits for the handlers once Shutdown runs; the cleanup's Close
+	// runs it again.
+	shuttingDown := make(chan struct{})
+
+	h.Server.RegisterOnShutdown(sync.OnceFunc(func() { close(shuttingDown) }))
+
+	h.Client(0).Disconnect(t)
+	h.Server.App.MapHub().Close()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream cleanup did not reach LastSeen persistence")
+	}
+
+	closed := make(chan struct{})
+
+	go func() { h.Server.Close(); close(closed) }()
+
+	select {
+	case <-shuttingDown:
+	case <-closed:
+		t.Fatal("server close must cover final session persistence before DB teardown")
+	case <-time.After(5 * time.Second):
+		t.Fatal("server close neither waited for the handlers nor returned")
+	}
+
+	// Shutdown's hook runs as Close starts waiting, so a Close that does
+	// not wait can still return after it; it must stay parked while the
+	// final persist is held.
+	require.Never(t, func() bool {
+		select {
+		case <-closed:
+			return true
+		default:
+			return false
+		}
+	}, 500*time.Millisecond, 10*time.Millisecond, "server close returned while the final session persistence was held")
+
+	release()
+	<-closed
+	assert.True(t, persisted.Load(), "server close returned before the final session persistence finished")
+
+	live, ok := h.Server.State().GetNodeByID(id)
+	require.True(t, ok)
+	assert.Zero(t, live.ActiveSessions())
+
+	durable, err := h.Server.State().DB().GetNodeByID(id)
+	require.NoError(t, err)
+	require.NotNil(t, durable.LastSeen)
+	assert.Equal(t, live.LastSeen().Get().UnixNano(), durable.LastSeen.UnixNano())
+}
 
 // TestConnectionLifecycle exercises the core node lifecycle:
 // connecting, seeing peers, joining mid-session, departing, and
@@ -230,6 +315,49 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 					assert.True(c, peer.Online().Get())
 				}
 			}, 5*time.Second, 10*time.Millisecond, "restoring expiry must recover both clients without another login or poll")
+		})
+	}
+}
+
+// TestRestoredExpirySurvivesBackToBackWrites expires a node and immediately
+// restores its expiry, so its session may render either write or only the
+// second. The node must end up with the restored expiry, online, on the
+// session it already had.
+func TestRestoredExpirySurvivesBackToBackWrites(t *testing.T) {
+	t.Parallel()
+
+	for _, selfRefresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("self_refresh=%v", selfRefresh), func(t *testing.T) {
+			t.Parallel()
+			h := servertest.NewHarness(t, 1,
+				servertest.WithServerOptions(servertest.WithBatchDelay(10*time.Millisecond)),
+			)
+			client := h.Client(0)
+			node := h.Server.State().ListNodes().At(0)
+			past := time.Now()
+			_, err := h.Server.State().SetNodeExpiry(node.ID(), &past)
+			require.NoError(t, err)
+
+			future := past.Add(time.Hour)
+			_, err = h.Server.State().SetNodeExpiry(node.ID(), &future)
+			require.NoError(t, err)
+
+			if selfRefresh {
+				_, err = h.Server.State().RenameNode(node.ID(), "restored-node")
+				require.NoError(t, err)
+			}
+
+			client.WaitForCondition(t, "restored expiry delivered", 5*time.Second,
+				func(nm *netmap.NetworkMap) bool { return nm.SelfKeyExpiry().Equal(future) })
+			// Observe beyond delivery: a momentary expiry must not end the stream
+			// that carries the restored one.
+			require.Never(t, func() bool { return len(h.ConnectedClients()) == 0 },
+				200*time.Millisecond, 10*time.Millisecond, "a momentary expiry must not close the restored stream")
+
+			current, found := h.Server.State().GetNodeByID(node.ID())
+			require.True(t, found)
+			require.True(t, current.IsOnline().Get())
+			require.Equal(t, node.SessionEpoch(), current.SessionEpoch())
 		})
 	}
 }

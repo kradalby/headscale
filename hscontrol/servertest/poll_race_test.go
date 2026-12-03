@@ -14,6 +14,10 @@ import (
 	"tailscale.com/types/netmap"
 )
 
+// TestPollRace targets logical race conditions specifically in the
+// poll.go session lifecycle and the [mapper.Hub]'s handling of concurrent
+// sessions for the same node.
+
 func TestPollRace(t *testing.T) {
 	t.Parallel()
 
