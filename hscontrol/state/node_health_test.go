@@ -1,6 +1,7 @@
 package state
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,29 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestScanNodeHealthUsesFrozenDNSDomain(t *testing.T) {
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+	cfg.DNSConfig.BaseDomain = strings.Repeat("b", 200) + ".example.com"
+	database, err := db.NewHeadscaleDatabase(t.Context(), cfg)
+	require.NoError(t, err)
+
+	user := database.CreateUserForTest("scan-user")
+	node := database.CreateRegisteredNodeForTest(user, "scan-node")
+	require.NoError(t, database.DB.Model(&types.Node{}).Where("id = ?", node.ID).
+		Update("given_name", strings.Repeat("a", 63)).Error)
+	require.NoError(t, database.Close())
+
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	cfg.DNSConfig.BaseDomain = "changed.test"
+
+	findings := s.scanNodeHealth()
+	require.Len(t, findings, 1)
+	require.Equal(t, node.ID, findings[0].nodeID)
+}
 
 func TestGivenNameMapsToValidFQDNCheck(t *testing.T) {
 	cfg := &types.Config{DNSConfig: types.DNSConfig{BaseDomain: "example.com"}}

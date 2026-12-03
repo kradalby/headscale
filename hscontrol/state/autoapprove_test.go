@@ -8,9 +8,126 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
+
+// TestAutoApproveBatchApprovesRoutes preserves route approval and durability
+// coverage at the announcement boundary; a policy reload approves nothing.
+func TestAutoApproveBatchApprovesRoutes(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	route := netip.MustParsePrefix("10.0.0.0/24")
+
+	_, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
+	})
+	require.True(t, ok)
+
+	pol := `{
+		"autoApprovers": {"routes": {"10.0.0.0/24": ["persist-user@"]}},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+	}`
+	_, err := s.SetPolicy([]byte(pol))
+	require.NoError(t, err)
+
+	_, err = s.ReloadPolicy()
+	require.NoError(t, err)
+
+	nv, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	require.Empty(t, nv.ApprovedRoutes().AsSlice(), "a reload approves nothing")
+
+	for _, routes := range [][]netip.Prefix{nil, {route}} {
+		err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+			NodeKey: nv.NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: routes},
+		})
+		require.NoError(t, err)
+	}
+
+	nv, ok = s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	assert.Equal(t, []netip.Prefix{route}, nv.ApprovedRoutes().AsSlice())
+	assert.Equal(t, []netip.Prefix{route}, nv.AutoApprovedRoutes().AsSlice())
+
+	durable, err := s.db.GetNodeByID(nodeID)
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{route}, []netip.Prefix(durable.ApprovedRoutes))
+	assert.Equal(t, []netip.Prefix{route}, []netip.Prefix(durable.AutoApprovedRoutes))
+}
+
+// TestAutoApproveSurvivesVanishedRow verifies that a deleting node cannot block
+// policy reload or the targeted, durable approval of a surviving node.
+func TestAutoApproveSurvivesVanishedRow(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	routeA := netip.MustParsePrefix("10.0.0.0/24")
+	routeB := netip.MustParsePrefix("10.1.0.0/24")
+
+	_, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{routeA}}
+	})
+	require.True(t, ok)
+
+	survivor := registerPersistedNode(t, s, "autoapprove-survivor")
+
+	_, ok = s.world.UpdateNode(survivor.ID(), func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{routeB}}
+	})
+	require.True(t, ok)
+
+	pol := `{
+		"autoApprovers": {"routes": {
+			"10.0.0.0/24": ["persist-user@"],
+			"10.1.0.0/24": ["persist-user@"]
+		}},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+	}`
+	_, err := s.SetPolicy([]byte(pol))
+	require.NoError(t, err)
+
+	// A lifetime delete's window: the victim's row is gone while the world
+	// still knows it. Neither reload nor another node's approval may write it.
+	victim, ok := s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	require.NoError(t, s.db.DeleteNode(victim.AsStruct()))
+
+	_, err = s.ReloadPolicy()
+	require.NoError(t, err, "a vanished node must not fail the reload")
+
+	live, ok := s.GetNodeByID(survivor.ID())
+	require.True(t, ok)
+	require.Empty(t, live.ApprovedRoutes().AsSlice(), "a reload approves nothing")
+
+	for _, routes := range [][]netip.Prefix{nil, {routeB}} {
+		err = s.UpdateNodeFromMapRequest(survivor.ID(), tailcfg.MapRequest{
+			NodeKey: live.NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: routes},
+		})
+		require.NoError(t, err)
+	}
+
+	live, ok = s.GetNodeByID(survivor.ID())
+	require.True(t, ok)
+	assert.Equal(t, []netip.Prefix{routeB}, live.ApprovedRoutes().AsSlice(),
+		"the surviving node's approval must publish")
+	assert.Equal(t, []netip.Prefix{routeB}, live.AutoApprovedRoutes().AsSlice())
+
+	durable, err := s.db.GetNodeByID(survivor.ID())
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{routeB}, []netip.Prefix(durable.ApprovedRoutes),
+		"the surviving node's approval must reach its row")
+	assert.Equal(t, []netip.Prefix{routeB}, []netip.Prefix(durable.AutoApprovedRoutes))
+
+	_, err = s.db.GetNodeByID(nodeID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the deleted row must stay deleted")
+
+	victim, ok = s.GetNodeByID(nodeID)
+	require.True(t, ok)
+	assert.Empty(t, victim.ApprovedRoutes().AsSlice(), "approval must leave the deleting node untouched")
+}
 
 func TestRouteApprovalWaitsForAnnouncement(t *testing.T) {
 	_, s, nodeID := persistTestSetup(t)
