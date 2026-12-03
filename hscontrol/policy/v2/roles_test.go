@@ -89,3 +89,12 @@ func TestSelectorsKeepTableAcrossRuleEdits(t *testing.T) {
 	more3[2].ID = 3
 	assert.Same(t, after, NewUserSets(after, members, more3))
 }
+
+func nodeMapOf(nodes types.Nodes) *NodeMap {
+	byID := make(map[types.NodeID]*types.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+
+	return graph.NewMap(graph.Same[*types.Node], byID)
+}

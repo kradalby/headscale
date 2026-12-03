@@ -23,6 +23,23 @@ type roleKind uint8
 const (
 	roleSelector roleKind = iota
 	roleOwner
+
+	// Side atoms, held in a [Sides] set. There roleSelector and roleOwner
+	// mean holding an address of a member, or routing over one, which is
+	// how the compile's address sets put a node on a rule's side.
+	roleNamedPort  // an address of an owner a port self grant's source names
+	roleNamedApp   // the same for an app self grant
+	roleLiteral    // in an address selector's literal, by address or route
+	roleAll        // any address or subnet route: inside "*" as written
+	roleApproved   // inside an approved subnet route, which "*" sources add
+	roleExit       // an exit node
+	roleClique     // untagged with that UserID: the same-user clique
+	roleHeldNamed  // an owner itself named by its user's self grants
+	roleHeldOwner  // an owner holding an address of its user's owners
+	roleViaSeen    // a router of that via grant template
+	roleSibling    // an owner of that user
+	roleCovered    // a named owner a subnet route of that user's router holds
+	roleLoneSource // a lone exit route over a source of that via grant
 )
 
 // Role is one membership a node holds: a selector of a table, or, under
@@ -63,6 +80,12 @@ func (r Role) String() string {
 
 var roleKindNames = [...]string{
 	roleSelector: "selector", roleOwner: "owner",
+	roleNamedPort: "named-port", roleNamedApp: "named-app",
+	roleLiteral: "literal", roleAll: "all", roleApproved: "approved", roleExit: "exit",
+	roleClique: "clique", roleHeldNamed: "held-named", roleHeldOwner: "held-owner",
+	roleViaSeen: "via-seen",
+	roleSibling: "sibling", roleCovered: "covered",
+	roleLoneSource: "lone-source",
 }
 
 // RoleSet is the roles one node holds, interned: two sets are equal
@@ -351,6 +374,21 @@ func (p Postings) Changed(old Postings) ([]Role, bool) {
 	}
 
 	return graph.Changes(old.byRole.Groups, p.byRole.Groups), false
+}
+
+// edited returns the roles whose lists the edits from old to p touched,
+// possibly with lists changed back, without comparing them; as
+// [Postings.Changed] when old is outside p's edit log.
+func (p Postings) edited(old Postings) []Role {
+	if old.table == p.table {
+		if roles, ok := p.byRole.Groups.ChangedSince(old.byRole.Groups); ok {
+			return roles
+		}
+	}
+
+	roles, _ := p.Changed(old)
+
+	return roles
 }
 
 // Update returns the postings of roles, moving from p only the nodes
