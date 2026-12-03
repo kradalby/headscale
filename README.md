@@ -86,6 +86,15 @@ However, one of the active maintainers for Headscale [is employed by Tailscale](
 
 The maintainers work together on setting the direction for the project. The underlying principle is to serve the community of self-hosters, enthusiasts and hobbyists - while having a sustainable project.
 
+## License
+
+Headscale is licensed under the
+[European Union Public Licence v. 1.2](./LICENSE) (`EUPL-1.2`).
+
+Contributions made before the change were given under the BSD 3-Clause License.
+Its text and copyright notice stay in
+[`LICENSE.BSD-3-Clause`](./LICENSE.BSD-3-Clause) and apply to that code.
+
 ## Contributing
 
 Please read the [CONTRIBUTING.md](./CONTRIBUTING.md) file.
