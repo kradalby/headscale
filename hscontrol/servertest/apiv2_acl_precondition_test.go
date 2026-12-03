@@ -36,7 +36,7 @@ func TestAPIv2ACLPrecondition(t *testing.T) {
 	require.Len(t, capture.Exchanges, 8)
 
 	srv := servertest.NewServer(t)
-	owner, _, err := srv.State().
+	owner, err := srv.State().
 		CreateUser(types.User{Name: "owner", Email: "owner@example.com"})
 	require.NoError(t, err)
 	srv.CreateRegisteredNode(t, owner)
