@@ -3,6 +3,12 @@ package hscontrol
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
@@ -2480,4 +2487,36 @@ func TestOIDCConfirmWhoseBrowserLeft(t *testing.T) {
 			require.True(t, ok, "the request still waits")
 		})
 	}
+}
+
+// TestIDTokenRejects256BitCurves signs a token that is valid in every other
+// way, so only the algorithm allowlist can refuse it.
+func TestIDTokenRejects256BitCurves(t *testing.T) {
+	const issuer, clientID = "https://idp.example.com", "headscale"
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	b64 := base64.RawURLEncoding.EncodeToString
+	claims := fmt.Sprintf(`{"iss":%q,"aud":%q,"sub":"alice","exp":%d}`,
+		issuer, clientID, time.Now().Add(time.Hour).Unix())
+	signed := b64([]byte(`{"alg":"ES256"}`)) + "." + b64([]byte(claims))
+	digest := sha256.Sum256([]byte(signed))
+
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest[:])
+	require.NoError(t, err)
+
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+
+	token := signed + "." + b64(sig)
+	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&priv.PublicKey}}
+
+	es256 := &oidc.Config{ClientID: clientID, SupportedSigningAlgs: []string{oidc.ES256}}
+	_, err = oidc.NewVerifier(issuer, keys, es256).Verify(t.Context(), token)
+	require.NoError(t, err, "the token must be valid where ES256 is accepted")
+
+	_, err = oidc.NewVerifier(issuer, keys, idTokenVerifierConfig(clientID)).Verify(t.Context(), token)
+	require.ErrorContains(t, err, `unexpected signature algorithm "ES256"`)
 }

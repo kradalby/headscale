@@ -474,6 +474,19 @@ func (a *AuthProviderOIDC) getOauth2Token(
 	return oauth2Token, nil
 }
 
+// idTokenSigningAlgs leaves out ES256 and EdDSA: signatures over 256-bit
+// curves are outside CNSA, so a token signed with one is not trusted even
+// when the provider advertises it.
+var idTokenSigningAlgs = []string{
+	oidc.RS256, oidc.RS384, oidc.RS512,
+	oidc.PS256, oidc.PS384, oidc.PS512,
+	oidc.ES384, oidc.ES512,
+}
+
+func idTokenVerifierConfig(clientID string) *oidc.Config {
+	return &oidc.Config{ClientID: clientID, SupportedSigningAlgs: idTokenSigningAlgs}
+}
+
 // extractIDToken extracts the ID token from the oauth2 token.
 func (a *AuthProviderOIDC) extractIDToken(
 	ctx context.Context,
@@ -484,7 +497,7 @@ func (a *AuthProviderOIDC) extractIDToken(
 		return nil, NewHTTPError(http.StatusBadRequest, "no id_token", errNoOIDCIDToken)
 	}
 
-	verifier := a.oidcProvider.Verifier(&oidc.Config{ClientID: a.cfg.ClientID})
+	verifier := a.oidcProvider.Verifier(idTokenVerifierConfig(a.cfg.ClientID))
 
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
