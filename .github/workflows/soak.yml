@@ -89,7 +89,7 @@ jobs:
           RAPID_CHECKS: "1000"
           HA: TestRapidHAProber
           # Below this the soak lost properties: renamed away from TestRapid.
-          MIN_PROPERTIES: "52"
+          MIN_PROPERTIES: "103"
         run: |
           env -u CI -u GITHUB_RUN_ID RAPID_CHECKS=100 go test -json -count=1 -timeout=30m -run "^$HA\$" ./... > ha.json 2>&1 &
           ha=$!
