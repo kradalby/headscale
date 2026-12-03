@@ -142,6 +142,9 @@ func TestReAuthDoesNotReapplyTags(t *testing.T) {
 	assert.Equal(t, 1, allNodes.Len(), "Should have exactly one node")
 }
 
+// NOTE: Converting user-owned nodes to tagged nodes while preserving UserID
+// is covered by the SetTags API tests, which properly handle ACL policy setup.
+
 // TestCannotRemoveAllTags tests that attempting to remove all tags from a
 // tagged node fails with ErrCannotRemoveAllTags. Once a node is tagged,
 // it must always have at least one tag (Tailscale requirement).

@@ -1435,6 +1435,10 @@ type oidcUserWithInfo struct {
 	info types.OIDCUserInfo
 }
 
+func (u *oidcUserWithInfo) Userinfo(_ []string) ([]byte, error) {
+	return json.Marshal(u.info)
+}
+
 func TestOIDCEmailClaims(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
@@ -2568,8 +2572,4 @@ func TestOIDCConfirmWhoseBrowserLeft(t *testing.T) {
 			require.True(t, ok, "the request still waits")
 		})
 	}
-}
-
-func (u *oidcUserWithInfo) Userinfo(_ []string) ([]byte, error) {
-	return json.Marshal(u.info)
 }

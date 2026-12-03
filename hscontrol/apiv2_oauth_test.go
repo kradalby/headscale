@@ -970,6 +970,12 @@ type changeOnFirstAsk struct {
 	between func()
 }
 
+func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.once.Do(c.between)
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
+}
+
 // changeOnAsks runs between[n] when a check asks for the n-th time (from 1)
 // whether a token owns a tag.
 type changeOnAsks struct {
@@ -978,6 +984,19 @@ type changeOnAsks struct {
 	mu      sync.Mutex
 	asks    int
 	between map[int]func()
+}
+
+func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.mu.Lock()
+	c.asks++
+	f := c.between[c.asks]
+	c.mu.Unlock()
+
+	if f != nil {
+		f()
+	}
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }
 
 // TestAPIv2SetDeviceTagsChangedBetween: each change of the device that
@@ -1094,23 +1113,4 @@ func TestAPIv2SetDeviceTagsGuarded(t *testing.T) {
 			assert.Equal(t, []string{"tag:c"}, got.Tags().AsSlice())
 		})
 	}
-}
-
-func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.once.Do(c.between)
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
-}
-
-func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.mu.Lock()
-	c.asks++
-	f := c.between[c.asks]
-	c.mu.Unlock()
-
-	if f != nil {
-		f()
-	}
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }
