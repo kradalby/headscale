@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strconv"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/servertest"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,22 +49,13 @@ func TestAPIv0Users(t *testing.T) {
 			clientv0.CreateUserBody{Name: name, Email: new(name + "@example.com")},
 		)
 		require.NoError(t, err)
-		require.Equal(
-			t,
-			http.StatusCreated,
-			resp.StatusCode(),
-			string(resp.Body),
-		)
+		require.Equal(t, http.StatusCreated, resp.StatusCode(), string(resp.Body))
 		require.Equal(
 			t,
 			"/api/headscale/v0/users/"+resp.JSON201.Id,
 			resp.HTTPResponse.Header.Get("Location"),
 		)
-		require.Equal(
-			t,
-			name+"@example.com",
-			resp.JSON201.LoginName,
-		)
+		require.Equal(t, name+"@example.com", resp.JSON201.LoginName)
 
 		created = append(created, resp.JSON201.Id)
 	}
@@ -229,11 +223,7 @@ func TestAPIv0Users(t *testing.T) {
 			clientv0.ProblemCodeEmailTaken,
 			resp.ApplicationproblemJSON409.Code,
 		)
-		require.Equal(
-			t,
-			created[3],
-			resp.ApplicationproblemJSON409.Object.MustGet().Id,
-		)
+		require.Equal(t, created[3], resp.ApplicationproblemJSON409.Object.MustGet().Id)
 	})
 }
 
@@ -283,12 +273,7 @@ func TestAPIv0DeleteUser(t *testing.T) {
 	}
 
 	refused := del(t, clientv0.DeleteUserParams{DryRun: new(true)})
-	require.Equal(
-		t,
-		http.StatusConflict,
-		refused.StatusCode(),
-		string(refused.Body),
-	)
+	require.Equal(t, http.StatusConflict, refused.StatusCode(), string(refused.Body))
 	require.Equal(
 		t,
 		clientv0.ProblemCodeUserHasNodes,
@@ -311,12 +296,7 @@ func TestAPIv0DeleteUser(t *testing.T) {
 	require.NoError(t, err)
 
 	noCore := del(t, clientv0.DeleteUserParams{WithNodes: new(true)}, bearer(token))
-	require.Equal(
-		t,
-		http.StatusForbidden,
-		noCore.StatusCode(),
-		string(noCore.Body),
-	)
+	require.Equal(t, http.StatusForbidden, noCore.StatusCode(), string(noCore.Body))
 	require.Equal(
 		t,
 		[]any{"devices:core"},
@@ -336,12 +316,7 @@ func TestAPIv0DeleteUser(t *testing.T) {
 			t,
 			clientv0.DeleteUserParams{WithNodes: new(true), Expect: &dry.JSON200.Expect},
 		)
-		require.Equal(
-			t,
-			http.StatusConflict,
-			stale.StatusCode(),
-			string(stale.Body),
-		)
+		require.Equal(t, http.StatusConflict, stale.StatusCode(), string(stale.Body))
 		require.Equal(
 			t,
 			clientv0.ProblemCodeUserChanged,
@@ -372,4 +347,52 @@ func TestAPIv0DeleteUser(t *testing.T) {
 
 	repeat := del(t, clientv0.DeleteUserParams{})
 	require.Equal(t, http.StatusNotFound, repeat.StatusCode(), string(repeat.Body))
+}
+
+func TestAPIv0UserRenameCollision(t *testing.T) {
+	t.Parallel()
+	srv := servertest.NewServer(t)
+	client := v0Client(t, srv)
+	local := srv.CreateUser(t, "alice")
+	other := srv.CreateUser(t, "bob")
+	oidc, err := srv.State().CreateUser(types.User{
+		Name:     "carol",
+		Provider: util.RegisterMethodOIDC,
+		ProviderIdentifier: sql.NullString{
+			String: "https://idp.example/carol",
+			Valid:  true,
+		},
+	})
+	require.NoError(t, err)
+
+	get := func(user *types.User) *clientv0.User {
+		t.Helper()
+		got, err := client.GetUserWithResponse(t.Context(), user.StringID())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, got.StatusCode(), string(got.Body))
+
+		return got.JSON200
+	}
+
+	before := get(local)
+	for _, holder := range []*types.User{other, oidc} {
+		originalHolder := get(holder)
+		res, err := client.UpdateUserWithResponse(
+			t.Context(),
+			local.StringID(),
+			clientv0.UpdateUserBody{
+				Name: &holder.Name, DisplayName: new("Rejected rename"),
+			},
+		)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, res.StatusCode(), string(res.Body))
+		require.NotNil(t, res.ApplicationproblemJSON409)
+		require.Equal(
+			t,
+			clientv0.ProblemCodeNameTaken,
+			res.ApplicationproblemJSON409.Code,
+		)
+		require.Equal(t, before, get(local))
+		require.Equal(t, originalHolder, get(holder))
+	}
 }
