@@ -32,8 +32,11 @@ func TestDatabaseRefusesASecondServer(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		check(t, &types.Config{
 			Database: types.DatabaseConfig{
-				Type:   types.DatabaseSqlite,
-				Sqlite: types.SqliteConfig{Path: t.TempDir() + "/headscale.db", WriteAheadLog: true},
+				Type: types.DatabaseSqlite,
+				Sqlite: types.SqliteConfig{
+					Path:          t.TempDir() + "/headscale.db",
+					WriteAheadLog: true,
+				},
 			},
 			Policy: types.PolicyConfig{Mode: types.PolicyModeDB},
 		})
@@ -60,4 +63,23 @@ func TestDatabaseRefusesASecondServer(t *testing.T) {
 			Policy: types.PolicyConfig{Mode: types.PolicyModeDB},
 		})
 	})
+}
+
+func TestPrivateSQLiteDatabasesOpenTogether(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	cfg := sqliteTestConfig(":memory:")
+	first, err := NewHeadscaleDatabase(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+	first.CreateUserForTest("first")
+
+	second, err := NewHeadscaleDatabase(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+
+	users, err := second.ListUsers(nil)
+	require.NoError(t, err)
+	require.Empty(t, users)
+	require.NoFileExists(t, ":memory:.lock")
 }
