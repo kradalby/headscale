@@ -90,7 +90,7 @@ func requestsAt(tb testing.TB, f *fixture, reg, ssh types.AuthID) {
 		)
 		require.NoError(tb, err)
 
-		n, _, err := st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+		n, err := st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
 			NodeKey:  key.NewNode().Public(),
 			Hostinfo: &tailcfg.Hostinfo{Hostname: name},

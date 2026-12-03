@@ -254,7 +254,7 @@ func TestAPIV1UserIDBeyondUint(t *testing.T) {
 // the OpenAPI document, so generated clients decode it.
 func TestAPIV1UserConflictDocumented(t *testing.T) {
 	app := createTestApp(t)
-	_, api := apiv1.Handler(apiv1.Backend{State: app.state, Change: app.Change, Cfg: app.cfg})
+	_, api := apiv1.Handler(apiv1.Backend{State: app.state, Cfg: app.cfg})
 	paths := api.OpenAPI().Paths
 
 	for path, op := range map[string]*huma.Operation{

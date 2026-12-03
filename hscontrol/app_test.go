@@ -14,7 +14,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/dns"
-	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/libdns/cloudflare"
 	"github.com/rs/zerolog"
@@ -208,9 +207,6 @@ func validConfig(t *testing.T) types.Config {
 	cfg.DNSConfig.OverrideLocalDNS = false
 	cfg.DNSConfig.BaseDomain = ""
 	cfg.Tuning.BatchChangeDelay = 100 * time.Millisecond
-	cfg.Tuning.BatcherWorkers = 1
-	cfg.Tuning.NodeStoreBatchSize = state.TestBatchSize
-	cfg.Tuning.NodeStoreBatchTimeout = state.TestBatchTimeout
 
 	return cfg
 }

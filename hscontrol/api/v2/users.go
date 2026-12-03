@@ -154,7 +154,7 @@ func matchesMember(filter string) bool {
 
 // userFromView maps a Headscale user onto the Tailscale User through the
 // UserView accessors. deviceCount, lastSeen, and currentlyConnected are
-// aggregated from nodes, the user's nodes in one NodeStore snapshot.
+// aggregated from nodes, the user's nodes in one snapshot.
 func userFromView(view types.UserView, nodes views.Slice[types.NodeView]) User {
 	u := User{
 		ID:            strconv.FormatUint(uint64(view.ID()), 10),

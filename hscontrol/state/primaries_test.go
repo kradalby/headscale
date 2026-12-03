@@ -23,7 +23,7 @@ func mp(prefix string) netip.Prefix {
 // driving the kinds of state transitions the algorithm cares about.
 type primariesFixture struct {
 	t  *testing.T
-	ns *NodeStore
+	ns *world
 
 	// clock orders the control sessions advertise and approveRoutes open.
 	clock time.Time
@@ -47,9 +47,7 @@ func (f *primariesFixture) session() func(*types.Node) {
 func newPrimariesFixture(t *testing.T, ids ...types.NodeID) *primariesFixture {
 	t.Helper()
 
-	ns := NewNodeStore(nil, allowAllPeersFunc, TestBatchSize, TestBatchTimeout)
-	ns.Start()
-	t.Cleanup(ns.Stop)
+	ns := newTestWorld(t)
 
 	for _, id := range ids {
 		ns.PutNode(nodeForRapid(id))
@@ -88,7 +86,7 @@ func (f *primariesFixture) approveRoutes(id types.NodeID, prefs ...netip.Prefix)
 }
 
 // disconnect mirrors State.Disconnect: marks the node offline. The
-// snapshot rebuild treats an offline node as a non-advertiser.
+// the election can still keep its approved route as an unavailable fallback.
 func (f *primariesFixture) disconnect(id types.NodeID) {
 	f.t.Helper()
 	f.ns.UpdateNode(id, func(n *types.Node) {
@@ -115,7 +113,7 @@ func (f *primariesFixture) healthy(id types.NodeID) {
 // requirePrimary asserts that prefix has node id as its primary.
 func (f *primariesFixture) requirePrimary(prefix netip.Prefix, id types.NodeID) {
 	f.t.Helper()
-	got, ok := f.ns.PrimaryRouteFor(prefix)
+	got, ok := f.ns.snapshot().PrimaryRouteFor(prefix)
 	require.True(f.t, ok, "expected a primary for %s, got none", prefix)
 	require.Equal(f.t, id, got, "primary for %s", prefix)
 }
@@ -123,7 +121,7 @@ func (f *primariesFixture) requirePrimary(prefix netip.Prefix, id types.NodeID) 
 // requireNoPrimary asserts that prefix has no primary at all.
 func (f *primariesFixture) requireNoPrimary(prefix netip.Prefix) {
 	f.t.Helper()
-	_, ok := f.ns.PrimaryRouteFor(prefix)
+	_, ok := f.ns.snapshot().PrimaryRouteFor(prefix)
 	require.False(f.t, ok, "expected no primary for %s", prefix)
 }
 
@@ -131,7 +129,7 @@ func (f *primariesFixture) requireNoPrimary(prefix netip.Prefix) {
 // primary, regardless of order.
 func (f *primariesFixture) requireNodeRoutes(id types.NodeID, want ...netip.Prefix) {
 	f.t.Helper()
-	got := f.ns.PrimaryRoutesForNode(id)
+	got := f.ns.snapshot().PrimaryRoutesForNode(id)
 
 	gotSorted := slices.Clone(got)
 	wantSorted := slices.Clone(want)
@@ -382,7 +380,7 @@ func TestPrimaries_AllUnhealthyKeepsAPrimary(t *testing.T) {
 	f.unhealthy(1)
 	f.unhealthy(2)
 
-	_, ok := f.ns.PrimaryRouteFor(prefix)
+	_, ok := f.ns.snapshot().PrimaryRouteFor(prefix)
 	require.True(t, ok, "all-unhealthy must still produce some primary")
 }
 
@@ -414,7 +412,7 @@ func TestPrimaries_ExpiredRouterNotElected(t *testing.T) {
 	f.advertise(1, prefix)
 	f.advertise(2, prefix)
 	f.requirePrimary(prefix, 1)
-	_, ok := f.ns.RouterSession(1)
+	_, ok := f.ns.snapshot().RouterSession(1)
 	require.True(t, ok)
 
 	f.ns.UpdateNode(1, func(n *types.Node) {
@@ -422,10 +420,10 @@ func TestPrimaries_ExpiredRouterNotElected(t *testing.T) {
 	})
 
 	f.requirePrimary(prefix, 2)
-	_, ok = f.ns.RouterSession(1)
+	_, ok = f.ns.snapshot().RouterSession(1)
 	require.False(t, ok)
 
-	_, ok = f.ns.RouterSession(2)
+	_, ok = f.ns.snapshot().RouterSession(2)
 	require.True(t, ok)
 }
 
@@ -548,7 +546,7 @@ func TestPrimaries_HANodes(t *testing.T) {
 			f := newPrimariesFixture(t, 1, 2, 3)
 			tt.setup(f)
 
-			got := f.ns.HANodes()
+			got := f.ns.snapshot().HANodes()
 			assert.Equal(t, tt.want, got)
 		})
 	}

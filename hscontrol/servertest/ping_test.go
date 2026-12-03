@@ -8,7 +8,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
@@ -35,10 +34,10 @@ func TestPingNode(t *testing.T) {
 	defer st.CancelPing(pingID)
 
 	callbackURL := h.Server.URL + "/machine/ping-response?id=" + pingID
-	h.Server.App.Change(change.PingNode(nodeID, &tailcfg.PingRequest{
+	require.True(t, h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
 		URL: callbackURL,
 		Log: true,
-	}))
+	}), "a connected node's session must take the ping")
 
 	select {
 	case latency := <-responseCh:
@@ -70,10 +69,10 @@ func TestPingDisconnectedNode(t *testing.T) {
 	defer st.CancelPing(pingID)
 
 	callbackURL := h.Server.URL + "/machine/ping-response?id=" + pingID
-	h.Server.App.Change(change.PingNode(nodeID, &tailcfg.PingRequest{
+	h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
 		URL: callbackURL,
 		Log: true,
-	}))
+	})
 
 	select {
 	case <-responseCh:
@@ -109,10 +108,10 @@ func TestPingTwoSameNode(t *testing.T) {
 	url1 := h.Server.URL + "/machine/ping-response?id=" + pingID1
 	url2 := h.Server.URL + "/machine/ping-response?id=" + pingID2
 
-	h.Server.App.Change(change.PingNode(nodeID, &tailcfg.PingRequest{
+	require.True(t, h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
 		URL: url1,
 	}))
-	h.Server.App.Change(change.PingNode(nodeID, &tailcfg.PingRequest{
+	require.True(t, h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
 		URL: url2,
 	}))
 
@@ -133,61 +132,6 @@ func TestPingTwoSameNode(t *testing.T) {
 		case <-timeout:
 			t.Fatalf("timed out: got1=%v got2=%v", got1, got2)
 		}
-	}
-}
-
-// TestPingSurvivesFullUpdate verifies that a full update queued alongside a
-// ping, in the same call or right after it, does not swallow the ping.
-func TestPingSurvivesFullUpdate(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		send func(h *servertest.TestHarness, ping change.Change)
-	}{
-		{
-			name: "same call",
-			send: func(h *servertest.TestHarness, ping change.Change) {
-				h.Server.App.Change(ping, change.UserRemoved())
-			},
-		},
-		{
-			name: "full after pending ping",
-			send: func(h *servertest.TestHarness, ping change.Change) {
-				h.Server.App.Change(ping)
-				h.Server.App.Change(change.UserRemoved())
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			h := servertest.NewHarness(t, 1)
-
-			nm := h.Client(0).Netmap()
-			require.NotNil(t, nm)
-
-			nodeID := types.NodeID(nm.SelfNode.ID()) //nolint:gosec
-
-			st := h.Server.State()
-			pingID, responseCh := st.RegisterPing(nodeID)
-
-			defer st.CancelPing(pingID)
-
-			tt.send(h, change.PingNode(nodeID, &tailcfg.PingRequest{
-				URL: h.Server.URL + "/machine/ping-response?id=" + pingID,
-				Log: true,
-			}))
-
-			select {
-			case latency := <-responseCh:
-				assert.GreaterOrEqual(t, latency, time.Duration(0))
-			case <-time.After(15 * time.Second):
-				t.Fatal("ping lost to the full update")
-			}
-		})
 	}
 }
 
@@ -212,7 +156,7 @@ func TestPingResolveByHostname(t *testing.T) {
 	defer st.CancelPing(pingID)
 
 	callbackURL := h.Server.URL + "/machine/ping-response?id=" + pingID
-	h.Server.App.Change(change.PingNode(nodeID, &tailcfg.PingRequest{
+	require.True(t, h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
 		URL: callbackURL,
 		Log: true,
 	}))

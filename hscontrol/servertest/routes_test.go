@@ -60,6 +60,27 @@ func TestRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("advertised_routes_in_hostinfo", func(t *testing.T) {
+		t.Parallel()
+		srv := servertest.NewServer(t)
+		user := srv.CreateUser(t, "advroute-user")
+		route := netip.MustParsePrefix("192.168.1.0/24")
+		advertiser := servertest.NewClient(t, srv, "advroute-node1", servertest.WithUser(user))
+		observer := servertest.NewClient(t, srv, "advroute-node2", servertest.WithUser(user))
+		advertiser.WaitForPeers(t, 1, 10*time.Second)
+		advertiseRoutes(t, advertiser, []netip.Prefix{route})
+		node, ok := srv.State().GetNodeByID(findNodeID(t, srv, advertiser.Name))
+		require.True(t, ok)
+		assert.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes())
+		advertiser.WaitForCondition(t, "own announcement in Hostinfo", 10*time.Second, func(nm *netmap.NetworkMap) bool {
+			return nm.SelfNode.Hostinfo().Valid() && slices.Contains(nm.SelfNode.Hostinfo().RoutableIPs().AsSlice(), route)
+		})
+		peer, ok := peerByHostname(observer.Netmap(), advertiser.Name)
+		require.True(t, ok)
+		assert.Empty(t, peer.Hostinfo().RoutableIPs().AsSlice(), "upstream trims peer Hostinfo route advertisements")
+		assert.NotContains(t, peer.AllowedIPs().AsSlice(), route, "an unapproved announcement must not authorize a route")
+	})
+
 	t.Run("route_advertise_and_approve", func(t *testing.T) {
 		t.Parallel()
 
@@ -92,10 +113,9 @@ func TestRoutes(t *testing.T) {
 		// Step 2: Approve the route on the server.
 		nodeID := findNodeID(t, srv, "fullrt-advertiser")
 
-		_, routeChange, err := srv.State().SetApprovedRoutes(
+		_, err := srv.State().SetApprovedRoutes(
 			nodeID, []netip.Prefix{route})
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
 
 		// Step 3: Observer should see the route in AllowedIPs.
 		c2.WaitForCondition(t, "approved route in AllowedIPs",
@@ -171,8 +191,8 @@ func TestRoutes(t *testing.T) {
 	//   R1 — server-side primary route state restores after reconnect.
 	//   R2 — observer's [netmap.NetworkMap] shows the reconnected router online with
 	//        the route in its primary set.
-	// If R1 fails the bug is in [state.State.Connect] / primaryRoutes; if R1 passes
-	// and R2 fails the bug is in change broadcast / [mapper.Batcher].
+	// If R1 fails the bug is in [state.State.Connect] / the primary election; if
+	// R1 passes and R2 fails the bug is in change broadcast / [mapper.Hub].
 	//
 	// Caveat: [TestClient.Reconnect] re-registers via [controlclient.Direct.TryLogin] in addition
 	// to starting a new poll session. Production reconnects after a brief
@@ -220,9 +240,8 @@ func TestRoutes(t *testing.T) {
 			t.Helper()
 			id := findNodeID(t, srv, name)
 
-			_, ch, err := srv.State().SetApprovedRoutes(id, []netip.Prefix{route})
+			_, err := srv.State().SetApprovedRoutes(id, []netip.Prefix{route})
 			require.NoError(t, err)
-			srv.App.Change(ch)
 		}
 		approve("ha3203-router1")
 		approve("ha3203-router2")
@@ -294,8 +313,6 @@ func TestRoutes(t *testing.T) {
 			})
 	})
 }
-
-// [findNodeID] is defined in issues_test.go.
 
 // routeOverlapCompatTests lists captures whose routers announce addresses
 // and prefixes of the tailnet's own range, approved by the policy's
@@ -573,9 +590,8 @@ func TestRoutesNodeRangeSingleNotServed(t *testing.T) {
 			require.NoError(t, err)
 
 			if changed {
-				changes, err := srv.State().ReloadPolicy()
+				_, err := srv.State().ReloadPolicy()
 				require.NoError(t, err)
-				srv.App.Change(changes...)
 			}
 
 			router := servertest.NewClient(t, srv, "router",
@@ -589,9 +605,8 @@ func TestRoutesNodeRangeSingleNotServed(t *testing.T) {
 			viewer.WaitForPeers(t, 1, 15*time.Second)
 
 			routerID := findNodeID(t, srv, "router")
-			_, routeChange, err := srv.State().SetApprovedRoutes(routerID, routes)
+			_, err = srv.State().SetApprovedRoutes(routerID, routes)
 			require.NoError(t, err)
-			srv.App.Change(routeChange)
 
 			viewer.WaitForCondition(t, "viewer is served the subnet", 15*time.Second,
 				func(nm *netmap.NetworkMap) bool {

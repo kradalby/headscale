@@ -13,9 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The probe-* recordings cited here are raw captures of the live Tailscale
-// API, kept in testdata/tailscale_api (see its README).
-
 // TestAPIv2KeysScopeRefusal: a token without the scope a keys call needs is
 // told 404 "not found" when it holds nothing for that kind of key, and 403
 // "calling actor does not have enough permissions…" when it may read the

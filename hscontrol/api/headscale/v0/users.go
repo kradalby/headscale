@@ -250,13 +250,12 @@ func registerUsers(api huma.API, b Backend) {
 	}, needs(scope.Users), userTaken, func(ctx context.Context, in *createUserInput) (*createdUserOutput, error) {
 		body := in.Body
 
-		u, c, err := b.State.CreateLocalUser(types.User{
+		u, err := b.State.CreateLocalUser(types.User{
 			Name:          body.Name,
 			DisplayName:   body.DisplayName.Value,
 			Email:         body.Email.Value,
 			ProfilePicURL: body.ProfilePicURL.Value,
 		})
-		b.Change(c)
 
 		switch {
 		case err != nil && u != nil:
@@ -297,13 +296,12 @@ func registerUsers(api huma.API, b Backend) {
 
 		body := in.Body
 
-		u, c, err := b.State.UpdateLocalUser(id, func(u *types.User) {
+		u, err := b.State.UpdateLocalUser(id, func(u *types.User) {
 			set(&u.Name, body.Name)
 			set(&u.DisplayName, body.DisplayName)
 			set(&u.Email, body.Email)
 			set(&u.ProfilePicURL, body.ProfilePicURL)
 		})
-		b.Change(c)
 
 		switch {
 		case err != nil && u != nil:
@@ -351,13 +349,12 @@ func registerUsers(api huma.API, b Backend) {
 
 		obj := userObject(id, b.userView(id))
 
-		del, changes, err := b.State.DeleteUserIf(
+		del, err := b.State.DeleteUserIf(
 			id,
 			in.WithNodes,
 			in.DryRun,
 			in.Expect,
 		)
-		b.Change(changes...)
 
 		if hn, ok := errors.AsType[*db.UserHasNodesError](err); ok {
 			err = &detailsError{

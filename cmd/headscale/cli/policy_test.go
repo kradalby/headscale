@@ -265,10 +265,10 @@ func ambiguous(tb testing.TB, f *fixture) {
 
 	st := f.srv.State()
 
-	_, _, err := st.CreateUser(types.User{Name: "alice"})
+	_, err := st.CreateUser(types.User{Name: "alice"})
 	require.NoError(tb, err)
 
-	_, _, err = st.CreateUser(types.User{
+	_, err = st.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -1745,7 +1745,7 @@ func TestPolicyHealth(t *testing.T) {
 
 				st := f.srv.State()
 
-				_, _, err := st.CreateUser(types.User{Name: "alice"})
+				_, err := st.CreateUser(types.User{Name: "alice"})
 				require.NoError(tb, err)
 				inForce(
 					`{"acls": [{"action": "accept", "src": ["alice@"], "dst": ["*:*"]}]}`,
@@ -1754,7 +1754,7 @@ func TestPolicyHealth(t *testing.T) {
 					f,
 				)
 
-				_, _, err = st.CreateUser(types.User{
+				_, err = st.CreateUser(types.User{
 					Name:     "alice",
 					Provider: util.RegisterMethodOIDC,
 					ProviderIdentifier: sql.NullString{

@@ -114,7 +114,7 @@ func getKey(t *testing.T, api humatest.TestAPI, auth, id string) AuthKey {
 func join(t *testing.T, b Backend, secret string) error {
 	t.Helper()
 
-	_, _, err := b.State.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+	_, err := b.State.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
 		NodeKey:  key.NewNode().Public(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: "joiner"},
@@ -584,7 +584,7 @@ func TestListAuthKeys(t *testing.T) {
 			for _, nv := range b.State.ListNodes().All() {
 				if nv.AuthKeyID().Valid() &&
 					strconv.FormatUint(nv.AuthKeyID().Get(), 10) == reusedReusable.ID {
-					_, err := b.State.DeleteNode(nv)
+					err := b.State.DeleteNode(nv)
 					require.NoError(t, err)
 				}
 			}
@@ -757,7 +757,7 @@ func TestAuthKeyOwnerAndCreatorAreOneMoment(t *testing.T) {
 			// creators: the first users query after the references.
 			onQuery(t, b, "users", false, "nodes", func() {
 				whileBlocked(t, func() {
-					_, _, err := b.State.RenameUser(types.UserID(bob.ID), "robert")
+					_, err := b.State.RenameUser(types.UserID(bob.ID), "robert")
 					if err != nil {
 						t.Error(err)
 					}
@@ -803,7 +803,7 @@ func TestGetAuthKey(t *testing.T) {
 			),
 		)
 
-		_, err := b.State.DeleteUser(types.UserID(carol.ID))
+		err := b.State.DeleteUser(types.UserID(carol.ID))
 		require.NoError(t, err)
 
 		p := decodeProblem(t, api.Get(Prefix+"/auth-keys/"+k.ID, auth), CodeNotFound)
@@ -827,7 +827,7 @@ func TestGetAuthKey(t *testing.T) {
 		)
 		require.Equal(t, "dave", k.CreatedBy.LoginName)
 
-		_, err = b.State.DeleteUser(types.UserID(dave.ID))
+		err = b.State.DeleteUser(types.UserID(dave.ID))
 		require.NoError(t, err)
 
 		got := getKey(t, api, auth, k.ID)

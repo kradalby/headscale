@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,11 +19,9 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/config"
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -52,57 +49,9 @@ func newBackend(tb testing.TB, opts ...func(*types.Config)) Backend {
 
 	return Backend{
 		State:     st,
-		Change:    func(...change.Change) {},
 		Cfg:       &cfg,
 		Connected: func(types.NodeID) bool { return false },
 	}
-}
-
-// countChanges makes b count the changes it sends that are not empty; set it
-// before b is handed to an API.
-func countChanges(b *Backend) *atomic.Int32 {
-	var sent atomic.Int32
-
-	b.Change = func(cs ...change.Change) {
-		for _, c := range cs {
-			if !c.IsEmpty() {
-				sent.Add(1)
-			}
-		}
-	}
-
-	return &sent
-}
-
-// failSetUsers fails the policy manager's next fail SetUsers calls.
-type failSetUsers struct {
-	policy.PolicyManager
-
-	fail atomic.Int32
-}
-
-func (f *failSetUsers) SetUsers(users []types.User) (bool, bool, error) {
-	if f.fail.Add(-1) >= 0 {
-		return false, false, errors.New("injected SetUsers failure") //nolint:err113
-	}
-
-	return f.PolicyManager.SetUsers(users)
-}
-
-// failPolicyUsers makes as many refreshes of the policy's users fail as the
-// returned count says.
-func failPolicyUsers(b Backend) *atomic.Int32 {
-	f := &failSetUsers{}
-
-	b.State.WrapPolicyManagerForTest(
-		func(pm policy.PolicyManager) policy.PolicyManager {
-			f.PolicyManager = pm
-
-			return f
-		},
-	)
-
-	return &f.fail
 }
 
 // whileBlocked runs write on a goroutine of its own and returns once write

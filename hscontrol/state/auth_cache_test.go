@@ -6,7 +6,6 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -326,7 +325,7 @@ func TestStateCloseStopsAuthCacheSweeper(t *testing.T) {
 func registrationsAt(s *State, machineKey key.MachinePublic) int {
 	var n int
 
-	s.registerLocks.Compute(machineKey, func(l *registerLock, loaded bool) (*registerLock, xsync.ComputeOp) {
+	s.registerLocks.Compute(machineKey, func(l *registrationLock, loaded bool) (*registrationLock, xsync.ComputeOp) {
 		if loaded {
 			n = l.refs
 		}
@@ -347,44 +346,35 @@ func TestConcurrentApprovalsOfOneLoginRegisterOnce(t *testing.T) {
 
 	machineKey := key.NewMachine().Public()
 	authID := types.MustAuthID()
-	reg := types.NewRegisterAuthRequest(&types.RegistrationData{
+	require.NoError(t, s.SetAuthCacheEntry(authID, types.NewRegisterAuthRequest(&types.RegistrationData{
 		MachineKey: machineKey,
 		NodeKey:    key.NewNode().Public(),
 		Hostname:   "approved-twice",
-	})
-	require.NoError(t, s.SetAuthCacheEntry(authID, reg))
-
-	var waiting atomic.Int32
-
-	reg.SetWaitHookForTesting(func() { waiting.Add(1) })
+	})))
 
 	users := []*types.User{s.CreateUserForTest("first-approver"), s.CreateUserForTest("second-approver")}
 
-	unlock := sync.OnceFunc(s.lockRegistration(machineKey))
-	// A failed assertion before the unlock must not leave the approval waiting.
-	t.Cleanup(unlock)
-
+	unlock := s.lockRegistration(machineKey)
 	errs := make(chan error, len(users))
 
 	for _, u := range users {
 		go func() {
-			_, _, err := s.HandleNodeFromAuthPath(authID, types.UserID(u.ID), nil, util.RegisterMethodCLI)
+			_, err := s.HandleNodeFromAuthPath(authID, types.UserID(u.ID), nil, util.RegisterMethodCLI)
 			errs <- err
 		}()
 	}
 
-	// One approval holds the claim and waits for the lock; the other waits for
-	// the claim, and is not refused before the first ends.
+	// Each approval has looked the login up once it waits for the lock or
+	// has been answered.
 	require.Eventually(t, func() bool {
-		return registrationsAt(s, machineKey) == 2 && waiting.Load() == 1
+		return registrationsAt(s, machineKey) == 2 && (parkedIn("(*State).claimAuthRequest", "select") || len(errs) == 1)
 	}, 10*time.Second, time.Millisecond)
-	require.Empty(t, errs, "no approval ended while the first held the login")
 	unlock()
 
 	var refused int
 
 	for range users {
-		err := within(t, errs)
+		err := <-errs
 		if err != nil {
 			require.ErrorIs(t, err, db.ErrNodeNotFoundRegistrationCache)
 
@@ -405,7 +395,7 @@ func approveUnderLock(t *testing.T, s *State, authID types.AuthID, machineKey ke
 	done := make(chan error, 1)
 
 	go func() {
-		_, _, err := s.HandleNodeFromAuthPath(authID, types.UserID(user.ID), nil, util.RegisterMethodCLI)
+		_, err := s.HandleNodeFromAuthPath(authID, types.UserID(user.ID), nil, util.RegisterMethodCLI)
 		done <- err
 	}()
 

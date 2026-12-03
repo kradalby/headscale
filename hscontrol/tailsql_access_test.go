@@ -59,14 +59,8 @@ func startTailSQL(t *testing.T, srv *servertest.TestServer) *tailsqlEnv {
 		return new(net.Dialer).DialContext(ctx, network, addr)
 	}
 
-	changed, err := srv.State().SetPolicy([]byte(tailsqlPolicy))
+	_, err := srv.State().SetPolicy([]byte(tailsqlPolicy))
 	require.NoError(t, err)
-
-	if changed {
-		changes, err := srv.State().ReloadPolicy()
-		require.NoError(t, err)
-		srv.App.Change(changes...)
-	}
 
 	dbPath := filepath.Join(t.TempDir(), "headscale.db")
 	dbURL, err := sqliteconfig.Default(dbPath).ToURL()

@@ -930,7 +930,7 @@ func TestSetPolicyRejectsFailingSSHTests(t *testing.T) {
 	beforeJSON, err := json.Marshal(beforePol)
 	require.NoError(t, err)
 
-	changed, err := pm.SetPolicy([]byte(bad))
+	changed, err := replacePolicy(&pm, []byte(bad))
 	require.Error(t, err, "SetPolicy must reject a policy whose sshTests fail")
 	require.False(t, changed, "SetPolicy must report no change when rejected")
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
@@ -1006,7 +1006,7 @@ func TestSetPolicyAggregatesACLAndSSHTestFailures(t *testing.T) {
 	pm, err := NewPolicyManager([]byte(good), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	_, err = pm.SetPolicy([]byte(bad))
+	_, err = replacePolicy(&pm, []byte(bad))
 	require.Error(t, err)
 	require.ErrorIs(t, err, errPolicyTestsFailed,
 		"aggregated error must wrap the ACL test sentinel")
@@ -1050,7 +1050,7 @@ func TestNewPolicyManagerWarnsOnSSHTestsFailure(t *testing.T) {
 
 	// A subsequent SetPolicy of the same body must reject — that's
 	// the user-write path.
-	_, err = pm.SetPolicy([]byte(stale))
+	_, err = replacePolicy(&pm, []byte(stale))
 	require.Error(t, err)
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
 }
@@ -1132,7 +1132,7 @@ func TestSSHTestsReportNamesAliasNotNode(t *testing.T) {
 		]
 	}`
 
-	_, err = pm.SetPolicy([]byte(policy))
+	_, err = replacePolicy(&pm, []byte(policy))
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
 
 	for line, want := range map[string]int{

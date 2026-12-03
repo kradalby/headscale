@@ -154,8 +154,7 @@ func registerACL(api huma.API, b Backend) {
 
 		// A stale ETag is refused before the policy is found invalid, as
 		// SaaS answers.
-		updated, cs, err := b.State.UpdatePolicyIf(ctx, in.RawBody, match)
-		b.Change(cs...)
+		updated, _, err := b.State.UpdatePolicyIfContext(ctx, in.RawBody, match)
 
 		if loadErr != nil {
 			return nil, mapError("setting policy", fmt.Errorf("loading policy: %w", loadErr))

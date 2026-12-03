@@ -158,9 +158,7 @@ func (h *TestHarness) WaitForMeshComplete(tb testing.TB, timeout time.Duration) 
 func (h *TestHarness) ChangePolicy(tb testing.TB, policy []byte) {
 	tb.Helper()
 
-	_, changes, err := h.Server.State().UpdatePolicy(policy)
-	h.Server.App.Change(changes...)
-
+	_, _, err := h.Server.State().UpdatePolicy(policy)
 	if err != nil {
 		tb.Fatalf("servertest: ChangePolicy: %v", err)
 	}

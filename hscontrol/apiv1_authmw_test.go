@@ -812,7 +812,7 @@ func TestAPIV1BodyPathField(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := h.app.state.SetApprovedRoutes(1, []netip.Prefix{route})
+			_, err := h.app.state.SetApprovedRoutes(1, []netip.Prefix{route})
 			require.NoError(t, err)
 
 			res := h.callHuma(http.MethodPost, tt.path, []byte(tt.body))
@@ -1014,7 +1014,7 @@ func TestAPIV1BodyIDForms(t *testing.T) {
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
 		for _, f := range forms {
-			_, _, err := h.app.state.SetApprovedRoutes(1, []netip.Prefix{route})
+			_, err := h.app.state.SetApprovedRoutes(1, []netip.Prefix{route})
 			require.NoError(t, err)
 
 			res := h.callHuma(http.MethodPost, "/api/v1/node/1/approve_routes", []byte(`{`+member("nodeId", f.member)+`"routes":[]}`))

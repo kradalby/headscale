@@ -174,20 +174,22 @@ func peerMapPrefixReference(
 	pm *PolicyManager,
 	nodes types.Nodes,
 ) map[types.NodeID][]types.NodeID {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	nodeMatchers := make(map[types.NodeID][]matcher.Match, len(nodes))
 	for _, n := range nodes {
-		if pm.needsPerNodeFilter {
+		if pm.addresses().needsPerNodeFilter {
 			nodeMatchers[n.ID] = matcher.MatchesFromFilterRules(
 				pm.peerRulesForNodeLocked(n.View()))
 		} else {
-			nodeMatchers[n.ID] = pm.matchers
+			nodeMatchers[n.ID] = pm.addresses().matchers
 		}
 	}
 
 	peers := make(map[types.NodeID][]types.NodeID)
+
+	var siblings map[uint]map[types.NodeID]bool
+	if pm.addresses().needsPerNodeFilter {
+		siblings = pm.siblingSelfSources(nodes.ViewSlice())
+	}
 
 	for i, a := range nodes {
 		for _, b := range nodes[i+1:] {
@@ -197,13 +199,6 @@ func peerMapPrefixReference(
 				canAccessPrefixReference(b, a, mi) ||
 				canAccessPrefixReference(a, b, mj) ||
 				canAccessPrefixReference(b, a, mj)
-
-			if pm.needsPerNodeFilter {
-				linkedByEitherPolicy = linkedByEitherPolicy ||
-					isViaSourcePrefixReference(viaSources(pm.compiledGrants, a.View()), b) ||
-					isViaSourcePrefixReference(viaSources(pm.compiledGrants, b.View()), a)
-			}
-
 			if linkedByEitherPolicy || sameUser(a.View(), b.View()) {
 				peers[a.ID] = append(peers[a.ID], b.ID)
 				peers[b.ID] = append(peers[b.ID], a.ID)
@@ -211,23 +206,11 @@ func peerMapPrefixReference(
 				continue
 			}
 
-			if listsOnlyReference(pm, nodes.ViewSlice(), a.View(), b.View()) {
-				peers[a.ID] = append(peers[a.ID], b.ID)
-			}
-
-			if listsOnlyReference(pm, nodes.ViewSlice(), b.View(), a.View()) {
-				peers[b.ID] = append(peers[b.ID], a.ID)
-			}
+			appendListedOnly(peers, pm, siblings, a.View(), b.View())
 		}
 	}
 
 	return peers
-}
-
-func isViaSourcePrefixReference(srcs []matcher.Match, n *types.Node) bool {
-	return slices.ContainsFunc(srcs, func(m matcher.Match) bool {
-		return m.SrcsContainsIPs(n.IPs()...) || m.SrcsOverlapsPrefixes(n.SubnetRoutes()...)
-	})
 }
 
 func canAccessPrefixReference(a, b *types.Node, matchers []matcher.Match) bool {
