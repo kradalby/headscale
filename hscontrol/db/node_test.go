@@ -70,6 +70,8 @@ func TestHardDeleteNode(t *testing.T) {
 	require.Error(t, err)
 
 	require.ErrorIs(t, db.DeleteNode(node), ErrNodeNotFound)
+	require.ErrorIs(t, db.NodeSetExpiry(node.ID, nil), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, db.NodeSetKeyExpiry(node.ID, nil, true), gorm.ErrRecordNotFound)
 }
 
 func TestListPeersManyNodes(t *testing.T) {
@@ -233,10 +235,12 @@ func TestAutoApproveRoutes(t *testing.T) {
 		"exitNode": []
 	}
 }`,
-			routes:       []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-			want:         []netip.Prefix{}, // Should be empty - explicitly empty auto-approvers
-			want2:        []netip.Prefix{}, // Should be empty - explicitly empty auto-approvers
-			expectChange: false,            // No changes expected
+			routes: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
+			// Should be empty - explicitly empty auto-approvers
+			want: []netip.Prefix{},
+			// Should be empty - explicitly empty auto-approvers
+			want2:        []netip.Prefix{},
+			expectChange: false, // No changes expected
 		},
 		{
 			name: "2068-approve-issue-sub-kube",
