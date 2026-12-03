@@ -410,6 +410,9 @@ func (s *Scenario) ShutdownAssertNoPanics(t *testing.T) {
 			stderr, err := os.ReadFile(stderrPath)
 			require.NoError(t, err)
 			assert.NotContains(t, string(stderr), "panic")
+			// An incremental policy compile that differed from one from
+			// scratch; see HEADSCALE_DEBUG_POLICY_AUDIT.
+			assert.NotContains(t, string(stderr), "policy audit")
 		}
 
 		return true
@@ -1114,7 +1117,8 @@ func (s *Scenario) RunTailscaleUpWithURL(userStr, loginServer string) error {
 type debugJar struct {
 	inner *cookiejar.Jar
 	mu    sync.RWMutex
-	store map[string]map[string]map[string]*http.Cookie // domain -> path -> name -> cookie
+	// domain -> path -> name -> cookie
+	store map[string]map[string]map[string]*http.Cookie
 }
 
 func newDebugJar() (*debugJar, error) {
@@ -1179,14 +1183,8 @@ func (j *debugJar) Dump(w io.Writer) {
 
 			for _, c := range byName {
 				fmt.Fprintf(
-					w,
-					"    %s=%s; Expires=%v; Secure=%v; HttpOnly=%v; SameSite=%v\n",
-					c.Name,
-					c.Value,
-					c.Expires,
-					c.Secure,
-					c.HttpOnly,
-					c.SameSite,
+					w, "    %s=%s; Expires=%v; Secure=%v; HttpOnly=%v; SameSite=%v\n",
+					c.Name, c.Value, c.Expires, c.Secure, c.HttpOnly, c.SameSite,
 				)
 			}
 		}
@@ -1574,20 +1572,12 @@ func (t LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	// The URL and a cookie's path can hold the auth ID. The source check
 	// cannot follow what net/http hands a RoundTripper, so this masks it all.
 	//nolint:gosec // G706: integration-only log of trusted scenario state
-	log.Print(dockertestutil.Redact(fmt.Sprintf(
-		`
+	log.Print(dockertestutil.Redact(fmt.Sprintf(`
 ---
 %s - method: %s | url: %s
 %s - status: %d | cookies: %+v
 ---
-`,
-		t.Hostname,
-		req.Method,
-		req.URL.String(),
-		t.Hostname,
-		resp.StatusCode,
-		resp.Cookies(),
-	)))
+`, t.Hostname, req.Method, req.URL.String(), t.Hostname, resp.StatusCode, resp.Cookies())))
 
 	return resp, nil
 }

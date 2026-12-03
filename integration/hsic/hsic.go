@@ -29,6 +29,7 @@ import (
 	clientv2 "github.com/juanfont/headscale/gen/client/v2"
 	"github.com/juanfont/headscale/hscontrol"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/integration/dockertestutil"
@@ -157,6 +158,32 @@ func WithConfigEnv(configEnv map[string]string) Option {
 	}
 }
 
+// WithCapabilitySources names filter sources by node capability
+// (policy.capability_sources), whatever [capabilitySourcesEnv] says.
+func WithCapabilitySources() Option {
+	return withPolicyOption("HEADSCALE_POLICY_CAPABILITY_SOURCES", true)
+}
+
+// capabilitySourcesEnv, a boolean that `hi` passes through, sets
+// policy.capability_sources for every headscale a suite starts; unset,
+// headscale's default holds.
+const capabilitySourcesEnv = "HEADSCALE_INTEGRATION_CAPABILITY_SOURCES"
+
+// WithFilterChunks sends packet filters as named chunks
+// (policy.filter_chunks), whatever [filterChunksEnv] says.
+func WithFilterChunks() Option {
+	return withPolicyOption("HEADSCALE_POLICY_FILTER_CHUNKS", true)
+}
+
+// filterChunksEnv is [capabilitySourcesEnv] for policy.filter_chunks.
+const filterChunksEnv = "HEADSCALE_INTEGRATION_FILTER_CHUNKS"
+
+func withPolicyOption(env string, on bool) Option {
+	return func(hsic *HeadscaleInContainer) {
+		hsic.env[env] = strconv.FormatBool(on)
+	}
+}
+
 // WithPort sets the port on where to run Headscale.
 func WithPort(port int) Option {
 	return func(hsic *HeadscaleInContainer) {
@@ -198,13 +225,11 @@ func WithHostname(hostname string) Option {
 // WithFileInContainer adds a file to the container at the given path.
 func WithFileInContainer(path string, contents []byte) Option {
 	return func(hsic *HeadscaleInContainer) {
-		hsic.filesInContainer = append(
-			hsic.filesInContainer,
+		hsic.filesInContainer = append(hsic.filesInContainer,
 			fileInContainer{
 				path:     path,
 				contents: contents,
-			},
-		)
+			})
 	}
 }
 
@@ -260,13 +285,11 @@ func WithDERPConfig(derpMap tailcfg.DERPMap) Option {
 		}
 
 		hsic.env["HEADSCALE_DERP_PATHS"] = "/etc/headscale/derp.yml"
-		hsic.filesInContainer = append(
-			hsic.filesInContainer,
+		hsic.filesInContainer = append(hsic.filesInContainer,
 			fileInContainer{
 				path:     "/etc/headscale/derp.yml",
 				contents: contents,
-			},
-		)
+			})
 
 		// Disable global DERP server and embedded DERP server
 		hsic.env["HEADSCALE_DERP_URLS"] = "[]"
@@ -275,16 +298,6 @@ func WithDERPConfig(derpMap tailcfg.DERPMap) Option {
 		// Envknob for enabling DERP debug logs
 		hsic.env["DERP_DEBUG_LOGS"] = "true"
 		hsic.env["DERP_PROBER_DEBUG_LOGS"] = "true"
-	}
-}
-
-// WithTuning allows changing the tuning settings easily.
-func WithTuning(batchTimeout time.Duration, mapSessionChanSize int) Option {
-	return func(hsic *HeadscaleInContainer) {
-		hsic.env["HEADSCALE_TUNING_BATCH_CHANGE_DELAY"] = batchTimeout.String()
-		hsic.env["HEADSCALE_TUNING_NODE_MAPSESSION_BUFFERED_CHAN_SIZE"] = strconv.Itoa(
-			mapSessionChanSize,
-		)
 	}
 }
 
@@ -326,10 +339,8 @@ func (hsic *HeadscaleInContainer) buildEntrypoint() []string {
 
 	// If CA certs are configured, wait for them to be written
 	if len(hsic.caCerts) > 0 {
-		commands = append(
-			commands,
-			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot),
-		)
+		commands = append(commands,
+			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot))
 	}
 
 	// Update CA certificates
@@ -377,6 +388,23 @@ func New(
 		env:              DefaultConfigEnv(),
 		filesInContainer: []fileInContainer{},
 		policyMode:       types.PolicyModeFile,
+	}
+
+	for env, key := range map[string]string{
+		capabilitySourcesEnv: "HEADSCALE_POLICY_CAPABILITY_SOURCES",
+		filterChunksEnv:      "HEADSCALE_POLICY_FILTER_CHUNKS",
+	} {
+		v := os.Getenv(env)
+		if v == "" {
+			continue
+		}
+
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", env, v, err)
+		}
+
+		withPolicyOption(key, on)(hsic)
 	}
 
 	for _, opt := range opts {
@@ -467,6 +495,9 @@ func New(
 		"HEADSCALE_DEBUG_DEADLOCK_TIMEOUT=5s",
 		"HEADSCALE_DEBUG_HIGH_CARDINALITY_METRICS=1",
 		"HEADSCALE_DEBUG_DUMP_CONFIG=1",
+		// Check every incremental policy compile against one from scratch;
+		// a mismatch logs "policy audit", which fails the test at shutdown.
+		"HEADSCALE_DEBUG_POLICY_AUDIT=1",
 	}
 	if hsic.hasTLS() {
 		hsic.env["HEADSCALE_TLS_CERT_PATH"] = tlsCertPath
@@ -1782,10 +1813,6 @@ func (t *HeadscaleInContainer) SendInterrupt() error {
 	return nil
 }
 
-func (t *HeadscaleInContainer) GetAllMapReponses() (map[types.NodeID][]tailcfg.MapResponse, error) {
-	return t.debugJSON[map[types.NodeID][]tailcfg.MapResponse]("mapresponses")
-}
-
 // PrimaryRoutes fetches the primary routes from the debug endpoint.
 func (t *HeadscaleInContainer) PrimaryRoutes() (*types.DebugRoutes, error) {
 	return t.debugJSON[*types.DebugRoutes]("routes")
@@ -1804,6 +1831,13 @@ func (t *HeadscaleInContainer) DebugNodeStore() (map[types.NodeID]types.Node, er
 // DebugFilter fetches the current filter rules from the debug endpoint.
 func (t *HeadscaleInContainer) DebugFilter() ([]tailcfg.FilterRule, error) {
 	return t.debugJSON[[]tailcfg.FilterRule]("filter")
+}
+
+// DebugCapabilitySources fetches which filter sources the server sends as
+// addresses instead of capabilities, and whether it names any by
+// capability at all.
+func (t *HeadscaleInContainer) DebugCapabilitySources() (*state.DebugCapabilitySourcesInfo, error) {
+	return t.debugJSON[*state.DebugCapabilitySourcesInfo]("capability-sources")
 }
 
 // debugJSON fetches and decodes a JSON-returning debug endpoint by name.

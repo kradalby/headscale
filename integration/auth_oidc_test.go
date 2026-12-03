@@ -212,13 +212,8 @@ func TestOIDCExpireNodesBasedOnTokenExpiry(t *testing.T) {
 		shortAccessTTL + loginTimeSpread + safetyBuffer,
 	)
 
-	t.Logf(
-		"Waiting %v for OIDC tokens to expire (TTL: %v, spread: %v, buffer: %v)",
-		totalWaitTime,
-		shortAccessTTL,
-		loginTimeSpread,
-		safetyBuffer,
-	)
+	t.Logf("Waiting %v for OIDC tokens to expire (TTL: %v, spread: %v, buffer: %v)",
+		totalWaitTime, shortAccessTTL, loginTimeSpread, safetyBuffer)
 
 	// [assert.EventuallyWithT] retries the test function until it passes or times out.
 	// IMPORTANT: Use 'ct' ([assert.CollectT]) for all assertions inside the function, not 't'.
@@ -252,14 +247,9 @@ func TestOIDCExpireNodesBasedOnTokenExpiry(t *testing.T) {
 		}
 
 		// All clients must be in NeedsLogin state
-		assert.Equal(
-			ct,
-			len(allClients),
-			expiredCount,
+		assert.Equal(ct, len(allClients), expiredCount,
 			"expected all %d clients to be in NeedsLogin state, but only %d are",
-			len(allClients),
-			expiredCount,
-		)
+			len(allClients), expiredCount)
 
 		// Only check detailed logout state if all clients are expired
 		if expiredCount == len(allClients) {
@@ -614,7 +604,17 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 	var nodeID uint64
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status := ts.MustStatus()
+		status := assertClientStatus(ct, ts)
+		if status == nil ||
+			!assert.NotNil(
+				ct,
+				status.Self,
+				"Missing self in status for client %s",
+				ts.Hostname(),
+			) {
+			return
+		}
+
 		assert.NotEmpty(ct, status.Self.ID, "Node ID should be populated in status")
 
 		var err error
@@ -626,7 +626,7 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 	expectedNodes = append(expectedNodes, types.NodeID(nodeID))
 
 	// Validate initial connection state for user1
-	validateInitialConnection(t, headscale, expectedNodes)
+	validateInitialConnection(t, headscale, []TailscaleClient{ts}, expectedNodes)
 
 	// Log out user1 and log in user2, this should create a new node
 	// for user2, the node should have the same machine key and
@@ -647,8 +647,11 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 	)
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		// Check that the first logout completed
-		status, err := ts.Status()
-		assert.NoError(ct, err, "Failed to get client status during logout validation")
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"NeedsLogin",
@@ -862,12 +865,11 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 	)
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		// Check that the first logout completed
-		status, err := ts.Status()
-		assert.NoError(
-			ct,
-			err,
-			"Failed to get client status during user2 logout validation",
-		)
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"NeedsLogin",
@@ -934,12 +936,11 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 		time.Now().Format(TimestampFormat),
 	)
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := ts.Status()
-		assert.NoError(
-			ct,
-			err,
-			"Failed to get client status during user1 relogin validation",
-		)
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",
@@ -1012,7 +1013,6 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 				"Not enough nodes yet during final validation, got %d, want at least 2",
 				len(listNodesAfterLoggingBackIn),
 			)
-
 			return
 		}
 
@@ -1221,11 +1221,16 @@ func TestOIDCFollowUpUrl(t *testing.T) {
 	var newUrl *url.URL
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		st, err := ts.Status()
-		assert.NoError(c, err)
+		st := assertClientStatus(c, ts)
+		if st == nil {
+			return
+		}
+
 		assert.Equal(c, "NeedsLogin", st.BackendState)
 
 		// get new AuthURL from daemon
+		var err error
+
 		newUrl, err = url.Parse(st.AuthURL)
 		assert.NoError(c, err)
 
@@ -1524,7 +1529,17 @@ func TestOIDCReloginSameNodeSameUser(t *testing.T) {
 	var nodeID uint64
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status := ts.MustStatus()
+		status := assertClientStatus(ct, ts)
+		if status == nil ||
+			!assert.NotNil(
+				ct,
+				status.Self,
+				"Missing self in status for client %s",
+				ts.Hostname(),
+			) {
+			return
+		}
+
 		assert.NotEmpty(ct, status.Self.ID, "Node ID should be populated in status")
 
 		var err error
@@ -1536,7 +1551,7 @@ func TestOIDCReloginSameNodeSameUser(t *testing.T) {
 	expectedNodes = append(expectedNodes, types.NodeID(nodeID))
 
 	// Validate initial connection state for user1
-	validateInitialConnection(t, headscale, expectedNodes)
+	validateInitialConnection(t, headscale, []TailscaleClient{ts}, expectedNodes)
 
 	// Store initial node keys for comparison
 	initialMachineKey := initialNodes[0].MachineKey
@@ -1560,8 +1575,11 @@ func TestOIDCReloginSameNodeSameUser(t *testing.T) {
 	)
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		// Check that the logout completed
-		status, err := ts.Status()
-		assert.NoError(ct, err, "Failed to get client status during logout validation")
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"NeedsLogin",
@@ -1600,8 +1618,11 @@ func TestOIDCReloginSameNodeSameUser(t *testing.T) {
 		time.Now().Format(TimestampFormat),
 	)
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := ts.Status()
-		assert.NoError(ct, err, "Failed to get client status during relogin validation")
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",
@@ -1865,20 +1886,12 @@ func TestOIDCExpiryAfterRestart(t *testing.T) {
 			)
 
 			// Expiry should be exactly the same as before restart
-			assert.Equal(
-				ct,
-				initialExpiry,
-				expiryTime,
+			assert.Equal(ct, initialExpiry, expiryTime,
 				"Expiry should be exactly the same after restart, got %v, expected %v",
-				expiryTime,
-				initialExpiry,
-			)
+				expiryTime, initialExpiry)
 
-			t.Logf(
-				"SUCCESS: Expiry preserved after restart: %v (expires in %v)",
-				expiryTime,
-				time.Until(expiryTime),
-			)
+			t.Logf("SUCCESS: Expiry preserved after restart: %v (expires in %v)",
+				expiryTime, time.Until(expiryTime))
 		}
 	}, integrationutil.StatusReadyTimeout, 1*time.Second, "validating expiry preservation after restart")
 }
@@ -1956,14 +1969,8 @@ func TestOIDCACLPolicyOnJoin(t *testing.T) {
 								prefixp("100.64.0.0/10"),
 								tailcfg.PortRangeAny,
 							),
-							aliasWithPorts(
-								prefixp("10.33.0.0/24"),
-								tailcfg.PortRangeAny,
-							),
-							aliasWithPorts(
-								prefixp("10.44.0.0/24"),
-								tailcfg.PortRangeAny,
-							),
+							aliasWithPorts(prefixp("10.33.0.0/24"), tailcfg.PortRangeAny),
+							aliasWithPorts(prefixp("10.44.0.0/24"), tailcfg.PortRangeAny),
 						},
 					},
 				},
@@ -2085,8 +2092,16 @@ func TestOIDCACLPolicyOnJoin(t *testing.T) {
 	assert.EventuallyWithT(
 		t,
 		func(ct *assert.CollectT) {
-			status, err := oidcClient.Status()
-			assert.NoError(ct, err)
+			status := assertClientStatus(ct, oidcClient)
+			if status == nil ||
+				!assert.NotNil(
+					ct,
+					status.Self,
+					"Missing self in status for client %s",
+					oidcClient.Hostname(),
+				) {
+				return
+			}
 
 			// Find the gateway peer in the OIDC user's peer list
 			var gatewayPeer *ipnstate.PeerStatus
@@ -2145,8 +2160,16 @@ func TestOIDCACLPolicyOnJoin(t *testing.T) {
 	assert.EventuallyWithT(
 		t,
 		func(ct *assert.CollectT) {
-			status, err := gatewayClient.Status()
-			assert.NoError(ct, err)
+			status := assertClientStatus(ct, gatewayClient)
+			if status == nil ||
+				!assert.NotNil(
+					ct,
+					status.Self,
+					"Missing self in status for client %s",
+					gatewayClient.Hostname(),
+				) {
+				return
+			}
 
 			// Find the OIDC peer in the Gateway user's peer list
 			var oidcPeer *ipnstate.PeerStatus
@@ -2333,8 +2356,11 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 
 	// Wait for client to be running
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := ts.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(ct, "Running", status.BackendState)
 	}, integrationutil.StatusReadyTimeout, 1*time.Second, "waiting for initial login to complete")
 
@@ -2361,13 +2387,8 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				"Node should have 1 available route, got %v",
 				initialNode.AdvertisedRoutes,
 			)
-			assert.Lenf(
-				c,
-				initialNode.EnabledRoutes,
-				1,
-				"Node should have 1 approved route, got %v",
-				initialNode.EnabledRoutes,
-			)
+			assert.Lenf(c, initialNode.EnabledRoutes, 1,
+				"Node should have 1 approved route, got %v", initialNode.EnabledRoutes)
 			assert.Lenf(
 				c,
 				initialNode.ServingRoutes,
@@ -2375,13 +2396,8 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				"Node should have 1 serving (subnet) route, got %v - THIS IS THE BUG if empty",
 				initialNode.ServingRoutes,
 			)
-			assert.Contains(
-				c,
-				initialNode.ServingRoutes,
-				advertiseRoute,
-				"Subnet routes should contain %s",
-				advertiseRoute,
-			)
+			assert.Contains(c, initialNode.ServingRoutes, advertiseRoute,
+				"Subnet routes should contain %s", advertiseRoute)
 		}
 	}, integrationutil.StatusReadyTimeout, integrationutil.SlowPoll, "initial route should be serving")
 
@@ -2403,8 +2419,11 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 
 	// Wait for logout to complete
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := ts.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"NeedsLogin",
@@ -2436,8 +2455,11 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 
 	// Wait for client to be running
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := ts.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, ts)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",
@@ -2463,12 +2485,8 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 
 			if len(nodes) == 1 {
 				node := nodes[0]
-				t.Logf(
-					"After relogin - Available: %v, Approved: %v, Serving: %v",
-					node.AdvertisedRoutes,
-					node.EnabledRoutes,
-					node.ServingRoutes,
-				)
+				t.Logf("After relogin - Available: %v, Approved: %v, Serving: %v",
+					node.AdvertisedRoutes, node.EnabledRoutes, node.ServingRoutes)
 
 				// This is where issue #2896 manifests:
 				// - Available shows the route (from [tailcfg.Hostinfo.RoutableIPs])
@@ -2504,12 +2522,8 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				)
 
 				// Also verify node ID was preserved (same node, not new registration)
-				assert.Equal(
-					c,
-					initialNodeID,
-					node.Id,
-					"Node ID should be preserved after same-user relogin",
-				)
+				assert.Equal(c, initialNodeID, node.Id,
+					"Node ID should be preserved after same-user relogin")
 			}
 		},
 		integrationutil.StatusReadyTimeout,

@@ -2,15 +2,18 @@ package integration
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/integration/hsic"
 	"github.com/juanfont/headscale/integration/tsic"
 	"github.com/juanfont/headscale/integration/tsric"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 )
 
 // TestTailscaleRustAxum tests that the tailscale-rs axum example can join a
@@ -95,12 +98,8 @@ func TestTailscaleRustAxum(t *testing.T) {
 	headscaleHostname := headscale.GetHostname()
 	headscaleEndpoint := headscale.GetEndpoint()
 
-	t.Logf(
-		"Headscale endpoint: %s (hostname: %s, IP: %s)",
-		headscaleEndpoint,
-		headscaleHostname,
-		headscaleIP,
-	)
+	t.Logf("Headscale endpoint: %s (hostname: %s, IP: %s)",
+		headscaleEndpoint, headscaleHostname, headscaleIP)
 
 	// Create the tailscale-rs container
 	tsrsOpts := []tsric.Option{
@@ -142,12 +141,8 @@ func TestTailscaleRustAxum(t *testing.T) {
 		assert.NoError(c, err)
 
 		// Expect 2 nodes: 1 tsic probe + 1 tsric
-		assert.GreaterOrEqual(
-			c,
-			len(nodes),
-			2,
-			"expected at least 2 nodes (1 probe + 1 tailscale-rs)",
-		)
+		assert.GreaterOrEqual(c, len(nodes), 2,
+			"expected at least 2 nodes (1 probe + 1 tailscale-rs)")
 
 		// Find the tailscale-rs node by hostname prefix
 		for _, n := range nodes {
@@ -170,34 +165,26 @@ func TestTailscaleRustAxum(t *testing.T) {
 
 	require.NotEmpty(t, rustNodeIPv4, "failed to find tailscale-rs node IP")
 
-	t.Logf(
-		"tailscale-rs node %q registered with IPv4=%s IPv6=%s",
-		rustNodeName,
-		rustNodeIPv4,
-		rustNodeIPv6,
-	)
+	t.Logf("tailscale-rs node %q registered with IPv4=%s IPv6=%s",
+		rustNodeName, rustNodeIPv4, rustNodeIPv6)
 
 	// Verify IPv6 was allocated. The axum example only listens on IPv4,
 	// so we can't curl via IPv6, but headscale should still assign both.
-	assert.NotEmpty(
-		t,
-		rustNodeIPv6,
-		"headscale should assign both IPv4 and IPv6 to the tailscale-rs node",
-	)
+	assert.NotEmpty(t, rustNodeIPv6,
+		"headscale should assign both IPv4 and IPv6 to the tailscale-rs node")
 
 	// Verify the hostname propagated correctly from the config
-	assert.True(
-		t,
-		strings.HasPrefix(rustNodeName, "tsrs-"),
-		"tailscale-rs node name should start with tsrs- prefix",
-	)
+	assert.True(t, strings.HasPrefix(rustNodeName, "tsrs-"),
+		"tailscale-rs node name should start with tsrs- prefix")
 
 	// Verify the probe client sees the tailscale-rs node as a peer
 	t.Log("Verifying probe client sees tailscale-rs as a peer...")
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := probeClient.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, probeClient)
+		if status == nil {
+			return
+		}
 
 		found := false
 
@@ -219,12 +206,8 @@ func TestTailscaleRustAxum(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		result, err := probeClient.Curl(axumURL)
 		assert.NoError(c, err, "curl to axum server failed")
-		assert.Contains(
-			c,
-			result,
-			"tailscale-rs",
-			"expected index.html to contain 'tailscale-rs'",
-		)
+		assert.Contains(c, result, "tailscale-rs",
+			"expected index.html to contain 'tailscale-rs'")
 	}, 120*time.Second, 2*time.Second, "axum /index.html should be reachable from probe client")
 
 	t.Log("axum web server is serving content through the tailnet")
@@ -237,12 +220,8 @@ func TestTailscaleRustAxum(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		result, err := probeClient.Curl(cssURL)
 		assert.NoError(c, err, "curl to CSS asset failed")
-		assert.Contains(
-			c,
-			result,
-			"font-family",
-			"expected CSS file to contain 'font-family'",
-		)
+		assert.Contains(c, result, "font-family",
+			"expected CSS file to contain 'font-family'")
 	}, 10*time.Second, 1*time.Second, "axum should serve static CSS assets")
 
 	// Test 3: Sequential POST /count — verify the counter increments correctly.
@@ -262,12 +241,8 @@ func TestTailscaleRustAxum(t *testing.T) {
 			countURL,
 		})
 		assert.NoError(c, err, "curl POST to /count failed")
-		assert.Contains(
-			c,
-			stdout,
-			`"count"`,
-			"expected /count response to contain 'count'",
-		)
+		assert.Contains(c, stdout, `"count"`,
+			"expected /count response to contain 'count'")
 	}, 30*time.Second, 2*time.Second, "axum /count POST should work")
 
 	// Fire several more POSTs and verify the counter advances.
@@ -295,12 +270,269 @@ func TestTailscaleRustAxum(t *testing.T) {
 	t.Logf("Counter responses: first=%s second=%s", firstCount, secondCount)
 
 	// Verify they're different (counter is incrementing)
-	require.NotEqual(
-		t,
-		firstCount,
-		secondCount,
-		"counter should increment between sequential POST requests",
-	)
+	require.NotEqual(t, firstCount, secondCount,
+		"counter should increment between sequential POST requests")
 
 	t.Log("TestTailscaleRustAxum: all checks passed")
+}
+
+// TestTailscaleRustCapabilitySources is the canary of the client fallback
+// (TODO(capsrc/client)): with capability sources on and a rule whose source
+// is an identity selector, the tailscale-rs node, which looks no capability
+// up, must be sent the source as addresses and so still admit traffic,
+// while the official client beside it is sent the capability.
+func TestTailscaleRustCapabilitySources(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario, err := NewScenario(ScenarioSpec{NodesPerUser: 1, Users: []string{"user1"}})
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
+		hsic.WithTestName("tsrscapsrc"),
+		hsic.WithACLPolicy(&policyv2.Policy{ACLs: []policyv2.ACL{
+			{
+				Action:  "accept",
+				Sources: []policyv2.Alias{usernamep("user1@")},
+				Destinations: []policyv2.AliasWithPorts{
+					aliasWithPorts(usernamep("user1@"), tailcfg.PortRangeAny),
+				},
+			},
+		}}),
+		hsic.WithCapabilitySources(),
+		// As in TestTailscaleRustAxum: tailscale-rs trusts neither the
+		// embedded DERP's certificate nor headscale's.
+		hsic.WithPublicDERP(),
+		hsic.WithoutTLS(),
+	)
+	requireNoErrHeadscaleEnv(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	allClients, err := scenario.ListTailscaleClients()
+	requireNoErrListClients(t, err)
+	require.Len(t, allClients, 1)
+
+	probe := allClients[0]
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		nm, err := probe.Netmap()
+		if !assert.NoError(c, err) {
+			return
+		}
+
+		assert.True(
+			c,
+			slices.ContainsFunc(
+				nm.PacketFilterRules.AsSlice(),
+				func(r tailcfg.FilterRule) bool {
+					return slices.ContainsFunc(
+						r.SrcIPs,
+						func(s string) bool { return strings.HasPrefix(s, "cap:") },
+					)
+				},
+			),
+			"the official client is sent a capability source",
+		)
+	}, 30*time.Second, time.Second, "capability sources are on")
+
+	users, err := headscale.ListUsers()
+	require.NoError(t, err)
+
+	var userID uint64
+
+	for _, u := range users {
+		if u.Name == "user1" {
+			userID = mustParseID(u.Id)
+		}
+	}
+
+	require.NotZero(t, userID)
+
+	pak, err := headscale.CreateAuthKey(userID, false, true)
+	require.NoError(t, err)
+
+	network := scenario.Networks()[0]
+
+	tsrs, err := tsric.New(
+		scenario.Pool(),
+		tsric.WithNetwork(network),
+		tsric.WithHeadscaleURL(headscale.GetEndpoint()),
+		tsric.WithAuthKey(pak.Key),
+		tsric.WithExtraHosts(
+			[]string{headscale.GetHostname() + ":" + headscale.GetIPInNetwork(network)},
+		),
+	)
+	require.NoError(t, err)
+
+	defer func() {
+		_, _, err := tsrs.Shutdown()
+		if err != nil {
+			t.Logf("shutting down tailscale-rs: %s", err)
+		}
+	}()
+
+	var rustIPv4 string
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		nodes, err := headscale.ListNodes()
+		assert.NoError(c, err)
+
+		for _, n := range nodes {
+			if strings.HasPrefix(n.Name, "tsrs-") && len(n.Addresses) > 0 {
+				rustIPv4 = n.Addresses[0]
+			}
+		}
+
+		assert.NotEmpty(c, rustIPv4, "tailscale-rs registers")
+	}, 120*time.Second, 2*time.Second)
+
+	require.NotEmpty(t, rustIPv4)
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		result, err := probe.Curl(fmt.Sprintf("http://%s/index.html", rustIPv4))
+		assert.NoError(c, err)
+		assert.Contains(c, result, "tailscale-rs")
+	}, 120*time.Second, 2*time.Second, "tailscale-rs admits the user1@ source sent to it as addresses")
+}
+
+// TestTailscaleRustFilterChunks is the canary of the delivery fallback
+// (TODO(capsrc/chunk-client)): with named chunks on, the tailscale-rs node,
+// which keeps chunks for its runtime's life rather than per map session,
+// must be sent its whole filter under "base" and so follow every policy
+// edit, while the official client beside it is sent chunks. It checks the
+// fallback is in force through traffic; the tailscale-rs behaviour it rests
+// on is read from its source, not driven here.
+func TestTailscaleRustFilterChunks(t *testing.T) {
+	IntegrationSkip(t)
+
+	scenario, err := NewScenario(ScenarioSpec{NodesPerUser: 1, Users: []string{"user1"}})
+	require.NoError(t, err)
+
+	defer scenario.ShutdownAssertNoPanics(t)
+
+	allow := func(port uint16) *policyv2.Policy {
+		return &policyv2.Policy{ACLs: []policyv2.ACL{
+			{
+				Action:  "accept",
+				Sources: []policyv2.Alias{usernamep("user1@")},
+				Destinations: []policyv2.AliasWithPorts{
+					aliasWithPorts(
+						usernamep("user1@"),
+						tailcfg.PortRange{First: port, Last: port},
+					),
+				},
+			},
+		}}
+	}
+
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
+		hsic.WithTestName("tsrschunks"),
+		hsic.WithACLPolicy(allow(80)),
+		hsic.WithFilterChunks(),
+		// As in TestTailscaleRustAxum: tailscale-rs trusts neither the
+		// embedded DERP's certificate nor headscale's.
+		hsic.WithPublicDERP(),
+		hsic.WithoutTLS(),
+	)
+	requireNoErrHeadscaleEnv(t, err)
+
+	headscale, err := scenario.Headscale()
+	require.NoError(t, err)
+
+	allClients, err := scenario.ListTailscaleClients()
+	requireNoErrListClients(t, err)
+	require.Len(t, allClients, 1)
+
+	probe := allClients[0]
+
+	users, err := headscale.ListUsers()
+	require.NoError(t, err)
+
+	var userID uint64
+
+	for _, u := range users {
+		if u.Name == "user1" {
+			userID = mustParseID(u.Id)
+		}
+	}
+
+	require.NotZero(t, userID)
+
+	pak, err := headscale.CreateAuthKey(userID, false, true)
+	require.NoError(t, err)
+
+	network := scenario.Networks()[0]
+
+	tsrs, err := tsric.New(
+		scenario.Pool(),
+		tsric.WithNetwork(network),
+		tsric.WithHeadscaleURL(headscale.GetEndpoint()),
+		tsric.WithAuthKey(pak.Key),
+		tsric.WithExtraHosts(
+			[]string{headscale.GetHostname() + ":" + headscale.GetIPInNetwork(network)},
+		),
+	)
+	require.NoError(t, err)
+
+	defer func() {
+		_, _, err := tsrs.Shutdown()
+		if err != nil {
+			t.Logf("shutting down tailscale-rs: %s", err)
+		}
+	}()
+
+	var rustIPv4 string
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		nodes, err := headscale.ListNodes()
+		assert.NoError(c, err)
+
+		for _, n := range nodes {
+			if strings.HasPrefix(n.Name, "tsrs-") && len(n.Addresses) > 0 {
+				rustIPv4 = n.Addresses[0]
+			}
+		}
+
+		assert.NotEmpty(c, rustIPv4, "tailscale-rs registers")
+	}, 120*time.Second, 2*time.Second)
+
+	require.NotEmpty(t, rustIPv4)
+
+	reaches := func(want bool, why string) {
+		t.Helper()
+
+		assert.EventuallyWithT(t, func(c *assert.CollectT) {
+			result, err := probe.Curl(fmt.Sprintf("http://%s/index.html", rustIPv4))
+			if want {
+				assert.NoError(c, err)
+				assert.Contains(c, result, "tailscale-rs")
+			} else {
+				assert.Error(c, err)
+			}
+		}, 120*time.Second, 2*time.Second, why)
+	}
+
+	reaches(true, "tailscale-rs admits port 80")
+
+	// Each edit replaces the rule: a client holding chunks it should no
+	// longer hold would keep admitting port 80.
+	for _, step := range []struct {
+		port uint16
+		want bool
+		why  string
+	}{
+		{81, false, "port 80 revoked"},
+		{80, true, "port 80 granted again"},
+		{81, false, "port 80 revoked again"},
+	} {
+		err := headscale.SetPolicy(allow(step.port))
+		require.NoError(t, err)
+
+		reaches(step.want, step.why)
+	}
 }

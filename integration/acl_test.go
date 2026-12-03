@@ -127,8 +127,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns2 + ns1
 			},
@@ -155,8 +154,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 1,
 				"user2@test.no": 1,
 			},
@@ -209,8 +207,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 3,
 				"user2@test.no": 3,
 			},
@@ -245,8 +242,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns1 + ns2 (return path)
 			},
@@ -286,8 +282,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						),
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns1 + ns2 (return path)
 			},
@@ -305,8 +300,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			},
-			want: map[string]int{
+			}, want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns2 + ns1
 			},
@@ -340,8 +334,10 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 
 			for _, client := range allClients {
 				assert.EventuallyWithT(t, func(c *assert.CollectT) {
-					status, err := client.Status()
-					assert.NoError(c, err)
+					status := assertClientStatus(c, client)
+					if status == nil {
+						return
+					}
 
 					user := status.User[status.Self.UserID].LoginName
 
@@ -360,8 +356,7 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 func TestACLAllowUser80Dst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(
-		t,
+	scenario := aclScenario(t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -426,8 +421,7 @@ func TestACLAllowUser80Dst(t *testing.T) {
 func TestACLDenyAllPort80(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(
-		t,
+	scenario := aclScenario(t,
 		&policyv2.Policy{
 			Groups: policyv2.Groups{
 				policyv2.Group("group:integration-acl-test"): []policyv2.Username{
@@ -483,8 +477,7 @@ func TestACLDenyAllPort80(t *testing.T) {
 func TestACLAllowUserDst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(
-		t,
+	scenario := aclScenario(t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -548,8 +541,7 @@ func TestACLAllowUserDst(t *testing.T) {
 func TestACLAllowStarDst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(
-		t,
+	scenario := aclScenario(t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -805,7 +797,11 @@ func TestACLNamedHostsCanReach(t *testing.T) {
 
 	for name, testCase := range tests {
 		t.Run(name, func(t *testing.T) {
-			scenario := aclScenario(t, &testCase.policy, "acl-namedreach", 2)
+			scenario := aclScenario(t,
+				&testCase.policy,
+				"acl-namedreach",
+				2,
+			)
 			defer scenario.ShutdownAssertNoPanics(t)
 
 			// Since user/users don't matter here, we basically expect that
@@ -1211,8 +1207,7 @@ func TestPolicyUpdateWhileRunningWithCLIInDatabase(t *testing.T) {
 func TestACLAutogroupMember(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(
-		t,
+	scenario := aclScenario(t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -1243,8 +1238,10 @@ func TestACLAutogroupMember(t *testing.T) {
 		var clientIsUntagged bool
 
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			clientIsUntagged = status.Self.Tags == nil || status.Self.Tags.Len() == 0
 			assert.True(
@@ -1267,8 +1264,10 @@ func TestACLAutogroupMember(t *testing.T) {
 			var peerIsUntagged bool
 
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := peer.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, peer)
+				if status == nil {
+					return
+				}
 
 				peerIsUntagged = status.Self.Tags == nil || status.Self.Tags.Len() == 0
 				assert.True(
@@ -1443,8 +1442,10 @@ func TestACLAutogroupTagged(t *testing.T) {
 		hostname := client.Hostname()
 
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(ct, err)
+			status := assertClientStatus(ct, client)
+			if status == nil {
+				return
+			}
 
 			if status.Self.Tags != nil && status.Self.Tags.Len() > 0 {
 				// This is a tagged node
@@ -1502,8 +1503,11 @@ func TestACLAutogroupTagged(t *testing.T) {
 	// Explicitly verify tags on tagged nodes
 	for _, client := range taggedClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
+
 			assert.NotNil(
 				c,
 				status.Self.Tags,
@@ -1522,8 +1526,10 @@ func TestACLAutogroupTagged(t *testing.T) {
 	// Verify untagged nodes have no tags
 	for _, client := range untaggedClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			if status.Self.Tags != nil {
 				assert.Equal(
@@ -2309,11 +2315,7 @@ func TestACLPolicyPropagationOverTime(t *testing.T) {
 		networks := scenario.Networks()
 		require.NotEmpty(t, networks, "scenario should have at least one network")
 
-		newClient := scenario.MustAddAndLoginClient(
-			t,
-			"user1",
-			"all",
-			headscale,
+		newClient := scenario.MustAddAndLoginClient(t, "user1", "all", headscale,
 			tsic.WithNetfilter("off"),
 			tsic.WithPackages("curl"),
 			tsic.WithWebserver(80),
@@ -2842,9 +2844,11 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Node, user1Node, mustParseID(tagged.Id)
 			},
-			initialAccess: true,                  // user2 can access user1 (has tag:shared)
+			// user2 can access user1 (has tag:shared)
+			initialAccess: true,
 			tagChange:     []string{"tag:other"}, // replace with tag:other
-			finalAccess:   false,                 // user2 cannot access (no ACL for tag:other)
+			// user2 cannot access (no ACL for tag:other)
+			finalAccess: false,
 		},
 		{
 			name: "change-tag-changes-access",
@@ -2947,9 +2951,11 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Node, user1Node, mustParseID(tagged.Id)
 			},
-			initialAccess: false,                  // user2 cannot access (tag:team-a not in ACL)
+			// user2 cannot access (tag:team-a not in ACL)
+			initialAccess: false,
 			tagChange:     []string{"tag:team-b"}, // change to tag:team-b
-			finalAccess:   true,                   // user2 can now access (tag:team-b in ACL)
+			// user2 can now access (tag:team-b in ACL)
+			finalAccess: true,
 		},
 		{
 			name: "multiple-tags-partial-removal",
@@ -3054,7 +3060,8 @@ func TestACLTagPropagation(t *testing.T) {
 			},
 			initialAccess: true,                     // user2 can access (has tag:web)
 			tagChange:     []string{"tag:internal"}, // remove tag:web, keep tag:internal
-			finalAccess:   false,                    // user2 cannot access (no ACL for tag:internal)
+			// user2 cannot access (no ACL for tag:internal)
+			finalAccess: false,
 		},
 		{
 			name: "tag-change-updates-peer-identity",
@@ -3103,7 +3110,8 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Clients[0], user1Clients[0], mustParseID(nodes[0].Id)
 			},
-			initialAccess: false,                  // user2 cannot access user1 (no tag yet)
+			// user2 cannot access user1 (no tag yet)
+			initialAccess: false,
 			tagChange:     []string{"tag:server"}, // assign tag:server
 			finalAccess:   true,                   // user2 can now access via tag:server
 		},
@@ -3168,8 +3176,10 @@ func TestACLTagPropagation(t *testing.T) {
 				tt.initialAccess,
 			)
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := sourceClient.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, sourceClient)
+				if status == nil {
+					return
+				}
 
 				targetHostname := targetClient.Hostname()
 				found := false
@@ -3229,8 +3239,10 @@ func TestACLTagPropagation(t *testing.T) {
 				tt.finalAccess,
 			)
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := sourceClient.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, sourceClient)
+				if status == nil {
+					return
+				}
 
 				targetHostname := targetClient.Hostname()
 				found := false
@@ -3383,10 +3395,7 @@ func TestACLTagPropagationPortSpecific(t *testing.T) {
 
 	// Create user1's node WITH tag:webserver
 	taggedKey, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["user1"].Id),
-		false,
-		false,
-		[]string{"tag:webserver"},
+		mustParseID(userMap["user1"].Id), false, false, []string{"tag:webserver"},
 	)
 	require.NoError(t, err)
 
@@ -3486,8 +3495,10 @@ func TestACLTagPropagationPortSpecific(t *testing.T) {
 	// Step 3: Verify peer is still visible in NetMap (partial access, not full removal)
 	t.Log("Step 3: Verifying peer remains visible in NetMap after tag change")
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user2Node.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user2Node)
+		if status == nil {
+			return
+		}
 
 		targetHostname := user1Node.Hostname()
 		found := false
@@ -4179,9 +4190,7 @@ func TestACLDynamicUnknownUserAddition(t *testing.T) {
 		)
 	}, integrationutil.HAConvergeTimeout, integrationutil.SlowPoll, "user2 -> user1 after unknown user added")
 
-	t.Log(
-		"Step 3: PASSED - connectivity maintained after adding unknown user",
-	)
+	t.Log("Step 3: PASSED - connectivity maintained after adding unknown user")
 	t.Log(
 		"Test PASSED: v0.28.0-beta.1 scenario - unknown user added dynamically, valid users still work",
 	)

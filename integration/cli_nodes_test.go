@@ -244,12 +244,8 @@ func TestNodeExpireCommand(t *testing.T) {
 	// With node.expiry defaulting to 0, non-tagged nodes never expire unless
 	// explicitly expired.
 	for i := range 5 {
-		assert.True(
-			t,
-			listAll[i].Expiry.IsNull(),
-			"node %d should not expire (no default node.expiry)",
-			i,
-		)
+		assert.True(t, listAll[i].Expiry.IsNull(),
+			"node %d should not expire (no default node.expiry)", i)
 	}
 
 	for idx := range 3 {
@@ -521,23 +517,24 @@ func TestPreAuthKeyCorrectUserLoggedInCommand(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
-		assert.NotContains(
-			ct,
-			[]string{"Starting", "Running"},
-			status.BackendState,
-			"Expected node to be logged out, backend state: %s",
-			status.BackendState,
-		)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
+		assert.NotContains(ct, []string{"Starting", "Running"}, status.BackendState,
+			"Expected node to be logged out, backend state: %s", status.BackendState)
 	}, integrationutil.StatusReadyTimeout, 2*time.Second)
 
 	err = client.Login(headscale.GetEndpoint(), user2Key.Key)
 	require.NoError(t, err)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",
@@ -668,15 +665,13 @@ func TestTaggedNodesCLIOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
-		assert.NotContains(
-			ct,
-			[]string{"Starting", "Running"},
-			status.BackendState,
-			"Expected node to be logged out, backend state: %s",
-			status.BackendState,
-		)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
+		assert.NotContains(ct, []string{"Starting", "Running"}, status.BackendState,
+			"Expected node to be logged out, backend state: %s", status.BackendState)
 	}, integrationutil.StatusReadyTimeout, 2*time.Second)
 
 	// Log in with the tagged PreAuthKey
@@ -684,8 +679,11 @@ func TestTaggedNodesCLIOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",
@@ -772,8 +770,7 @@ func TestNodeExpireFlagsCommand(t *testing.T) {
 	getNode := func(ct *assert.CollectT) *clientv0.Node {
 		var node clientv0.Node
 
-		err := executeAndUnmarshal(
-			headscale,
+		err := executeAndUnmarshal(headscale,
 			[]string{"headscale", "nodes", "get", nodeID, "--output", "json"},
 			&node,
 		)
@@ -1113,8 +1110,7 @@ func TestNodeRouteCommands(t *testing.T) {
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		var nodes []clientv0.Node
 
-		err := executeAndUnmarshal(
-			headscale,
+		err := executeAndUnmarshal(headscale,
 			[]string{"headscale", "nodes", "routes", "list", "--output", "json"},
 			&nodes,
 		)
@@ -1142,8 +1138,7 @@ func TestNodeRouteCommands(t *testing.T) {
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		var nodes []clientv0.Node
 
-		err := executeAndUnmarshal(
-			headscale,
+		err := executeAndUnmarshal(headscale,
 			[]string{"headscale", "nodes", "routes", "list", idStr, "--output", "json"},
 			&nodes,
 		)
