@@ -198,6 +198,24 @@
               ];
               goSkip = [ "TestPostgres" ];
               testEnv = "export CGO_ENABLED=0\n" + kitShellsNote;
+              # The mapper suite nears go test's default 10m per-package
+              # timeout on a loaded builder.
+              testFlags = [ "-timeout=30m" ];
+            }
+          );
+
+          # The packages whose tests read the policy options, with both
+          # switches off: the opt-out (`capability_sources: false`,
+          # `filter_chunks: false`), which every other check, running the
+          # defaults, leaves to the tests that pin it.
+          gotest-address = kn.goTest (
+            common
+            // {
+              name = "headscale-gotest-address";
+              testPackages = "./hscontrol/policy/... ./hscontrol/state/... ./hscontrol/mapper/...";
+              goSkip = [ "TestPostgres" ];
+              testEnv = "export CGO_ENABLED=0 HEADSCALE_TEST_CAPABILITY_SOURCES=false HEADSCALE_TEST_FILTER_CHUNKS=false";
+              testFlags = [ "-timeout=30m" ];
             }
           );
 
@@ -211,7 +229,12 @@
               name = "headscale-gorace";
               goRace = true;
               testEnv = "export CGO_ENABLED=1\n" + kitShellsNote;
-              testFlags = [ "-p=2" ];
+              # -race slows the policy suites past go test's default 10m
+              # per-package timeout on a loaded builder.
+              testFlags = [
+                "-p=2"
+                "-timeout=60m"
+              ];
               goSkip = [ "TestPostgres" ];
               testPackages = "./hscontrol/... ./cmdline/... ./client/... ./cmd/headscale/cli/...";
               testExclude = [ "/hscontrol/servertest" ];
