@@ -90,7 +90,7 @@ require (
 	// go get modernc.org/libc@v1.55.3 modernc.org/sqlite@v1.33.1
 	modernc.org/sqlite v1.62.0
 	pgregory.net/rapid v1.3.0
-	tailscale.com v1.105.0-pre.0.20261112091541-a2da5fbcaa53
+	tailscale.com v1.106.3
 	tailscale.com/client/tailscale/v2 v2.12.0
 	zombiezen.com/go/postgrestest v1.0.1
 )
@@ -230,7 +230,7 @@ require (
 	github.com/tailscale/peercred v0.0.0-20250107143737-35a0c7bd7edc // indirect
 	github.com/tailscale/setec v0.0.0-20260824224040-f8d7a936837c // indirect
 	github.com/tailscale/web-client-prebuilt v0.0.0-20260917222731-e0ed2d0d0fea // indirect
-	github.com/tailscale/wireguard-go v0.0.0-20261110220948-9e10ef9af415 // indirect
+	github.com/tailscale/wireguard-go v0.0.0-20261121000637-a8c4fbf26d6c // indirect
 	github.com/toqueteos/webbrowser v1.2.1 // indirect
 	github.com/vmware-labs/yaml-jsonpath v0.3.2 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
@@ -265,7 +265,7 @@ require (
 	// To find the correct version, check tailscale.com's
 	// go.mod file for the gvisor.dev/gvisor version:
 	// https://github.com/tailscale/tailscale/blob/main/go.mod
-	gvisor.dev/gvisor v0.0.0-20260915211658-a6f909f08a72 // indirect
+	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
 	k8s.io/client-go v0.37.0 // indirect
 
 	// NOTE: keep in lockstep with modernc.org/sqlite; see the
