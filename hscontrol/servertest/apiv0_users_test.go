@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strconv"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/servertest"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -270,4 +273,40 @@ func TestAPIv0DeleteUser(t *testing.T) { //nolint:tparallel // the steps build o
 
 	repeat := del(t, clientv0.DeleteUserParams{})
 	require.Equal(t, http.StatusNotFound, repeat.StatusCode(), string(repeat.Body))
+}
+
+func TestAPIv0UserRenameCollision(t *testing.T) {
+	t.Parallel()
+	srv := servertest.NewServer(t)
+	client := v0Client(t, srv)
+	local := srv.CreateUser(t, "alice")
+	other := srv.CreateUser(t, "bob")
+	oidc, err := srv.State().CreateUser(types.User{
+		Name: "carol", Provider: util.RegisterMethodOIDC,
+		ProviderIdentifier: sql.NullString{String: "https://idp.example/carol", Valid: true},
+	})
+	require.NoError(t, err)
+
+	get := func(user *types.User) *clientv0.User {
+		t.Helper()
+		got, err := client.GetUserWithResponse(t.Context(), user.StringID())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, got.StatusCode(), string(got.Body))
+
+		return got.JSON200
+	}
+
+	before := get(local)
+	for _, holder := range []*types.User{other, oidc} {
+		originalHolder := get(holder)
+		res, err := client.UpdateUserWithResponse(t.Context(), local.StringID(), clientv0.UpdateUserBody{
+			Name: &holder.Name, DisplayName: new("Rejected rename"),
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, res.StatusCode(), string(res.Body))
+		require.NotNil(t, res.ApplicationproblemJSON409)
+		require.Equal(t, clientv0.ProblemCodeNameTaken, res.ApplicationproblemJSON409.Code)
+		require.Equal(t, before, get(local))
+		require.Equal(t, originalHolder, get(holder))
+	}
 }

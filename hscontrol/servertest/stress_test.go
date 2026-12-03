@@ -15,6 +15,10 @@ import (
 	"tailscale.com/types/netmap"
 )
 
+// TestStress hammers the control plane with concurrent operations,
+// rapid mutations, and edge cases to surface race conditions and
+// consistency bugs.
+
 // TestStressConnectDisconnect exercises rapid connect/disconnect
 // patterns that stress the grace period, the map session hub and the
 // world's group commits.

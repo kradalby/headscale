@@ -11,6 +11,13 @@ import (
 	"tailscale.com/types/netmap"
 )
 
+// Dynamic HA failover scenarios, observed from a viewer client's
+// perspective. Unlike the static [TestViaGrantHACompat] golden tests,
+// these exercise runtime transitions: a primary going unhealthy,
+// revoking its approved route, or losing its tag, and verify that
+// the viewer's [netmap.NetworkMap] converges to the new primary. These are the
+// end-to-end signals that static captures cannot cover.
+
 // hasPeerPrimaryRoute reports whether the viewer's current [netmap.NetworkMap]
 // lists route as a PrimaryRoute on the peer with the given hostname.
 func hasPeerPrimaryRoute(nm *netmap.NetworkMap, peerHost string, route netip.Prefix) bool {
