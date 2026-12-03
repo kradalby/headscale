@@ -400,10 +400,9 @@ func cleanupSuccessfulTestArtifacts(logsDir string, verbose bool) error {
 				continue
 			}
 
-			// Remove database, metrics, and status files, but keep logs
+			// Remove database and metrics files, but keep logs
 			shouldRemove := strings.HasSuffix(name, ".db") ||
-				strings.HasSuffix(name, "_metrics.txt") ||
-				strings.HasSuffix(name, "_status.json")
+				strings.HasSuffix(name, "_metrics.txt")
 
 			if shouldRemove {
 				info, infoErr := entry.Info()
@@ -429,12 +428,8 @@ func cleanupSuccessfulTestArtifacts(logsDir string, verbose bool) error {
 
 	if removedFiles > 0 || removedDirs > 0 {
 		const bytesPerMB = 1024 * 1024
-		log.Printf(
-			"Cleaned up %d files and %d directories (freed ~%.2f MB)",
-			removedFiles,
-			removedDirs,
-			float64(totalSize)/bytesPerMB,
-		)
+		log.Printf("Cleaned up %d files and %d directories (freed ~%.2f MB)",
+			removedFiles, removedDirs, float64(totalSize)/bytesPerMB)
 	}
 
 	return nil
