@@ -1357,3 +1357,19 @@ func selfSource(grants []compiledGrant, uid uint, d types.NodeView, userIdx user
 
 	return false
 }
+
+func (pol *Policy) allGrants() []Grant {
+	var grants []Grant
+	for _, grant := range pol.Grants {
+		grants = append(grants, grant)
+		if app, ok := grant.appPart(); ok {
+			grants = append(grants, app)
+		}
+	}
+
+	for _, acl := range pol.ACLs {
+		grants = append(grants, aclToGrants(acl)...)
+	}
+
+	return grants
+}

@@ -10,11 +10,13 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/policy/policyutil"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -2662,6 +2664,348 @@ func (pm *PolicyManager) NodesWithChangedCapMap() []types.NodeID {
 	out := pm.nodeAttrsChanged
 	pm.nodeAttrsChanged = nil
 	pm.nodeAttrsPending.Store(false)
+
+	return out
+}
+
+// PeerClasses holds who sees whom, as classes of nodes keyed by side set
+// (see [RolePeers]): nodes in a class share one sorted view of every node
+// they see, including the members themselves when the class sees itself.
+type PeerClasses struct {
+	keyed *keyedClasses
+}
+
+// View returns the nodes id sees, sorted, possibly including id itself.
+// It is shared and must not be modified.
+func (c *PeerClasses) View(id types.NodeID) []types.NodeID {
+	if c == nil || c.keyed == nil {
+		return nil
+	}
+
+	return c.keyed.view(id)
+}
+
+// Readers returns the nodes whose view holds id, as lists whose union they
+// are; lists are shared and must not be modified. Views are not symmetric:
+// an exit node sees every source of a capability grant whose destination
+// reaches the internet, which does not see it. So the nodes a change of id
+// reaches are these, not id's own view.
+func (c *PeerClasses) Readers(id types.NodeID) [][]types.NodeID {
+	if c == nil || c.keyed == nil {
+		return nil
+	}
+
+	return c.keyed.readers(id)
+}
+
+// Views returns every class's view, each once. They are shared and must
+// not be modified.
+func (c *PeerClasses) Views() [][]types.NodeID {
+	if c == nil || c.keyed == nil {
+		return nil
+	}
+
+	type key struct {
+		first *types.NodeID
+		n     int
+	}
+
+	var (
+		out   [][]types.NodeID
+		seen  = map[key]struct{}{}
+		empty bool
+	)
+
+	// Classes share views; each is listed once.
+	for _, v := range c.keyed.views.All() {
+		if len(v) == 0 {
+			if !empty {
+				empty = true
+
+				out = append(out, v)
+			}
+
+			continue
+		}
+
+		k := key{&v[0], len(v)}
+		if _, dup := seen[k]; !dup {
+			seen[k] = struct{}{}
+
+			out = append(out, v)
+		}
+	}
+
+	return out
+}
+
+// size returns the number of nodes c holds.
+func (c *PeerClasses) size() int {
+	if c == nil || c.keyed == nil {
+		return 0
+	}
+
+	return c.keyed.sides.sets.Len()
+}
+
+// Peers returns the nodes id sees, sorted, without id.
+func (c *PeerClasses) Peers(id types.NodeID) []types.NodeID {
+	view := c.View(id)
+
+	if i, found := slices.BinarySearch(view, id); found {
+		return slices.Delete(slices.Clone(view), i, i+1)
+	}
+
+	return slices.Clone(view)
+}
+
+// Same reports whether every node sees the same nodes in c and o.
+func (c *PeerClasses) Same(o *PeerClasses) bool {
+	if c == o {
+		return true
+	}
+
+	if c.size() != o.size() {
+		return false
+	}
+
+	return len(c.Changed(o)) == 0
+}
+
+// Changed returns the nodes whose peers differ between old and c.
+func (c *PeerClasses) Changed(old *PeerClasses) []types.NodeID {
+	switch {
+	case c == nil || c.keyed == nil:
+		return old.held()
+	case old == nil || old.keyed == nil:
+		return c.held()
+	}
+
+	return c.keyed.changedSince(old.keyed)
+}
+
+// held returns every node c holds.
+func (c *PeerClasses) held() []types.NodeID {
+	if c == nil || c.keyed == nil {
+		return nil
+	}
+
+	var out []types.NodeID
+
+	for id := range c.keyed.sides.sets.All() {
+		out = append(out, id)
+	}
+
+	return out
+}
+
+func sameSlice(a, b []types.NodeID) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// viaScope is one election: the routers carrying one of via's tags that
+// advertise the scope's prefix.
+type viaScope struct {
+	via        string
+	candidates views.Slice[types.NodeID]
+}
+
+// viaKey identifies an election by content, not grant position: the via
+// tags and the route fix the candidates, so the same key in another
+// document is the same election and keeps its incumbent.
+type viaKey struct {
+	via    string
+	prefix netip.Prefix
+}
+
+// viaTags is the order-free identity of a via tag list. Each tag is
+// quoted: a tag may hold any separator a plain join would use, and two
+// lists sharing a key would share one election.
+func viaTags(tags []Tag) string {
+	s := make([]string, len(tags))
+	for i, t := range tags {
+		s[i] = strconv.Quote(string(t))
+	}
+
+	slices.Sort(s)
+
+	return strings.Join(slices.Compact(s), ",")
+}
+
+// ViaRoutes binds immutable live elections to what defines their scopes
+// and steering: a via plan and the side sets it steers by, as served (see
+// [ElectViaPlan]), or a compiled policy, which the policy audit holds the
+// served elections against. An empty election still applies its binding's
+// exclusions and exit steering.
+type ViaRoutes struct {
+	plan  *ViaPlan
+	sides Sides
+
+	winners *graph.Map[viaKey, types.NodeID]
+}
+
+// WithoutPolicy retains only the election winners, for change tracking,
+// dropping the binding — a compiled policy, or a via plan and the sides —
+// so a holder pins neither. The result supports ChangedNodes, not
+// steering.
+func (v *ViaRoutes) WithoutPolicy() *ViaRoutes {
+	if v == nil {
+		return nil
+	}
+
+	return &ViaRoutes{winners: v.winners}
+}
+
+// sameViaWinners compares two election winner maps.
+func sameViaWinners(a, b *graph.Map[viaKey, types.NodeID]) bool {
+	if a == b {
+		return true
+	}
+
+	if a == nil || b == nil {
+		return (a == nil || a.Len() == 0) && (b == nil || b.Len() == 0)
+	}
+
+	if a.Len() != b.Len() {
+		return false
+	}
+
+	for k, v := range a.All() {
+		if w, ok := b.Get(k); !ok || w != v {
+			return false
+		}
+	}
+
+	return true
+}
+
+// sameNodeIDSlice compares two sorted node ID slices without copying them.
+func sameNodeIDSlice(a, b views.Slice[types.NodeID]) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+
+	for i := range a.Len() {
+		if a.At(i) != b.At(i) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ForPeer resolves routes using only this result's binding and live
+// elections.
+func (v *ViaRoutes) ForPeer(viewer, peer types.NodeView) types.ViaRouteResult {
+	if v == nil {
+		return types.ViaRouteResult{}
+	}
+
+	if v.plan != nil {
+		return v.plan.Steer(v.sides, viewer, peer, func(key string, prefix netip.Prefix) types.NodeID {
+			id, _ := v.winners.Get(viaKey{key, prefix})
+
+			return id
+		})
+	}
+
+	return types.ViaRouteResult{}
+}
+
+// ChangedNodes includes losing and gaining routers between retained snapshots,
+// not just the latest transaction. Expired map history falls back to comparison.
+func (v *ViaRoutes) ChangedNodes(previous *ViaRoutes) []types.NodeID {
+	var before, after *graph.Map[viaKey, types.NodeID]
+	if previous != nil {
+		before = previous.winners
+	}
+
+	if v != nil {
+		after = v.winners
+	}
+
+	var ids []types.NodeID
+
+	for _, k := range graph.Changes(before, after) {
+		if id, ok := before.Get(k); ok {
+			ids = append(ids, id)
+		}
+
+		if id, ok := after.Get(k); ok {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return slices.Compact(ids)
+}
+
+// HasOutage reports whether any elected winner is unavailable while none of
+// its scope's candidates is: the routers coming back should be elected
+// together, not one write at a time. A scope whose routers are all offline
+// elects no winner, so it is invisible here — the same blind spot the global
+// election's routes map has. available decides availability against the
+// caller's in-progress snapshot.
+func (v *ViaRoutes) HasOutage(available func(types.NodeID) bool) bool {
+	if v == nil {
+		return false
+	}
+
+	var scopes map[netip.Prefix][]viaScope
+
+	switch {
+	case v.plan != nil:
+		scopes = v.plan.scopes
+	default:
+		return false
+	}
+
+	for k, id := range v.winners.All() {
+		if available(id) {
+			continue
+		}
+
+		// An available candidate would win the next election; only a
+		// scope with none left is an outage. A winner whose scope the
+		// policy no longer scopes — which the election cannot produce —
+		// is not one.
+		scoped, anyAvailable := false, false
+
+		for _, scope := range scopes[k.prefix] {
+			if scope.via != k.via {
+				continue
+			}
+
+			scoped = true
+
+			for _, candidate := range scope.candidates.All() {
+				if available(candidate) {
+					anyAvailable = true
+
+					break
+				}
+			}
+		}
+
+		if scoped && !anyAvailable {
+			return true
+		}
+	}
+
+	return false
+}
+
+func uniquePrefixes(in []netip.Prefix) []netip.Prefix {
+	seen := make(map[netip.Prefix]bool, len(in))
+
+	out := in[:0]
+	for _, p := range in {
+		if !seen[p] {
+			out = append(out, p)
+			seen[p] = true
+		}
+	}
 
 	return out
 }
