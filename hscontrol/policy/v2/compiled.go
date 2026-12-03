@@ -441,12 +441,8 @@ func (pol *Policy) compileOneGrant(
 	// Compile non-self destination rules (done once, shared).
 	if len(otherDests) > 0 {
 		cg.rules = pol.compileOtherDests(
-			users,
-			nodes,
-			grant,
-			otherDests,
-			resolvedSrcs,
-			srcIPStrings,
+			users, nodes, grant, otherDests,
+			resolvedSrcs, srcIPStrings,
 		)
 	}
 
@@ -535,7 +531,9 @@ func (pol *Policy) compileOneViaGrant(
 	users types.Users,
 	nodes views.Slice[types.NodeView],
 ) (*compiledGrant, error) {
-	resolvedSrcs, err := resolveSources(pol, grant.Sources, users, nodes)
+	resolvedSrcs, err := resolveSources(
+		pol, grant.Sources, users, nodes,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -549,10 +547,7 @@ func (pol *Policy) compileOneViaGrant(
 	}
 
 	resolvedDsts, hasAutoGroupInternet := resolveViaDestinations(
-		pol,
-		users,
-		nodes,
-		grant.Destinations,
+		pol, users, nodes, grant.Destinations,
 	)
 
 	via := &viaGrantData{
@@ -706,7 +701,9 @@ func (pol *Policy) compileOtherDests(
 
 	// DstPorts rules from InternetProtocols.
 	for _, ipp := range grant.InternetProtocols {
-		destPorts := pol.destinationsToNetPortRange(users, nodes, otherDests, ipp.Ports)
+		destPorts := pol.destinationsToNetPortRange(
+			users, nodes, otherDests, ipp.Ports,
+		)
 
 		if len(destPorts) > 0 && len(srcIPStrings) > 0 {
 			rules = append(rules, tailcfg.FilterRule{
@@ -767,7 +764,9 @@ func (pol *Policy) compileOtherDests(
 		if len(capGrants) > 0 {
 			srcPrefixes := make([]netip.Prefix, 0, len(resolvedSrcs)*2)
 			for _, ips := range resolvedSrcs {
-				srcPrefixes = append(srcPrefixes, ips.Prefixes()...)
+				srcPrefixes = append(
+					srcPrefixes, ips.Prefixes()...,
+				)
 			}
 
 			rules = append(rules, tailcfg.FilterRule{
@@ -785,7 +784,9 @@ func (pol *Policy) compileOtherDests(
 
 			rules = append(
 				rules,
-				companionCapGrantRules(dstIPStrings, srcPrefixes, grant.App)...,
+				companionCapGrantRules(
+					dstIPStrings, srcPrefixes, grant.App,
+				)...,
 			)
 		}
 	}
@@ -1114,8 +1115,7 @@ func compileSelfForUser(
 					netip.PrefixFrom(ip, ip.BitLen()),
 				)
 				dstIPStrings = append(
-					dstIPStrings,
-					ip.String(),
+					dstIPStrings, ip.String(),
 				)
 			}
 
@@ -1391,4 +1391,20 @@ func selfSource(
 	}
 
 	return false
+}
+
+func (pol *Policy) allGrants() []Grant {
+	var grants []Grant
+	for _, grant := range pol.Grants {
+		grants = append(grants, grant)
+		if app, ok := grant.appPart(); ok {
+			grants = append(grants, app)
+		}
+	}
+
+	for _, acl := range pol.ACLs {
+		grants = append(grants, aclToGrants(acl)...)
+	}
+
+	return grants
 }
