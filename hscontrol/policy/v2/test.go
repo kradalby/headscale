@@ -1,6 +1,8 @@
 package v2
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"go4.org/netipx"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
+	"tailscale.com/util/multierr"
 )
 
 // Tailscale's policy file `tests` block validates a policy against operator
@@ -353,43 +356,51 @@ func (r PolicyTestResults) data() ([]FailedTest, []testError) {
 	return failed, unevaluated
 }
 
-// RunTests evaluates the policy's own `tests` block against the live compiled
-// filter and returns a wrapped error when any test fails. Callers that need
-// the per-test breakdown can call runPolicyTests directly.
+// RunTests evaluates the policy's own `tests` block against its global
+// filter, expanded from the templates and the membership of pm's users and
+// nodes, built here for callers without a snapshot holding it, and returns
+// a wrapped error when any test fails. Callers that need the per-test
+// breakdown can call runPolicyTests directly.
 func (pm *PolicyManager) RunTests() error {
 	if pm == nil || pm.pol == nil || len(pm.pol.Tests) == 0 {
 		return nil
 	}
 
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
+	return pm.RunTestsAgainst(pm.expandedFilter)
+}
 
-	results := runPolicyTests(pm.resolvedPol, pm.filter, pm.users, pm.nodes)
+// RunTestsAgainst is [PolicyManager.RunTests] against the filter global
+// gives, called only when there are tests: pm's global filter expanded over
+// pm's users and nodes ([Filters.Global]), as a snapshot holding them
+// already has it. It is the one evaluator: the tests read the rules as the
+// server serves them, in IP form whatever form the wire takes, not the
+// compile's own.
+func (pm *PolicyManager) RunTestsAgainst(global func() ([]tailcfg.FilterRule, error)) error {
+	if pm == nil || pm.pol == nil || len(pm.pol.Tests) == 0 {
+		return nil
+	}
+
+	filter, err := global()
+	if err != nil {
+		return err
+	}
+
+	results := runPolicyTests(pm.pol, filter, pm.users, pm.nodes)
 
 	return wrapTestResult(errPolicyTestsFailed, results.AllPassed, results)
 }
 
-// evaluateTests runs the `tests` block against a fresh compilation of pol.
-// It is the user-write sandbox: the live [PolicyManager] state is left
-// untouched, so a failing test rejects the write without side effects.
-func evaluateTests(pol *Policy, users []types.User, nodes views.Slice[types.NodeView]) error {
-	if pol == nil || len(pol.Tests) == 0 {
-		return nil
-	}
+// expandedFilter is pm's global filter expanded from its document's
+// templates over the membership of its users and nodes, from scratch.
+func (pm *PolicyManager) expandedFilter() ([]tailcfg.FilterRule, error) {
+	list := pm.nodes.AsSlice()
+	slices.SortFunc(list, func(a, b types.NodeView) int { return cmp.Compare(a.ID(), b.ID()) })
+	nodes := views.SliceOf(list)
 
-	pol = pol.withResolvedGroups(users, nodes)
-	grants := pol.compileGrants(users, nodes)
+	sel := SelectorsFor(nil, pm)
+	roles := rolesOfViews(NewUserSets(nil, sel, pm.users), nodes)
 
-	var filter []tailcfg.FilterRule
-	if pol.ACLs == nil && pol.Grants == nil {
-		filter = noRulesFilter(users, nodes)
-	} else {
-		filter = globalFilterRules(grants)
-	}
-
-	results := runPolicyTests(pol, filter, users, nodes)
-
-	return wrapTestResult(errPolicyTestsFailed, results.AllPassed, results)
+	return NewFilters(BuildTemplates(nil, sel), Postings{}.Update(roles), approvalsOfViews(nodes), nodes).Global()
 }
 
 // runPolicyTests is the pure evaluation function: given a policy, the
@@ -845,12 +856,84 @@ func CheckPolicy(b []byte) error {
 }
 
 // ValidatePolicy reports whether a policy write of b would be accepted
-// against users and nodes. It runs the [PolicyManager.SetPolicy] write
-// boundary, `tests` and `sshTests` included, on a throwaway manager.
+// against users and nodes, including its `tests` and `sshTests`.
 func ValidatePolicy(b []byte, users types.Users, nodes views.Slice[types.NodeView]) error {
-	_, err := PreparePolicy(b, users, nodes)
+	return ValidatePolicyAgainst(b, users, nodes, nil)
+}
 
+// ValidatePolicyAgainst is [ValidatePolicy] with the tests run against the
+// global filter global gives for the candidate compile, as a snapshot of
+// the same users and nodes expands it; nil expands it from scratch.
+func ValidatePolicyAgainst(
+	b []byte,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+	global func(*PolicyManager) ([]tailcfg.FilterRule, error),
+) error {
+	_, err := preparePolicyAgainst(b, users, nodes, global)
 	return err
+}
+
+// PreparedPolicy holds the immutable compile that passed the write checks.
+type PreparedPolicy struct {
+	pol *Policy
+	src []byte
+}
+
+// ValidateUsers checks whether the users at install still name each user
+// unambiguously. The document and its tests were checked during preparation.
+func (p *PreparedPolicy) ValidateUsers(users types.Users) error {
+	_, err := validateUserReferences(p.pol, users)
+	if err != nil {
+		return &contextError{context: "validating policy user references", err: err}
+	}
+
+	return nil
+}
+
+// PreparePolicy checks the document and its tests against users and nodes.
+func PreparePolicy(b []byte, users types.Users, nodes views.Slice[types.NodeView]) (*PreparedPolicy, error) {
+	return preparePolicyAgainst(b, users, nodes, nil)
+}
+
+func preparePolicyAgainst(
+	b []byte,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+	global func(*PolicyManager) ([]tailcfg.FilterRule, error),
+) (*PreparedPolicy, error) {
+	if len(b) == 0 {
+		return nil, ErrPolicyEmpty
+	}
+
+	pm, err := NewPolicyManagerFrom(nil, b, users, nodes)
+	if err != nil {
+		return nil, err
+	}
+
+	err = pm.ValidateUserReferences()
+	if err != nil {
+		return nil, err
+	}
+
+	filter := pm.expandedFilter
+	if global != nil {
+		filter = func() ([]tailcfg.FilterRule, error) { return global(pm) }
+	}
+
+	err = multierr.New(pm.RunTestsAgainst(filter), pm.RunSSHTests())
+	if err != nil {
+		return nil, err
+	}
+
+	if nodes.Len() > 0 {
+		_, err = pm.SSHPolicy("", nodes.At(0))
+		if err != nil {
+			return nil, fmt.Errorf("verifying SSH rules: %w", err)
+		}
+	}
+
+	return &PreparedPolicy{pol: pm.pol, src: bytes.Clone(b)}, nil
 }
 
 // standIns returns the users and nodes [CheckPolicy] evaluates pol

@@ -21,6 +21,34 @@ func testPeer(id tailcfg.NodeID) *tailcfg.Node {
 	}
 }
 
+func testNetMap(peers ...*tailcfg.Node) *netMap {
+	return &netMap{
+		self:     testPeer(1),
+		peers:    peerMapOf(peers...),
+		profiles: profileMapOf(tailcfg.UserProfile{ID: 1, LoginName: "a"}),
+		filter:   []tailcfg.FilterRule{{SrcIPs: []string{"*"}}},
+		ssh:      &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{}},
+	}
+}
+
+func peerMapOf(peers ...*tailcfg.Node) *peerMap {
+	e := newPeerMap().Edit()
+	for _, p := range peers {
+		e.Set(p.ID, p)
+	}
+
+	return e.Done()
+}
+
+func profileMapOf(profiles ...tailcfg.UserProfile) *profileMap {
+	e := newProfileMap().Edit()
+	for _, p := range profiles {
+		e.Set(p.ID, p)
+	}
+
+	return e.Done()
+}
+
 // patchableFields are the [tailcfg.Node] fields [peerPatch] carries in a
 // [tailcfg.PeerChange]; every other field must be compared by
 // [peerRestEqual].
@@ -51,7 +79,7 @@ func TestPeerRestEqualCoversEveryField(t *testing.T) {
 				t.Fatalf("no way to change field %s of kind %s; teach setDifferent and peerRestEqual about it", f.Name, v.Kind())
 			}
 
-			if _, patchable := peerPatch(base, changed); patchable {
+			if peerRestEqual(base, changed) {
 				t.Fatalf("peerRestEqual misses a change to %s", f.Name)
 			}
 		})
@@ -98,3 +126,28 @@ func setDifferent(v reflect.Value) bool {
 
 	return true
 }
+
+func TestDiffSendsOnlyChangedSections(t *testing.T) {
+	sent := testNetMap(testPeer(2))
+
+	self := cloneNode(sent.self)
+	self.Name = "renamed."
+	next := *sent
+	next.self = self
+	next.filter = []tailcfg.FilterRule{{SrcIPs: []string{"100.64.0.2/32"}}}
+
+	got := diff(capVer, sent, &next, nil)
+	if len(got) != 1 {
+		t.Fatalf("got %d responses, want 1", len(got))
+	}
+
+	r := got[0]
+	if r.Node == nil || r.PacketFilters == nil {
+		t.Fatalf("missing changed sections: %+v", r)
+	}
+
+	if r.SSHPolicy != nil || r.DNSConfig != nil || r.DERPMap != nil || len(r.UserProfiles) != 0 {
+		t.Fatalf("unchanged sections resent: %+v", r)
+	}
+}
+func cloneNode(n *tailcfg.Node) *tailcfg.Node { return n.Clone() }

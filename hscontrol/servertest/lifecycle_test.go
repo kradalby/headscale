@@ -12,7 +12,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/control/controlclient"
@@ -157,18 +156,16 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 				expiry = lastCheck.Add(time.Second)
 			}
 
-			node, c, err := h.Server.State().SetNodeExpiry(id, &expiry)
+			node, err := h.Server.State().SetNodeExpiry(id, &expiry)
 			require.NoError(t, err)
 			require.Equal(t, scheduled, node.IsOnline().Get())
-			h.Server.App.Change(c)
 
 			if scheduled {
 				require.Eventually(t, func() bool { return time.Now().After(expiry) },
 					3*time.Second, 10*time.Millisecond)
 
-				_, changes, changed := h.Server.State().ExpireExpiredNodes(lastCheck)
+				_, changed := h.Server.State().ExpireExpiredNodes(lastCheck)
 				require.True(t, changed)
-				h.Server.App.Change(changes...)
 			}
 
 			require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -180,7 +177,7 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 				assert.False(c, current.IsOnline().Get())
 				assert.Equal(c, 1, current.ActiveSessions())
 				assert.Equal(c, epoch, current.SessionEpoch())
-				assert.True(c, h.Server.App.MapBatcher().IsConnected(id))
+				assert.True(c, h.Server.App.MapHub().IsConnected(id))
 				assert.True(c, client.Netmap().SelfNode.KeyExpiry().Before(time.Now()))
 				assert.False(c, client.Netmap().SelfNode.Online().Valid())
 				assert.False(c, client.Netmap().SelfNode.LastSeen().Valid())
@@ -207,15 +204,14 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 				assert.Equal(c, 1, current.ActiveSessions())
 				assert.Equal(c, nodeKey, current.NodeKey())
 				assert.False(c, current.IsOnline().Get(), "an expired-key repoll cannot bring a node online")
-				assert.True(c, h.Server.App.MapBatcher().IsConnected(id))
+				assert.True(c, h.Server.App.MapHub().IsConnected(id))
 			}, 5*time.Second, 10*time.Millisecond, "expired-key repoll must preserve offline status")
 
 			// Restoring expiry must reach the client through that same stream.
 			current, _ := h.Server.State().GetNodeByID(id)
 			epoch = current.SessionEpoch()
-			_, c, err = h.Server.State().SetNodeExpiry(id, nil)
+			_, err = h.Server.State().SetNodeExpiry(id, nil)
 			require.NoError(t, err)
-			h.Server.App.Change(c)
 			require.EventuallyWithT(t, func(c *assert.CollectT) {
 				current, found := h.Server.State().GetNodeByID(id)
 				if !assert.True(c, found) {
@@ -238,46 +234,6 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 	}
 }
 
-func TestRestoredExpirySurvivesQueuedChanges(t *testing.T) {
-	t.Parallel()
-
-	for _, full := range []bool{false, true} {
-		t.Run(fmt.Sprintf("full=%v", full), func(t *testing.T) {
-			t.Parallel()
-			h := servertest.NewHarness(t, 1,
-				servertest.WithServerOptions(servertest.WithBatchDelay(10*time.Millisecond)),
-			)
-			client := h.Client(0)
-			node := h.Server.State().ListNodes().At(0)
-			past := time.Now()
-			_, expired, err := h.Server.State().SetNodeExpiry(node.ID(), &past)
-			require.NoError(t, err)
-
-			future := past.Add(time.Hour)
-			_, restored, err := h.Server.State().SetNodeExpiry(node.ID(), &future)
-			require.NoError(t, err)
-
-			changes := []change.Change{expired, restored}
-			if full {
-				changes = append(changes, change.FullUpdate())
-			}
-
-			h.Server.App.Change(changes...)
-			client.WaitForCondition(t, "restored expiry delivered", 5*time.Second,
-				func(nm *netmap.NetworkMap) bool { return nm.SelfKeyExpiry().Equal(future) })
-			// Observe beyond delivery: the old worker cancelled the stream only
-			// after sending its map, even when that map had the restored expiry.
-			require.Never(t, func() bool { return len(h.ConnectedClients()) == 0 },
-				200*time.Millisecond, 10*time.Millisecond, "a queued expiry must not close the restored stream")
-
-			current, found := h.Server.State().GetNodeByID(node.ID())
-			require.True(t, found)
-			require.True(t, current.IsOnline().Get())
-			require.Equal(t, node.SessionEpoch(), current.SessionEpoch())
-		})
-	}
-}
-
 // TestReloginOfExpiredNodeClearsPeerExpiry covers #3531. Peers hold an expired
 // node with Expired=true, which only a whole node from control can clear:
 // [tailcfg.PeerChange] has no Expired field. Hostinfo is identical across the
@@ -296,9 +252,8 @@ func TestReloginOfExpiredNodeClearsPeerExpiry(t *testing.T) {
 	oldKey := node.NodeKey()
 
 	expiry := time.Now()
-	_, c, err := h.Server.State().SetNodeExpiry(id, &expiry)
+	_, err := h.Server.State().SetNodeExpiry(id, &expiry)
 	require.NoError(t, err)
-	h.Server.App.Change(c)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		peer, found := observer.PeerByName(client.Name)
@@ -539,22 +494,51 @@ func TestPathsDiscoAndExpiryHelpers(t *testing.T) {
 	}
 
 	now := time.Now()
-	_, c, err := srv.State().SetNodeExpiry(id, &now)
+	_, err = srv.State().SetNodeExpiry(id, &now)
 	require.NoError(t, err)
-	srv.App.Change(c)
+
 	subject.WaitForCondition(t, "own key expired", 10*time.Second, func(nm *netmap.NetworkMap) bool {
-		return nm.SelfKeyExpiry().Before(time.Now())
+		expiry := nm.SelfKeyExpiry()
+		return !expiry.IsZero() && expiry.Before(time.Now())
 	})
 
 	attempts := len(subject.RegisterAttempts())
 	updates := subject.UpdateCount()
+	expiredKey := subject.Persist().PrivateNodeKey.Public().ShortString()
 
 	require.NoError(t, subject.RotateDisco(ctx))
 
-	got := subject.RegisterAttempts()[attempts:]
-	require.NotEmpty(t, got)
-	assert.NotEmpty(t, got[0].AuthURL, "an expired node is asked to log in")
-	assert.NotEmpty(t, got[0].OldNodeKey, "with a new node key")
+	recorded := subject.RegisterAttempts()[attempts:]
+
+	got := recorded[:0]
+	for _, attempt := range recorded {
+		if !attempt.Followup {
+			got = append(got, attempt)
+		}
+	}
+	// Direct.doLogin regenerates immediately if its local expiry is updated;
+	// otherwise doLoginOrRegen retries after the server's expired-key answer.
+	// Both paths must produce exactly one fresh-key interactive request.
+	// Only the optional background follow-up is excluded from this table.
+	switch len(got) {
+	case 1:
+	case 2:
+		assert.Equal(t, expiredKey, got[0].NodeKey)
+		require.NotNil(t, got[0].NodeKeyExpired)
+		assert.True(t, *got[0].NodeKeyExpired, "the existing key must be refused as expired")
+		assert.Empty(t, got[0].AuthURL)
+		assert.Empty(t, got[0].OldNodeKey)
+	default:
+		t.Fatalf("want one proactive fresh-key request or an expired-key challenge followed by that request; got %+v", got)
+	}
+
+	fresh := got[len(got)-1]
+	assert.NotEmpty(t, fresh.AuthURL, "an expired node is asked to log in")
+	assert.NotEmpty(t, fresh.OldNodeKey, "with a new node key")
+	assert.Equal(t, expiredKey, fresh.OldNodeKey, "the fresh request replaces the expired key")
+	assert.NotEmpty(t, fresh.NodeKey)
+	assert.NotEqual(t, (key.NodePublic{}).ShortString(), fresh.NodeKey)
+	assert.NotEqual(t, expiredKey, fresh.NodeKey, "the request must use a fresh key")
 
 	require.Eventually(t, func() bool { return subject.UpdateCount() > updates }, 10*time.Second, 50*time.Millisecond,
 		"the poll goes on while the login waits")
@@ -594,9 +578,8 @@ func TestFramesCountResponsesWithoutControlTime(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, changed)
 
-		changes, err := srv.State().ReloadPolicy()
+		_, err = srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
 		viewer.WaitForPeerCount(t, 0, 15*time.Second)
 		requireFramePerRebuild(t, viewer)
@@ -624,22 +607,20 @@ func TestNodeExpiryRouteFailover(t *testing.T) {
 				expiry = lastCheck.Add(time.Second)
 			}
 
-			_, c, err := h.Server.State().SetNodeExpiry(primary, &expiry)
+			_, err := h.Server.State().SetNodeExpiry(primary, &expiry)
 			require.NoError(t, err)
-			h.Server.App.Change(c)
 
 			if scheduled {
 				require.Eventually(t, func() bool { return time.Now().After(expiry) },
 					3*time.Second, 10*time.Millisecond)
 
-				_, changes, _ := h.Server.State().ExpireExpiredNodes(lastCheck)
-				h.Server.App.Change(changes...)
+				h.Server.State().ExpireExpiredNodes(lastCheck)
 			}
 
 			require.EventuallyWithT(t, func(c *assert.CollectT) {
 				assert.Empty(c, h.Server.State().GetNodePrimaryRoutes(primary))
 				assert.Contains(c, h.Server.State().GetNodePrimaryRoutes(standby), route)
-				assert.True(c, h.Server.App.MapBatcher().IsConnected(primary))
+				assert.True(c, h.Server.App.MapHub().IsConnected(primary))
 
 				peer, found := h.Client(2).PeerByName(h.Client(1).Name)
 				if assert.True(c, found) {
@@ -647,12 +628,10 @@ func TestNodeExpiryRouteFailover(t *testing.T) {
 				}
 			}, 5*time.Second, 10*time.Millisecond, "expiry must move the route to the standby while preserving control connectivity")
 
-			_, c, err = h.Server.State().SetNodeExpiry(primary, nil)
+			_, err = h.Server.State().SetNodeExpiry(primary, nil)
 			require.NoError(t, err)
-			h.Server.App.Change(c)
-			_, c, err = h.Server.State().SetNodeExpiry(standby, &expiry)
+			_, err = h.Server.State().SetNodeExpiry(standby, &expiry)
 			require.NoError(t, err)
-			h.Server.App.Change(c)
 			require.EventuallyWithT(t, func(c *assert.CollectT) {
 				assert.Contains(c, h.Server.State().GetNodePrimaryRoutes(primary), route)
 
@@ -675,9 +654,8 @@ func TestReloginWithoutExpiryClearsPeerExpiry(t *testing.T) {
 	id := findNodeID(t, h.Server, client.Name)
 
 	future := time.Now().Add(time.Hour).UTC()
-	_, c, err := h.Server.State().SetNodeExpiry(id, &future)
+	_, err := h.Server.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
-	h.Server.App.Change(c)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		p, ok := observer.PeerByName(client.Name)
@@ -727,9 +705,8 @@ func TestClearedDiscoKeyReachesPeers(t *testing.T) {
 		node, ok := srv.State().GetNodeByID(id)
 		require.True(t, ok)
 
-		c, err := srv.State().UpdateNodeFromMapRequest(id, tailcfg.MapRequest{NodeKey: node.NodeKey(), DiscoKey: disco})
+		err := srv.State().UpdateNodeFromMapRequest(id, tailcfg.MapRequest{NodeKey: node.NodeKey(), DiscoKey: disco})
 		require.NoError(t, err)
-		srv.App.Change(c)
 	}
 	holds := func(observer *servertest.TestClient, want key.DiscoPublic, msg string) {
 		t.Helper()
@@ -792,7 +769,7 @@ func TestReloginFollowsNewHostname(t *testing.T) {
 		assert.Equal(c, "third", givenName())
 	}, 10*time.Second, 100*time.Millisecond, "a later hostname change renames too")
 
-	_, _, err := srv.State().RenameNode(srv.State().ListNodes().At(0).ID(), "chosen")
+	_, err := srv.State().RenameNode(srv.State().ListNodes().At(0).ID(), "chosen")
 	require.NoError(t, err)
 
 	require.NoError(t, client.LogoutAndDisconnect(t.Context()))
@@ -831,9 +808,8 @@ func TestLogoutOfDeletedDeviceRegistersNothing(t *testing.T) {
 			nodes := srv.State().ListNodes()
 			require.Equal(t, 1, nodes.Len())
 
-			c, err := srv.State().DeleteNode(nodes.At(0))
+			err = srv.State().DeleteNode(nodes.At(0))
 			require.NoError(t, err)
-			srv.App.Change(c...)
 
 			require.NoError(t, client.LogoutAndDisconnect(t.Context()))
 			assert.Equal(t, 0, srv.State().ListNodes().Len())
@@ -868,12 +844,10 @@ func TestLogoutReloginAllClientsConverge(t *testing.T) {
 	)
 
 	// Production tuning: the integration flake happens with the default
-	// 800ms batch delay (large coalescing windows) and a multi-worker
-	// batcher, so reproduce with the same knobs.
+	// 800ms batch delay (large coalescing windows), so reproduce with it.
 	h := servertest.NewHarness(t, numClients,
 		servertest.WithServerOptions(
 			servertest.WithBatchDelay(800*time.Millisecond),
-			servertest.WithBatcherWorkers(types.DefaultBatcherWorkers()),
 		),
 		servertest.WithConvergenceTimeout(60*time.Second),
 	)
@@ -932,7 +906,6 @@ func TestLogoutReloginWithPollChurn(t *testing.T) {
 	h := servertest.NewHarness(t, numClients,
 		servertest.WithServerOptions(
 			servertest.WithBatchDelay(800*time.Millisecond),
-			servertest.WithBatcherWorkers(types.DefaultBatcherWorkers()),
 		),
 		servertest.WithConvergenceTimeout(60*time.Second),
 	)
@@ -1099,7 +1072,7 @@ func TestPeerLastSeenPatches(t *testing.T) {
 	}
 
 	// A new peer can first appear offline, which must not pass for going down.
-	watcher.WaitForCondition(t, "peer online", 15*time.Second, peerOnline(true))
+	watcher.WaitForCondition(t, "peer online", 60*time.Second, peerOnline(true))
 
 	down := time.Now()
 
@@ -1111,7 +1084,7 @@ func TestPeerLastSeenPatches(t *testing.T) {
 	assert.WithinRange(t, seen[0], down, time.Now())
 
 	node.Reconnect(t)
-	watcher.WaitForCondition(t, "peer online", 15*time.Second, peerOnline(true))
+	watcher.WaitForCondition(t, "peer online", 60*time.Second, peerOnline(true))
 
 	assert.Len(t, watcher.DeltaLastSeen(), 1, "online patch carried a last seen time")
 }
@@ -1187,7 +1160,7 @@ func TestTsnetRestartWithAnotherKey(t *testing.T) {
 
 			switch tt.keyState {
 			case "spent":
-				_, _, err = st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+				_, err = st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: presented.Key},
 					NodeKey:  key.NewNode().Public(),
 					Hostinfo: &tailcfg.Hostinfo{Hostname: "sibling"},

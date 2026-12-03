@@ -9,19 +9,27 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/google/go-cmp/cmp"
 	apiv2 "github.com/juanfont/headscale/hscontrol/api/v2"
+	"github.com/juanfont/headscale/hscontrol/dns/dnstest"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// settingsAPIWithConfig registers the v2 API over a Backend carrying cfg and a
-// zero State — the settings GET reads only b.Cfg, so the other handlers (which
-// would need State) are simply never hit.
+// settingsAPIWithConfig freezes DNS through normal startup while keeping the
+// unrelated settings table independent of database and policy setup.
 func settingsAPIWithConfig(t *testing.T, cfg *types.Config) humatest.TestAPI {
 	t.Helper()
 
+	app := createTestApp(t, func(startup *types.Config) {
+		startup.DNSConfig = cfg.DNSConfig
+		if startup.DNSConfig.Certificates.Enabled {
+			startup.DNSConfig.MagicDNS = true
+			startup.DNSConfig.BaseDomain = "settings.example.com"
+			startup.DNSConfig.Challenge.Provider = &dnstest.Provider{}
+		}
+	})
 	_, api := humatest.New(t, apiv2.Config())
-	apiv2.Register(api, apiv2.Backend{Cfg: cfg})
+	apiv2.Register(api, apiv2.Backend{Cfg: cfg, State: app.state})
 
 	return api
 }

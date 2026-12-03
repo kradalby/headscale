@@ -48,7 +48,7 @@ func newOAuthTestServer(t *testing.T) (*Headscale, string, string) {
 	_, err = app.state.ReloadPolicy()
 	require.NoError(t, err)
 
-	mux, _ := apiv2.Handler(apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg})
+	mux, _ := apiv2.Handler(apiv2.Backend{State: app.state, Cfg: app.cfg})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -325,7 +325,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, string(body), `"userId":"`+owner.StringID()+`"`)
 
-	node, _, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+	node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
 		NodeKey:  tskey.NewNode().Public(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: "made-by-odin"},
@@ -338,7 +338,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	assert.Empty(t, create(tok).UserID)
 
 	// The key and the node's copy of it outlive the creator.
-	_, err = app.state.DeleteUser(*owner.TypedID())
+	err = app.state.DeleteUser(*owner.TypedID())
 	require.NoError(t, err)
 
 	status, body = apiReq(t, http.MethodGet, baseURL+"/api/v2/tailnet/-/keys/"+key.ID, admin, nil)
@@ -375,7 +375,7 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		var key apiv2.Key
 		require.NoError(t, json.Unmarshal(body, &key))
 
-		node, _, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+		node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
 			NodeKey:  tskey.NewNode().Public(),
 			Hostinfo: &tailcfg.Hostinfo{Hostname: "tagged"},
@@ -403,7 +403,7 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		}
 
 		// The creator's rename reaches the devices its keys made.
-		renamed, _, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
+		renamed, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
 		require.NoError(t, err)
 
 		status, body = apiReq(t, http.MethodGet, baseURL+"/api/v2/device/"+node.StringID(), admin, nil)
@@ -970,12 +970,6 @@ type changeOnFirstAsk struct {
 	between func()
 }
 
-func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.once.Do(c.between)
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
-}
-
 // changeOnAsks runs between[n] when a check asks for the n-th time (from 1)
 // whether a token owns a tag.
 type changeOnAsks struct {
@@ -984,19 +978,6 @@ type changeOnAsks struct {
 	mu      sync.Mutex
 	asks    int
 	between map[int]func()
-}
-
-func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
-	c.mu.Lock()
-	c.asks++
-	f := c.between[c.asks]
-	c.mu.Unlock()
-
-	if f != nil {
-		f()
-	}
-
-	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }
 
 // TestAPIv2SetDeviceTagsChangedBetween: each change of the device that
@@ -1113,4 +1094,23 @@ func TestAPIv2SetDeviceTagsGuarded(t *testing.T) {
 			assert.Equal(t, []string{"tag:c"}, got.Tags().AsSlice())
 		})
 	}
+}
+
+func (c *changeOnFirstAsk) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.once.Do(c.between)
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
+}
+
+func (c *changeOnAsks) TagOwnedByTags(tag string, ownerTags []string) bool {
+	c.mu.Lock()
+	c.asks++
+	f := c.between[c.asks]
+	c.mu.Unlock()
+
+	if f != nil {
+		f()
+	}
+
+	return c.PolicyManager.TagOwnedByTags(tag, ownerTags)
 }

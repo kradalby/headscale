@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // usersAPI is v0 on a fresh server, with the header of an API key.
@@ -61,7 +64,7 @@ func TestListUsers(t *testing.T) {
 	b, api, auth := usersAPI(t)
 
 	users := b.State.CreateUsersForTest(5, "user")
-	_, _, err := b.State.CreateUser(
+	_, err := b.State.CreateUser(
 		types.User{
 			Name:               "user-1",
 			Provider:           util.RegisterMethodOIDC,
@@ -314,7 +317,7 @@ func TestUsersAreOneMoment(t *testing.T) {
 
 			onQuery(t, b, "users", true, "", func() {
 				whileBlocked(t, func() {
-					_, _, err := b.State.RenameUser(types.UserID(alice.ID), "alicia")
+					_, err := b.State.RenameUser(types.UserID(alice.ID), "alicia")
 					if err != nil {
 						t.Error(err)
 					}
@@ -384,7 +387,7 @@ func TestCreateUser(t *testing.T) {
 		require.Equal(t, map[string]any{"name": "dave"}, p.Details)
 	})
 
-	erin, _, err := b.State.CreateUser(types.User{
+	erin, err := b.State.CreateUser(types.User{
 		Name: "erin", Email: "erin@corp.com", Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{String: "https://idp/erin", Valid: true},
 	})
@@ -679,7 +682,7 @@ func TestUserFieldErrorCount(t *testing.T) {
 func TestUpdateUser(t *testing.T) {
 	b, api, auth := usersAPI(t)
 
-	alice, _, err := b.State.CreateUser(
+	alice, err := b.State.CreateUser(
 		types.User{
 			Name:          "alice",
 			DisplayName:   "Alice",
@@ -691,7 +694,7 @@ func TestUpdateUser(t *testing.T) {
 
 	b.State.CreateUserForTest("bob")
 
-	oidc, _, err := b.State.CreateUser(
+	oidc, err := b.State.CreateUser(
 		types.User{
 			Name:               "carol",
 			Provider:           util.RegisterMethodOIDC,
@@ -881,8 +884,22 @@ func TestUpdateUser(t *testing.T) {
 // catches up without another write.
 func TestUserWriteAfterCommit(t *testing.T) {
 	b := newBackend(t)
-	sent := countChanges(&b)
-	fail := failPolicyUsers(b)
+
+	var fail atomic.Bool
+
+	beforeQuery := b.State.DB().DB.Callback().Query().Before("gorm:query")
+	require.NoError(
+		t,
+		beforeQuery.Register("test:fail-user-refresh", func(tx *gorm.DB) {
+			// Name-clash checks also list users, inside their write transaction.
+			_, users := tx.Statement.Dest.(*[]types.User)
+
+			_, transaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+			if users && !transaction && fail.CompareAndSwap(true, false) {
+				_ = tx.AddError(io.ErrUnexpectedEOF)
+			}
+		}),
+	)
 
 	key, _, err := b.State.CreateAPIKey(nil)
 	require.NoError(t, err)
@@ -920,19 +937,28 @@ func TestUserWriteAfterCommit(t *testing.T) {
 		},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			sent.Store(0)
-			fail.Store(1)
+			sub := b.State.Subscribe()
+			t.Cleanup(sub.Close)
+			fail.Store(true)
 
 			rec := write.send()
 			require.Equal(t, write.code, rec.Code, rec.Body.String())
-			require.NotZero(t, sent.Load(), "peers are told what was stored")
-
 			require.False(
 				t,
-				b.State.CatchUpPolicyUsers().IsEmpty(),
-				"the policy catches up",
+				fail.Load(),
+				"the refresh failed after the write committed",
 			)
-			require.True(t, b.State.CatchUpPolicyUsers().IsEmpty(), "once")
+			b.State.CatchUpPolicyUsers()
+
+			select {
+			case <-sub.C:
+			default:
+				t.Fatal("subscribers missed the committed user")
+			}
+
+			again := b.State.Snapshot().Rev()
+			b.State.CatchUpPolicyUsers()
+			require.Equal(t, again, b.State.Snapshot().Rev(), "one catch-up is enough")
 		})
 	}
 
@@ -1260,7 +1286,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, err := b.State.DeleteNode(
+					err := b.State.DeleteNode(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0),
 					)
 					require.NoError(t, err)
@@ -1272,7 +1298,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, _, err := b.State.SetNodeTags(
+					_, err := b.State.SetNodeTags(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0).ID(),
 						[]string{"tag:ci"},
 					)
@@ -1329,7 +1355,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, _, err := b.State.RenameNode(
+					_, err := b.State.RenameNode(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0).ID(),
 						"renamed",
 					)

@@ -2,6 +2,8 @@ package v2
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -3129,6 +3131,17 @@ func (v *ViaPlan) Elects(r *ViaRoutes, elect func(views.Slice[types.NodeID], typ
 	return electsScopes(v.scopes, r, elect)
 }
 
+// ElectsVia is [ViaPlan.Elects] over the via scopes of pm's compile: the
+// policy audit's check that the elections served are the compile's.
+func (pm *PolicyManager) ElectsVia(r *ViaRoutes, elect func(views.Slice[types.NodeID], types.NodeID) (types.NodeID, bool)) bool {
+	var scopes map[netip.Prefix][]viaScope
+	if prep := pm.viaPrep(); prep != nil {
+		scopes = prep.scopes
+	}
+
+	return electsScopes(scopes, r, elect)
+}
+
 func electsScopes(
 	scopes map[netip.Prefix][]viaScope,
 	r *ViaRoutes,
@@ -3178,4 +3191,328 @@ func (w *ViaWinners) SameWinners(r *ViaRoutes) bool {
 	}
 
 	return sameViaWinners(a, b)
+}
+
+var errSidesAudit = errors.New("sides differ")
+
+// SidesAudit is one snapshot's sides, role-keyed classes and via plan, with
+// what [AuditSides] holds them against.
+type SidesAudit struct {
+	Templates *Templates
+	Roles     Roles
+	Postings  Postings
+	Approvals SubnetApprovals
+	Nodes     *NodeMap
+	Sides     Sides
+	Peers     *PeerClasses
+	Via       *ViaPlan
+
+	// List is the node list the policy compiles against, sorted by ID;
+	// Users the users.
+	List  views.Slice[types.NodeView]
+	Users []types.User
+
+	// Policy is the compile in force; Current reports that it compiled
+	// List and Users. Otherwise the oracle is its document compiled afresh.
+	Policy  *PolicyManager
+	Current bool
+}
+
+// SidesReport counts what an audit compared and the shapes it met, so a
+// test can tell its inputs reached each.
+type SidesReport struct {
+	Nodes, PeerPairs, RoutePairs, ViaPairs int
+	// Fresh counts audits whose oracle was compiled afresh.
+	Fresh int
+
+	Covering, Covered                 int
+	SingleFamily, ExitOneFamily, Exit int
+	PublicRoute                       int
+	TaggedWithUser, ViaTargets        int
+	Steered, RoutesKept               int
+	AsymmetricPeers                   int
+}
+
+// Add adds o's counts to r.
+func (r *SidesReport) Add(o SidesReport) {
+	r.Nodes += o.Nodes
+	r.PeerPairs += o.PeerPairs
+	r.RoutePairs += o.RoutePairs
+	r.ViaPairs += o.ViaPairs
+	r.Fresh += o.Fresh
+	r.Covering += o.Covering
+	r.Covered += o.Covered
+	r.SingleFamily += o.SingleFamily
+	r.ExitOneFamily += o.ExitOneFamily
+	r.Exit += o.Exit
+	r.PublicRoute += o.PublicRoute
+	r.TaggedWithUser += o.TaggedWithUser
+	r.ViaTargets += o.ViaTargets
+	r.Steered += o.Steered
+	r.RoutesKept += o.RoutesKept
+	r.AsymmetricPeers += o.AsymmetricPeers
+}
+
+// AuditSides checks a's sides, classes and via plan against builds from
+// scratch, and against the compile: every node's peers equal
+// [PolicyManager.BuildPeerMap]'s;
+// for every viewer and every route a node announces or approves, route
+// access equals [types.NodeView.CanAccessRoutes] with the viewer's
+// matchers; for every viewer and peer, via steering equals
+// [PolicyManager.ViaRoutesForPeer]. It is for debugging and tests: the
+// pairs are quadratic.
+func AuditSides(a SidesAudit) (SidesReport, error) {
+	var rep SidesReport
+
+	if a.Policy == nil {
+		return rep, nil
+	}
+
+	if !a.Templates.sel.Describes(a.Policy) {
+		return rep, fmt.Errorf("%w: templates describe another policy than the compile in force", errSidesAudit)
+	}
+
+	fresh := buildSides(a.Templates.sidePlan(), a.Roles, a.Postings, a.Approvals, a.Nodes)
+
+	err := sameSides(a.Sides, fresh)
+	if err != nil {
+		return rep, err
+	}
+
+	freshPeers := &PeerClasses{keyed: buildKeyed(fresh, nil)}
+
+	for id := range a.Nodes.All() {
+		got := a.Peers.keyed.view(id)
+		want := freshPeers.keyed.view(id)
+
+		if !slices.Equal(got, want) {
+			return rep, fmt.Errorf("%w: classes of node %d: %v, built from scratch %v", errSidesAudit, id, got, want)
+		}
+	}
+
+	if fv := buildViaPlan(fresh); !a.Via.sameContent(fv) {
+		return rep, fmt.Errorf("%w: via plan differs from one built from scratch", errSidesAudit)
+	}
+
+	oracle := a.Policy
+	if !a.Current {
+		oracle, err = NewPolicyManagerFrom(nil, a.Policy.src, a.Users, a.List)
+		if err != nil {
+			return rep, fmt.Errorf("compiling the policy in force afresh: %w", err)
+		}
+
+		rep.Fresh = 1
+	}
+
+	err = auditPeerPairs(a, oracle, &rep)
+	if err != nil {
+		return rep, err
+	}
+
+	err = auditRouteAccess(a, oracle, &rep)
+	if err != nil {
+		return rep, err
+	}
+
+	err = auditSteering(a, oracle, &rep)
+	if err != nil {
+		return rep, err
+	}
+
+	countShapes(a, &rep)
+
+	return rep, nil
+}
+
+func sameSides(got, want Sides) error {
+	if d := mapDiff(want.sets, got.sets, graph.Same[RoleSet]); len(d) > 0 {
+		id := d[0]
+		g, _ := got.sets.Get(id)
+		w, _ := want.sets.Get(id)
+
+		return fmt.Errorf("%w: side sets of nodes %v (node %d: %v, built from scratch %v)", errSidesAudit, d, id, g, w)
+	}
+
+	sameFacts := func(a, b *sideFacts) bool { return reflect.DeepEqual(a, b) }
+
+	if d := mapDiff(want.facts, got.facts, sameFacts); len(d) > 0 {
+		return fmt.Errorf("%w: side facts of nodes %v", errSidesAudit, d)
+	}
+
+	if d := mapDiff(want.cover, got.cover, slices.Equal[coverAtoms]); len(d) > 0 {
+		c, _ := got.cover.Get(d[0])
+		w, _ := want.cover.Get(d[0])
+
+		return fmt.Errorf("%w: cover counts of routes %v (%v: %v, from scratch %v)", errSidesAudit, d, d[0], c, w)
+	}
+
+	if d := mapDiff(want.held.Groups, got.held.Groups, slices.Equal[[]types.NodeID]); len(d) > 0 {
+		return fmt.Errorf("%w: holders of atoms %v", errSidesAudit, d)
+	}
+
+	return nil
+}
+
+func auditPeerPairs(a SidesAudit, oracle *PolicyManager, rep *SidesReport) error {
+	byMap := oracle.BuildPeerMap(a.List)
+
+	for _, n := range a.List.All() {
+		got := a.Peers.Peers(n.ID())
+
+		want := slices.Clone(byMap[n.ID()])
+		slices.Sort(want)
+
+		if !slices.Equal(got, want) && (len(got) > 0 || len(want) > 0) {
+			return fmt.Errorf("%w: peers of node %d: %v, the compile's pair scan %v", errSidesAudit, n.ID(), got, want)
+		}
+
+		rep.Nodes++
+		rep.PeerPairs += len(got)
+
+		for _, p := range got {
+			if !slices.Contains(a.Peers.Peers(p), n.ID()) {
+				rep.AsymmetricPeers++
+			}
+		}
+	}
+
+	return nil
+}
+
+// auditRoutes are every route a node announces or approves.
+func auditRoutes(list views.Slice[types.NodeView]) []netip.Prefix {
+	var out []netip.Prefix
+
+	for _, n := range list.All() {
+		out = append(out, n.AnnouncedRoutes()...)
+		out = append(out, n.ApprovedRoutes().AsSlice()...)
+	}
+
+	slices.SortFunc(out, netip.Prefix.Compare)
+
+	return slices.Compact(out)
+}
+
+func auditRouteAccess(a SidesAudit, oracle *PolicyManager, rep *SidesReport) error {
+	all := auditRoutes(a.List)
+
+	for _, viewer := range a.List.All() {
+		matchers, err := oracle.MatchersForNode(viewer)
+		if err != nil {
+			return err
+		}
+
+		for _, peer := range a.List.All() {
+			routes := slices.Concat(peer.SubnetRoutes(), peer.ExitRoutes())
+			if peer.ID() == a.List.At(0).ID() {
+				routes = all
+			}
+
+			if len(routes) == 0 {
+				continue
+			}
+
+			want := viewer.CanAccessRoutes(matchers, routes)
+			got := a.Sides.RouteAccess(viewer.ID(), routes)
+
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("%w: routes node %d may use through %d of %v: %v, the compile's matchers %v",
+					errSidesAudit, viewer.ID(), peer.ID(), routes, got, want)
+			}
+
+			rep.RoutePairs++
+			rep.RoutesKept += len(got)
+		}
+	}
+
+	return nil
+}
+
+func auditSteering(a SidesAudit, oracle *PolicyManager, rep *SidesReport) error {
+	for _, viewer := range a.List.All() {
+		for _, peer := range a.List.All() {
+			want := oracle.ViaRoutesForPeer(viewer, peer)
+			got := a.Via.Steer(a.Sides, viewer, peer, a.Via.StaticPrimary)
+
+			if !sameSteering(got, want) {
+				return fmt.Errorf("%w: via routes node %d gets from %d: %+v, the compile's %+v", errSidesAudit, viewer.ID(), peer.ID(), got, want)
+			}
+
+			rep.ViaPairs++
+
+			if len(got.Include)+len(got.Exclude) > 0 {
+				rep.Steered++
+			}
+		}
+	}
+
+	return nil
+}
+
+// sameSteering compares steering results: Include and Exclude in order,
+// UsePrimary as a set, which is all its readers ask of it.
+func sameSteering(got, want types.ViaRouteResult) bool {
+	sorted := func(p []netip.Prefix) []netip.Prefix {
+		return slices.SortedFunc(slices.Values(p), netip.Prefix.Compare)
+	}
+
+	return slices.Equal(got.Include, want.Include) && slices.Equal(got.Exclude, want.Exclude) &&
+		slices.Equal(sorted(got.UsePrimary), sorted(want.UsePrimary))
+}
+
+func countShapes(a SidesAudit, rep *SidesReport) {
+	s := a.Sides
+
+	for id, f := range s.facts.All() {
+		n, _ := a.Nodes.Get(id)
+
+		if len(f.ips) == 1 {
+			rep.SingleFamily++
+		}
+
+		// Routing over another node's address, as D4 decides it.
+		covering := false
+
+		for _, r := range f.routes {
+			s.nodesIn(r, func(m types.NodeID) {
+				if m == id {
+					return
+				}
+
+				covering = true
+				rep.Covered++
+			})
+		}
+
+		if covering {
+			rep.Covering++
+		}
+
+		if f.exit {
+			rep.Exit++
+
+			if len(n.ExitRoutes()) == 1 {
+				rep.ExitOneFamily++
+			}
+		}
+
+		if slices.ContainsFunc(f.routes, func(p netip.Prefix) bool { return util.HasInternetDestination(prefixSet(p)) }) {
+			rep.PublicRoute++
+		}
+
+		if n.IsTagged() && (n.User != nil || n.UserID != nil) {
+			rep.TaggedWithUser++
+		}
+
+		rep.ViaTargets += len(f.targets)
+	}
+}
+
+func prefixSet(p netip.Prefix) *netipx.IPSet {
+	var b netipx.IPSetBuilder
+	b.AddPrefix(p)
+
+	set, _ := b.IPSet()
+
+	return set
 }

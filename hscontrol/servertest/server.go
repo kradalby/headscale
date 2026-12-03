@@ -15,6 +15,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +25,6 @@ import (
 	hsdns "github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"tailscale.com/net/memnet"
 	"tailscale.com/tailcfg"
 )
@@ -34,34 +35,42 @@ import (
 // Networking uses tailscale.com/net/memnet so that all TCP
 // connections stay in-process — no real sockets are opened.
 type TestServer struct {
-	App *hscontrol.Headscale
-	URL string
-
-	// SocketPath is a real unix socket that serves the APIs as the socket
-	// of `headscale serve` does: no TLS, no credential.
-	SocketPath string
+	App           *hscontrol.Headscale
+	URL           string
+	SocketPath    string
+	socketServer  *http.Server
+	socketClient  *http.Client
+	connectedSeen func() time.Time
 
 	memNet     *memnet.Network
 	ln         net.Listener
+	conns      *connListener
 	httpServer *http.Server
-	// socketServer serves SocketPath; socketClient reaches it.
-	socketServer *http.Server
-	socketClient *http.Client
-	st           *state.State
-	cfg          *types.Config
+	st         *state.State
+	cfg        *types.Config
+
+	// realListener and the two ephemeral timeouts are what a restart
+	// starts from: cfg is validated again with the timeout it was loaded
+	// with, then shortened as before.
+	realListener                    bool
+	loadedTimeout, ephemeralTimeout time.Duration
+
+	// stops end what the running server started, last first.
+	stops []func()
 }
 
 // ServerOption configures a [TestServer].
 type ServerOption func(*serverConfig)
 
 type serverConfig struct {
+	registerCacheExpiry   time.Duration
+	revokedRetention      *time.Duration
+	policyFile            string
+	connectedSeen         func() time.Time
 	batchDelay            time.Duration
-	bufferedChanSize      int
 	ephemeralTimeout      time.Duration
 	nodeExpiry            time.Duration
-	batcherWorkers        int
 	nodeStoreBatchTimeout time.Duration
-	registerCacheExpiry   time.Duration
 	taildropEnabled       bool
 	logTailEnabled        bool
 	realListener          bool
@@ -69,60 +78,45 @@ type serverConfig struct {
 	dnsResolvers          []string
 	certProvider          hsdns.Provider
 	prefixV4              netip.Prefix
-	// revokedRetention is nil for the default; 0 is a value of its own.
-	revokedRetention *time.Duration
-	policyFile       string
-	connectedSeen    func() time.Time
+	capSources            bool
+	filterChunks          bool
+	idp                   *MockIDP
 }
 
 func defaultServerConfig() *serverConfig {
 	return &serverConfig{
 		batchDelay:       50 * time.Millisecond,
-		bufferedChanSize: 30,
-		batcherWorkers:   1,
 		ephemeralTimeout: 30 * time.Second,
 		taildropEnabled:  true,
 		prefixV4:         netip.MustParsePrefix("100.64.0.0/10"),
 	}
 }
 
-// WithConnectedSeen sets the last seen that API v0 reports for a connected
-// node, so the minute a test expects is the one the server prints.
-func WithConnectedSeen(now func() time.Time) ServerOption {
-	return func(c *serverConfig) { c.connectedSeen = now }
+// WithCapabilitySources names filter sources by node capability
+// (policy.capability_sources) whatever the test switch says. Without it
+// the option follows [state.TestCapabilitySourcesEnv], or the production
+// default; a test pins it off through that switch.
+func WithCapabilitySources() ServerOption {
+	return func(c *serverConfig) { c.capSources = true }
 }
 
-// WithPolicyFile reads the policy from path, and watches it as a server does.
-func WithPolicyFile(path string) ServerOption {
-	return func(c *serverConfig) { c.policyFile = path }
+// WithFilterChunks sends packet filters as named chunks
+// (policy.filter_chunks) whatever the test switch says, as
+// [WithCapabilitySources] does for its option.
+func WithFilterChunks() ServerOption {
+	return func(c *serverConfig) { c.filterChunks = true }
 }
 
-// WithBatchDelay sets the batcher's change coalescing delay.
+// WithBatchDelay sets how long a map session coalesces a burst of
+// changes into one update.
 func WithBatchDelay(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.batchDelay = d }
 }
 
-// WithBufferedChanSize sets the per-node map session channel buffer.
-func WithBufferedChanSize(n int) ServerOption {
-	return func(c *serverConfig) { c.bufferedChanSize = n }
-}
-
-// WithBatcherWorkers sets the number of batcher worker goroutines.
-// Defaults to 1 for deterministic tests; pass
-// [types.DefaultBatcherWorkers] to match production concurrency.
-func WithBatcherWorkers(n int) ServerOption {
-	return func(c *serverConfig) { c.batcherWorkers = n }
-}
-
-// WithNodeStoreBatchTimeout overrides the server's default write-batch wait.
+// WithNodeStoreBatchTimeout overrides how long node writes wait to batch
+// during an HA outage.
 func WithNodeStoreBatchTimeout(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.nodeStoreBatchTimeout = d }
-}
-
-// WithRegisterCacheExpiration sets how long an auth request waits for an
-// answer.
-func WithRegisterCacheExpiration(d time.Duration) ServerOption {
-	return func(c *serverConfig) { c.registerCacheExpiry = d }
 }
 
 // WithEphemeralTimeout sets the ephemeral node inactivity timeout.
@@ -133,12 +127,6 @@ func WithEphemeralTimeout(d time.Duration) ServerOption {
 // WithNodeExpiry sets the default node key expiry duration.
 func WithNodeExpiry(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.nodeExpiry = d }
-}
-
-// WithRevokedRetention sets credentials.revoked_retention; 0 keeps the
-// record of a revoked credential for ever.
-func WithRevokedRetention(d time.Duration) ServerOption {
-	return func(c *serverConfig) { c.revokedRetention = &d }
 }
 
 // WithRealListener binds the HTTP API to a real loopback TCP port instead of
@@ -187,6 +175,14 @@ func WithLogTailEnabled() ServerOption {
 	return func(c *serverConfig) { c.logTailEnabled = true }
 }
 
+// WithOIDC turns the server's interactive registrations into the real
+// OIDC flow against idp: the register page redirects to the provider,
+// and the callback exchanges the code for the claims. The provider must
+// stay open for the server's lifetime.
+func WithOIDC(idp *MockIDP) ServerOption {
+	return func(c *serverConfig) { c.idp = idp }
+}
+
 // NewServer creates and starts a Headscale test server.
 // The server is fully functional and accepts real Tailscale control
 // protocol connections over Noise.
@@ -213,25 +209,22 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 	cfg.Database.Type = types.DatabaseSqlite
 	cfg.Database.Sqlite.Path = tmpDir + "/headscale_test.db"
 	cfg.Policy.Mode = types.PolicyModeDB
-	// Tests never reach pkgs.tailscale.com.
 	cfg.AutoUpdate.CheckVersions = false
-	cfg.Taildrop.Enabled = sc.taildropEnabled
-	cfg.LogTail.Enabled = sc.logTailEnabled
-	cfg.Tuning.BatchChangeDelay = sc.batchDelay
-	cfg.Tuning.BatcherWorkers = sc.batcherWorkers
-	cfg.Tuning.NodeMapSessionBufferedChanSize = sc.bufferedChanSize
-
 	if sc.revokedRetention != nil {
 		cfg.Credentials.RevokedRetention = *sc.revokedRetention
 	}
-
 	if sc.policyFile != "" {
-		cfg.Policy = types.PolicyConfig{Mode: types.PolicyModeFile, Path: sc.policyFile}
+		cfg.Policy.Mode, cfg.Policy.Path = types.PolicyModeFile, sc.policyFile
 	}
-
 	if sc.registerCacheExpiry > 0 {
 		cfg.Tuning.RegisterCacheExpiration = sc.registerCacheExpiry
 	}
+
+	cfg.Policy.CapabilitySources = sc.capSources
+	cfg.Policy.FilterChunks = sc.filterChunks
+	cfg.Taildrop.Enabled = sc.taildropEnabled
+	cfg.LogTail.Enabled = sc.logTailEnabled
+	cfg.Tuning.BatchChangeDelay = sc.batchDelay
 
 	if sc.nodeStoreBatchTimeout > 0 {
 		cfg.Tuning.NodeStoreBatchTimeout = sc.nodeStoreBatchTimeout
@@ -259,15 +252,25 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 		cfg.DNSConfig.Nameservers.Global = sc.dnsResolvers
 	}
 
+	if sc.idp != nil {
+		cfg.OIDC = types.OIDCConfig{
+			Issuer:                     types.HTTPURL(sc.idp.URL),
+			ClientID:                   "headscale",
+			ClientSecret:               types.Secret("mock-idp-secret"),
+			Scope:                      []string{"openid", "profile", "email"},
+			PKCE:                       types.PKCEConfig{Method: types.PKCEMethodS256},
+			OnlyStartIfOIDCIsAvailable: true,
+		}
+	}
+
 	return start(tb, cfg, sc.ephemeralTimeout, sc.realListener, sc.connectedSeen)
 }
 
 // NewServerFromConfig starts cfg, as loaded, as a test server. Only the
 // server URL, set to the in-memory listener, and the DERP map, set
 // in-process, differ from serving cfg; the DERP map is never fetched.
-// [hscontrol.Headscale.Serve] never runs: no configured listeners, no
-// scheduled tasks, and the unix socket is a temporary one, not
-// cfg.UnixSocket, so this is not `headscale serve`.
+// [hscontrol.Headscale.Serve] never runs: no configured listeners, no unix
+// socket and no scheduled tasks, so this is not `headscale serve`.
 func NewServerFromConfig(tb testing.TB, cfg types.Config) *TestServer {
 	tb.Helper()
 
@@ -279,21 +282,61 @@ func NewServerFromConfig(tb testing.TB, cfg types.Config) *TestServer {
 func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, realListener bool, connectedSeen func() time.Time) *TestServer {
 	tb.Helper()
 
+	ts := &TestServer{
+		memNet:           &memnet.Network{},
+		realListener:     realListener,
+		loadedTimeout:    cfg.Node.Ephemeral.InactivityTimeout,
+		connectedSeen:    connectedSeen,
+		ephemeralTimeout: ephemeralTimeout,
+	}
+
+	// Registered first so clients, HTTP, and background subsystems stop first.
+	tb.Cleanup(ts.stop)
+
+	ts.boot(tb, cfg)
+
+	return ts
+}
+
+// stopTB is tb with its cleanups left to the server's stop, so that a
+// restart can end one server before the next starts.
+type stopTB struct {
+	testing.TB
+
+	ts *TestServer
+}
+
+func (s stopTB) Cleanup(f func()) { s.ts.stops = append(s.ts.stops, f) }
+
+// stop ends the running server: what boot started, last first.
+func (s *TestServer) stop() {
+	stops := s.stops
+	s.stops = nil
+
+	for _, f := range slices.Backward(stops) {
+		f()
+	}
+}
+
+// boot starts cfg as the server, on its in-memory network.
+func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
+	tb.Helper()
+
 	app, err := hscontrol.NewHeadscale(tb.Context(), &cfg)
 	if err != nil {
 		tb.Fatalf("servertest: NewHeadscale: %v", err)
 	}
 
-	if connectedSeen != nil {
-		app.SetConnectedSeenForTest(tb, connectedSeen)
-	}
-
 	// Validate's floor is for clients that reconnect over real networks;
 	// tests shorten it once the configuration has been validated.
-	cfg.Node.Ephemeral.InactivityTimeout = ephemeralTimeout
+	cfg.Node.Ephemeral.InactivityTimeout = s.ephemeralTimeout
 
-	// Registered first so clients, HTTP, and background subsystems stop first.
-	tb.Cleanup(func() {
+	stb := stopTB{TB: tb, ts: s}
+	if s.connectedSeen != nil {
+		app.SetConnectedSeenForTest(stb, s.connectedSeen)
+	}
+
+	stb.Cleanup(func() {
 		err := app.GetState().Close()
 		if err != nil {
 			tb.Errorf("servertest: close state: %v", err)
@@ -319,29 +362,29 @@ func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, real
 	})
 
 	// Start subsystems.
-	app.StartBatcherForTest(tb)
-	app.StartEphemeralGCForTest(tb)
-	app.StartPolicyWatchForTest(tb)
+	app.StartMapSessionsForTest(stb)
+	app.StartPolicyWatchForTest(stb)
+	app.StartEphemeralGCForTest(stb)
 
 	// Start the HTTP server. By default it binds an in-memory network so all
 	// TCP connections stay in-process; WithRealListener swaps in a real loopback
 	// port so external binaries can connect.
-	var (
-		memNetwork memnet.Network
-		ln         net.Listener
-	)
+	var ln net.Listener
 
-	if realListener {
+	if s.realListener {
 		var lc net.ListenConfig
 
 		ln, err = lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	} else {
-		ln, err = memNetwork.Listen("tcp", "127.0.0.1:443")
+		ln, err = s.memNet.Listen("tcp", "127.0.0.1:443")
 	}
 
 	if err != nil {
 		tb.Fatalf("servertest: Listen: %v", err)
 	}
+
+	conns := &connListener{Listener: ln}
+	ln = conns
 
 	httpServer := &http.Server{
 		Handler:           app.HTTPHandler(),
@@ -357,7 +400,7 @@ func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, real
 		tb.Fatalf("servertest: socket dir: %v", err)
 	}
 
-	tb.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	stb.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 
 	socketPath := filepath.Join(socketDir, "headscale.sock")
 
@@ -373,32 +416,86 @@ func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, real
 
 	go socketServer.Serve(socketLn) //nolint:errcheck // will return on Close
 
+	s.socketServer = socketServer
+	s.SocketPath = socketPath
+	s.socketClient = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socketPath)
+		},
+	}}
 	serverURL := "http://" + ln.Addr().String()
 
-	ts := &TestServer{
-		App:          app,
-		URL:          serverURL,
-		SocketPath:   socketPath,
-		memNet:       &memNetwork,
-		ln:           ln,
-		httpServer:   httpServer,
-		socketServer: socketServer,
-		socketClient: &http.Client{Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return new(net.Dialer).DialContext(ctx, "unix", socketPath)
-			},
-		}},
-		st:  app.GetState(),
-		cfg: &cfg,
+	// In-process clients reach a real listener's server too, at the same
+	// URL, so they can share a tailnet with external programs.
+	if s.realListener {
+		memLn, err := s.memNet.Listen("tcp", ln.Addr().String())
+		if err != nil {
+			tb.Fatalf("servertest: Listen: %v", err)
+		}
+
+		go httpServer.Serve(memLn) //nolint:errcheck // will return on Close
 	}
 
-	tb.Cleanup(ts.Close)
+	s.App, s.URL, s.ln, s.conns, s.httpServer, s.st, s.cfg = app, serverURL, ln, conns, httpServer, app.GetState(), &cfg
+
+	stb.Cleanup(s.Close)
 
 	// Now update the config to point at the real URL so that
 	// MapResponse.ControlURL etc. are correct.
 	app.SetServerURLForTest(tb, serverURL)
+}
 
-	return ts
+// Restart stops the server and starts it again from its database and
+// Noise key, listening where it did, as headscale restarted on its host:
+// every map session ends, and clients find the new server at the same
+// URL. A server with a real listener cannot restart.
+func (s *TestServer) Restart(tb testing.TB) {
+	tb.Helper()
+
+	if s.realListener {
+		tb.Fatalf("servertest: Restart: a real listener's port is not kept")
+	}
+
+	cfg := *s.cfg
+	cfg.Node.Ephemeral.InactivityTimeout = s.loadedTimeout
+
+	s.stop()
+
+	// The Noise upgrade takes connections over from net/http, which then
+	// no longer closes them; an exiting process's would close.
+	s.conns.closeAll()
+
+	s.boot(tb, cfg)
+}
+
+// connListener is a listener that remembers the connections it accepted.
+type connListener struct {
+	net.Listener
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *connListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.mu.Lock()
+		l.conns = append(l.conns, c)
+		l.mu.Unlock()
+	}
+
+	return c, err
+}
+
+func (l *connListener) closeAll() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for _, c := range l.conns {
+		_ = c.Close()
+	}
+
+	l.conns = nil
 }
 
 // State returns the server's state manager for creating users,
@@ -408,20 +505,33 @@ func (s *TestServer) State() *state.State {
 }
 
 // Close shuts down the in-memory HTTP server and listener.
-// Subsystem cleanup (batcher, ephemeral GC) is handled by
-// [testing.TB.Cleanup] callbacks registered in [hscontrol.Headscale.StartBatcherForTest] and
+// The ephemeral GC stops in the [testing.TB.Cleanup] callback registered by
 // [hscontrol.Headscale.StartEphemeralGCForTest].
 func (s *TestServer) Close() {
+	// Stop streams before Shutdown waits for their handlers.
+	s.App.MapHub().Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_ = s.httpServer.Shutdown(ctx)
 	s.httpServer.Close()
 	s.ln.Close()
 	s.socketServer.Close()
 	s.socketClient.CloseIdleConnections()
+	s.App.DrainMapSessions()
 }
 
 // SocketClient is an HTTP client that reaches the server through
 // SocketPath, whatever host a URL names.
 func (s *TestServer) SocketClient() *http.Client {
 	return s.socketClient
+}
+
+// RegisterOnShutdown runs f when [TestServer.Close] starts waiting for the
+// active handlers, so a test can tell Close is parked there.
+func (s *TestServer) RegisterOnShutdown(f func()) {
+	s.httpServer.RegisterOnShutdown(f)
 }
 
 // MemNet returns the in-memory network used by this server,
@@ -433,15 +543,14 @@ func (s *TestServer) MemNet() *memnet.Network {
 // SetExtraRecords replaces the extra DNS records and sends them to every
 // node, as a reload of dns.extra_records_path does.
 func (s *TestServer) SetExtraRecords(records []tailcfg.DNSRecord) {
-	s.cfg.SetExtraRecords(records)
-	s.App.Change(change.ExtraRecords())
+	s.st.SetExtraRecords(records)
 }
 
 // CreateUser creates a test user and returns it.
 func (s *TestServer) CreateUser(tb testing.TB, name string) *types.User {
 	tb.Helper()
 
-	u, _, err := s.st.CreateUser(types.User{Name: name})
+	u, err := s.st.CreateUser(types.User{Name: name})
 	if err != nil {
 		tb.Fatalf("servertest: CreateUser(%q): %v", name, err)
 	}
@@ -451,8 +560,6 @@ func (s *TestServer) CreateUser(tb testing.TB, name string) *types.User {
 
 // ApproveAuth registers the pending login authID to user through the v1
 // API, as `headscale auth register` does.
-//
-// TODO(0.33): remove with /api/v1: register through API v0.
 func (s *TestServer) ApproveAuth(ctx context.Context, authID, user string) error {
 	apiKey, _, err := s.st.CreateAPIKey(nil)
 	if err != nil {
@@ -511,9 +618,9 @@ func (s *TestServer) CreateAPIKey(tb testing.TB, owner *types.User) string {
 }
 
 // CreateRegisteredNode mints a registered node (allocated IPs, registered
-// method) in BOTH the database and the in-memory NodeStore, then returns its
-// view. The v2 device endpoints resolve nodes via State.GetNodeByID, which reads
-// the NodeStore, so a DB-only node would be invisible to them.
+// method) in BOTH the database and the world, then returns its view. The v2
+// device endpoints resolve nodes via State.GetNodeByID, which reads the world,
+// so a DB-only node would be invisible to them.
 func (s *TestServer) CreateRegisteredNode(tb testing.TB, owner *types.User, hostname ...string) types.NodeView {
 	tb.Helper()
 
@@ -565,4 +672,20 @@ func (s *TestServer) createPreAuthKey(
 	}
 
 	return pak.Key
+}
+
+func WithPolicyFile(path string) ServerOption {
+	return func(c *serverConfig) { c.policyFile = path }
+}
+
+func WithConnectedSeen(now func() time.Time) ServerOption {
+	return func(c *serverConfig) { c.connectedSeen = now }
+}
+
+func WithRegisterCacheExpiration(d time.Duration) ServerOption {
+	return func(c *serverConfig) { c.registerCacheExpiry = d }
+}
+
+func WithRevokedRetention(d time.Duration) ServerOption {
+	return func(c *serverConfig) { c.revokedRetention = &d }
 }

@@ -20,7 +20,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/config"
 	derpServer "github.com/juanfont/headscale/hscontrol/derp/server"
 	"github.com/juanfont/headscale/hscontrol/dns"
-	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/pkg/profile"
@@ -146,7 +145,7 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	}
 
 	if dumpConfig {
-		out, err := config.Marshal(h.cfg, ".yaml")
+		out, err := config.Marshal(h.state.DebugConfig(), ".yaml")
 		if err != nil {
 			return fmt.Errorf("dumping config: %w", err)
 		}
@@ -177,7 +176,7 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	drain, releaseDrain := drainDeadline(ctx)
 	defer releaseDrain()
 
-	// Before anything can call Change.
+	// Subscribe before any listener can admit a map session.
 	stopMapSessions := h.startMapSessions(drain) //nolint:contextcheck // its stop runs after ctx ended; drain carries the deadline
 	defer stopMapSessions()
 
@@ -516,18 +515,19 @@ func (h *Headscale) startEphemeralGC() func() {
 // startExtraRecords loads dns.extra_records_path and watches it. The
 // returned stop closes the watcher and waits for it.
 func (h *Headscale) startExtraRecords() (func(), error) {
-	if h.cfg.DNSConfig.ExtraRecordsPath == "" {
+	path := h.state.Snapshot().DNS().ExtraRecordsPath()
+	if path == "" {
 		return func() {}, nil
 	}
 
 	var err error
 
-	h.extraRecordMan, err = dns.NewExtraRecordsManager(h.cfg.DNSConfig.ExtraRecordsPath)
+	h.extraRecordMan, err = dns.NewExtraRecordsManager(path)
 	if err != nil {
 		return nil, fmt.Errorf("setting up extrarecord manager: %w", err)
 	}
 
-	h.cfg.SetExtraRecords(h.extraRecordMan.Records())
+	h.state.SetExtraRecords(h.extraRecordMan.Records())
 
 	var watcher sync.WaitGroup
 
@@ -555,9 +555,7 @@ func (h *Headscale) reload(tlsBundle *tlsBundle) {
 
 	log.Info().Msg("Reloading ACL policy")
 
-	changes, err := h.state.ReloadPolicy() //nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-	h.Change(changes...)
-
+	_, err := h.state.ReloadPolicy() //nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
 	if err != nil {
 		log.Error().Err(err).Msgf("reloading policy")
 	}
@@ -725,22 +723,24 @@ func drainDeadline(ctx context.Context) (func() context.Context, func()) {
 		}
 }
 
-// startMapSessions starts the batcher, which every Change feeds. The
-// returned stop refuses new map sessions, closes the batcher, which ends the
-// open ones, waits until drain for them to save their last state, and then
-// closes the Noise tunnels that carried them.
+// startMapSessions subscribes before the first map can render. Its stop
+// refuses new sessions and shares the shutdown deadline with Noise tunnels.
 func (h *Headscale) startMapSessions(drain func() context.Context) func() {
-	h.mapBatcher = mapper.NewBatcherAndMapper(h.cfg, h.state)
-	h.mapBatcher.Start()
-
+	stopped := h.mapHub.Watch(h.state)
 	return sync.OnceFunc(func() {
 		h.clientStreams.close()
-		log.Info().Msg("closing batcher")
-		h.mapBatcher.Close()
-		log.Info().Msg("waiting for netmap stream to close")
-		h.clientStreams.wait(drain())
-		log.Info().Msg("closing Noise tunnels")
-		h.noiseTunnels.closeAll(drain())
+		h.mapHub.Close()
+
+		ctx := drain()
+		h.clientStreams.wait(ctx)
+
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			log.Warn().Msg("map watcher still running at the shutdown deadline")
+		}
+
+		h.noiseTunnels.closeAll(ctx)
 	})
 }
 

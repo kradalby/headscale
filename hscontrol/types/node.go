@@ -315,7 +315,7 @@ func (node *Node) Online() bool {
 // ShouldBeOnline derives what [Node.IsOnline] must hold from its two inputs:
 // a live control session and an unexpired node key. An expired client keeps
 // polling control to receive auth updates, so a session alone is not enough.
-// Call it only from a NodeStore write closure, where ActiveSessions is
+// Call it only from a node write closure, where ActiveSessions is
 // stable; elsewhere read [Node.Online].
 func (node *Node) ShouldBeOnline() bool {
 	return node.ActiveSessions > 0 && !node.IsExpired()
@@ -865,6 +865,10 @@ func (node *Node) PeerChangeFromMapRequest(req tailcfg.MapRequest) tailcfg.PeerC
 	}
 
 	// Compare endpoints using order-independent comparison
+	// An empty req.Endpoints clears nothing: slices.Clone of an empty
+	// slice is nil, and ApplyPeerChange skips a nil. Kept: the field is
+	// omitted from the wire when empty, so a request without endpoints is
+	// one that says nothing of them.
 	if EndpointsChanged(node.Endpoints, req.Endpoints) {
 		ret.Endpoints = slices.Clone(req.Endpoints)
 	}
@@ -899,7 +903,7 @@ func (node *Node) ApplyPeerChange(change *tailcfg.PeerChange) {
 	// This might technically not be useful as we replace
 	// the whole hostinfo blob when it has changed.
 	if change.DERPRegion != 0 {
-		// [NodeStore] publishes snapshots that share the *Hostinfo /
+		// Published snapshots share the *Hostinfo /
 		// *NetInfo pointers, so writing PreferredDERP in place would race
 		// readers of an already-published snapshot. Clone to fresh pointers
 		// and assign, leaving the previous snapshot untouched.
@@ -991,8 +995,7 @@ func (nv NodeView) MarshalZerologObject(e *zerolog.Event) {
 // CertDomain returns the name the node may get a TLS certificate for with
 // `tailscale cert`: its MagicDNS name without the trailing dot, exactly as
 // the client matches it against its own name.
-func (nv NodeView) CertDomain(cfg *Config) (string, bool) {
-	dns := cfg.DNSView()
+func (nv NodeView) CertDomain(dns DNSView) (string, bool) {
 	if !nv.Valid() || !dns.CertificatesEnabled() {
 		return "", false
 	}
@@ -1552,13 +1555,14 @@ func (nv NodeView) TailNode(
 	capVer tailcfg.CapabilityVersion,
 	primaryRouteFunc RouteFunc,
 	cfg *Config,
+	dns DNSView,
 	selfPolicyCaps tailcfg.NodeCapMap,
 ) (*tailcfg.Node, error) {
 	if !nv.Valid() {
 		return nil, ErrInvalidNodeView
 	}
 
-	hostname, err := nv.GetFQDN(cfg.DNSConfig.BaseDomain)
+	hostname, err := nv.GetFQDN(dns.BaseDomain())
 	if err != nil {
 		return nil, err
 	}
@@ -1588,6 +1592,11 @@ func (nv NodeView) TailNode(
 	addresses := nv.Prefixes()
 	if ipv4Disabled {
 		addresses = filterIPv4(addresses)
+		if len(addresses) == 0 {
+			// One form with a node that holds no address: a session
+			// compares what it sent with slices.Equal.
+			addresses = nil
+		}
 	}
 
 	// routeFunc returns ALL routes (subnet + exit) for this node.
@@ -1609,7 +1618,7 @@ func (nv NodeView) TailNode(
 	// Baseline caps every node receives, regardless of policy. Mirrors
 	// what Tailscale SaaS emits for a default tailnet.
 	// cfg.Taildrop.Enabled gates CapabilityFileSharing.
-	// cfg.DNSConfig.Certificates.Enabled gates HTTPS, without which
+	// The snapshot's certificate settings gate HTTPS, without which
 	// `tailscale serve` refuses to serve HTTPS.
 	capMap := tailcfg.NodeCapMap{
 		nodecap.SSH:                     []tailcfg.RawMessage{},
@@ -1626,7 +1635,7 @@ func (nv NodeView) TailNode(
 		capMap[nodecap.FileSharing] = []tailcfg.RawMessage{}
 	}
 
-	if _, ok := nv.CertDomain(cfg); ok {
+	if _, ok := nv.CertDomain(dns); ok {
 		capMap[nodecap.HTTPS] = []tailcfg.RawMessage{}
 	}
 

@@ -307,6 +307,25 @@ type Selectors struct {
 	pol   *Policy
 }
 
+// SelectorsFor returns the selectors of the policy pm compiled, the one in
+// force: a compile that failed keeps serving the last good one, and so do
+// its selectors. It returns prev while pm compiled the policy prev holds,
+// which a compile reuses for as long as the document stays; a policy
+// naming the selectors prev names keeps prev's table. A nil pm is no
+// policy.
+func SelectorsFor(prev *Selectors, pm *PolicyManager) *Selectors {
+	var pol *Policy
+	if pm != nil {
+		pol = pm.pol
+	}
+
+	if prev != nil && prev.pol == pol {
+		return prev
+	}
+
+	return selectorsOf(prev, pol)
+}
+
 // NewSelectors parses src into its selectors, for callers without a
 // compile. A document that does not parse keeps prev; with no prev it
 // gives the selectors of no policy.
@@ -330,6 +349,15 @@ func selectorsOf(prev *Selectors, pol *Policy) *Selectors {
 	}
 
 	return &Selectors{table: table, pol: pol}
+}
+
+// Describes reports whether s holds the policy pm compiled.
+func (s *Selectors) Describes(pm *PolicyManager) bool {
+	if pm == nil {
+		return s.pol == nil
+	}
+
+	return s.pol == pm.pol
 }
 
 // Table returns the selector table.

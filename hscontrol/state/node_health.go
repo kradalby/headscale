@@ -18,7 +18,7 @@ type nodeHealthCheck struct {
 	name string
 	// code is the stable warning code the API reports for this check.
 	code  string
-	check func(nv types.NodeView, cfg *types.Config) (problem, fixHint string, ok bool)
+	check func(nv types.NodeView, dns types.DNSView) (problem, fixHint string, ok bool)
 }
 
 // nodeHealthChecks is the registry of node-data health checks; append to it
@@ -32,8 +32,8 @@ var nodeHealthChecks = []nodeHealthCheck{givenNameMapsToValidFQDN, expiryIsEncod
 var givenNameMapsToValidFQDN = nodeHealthCheck{
 	name: "given-name-maps-to-valid-fqdn",
 	code: "node_name_invalid",
-	check: func(nv types.NodeView, cfg *types.Config) (string, string, bool) {
-		err := types.ValidateGivenName(nv.GivenName(), cfg.DNSConfig.BaseDomain)
+	check: func(nv types.NodeView, dns types.DNSView) (string, string, bool) {
+		err := types.ValidateGivenName(nv.GivenName(), dns.BaseDomain())
 		if err != nil {
 			return err.Error(), types.RenameNodeCommand(nv.ID()), false
 		}
@@ -48,7 +48,7 @@ var givenNameMapsToValidFQDN = nodeHealthCheck{
 var expiryIsEncodable = nodeHealthCheck{
 	name: "expiry-is-encodable",
 	code: "node_expiry_invalid",
-	check: func(nv types.NodeView, _ *types.Config) (string, string, bool) {
+	check: func(nv types.NodeView, _ types.DNSView) (string, string, bool) {
 		// Only the time clients are sent counts: none while key expiry is
 		// disabled. No expiry is sent as the zero time, which is in range.
 		expiry, _ := nv.KeyExpiry()
@@ -78,9 +78,12 @@ type nodeHealthFinding struct {
 func (s *State) scanNodeHealth() []nodeHealthFinding {
 	var findings []nodeHealthFinding
 
-	for _, nv := range s.nodeStore.ListNodes().All() {
+	snap := s.Snapshot()
+
+	dns := snap.DNS()
+	for _, nv := range snap.ListNodes().All() {
 		for _, c := range nodeHealthChecks {
-			problem, fixHint, ok := c.check(nv, s.cfg)
+			problem, fixHint, ok := c.check(nv, dns)
 			if ok {
 				continue
 			}
@@ -146,9 +149,10 @@ func (s *State) NodeHealthProblems() []NodeHealthProblem {
 // never nil, for a good node. The codes are those of [NodeHealthProblems].
 func (s *State) NodeProblems(nv types.NodeView) []string {
 	out := []string{}
+	dns := s.Snapshot().DNS()
 
 	for _, c := range nodeHealthChecks {
-		if _, _, ok := c.check(nv, s.cfg); !ok {
+		if _, _, ok := c.check(nv, dns); !ok {
 			out = append(out, c.code)
 		}
 	}

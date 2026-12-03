@@ -36,7 +36,7 @@ func newKeyTestAPI(t *testing.T) (*Headscale, humatest.TestAPI) {
 	app := createTestApp(t)
 
 	// A key may only carry tags the policy defines.
-	_, _, err := app.state.UpdatePolicy([]byte(`{"tagOwners":{"tag:test":[]}}`))
+	_, _, err := app.state.UpdatePolicyContext(t.Context(), []byte(`{"tagOwners":{"tag:test":[]}}`))
 	require.NoError(t, err)
 
 	_, api := humatest.New(t, apiv2.Config())

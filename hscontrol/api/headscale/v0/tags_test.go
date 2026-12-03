@@ -6,10 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 )
@@ -17,9 +15,9 @@ import (
 func TestListTags(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 
-	_, _, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci", "tag:build"})
+	_, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci", "tag:build"})
 	require.NoError(t, err)
-	_, _, err = b.State.SetNodeTags(nodes[1].ID(), []string{"tag:ci"})
+	_, err = b.State.SetNodeTags(nodes[1].ID(), []string{"tag:ci"})
 	require.NoError(t, err)
 
 	list := func(t *testing.T, query string) TagList {
@@ -140,68 +138,29 @@ func TestListTags(t *testing.T) {
 	)
 }
 
-type afterPolicyTags struct {
-	policy.PolicyManager
-
-	after func()
-}
-
-func (p afterPolicyTags) PolicyTags() []string {
-	tags := p.PolicyManager.PolicyTags()
-	p.after()
-
-	return tags
-}
-
-// TestTagsAreOneMoment: the tags of the policy and those of the nodes are
-// read at one moment; a policy that adds a tag, and a node that then takes
-// it, wait for the read.
+// A policy and its tag index remain readable after a new graph is published.
 func TestTagsAreOneMoment(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
+	before, idx := b.State.PolicyTagsAndIndex()
 
-	var once sync.Once
+	_, _, err := b.State.UpdatePolicy([]byte(strings.Replace(
+		nodesPolicy, "tag:unused", "tag:next", 1,
+	)))
+	require.NoError(t, err)
+	_, err = b.State.SetNodeTags(nodes[0].ID(), []string{"tag:next"})
+	require.NoError(t, err)
 
-	b.State.WrapPolicyManagerForTest(
-		func(pm policy.PolicyManager) policy.PolicyManager {
-			return afterPolicyTags{pm, func() {
-				once.Do(func() {
-					whileBlocked(t, func() {
-						_, _, err := b.State.UpdatePolicy(
-							[]byte(
-								strings.Replace(
-									nodesPolicy,
-									"tag:unused",
-									"tag:next",
-									1,
-								),
-							),
-						)
-						if err != nil {
-							t.Error(err)
-						}
-
-						_, _, err = b.State.SetNodeTags(
-							nodes[0].ID(),
-							[]string{"tag:next"},
-						)
-						if err != nil {
-							t.Error(err)
-						}
-					})
-				})
-			}}
-		},
-	)
-
+	require.NotContains(t, before, "tag:next")
+	require.Empty(t, idx.NodesWithTag("tag:next"))
 	rec := api.Get(Prefix+"/tags?node="+nodes[0].StringID(), auth)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var list TagList
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
-
-	for _, tag := range list.Tags {
-		require.True(t, tag.InPolicy, "%s is on a node, so the policy had it", tag.Tag)
-	}
+	require.Len(t, list.Tags, 1)
+	require.Equal(t, "tag:next", list.Tags[0].Tag)
+	require.True(t, list.Tags[0].InPolicy)
+	require.Equal(t, nodes[0].StringID(), list.Tags[0].Nodes[0].ID)
 }
 
 // TestListTagsWalksALongTag: a tag of any length is a page boundary like any

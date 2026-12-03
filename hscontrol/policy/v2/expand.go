@@ -3319,3 +3319,122 @@ var internetEntries = sync.OnceValue(func() []literalEntry {
 
 	return out
 })
+
+var errFilterAudit = errors.New("expanded filter differs from the compile's")
+
+// FilterAudit is one snapshot's templates, membership and compile, as
+// [AuditFilters] checks them.
+type FilterAudit struct {
+	Templates *Templates
+	Postings  Postings
+	Approvals SubnetApprovals
+	// Nodes is the node list the policy compiles against; Users the users.
+	Nodes views.Slice[types.NodeView]
+	Users []types.User
+
+	// Policy is the compile in force. Current reports that it compiled
+	// these users and nodes. When it did not — a refused document keeps the
+	// last good compile serving, compiled against older nodes — the oracle is
+	// that last good document compiled afresh against these users and nodes:
+	// the expansion follows membership under the policy in force, where the
+	// served filter stays frozen at the nodes of its last good compile. That
+	// is deliberate; the freeze is not behaviour to keep.
+	Policy  *PolicyManager
+	Current bool
+
+	// TemplatesAudited reports that these templates matched a build from
+	// scratch already: templates never change, so they still do.
+	TemplatesAudited bool
+}
+
+// FilterReport counts what an audit compared.
+type FilterReport struct {
+	// Nodes counts the filters compared, Rules their rules.
+	Nodes, Rules int
+	// Fresh is set when the oracle was compiled afresh.
+	Fresh bool
+	// Shapes counts what cutting the filters met.
+	Shapes FilterShapes
+}
+
+var errFilterAuditOrder = errors.New("the node list is not sorted by ID")
+
+// AuditFilters checks that the templates are what a build from scratch
+// gives, that the approved routes are every node's, and that every node's
+// filter expanded from templates and postings equals the compile's,
+// exactly. The node list must be sorted by ID, as the world keeps it: the
+// compile lists an owner's nodes in list order, the postings in ID order.
+// It is for debugging and tests: it expands every node's filter.
+func AuditFilters(a FilterAudit) (FilterReport, error) {
+	var rep FilterReport
+
+	if a.Policy == nil {
+		return rep, nil
+	}
+
+	if !slices.IsSortedFunc(a.Nodes.AsSlice(), func(m, n types.NodeView) int { return cmp.Compare(m.ID(), n.ID()) }) {
+		return rep, errFilterAuditOrder
+	}
+
+	if !a.Templates.sel.Describes(a.Policy) {
+		return rep, fmt.Errorf("%w: templates describe another policy than the compile in force", errFilterAudit)
+	}
+
+	if !a.TemplatesAudited {
+		err := AuditTemplates(a.Templates)
+		if err != nil {
+			return rep, err
+		}
+	}
+
+	if want := approvedSubnetRoutes(a.Nodes); !slices.Equal(a.Approvals.Strings(), want) {
+		return rep, fmt.Errorf("%w: approved subnet routes %v, the nodes approve %v", errFilterAudit, a.Approvals.Strings(), want)
+	}
+
+	oracle := a.Policy
+	if !a.Current {
+		var err error
+
+		oracle, err = NewPolicyManagerFrom(nil, a.Policy.src, a.Users, a.Nodes)
+		if err != nil {
+			return rep, fmt.Errorf("compiling the policy in force afresh: %w", err)
+		}
+
+		rep.Fresh = true
+	}
+
+	byID := make(map[types.NodeID]types.NodeView, a.Nodes.Len())
+	for _, n := range a.Nodes.All() {
+		byID[n.ID()] = n
+	}
+
+	x, err := NewExpansion(a.Templates, a.Postings, a.Approvals.Strings(), func(id types.NodeID) (types.NodeView, bool) {
+		n, ok := byID[id]
+
+		return n, ok
+	})
+	if err != nil {
+		return rep, err
+	}
+
+	for _, n := range a.Nodes.All() {
+		want, err := oracle.FilterForNode(n)
+		if err != nil {
+			return rep, err
+		}
+
+		got := expandFilter(x.capFilterFor(n, &rep.Shapes), x.holders, reasonAddressMode)
+		if !reflect.DeepEqual(want, got) {
+			return rep, fmt.Errorf("%w: node %d:\ncompile  %v\nexpanded %v", errFilterAudit, n.ID(), want, got)
+		}
+
+		rep.Nodes++
+		rep.Rules += len(got)
+	}
+
+	if want, _ := oracle.Filter(); !reflect.DeepEqual(want, x.Filter()) {
+		return rep, fmt.Errorf("%w: global filter:\ncompile  %v\nexpanded %v", errFilterAudit, want, x.Filter())
+	}
+
+	return rep, nil
+}

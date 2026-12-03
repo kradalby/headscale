@@ -14,7 +14,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
 )
@@ -287,8 +286,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		changes, err := b.State.DeleteNode(node)
-		b.Change(changes...)
+		err = b.State.DeleteNode(node)
 
 		if err != nil {
 			return nil, mapError("deleting device", err)
@@ -341,8 +339,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.RenameNode(node.ID(), in.Body.Name)
-		b.Change(nodeChange)
+		_, err = b.State.RenameNode(node.ID(), in.Body.Name)
 
 		if err != nil {
 			return nil, mapError("renaming device", err)
@@ -397,10 +394,10 @@ func registerDevices(api huma.API, b Backend) {
 		// refusal to the caller, as v0 does.
 		var refused error
 
-		write := func() (change.Change, error) {
+		write := func() error {
 			refused = nil
 
-			_, c, err := b.State.SetNodeTagsIf(node.ID(), in.Body.Tags, func(pol state.TagPolicy) (string, error) {
+			_, err := b.State.SetNodeTagsIf(node.ID(), in.Body.Tags, func(pol state.TagPolicy) (string, error) {
 				tokenTags, isOAuth := principalTags(ctx)
 				if !isOAuth {
 					return "", nil
@@ -421,13 +418,11 @@ func registerDevices(api huma.API, b Backend) {
 				return now.Revision(), refused
 			})
 
-			return c, err
+			return err
 		}
 
-		var nodeChange change.Change
-
 		for range tagWriteAttempts {
-			nodeChange, err = write()
+			err = write()
 			if !errors.Is(err, state.ErrNodeRevisionChanged) {
 				break
 			}
@@ -436,8 +431,6 @@ func registerDevices(api huma.API, b Backend) {
 		if refused != nil {
 			return nil, refused
 		}
-
-		b.Change(nodeChange)
 
 		if err != nil {
 			return nil, mapError("setting device tags", err)
@@ -463,8 +456,7 @@ func registerDevices(api huma.API, b Backend) {
 
 		now := time.Now()
 
-		_, nodeChange, err := b.State.SetNodeExpiry(node.ID(), &now)
-		b.Change(nodeChange)
+		_, err = b.State.SetNodeExpiry(node.ID(), &now)
 
 		if err != nil {
 			return nil, mapError("expiring device", err)
@@ -489,8 +481,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
-		b.Change(nodeChange)
+		_, err = b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
 
 		if err != nil {
 			return nil, mapError("setting device key expiry", err)
@@ -520,8 +511,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		updated, nodeChange, err := b.State.SetApprovedRoutes(node.ID(), approved)
-		b.Change(nodeChange)
+		updated, err := b.State.SetApprovedRoutes(node.ID(), approved)
 
 		if err != nil {
 			return nil, mapError("setting device routes", err)
@@ -570,7 +560,7 @@ func registerDeviceUpdates(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, node.ID(), b.Connected(node.ID()), b.Change)
+		err = b.State.RequestClientUpdate(ctx, node.ID(), b.Connected(node.ID()), b.Ping)
 
 		refused, isRefused := errors.AsType[*state.ClientUpdateRefusedError](err)
 
