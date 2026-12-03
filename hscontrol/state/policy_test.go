@@ -257,6 +257,24 @@ type heldPM struct {
 	check func()
 }
 
+func (p heldPM) NodeCanHaveTag(node types.NodeView, tag string) bool {
+	p.check()
+
+	return p.PolicyManager.NodeCanHaveTag(node, tag)
+}
+
+func (p heldPM) UserCanHaveTag(user types.UserView, tag string) bool {
+	p.check()
+
+	return p.PolicyManager.UserCanHaveTag(user, tag)
+}
+
+func (p heldPM) TagOwnedByTags(tag string, owners []string) bool {
+	p.check()
+
+	return p.PolicyManager.TagOwnedByTags(tag, owners)
+}
+
 // TestPolicyWriteHoldsTheLockBriefly: the peer maps are rebuilt after the
 // lock is let go. The rebuild waits for a batch of the NodeStore's writer,
 // which every tag write, key create and registration would wait for too.
@@ -2160,22 +2178,4 @@ func TestReloadAnswers(t *testing.T) {
 			require.Equal(t, before, s.Policy())
 		})
 	})
-}
-
-func (p heldPM) NodeCanHaveTag(node types.NodeView, tag string) bool {
-	p.check()
-
-	return p.PolicyManager.NodeCanHaveTag(node, tag)
-}
-
-func (p heldPM) TagOwnedByTags(tag string, owners []string) bool {
-	p.check()
-
-	return p.PolicyManager.TagOwnedByTags(tag, owners)
-}
-
-func (p heldPM) UserCanHaveTag(user types.UserView, tag string) bool {
-	p.check()
-
-	return p.PolicyManager.UserCanHaveTag(user, tag)
 }
