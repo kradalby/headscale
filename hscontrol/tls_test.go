@@ -436,6 +436,47 @@ func servedState(t *testing.T, cfg *tls.Config, serverName string) tls.Connectio
 	return client.ConnectionState()
 }
 
+func TestPostQuantumOnlyTLS(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	now := time.Now()
+	_, certPEM, keyPEM := testKeypair(t, now.Add(-time.Hour), now.Add(time.Hour))
+
+	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
+
+	h := &Headscale{cfg: &types.Config{TLS: types.TLSConfig{
+		CertPath: certPath, KeyPath: keyPath, PostQuantumOnly: true,
+	}}}
+
+	bundle, err := h.getTLSSettings(t.Context())
+	require.NoError(t, err)
+
+	handshake := func(client *tls.Config) error {
+		clientEnd, serverEnd := net.Pipe()
+
+		defer clientEnd.Close()
+		defer serverEnd.Close()
+
+		go func() { _ = tls.Server(serverEnd, bundle.Config).HandshakeContext(t.Context()) }()
+
+		client.InsecureSkipVerify = true //nolint:gosec // tests the key exchange, trusts nothing
+
+		return tls.Client(clientEnd, client).HandshakeContext(t.Context())
+	}
+
+	require.NoError(t, handshake(&tls.Config{MinVersion: tls.VersionTLS12}),
+		"a client with Go's defaults offers a hybrid key exchange")
+
+	require.Error(t, handshake(&tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP384},
+	}), "a classic key exchange")
+
+	//nolint:gosec // G402: the refused TLS 1.2 client
+	require.Error(t, handshake(&tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}), "TLS 1.2")
+}
+
 func TestStaticTLSReload(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")

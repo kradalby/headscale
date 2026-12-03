@@ -144,6 +144,13 @@ type NodeConfig struct {
 	// Routes covers the routes nodes advertise. See
 	// [Routes](https://headscale.net/stable/ref/routes/).
 	Routes RouteConfig `koanf:"routes"`
+
+	// MinimumClientVersion refuses nodes that run an older Tailscale client,
+	// as a `major.minor` version. `1.106` keeps out clients without
+	// post-quantum WireGuard handshakes, so that no tunnel falls back to
+	// the classic one. Empty, or a version older than the oldest client
+	// headscale supports, leaves that oldest client as the minimum.
+	MinimumClientVersion string `example:"\"1.106\"" koanf:"minimum_client_version"`
 }
 
 // Config is the Headscale configuration, nested like the configuration
@@ -673,6 +680,12 @@ type TLSConfig struct {
 	// ACME gets the certificate from an ACME CA such as Let's Encrypt,
 	// and renews it. Setting `tls.acme.hostname` turns it on.
 	ACME ACMEConfig `koanf:"acme"`
+
+	// PostQuantumOnly refuses a TLS connection without a hybrid ML-KEM key
+	// exchange, which also means TLS 1.3. Tailscale clients, current
+	// browsers and Go programs offer one; an older client or a reverse
+	// proxy that does not is turned away. Needs TLS turned on.
+	PostQuantumOnly bool `koanf:"post_quantum_only"`
 }
 
 // ACMEConfig gets headscale's own certificate from an ACME CA.

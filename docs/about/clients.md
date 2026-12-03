@@ -26,8 +26,17 @@ tunnel to an older node falls back to the classic handshake. List the nodes stil
 headscale nodes list --filter 'version<1.106.3'
 ```
 
-Headscale needs no configuration for it. Its own TLS listener negotiates the post-quantum `X25519MLKEM768` key
-exchange with these clients as well.
+Headscale warns at startup while such nodes remain. Once every node is updated, keep older clients out:
+
+```yaml title="config.yaml"
+node:
+  minimum_client_version: "1.106"
+```
+
+A node below the minimum is refused when it connects.
+
+Headscale needs no configuration for the handshake itself. Its own TLS listener negotiates the post-quantum `X25519MLKEM768` key
+exchange with these clients as well; see [TLS](../ref/tls.md#post-quantum-key-exchange) to require it.
 
 ## Update clients
 

@@ -44,7 +44,7 @@ func TestHandleVerifyRequest_OversizedBodyRejected(t *testing.T) {
 	)
 	req.Body = http.MaxBytesReader(rec, req.Body, verifyBodyLimit)
 
-	h := &Headscale{}
+	h := &Headscale{cfg: &types.Config{}}
 
 	err := h.handleVerifyRequest(req, &bytes.Buffer{})
 	if err == nil {
@@ -209,7 +209,7 @@ func TestKeyHandler_UnsupportedCapVerDoesNotLeakKey(t *testing.T) {
 	t.Parallel()
 
 	noise := key.NewMachine()
-	h := &Headscale{noisePrivateKey: &noise}
+	h := &Headscale{cfg: &types.Config{}, noisePrivateKey: &noise}
 
 	unsupported := capver.MinSupportedCapabilityVersion - 1
 
@@ -425,7 +425,7 @@ func TestClientTextIsClippedInLogs(t *testing.T) {
 		)
 		rec := httptest.NewRecorder()
 
-		(&Headscale{}).KeyHandler(rec, req)
+		(&Headscale{cfg: &types.Config{}}).KeyHandler(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 
 		_, err := parseCapabilityVersion(req)

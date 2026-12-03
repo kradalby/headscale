@@ -216,6 +216,28 @@ func TestValidateGoData(t *testing.T) {
 			wantErr: "tls.acme.cache_dir is required when tls.acme.hostname is set",
 		},
 		{
+			name:    "post-quantum only without TLS",
+			set:     func(c *types.Config) { c.TLS.PostQuantumOnly = true },
+			wantErr: "tls.post_quantum_only needs headscale to serve TLS",
+		},
+		{
+			name: "post-quantum only with a certificate",
+			set: func(c *types.Config) {
+				c.TLS.PostQuantumOnly = true
+				c.TLS.CertPath = "/etc/headscale/cert.pem"
+				c.TLS.KeyPath = "/etc/headscale/key.pem"
+			},
+		},
+		{
+			name: "minimum client version",
+			set:  func(c *types.Config) { c.Node.MinimumClientVersion = "1.106" },
+		},
+		{
+			name:    "unknown minimum client version",
+			set:     func(c *types.Config) { c.Node.MinimumClientVersion = "106" },
+			wantErr: "node.minimum_client_version is not a known Tailscale version",
+		},
+		{
 			name: "acme off without its settings",
 			set: func(c *types.Config) {
 				c.TLS.ACME.HTTPListen = ""

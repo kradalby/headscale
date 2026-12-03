@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/juanfont/headscale/hscontrol/capver"
 	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/net/tsaddr"
@@ -86,6 +87,15 @@ func Validate(c *types.Config) error {
 	}
 
 	validateTLS(c, v)
+
+	if ver := c.Node.MinimumClientVersion; ver != "" && capver.CapabilityVersion(ver) == 0 {
+		v.Add(&types.ConfigError{
+			Reason:  "node.minimum_client_version is not a known Tailscale version",
+			Current: []types.KV{{Key: "node.minimum_client_version", Value: ver}},
+			Hint:    `set a major.minor version this headscale knows, e.g. "` + newestClient() + `", or remove it`,
+			See:     "https://headscale.net/stable/about/clients/",
+		})
+	}
 
 	if c.Noise.PrivateKeyPath == "" {
 		v.Add(&types.ConfigError{
@@ -633,10 +643,22 @@ func validateDERP(c *types.Config, v *configValidator) {
 // validateTLS records ConfigErrors for TLS settings startup cannot use:
 // half a keypair, or ACME without its HTTP-01 listener or a cache
 // directory.
+// newestClient is the newest Tailscale version headscale knows.
+func newestClient() string { return capver.TailscaleLatestMajorMinor(1, true)[0] }
+
 func validateTLS(c *types.Config, v *configValidator) {
 	const see = "https://headscale.net/stable/ref/tls/"
 
 	cert, key, acme := c.TLS.CertPath, c.TLS.KeyPath, c.TLS.ACME
+
+	if c.TLS.PostQuantumOnly && cert == "" && acme.Hostname == "" {
+		v.Add(&types.ConfigError{
+			Reason:  "tls.post_quantum_only needs headscale to serve TLS",
+			Current: []types.KV{{Key: "tls.post_quantum_only", Value: "true"}},
+			Hint:    "set tls.cert_path and tls.key_path, or tls.acme.hostname; behind a reverse proxy, restrict the key exchange there and remove tls.post_quantum_only",
+			See:     see,
+		})
+	}
 
 	// With ACME, Validate reports any keypair path as the wrong strategy.
 	if acme.Hostname == "" {

@@ -2683,3 +2683,24 @@ func TestTunnelsCloseWaitsForHandlers(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
+
+func TestMinimumClientVersion(t *testing.T) {
+	hybrid := capver.CapabilityVersion("1.106")
+	require.Greater(t, hybrid, capver.MinSupportedCapabilityVersion)
+
+	for _, tt := range []struct {
+		minimum string
+		version tailcfg.CapabilityVersion
+		want    bool
+	}{
+		{"", capver.MinSupportedCapabilityVersion, true},
+		{"", capver.MinSupportedCapabilityVersion - 1, false},
+		{"1.106", hybrid, true},
+		{"1.106", hybrid - 1, false},
+		// Never lowers the floor headscale supports.
+		{"1.24", capver.MinSupportedCapabilityVersion - 1, false},
+	} {
+		h := &Headscale{cfg: &types.Config{Node: types.NodeConfig{MinimumClientVersion: tt.minimum}}}
+		assert.Equal(t, tt.want, h.isSupportedVersion(tt.version), "minimum %q, version %d", tt.minimum, tt.version)
+	}
+}

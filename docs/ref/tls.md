@@ -71,3 +71,27 @@ $ openssl s_client -servername [hostname] -connect [hostname]:443 | openssl x509
 notBefore=Feb  8 09:48:26 2024 GMT
 notAfter=May  8 09:48:25 2024 GMT
 ```
+
+## Post-quantum key exchange
+
+Headscale prefers the hybrid post-quantum key exchange `X25519MLKEM768` and uses it with every client that offers it,
+which Tailscale clients and current browsers do. A client that does not still connects with a classic key exchange.
+
+To refuse those connections, including TLS 1.2, which has no hybrid key exchange:
+
+```yaml title="config.yaml"
+tls:
+  post_quantum_only: true
+```
+
+Check what a connection negotiates with OpenSSL 3.5 or newer:
+
+```console
+$ openssl s_client -connect [hostname]:443 -brief </dev/null 2>&1 | grep -i group
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+The option covers the connections headscale terminates. Behind a reverse proxy, restrict the key exchange on the proxy.
+
+Certificates are a separate matter: public CAs do not sign post-quantum certificates yet. Certificates from ACME use a
+P-384 key. See [Post-quantum encryption](../about/clients.md#post-quantum-encryption) for the tunnels between nodes.

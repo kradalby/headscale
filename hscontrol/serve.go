@@ -28,6 +28,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/tailscale/squibble"
 	"golang.org/x/sync/errgroup"
+	"tailscale.com/util/cmpver"
 )
 
 // RunServer runs the server that l configures, as `headscale serve` does,
@@ -157,8 +158,9 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	versionInfo := types.GetVersionInfo()
 	log.Info().Str("version", versionInfo.Version).Str("commit", versionInfo.Commit).Msg("starting headscale")
 	log.Info().
-		Str("minimum_version", capver.TailscaleVersion(capver.MinSupportedCapabilityVersion)).
+		Str("minimum_version", capver.TailscaleVersion(h.minCapabilityVersion())).
 		Msg("Clients with a lower minimum version will be rejected")
+	h.warnClassicHandshakes()
 
 	ctx, cancel := context.WithCancel(ctx)
 	errorGroup, ctx := errgroup.WithContext(ctx)
@@ -787,4 +789,28 @@ func (h *Headscale) startReload(tlsBundle *tlsBundle) func() {
 		close(done)
 		loop.Wait()
 	})
+}
+
+// hybridHandshakeVersion is the first Tailscale client that sets up its
+// WireGuard tunnels with a hybrid post-quantum handshake.
+const hybridHandshakeVersion = "1.106"
+
+// warnClassicHandshakes reports nodes whose tunnels are open to "harvest now,
+// decrypt later": a tunnel is post-quantum only when both of its ends are.
+func (h *Headscale) warnClassicHandshakes() {
+	var classic int
+
+	for _, node := range h.state.ListNodes().All() {
+		if hi := node.Hostinfo(); hi.Valid() && hi.IPNVersion() != "" &&
+			cmpver.Compare(hi.IPNVersion(), hybridHandshakeVersion) < 0 {
+			classic++
+		}
+	}
+
+	if classic > 0 {
+		log.Warn().
+			Int("nodes", classic).
+			Str("minimum_version", hybridHandshakeVersion).
+			Msgf("nodes run a Tailscale client without post-quantum WireGuard handshakes; list them with: headscale nodes list --filter 'version<%s'", hybridHandshakeVersion)
+	}
 }

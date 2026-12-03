@@ -236,12 +236,12 @@ func (h *Headscale) KeyHandler(
 
 	// Only disclose the Noise public key to clients this server can
 	// actually complete a handshake with. Gating on the same floor the
-	// Noise handshake enforces (capver.MinSupportedCapabilityVersion, see
+	// Noise handshake enforces ([Headscale.minCapabilityVersion], see
 	// isSupportedVersion in noise.go) keeps /key consistent with /ts2021:
 	// versions the handshake would reject get a clear rejection here
 	// instead of a key that only serves as a version-boundary oracle.
 	// See https://github.com/juanfont/headscale/issues/3380.
-	if !isSupportedVersion(capVer) {
+	if !h.isSupportedVersion(capVer) {
 		httpError(writer, NewHTTPError(http.StatusBadRequest, "unsupported client version", unsupportedClientError(capVer)))
 		return
 	}

@@ -84,6 +84,9 @@ type noiseServer struct {
 	conn       *controlbase.Conn
 	machineKey key.MachinePublic
 
+	// minCapVer is the server's minimum when the tunnel was set up.
+	minCapVer tailcfg.CapabilityVersion
+
 	// [tailcfg.EarlyNoise]-related stuff
 	challenge       key.ChallengePrivate
 	protocolVersion int
@@ -112,6 +115,7 @@ func (h *Headscale) NoiseUpgradeHandler(
 
 	ns := noiseServer{
 		headscale: h,
+		minCapVer: h.minCapabilityVersion(),
 		challenge: key.NewChallenge(),
 	}
 
@@ -247,7 +251,7 @@ func unsupportedClientError(version tailcfg.CapabilityVersion) error {
 }
 
 func (ns *noiseServer) earlyNoise(protocolVersion int, writer io.Writer) error {
-	if !isSupportedVersion(tailcfg.CapabilityVersion(protocolVersion)) {
+	if tailcfg.CapabilityVersion(protocolVersion) < ns.minCapabilityVersion() {
 		return unsupportedClientError(tailcfg.CapabilityVersion(protocolVersion))
 	}
 
@@ -283,23 +287,38 @@ func (ns *noiseServer) earlyNoise(protocolVersion int, writer io.Writer) error {
 	return nil
 }
 
-func isSupportedVersion(version tailcfg.CapabilityVersion) bool {
-	return version >= capver.MinSupportedCapabilityVersion
+// minCapabilityVersion is the oldest client served: the oldest headscale
+// supports, or node.minimum_client_version when that is newer.
+func (h *Headscale) minCapabilityVersion() tailcfg.CapabilityVersion {
+	return max(
+		capver.MinSupportedCapabilityVersion,
+		capver.CapabilityVersion(h.cfg.Node.MinimumClientVersion),
+	)
 }
 
-func rejectUnsupported(
+// minCapabilityVersion is [Headscale.minCapabilityVersion] as of the
+// handshake, so that a version check needs nothing else of the server.
+func (ns *noiseServer) minCapabilityVersion() tailcfg.CapabilityVersion {
+	return max(capver.MinSupportedCapabilityVersion, ns.minCapVer)
+}
+
+func (h *Headscale) isSupportedVersion(version tailcfg.CapabilityVersion) bool {
+	return version >= h.minCapabilityVersion()
+}
+
+func (ns *noiseServer) rejectUnsupported(
 	writer http.ResponseWriter,
 	version tailcfg.CapabilityVersion,
 	mkey key.MachinePublic,
 	nkey key.NodePublic,
 ) bool {
 	// Reject unsupported versions
-	if !isSupportedVersion(version) {
+	if minimum := ns.minCapabilityVersion(); version < minimum {
 		log.Error().
 			Caller().
-			Int("minimum_cap_ver", int(capver.MinSupportedCapabilityVersion)).
+			Int("minimum_cap_ver", int(minimum)).
 			Int("client_cap_ver", int(version)).
-			Str("minimum_version", capver.TailscaleVersion(capver.MinSupportedCapabilityVersion)).
+			Str("minimum_version", capver.TailscaleVersion(minimum)).
 			Str("client_version", capver.TailscaleVersion(version)).
 			Str("node.key", nkey.ShortString()).
 			Str("machine.key", mkey.ShortString()).
@@ -820,7 +839,7 @@ func (ns *noiseServer) PollNetMapHandler(
 	}
 
 	// Reject unsupported versions
-	if rejectUnsupported(writer, mapRequest.Version, ns.machineKey, mapRequest.NodeKey) {
+	if ns.rejectUnsupported(writer, mapRequest.Version, ns.machineKey, mapRequest.NodeKey) {
 		return
 	}
 
@@ -911,7 +930,7 @@ func (ns *noiseServer) SetDNSHandler(writer http.ResponseWriter, req *http.Reque
 		return
 	}
 
-	if rejectUnsupported(writer, setDNS.Version, ns.machineKey, setDNS.NodeKey) {
+	if ns.rejectUnsupported(writer, setDNS.Version, ns.machineKey, setDNS.NodeKey) {
 		return
 	}
 
@@ -1053,7 +1072,7 @@ func (ns *noiseServer) RegistrationHandler(
 	// The floor must be enforced before handleRegister: a logout, pre-auth
 	// key use or auth-cache write it performs is not undone by a later 400.
 	// A failed decode still gets checked against whatever Version it read.
-	if rejectUnsupported(writer, registerRequest.Version, ns.machineKey, registerRequest.NodeKey) {
+	if ns.rejectUnsupported(writer, registerRequest.Version, ns.machineKey, registerRequest.NodeKey) {
 		return
 	}
 

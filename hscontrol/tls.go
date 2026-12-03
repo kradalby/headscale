@@ -202,7 +202,14 @@ func (h *Headscale) getTLSSettings(ctx context.Context) (*tlsBundle, error) {
 	}
 
 	if h.cfg.TLS.ACME.Hostname != "" {
-		return h.acmeTLSSettings(ctx)
+		bundle, err := h.acmeTLSSettings(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		h.restrictKeyExchange(bundle.Config)
+
+		return bundle, nil
 	}
 
 	if h.cfg.TLS.CertPath == "" {
@@ -263,7 +270,21 @@ func (h *Headscale) getTLSSettings(ctx context.Context) (*tlsBundle, error) {
 		return nil
 	}
 
+	h.restrictKeyExchange(tlsConfig)
+
 	return &tlsBundle{Config: tlsConfig, Reload: reload}, nil
+}
+
+// restrictKeyExchange applies tls.post_quantum_only. Without it, crypto/tls
+// prefers a hybrid key exchange and still accepts a classic one.
+func (h *Headscale) restrictKeyExchange(cfg *tls.Config) {
+	if !h.cfg.TLS.PostQuantumOnly {
+		return
+	}
+
+	// TLS 1.2 has no hybrid key exchange.
+	cfg.MinVersion = tls.VersionTLS13
+	cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
 }
 
 // selfSignedTLSConfig returns a TLS config with a fresh in-memory certificate.
