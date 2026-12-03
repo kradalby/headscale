@@ -842,6 +842,114 @@ func goldenCapNode(t *testing.T, tally *goldenCapTally, cm *capModel, key string
 	})
 }
 
+// TestFallbackReasonsComplete holds every reason to its row, its TODO and
+// its canary, so the TODOs in fallback.go are the complete list of what
+// closes as the client improves: a permanent reason has none, a client
+// one has exactly one, naming the canary its row names, which exists.
+func TestFallbackReasonsComplete(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile("fallback.go")
+	require.NoError(t, err)
+
+	todo := regexp.MustCompile(`TODO\(capsrc/([a-z-]+)\): lift when (.+); canary (.+)`)
+	todos := map[string][]string{}
+
+	for _, m := range todo.FindAllStringSubmatch(string(src), -1) {
+		todos[m[1]] = append(todos[m[1]], m[2]+"|"+m[3])
+	}
+
+	tests := testFuncs(t)
+	labels, delivered := map[string]bool{}, map[string]bool{}
+
+	require.Equal(t, "capability", reasonNone.String())
+	require.Equal(t, "chunks", Delivery{deliveryChunks}.String())
+
+	// The source reasons, then the delivery reasons: one table each, every
+	// row held to the same rules.
+	docs := slices.Collect(func(yield func(reasonDoc) bool) {
+		for r := reasonNone + 1; r < numReasons; r++ {
+			if !yield(reasonDocs[r]) {
+				return
+			}
+		}
+
+		for d := deliveryChunks + 1; d < numDeliveries; d++ {
+			if !yield(deliveryDocs[d]) {
+				return
+			}
+		}
+	})
+
+	for i, d := range docs {
+		require.Regexpf(t, `^[a-z][a-z-]*$`, d.label, "reason %d has a metric label", i)
+		require.Falsef(t, labels[d.label] || delivered[d.label], "label %q is unique", d.label)
+
+		if i < int(numReasons)-1 {
+			labels[d.label] = true
+		} else {
+			delivered[d.label] = true
+		}
+
+		require.NotEmptyf(t, d.scope, "%s has a scope", d.label)
+		require.NotEmptyf(t, d.lift, "%s says when it lifts", d.label)
+
+		switch d.kind {
+		case kindNone:
+			t.Fatalf("%s has no kind", d.label)
+		case kindPermanent:
+			require.Truef(t, strings.HasPrefix(d.lift, "never"), "permanent %s never lifts", d.label)
+			require.Emptyf(t, todos[d.label], "permanent %s carries no TODO", d.label)
+		case kindClient:
+			require.NotEmptyf(t, d.canary, "%s names its canary", d.label)
+			require.Equalf(t, []string{d.lift + "|" + d.canary}, todos[d.label],
+				"%s carries one TODO, with its row's lift condition and canary", d.label)
+
+			require.Truef(t, tests[d.canary], "%s's canary %s is a test here or in integration", d.label, d.canary)
+		}
+
+		delete(todos, d.label)
+	}
+
+	require.Empty(t, todos, "every capsrc TODO in fallback.go is a reason's")
+	require.Equal(t, slices.Sorted(maps.Keys(labels)), slices.Sorted(slices.Values(FallbackReasons())), "metric labels")
+
+	delivered["chunks"] = true
+	require.Equal(t, slices.Sorted(maps.Keys(delivered)), slices.Sorted(maps.Keys(FilterDeliveryCounts())), "delivery metric labels")
+}
+
+// testFuncs returns the names of the package's test functions and of the
+// integration tests, where a canary needing a client headscale cannot run
+// in-process lives.
+func testFuncs(t *testing.T) map[string]bool {
+	t.Helper()
+
+	files, err := filepath.Glob("*_test.go")
+	require.NoError(t, err)
+
+	integration, err := filepath.Glob("../../../integration/*_test.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, integration, "the integration tests are found")
+
+	files = append(files, integration...)
+
+	out := map[string]bool{}
+	fset := token.NewFileSet()
+
+	for _, f := range files {
+		file, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				out[fn.Name.Name] = true
+			}
+		}
+	}
+
+	return out
+}
+
 // TestOnlyFallbackDecidesForm fails when code outside fallback.go names a
 // reason a source goes as addresses, or switches one off: only the
 // decision functions there choose. Outside, a cut compares what they
