@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -447,6 +448,76 @@ func TestStandInsVerdict(t *testing.T) {
 				}
 
 				return fmt.Sprintf("captured topology: %v\nstand-ins: %v", err, standIn)
+			})
+		})
+	}
+}
+
+// TestACLAssertionsForAnUnusedTag compares /acl/validate answers with an
+// allow rule whose source, destination, or both name a declared tag with no
+// devices. The live tailnet had a device owned by the user in the rule.
+// The exchanges are stored in testdata/saas-acl-empty-tag.json.
+func TestACLAssertionsForAnUnusedTag(t *testing.T) {
+	const (
+		user          = "owner@example.com"
+		unoccupiedTag = "SaaS evaluates the declared tag as a test identity. Headscale's live evaluator resolves it to no addresses."
+	)
+
+	skips := map[string]string{
+		"tag-to-tag/accept/verdict": unoccupiedTag, "tag-to-tag/deny/diagnostic": unoccupiedTag,
+		"user-to-tag/accept/verdict": unoccupiedTag, "user-to-tag/deny/diagnostic": unoccupiedTag,
+		"tag-to-user/accept/verdict": unoccupiedTag, "tag-to-user/deny/diagnostic": unoccupiedTag,
+	}
+
+	users := types.Users{{ID: 1, Name: "owner", Email: user}}
+	nodes := types.Nodes{{ID: 1, Hostname: "owner-device", IPv4: ap("100.64.0.1"), User: &users[0], UserID: &users[0].ID}}
+
+	data, err := os.ReadFile("testdata/saas-acl-empty-tag.json")
+	require.NoError(t, err)
+
+	var exchanges []struct {
+		Name     string
+		Document json.RawMessage
+		Status   int
+		Response testcapture.APIResponseBody
+	}
+	require.NoError(t, json.Unmarshal(data, &exchanges))
+	require.Len(t, exchanges, 6)
+
+	for _, tc := range exchanges {
+		t.Run(tc.Name, func(t *testing.T) {
+			require.Equal(t, http.StatusOK, tc.Status)
+			err := ValidatePolicy(tc.Document, users, nodes.ViewSlice())
+
+			if tc.Response.Message == "" {
+				require.Empty(t, tc.Response.Data)
+				require.NoError(t, CheckPolicy(tc.Document))
+				compatCheck(t, skips, tc.Name+"/verdict", func() string {
+					if err != nil {
+						return err.Error()
+					}
+
+					return ""
+				})
+
+				return
+			}
+
+			require.Equal(t, "test(s) failed", tc.Response.Message)
+			require.Len(t, tc.Response.Data, 1)
+			require.Len(t, tc.Response.Data[0].Errors, 1)
+			require.Contains(t, tc.Response.Data[0].Errors[0], "want: Drop, got: Accept")
+
+			standIn := CheckPolicy(tc.Document)
+			require.ErrorIs(t, standIn, errPolicyTestsFailed)
+			require.ErrorContains(t, standIn, "expected DENIED, got ALLOWED")
+			require.ErrorIs(t, err, errPolicyTestsFailed)
+			compatCheck(t, skips, tc.Name+"/diagnostic", func() string {
+				if strings.Contains(err.Error(), "expected DENIED, got ALLOWED") {
+					return ""
+				}
+
+				return err.Error()
 			})
 		})
 	}
