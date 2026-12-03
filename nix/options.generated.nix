@@ -158,6 +158,22 @@ in
       '';
       example = "database";
     };
+    capability_sources = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Sends a rule's users, groups, tags and autogroups as node capabilities their members are stamped with: a member joining or leaving changes the capabilities its peers are sent with it, not the packet filter nodes in capability form are sent. Every peer then sees the selectors a node is in, group names included. Sources the client cannot match this way, and nodes that cannot be sent them (nodes announcing routes, approved or not, app connectors, service hosts, clients other than Tailscale's), stay as addresses. Off sends every source as addresses and stamps nothing. Read at startup only. In either mode a policy naming a capability under `https://headscale.net/cap/src/` is refused, a stored one at startup.
+      '';
+      example = false;
+    };
+    filter_chunks = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Sends each node's packet filter as named chunks, so a change sends what changed instead of the whole filter: a chunk per rule, but one chunk for every app capability rule, sent whole again when any of them changes, since their order is what an application reads. Only Tailscale's own client is sent chunks; any other, tailscale-rs among them, is sent the whole filter. Off sends every client the whole filter. Independent of `policy.capability_sources`. Read at startup only. Every map session starts by clearing what the client held, so this can be turned on and off between restarts. Tailscale's client holds chunks per map session, so even a rollback to a headscale release that sends no such clear leaves none behind; only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
+      '';
+      example = false;
+    };
   };
   log = {
     level = lib.mkOption {
@@ -1027,23 +1043,6 @@ in
       '';
       example = "500ms";
     };
-    node_mapsession_buffered_chan_size = lib.mkOption {
-      type = lib.types.int;
-      default = 30;
-      description = ''
-        How many map updates are queued per connected client.
-      '';
-      example = 60;
-    };
-    batcher_workers = lib.mkOption {
-      type = lib.types.int;
-      default = 0;
-      defaultText = lib.literalMD "three quarters of the CPU cores, at least one";
-      description = ''
-        The number of workers building map updates for connected clients. Zero picks the number from the CPU count.
-      '';
-      example = 8;
-    };
     register_cache_expiration = lib.mkOption {
       type = t.duration;
       default = "15m";
@@ -1064,7 +1063,7 @@ in
       type = lib.types.int;
       default = 100;
       description = ''
-        How many node changes are batched before the in-memory node state, peer relationships included, is rebuilt; must be positive. Higher values save CPU on bulk changes but delay each change until its batch is full or `tuning.node_store_batch_timeout` passes.
+        The maximum number of writes a graph commit waits to collect during an HA route outage; must be positive. Outside an outage, commits do not wait for a batch. Writes arriving during a commit can share the next one, with affected graph inputs and derived values updated together.
       '';
       example = 200;
     };
@@ -1072,7 +1071,7 @@ in
       type = t.duration;
       default = "500ms";
       description = ''
-        The longest a partial batch of node changes waits before the rebuild; must be positive. Lower values answer single changes faster at the cost of more rebuilds.
+        The longest a graph commit waits to collect writes during an HA route outage; must be positive. Outside an outage, commits do not wait for this timeout.
       '';
       example = "1s";
     };
