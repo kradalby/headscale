@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	hsdns "github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
@@ -973,11 +972,12 @@ func (nv NodeView) MarshalZerologObject(e *zerolog.Event) {
 func (nv NodeView) CertDomain(cfg *Config) (string, bool) {
 	// A device that waits for approval is not part of the tailnet, and a
 	// certificate would outlive the wait.
-	if !nv.Valid() || !nv.Approved() || !cfg.DNSConfig.Certificates.Enabled {
+	dns := cfg.DNSView()
+	if !nv.Valid() || !nv.Approved() || !dns.CertificatesEnabled() {
 		return "", false
 	}
 
-	fqdn, err := nv.GetFQDN(cfg.DNSConfig.BaseDomain)
+	fqdn, err := nv.GetFQDN(dns.BaseDomain())
 	if err != nil {
 		return "", false
 	}
@@ -994,14 +994,14 @@ func (nv NodeView) CertDomain(cfg *Config) (string, bool) {
 	// certificate for a name the operator gave to a service. A wildcard
 	// order shares its challenge record with the bare name, so names
 	// below the node's are covered too.
-	if cfg.extraRecordAt(domain, true) {
+	if dns.extraRecordAtOrBelow(domain) {
 		return "", false
 	}
 
 	// A node may publish only its own name's challenge, which keeps it from
 	// other names' certificates only where the provider answers each name's
 	// challenge apart.
-	if iso, ok := cfg.DNSProvider().(hsdns.Isolator); ok && !iso.Isolates(domain) {
+	if isolates := dns.settings.isolates; isolates != nil && !isolates(domain) {
 		return "", false
 	}
 
