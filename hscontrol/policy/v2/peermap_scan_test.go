@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
@@ -19,9 +20,6 @@ import (
 // global-filter path stopped evaluating every matcher for every pair. It is
 // kept as the reference the indexed build must reproduce exactly.
 func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) map[types.NodeID][]types.NodeID {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	type nodeRoutes struct {
 		subnet []netipx.IPRange
 		isExit bool
@@ -36,7 +34,7 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 
 	ret := make(map[types.NodeID][]types.NodeID, nodes.Len())
 
-	if !pm.needsPerNodeFilter {
+	if !pm.addresses().needsPerNodeFilter {
 		for i := range nodes.Len() {
 			for j := i + 1; j < nodes.Len(); j++ {
 				if nodes.At(i).ID() == nodes.At(j).ID() {
@@ -45,8 +43,8 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 
 				ri, rj := routeInfo[nodes.At(i).ID()], routeInfo[nodes.At(j).ID()]
 
-				linked := nodes.At(i).CanAccessWithRoutes(pm.matchers, nodes.At(j), ri.subnet, rj.subnet, rj.isExit) ||
-					nodes.At(j).CanAccessWithRoutes(pm.matchers, nodes.At(i), rj.subnet, ri.subnet, ri.isExit)
+				linked := nodes.At(i).CanAccessWithRoutes(pm.addresses().matchers, nodes.At(j), ri.subnet, rj.subnet, rj.isExit) ||
+					nodes.At(j).CanAccessWithRoutes(pm.addresses().matchers, nodes.At(i), rj.subnet, ri.subnet, ri.isExit)
 				if linked || sameUser(nodes.At(i), nodes.At(j)) {
 					ret[nodes.At(i).ID()] = append(ret[nodes.At(i).ID()], nodes.At(j).ID())
 					ret[nodes.At(j).ID()] = append(ret[nodes.At(j).ID()], nodes.At(i).ID())
@@ -57,9 +55,17 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 		return ret
 	}
 
+	siblings := pm.siblingSelfSources(nodes)
+
+	// A node's rules as a via router link it with the grant's sources only:
+	// they are left out where the node is the source.
 	nodeMatchers := make(map[types.NodeID][]matcher.Match, nodes.Len())
+	ownMatchers := make(map[types.NodeID][]matcher.Match, nodes.Len())
+
 	for _, node := range nodes.All() {
-		nodeMatchers[node.ID()] = matcher.MatchesFromFilterRules(pm.peerRulesForNodeLocked(node))
+		ms := pm.nodeMatchers(node, viaPeerRule)
+		nodeMatchers[node.ID()] = ms
+		ownMatchers[node.ID()] = slices.DeleteFunc(slices.Clone(ms), func(m matcher.Match) bool { return m.IsViaRouter() })
 	}
 
 	for i := range nodes.Len() {
@@ -72,14 +78,12 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 			matchersJ, hasFilterJ := nodeMatchers[nodeJ.ID()]
 			riJ := routeInfo[nodeJ.ID()]
 
-			canIAccessJ := hasFilterI && nodeI.CanAccessWithRoutes(matchersI, nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
-			canJAccessI := hasFilterJ && nodeJ.CanAccessWithRoutes(matchersJ, nodeI, riJ.subnet, riI.subnet, riI.isExit)
+			canIAccessJ := hasFilterI && nodeI.CanAccessWithRoutes(ownMatchers[nodeI.ID()], nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
+			canJAccessI := hasFilterJ && nodeJ.CanAccessWithRoutes(ownMatchers[nodeJ.ID()], nodeI, riJ.subnet, riI.subnet, riI.isExit)
 			canJReachI := hasFilterI && nodeJ.CanAccessWithRoutes(matchersI, nodeI, riJ.subnet, riI.subnet, riI.isExit)
 			canIReachJ := hasFilterJ && nodeI.CanAccessWithRoutes(matchersJ, nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
 
-			linked := canIAccessJ || canJAccessI || canJReachI || canIReachJ ||
-				isViaSource(viaSources(pm.compiledGrants, nodeI), nodeJ, riJ.subnet) ||
-				isViaSource(viaSources(pm.compiledGrants, nodeJ), nodeI, riI.subnet)
+			linked := canIAccessJ || canJAccessI || canJReachI || canIReachJ
 			if linked || sameUser(nodeI, nodeJ) {
 				ret[nodeI.ID()] = append(ret[nodeI.ID()], nodeJ.ID())
 				ret[nodeJ.ID()] = append(ret[nodeJ.ID()], nodeI.ID())
@@ -87,28 +91,29 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 				continue
 			}
 
-			if listsOnlyReference(pm, nodes, nodeI, nodeJ) {
-				ret[nodeI.ID()] = append(ret[nodeI.ID()], nodeJ.ID())
-			}
-
-			if listsOnlyReference(pm, nodes, nodeJ, nodeI) {
-				ret[nodeJ.ID()] = append(ret[nodeJ.ID()], nodeI.ID())
-			}
+			appendListedOnly(ret, pm, siblings, nodeI, nodeJ)
 		}
 	}
 
 	return ret
 }
 
-// listsOnlyReference reports whether viewer lists peer without being listed
-// back, in a policy with autogroup:self or via grants.
-func listsOnlyReference(
-	pm *PolicyManager,
-	nodes views.Slice[types.NodeView],
-	viewer, peer types.NodeView,
-) bool {
-	return selfSourceOfSibling(siblingSelfSources(pm.compiledGrants, nodes, pm.userNodeIdx, pm.ownerIdx), viewer, peer) ||
-		loneExitSource(viaSources(pm.compiledGrants, viewer), loneExitRanges(peer))
+// appendListedOnly lists a on b or b on a where one lists the other without
+// being listed back: a sibling's self source, a lone exit route over a
+// source of a via grant the viewer routes for.
+func appendListedOnly(ret map[types.NodeID][]types.NodeID, pm *PolicyManager, siblings map[uint]map[types.NodeID]bool, a, b types.NodeView) {
+	lists := func(viewer, peer types.NodeView) bool {
+		return selfSourceOfSibling(siblings, viewer, peer) ||
+			loneExitSource(pm.nodeMatchers(viewer, viaPeerRule), viewer, loneExitRanges(peer))
+	}
+
+	if lists(a, b) {
+		ret[a.ID()] = append(ret[a.ID()], b.ID())
+	}
+
+	if lists(b, a) {
+		ret[b.ID()] = append(ret[b.ID()], a.ID())
+	}
 }
 
 var (
@@ -256,6 +261,9 @@ func scanRandomPolicy(r *rand.Rand) []byte {
 		g := map[string]any{"src": src, "dst": dst, "ip": [][]string{{"*"}, {"tcp:443"}, {"icmp:*"}, {"udp:53", "tcp:22"}}[r.IntN(4)]}
 		if r.IntN(8) == 0 {
 			g["via"] = []string{[]string{"tag:router", "tag:exit"}[r.IntN(2)]}
+			// A via grant takes only prefixes outside the Tailscale ranges,
+			// and autogroup:internet.
+			g["dst"] = pick([]string{"lan", "10.1.0.0/24", "10.2.0.0/16", "192.168.5.0/24", "fd00:1::/64", "autogroup:internet"}, 1+r.IntN(2))
 
 			// Capability only: via changes nothing, unlike a via grant with ports.
 			if r.IntN(2) == 0 {
@@ -338,7 +346,7 @@ func TestBuildPeerMapMatchesPairScan(t *testing.T) {
 				"slice + map: iteration %d, policy %s", it, polB)
 		}
 
-		if pm.needsPerNodeFilter {
+		if pm.addresses().needsPerNodeFilter {
 			perNode++
 			continue
 		}
@@ -363,8 +371,8 @@ func TestBuildPeerMapMatchesPairScan(t *testing.T) {
 
 		// Count the inputs that reach the branches beyond plain node IPs.
 		for _, n := range nodes {
-			for i := range pm.matchers {
-				m := &pm.matchers[i]
+			for i := range pm.addresses().matchers {
+				m := &pm.addresses().matchers[i]
 				if sr := n.SubnetRoutes(); len(sr) > 0 {
 					if !m.SrcsContainsIPs(n.IPs()...) && m.SrcsOverlapsPrefixes(sr...) {
 						routeSrc++
@@ -478,7 +486,7 @@ func TestBuildPeerMapIdentities(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			pm, err := NewPolicyManager([]byte(tt.policy), nil, tt.nodes.ViewSlice())
 			require.NoError(t, err)
-			require.False(t, pm.needsPerNodeFilter)
+			require.False(t, pm.addresses().needsPerNodeFilter)
 
 			got := pm.BuildPeerMap(tt.nodes.ViewSlice())
 			require.Equal(t, buildPeerMapPairScan(pm, tt.nodes.ViewSlice()), got)
@@ -488,7 +496,7 @@ func TestBuildPeerMapIdentities(t *testing.T) {
 			if tt.want != nil {
 				require.Equal(t, tt.want, got)
 			} else {
-				require.Greater(t, len(pm.matchers), 64)
+				require.Greater(t, len(pm.addresses().matchers), 64)
 				require.NotEmpty(t, got)
 			}
 		})
@@ -551,14 +559,9 @@ func buildPeerMapSortedSlice(
 		return nil
 	}
 
-	pm.mu.RLock()
-
-	if pm.needsPerNodeFilter {
-		pm.mu.RUnlock()
-
+	if pm.addresses().needsPerNodeFilter {
 		return pm.BuildPeerMap(nodes)
 	}
-	defer pm.mu.RUnlock()
 
 	type nodeRoutes struct {
 		subnet []netip.Prefix
@@ -584,8 +587,8 @@ func buildPeerMapSortedSlice(
 		ips, ri := n.IPs(), routeInfo[n.ID()]
 		routed := len(ri.subnet) > 0
 
-		for k := range pm.matchers {
-			m := &pm.matchers[k]
+		for k := range pm.addresses().matchers {
+			m := &pm.addresses().matchers[k]
 
 			if m.SrcsContainsIPs(ips...) ||
 				(routed && m.SrcsOverlapsPrefixes(ri.subnet...)) {
@@ -643,14 +646,9 @@ func buildPeerMapSliceMap(
 		return nil
 	}
 
-	pm.mu.RLock()
-
-	if pm.needsPerNodeFilter {
-		pm.mu.RUnlock()
-
+	if pm.addresses().needsPerNodeFilter {
 		return pm.BuildPeerMap(nodes)
 	}
-	defer pm.mu.RUnlock()
 
 	type nodeRoutes struct {
 		subnet []netip.Prefix
@@ -676,8 +674,8 @@ func buildPeerMapSliceMap(
 		ips, ri := n.IPs(), routeInfo[n.ID()]
 		routed := len(ri.subnet) > 0
 
-		for k := range pm.matchers {
-			m := &pm.matchers[k]
+		for k := range pm.addresses().matchers {
+			m := &pm.addresses().matchers[k]
 
 			if m.SrcsContainsIPs(ips...) ||
 				(routed && m.SrcsOverlapsPrefixes(ri.subnet...)) {
@@ -772,8 +770,8 @@ func TestBuildPeerMapDenseRules(t *testing.T) {
 				[]byte(scanDenseRulesPolicy(70, tt.shape)), nil, nodes.ViewSlice(),
 			)
 			require.NoError(t, err)
-			require.False(t, pm.needsPerNodeFilter)
-			require.Len(t, pm.matchers, 70)
+			require.False(t, pm.addresses().needsPerNodeFilter)
+			require.Len(t, pm.addresses().matchers, 70)
 
 			want := buildPeerMapPairScan(pm, nodes.ViewSlice())
 			require.Equal(t, want, pm.BuildPeerMap(nodes.ViewSlice()))
@@ -783,7 +781,7 @@ func TestBuildPeerMapDenseRules(t *testing.T) {
 			for _, node := range nodes {
 				sources, destinations, firstShared := 0, 0, -1
 
-				for k, m := range pm.matchers {
+				for k, m := range pm.addresses().matchers {
 					src := m.SrcsContainsIPs(node.IPs()...)
 					dst := m.DestsContainsIP(node.IPs()...)
 
@@ -822,13 +820,13 @@ func BenchmarkBuildPeerMapManyRules(b *testing.B) {
 			nodes.ViewSlice(),
 		)
 		require.NoError(b, err)
-		require.False(b, pm.needsPerNodeFilter)
+		require.False(b, pm.addresses().needsPerNodeFilter)
 
 		name := fmt.Sprintf(
 			"n=%d/leases=%d/matchers=%d",
 			c.nodes,
 			c.leases,
-			len(pm.matchers),
+			len(pm.addresses().matchers),
 		)
 
 		b.Run(name, func(b *testing.B) {
@@ -846,8 +844,8 @@ func BenchmarkBuildPeerMapDenseRules(b *testing.B) {
 				[]byte(scanDenseRulesPolicy(c.matchers, shape)), nil, nodes.ViewSlice(),
 			)
 			require.NoError(b, err)
-			require.False(b, pm.needsPerNodeFilter)
-			require.Len(b, pm.matchers, c.matchers)
+			require.False(b, pm.addresses().needsPerNodeFilter)
+			require.Len(b, pm.addresses().matchers, c.matchers)
 
 			name := fmt.Sprintf("%s/n=%d/matchers=%d", shape, c.nodes, c.matchers)
 			b.Run(name, func(b *testing.B) {
@@ -884,13 +882,13 @@ func benchmarkPeerMapBuilders(b *testing.B, pm *PolicyManager, nodes types.Nodes
 }
 
 // peerRulesForNode returns the rules that decide a node's peers: its
-// unreduced filter rules without the via rules, which [viaSources] stands for.
+// unreduced filter rules, with [viaPeerRule] in place of each via rule.
 func peerRulesForNode(
 	grants []compiledGrant,
 	node types.NodeView,
 	userIdx userNodeIndex,
 ) []tailcfg.FilterRule {
-	return rulesForNode(grants, node, userIdx, ownSelfRules, noViaRules)
+	return rulesForNode(grants, node, userIdx, ownSelfRules, viaPeerRule)
 }
 
 // peerRulesForNodeLocked returns the rules that decide a node's peers, see
@@ -898,5 +896,5 @@ func peerRulesForNode(
 func (pm *PolicyManager) peerRulesForNodeLocked(
 	node types.NodeView,
 ) []tailcfg.FilterRule {
-	return peerRulesForNode(pm.compiledGrants, node, pm.userNodeIdx)
+	return peerRulesForNode(pm.addresses().compiledGrants, node, pm.userNodeIdx)
 }

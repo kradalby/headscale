@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/views"
@@ -63,7 +64,6 @@ func (pol *Policy) compileOtherDestsReference(
 		)
 
 		for i, dst := range otherDests {
-			// Tailscale writes a destination the document repeats once.
 			if slices.ContainsFunc(otherDests[:i], func(o Alias) bool { return o.String() == dst.String() }) {
 				continue
 			}
@@ -73,13 +73,13 @@ func (pol *Policy) compileOtherDestsReference(
 				continue
 			}
 
-			prefixes := ips.Prefixes()
+			capDsts := ips.Prefixes()
 			if _, wildcard := dst.(Asterix); wildcard {
-				prefixes = append(prefixes, approvedSubnetPrefixes(nodes)...)
+				capDsts = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
 			}
 
 			capGrants = append(capGrants, tailcfg.CapGrant{
-				Dsts:   prefixes,
+				Dsts:   capDsts,
 				CapMap: grant.App,
 			})
 

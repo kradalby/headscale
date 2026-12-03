@@ -295,7 +295,7 @@ func resetCollectionUsers(rt *rapid.T, f *fixture) {
 	}
 
 	for _, user := range users {
-		_, err = st.DeleteUser(types.UserID(user.ID))
+		err = st.DeleteUser(types.UserID(user.ID))
 		if err != nil {
 			fatalf(rt, "%v", err)
 		}

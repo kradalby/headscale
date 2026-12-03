@@ -16,17 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func lookupIn(nodes *NodeMap) func(types.NodeID) (types.NodeView, bool) {
-	return func(id types.NodeID) (types.NodeView, bool) {
-		n, ok := nodes.Get(id)
-		if !ok {
-			return types.NodeView{}, false
-		}
-
-		return n.View(), true
-	}
-}
-
 // requireSortedByID requires the list a compile is fed to be sorted by ID,
 // as the world keeps it: the compile lists an owner's nodes in list order,
 // the postings in ID order.

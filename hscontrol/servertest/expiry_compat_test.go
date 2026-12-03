@@ -95,10 +95,8 @@ func runNodeExpiryCompat(t *testing.T, id, observer string) {
 			case <-t.Context().Done():
 				return
 			case <-tick.C:
-				next, changes, _ := r.srv.State().ExpireExpiredNodes(last)
+				next, _ := r.srv.State().ExpireExpiredNodes(last)
 				last = next
-
-				r.srv.App.Change(changes...)
 			}
 		}
 	}()
@@ -223,7 +221,7 @@ func (e *expiryStep) selfChecks(t *testing.T, x string) []stepCheck {
 				return "no netmap"
 			}
 
-			return strings.Join(hsFilterTriples(nm.PacketFilter, e.r.addrNames()), "\n")
+			return strings.Join(hsFilterTriples(nm, e.r.addrNames()), "\n")
 		}},
 		{x + "/ssh-rules", renderSSHRules(saas, e.saasNames), func() string { return renderSSHRules(cl.Netmap(), e.r.addrNames()) }},
 	}

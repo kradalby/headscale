@@ -72,6 +72,9 @@ func TestDERPRefreshDoesNotBlockScheduledTasks(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(records, []byte(`[{"name":"a.example.com","type":"A","value":"100.64.0.1"}]`), 0o600))
 
-	assert.Eventually(t, func() bool { return app.cfg.HasExtraRecord("a.example.com") }, 10*time.Second, 50*time.Millisecond,
+	assert.Eventually(t, func() bool {
+		records := app.state.Snapshot().DNS().ExtraRecords()
+		return records.Len() == 1 && records.At(0).Name == "a.example.com"
+	}, 10*time.Second, 50*time.Millisecond,
 		"extra records not reloaded while the DERP refresh is stuck")
 }

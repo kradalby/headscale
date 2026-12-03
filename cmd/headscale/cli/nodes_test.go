@@ -47,7 +47,7 @@ func fleet(tb testing.TB, f *fixture) {
 		{ID: 4, Name: "bob"},
 		{ID: 5, Name: "carol", Email: "carol@example.com"},
 	} {
-		created, _, err := st.CreateUser(u)
+		created, err := st.CreateUser(u)
 		require.NoError(tb, err)
 
 		users[u.ID] = created
@@ -212,7 +212,7 @@ func renamed(times int) func(testing.TB, *fixture, string) {
 
 		f.changes++
 
-		_, _, err := f.srv.State().RenameNode(12, "renamed-"+strconv.Itoa(f.changes))
+		_, err := f.srv.State().RenameNode(12, "renamed-"+strconv.Itoa(f.changes))
 		require.NoError(tb, err)
 	}
 }
@@ -621,7 +621,7 @@ func nodeOf(tb testing.TB, f *fixture, id types.NodeID) types.NodeView {
 func freeWeb1(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().RenameNode(27, "web-2")
+	_, err := f.srv.State().RenameNode(27, "web-2")
 	require.NoError(tb, err)
 }
 
@@ -670,7 +670,7 @@ var nodesSetCases = []cliCase{
 		setup: func(tb testing.TB, f *fixture) {
 			tb.Helper()
 
-			_, _, err := f.srv.State().RenameNode(12, "web-9")
+			_, err := f.srv.State().RenameNode(12, "web-9")
 			require.NoError(tb, err)
 		},
 		stdout: "Node 12 (ubuntu-vm) was web-9. The name is made from its hostname again.\n",
@@ -982,7 +982,7 @@ var nodesExpireDeleteCases = []cliCase{
 			if strings.HasPrefix(req, "GET ") && f.changes == 0 {
 				f.changes++
 
-				_, err := f.srv.State().DeleteNode(nodeOf(tb, f, 12))
+				err := f.srv.State().DeleteNode(nodeOf(tb, f, 12))
 				require.NoError(tb, err)
 			}
 		},

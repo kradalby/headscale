@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/juanfont/headscale/hscontrol/types"
+	"tailscale.com/tailcfg"
 )
 
 // SetServerURLForTest updates the server URL in the configuration.
@@ -26,12 +29,26 @@ func (h *Headscale) SetConnectedSeenForTest(tb testing.TB, now func() time.Time)
 	h.connectedSeen = now
 }
 
-// StartBatcherForTest initialises and starts the map response batcher.
-// It registers a cleanup function on tb to stop the batcher and wait for map sessions.
-// It panics when called outside of tests.
-func (h *Headscale) StartBatcherForTest(tb testing.TB) {
+// SetBeforeMapRequestForTest runs fn with each map request, before its
+// session starts, so a test can hold a request back. It registers a cleanup
+// on tb removing fn.
+func (h *Headscale) SetBeforeMapRequestForTest(tb testing.TB, fn func(types.NodeID, tailcfg.MapRequest)) {
 	tb.Helper()
 
+	h.beforeMapRequest.Store(&fn)
+	tb.Cleanup(func() { h.beforeMapRequest.Store(nil) })
+}
+
+// DrainMapSessions ends streams and waits for their final writes in a test.
+func (h *Headscale) DrainMapSessions() {
+	h.clientStreams.close()
+	h.mapHub.Close()
+	h.clientStreams.wait(context.Background())
+}
+
+// StartMapSessionsForTest starts the same watcher and drain as Serve.
+func (h *Headscale) StartMapSessionsForTest(tb testing.TB) {
+	tb.Helper()
 	tb.Cleanup(h.startMapSessions(func() context.Context { return context.WithoutCancel(tb.Context()) }))
 }
 

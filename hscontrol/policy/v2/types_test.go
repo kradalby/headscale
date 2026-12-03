@@ -23,17 +23,6 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// TestUnmarshalPolicy tests the unmarshalling of JSON into Policy objects and the marshalling
-// back to JSON (round-trip). It ensures that:
-// 1. JSON can be correctly unmarshalled into a Policy object
-// 2. A Policy object can be correctly marshalled back to JSON
-// 3. The unmarshalled Policy matches the expected Policy
-// 4. The marshalled and then unmarshalled Policy is semantically equivalent to the original
-//    (accounting for nil vs empty map/slice differences)
-//
-// This test also verifies that all the required struct fields are properly marshalled and
-// unmarshalled, maintaining semantic equivalence through a complete JSON round-trip.
-
 // TestMarshalJSON tests explicit marshalling of Policy objects to JSON.
 // This test ensures our custom MarshalJSON methods properly encode
 // the various data structures used in the Policy.
@@ -2478,15 +2467,23 @@ func TestUnmarshalPolicyCommentsMatchPlainJSON(t *testing.T) {
 	}
 }
 
-func gp(s string) *Group          { return new(Group(s)) }
-func up(s string) *Username       { return new(Username(s)) }
-func hp(s string) *Host           { return new(Host(s)) }
-func tp(s string) *Tag            { return new(Tag(s)) }
-func agp(s string) *AutoGroup     { return new(AutoGroup(s)) }
+func gp(s string) *Group { return new(Group(s)) }
+
+func up(s string) *Username { return new(Username(s)) }
+
+func hp(s string) *Host { return new(Host(s)) }
+
+func tp(s string) *Tag { return new(Tag(s)) }
+
+func agp(s string) *AutoGroup { return new(AutoGroup(s)) }
+
 func mp(pref string) netip.Prefix { return netip.MustParsePrefix(pref) }
-func ap(addr string) *netip.Addr  { return new(netip.MustParseAddr(addr)) }
-func pp(pref string) *Prefix      { return new(Prefix(mp(pref))) }
-func p(pref string) Prefix        { return Prefix(mp(pref)) }
+
+func ap(addr string) *netip.Addr { return new(netip.MustParseAddr(addr)) }
+
+func pp(pref string) *Prefix { return new(Prefix(mp(pref))) }
+
+func p(pref string) Prefix { return Prefix(mp(pref)) }
 
 func TestResolveUserDomainUsesCurrentUsers(t *testing.T) {
 	const allowed = "alice@allowed.example"
@@ -6965,7 +6962,7 @@ func TestSetPolicyBareAtToken(t *testing.T) {
 				require.NoError(t, err)
 
 				candidate := fmt.Sprintf(`{%s, "tests":[{"src":%q, "accept":[%q]}]}`, allowAll, tt.src, tt.dst)
-				_, err = pm.SetPolicy([]byte(candidate))
+				_, err = replacePolicy(&pm, []byte(candidate))
 				require.ErrorIs(t, err, errPolicyTestsFailed)
 
 				for _, user := range users {
