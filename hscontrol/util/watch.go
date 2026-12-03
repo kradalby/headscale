@@ -43,14 +43,26 @@ const watchLatest = 3 * time.Second
 // nearest ancestor, and an event counts when it names one of those names or
 // a directory above one. changed runs on one goroutine, never twice at once.
 // The returned wait returns once that goroutine has ended, after ctx.
-func WatchFile(ctx context.Context, path string, last []byte, changed func()) (func(), error) {
+func WatchFile(
+	ctx context.Context,
+	path string,
+	last []byte,
+	changed func(),
+) (func(), error) {
 	return watchFile(ctx, path, last, changed, time.After, func() {})
 }
 
 // watchFile is [WatchFile] with its timers from after: the settle time,
 // which every event that counts arms anew, and the latest time, armed by the
 // first event of a burst. read runs after each read of the file.
-func watchFile(ctx context.Context, path string, last []byte, changed func(), after func(time.Duration) <-chan time.Time, read func()) (func(), error) {
+func watchFile(
+	ctx context.Context,
+	path string,
+	last []byte,
+	changed func(),
+	after func(time.Duration) <-chan time.Time,
+	read func(),
+) (func(), error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("creating watcher: %w", err)
@@ -70,8 +82,15 @@ func watchFile(ctx context.Context, path string, last []byte, changed func(), af
 		names = linkChain(path)
 		held := map[string]bool{}
 
-		for _, name := range names {
-			held[holdDir(w, filepath.Dir(name))] = true
+		var watchingPathDir bool
+
+		for i, name := range names {
+			dir, exact := holdDir(w, filepath.Dir(name))
+			held[dir] = true
+
+			if i == 0 {
+				watchingPathDir = exact
+			}
 		}
 
 		// A directory that is back frees the watch on its ancestor.
@@ -81,7 +100,7 @@ func watchFile(ctx context.Context, path string, last []byte, changed func(), af
 			}
 		}
 
-		return held[filepath.Dir(path)]
+		return watchingPathDir
 	}
 
 	if !rewatch() {
@@ -171,17 +190,30 @@ func watchFile(ctx context.Context, path string, last []byte, changed func(), af
 	return loop.Wait, nil
 }
 
-// holdDir watches dir, or while dir is gone its nearest ancestor, and
-// returns the directory it watches; "" when none can be.
-func holdDir(w *fsnotify.Watcher, dir string) string {
+// holdDir watches dir or its nearest available ancestor. It reports the
+// resolved watch path and whether it could watch dir itself.
+func holdDir(w *fsnotify.Watcher, dir string) (string, bool) {
+	// inotify shares one watch per directory inode, so aliases must use the same event path.
+	add := func(path string) (string, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", err
+		}
+
+		return resolved, w.Add(resolved)
+	}
+
 	held := dir
-	for w.Add(held) != nil {
+
+	resolved, err := add(held)
+	for err != nil {
 		up := filepath.Dir(held)
 		if up == held {
-			return ""
+			return "", false
 		}
 
 		held = up
+		resolved, err = add(held)
 	}
 
 	// A directory made before the ancestor's watch held sent it no event,
@@ -190,14 +222,15 @@ func holdDir(w *fsnotify.Watcher, dir string) string {
 		rel, _ := filepath.Rel(held, dir)
 		next := filepath.Join(held, strings.Split(rel, string(filepath.Separator))[0])
 
-		if w.Add(next) != nil {
-			return held
+		child, err := add(next)
+		if err != nil {
+			return resolved, false
 		}
 
-		held = next
+		held, resolved = next, child
 	}
 
-	return held
+	return resolved, true
 }
 
 // linkChain is path, every symlink on the way from it to the file it names,
@@ -230,7 +263,9 @@ func linkChain(path string) []string {
 			target = filepath.Join(cur, target)
 		}
 
-		rest = append(strings.Split(strings.TrimPrefix(filepath.Clean(target), "/"), "/"), rest...)
+		rest = append(
+			strings.Split(strings.TrimPrefix(filepath.Clean(target), "/"), "/"),
+			rest...)
 		cur = "/"
 	}
 
