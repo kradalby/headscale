@@ -490,6 +490,7 @@ func (h *Headscale) listenMetrics(ctx context.Context) (*httpListener, error) {
 	log.Info().
 		Msgf("listening and serving debug and metrics on: %s", h.cfg.MetricsAddr)
 
+	//nolint:contextcheck // debug requests use a context canceled by server shutdown
 	return &httpListener{name: "debug http server", srv: h.debugHTTPServer(), ln: debugHTTPListener}, nil
 }
 
