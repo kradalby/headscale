@@ -1203,6 +1203,7 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 
 					sub := b.State.Subscribe()
 					t.Cleanup(sub.Close)
+
 					rec := w.send(api, "Authorization: Bearer "+key, nodePath(nv))
 
 					after, _ := b.State.GetNodeByID(nv.ID())

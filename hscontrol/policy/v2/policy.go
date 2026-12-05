@@ -164,6 +164,7 @@ func (pm *PolicyManager) addresses() *addressCompile {
 // iteration order cannot change either the report or the health result.
 func validateUserReferences(pol *Policy, users types.Users) ([]string, error) {
 	byToken := map[string][]error{}
+
 	for u, matches := range ambiguousUsers(pol, users) {
 		_, err := u.resolveUser(users)
 		token := string(*u)

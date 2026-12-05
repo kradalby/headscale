@@ -495,7 +495,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		switch {
 		case disableExpiry:
 			node, expErr := b.State.SetNodeKeyExpiryDisabled(nodeID, true)
-
 			if expErr != nil {
 				return nil, mapError("expiring node", expErr)
 			}

@@ -666,6 +666,7 @@ func mustFilter(s *State) []tailcfg.FilterRule {
 func TestPolicyNotStoredIsSaid(t *testing.T) {
 	_, s, _ := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
+
 	_, _, err := s.UpdatePolicy([]byte(policyOwner))
 	require.NoError(t, err)
 
@@ -1571,6 +1572,7 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 			"the graph supplies users while database user queries fail",
 			func(t *testing.T, s *State) {
 				t.Helper()
+
 				_, _, err := s.UpdatePolicy([]byte(policyOwner))
 				require.NoError(t, err)
 				require.NoError(
