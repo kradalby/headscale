@@ -111,9 +111,7 @@ func TestEmbeddedNode(t *testing.T) {
 		nv, ok := srv.State().GetNodeByID(firstID)
 		require.True(t, ok)
 
-		changes, err := srv.State().DeleteNode(nv)
-		require.NoError(t, err)
-		srv.App.Change(changes...)
+		require.NoError(t, srv.State().DeleteNode(nv))
 
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
 			nodes := embeddedNodes()

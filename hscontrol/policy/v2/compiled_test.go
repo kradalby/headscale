@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/views"
@@ -63,7 +64,6 @@ func (pol *Policy) compileOtherDestsReference(
 		)
 
 		for i, dst := range otherDests {
-			// Tailscale writes a destination the document repeats once.
 			if slices.ContainsFunc(otherDests[:i], func(o Alias) bool { return o.String() == dst.String() }) {
 				continue
 			}
@@ -73,13 +73,13 @@ func (pol *Policy) compileOtherDestsReference(
 				continue
 			}
 
-			prefixes := ips.Prefixes()
+			capDsts := ips.Prefixes()
 			if _, wildcard := dst.(Asterix); wildcard {
-				prefixes = append(prefixes, approvedSubnetPrefixes(nodes)...)
+				capDsts = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
 			}
 
 			capGrants = append(capGrants, tailcfg.CapGrant{
-				Dsts:   prefixes,
+				Dsts:   capDsts,
 				CapMap: grant.App,
 			})
 
@@ -559,4 +559,23 @@ func BenchmarkCompileOtherDests(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestMixedViaGrantKeepsAppFilterOrder(t *testing.T) {
+	pm, err := NewPolicyManager([]byte(`{
+		"tagOwners":{"tag:via":[]},
+		"grants":[
+			{"src":["*"],"dst":["10.0.0.0/24"],"ip":["*"],"via":["tag:via"],"app":{"example.com/cap/test":[{}]}},
+			{"src":["*"],"dst":["10.1.0.0/24"],"ip":["tcp:80"]}
+		]
+	}`), nil, types.Nodes{}.ViewSlice())
+	require.NoError(t, err)
+
+	filter, _ := pm.Filter()
+	require.Len(t, filter, 2)
+	require.NotEmpty(t, filter[0].CapGrant, "the first grant's app part precedes the next grant")
+	require.Empty(t, filter[0].DstPorts)
+	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}, filter[0].CapGrant[0].Dsts)
+	require.Empty(t, filter[1].CapGrant)
+	require.Equal(t, []tailcfg.NetPortRange{{IP: "10.1.0.0/24", Ports: tailcfg.PortRange{First: 80, Last: 80}}}, filter[1].DstPorts)
 }

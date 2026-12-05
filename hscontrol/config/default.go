@@ -21,7 +21,7 @@ func Default() types.Config {
 			V6:         new(netip.MustParsePrefix("fd7a:115c:a1e0::/48")),
 			Allocation: types.IPAllocationStrategySequential,
 		},
-		Policy:     types.PolicyConfig{Mode: types.PolicyModeFile},
+		Policy:     types.PolicyConfig{Mode: types.PolicyModeFile, CapabilitySources: true, FilterChunks: true},
 		AutoUpdate: types.AutoUpdateConfig{CheckVersions: true},
 		Log:        types.LogConfig{Level: "info", Format: types.TextLogFormat},
 		Node: types.NodeConfig{
@@ -81,12 +81,11 @@ func Default() types.Config {
 		TailSQL:  types.TailSQLConfig{StateDir: "/var/lib/headscale/tailsql"},
 		CLI:      types.CLIConfig{Timeout: 5 * time.Second},
 		Tuning: types.Tuning{
-			BatchChangeDelay:               800 * time.Millisecond,
-			NodeMapSessionBufferedChanSize: 30,
-			NodeStoreBatchSize:             100,
-			NodeStoreBatchTimeout:          500 * time.Millisecond,
-			RegisterCacheExpiration:        15 * time.Minute,
-			RegisterCacheMaxEntries:        1024,
+			BatchChangeDelay:        800 * time.Millisecond,
+			NodeStoreBatchSize:      100,
+			NodeStoreBatchTimeout:   500 * time.Millisecond,
+			RegisterCacheExpiration: 15 * time.Minute,
+			RegisterCacheMaxEntries: 1024,
 		},
 	}
 }

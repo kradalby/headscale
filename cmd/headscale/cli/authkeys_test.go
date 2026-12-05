@@ -34,7 +34,7 @@ func keyring(tb testing.TB, f *fixture) {
 	require.NoError(tb, err)
 
 	for _, u := range []types.User{{ID: 3, Name: "alice", DisplayName: "Alice"}, {ID: 4, Name: "bob"}} {
-		_, _, err := st.CreateUser(u)
+		_, err := st.CreateUser(u)
 		require.NoError(tb, err)
 	}
 

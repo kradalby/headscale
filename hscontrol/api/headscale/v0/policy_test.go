@@ -181,7 +181,7 @@ func TestSetPolicy(t *testing.T) {
 func TestSetPolicyInvalid(t *testing.T) {
 	b, api, auth := policyAPI(t)
 
-	alice, _, err := b.State.CreateUser(types.User{Name: "alice"})
+	alice, err := b.State.CreateUser(types.User{Name: "alice"})
 	require.NoError(t, err)
 
 	_, _, err = b.State.UpdatePolicy([]byte(policyOpen))
@@ -192,7 +192,7 @@ func TestSetPolicyInvalid(t *testing.T) {
 	bobNode.User = bob
 	b.State.PutNodeInStoreForTest(*bobNode)
 
-	other, _, err := b.State.CreateUser(types.User{
+	other, err := b.State.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -768,13 +768,13 @@ func TestReloadPolicyDatabase(t *testing.T) {
 func TestHealthPolicyUserAmbiguous(t *testing.T) {
 	b, api, auth := policyAPI(t)
 
-	_, _, err := b.State.CreateUser(types.User{Name: "alice"})
+	_, err := b.State.CreateUser(types.User{Name: "alice"})
 	require.NoError(t, err)
 
 	_, _, err = b.State.UpdatePolicy([]byte(policyAlice))
 	require.NoError(t, err)
 
-	_, _, err = b.State.CreateUser(types.User{
+	_, err = b.State.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{

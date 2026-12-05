@@ -15,10 +15,10 @@ import (
 // minVersionParts is the minimum number of version parts needed for major.minor.
 const minVersionParts = 2
 
-// fullNetmapRemovalsCapVer is the capability version of Tailscale main when
+// FullNetmapRemovalsCapVer is the capability version of Tailscale main when
 // clients started reporting peers a full netmap drops as removed
 // (tailscale/tailscale#15660); v1.104 is the first release at or above it.
-const fullNetmapRemovalsCapVer tailcfg.CapabilityVersion = 148
+const FullNetmapRemovalsCapVer tailcfg.CapabilityVersion = 148
 
 // firstPeerMutationOnly bounds the clients, v1.86 to v1.94, that pass magicsock
 // only the first mutation per peer of a patch-only map response
@@ -41,10 +41,14 @@ func FirstPeerMutationOnly(v tailcfg.CapabilityVersion) bool {
 // [tailcfg.CapabilityVersion] threshold with the message identifying
 // the code to remove.
 //
-// All capability-version-gated cleanups should be registered here.
+// All capability-version-gated cleanups should be registered here. A
+// client-forced fallback of capability sources (the client reasons in
+// hscontrol/policy/v2/fallback.go) is, with the capability version of the
+// first client release that lifts it; one a client misreports its version
+// for (tailscale-rs) cannot be gated here.
 func CanOldCodeBeCleanedUp() {
-	if MinSupportedCapabilityVersion >= fullNetmapRemovalsCapVer {
-		panic("the tailscale/tailscale#15660 compat can be cleaned up: grep for it (hscontrol/mapper/batcher.go and its tests)")
+	if MinSupportedCapabilityVersion >= FullNetmapRemovalsCapVer {
+		panic("the tailscale/tailscale#15660 compat can be cleaned up: grep for it (hscontrol/mapper/diff.go and its tests)")
 	}
 
 	if MinSupportedCapabilityVersion >= firstPeerMutationOnlyBefore {

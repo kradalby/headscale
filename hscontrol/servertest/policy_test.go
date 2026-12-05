@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,13 +12,14 @@ import (
 	"testing"
 	"time"
 
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/servertest"
-	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go4.org/netipx"
+	"tailscale.com/envknob"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/logger"
 	"tailscale.com/types/netmap"
@@ -41,6 +43,11 @@ func TestPolicyChanges(t *testing.T) {
 	t.Run("explicit_allow_all_policy", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
+
+		for _, client := range h.Clients() {
+			client.WaitForCondition(t, "deny baseline delivered", 10*time.Second, func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 })
+		}
 
 		// Record update counts before policy change.
 		countBefore := h.Client(0).UpdateCount()
@@ -75,9 +82,8 @@ func TestPolicyChanges(t *testing.T) {
 		require.NoError(t, err)
 
 		if changed {
-			changes, err := srv.State().ReloadPolicy()
+			_, err := srv.State().ReloadPolicy()
 			require.NoError(t, err)
-			srv.App.Change(changes...)
 		}
 
 		c := servertest.NewClient(t, srv, "pf-node", servertest.WithUser(user))
@@ -95,6 +101,11 @@ func TestPolicyChanges(t *testing.T) {
 	t.Run("policy_change_triggers_update_on_all_nodes", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 3)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
+
+		for _, client := range h.Clients() {
+			client.WaitForCondition(t, "deny baseline delivered", 10*time.Second, func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 })
+		}
 
 		counts := make([]int, len(h.Clients()))
 		for i, c := range h.Clients() {
@@ -121,16 +132,23 @@ func TestPolicyChanges(t *testing.T) {
 	t.Run("multiple_policy_changes", func(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
+		h.ChangePolicy(t, []byte(`{"acls":[]}`))
 
-		// Apply policy twice and verify updates arrive both times.
-		for round := range 2 {
+		for _, client := range h.Clients() {
+			client.WaitForCondition(t, "deny baseline delivered", 10*time.Second, func(nm *netmap.NetworkMap) bool { return len(nm.PacketFilter) == 0 })
+		}
+
+		// Apply two different policies in turn and verify an update
+		// arrives for each. A client is only sent what changed, so each
+		// round changes the packet filter.
+		for round, dst := range []string{"*:*", "*:22"} {
 			countBefore := h.Client(0).UpdateCount()
 
-			h.ChangePolicy(t, []byte(`{
+			h.ChangePolicy(t, fmt.Appendf(nil, `{
 				"acls": [
-					{"action": "accept", "src": ["*"], "dst": ["*:*"]}
+					{"action": "accept", "src": ["*"], "dst": [%q]}
 				]
-			}`))
+			}`, dst))
 
 			h.Client(0).WaitForCondition(t, "update after policy change",
 				10*time.Second,
@@ -176,20 +194,21 @@ func TestPolicyChanges(t *testing.T) {
 		t.Parallel()
 		h := servertest.NewHarness(t, 2)
 
-		withSSH := func(group string) []byte {
+		// Only the ACL destination differs, so the second policy reaches
+		// the client as a packet-filter change without an SSHPolicy.
+		withSSH := func(dst string) []byte {
 			return fmt.Appendf(nil, `{
-				"groups": {%q: []},
-				"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
+				"acls": [{"action": "accept", "src": ["*"], "dst": [%q]}],
 				"ssh": [{
 					"action": "accept",
 					"src":    ["autogroup:member"],
 					"dst":    ["autogroup:self"],
 					"users":  ["root"]
 				}]
-			}`, "group:"+group)
+			}`, dst)
 		}
 
-		h.ChangePolicy(t, withSSH("a"))
+		h.ChangePolicy(t, withSSH("*:*"))
 		h.Client(0).WaitForCondition(t, "SSH rules present", 10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
 				return nm.SSHPolicy != nil && len(nm.SSHPolicy.Rules) > 0
@@ -197,7 +216,7 @@ func TestPolicyChanges(t *testing.T) {
 
 		countBefore := h.Client(0).UpdateCount()
 
-		h.ChangePolicy(t, withSSH("b"))
+		h.ChangePolicy(t, withSSH("*:22"))
 		h.Client(0).WaitForCondition(t, "policy update with SSH rules kept", 10*time.Second,
 			func(nm *netmap.NetworkMap) bool {
 				return h.Client(0).UpdateCount() > countBefore &&
@@ -241,7 +260,7 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 
 			srv := servertest.NewServer(t)
 			st := srv.State()
-			user, _, err := st.CreateUser(types.User{Name: "alice@example.com", Email: "alice@example.com"})
+			user, err := st.CreateUser(types.User{Name: "alice@example.com", Email: "alice@example.com"})
 			require.NoError(t, err)
 			targetUser := srv.CreateUser(t, "target")
 
@@ -294,7 +313,7 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 								return true
 							}
 
-							packetFilter := filter.New(nm.PacketFilter, nil, local, nil, nil, logger.Discard)
+							packetFilter := filter.New(nm.PacketFilter, servertest.CapLookup(nm), local, nil, nil, logger.Discard)
 
 							for family, dst := range targetNode.Addresses().All() {
 								src := sourceNode.Addresses().At(family).Addr()
@@ -312,13 +331,11 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 			waitForAccess(true)
 
 			for _, email := range []string{revokedEmail, "alice@example.com"} {
-				_, c, err := st.UpdateUser(types.UserID(user.ID), func(u *types.User) error {
+				_, err := st.UpdateUser(types.UserID(user.ID), func(u *types.User) error {
 					u.Email = email
 					return nil
 				})
 				require.NoError(t, err)
-				// OIDC dispatches the returned change before registration confirmation.
-				srv.App.Change(c)
 				waitForAccess(email == "alice@example.com")
 			}
 		})
@@ -354,9 +371,8 @@ func TestIPv6OnlyPrefixACL(t *testing.T) {
 	require.NoError(t, err)
 
 	if changed {
-		changes, err := srv.State().ReloadPolicy()
+		_, err := srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 
 	c1 := servertest.NewClient(t, srv, "test1",
@@ -492,7 +508,7 @@ func rejectedPolicyServer(t *testing.T, c *testcapture.Capture) (*servertest.Tes
 
 	// Every staged node waits out a NodeStore batch; with no streams to
 	// coalesce, the default wait only adds time.
-	srv := servertest.NewServer(t, servertest.WithNodeStoreBatchTimeout(state.TestBatchTimeout))
+	srv := servertest.NewServer(t)
 	users := createCaptureUsers(t, srv)
 
 	owners := map[string][]string{}
@@ -563,4 +579,106 @@ func livePolicy(t *testing.T, srv *servertest.TestServer, handler http.Handler, 
 	out.Body, out.ETag = rec.Body.String(), rec.Header().Get("ETag")
 
 	return out
+}
+
+// TestServingBuildsNoAddressCompile drives a server through what serves
+// clients, with the policy audit off as production runs it: joins, a route
+// announced and approved, policy edits naming groups, tags, autogroup:self,
+// a via grant, an app grant and SSH with localpart users, a retag, and the
+// debug pages. None of it may build the policy's address compile: only the
+// audit and tests read that oracle, and a page or a render reaching it
+// would compile the whole policy afresh. Not parallel, so no other test's
+// oracle reads count.
+func TestServingBuildsNoAddressCompile(t *testing.T) {
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
+
+	before := policyv2.AddressCompiles()
+
+	srv := servertest.NewServer(t)
+	alice := srv.CreateUser(t, "alice")
+	bob := srv.CreateUser(t, "bob")
+
+	setCapPolicy(t, srv, `{
+		"groups": {"group:eng": ["alice@"]},
+		"tagOwners": {"tag:r": ["alice@"], "tag:web": ["alice@"]},
+		"grants": [
+			{"src": ["group:eng"], "dst": ["tag:web"], "ip": ["tcp:443"]},
+			{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+			{"src": ["bob@"], "dst": ["10.33.0.0/24"], "ip": ["*"], "via": ["tag:r"]},
+			{"src": ["autogroup:member"], "dst": ["tag:r"], "app": {"tailscale.com/cap/relay": [{}]}}
+		],
+		"ssh": [
+			{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["localpart:*@example.com", "root"]},
+			{"action": "check", "src": ["group:eng"], "dst": ["tag:web"], "users": ["root"]}
+		],
+		"nodeAttrs": [{"target": ["tag:web"], "attr": ["custom:x"]}]
+	}`)
+
+	a1 := servertest.NewClient(t, srv, "alice-1", servertest.WithUser(alice))
+	a2 := servertest.NewClient(t, srv, "alice-2", servertest.WithUser(alice))
+	b := servertest.NewClient(t, srv, "bob-1", servertest.WithUser(bob))
+	web := servertest.NewClient(t, srv, "web", servertest.WithUser(alice), servertest.WithTags("tag:web"))
+	router := servertest.NewClient(t, srv, "router", servertest.WithUser(alice), servertest.WithTags("tag:r"))
+
+	for _, c := range []*servertest.TestClient{a1, a2, b, web, router} {
+		c.WaitForPeers(t, 1, 10*time.Second)
+	}
+
+	route := netip.MustParsePrefix("10.33.0.0/24")
+	router.Direct().SetHostinfo(&tailcfg.Hostinfo{
+		BackendLogID: "servertest-router", Hostname: "router", RoutableIPs: []netip.Prefix{route}, GoVersion: "go1.27.3", IPNVersion: "1.94.1",
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	require.NoError(t, router.Direct().SendUpdate(ctx))
+
+	routerID := types.NodeID(router.Netmap().SelfNode.ID()) //nolint:gosec // node IDs are small
+
+	require.Eventually(t, func() bool {
+		_, err := srv.State().SetApprovedRoutes(routerID, []netip.Prefix{route})
+
+		return err == nil
+	}, 10*time.Second, 50*time.Millisecond)
+
+	b.WaitForCondition(t, "the via route", 10*time.Second, func(nm *netmap.NetworkMap) bool {
+		p, ok := peerNamed(nm, "router")
+
+		return ok && p.PrimaryRoutes().Len() > 0
+	})
+
+	setCapPolicy(t, srv, `{
+		"groups": {"group:eng": ["alice@", "bob@"]},
+		"tagOwners": {"tag:r": ["alice@"], "tag:web": ["alice@"]},
+		"grants": [
+			{"src": ["group:eng"], "dst": ["tag:web"], "ip": ["tcp:8443"]},
+			{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+			{"src": ["bob@", "tag:web"], "dst": ["10.33.0.0/24"], "ip": ["*"], "via": ["tag:r"]}
+		],
+		"ssh": [{"action": "accept", "src": ["group:eng"], "dst": ["tag:web"], "users": ["localpart:*@example.com"]}]
+	}`)
+
+	webID := types.NodeID(web.Netmap().SelfNode.ID()) //nolint:gosec // node IDs are small
+	_, err := srv.State().SetNodeTags(webID, []string{"tag:r"})
+	require.NoError(t, err)
+
+	// The app grant that showed the router to alice is gone.
+	a1.WaitForCondition(t, "the edited policy", 10*time.Second, func(nm *netmap.NetworkMap) bool {
+		_, ok := peerNamed(nm, "router")
+
+		return !ok
+	})
+
+	st := srv.State()
+	_ = st.PolicyDebugString()
+	_ = st.DebugSSHPolicies()
+	_ = st.DebugOverviewJSON()
+	_ = st.DebugRoutes()
+	_, err = st.DebugFilter()
+	require.NoError(t, err)
+	_, err = st.DebugCapabilitySources()
+	require.NoError(t, err)
+
+	require.Equal(t, before, policyv2.AddressCompiles(), "serving built the policy's address compile")
 }

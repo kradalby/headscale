@@ -186,17 +186,22 @@ func watchEmbeddedNode(ctx context.Context, lc *local.Client, bo *backoff.Backof
 			return err
 		}
 
-		if n.State == nil {
+		// Control answers a node it forgot with a login URL. A node started
+		// from a cached netmap stays Running then, so the URL is the only
+		// sign, and nobody can open it for an embedded node.
+		forgotten := n.BrowseToURL != nil
+
+		if n.State == nil && !forgotten {
 			continue
 		}
 
-		if *n.State == ipn.Running {
+		if !forgotten && *n.State == ipn.Running {
 			bo.BackOff(ctx, nil)
 
 			continue
 		}
 
-		if *n.State == ipn.NeedsLogin {
+		if forgotten || *n.State == ipn.NeedsLogin {
 			// Space attempts out: a rejected key leads straight back here.
 			bo.BackOff(ctx, errEmbeddedNeedsLogin)
 

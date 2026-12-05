@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
-	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +32,6 @@ import (
 	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/netmap"
 	"tailscale.com/types/views"
-	"tailscale.com/wgengine/filter"
 )
 
 // viaCompatTests lists golden captures that exercise via grant steering.
@@ -293,9 +291,8 @@ func TestViaGrantSourceLossCompat(t *testing.T) {
 	user, err := srv.State().GetUserByName("thor")
 	require.NoError(t, err)
 
-	_, userChange, err := srv.State().RenameUser(types.UserID(user.ID), "thor-renamed")
+	_, err = srv.State().RenameUser(types.UserID(user.ID), "thor-renamed")
 	require.NoError(t, err)
-	srv.App.Change(userChange)
 
 	saasAddrs := saasAddrsByNode(after, clients)
 
@@ -451,9 +448,7 @@ func startCaptureClients(
 ) (*servertest.TestServer, map[string]*servertest.TestClient) {
 	t.Helper()
 
-	// Setup writes land one NodeStore batch at a time, and the checks hold
-	// the netmaps they reach, so the default batch wait only adds time.
-	srv := servertest.NewServer(t, servertest.WithNodeStoreBatchTimeout(state.TestBatchTimeout))
+	srv := servertest.NewServer(t)
 	tagUser := srv.CreateUser(t, "tag-user")
 	users := createCaptureUsers(t, srv)
 
@@ -527,9 +522,8 @@ func startCaptureClients(
 	require.NoError(t, err, "failed to set policy")
 
 	if changed {
-		changes, err := srv.State().ReloadPolicy()
+		_, err := srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 
 	// Determine which routes each node should advertise. If the golden
@@ -584,11 +578,10 @@ func startCaptureClients(
 		}
 
 		nodeID := findNodeID(t, srv, name)
-		_, routeChange, err := srv.State().SetApprovedRoutes(
+		_, err := srv.State().SetApprovedRoutes(
 			nodeID, nodeApproved[name],
 		)
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
 	}
 
 	for name, cl := range clients {
@@ -1120,7 +1113,7 @@ func comparePacketFilter(
 	}
 
 	wantList := saasFilterTriples(t, want.PacketFilterRules, saasAddrs)
-	gotList := hsFilterTriples(got.PacketFilter, hsAddrsByPeer(clients))
+	gotList := hsFilterTriples(got, hsAddrsByPeer(clients))
 
 	if reason, listed := skips[key]; listed {
 		if slices.Equal(wantList, gotList) {
@@ -1177,21 +1170,38 @@ func saasFilterTriples(t require.TestingT, rules []tailcfg.FilterRule, saasAddrs
 
 // hsFilterTriples renders a client's packet filter as the triples
 // [saasFilterTriples] gives, peers named by hsAddrs.
-func hsFilterTriples(matches []filter.Match, hsAddrs map[netip.Addr]string) []string {
+func hsFilterTriples(nm *netmap.NetworkMap, hsAddrs map[netip.Addr]string) []string {
 	triples := map[string]struct{}{}
 
-	for _, match := range matches {
-		srcs := strings.Join(canonicaliseSrcPrefixes(match.Srcs, hsAddrs), ",")
+	for _, match := range nm.PacketFilter {
+		// A capability source stands for the addresses the client admits
+		// for it: those of the nodes it holds itself and its peers with it.
+		srcs := slices.Clone(match.Srcs)
+		for _, c := range match.SrcCaps {
+			srcs = append(srcs, servertest.CapHolders(nm, c)...)
+		}
+
+		slices.SortFunc(srcs, netip.Prefix.Compare)
+		srcs = slices.Compact(srcs)
+		joined := strings.Join(canonicaliseSrcPrefixes(srcs, hsAddrs), ",")
 
 		for _, dp := range match.Dsts {
 			for _, dst := range peerIdents(dp.Net, hsAddrs) {
-				triples[filterTriple(srcs, dst, dp.Ports.First, dp.Ports.Last)] = struct{}{}
+				triples[filterTriple(joined, dst, dp.Ports.First, dp.Ports.Last)] = struct{}{}
 			}
 		}
 
+		// App capabilities follow address sources only: the client's
+		// CapsWithValues reads no capability source.
+		if len(match.Caps) == 0 {
+			continue
+		}
+
+		addrSrcs := strings.Join(canonicaliseSrcPrefixes(match.Srcs, hsAddrs), ",")
+
 		for _, cm := range match.Caps {
 			for _, dst := range peerIdents(cm.Dst, hsAddrs) {
-				triples[capTriple(srcs, dst, cm.Cap)] = struct{}{}
+				triples[capTriple(addrSrcs, dst, cm.Cap)] = struct{}{}
 			}
 		}
 	}

@@ -5,12 +5,14 @@ package apiv1
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 )
 
@@ -74,16 +76,20 @@ func registerUsers(api huma.API, b Backend) {
 		Security:    bearerAuth,
 		Responses:   conflictResponses(api),
 	}, func(ctx context.Context, in *createUserInput) (*userOutput, error) {
-		// Pre-check yields a 409 for the common case; the DB unique constraint
-		// is the real guard.
+		// A unique lookup matches the legacy API. The database enforces local-name uniqueness.
 		if in.Body.Name != "" {
 			_, err := b.State.GetUserByName(in.Body.Name)
 			if err == nil {
 				return nil, huma.Error409Conflict("user already exists")
 			}
+
+			if !errors.Is(err, db.ErrUserNotFound) &&
+				!errors.Is(err, db.ErrUserNotUnique) {
+				return nil, mapError("creating user", err)
+			}
 		}
 
-		user, policyChanged, err := b.State.CreateUser(types.User{
+		user, err := b.State.CreateUser(types.User{
 			Name:          in.Body.Name,
 			DisplayName:   in.Body.DisplayName,
 			Email:         in.Body.Email,
@@ -92,8 +98,6 @@ func registerUsers(api huma.API, b Backend) {
 		if err != nil {
 			return nil, mapError("creating user", err)
 		}
-
-		b.Change(policyChanged)
 
 		out := &userOutput{}
 		out.Body.User = userFromView(user.View())
@@ -120,12 +124,10 @@ func registerUsers(api huma.API, b Backend) {
 			return nil, mapError("renaming user", err)
 		}
 
-		newUser, c, err := b.State.RenameUser(types.UserID(oldUser.ID), in.NewName)
+		newUser, err := b.State.RenameUser(types.UserID(oldUser.ID), in.NewName)
 		if err != nil {
 			return nil, mapError("renaming user", err)
 		}
-
-		b.Change(c)
 
 		out := &userOutput{}
 		out.Body.User = userFromView(newUser.View())
@@ -151,9 +153,7 @@ func registerUsers(api huma.API, b Backend) {
 			return nil, mapError("deleting user", err)
 		}
 
-		changes, err := b.State.DeleteUser(types.UserID(user.ID))
-		b.Change(changes...)
-
+		err = b.State.DeleteUser(types.UserID(user.ID))
 		if err != nil {
 			return nil, mapError("deleting user", err)
 		}
@@ -243,12 +243,19 @@ func parseUserID(s string) (types.UserID, error) {
 func conflictResponses(api huma.API) map[string]*huma.Response {
 	problem := map[string]*huma.MediaType{
 		"application/problem+json": {
-			Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "Error"),
+			Schema: api.OpenAPI().Components.Schemas.Schema(
+				reflect.TypeFor[huma.ErrorModel](),
+				true,
+				"Error",
+			),
 		},
 	}
 
 	return map[string]*huma.Response{
-		"409":     {Description: http.StatusText(http.StatusConflict), Content: problem},
+		"409": {
+			Description: http.StatusText(http.StatusConflict),
+			Content:     problem,
+		},
 		"default": {Description: "Error", Content: problem},
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -16,8 +17,10 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
+	"tailscale.com/version"
 )
 
 const (
@@ -188,7 +191,38 @@ func (hsdb *HSDatabase) NodeSetExpiry(nodeID types.NodeID, expiry *time.Time) er
 // NodeSetExpiry sets a new expiry time for a node.
 // If expiry is nil, the node's expiry is disabled (node will never expire).
 func NodeSetExpiry(tx *gorm.DB, nodeID types.NodeID, expiry *time.Time) error {
-	return tx.Model(&types.Node{}).Where("id = ?", nodeID).Update("expiry", expiry).Error
+	result := tx.Model(&types.Node{}).Where("id = ?", nodeID).Update("expiry", expiry)
+	if result.Error != nil {
+		return result.Error
+	}
+
+	// The lifetime deletes drop the row before the world node; a zero here
+	// means the row is gone, not that the value happened to match (SQLite
+	// and Postgres both count matched rows).
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+
+	return nil
+}
+
+// NodeSetKeyExpiry sets a node's expiry and whether key expiry is disabled,
+// which keeps the expiry for when it is enabled again.
+func (hsdb *HSDatabase) NodeSetKeyExpiry(nodeID types.NodeID, expiry *time.Time, disabled bool) error {
+	return hsdb.Write(func(tx *gorm.DB) error {
+		result := tx.Model(&types.Node{}).Where("id = ?", nodeID).
+			Updates(map[string]any{"expiry": expiry, "key_expiry_disabled": disabled})
+		if result.Error != nil {
+			return result.Error
+		}
+
+		// As in [NodeSetExpiry]: no row matched means the row is gone.
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+
+		return nil
+	})
 }
 
 func (hsdb *HSDatabase) DeleteNode(node *types.Node) error {
@@ -553,6 +587,9 @@ func (hsdb *HSDatabase) CreateNodeForTest(user *types.User, hostname ...string) 
 		UserID:         &user.ID,
 		RegisterMethod: util.RegisterMethodAuthKey,
 		AuthKeyID:      &pakID,
+		// What the official client reports of itself: test nodes are
+		// Tailscale's clients, so capability mode sends them capabilities.
+		Hostinfo: &tailcfg.Hostinfo{GoVersion: runtime.Version(), IPNVersion: version.Long()},
 	}
 
 	err = hsdb.DB.Save(node).Error

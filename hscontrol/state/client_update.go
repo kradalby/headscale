@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/tailcfg"
@@ -74,7 +73,7 @@ func (s *State) RequestClientUpdate(
 	ctx context.Context,
 	nodeID types.NodeID,
 	connected bool,
-	send func(...change.Change),
+	send func(types.NodeID, *tailcfg.PingRequest) bool,
 ) error {
 	if ctx.Err() != nil {
 		return &ClientUpdateRefusedError{Reason: UpdateAnswerNotInTime, Err: ctx.Err()}
@@ -98,7 +97,7 @@ func (s *State) requestClientUpdate(
 	ctx context.Context,
 	nodeID types.NodeID,
 	connected bool,
-	send func(...change.Change),
+	send func(types.NodeID, *tailcfg.PingRequest) bool,
 ) error {
 	node, ok := s.GetNodeByID(nodeID)
 	if !ok {
@@ -194,7 +193,7 @@ func (s *State) sendC2N(
 	ctx context.Context,
 	nodeID types.NodeID,
 	path string,
-	send func(...change.Change),
+	send func(types.NodeID, *tailcfg.PingRequest) bool,
 ) ([]byte, *http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://headscale"+path, nil)
 	if err != nil {
@@ -222,12 +221,14 @@ func (s *State) sendC2N(
 	callback.Path = "/machine/c2n-response"
 	callback.RawQuery = url.Values{"id": {c2nID}}.Encode()
 
-	send(change.PingNode(nodeID, &tailcfg.PingRequest{
+	if send == nil || !send(nodeID, &tailcfg.PingRequest{
 		URL:     callback.String(),
 		Log:     true,
 		Types:   "c2n",
 		Payload: payload.Bytes(),
-	}))
+	}) {
+		return nil, nil, &ClientUpdateRefusedError{Reason: UpdateNotConnected}
+	}
 
 	timer := time.NewTimer(c2nTimeout)
 	defer timer.Stop()

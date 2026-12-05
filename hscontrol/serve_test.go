@@ -284,7 +284,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 }
 
 // TestServeWaitsForScheduledTasks: shutdown lets a scheduled task in flight
-// end before it closes the batcher or the state, and Serve returns after it.
+// end before it closes the map hub or the state, and Serve returns after it.
 // A log hook holds the task, in its own goroutine, as it stops.
 func TestServeWaitsForScheduledTasks(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
@@ -347,22 +347,22 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 		t.Fatal("the scheduled tasks never saw the cancel")
 	}
 
-	batcher := app.MapBatcher()
+	hub := app.MapHub()
 
 	// Judge only once shutdown is parked waiting for the task, or has closed
-	// the batcher without waiting.
+	// the map hub without waiting.
 	require.Eventually(t, func() bool {
 		select {
-		case <-batcher.Done():
+		case <-hub.Done():
 			return true
 		default:
 			return serveParkedInWait()
 		}
-	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the batcher")
+	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the map hub")
 
 	select {
-	case <-batcher.Done():
-		t.Fatal("the batcher closed while a scheduled task was running")
+	case <-hub.Done():
+		t.Fatal("the map hub closed while a scheduled task was running")
 	default:
 	}
 
@@ -381,7 +381,7 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 // serveParkedInWait reports whether a goroutine of [Headscale.Serve] is
 // blocked in a [sync.WaitGroup.Wait] it calls itself. It matches by frame
 // name: moving tasks.Wait out of startTasks's stop needs a new prefix here,
-// or the test passes only because the batcher closed.
+// or the test passes only because the map hub closed.
 func serveParkedInWait() bool {
 	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]

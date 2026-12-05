@@ -1,0 +1,168 @@
+[
+  {
+    "Name": "tag-to-tag/accept",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["tag:tscap-policy-observation"],
+          "dst": ["tag:tscap-policy-observation:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "tag:tscap-policy-observation",
+          "accept": ["tag:tscap-policy-observation:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {}
+  },
+  {
+    "Name": "tag-to-tag/deny",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["tag:tscap-policy-observation"],
+          "dst": ["tag:tscap-policy-observation:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "tag:tscap-policy-observation",
+          "deny": ["tag:tscap-policy-observation:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {
+      "message": "test(s) failed",
+      "data": [
+        {
+          "user": "tag:tscap-policy-observation",
+          "errors": [
+            "[acl test error]: address \"tag:tscap-policy-observation:22\" (protocol \"tcp\"): want: Drop, got: Accept"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "Name": "user-to-tag/accept",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["owner@example.com"],
+          "dst": ["tag:tscap-policy-observation:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "owner@example.com",
+          "accept": ["tag:tscap-policy-observation:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {}
+  },
+  {
+    "Name": "user-to-tag/deny",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["owner@example.com"],
+          "dst": ["tag:tscap-policy-observation:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "owner@example.com",
+          "deny": ["tag:tscap-policy-observation:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {
+      "message": "test(s) failed",
+      "data": [
+        {
+          "user": "owner@example.com",
+          "errors": [
+            "[acl test error]: address \"tag:tscap-policy-observation:22\" (protocol \"tcp\"): want: Drop, got: Accept"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "Name": "tag-to-user/accept",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["tag:tscap-policy-observation"],
+          "dst": ["owner@example.com:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "tag:tscap-policy-observation",
+          "accept": ["owner@example.com:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {}
+  },
+  {
+    "Name": "tag-to-user/deny",
+    "Document": {
+      "tagOwners": {
+        "tag:tscap-policy-observation": ["owner@example.com"]
+      },
+      "acls": [
+        {
+          "action": "accept",
+          "src": ["tag:tscap-policy-observation"],
+          "dst": ["owner@example.com:22"]
+        }
+      ],
+      "tests": [
+        {
+          "src": "tag:tscap-policy-observation",
+          "deny": ["owner@example.com:22"]
+        }
+      ]
+    },
+    "Status": 200,
+    "Response": {
+      "message": "test(s) failed",
+      "data": [
+        {
+          "user": "tag:tscap-policy-observation",
+          "errors": ["[acl test error]: address \"owner@example.com:22\" (protocol \"tcp\"): want: Drop, got: Accept"]
+        }
+      ]
+    }
+  }
+]
