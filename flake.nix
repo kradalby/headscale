@@ -66,7 +66,23 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         headscale = callApp pkgs;
+        debug-graph = pkgs.callPackage ./hscontrol/assets/debug-graph { };
+        headscale-debug = headscale.overrideAttrs (old: {
+          pname = "headscale-debug";
+          tags = (old.tags or [ ]) ++ [ "headscale_debug" ];
+          # Share vendoring without pulling the frontend into that derivation.
+          goModules = headscale.goModules;
+          postConfigure = (old.postConfigure or "") + ''
+            install -m644 ${debug-graph}/elm.js hscontrol/assets/debug-graph/elm.js
+          '';
+        });
         devTools = kn.goDevTools common;
+        elmDeps = with pkgs; [
+          elmPackages.elm
+          elmPackages.elm-format
+          elm2nix
+          nixfmt
+        ];
         buildDeps = with pkgs; [
           git
           devTools.go
@@ -75,6 +91,7 @@
         devDeps =
           with pkgs;
           buildDeps
+          ++ elmDeps
           ++ [
             devTools.golangci-lint
             devTools.gofumpt
@@ -171,6 +188,11 @@
             # The heading MigrationGuide links to (TestMigrationGuideAnchor).
             ./CHANGELOG.md
           ];
+          treefmtExtra.settings.global.excludes = [
+            "hscontrol/assets/debug-graph/elm.js"
+            "hscontrol/assets/debug-graph/elm-stuff/**"
+            "hscontrol/assets/debug-graph/.elm/**"
+          ];
         };
         # TestKitScripts checks the completion script of each shell it finds
         # and skips the others; go test hides a skip, so the log names them.
@@ -181,6 +203,29 @@
         '';
         goChecks = {
           build = headscale;
+
+          # Tagged builds embed elm.js, which only Nix produces (never
+          # committed): these checks build it first, and outside Nix
+          # `make debug-graph` installs it for go build and go test.
+          debug-build = headscale-debug;
+
+          debug-gotest = kn.goTest (
+            common
+            // {
+              name = "headscale-debug-gotest";
+              goTags = [ "headscale_debug" ];
+              goRace = true;
+              testPackages = "./hscontrol ./hscontrol/state ./hscontrol/graph";
+              testFlags = [
+                "-run='Test(DebugGraph|Inspect)'"
+                "-p=2"
+              ];
+              testEnv = ''
+                export CGO_ENABLED=1
+                install -m644 ${debug-graph}/elm.js hscontrol/assets/debug-graph/elm.js
+              '';
+            }
+          );
 
           # The pure unit subset. The root ./integration package (Docker) and
           # ./hscontrol/servertest (slow: 10s+ convergence plus race/stress/HA
@@ -243,7 +288,12 @@
 
           # Full-tree golangci-lint (gofumpt, gci, etc.), built with the
           # pinned Go.
-          golangci-lint = kn.goLint common;
+          golangci-lint = (kn.goLint common).overrideAttrs (old: {
+            buildPhase = old.buildPhase + ''
+              : > hscontrol/assets/debug-graph/elm.js
+              golangci-lint run --build-tags=headscale_debug ./...
+            '';
+          });
 
           # nixfmt + prettier, excluding generated output. goFmt = "off":
           # Go formatting (gofumpt, gci) is enforced by the golangci-lint
@@ -409,6 +459,10 @@
             '';
       in
       {
+        devShells.debug-graph = pkgs.mkShell {
+          packages = elmDeps ++ [ pkgs.gnumake ];
+        };
+
         # `nix develop`
         devShells.default = pkgs.mkShell {
           buildInputs = devDeps ++ [
@@ -456,7 +510,7 @@
 
         # `nix build`
         packages = {
-          inherit headscale;
+          inherit headscale headscale-debug debug-graph;
           inherit headscale-docker;
           default = headscale;
         };
@@ -482,7 +536,26 @@
 
         # Gated to Linux: parts of the tree are Linux-specific, and the VM
         # tests need KVM.
-        checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+        checks = {
+          debug-graph =
+            pkgs.runCommand "headscale-debug-graph-check"
+              {
+                nativeBuildInputs = [
+                  pkgs.elmPackages.elm-format
+                  pkgs.nodejs
+                ];
+              }
+              ''
+                cp ${./hscontrol/assets/debug-graph/app.js} app.js
+                cp ${./hscontrol/assets/debug-graph/index.html} index.html
+                cp ${./hscontrol/assets/debug-graph/bridge-check.js} bridge-check.js
+                node bridge-check.js
+                elm-format --validate ${./hscontrol/assets/debug-graph/src}
+                test -s ${debug-graph}/elm.js
+                touch "$out"
+              '';
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           goChecks
           // {
             headscale = pkgs.testers.runNixOSTest (import ./nix/tests/headscale.nix self);
