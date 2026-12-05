@@ -3440,6 +3440,7 @@ func createTestApp(t *testing.T, options ...func(*types.Config)) *Headscale {
 
 	// A test may replace app.state or app.mapHub after reopening the database.
 	st, hub := app.state, app.mapHub
+
 	t.Cleanup(func() { _ = st.Close() })
 
 	done := hub.Watch(st)
@@ -3448,6 +3449,7 @@ func createTestApp(t *testing.T, options ...func(*types.Config)) *Headscale {
 		hub.Close()
 		<-done
 	})
+
 	return app
 }
 

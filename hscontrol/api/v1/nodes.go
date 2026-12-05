@@ -414,7 +414,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		err = b.State.DeleteNode(node)
-
 		if err != nil {
 			return nil, huma.Error500InternalServerError("deleting node", err)
 		}
@@ -473,7 +472,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		switch {
 		case disableExpiry:
 			node, expErr := b.State.SetNodeKeyExpiryDisabled(nodeID, true)
-
 			if expErr != nil {
 				return nil, mapError("expiring node", expErr)
 			}
@@ -488,7 +486,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 
 		// As before key expiry could be turned off: the node expires.
 		node, err := b.State.ExpireNodeAt(nodeID, expiry)
-
 		if err != nil {
 			return nil, mapError("expiring node", err)
 		}
@@ -513,7 +510,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		node, err := b.State.RenameNode(nodeID, in.NewName)
-
 		if err != nil {
 			return nil, mapError("renaming node", err)
 		}
@@ -558,7 +554,6 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		node, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
-
 		if err != nil {
 			return nil, huma.Error400BadRequest("setting tags", err)
 		}
@@ -610,7 +605,6 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 		newApproved = slices.Compact(newApproved)
 
 		node, err := b.State.SetApprovedRoutes(nodeID, newApproved)
-
 		if err != nil {
 			return nil, mapError("setting approved routes", err)
 		}
@@ -651,7 +645,6 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			nil,
 			util.RegisterMethodCLI,
 		)
-
 		if err != nil {
 			return nil, mapError("registering node", err)
 		}
@@ -676,7 +669,6 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 		}
 
 		changes, err := b.State.BackfillNodeIPs()
-
 		if err != nil {
 			return nil, huma.Error500InternalServerError("backfilling node IPs", err)
 		}

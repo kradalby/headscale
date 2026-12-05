@@ -120,7 +120,6 @@ func registerPolicy(api huma.API, b Backend) {
 		}
 
 		updated, _, err := b.State.UpdatePolicyContext(ctx, []byte(in.Body.Policy))
-
 		if err != nil {
 			return nil, mapError("setting policy", err)
 		}
