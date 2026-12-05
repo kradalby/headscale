@@ -214,7 +214,6 @@ func registerPolicy(api huma.API, b Backend) {
 		}
 
 		stored, _, err := b.State.UpdatePolicyTextIfContext(ctx, pol, match)
-
 		if err != nil {
 			return nil, policyInvalid(
 				err,
@@ -262,7 +261,6 @@ func registerPolicy(api huma.API, b Backend) {
 	}, func(context.Context, *struct{}) (*policyOutput, error) {
 		//nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
 		_, err := b.State.ReloadPolicy()
-
 		if err != nil {
 			return nil, policyInvalid(
 				err,

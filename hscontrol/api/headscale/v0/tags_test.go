@@ -152,6 +152,7 @@ func TestTagsAreOneMoment(t *testing.T) {
 
 	require.NotContains(t, before, "tag:next")
 	require.Empty(t, idx.NodesWithTag("tag:next"))
+
 	rec := api.Get(Prefix+"/tags?node="+nodes[0].StringID(), auth)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 

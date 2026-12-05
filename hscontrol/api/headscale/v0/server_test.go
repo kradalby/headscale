@@ -244,6 +244,7 @@ func TestGetConfig(t *testing.T) {
 		require.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
 
 		require.Contains(t, rec.Body.String(), "live.example.com")
+
 		want, err := config.GenerateExample(
 			b.State.DebugConfig(),
 			config.ExampleOptions{Docs: docs, Redact: true, OmitClientOnly: true},

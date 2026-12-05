@@ -216,9 +216,6 @@ type State struct {
 	policySourceErr atomic.Pointer[error]
 	// policySourceRetry is whether the users can change that refusal.
 	policySourceRetry atomic.Bool
-	// policyUsers is the set of users the policy manager was last given, as
-	// [usersKey] makes it, under policyUsersMu.
-	policyUsers string
 	// storePolicy writes the policy row; a field so that a test can make it
 	// fail after it wrote.
 	storePolicy func(ctx context.Context, data string) (*types.Policy, error)
@@ -728,6 +725,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 			if hook := s.authEvicted.Load(); hook != nil {
 				(*hook)()
 			}
+
 			rn.Expire(types.AuthVerdict{Err: ErrRegistrationExpired})
 		},
 		cacheExpiration,
@@ -2555,6 +2553,7 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 			}
 		}
 	})
+
 	return nil
 }
 

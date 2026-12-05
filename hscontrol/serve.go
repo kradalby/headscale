@@ -727,6 +727,7 @@ func drainDeadline(ctx context.Context) (func() context.Context, func()) {
 // refuses new sessions and shares the shutdown deadline with Noise tunnels.
 func (h *Headscale) startMapSessions(drain func() context.Context) func() {
 	stopped := h.mapHub.Watch(h.state)
+
 	return sync.OnceFunc(func() {
 		h.clientStreams.close()
 		h.mapHub.Close()

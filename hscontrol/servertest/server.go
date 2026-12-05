@@ -209,13 +209,16 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 	cfg.Database.Type = types.DatabaseSqlite
 	cfg.Database.Sqlite.Path = tmpDir + "/headscale_test.db"
 	cfg.Policy.Mode = types.PolicyModeDB
+
 	cfg.AutoUpdate.CheckVersions = false
 	if sc.revokedRetention != nil {
 		cfg.Credentials.RevokedRetention = *sc.revokedRetention
 	}
+
 	if sc.policyFile != "" {
 		cfg.Policy.Mode, cfg.Policy.Path = types.PolicyModeFile, sc.policyFile
 	}
+
 	if sc.registerCacheExpiry > 0 {
 		cfg.Tuning.RegisterCacheExpiration = sc.registerCacheExpiry
 	}
