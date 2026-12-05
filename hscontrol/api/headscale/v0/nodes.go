@@ -459,7 +459,6 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 		obj := nodeObject(id, b.State)
 
 		err = b.State.DeleteNodeIf(id, rev)
-
 		if err != nil {
 			return nil, about(err, obj)
 		}
@@ -481,7 +480,6 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 		}
 
 		nv, err := b.State.ExpireNodeIf(id, rev)
-
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -671,7 +669,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		}
 
 		nv, err := b.State.SetApprovedRoutesIf(id, routes, rev)
-
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}

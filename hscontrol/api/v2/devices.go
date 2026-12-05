@@ -341,7 +341,6 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		_, err = b.State.RenameNode(node.ID(), in.Body.Name)
-
 		if err != nil {
 			return nil, mapError("renaming device", err)
 		}
@@ -458,7 +457,6 @@ func registerDevices(api huma.API, b Backend) {
 		now := time.Now()
 
 		_, err = b.State.SetNodeExpiry(node.ID(), &now)
-
 		if err != nil {
 			return nil, mapError("expiring device", err)
 		}
@@ -483,7 +481,6 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		_, err = b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
-
 		if err != nil {
 			return nil, mapError("setting device key expiry", err)
 		}
@@ -513,7 +510,6 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		updated, err := b.State.SetApprovedRoutes(node.ID(), approved)
-
 		if err != nil {
 			return nil, mapError("setting device routes", err)
 		}

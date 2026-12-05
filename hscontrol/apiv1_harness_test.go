@@ -62,6 +62,7 @@ func TestAPIV1FastHarnessCloses(t *testing.T) {
 	var app *Headscale
 
 	var watcher <-chan struct{}
+
 	t.Run("harness", func(t *testing.T) {
 		app = newFastAPIV1Harness(t).app
 		watcher = app.mapHub.Watch(app.state)

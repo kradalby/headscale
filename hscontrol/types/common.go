@@ -242,6 +242,7 @@ func (rn *AuthRequest) PrepareForCache() error {
 			Int("payload_bytes", len(data)).
 			Int("payload_limit", MaxRegistrationPayloadBytes).
 			Msg("registration payload too large, rejecting")
+
 		return fmt.Errorf("%w: limit %d bytes", ErrRegistrationPayloadTooLarge, MaxRegistrationPayloadBytes)
 	}
 
