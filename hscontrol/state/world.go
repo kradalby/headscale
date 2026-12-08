@@ -406,10 +406,9 @@ type nodeIndex struct {
 	byMachineKey graph.Grouped[types.NodeID, *types.Node, key.MachinePublic]
 	// byUser holds user-owned nodes; tagged nodes are owned by their tags.
 	byUser graph.Grouped[types.NodeID, *types.Node, types.UserID]
-	// advertisers holds, per non-exit prefix, the online nodes approving
-	// it: the candidates of its primary-route election.
-	advertisers graph.Grouped[types.NodeID, *types.Node, netip.Prefix]
-	// approvers also retains offline and expired routers for unavailable-route fallback.
+	// approvers holds, per non-exit prefix, every node approving it,
+	// offline and expired ones too: whether a router serves reads the
+	// clock, which a grouping must not, so readers filter it at read time.
 	approvers graph.Grouped[types.NodeID, *types.Node, netip.Prefix]
 	// routed holds, under true, the nodes serving any approved route.
 	routed graph.Grouped[types.NodeID, *types.Node, bool]
@@ -1494,23 +1493,6 @@ func updateIndex(prev *nodeIndex, nodes *nodeMap) *nodeIndex {
 			nodes,
 			func(_ types.NodeID, n *types.Node) []netip.Prefix { return electionRoutes(n) },
 			(*types.Node).SameRouteFacts,
-		),
-		advertisers: graph.GroupBy(
-			p.advertisers,
-			nodes,
-			func(_ types.NodeID, n *types.Node) []netip.Prefix {
-				if !servesRoutes(n) {
-					return nil
-				}
-
-				return electionRoutes(n)
-			},
-			func(was, is *types.Node) bool {
-				return was.Online() == is.Online() &&
-					was.KeyExpiryDisabled == is.KeyExpiryDisabled &&
-					was.View().Expiry().GetOr(time.Time{}).Equal(is.View().Expiry().GetOr(time.Time{})) &&
-					was.SameRouteFacts(is)
-			},
 		),
 		byName: graph.GroupBy(
 			p.byName,
@@ -3254,7 +3236,7 @@ func (s *Snapshot) HANodes() map[netip.Prefix][]types.NodeID {
 	out := make(map[netip.Prefix][]types.NodeID)
 
 	nodes := s.nodes()
-	for p, ids := range s.index().advertisers.Groups.All() {
+	for p, ids := range s.index().approvers.Groups.All() {
 		var online []types.NodeID
 
 		unhealthy := false
