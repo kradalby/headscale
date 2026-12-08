@@ -52,14 +52,15 @@ test: check-deps $(GO_SOURCES) go.mod go.sum
 # default, as in production, e.g.
 #   make test-options CAPABILITY_SOURCES=false FILTER_CHUNKS=true
 # The mapper alone runs past go test's default 10-minute timeout with
-# HEADSCALE_DEBUG_POLICY_AUDIT=1.
+# HEADSCALE_DEBUG_POLICY_AUDIT=1, and the race detector slows it further.
 CAPABILITY_SOURCES ?= true
 FILTER_CHUNKS ?= true
+TEST_PACKAGES ?= ./...
 
 .PHONY: test-options
 test-options: check-deps $(GO_SOURCES) go.mod go.sum
 	@echo "Running Go tests with capability_sources=$(CAPABILITY_SOURCES) filter_chunks=$(FILTER_CHUNKS)..."
-	HEADSCALE_TEST_CAPABILITY_SOURCES=$(CAPABILITY_SOURCES) HEADSCALE_TEST_FILTER_CHUNKS=$(FILTER_CHUNKS) go test -timeout 60m ./...
+	HEADSCALE_TEST_CAPABILITY_SOURCES=$(CAPABILITY_SOURCES) HEADSCALE_TEST_FILTER_CHUNKS=$(FILTER_CHUNKS) CGO_ENABLED=1 go test -race -timeout 90m $(TEST_PACKAGES)
 
 # Formatting targets
 .PHONY: fmt
