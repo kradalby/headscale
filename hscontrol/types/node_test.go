@@ -1279,6 +1279,7 @@ var nodePolicyInputs = map[string]bool{
 	"Ephemeral":          false,
 	"AutoApprovedRoutes": false,
 	"SessionStart":       false,
+	"OfflineSince":       false,
 }
 
 // TestHasPolicyChangeCoversEveryNodeField fails on a Node field nobody
