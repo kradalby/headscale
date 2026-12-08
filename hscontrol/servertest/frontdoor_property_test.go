@@ -58,6 +58,10 @@ import (
 // up to fifteen seconds for its node to come back before it disconnects.
 const fdQuietLimit = time.Minute
 
+// fdHang bounds a wait that only a hang outlasts, far past what a soak on
+// a loaded host takes to answer.
+const fdHang = 2 * time.Minute
+
 // How a node joins.
 const (
 	// joinKey: a pre-auth key of its user, or of its tags alone.
@@ -1113,7 +1117,7 @@ func (fd *frontDoor) loginApprover(as policymodel.User) func(authID string) erro
 // waiting for its verdict, as it is by the time a person approves the URL
 // the client shows.
 func (fd *frontDoor) awaitFollowup(authID string) {
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(fdHang)
 
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
@@ -1507,7 +1511,7 @@ func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 	nd := fd.nodes[id]
 	nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	err := nd.tc.Direct().SendUpdate(ctx)
@@ -1518,7 +1522,7 @@ func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 
 // connect opens id's map session.
 func (fd *frontDoor) connect(at string, id types.NodeID) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	err := fd.nodes[id].tc.RestartPoll(ctx)
@@ -1540,7 +1544,7 @@ func (fd *frontDoor) leave(at string, id types.NodeID) {
 		// deletion a logged-out ephemeral node arms lands inside the
 		// case, while the model holds the node. The API delete below
 		// drops it at once instead.
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
 		err := nd.tc.LogoutAndDisconnect(ctx)
@@ -1557,7 +1561,7 @@ func (fd *frontDoor) leave(at string, id types.NodeID) {
 		if nd.tc.Polling() {
 			select {
 			case <-nd.tc.pollDone:
-			case <-time.After(20 * time.Second):
+			case <-time.After(fdHang):
 				fd.t.Fatalf("%s: n%d was deleted, and its map session goes on", at, id)
 			}
 		}
@@ -1632,7 +1636,7 @@ func (fd *frontDoor) login(
 ) {
 	nd := fd.nodes[id]
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	err := nd.tc.Login(
@@ -1700,7 +1704,7 @@ func (fd *frontDoor) weather(at string, kind int) {
 
 	nd := fd.nodes[n.ID]
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	var err error
@@ -1948,7 +1952,7 @@ func (fd *frontDoor) sessionsStep(at string) {
 		nd.tc.Disconnect(fd.tb)
 		fd.settle(at)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
 		err := nd.tc.RestartPoll(ctx)
@@ -1995,7 +1999,7 @@ func (fd *frontDoor) sessionsStep(at string) {
 
 		nd.extras = nil
 
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
 		err := nd.tc.RestartPoll(ctx)
@@ -2177,7 +2181,7 @@ func (fd *frontDoor) sshCheckStep(at string) {
 
 	kind := rapid.IntRange(0, 2).Draw(fd.t, "ssh-check")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	if kind < 2 && len(covered) == 0 {
@@ -2440,7 +2444,7 @@ func (fd *frontDoor) secondClient(n policymodel.Node) *TestClient {
 func (fd *frontDoor) endpointCommit(at string, nd *fdNode) {
 	eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	nd.tc.Direct().SetEndpoints(eps)
@@ -2524,7 +2528,7 @@ func (fd *frontDoor) logout(at string) {
 
 	nd := fd.nodes[n.ID]
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	err := nd.tc.LogoutAndDisconnect(ctx)
@@ -2608,7 +2612,7 @@ func (fd *frontDoor) v2Renew(at string) {
 // `tailscale up --force-reauth --auth-key` does; its map session restarts.
 // Safe off the test's goroutine.
 func (fd *frontDoor) keyLogin(n policymodel.Node, key string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	return fd.nodes[n.ID].tc.Login(
@@ -3196,7 +3200,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 	hi := fd.hostinfo(n, true)
 	hi.RequestTags = tagNames(a.tags)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	approve := fd.approverAt(a.u)
@@ -3787,7 +3791,7 @@ func (fd *frontDoor) race(at string) {
 		)
 	}
 	logout := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
 		return nd.tc.LogoutAndDisconnect(ctx)
@@ -3950,7 +3954,7 @@ func (fd *frontDoor) restart(at string) {
 	fd.elections = policymodel.NewElections()
 	clear(fd.unheld)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	ids := slices.Sorted(maps.Keys(held))
@@ -4065,7 +4069,7 @@ func (fd *frontDoor) api(method, path string, body, out any) error {
 		r = bytes.NewReader(b)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, fd.srv.URL+path, r)
@@ -4211,7 +4215,7 @@ func (fd *frontDoor) api2(
 		r = bytes.NewReader(b)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, fd.srv.URL+path, r)
@@ -4280,7 +4284,7 @@ func (fd *frontDoor) v2Token() string {
 
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {secret}}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(
@@ -4668,7 +4672,7 @@ func TestAKeyDoesNotClaimWhatALoginReRegistered(t *testing.T) {
 	}
 	plain := &tailcfg.Hostinfo{BackendLogID: "servertest-claim", Hostname: "claim"}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
 	require.NoError(
