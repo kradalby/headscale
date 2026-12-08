@@ -2080,12 +2080,7 @@ type policyTester interface {
 // that runs auto-approval.
 func (s *State) SetPolicy(pol []byte) (bool, error) {
 	// This memory-only operation serializes at the graph; durable writes also hold policyMu.
-	changed, err := s.setPolicy(pol)
-	if err == nil && !changed {
-		s.ClearSSHCheckAuth()
-	}
-
-	return changed, err
+	return s.setPolicy(pol)
 }
 
 func (s *State) setPolicy(pol []byte) (bool, error) {
@@ -2095,9 +2090,7 @@ func (s *State) setPolicy(pol []byte) (bool, error) {
 
 	// An unchanged document is already live: recompiling it would only
 	// wake every map stream, and its tests cannot keep out what is already
-	// in. Boot only warns about them for the same reason. Re-applying it
-	// still revokes check-mode approvals, as an operator reloading the
-	// policy expects.
+	// in. Boot only warns about them for the same reason.
 	if bytes.Equal(pol, s.Snapshot().PolicySource()) {
 		return false, nil
 	}

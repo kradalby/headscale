@@ -400,10 +400,6 @@ func (s *State) reloadPolicy(data []byte, readErr error, prep *PreparedPolicy, i
 		return changed, false, err
 	}
 
-	if !changed {
-		s.ClearSSHCheckAuth()
-	}
-
 	return changed, derpChanged, nil
 }
 
