@@ -123,16 +123,37 @@ func TestDisconnectOutOfOrderSessionsCannotStrandNodeOnline(t *testing.T) {
 	require.Greater(t, zombieGen, liveGen, "late session must hold the newer epoch")
 
 	// The zombie session dies first; another session is live, so the node
-	// must stay online.
+	// must stay online. The release commits only its session count, which
+	// no map renders, so the streams wake nobody for it.
+	before := s.Snapshot()
 	err := s.Disconnect(nodeID, zombieGen)
 	require.NoError(t, err)
 	requireOnline(t, s, nodeID, true)
+	requireRenderUnchanged(t, before, s.Snapshot(), nodeID, true)
 
 	// The real session releases last, with the older epoch. This must take
-	// the node offline.
+	// the node offline, as a change of that node alone: its viewers get a
+	// peer patch, not a whole-peer update.
+	before = s.Snapshot()
 	err = s.Disconnect(nodeID, liveGen)
 	require.NoError(t, err)
 	requireOnline(t, s, nodeID, false)
+
+	requireRenderUnchanged(t, before, s.Snapshot(), nodeID, false)
+}
+
+// requireRenderUnchanged holds the commit from before to after to a
+// change of id alone, which the streams skip exactly when its render is
+// the same.
+func requireRenderUnchanged(t *testing.T, before, after *Snapshot, id types.NodeID, same bool) {
+	t.Helper()
+
+	require.Equal(t, before.Rev()+1, after.Rev(), "one commit")
+	assert.Equal(t, Change{Nodes: []types.NodeID{id}}, after.Since(before), "only node %d changes", id)
+
+	was, _ := before.GetNode(id)
+	is, _ := after.GetNode(id)
+	assert.Equal(t, same, was.SameRender(is), "node %d renders the same", id)
 }
 
 func TestExpiredNodeSessionAccounting(t *testing.T) {
