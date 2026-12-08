@@ -11,14 +11,14 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// TestApplyPolicyFollowsKeyPrecedence holds [ApplyPolicy] to a plain
+// TestRapidApplyPolicyFollowsKeyPrecedence holds [ApplyPolicy] to a plain
 // reading of a policy's derpMap over drawn maps: a policy region replaces
 // the configured one, null deletes it, OmitDefaultRegions keeps only the
 // policy's, and HomeParams stay the configured ones. The captures hold the
 // regions of the policies they cover; this holds HomeParams as well, every
 // combination, and that neither input is written nor shared with the
 // result, which outlives the policy it came from.
-func TestApplyPolicyFollowsKeyPrecedence(t *testing.T) {
+func TestRapidApplyPolicyFollowsKeyPrecedence(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		base, policy := drawDERPMap(t, false), drawDERPMap(t, true)
 		for id, region := range base.Regions {
