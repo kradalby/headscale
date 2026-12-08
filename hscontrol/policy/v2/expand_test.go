@@ -386,42 +386,89 @@ func TestExpansionCostFollowsReceiver(t *testing.T) {
 }
 
 // TestRouterSelfRulesCostFollowsCover holds a router's autogroup:self cut
-// to what its routes cover: with a route over no device, cutting its filter
-// from filters following the commit's sides reads no node, in a tailnet of
-// any size.
+// to what its routes cover: cutting its filter from filters following the
+// commit's sides reads no node, in a tailnet of any size, whether the
+// router is tagged or user-owned and whether its route covers another
+// user's device or none.
 func TestRouterSelfRulesCostFollowsCover(t *testing.T) {
 	const self = `{"tagOwners": {"tag:lan": []}, "acls": [
 		{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]},
 		{"action": "accept", "src": ["autogroup:member"], "dst": ["10.250.0.0/24:*"]}]}`
 
-	lookups := map[int]int{}
+	// benchNodes gives n2 (user u2) 100.64.0.1.
+	const covered = "100.64.0.1"
 
-	for _, n := range []int{100, 1000} {
-		users, nodes := benchNodes(n)
-		nodes = append(nodes, sideNode(types.NodeID(n+1), nil, "100.127.0.1", "", []string{"tag:lan"}, "10.250.0.0/24")) //nolint:gosec // small
+	for _, tc := range []struct {
+		name   string
+		user   bool
+		routes []string
+	}{
+		{"tagged", false, []string{"10.250.0.0/24"}},
+		{"user-owned", true, []string{"10.250.0.0/24"}},
+		{"user-owned covering", true, []string{"10.250.0.0/24", "100.64.0.0/30"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := map[int]int{}
 
-		pm, err := NewPolicyManager([]byte(self), users, nodes.ViewSlice())
-		require.NoError(t, err)
+			for _, n := range []int{100, 1000} {
+				users, nodes := benchNodes(n)
+				id := types.NodeID(n + 1) //nolint:gosec // small
 
-		m := newSideModel(t, pm, users, nodes)
-		x, err := FollowFilters(nil, m.t, m.posts, m.appr, nodes.ViewSlice(), m.sides).expansion()
-		require.NoError(t, err)
+				const ip = "100.127.0.1"
 
-		router := nodes[len(nodes)-1].View()
-		require.NotEmpty(t, x.FilterForNode(router))
+				router := sideNode(id, nil, ip, "", []string{"tag:lan"}, tc.routes...)
+				if tc.user {
+					router = sideNode(id, &users[0], ip, "", nil, tc.routes...)
+				}
 
-		node := x.node
-		x.node = func(id types.NodeID) (types.NodeView, bool) {
-			lookups[n]++
+				nodes = append(nodes, router)
 
-			return node(id)
+				pm, err := NewPolicyManager([]byte(self), users, nodes.ViewSlice())
+				require.NoError(t, err)
+
+				m := newSideModel(t, pm, users, nodes)
+				f := FollowFilters(nil, m.t, m.posts, m.appr, nodes.ViewSlice(), m.sides)
+				x, err := f.expansion()
+				require.NoError(t, err)
+
+				rv := router.View()
+				require.Equal(t, tc.user, !rv.IsTagged())
+
+				rules := x.FilterForNode(rv)
+				require.NotEmpty(t, rules)
+
+				if len(tc.routes) > 1 {
+					require.True(t, reachesIP(rules, covered),
+						"the router must carry u2's self rule for the device it covers")
+				}
+
+				node := x.node
+				x.node = func(id types.NodeID) (types.NodeView, bool) {
+					lookups[n]++
+
+					return node(id)
+				}
+
+				x.FilterForNode(rv)
+			}
+
+			t.Logf("nodes read cutting a router's filter: %v", lookups)
+			assert.Zero(t, lookups[1000], "a router's self rules read the tailnet")
+		})
+	}
+}
+
+// reachesIP reports whether a rule of rules has ip as a destination.
+func reachesIP(rules []tailcfg.FilterRule, ip string) bool {
+	for _, r := range rules {
+		for _, d := range r.DstPorts {
+			if d.IP == ip || d.IP == ip+"/32" {
+				return true
+			}
 		}
-
-		x.FilterForNode(router)
 	}
 
-	t.Logf("nodes read cutting a router's filter: %v", lookups)
-	assert.LessOrEqual(t, lookups[1000], lookups[100], "a router's self rules read the whole tailnet")
+	return false
 }
 
 // TestAuditFiltersRequiresSortedNodes holds the audit to the order the
