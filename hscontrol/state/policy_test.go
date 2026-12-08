@@ -115,9 +115,9 @@ func TestPolicyWritesWithOneETag(t *testing.T) {
 }
 
 // TestPolicyRefusedAtInstallStoresNothing: a user that appears between the
-// check of a write and its install makes a name of the policy ambiguous. The
-// install refuses it, and nothing is stored, so a restart cannot install a
-// policy that was never in force. Stored before it is installed, it is.
+// preparation of a write and its install makes a name of the policy
+// ambiguous. The install refuses it before anything is stored, so neither a
+// reader of the row nor a restart sees a policy that was never in force.
 func TestPolicyRefusedAtInstallStoresNothing(t *testing.T) {
 	dbPath, s, _ := persistTestSetup(t)
 
@@ -133,6 +133,11 @@ func TestPolicyRefusedAtInstallStoresNothing(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
+	s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
+		t.Errorf("stored %q, which the install refuses", data)
+
+		return s.db.SetPolicyContext(ctx, data)
+	}
 
 	_, _, err = s.UpdatePolicy([]byte(policyOwner))
 	require.ErrorIs(t, err, ErrInvalidPolicy)
@@ -142,6 +147,11 @@ func TestPolicyRefusedAtInstallStoresNothing(t *testing.T) {
 	require.JSONEq(t, policyOwner, string(invalid.Policy))
 
 	require.Equal(t, before, s.Policy())
+	require.False(t, s.PolicyNotStored())
+
+	row, err := s.GetPolicy()
+	require.NoError(t, err)
+	require.JSONEq(t, policyOpen, row.Data)
 	require.NoError(t, s.Close())
 
 	require.JSONEq(t, policyOpen, persistTestReopen(t, dbPath).Policy().Data, "the policy in force before is the stored one")
@@ -175,54 +185,59 @@ func TestPolicyStoreHoldsNoGraphLock(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestPolicyRefusedAfterStoreKeepsTheRow: a user that appears after a write
-// stored its row, and before its install, makes a name of the policy
-// ambiguous. The install refuses it and removes its row, leaving the one it
-// would have replaced, so a restart installs the policy in force.
-func TestPolicyRefusedAfterStoreKeepsTheRow(t *testing.T) {
+// TestPolicyStoredIsNeverRefused: a user that appears once a write stored
+// its row, making a name of it ambiguous, changes the users under that
+// policy; it does not refuse it. A row is never refused once stored, so what
+// a reader of the row sees, and what a crash at that point restarts with, is
+// the policy the write puts in force.
+func TestPolicyStoredIsNeverRefused(t *testing.T) {
 	for _, prior := range []string{"", policyOpen} {
 		t.Run(fmt.Sprintf("prior=%t", prior != ""), func(t *testing.T) {
-			dbPath, s, _ := persistTestSetup(t)
+			_, s, _ := persistTestSetup(t)
+			t.Cleanup(func() { _ = s.Close() })
 
 			if prior != "" {
 				_, _, err := s.UpdatePolicy([]byte(prior))
 				require.NoError(t, err)
 			}
 
-			before := s.Policy()
-			created := false
+			crashed := filepath.Join(t.TempDir(), "crashed.sqlite")
+
+			var seen string
 
 			s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
-				row, err := s.db.InsertPolicyContext(ctx, data)
-				if err == nil && !created {
-					created = true
-					_, err = s.CreateUser(types.User{
-						Name: "persist-user", Provider: util.RegisterMethodOIDC,
-						ProviderIdentifier: sql.NullString{String: "https://idp.example.com/2", Valid: true},
-					})
-				}
+				row, err := s.db.SetPolicyContext(ctx, data)
+				require.NoError(t, err)
 
-				return row, err
+				_, err = s.CreateUser(types.User{
+					Name: "persist-user", Provider: util.RegisterMethodOIDC,
+					ProviderIdentifier: sql.NullString{String: "https://idp.example.com/2", Valid: true},
+				})
+				require.NoError(t, err)
+
+				read, err := s.GetPolicy()
+				require.NoError(t, err)
+
+				seen = read.Data
+
+				require.NoError(t, s.db.DB.Exec("VACUUM INTO ?", crashed).Error)
+
+				return row, nil
 			}
 
 			_, _, err := s.UpdatePolicy([]byte(policyOwner))
-			require.ErrorIs(t, err, ErrInvalidPolicy)
-			require.True(t, created, "test sanity: the user appeared after the store")
+			require.NoError(t, err)
 
-			require.Equal(t, before, s.Policy())
+			requirePolicyText(t, policyOwner, s.Policy().Data)
+			requirePolicyText(t, policyOwner, string(s.Snapshot().PolicySource()))
+			requirePolicyText(t, policyOwner, seen)
 			require.False(t, s.PolicyNotStored())
 
 			row, err := s.GetPolicy()
-			if prior == "" {
-				require.ErrorIs(t, err, types.ErrPolicyNotFound)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, before.Data, row.Data)
-				require.True(t, before.Updated.Equal(row.UpdatedAt), "the row kept is the one replaced")
-			}
+			require.NoError(t, err)
+			requirePolicyText(t, policyOwner, row.Data)
 
-			require.NoError(t, s.Close())
-			require.Equal(t, before.Data, persistTestReopen(t, dbPath).Policy().Data)
+			requirePolicyText(t, policyOwner, persistTestReopen(t, crashed).Policy().Data)
 		})
 	}
 }
@@ -1451,7 +1466,8 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 	}
 }
 
-// A panic while a candidate is private cannot expose it before the store.
+// A panic in the store or the publish leaves the policy before in force and
+// stored, or says it may not be.
 func TestPolicyPanicAfterInstall(t *testing.T) {
 	policyStores(t, func(t *testing.T, cfg *types.Config) {
 		t.Helper()
@@ -1459,6 +1475,17 @@ func TestPolicyPanicAfterInstall(t *testing.T) {
 		s, err := NewState(t.Context(), cfg)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = s.Close() })
+
+		beforeCommit := s.world.beforePolicyCommit
+		s.world.beforePolicyCommit = func() { panic("before graph commit") }
+
+		require.Panics(t, func() { _, _, _ = s.UpdatePolicy([]byte(policyOpen)) })
+
+		s.world.beforePolicyCommit = beforeCommit
+
+		_, err = s.GetPolicy()
+		require.ErrorIs(t, err, types.ErrPolicyNotFound, "a panic in the first install")
+		require.False(t, s.PolicyNotStored(), "a panic in the first install")
 
 		_, _, err = s.UpdatePolicy([]byte(policyOwner))
 		require.NoError(t, err)
@@ -1476,7 +1503,6 @@ func TestPolicyPanicAfterInstall(t *testing.T) {
 			require.JSONEq(t, policyOwner, row.Data, what)
 		}
 
-		beforeCommit := s.world.beforePolicyCommit
 		s.world.beforePolicyCommit = func() { panic("before graph commit") }
 
 		require.Panics(t, func() { _, _, _ = s.UpdatePolicy([]byte(policyOpen)) })
@@ -1484,6 +1510,29 @@ func TestPolicyPanicAfterInstall(t *testing.T) {
 		s.world.beforePolicyCommit = beforeCommit
 
 		check("a panic in the install")
+
+		// The undo cannot store either: what is kept is not known.
+		s.world.beforePolicyCommit = func() { panic("before graph commit") }
+		s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
+			if data == policyOwner {
+				return nil, context.DeadlineExceeded
+			}
+
+			return s.db.SetPolicyContext(ctx, data)
+		}
+
+		require.Panics(t, func() { _, _, _ = s.UpdatePolicy([]byte(policyOpen)) })
+
+		s.world.beforePolicyCommit = beforeCommit
+		s.storePolicy = s.db.SetPolicyContext
+
+		require.Equal(t, before, s.Policy(), "a failed undo")
+		require.True(t, s.PolicyNotStored(), "a failed undo")
+
+		_, _, err = s.UpdatePolicy([]byte(policyOwner))
+		require.NoError(t, err)
+
+		before = s.Policy()
 
 		s.storePolicy = func(context.Context, string) (*types.Policy, error) { panic("in the store") }
 

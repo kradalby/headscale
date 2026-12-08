@@ -402,12 +402,31 @@ func (s *State) reloadPolicy(data []byte, readErr error, prep *PreparedPolicy, i
 }
 
 // installLocked publishes p, kept as doc, once it compiles against the users
-// and nodes of the commit. Its check does no I/O: it runs under the graph's
-// lock, which every node write takes.
+// and nodes of the commit.
 func (s *State) installLocked(p *PreparedPolicy, doc *PolicyDocument) (bool, bool, error) {
+	changed, derpChanged, err := s.commitPolicyLocked(p, true)
+	if err != nil {
+		return false, false, err
+	}
+
+	s.policyInForce(doc, p, changed)
+
+	return changed, derpChanged, nil
+}
+
+// commitPolicyLocked publishes p, refusing it when check is set and it does
+// not compile against the users and nodes of the commit. Its check does no
+// I/O: it runs under the graph's lock, which every node write takes.
+func (s *State) commitPolicyLocked(p *PreparedPolicy, check bool) (bool, bool, error) {
 	var derpChanged bool
 
 	changed, err := s.world.setPolicy(policyInput{source: p.data, prepared: p.p}, func(next *Snapshot) error {
+		derpChanged = !sameDERPMap(s.Snapshot().DERPMap(), next.DERPMap())
+
+		if !check {
+			return nil
+		}
+
 		err := next.PolicyErr()
 		if err != nil {
 			return &InvalidPolicyError{Policy: p.data, Err: err, retry: true}
@@ -418,21 +437,22 @@ func (s *State) installLocked(p *PreparedPolicy, doc *PolicyDocument) (bool, boo
 			return &InvalidPolicyError{Policy: p.data, Err: err, retry: true}
 		}
 
-		derpChanged = !sameDERPMap(s.Snapshot().DERPMap(), next.DERPMap())
-
 		return nil
 	})
 	if err != nil {
 		return false, false, err
 	}
 
+	return changed, derpChanged, nil
+}
+
+// policyInForce records p, kept as doc, as the policy in force.
+func (s *State) policyInForce(doc *PolicyDocument, p *PreparedPolicy, changed bool) {
 	s.policyKept(doc, p)
 
 	if changed {
 		s.ClearSSHCheckAuth()
 	}
-
-	return changed, derpChanged, nil
 }
 
 // policyKept records doc, of p, as in force and as what is kept, in the
@@ -635,8 +655,11 @@ func (s *State) writePolicyLocked(ctx context.Context, p *PreparedPolicy, invali
 		s.updatePolicyHook()
 	}
 
-	// Checked again before the store: users may have moved since the
-	// prepare, and a policy refused now is never stored.
+	// Checked against the users of now. Once stored the policy is
+	// published unchecked, as if users changed just after: a stored row is
+	// never refused, so readers of the row and a restart only ever see a
+	// policy the write puts in force. Stored outside the graph's lock, so no node
+	// write waits on the database; a failed store publishes nothing.
 	err = p.p.ValidateUsers(s.Snapshot().Users())
 	if err != nil {
 		return nil, false, false, &InvalidPolicyError{Policy: p.data, Err: err, retry: true}
@@ -651,21 +674,34 @@ func (s *State) writePolicyLocked(ctx context.Context, p *PreparedPolicy, invali
 		return nil, false, false, err
 	}
 
-	// Stored before the install, outside the graph's lock, so no node write
-	// waits on the database. The rows it replaces go once it is installed;
-	// an install refused or panicking removes it instead.
-	installed := false
+	// A publish that fails or panics puts the policy before back in the
+	// row, so the row stays a policy that was in force. Graph.mu is free
+	// here.
+	published := false
+	before := s.inForceText()
 
-	defer func() { s.settleStored(ctx, stored, installed) }()
+	defer func() {
+		if !published {
+			s.unstoreLocked(ctx, stored, before)
+		}
+	}()
 
-	changed, derpChanged, err := s.installLocked(p, s.documentOf(p.data, stored.UpdatedAt))
-	installed = err == nil
+	changed, derpChanged, err := s.commitPolicyLocked(p, false)
+	if err == nil {
+		published = true
+
+		s.policyInForce(s.documentOf(p.data, stored.UpdatedAt), p, changed)
+	}
 
 	if storePanic != nil {
 		panic(storePanic)
 	}
 
-	return stored, changed, derpChanged, err
+	if err != nil {
+		return nil, false, false, err
+	}
+
+	return stored, changed, derpChanged, nil
 }
 
 // storeLocked stores p, and on an error or a panic reads the row back to
@@ -711,30 +747,30 @@ func (s *State) storeLocked(ctx context.Context, p *PreparedPolicy) (*types.Poli
 	return stored, storePanic, nil
 }
 
-// settleStored removes the rows stored replaces once it is installed, or
-// stored itself when it is not, so what is kept is what is in force. When
-// stored cannot be removed, what is kept is not known.
-func (s *State) settleStored(ctx context.Context, stored *types.Policy, installed bool) {
+// unstoreLocked puts before, the policy in force, back where stored put
+// another, or removes stored when none was kept. When that fails, what is
+// kept is not known.
+func (s *State) unstoreLocked(ctx context.Context, stored *types.Policy, before []byte) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyStoreTimeout)
 	defer cancel()
 
-	if installed {
-		// Only the newest row is read: one left behind is never served.
-		err := s.db.PrunePoliciesContext(ctx, stored.ID)
-		if err != nil {
-			log.Warn().Err(err).Msg("could not remove the policy rows a write replaced")
-		}
+	var err error
+	if before == nil {
+		err = s.db.DB.WithContext(ctx).Unscoped().Delete(&types.Policy{}, stored.ID).Error
+	} else {
+		_, err = s.storePolicy(ctx, string(before))
+	}
+
+	if err != nil {
+		log.Error().Err(err).Msg("could not put back the stored policy after its publish failed")
+
+		s.policyFacts.keptKnown = false
+		s.settleWarnings()
 
 		return
 	}
 
-	err := s.db.DeletePolicyContext(ctx, stored.ID)
-	if err != nil {
-		log.Error().Err(err).Msg("could not remove the stored policy after its install failed")
-
-		s.policyFacts.keptKnown = false
-		s.settleWarnings()
-	}
+	s.keptUnchecked(before)
 }
 
 // CheckPolicyIf answers what [State.UpdatePolicyTextIf] would answer for pol, and

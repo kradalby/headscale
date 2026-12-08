@@ -715,7 +715,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		ambiguousWarned: ambiguousWarned,
 	}
 
-	s.storePolicy = db.InsertPolicyContext
+	s.storePolicy = db.SetPolicyContext
 	s.policyDoc.Store(s.documentOf(pol, polUpdated))
 
 	s.policyFacts = policyFacts{kept: kept, keptKnown: true, refused: refused}
