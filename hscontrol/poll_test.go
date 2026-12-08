@@ -375,7 +375,8 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 
 		select {
 		case <-serveDone:
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
+			t.Error("serveLongPoll did not return")
 		}
 
 		app.mapHub.Leave(other)
@@ -1099,7 +1100,8 @@ func TestGitHubIssue3129_TransientlyBlockedWriteKeepsSessionLive(t *testing.T) {
 
 		select {
 		case <-serveDone:
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
+			t.Error("serveLongPoll did not return")
 		}
 
 		app.mapHub.Leave(other)
@@ -3107,7 +3109,8 @@ func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
 
 				select {
 				case <-serveDone:
-				case <-time.After(2 * time.Second):
+				case <-time.After(30 * time.Second):
+					t.Error("serveLongPoll did not return")
 				}
 			})
 
