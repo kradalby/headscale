@@ -1,6 +1,7 @@
 package state
 
 import (
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -720,39 +721,55 @@ func TestNodeExpiryWriteThatChangesNothingSendsNothing(t *testing.T) {
 	node := s.CreateRegisteredNodeForTest(s.CreateUserForTest("alice"), "quiet")
 	s.PutNodeInStoreForTest(*node)
 
-	visibleExpiry := func(id types.NodeID) time.Time {
-		n, ok := s.GetNodeByID(id)
-		require.True(t, ok)
+	// wakes reports whether the commits since before reach any session: the
+	// streams skip a commit of nodes alone whose render is the same.
+	wakes := func(before *Snapshot) bool {
+		after := s.Snapshot()
+		if after.Rev() == before.Rev() {
+			return false
+		}
 
-		exp, _ := n.KeyExpiry()
+		c := after.Since(before)
+		nodes := c.Nodes
+		c.Nodes = nil
 
-		return exp
+		if !reflect.DeepEqual(c, Change{}) || after.Rev() != before.Rev()+1 {
+			return true
+		}
+
+		for _, id := range nodes {
+			was, _ := before.GetNode(id)
+			is, _ := after.GetNode(id)
+
+			if !was.SameRender(is) {
+				return true
+			}
+		}
+
+		return false
 	}
-	was := visibleExpiry(node.ID)
+
+	before := s.Snapshot()
 	_, err := s.ExpireNodeAt(node.ID, time.Now().Add(time.Hour))
 	require.NoError(t, err)
-	assert.False(t, was.Equal(visibleExpiry(node.ID)), "a new expiry reaches peers")
+	assert.True(t, wakes(before), "a new expiry reaches peers")
 
-	was = visibleExpiry(node.ID)
+	before = s.Snapshot()
 	_, err = s.SetNodeKeyExpiryDisabled(node.ID, false)
 	require.NoError(t, err)
-	assert.True(t, was.Equal(visibleExpiry(node.ID)), "key expiry was already on")
+	assert.False(t, wakes(before), "key expiry was already on")
 
-	was = visibleExpiry(node.ID)
+	before = s.Snapshot()
 	_, err = s.SetNodeKeyExpiryDisabled(node.ID, true)
 	require.NoError(t, err)
-	assert.False(
-		t,
-		was.Equal(visibleExpiry(node.ID)),
-		"turning key expiry off reaches peers",
-	)
+	assert.True(t, wakes(before), "turning key expiry off reaches peers")
 
 	// An expire while key expiry is off writes the time only.
 	now := time.Now()
-	was = visibleExpiry(node.ID)
+	before = s.Snapshot()
 	_, err = s.SetNodeExpiry(node.ID, &now)
 	require.NoError(t, err)
-	assert.True(t, was.Equal(visibleExpiry(node.ID)), "peers still see no expiry")
+	assert.False(t, wakes(before), "peers still see no expiry")
 
 	// v1 stores a literal zero expiry, which peers see as none: turning key
 	// expiry off then changes nothing they see.
@@ -762,14 +779,10 @@ func TestNodeExpiryWriteThatChangesNothingSendsNothing(t *testing.T) {
 	_, err = s.ExpireNodeAt(zero.ID, time.Time{})
 	require.NoError(t, err)
 
-	was = visibleExpiry(zero.ID)
+	before = s.Snapshot()
 	_, err = s.SetNodeKeyExpiryDisabled(zero.ID, true)
 	require.NoError(t, err)
-	assert.True(
-		t,
-		was.Equal(visibleExpiry(zero.ID)),
-		"a zero expiry and no expiry look the same to peers",
-	)
+	assert.False(t, wakes(before), "a zero expiry and no expiry look the same to peers")
 
 	stored, err := s.DB().GetNodeByID(node.ID)
 	require.NoError(t, err)
