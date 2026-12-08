@@ -250,11 +250,13 @@ func (h *Headscale) handleLogout(
 	}
 
 	updatedNode, err := h.state.LogoutNode(node, &expiry)
-	if err != nil {
-		if errors.Is(err, state.ErrNodeKeyChanged) || errors.Is(err, state.ErrNodeNotInNodeStore) {
-			return nil, NewHTTPError(http.StatusUnauthorized, "node registration changed", err)
-		}
+	// The machine registered again, or was deleted, since node was read: the
+	// key this logout names is gone, as when no node holds it.
+	if errors.Is(err, state.ErrNodeKeyNotCurrent) || errors.Is(err, state.ErrNodeNotInNodeStore) {
+		return &tailcfg.RegisterResponse{NodeKeyExpired: true}, nil
+	}
 
+	if err != nil {
 		return nil, fmt.Errorf("logging out node: %w", err)
 	}
 

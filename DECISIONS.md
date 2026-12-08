@@ -89,6 +89,13 @@ tag with no nodes differ from Tailscale in six guarded cases
 (`TestACLAssertionsForAnUnusedTag`). Revisit if tests should see declared
 identities absent from inventory.
 
+### A stale logout answers its key expired
+
+A logout naming a node key that another registration replaced, or whose node
+was deleted, changes nothing and answers `NodeKeyExpired`, as when no node
+holds the key. Main logs out the new registration. Upstream:
+juanfont/headscale#3823 (`TestDelayedLogoutKeepsReregisteredNode`).
+
 ### Lock order
 
 Outermost first: registration, `policyMu`, `ownersMu`, admission, rows, the

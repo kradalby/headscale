@@ -507,7 +507,7 @@ func TestRegistrationHandler_RegistrationPayloadLimit(t *testing.T) {
 		NodeKey:  key.NewNode().Public(),
 		Hostinfo: hostinfo,
 	})
-	require.Equal(t, http.StatusOK, rec.Code, "controlclient only surfaces RegisterResponse.Error with HTTP 200")
+	require.Equal(t, http.StatusOK, rec.Code, "body=%q", rec.Body.String())
 	require.Empty(t, rec.Header().Get("Retry-After"))
 
 	var response tailcfg.RegisterResponse
@@ -542,9 +542,9 @@ func requireBelowFloorRejected(t *testing.T, rec *httptest.ResponseRecorder) {
 }
 
 // TestRegistrationHandler_LogoutOfAChangedRegistration pins the wire shape of
-// a logout refused because its node changed under it: HTTP 200 with the
-// refusal in RegisterResponse.Error, which controlclient surfaces, and nothing
-// a client could act on — no AuthURL, no authorization, no cache entry.
+// a logout whose node changed under it: HTTP 200 with the named key expired,
+// as when no node holds it, and nothing a client could act on — no AuthURL,
+// no authorization, no cache entry.
 func TestRegistrationHandler_LogoutOfAChangedRegistration(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -586,11 +586,11 @@ func TestRegistrationHandler_LogoutOfAChangedRegistration(t *testing.T) {
 				NodeKey: nodeKey,
 				Expiry:  time.Unix(123, 0),
 			})
-			require.Equal(t, http.StatusOK, rec.Code, "controlclient only surfaces RegisterResponse.Error with HTTP 200")
+			require.Equal(t, http.StatusOK, rec.Code, "body=%q", rec.Body.String())
 
 			var response tailcfg.RegisterResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-			assert.Equal(t, tailcfg.RegisterResponse{Error: "node registration changed"}, response)
+			assert.Equal(t, tailcfg.RegisterResponse{NodeKeyExpired: true}, response)
 			assert.Zero(t, app.state.DebugRegistrationCache()["current_len"], "a refused logout must not start a registration")
 		})
 	}

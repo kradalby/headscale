@@ -45,7 +45,7 @@ A client steered to one subnet by several `via` grants is served it by one route
 - Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
 - Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)
 - File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
-- Fix concurrent registration deadlock and reject writes and logouts from replaced node keys.
+- Fix concurrent registration deadlock and reject writes from replaced node keys. A logout that arrives after the device logged in again under a new node key no longer logs out or deletes the new login; it answers that key expired.
 - Reject expiry writes after node deletion and persist node reports retried after a failed write.
 - Read the HTTPS certificates setting from live DNS in API v2.
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
