@@ -278,6 +278,35 @@ func TestGetConfig(t *testing.T) {
 	}
 }
 
+// TestGetConfigWithExtraRecordsPath: the records loaded from
+// dns.extra_records_path are state, not configuration; serving them as
+// dns.extra_records next to the path makes a config Validate refuses.
+func TestGetConfigWithExtraRecordsPath(t *testing.T) {
+	b := newBackend(t, func(c *types.Config) {
+		c.ServerURL = "https://headscale.example.com"
+		c.DNSConfig.ExtraRecordsPath = "/var/lib/headscale/extra-records.json"
+	})
+	b.State.SetExtraRecords(
+		[]tailcfg.DNSRecord{{Name: "live.example.com", Type: "A", Value: "192.0.2.1"}},
+	)
+	api := newTestAPI(t, b)
+
+	key, _, err := b.State.CreateAPIKey(nil)
+	require.NoError(t, err)
+
+	rec := api.Get(Prefix+"/config?docs=false", "Authorization: Bearer "+key)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	l, err := config.LoadData("config", ".yaml", rec.Body.Bytes(), nil)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		"/var/lib/headscale/extra-records.json",
+		l.Config.DNSConfig.ExtraRecordsPath,
+	)
+	require.NoError(t, config.Validate(l.Config))
+}
+
 // TestGetConfigHidesEverySecret: every secret of the configuration, the
 // userinfo of every URL and every setting of every DNS provider but its
 // name, set to a marker in the file and in the environment, is nowhere in
