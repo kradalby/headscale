@@ -40,6 +40,14 @@ jobs:
           persist-credentials: false
       - uses: NixOS/nix-installer-action@v1.0.0
       - uses: Mic92/hestia@v3.1.0
+      # They pin their seed and need 1000 checks, which the smoke caps and
+      # the rotation draws only some nights: here they run every time. The
+      # count keeps a rename from passing as nothing run.
+      - name: graph shrink tests at their budget
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^(TestScenariosShrinkToSmallCases|TestMapHistoriesShrinkToSmallCases)$' ./hscontrol/graph -rapid.checks=1000 | tee shrink.log
+          test "$(grep -c '^--- PASS' shrink.log)" = 2
       - name: smoke pass over every deep invocation
         run: PBT_SOAK_SMOKE=1 tools/pbt-soak.sh .
 
@@ -53,6 +61,14 @@ jobs:
           persist-credentials: false
       - uses: NixOS/nix-installer-action@v1.0.0
       - uses: Mic92/hestia@v3.1.0
+      # They pin their seed and need 1000 checks, which the smoke caps and
+      # the rotation draws only some nights: here they run every time. The
+      # count keeps a rename from passing as nothing run.
+      - name: graph shrink tests at their budget
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^(TestScenariosShrinkToSmallCases|TestMapHistoriesShrinkToSmallCases)$' ./hscontrol/graph -rapid.checks=1000 | tee shrink.log
+          test "$(grep -c '^--- PASS' shrink.log)" = 2
       - name: rotate the properties at their deep budgets for an hour
         run: tools/pbt-soak.sh . 1 3
       - name: upload what reproduces a failure
