@@ -362,6 +362,7 @@ var (
 		via := chance(t, 5, "via-routers")
 		down := chance(t, 2, "via-router-down")
 		cover := chance(t, 2, "via-router-covered")
+		union := chance(t, 2, "via-router-union")
 		fan := chance(t, mergeFans, "merge-fan")
 		who := rapid.IntRange(0, anyOf).Draw(t, "who")
 		viaNet := chance(t, viaInternetWorlds, "via-internet")
@@ -374,7 +375,7 @@ var (
 		w := World{Policy: policies.Draw(t, "policy"), Topology: topologies.Draw(t, "topology")}
 
 		if via {
-			viaRouters(&w, who, down, cover)
+			viaRouters(&w, who, down, cover, union)
 		}
 
 		if viaNet {
@@ -507,8 +508,11 @@ func oneWayWorld(w *World, who int) {
 // nodes only with it: a tag they defined themselves would hold up the
 // shrinker, which cannot drop the injection from a failure that needs a
 // tag and nothing else of it.
-func ownedTag(p Policy) int {
-	for i := range numTags {
+func ownedTag(p Policy) int { return ownedTagAfter(p, -1) }
+
+// ownedTagAfter is the first tag after tag that p's tagOwners defines, or -1.
+func ownedTagAfter(p Policy, tag int) int {
+	for i := tag + 1; i < numTags; i++ {
 		if p.Defined[i] || len(p.TagOwners[i]) > 0 {
 			return i
 		}
@@ -527,8 +531,10 @@ func ownedTag(p Policy) int {
 // route over the router: what headscale links with a covered via router,
 // which drawn routes meet only among the first few nodes. A world of
 // fewer than three nodes is left as it is: nodes added here would be
-// ones the shrinker cannot take away.
-func viaRouters(w *World, who int, down, covered bool) {
+// ones the shrinker cannot take away. With union, and a second tag
+// tagOwners defines, a second grant steers the route via that tag, which
+// the second router carries instead: the two grants elect over both.
+func viaRouters(w *World, who int, down, covered, union bool) {
 	t := &w.Topology
 
 	tag := ownedTag(w.Policy)
@@ -536,8 +542,17 @@ func viaRouters(w *World, who int, down, covered bool) {
 		return
 	}
 
+	tags := []int{tag, tag}
+	if next := ownedTagAfter(w.Policy, tag); union && next >= 0 {
+		tags[1] = next
+	}
+
 	w.Policy.ACLs, w.Policy.AllowAll = nil, false
 	w.Policy.Grants = []Rule{{Src: []Sel{{Kind: SelUser}}, Dst: []Dest{{Sel: Sel{Kind: SelPrefix}}}, IP: []IP{{}}, Via: []int{tag}}}
+
+	if tags[1] != tag {
+		w.Policy.Grants = append(w.Policy.Grants, Rule{Src: []Sel{{Kind: SelUser}}, Dst: []Dest{{Sel: Sel{Kind: SelPrefix}}}, IP: []IP{{}}, Via: []int{tags[1]}})
+	}
 
 	nodes := t.Nodes
 
@@ -555,9 +570,9 @@ func viaRouters(w *World, who int, down, covered bool) {
 		first, second = 1+i, 2+i
 	}
 
-	for _, i := range []int{first, second} {
+	for k, i := range []int{first, second} {
 		r := &nodes[i]
-		r.User, r.Tags, r.Offline, r.Expired = 0, []int{tag}, down && i == first && r.Offline && first < second, false
+		r.User, r.Tags, r.Offline, r.Expired = 0, []int{tags[k]}, down && i == first && r.Offline && first < second, false
 		r.Announced, r.Approved = addRoutes(r.Announced, []int{0}), addRoutes(r.Approved, []int{0})
 	}
 
