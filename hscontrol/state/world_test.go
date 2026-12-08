@@ -807,6 +807,8 @@ func TestConcurrentPutNodeSameGivenNameAllUnique(t *testing.T) {
 // and deletes and checks every name chosen against scanning all nodes:
 // the name index must see the batch's own earlier writes.
 func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
+	requireAuditClean(t)
+
 	pool := []string{"web", "WEB", "web-1", "Web-2", "db", "", "node", "node-1"}
 
 	scan := func(nodes *nodeEdit, self types.NodeID, base string) string {
@@ -1285,6 +1287,8 @@ const (
 // compiled from scratch. Divergence means the cutoff skipped a field the
 // policy reads.
 func TestRapidWorldPeersMatchFullBuild(t *testing.T) {
+	requireAuditClean(t)
+
 	subnet := netip.MustParsePrefix("10.33.0.0/24")
 
 	for _, tc := range []struct {

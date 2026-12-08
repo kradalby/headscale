@@ -10,6 +10,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
+	"tailscale.com/envknob"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -364,16 +365,22 @@ func checkPrimariesProperties(
 
 // nodeForRapid builds a minimal types.Node for use in property
 // tests. Tests drive (IsOnline, Hostinfo.RoutableIPs, ApprovedRoutes,
-// Unhealthy) via UpdateNode; the rest stays fixed.
+// Unhealthy) via UpdateNode; the rest stays fixed. It has addresses:
+// State refuses a node without, and the policy compile, which the audit
+// holds the served routes to, skips one.
 func nodeForRapid(id types.NodeID) types.Node {
 	mk := key.NewMachine()
 	nk := key.NewNode()
+	v4 := netip.MustParseAddr(fmt.Sprintf("100.64.0.%d", id))
+	v6 := netip.MustParseAddr(fmt.Sprintf("fd7a:115c:a1e0::%d", id))
 
 	return types.Node{
 		ID:         id,
 		Hostname:   fmt.Sprintf("rapid-%d", id),
 		MachineKey: mk.Public(),
 		NodeKey:    nk.Public(),
+		IPv4:       &v4,
+		IPv6:       &v6,
 		UserID:     new(uint(1)),
 		User:       &types.User{Name: "rapid"},
 		IsOnline:   new(false),
@@ -417,6 +424,10 @@ func snapshotPrimariesCopy(ns *world) map[netip.Prefix]types.NodeID {
 //     (matches the Disconnect path's actual semantics versus
 //     ConnectAdvertise's full reset)
 func TestRapidPrimaryRoutes(t *testing.T) {
+	// Cheap enough to audit every run, and elections are what it checks.
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
+	requireAuditClean(t)
+
 	rapid.Check(t, func(rt *rapid.T) {
 		const numNodes = 4
 
