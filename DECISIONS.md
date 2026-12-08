@@ -102,6 +102,20 @@ A policy write runs its tests once, against the snapshot it was prepared on
 (see Policy writes). The `CHANGELOG.md` line from the old graph saying tests
 rerun up to three times was dropped as untrue.
 
+### Unreduced app grants to `*` name every address
+
+An app grant to `*` writes its `CapGrant` with `0.0.0.0/0` and `::/0` in the
+unreduced filter; main (0fde6b0d9) writes tailnet prefixes and approved
+subnets. Per-node reduction makes the served filters identical in all four
+modes; only the unreduced filter, `DebugFilter` and matcher keys differ.
+
+### Policy cache tests replaced by scratch oracles
+
+Main's `TestInvalidateAutogroupSelfCache` and `TestInvalidateGlobalPolicyCache`
+test caches graph does not have. `TestRapidPipelineIncrementalMatchesScratch`
+(`policy/v2`), `TestRapidWorldMatchesScratchWorld` and
+`TestPolicyCachesSurviveStaleView` (`state`) cover the same staleness.
+
 ### Lock order
 
 Outermost first: registration, `policyMu`, `ownersMu`, single-use key,
