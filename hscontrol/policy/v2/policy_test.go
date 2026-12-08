@@ -18,7 +18,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/policy/policyutil"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -5111,6 +5110,85 @@ func TestViaPrepSharesDuplicateGrants(t *testing.T) {
 	}
 }
 
+// TestViaGrantsElectOverTheirUnion holds that via grants steering a viewer
+// to one route elect one router over all their routers, as one grant with
+// the union of their tags (via-grant-v109), and that it fails over to the
+// next router of that union.
+func TestViaGrantsElectOverTheirUnion(t *testing.T) {
+	t.Parallel()
+
+	users := types.Users{{ID: 1, Name: "alice"}}
+	route := mp("10.1.0.0/24")
+
+	router := func(id types.NodeID, tag string) *types.Node {
+		return &types.Node{
+			ID:             id,
+			IPv4:           ap(fmt.Sprintf("100.64.0.%d", id)),
+			Tags:           []string{tag},
+			Hostinfo:       &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}},
+			ApprovedRoutes: []netip.Prefix{route},
+		}
+	}
+
+	both := node("both", "100.64.0.1", "fd7a:115c:a1e0::1", users[0])
+	both.ID = 1
+	onlyB := node("only-b", "100.64.0.4", "fd7a:115c:a1e0::4", users[0])
+	onlyB.ID = 4
+	nodes := types.Nodes{both, router(2, "tag:a"), router(3, "tag:b"), onlyB}
+
+	pol := []byte(`{"tagOwners":{"tag:a":["alice@"],"tag:b":["alice@"]},"grants":[
+		{"src":["100.64.0.1"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]},
+		{"src":["100.64.0.1","100.64.0.4"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:b"]}]}`)
+
+	pm, err := NewPolicyManager(pol, users, nodes.ViewSlice())
+	require.NoError(t, err)
+
+	// online elects the oldest-session router online, else the lowest ID.
+	online := func(up ...types.NodeID) func(views.Slice[types.NodeID], types.NodeID) (types.NodeID, bool) {
+		return func(candidates views.Slice[types.NodeID], _ types.NodeID) (types.NodeID, bool) {
+			for _, id := range up {
+				if candidates.ContainsFunc(func(c types.NodeID) bool { return c == id }) {
+					return id, true
+				}
+			}
+
+			return candidates.At(0), candidates.Len() > 0
+		}
+	}
+
+	servedBy := func(via *ViaRoutes, viewer *types.Node) []types.NodeID {
+		var ids []types.NodeID
+
+		for _, r := range nodes[1:3] {
+			if slices.Contains(via.ForPeer(viewer.View(), r.View()).Include, route) {
+				ids = append(ids, r.ID)
+			}
+		}
+
+		return ids
+	}
+
+	for _, tt := range []struct {
+		name          string
+		up            []types.NodeID
+		both, onlyOfB []types.NodeID
+	}{
+		{name: "a older", up: []types.NodeID{2, 3}, both: []types.NodeID{2}, onlyOfB: []types.NodeID{3}},
+		{name: "b older", up: []types.NodeID{3, 2}, both: []types.NodeID{3}, onlyOfB: []types.NodeID{3}},
+		{name: "a down", up: []types.NodeID{3}, both: []types.NodeID{3}, onlyOfB: []types.NodeID{3}},
+		{name: "b down", up: []types.NodeID{2}, both: []types.NodeID{2}, onlyOfB: []types.NodeID{3}},
+	} {
+		via := pm.ElectViaAfresh(nil, online(tt.up...))
+
+		assert.Equal(t, tt.both, servedBy(via, both), "%s: a viewer of both grants", tt.name)
+		assert.Equal(t, tt.onlyOfB, servedBy(via, onlyB), "%s: a viewer of tag:b's grant", tt.name)
+	}
+
+	// Static inspection names the lowest ID of the union.
+	assert.Contains(t, pm.ViaRoutesForPeer(both.View(), nodes[1].View()).Include, route)
+	assert.Contains(t, pm.ViaRoutesForPeer(both.View(), nodes[2].View()).Exclude, route)
+}
+
 func TestViaRoutesHasOutage(t *testing.T) {
 	users := types.Users{{ID: 1, Name: "alice"}}
 	route := mp("10.1.0.0/24")
@@ -5143,9 +5221,8 @@ func TestViaRoutesHasOutage(t *testing.T) {
 	assert.True(t, binding.HasOutage(none), "an unavailable winner with no available candidate is an outage")
 	assert.False(t, binding.HasOutage(onlyThree), "an available candidate ends the outage")
 
-	orphan := graph.NewMap[viaKey](func(a, b types.NodeID) bool { return a == b }, nil)
-	e := orphan.Edit()
-	e.Set(viaKey{via: "tag:gone", prefix: route}, 2)
+	e := newViaRanks().Edit()
+	e.Set(mp("10.9.0.0/24"), views.SliceOf([]types.NodeID{2}))
 
 	lost := &ViaRoutes{policy: pm, winners: e.Done()}
 	assert.False(t, lost.HasOutage(none), "a winner the policy no longer scopes is not an outage")
@@ -6044,7 +6121,8 @@ func TestViaPrepInternetReachabilityMatchesGrantSemantics(t *testing.T) {
 }
 
 // TestViaDestinationOverlapReference compares steering with the original prefix
-// scan, including result order, per-grant elections and regular-grant overrides.
+// scan, including result order, one election per route over the routers of
+// every via grant steering it, and regular-grant overrides.
 func TestViaDestinationOverlapReference(t *testing.T) {
 	t.Parallel()
 
@@ -6099,14 +6177,35 @@ func TestViaDestinationOverlapReference(t *testing.T) {
 
 					for _, viewer := range nodes {
 						for _, peer := range nodes {
-							primary := func(i int, prefix netip.Prefix) types.NodeID {
-								id, _ := elected.winners.Get(viaKey{pm.viaPrep().via[i], prefix})
-								return id
+							// The first router of the route's order carrying a
+							// via tag of one of the grants.
+							primary := func(grants []int, prefix netip.Prefix) types.NodeID {
+								order, _ := elected.winners.Get(prefix)
+								for _, id := range order.All() {
+									router := nodes[slices.IndexFunc(nodes, func(n *types.Node) bool { return n.ID == id })]
+									for _, g := range grants {
+										if slices.ContainsFunc(pm.viaPrep().grants[g].Via, func(t Tag) bool { return router.HasTag(string(t)) }) &&
+											slices.Contains(router.View().SubnetRoutes(), prefix) {
+											return id
+										}
+									}
+								}
+
+								return 0
 							}
 							want := viaRoutesForPeerReference(pm, viewer.View(), peer.View(), primary)
 							require.Equal(t, want, elected.ForPeer(viewer.View(), peer.View()), "winner=%d viewer=%d peer=%d", winner, viewer.ID, peer.ID)
 
-							static := func(i int, prefix netip.Prefix) types.NodeID { return pm.viaPrep().primary[i][prefix] }
+							static := func(grants []int, prefix netip.Prefix) types.NodeID {
+								var id types.NodeID
+								for _, g := range grants {
+									if p := pm.viaPrep().primary[g][prefix]; p != 0 && (id == 0 || p < id) {
+										id = p
+									}
+								}
+
+								return id
+							}
 							require.Equal(t, viaRoutesForPeerReference(pm, viewer.View(), peer.View(), static), pm.ViaRoutesForPeer(viewer.View(), peer.View()))
 						}
 					}
@@ -6120,7 +6219,7 @@ func TestViaDestinationOverlapReference(t *testing.T) {
 // reference; it must not use destination indexes added to the renderer.
 //
 //nolint:gocyclo // preserve the original branch structure for differential testing
-func viaRoutesForPeerReference(pm *PolicyManager, viewer, peer types.NodeView, primary func(int, netip.Prefix) types.NodeID) types.ViaRouteResult {
+func viaRoutesForPeerReference(pm *PolicyManager, viewer, peer types.NodeView, primary func([]int, netip.Prefix) types.NodeID) types.ViaRouteResult {
 	var result types.ViaRouteResult
 
 	prep := pm.viaPrep()
@@ -6141,6 +6240,14 @@ func viaRoutesForPeerReference(pm *PolicyManager, viewer, peer types.NodeView, p
 			slices.ContainsFunc(viewerSubnets, prep.srcs[i].OverlapsPrefix))
 	}
 	resolvedDstPrefixes, grantHasAutoGroupInternet := prep.dsts, prep.internet
+
+	// Per route, in first-steered order: the via grants steering it and
+	// whether the peer carries a tag of one of them.
+	var (
+		steered []netip.Prefix
+		steers  = map[netip.Prefix][]int{}
+		tagged  = map[netip.Prefix]bool{}
+	)
 
 	for i, grant := range grants {
 		if !grant.HasVia() {
@@ -6182,16 +6289,25 @@ func viaRoutesForPeerReference(pm *PolicyManager, viewer, peer types.NodeView, p
 		}
 
 		for _, prefix := range matchedPrefixes {
-			include := peerHasVia
-			if include && !tsaddr.IsExitRoute(prefix) {
-				include = peer.ID() == primary(i, prefix)
+			if _, ok := steers[prefix]; !ok {
+				steered = append(steered, prefix)
 			}
 
-			if include {
-				result.Include = append(result.Include, prefix)
-			} else {
-				result.Exclude = append(result.Exclude, prefix)
-			}
+			steers[prefix] = append(steers[prefix], i)
+			tagged[prefix] = tagged[prefix] || peerHasVia
+		}
+	}
+
+	for _, prefix := range steered {
+		include := tagged[prefix]
+		if include && !tsaddr.IsExitRoute(prefix) {
+			include = peer.ID() == primary(steers[prefix], prefix)
+		}
+
+		if include {
+			result.Include = append(result.Include, prefix)
+		} else {
+			result.Exclude = append(result.Exclude, prefix)
 		}
 	}
 

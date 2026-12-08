@@ -2711,11 +2711,12 @@ func (s Sides) approvedOverlaps(route netip.Prefix) bool {
 }
 
 // ViaPlan is via as the templates and membership decide it: each via
-// grant's elections — the scopes, the routers carrying one of its tags
-// that serve a route overlapping its destinations — and the via grants'
-// destinations as prefixes. [UpdateViaPlans] keeps it by identity while
-// its content stays, so an election comparing it by identity sees every
-// move of candidates, whatever the compile does.
+// grant's scopes — the routers carrying one of its tags that serve a
+// route overlapping its destinations, which every grant steering a route
+// elects from together — and the via grants' destinations as prefixes.
+// [UpdateViaPlans] keeps it by identity while its content stays, so an
+// election comparing it by identity sees every move of candidates,
+// whatever the compile does.
 type ViaPlan struct {
 	plan   *sidePlan
 	scopes map[netip.Prefix][]viaScope
@@ -2858,9 +2859,7 @@ func (v *ViaPlan) sameContent(o *ViaPlan) bool {
 
 	for p, scopes := range v.scopes {
 		other, ok := o.scopes[p]
-		if !ok || !slices.EqualFunc(scopes, other, func(a, b viaScope) bool {
-			return a.via == b.via && sameNodeIDSlice(a.candidates, b.candidates)
-		}) {
+		if !ok || !sameViaScopes(scopes, other) {
 			return false
 		}
 	}
@@ -2868,24 +2867,20 @@ func (v *ViaPlan) sameContent(o *ViaPlan) bool {
 	return true
 }
 
-// candidates returns the scope of key's candidates.
-func (v *ViaPlan) candidates(k viaKey) (views.Slice[types.NodeID], bool) {
-	for _, scope := range v.scopes[k.prefix] {
-		if scope.via == k.via {
-			return scope.candidates, true
-		}
+// keyOf accepts the via keys of the steer grants at the given indexes.
+func (v *ViaPlan) keyOf(grants []int) func(string) bool {
+	return func(key string) bool {
+		return slices.ContainsFunc(grants, func(g int) bool { return v.plan.steer[g].key == key })
 	}
-
-	return views.Slice[types.NodeID]{}, false
 }
 
 // Steer returns the via steering of peer's routes for viewer, as
 // [PolicyManager.ViaRoutesForPeer] decides it, reading the viewer's side
 // set where the compile tests its addresses against the grants' sources;
-// primary names the router elected for a grant's key and route, zero for
-// none. UsePrimary follows Include's order, not the compile's: its readers
-// ask whether it holds a route.
-func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(key string, prefix netip.Prefix) types.NodeID) types.ViaRouteResult {
+// primary names the router elected for a route among the routers of the
+// steer grants it indexes, zero for none. UsePrimary follows Include's
+// order, not the compile's: its readers ask whether it holds a route.
+func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(grants []int, prefix netip.Prefix) types.NodeID) types.ViaRouteResult {
 	var result types.ViaRouteResult
 
 	if v == nil || !v.plan.hasVia || viewer.ID() == peer.ID() {
@@ -2902,6 +2897,8 @@ func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(key s
 
 	peerRoles, _ := s.roles.Of(peer.ID())
 	peerRoutes := peer.SubnetRoutes()
+
+	var steered []steeredRoute
 
 	for i, st := range steer {
 		if !st.via || !matches(i) {
@@ -2935,11 +2932,24 @@ func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(key s
 		tagged := slices.ContainsFunc(st.tags, func(t SelectorID) bool { return peerRoles.Has(SelectorRole(t)) })
 
 		for _, r := range routes {
-			if tagged && (tsaddr.IsExitRoute(r) || primary(st.key, r) == peer.ID()) {
-				result.Include = append(result.Include, r)
-			} else {
-				result.Exclude = append(result.Exclude, r)
+			j := slices.IndexFunc(steered, func(sr steeredRoute) bool { return sr.prefix == r })
+			if j < 0 {
+				j = len(steered)
+				steered = append(steered, steeredRoute{prefix: r})
 			}
+
+			steered[j].grants = append(steered[j].grants, i)
+			steered[j].tagged = steered[j].tagged || tagged
+		}
+	}
+
+	// The via grants steering a route elect one router for it among all
+	// their routers (via-grant-v109).
+	for _, r := range steered {
+		if r.tagged && (tsaddr.IsExitRoute(r.prefix) || primary(r.grants, r.prefix) == peer.ID()) {
+			result.Include = append(result.Include, r.prefix)
+		} else {
+			result.Exclude = append(result.Exclude, r.prefix)
 		}
 	}
 
@@ -2983,94 +2993,98 @@ func (st *steerGrant) regular(s Sides, result *types.ViaRouteResult) {
 	}
 }
 
-// StaticPrimary is the router policy inspection names for a scope: the
-// lowest candidate ID.
-func (v *ViaPlan) StaticPrimary(key string, prefix netip.Prefix) types.NodeID {
-	ids, ok := v.candidates(viaKey{key, prefix})
-	if !ok || ids.Len() == 0 {
-		return 0
+// StaticPrimary is the router policy inspection names for a route steered
+// by the steer grants at the given indexes: the lowest-ID router among theirs.
+func (v *ViaPlan) StaticPrimary(grants []int, prefix netip.Prefix) types.NodeID {
+	key := v.keyOf(grants)
+
+	var id types.NodeID
+
+	for _, scope := range v.scopes[prefix] {
+		if key(scope.via) && (id == 0 || scope.candidates.At(0) < id) {
+			id = scope.candidates.At(0)
+		}
 	}
-
-	return ids.At(0)
-}
-
-// ViaWinners are the elections of a via plan: the winner of each scope.
-type ViaWinners struct {
-	plan    *ViaPlan
-	winners *graph.Map[viaKey, types.NodeID]
-}
-
-// Primary returns the winner of key's scope for prefix, zero for none.
-func (w *ViaWinners) Primary(key string, prefix netip.Prefix) types.NodeID {
-	if w == nil {
-		return 0
-	}
-
-	id, _ := w.winners.Get(viaKey{key, prefix})
 
 	return id
 }
 
-// ElectVia elects plan's scopes from previous: only touched prefixes while
-// the plan is the one previous was elected from; otherwise every scope
-// whose prefix is touched or whose candidates moved, and the winners of
-// scopes the plan dropped go. elect is as in [PolicyManager.ElectViaAfresh].
+// ViaWinners are the elections of a via plan: the winners of each route's
+// scopes in election order.
+type ViaWinners struct {
+	plan    *ViaPlan
+	winners *viaRanks
+}
+
+// Order returns the winners of prefix's scopes in election order, empty
+// for none.
+func (w *ViaWinners) Order(prefix netip.Prefix) []types.NodeID {
+	if w == nil {
+		return nil
+	}
+
+	order, _ := w.winners.Get(prefix)
+
+	return order.AsSlice()
+}
+
+// ElectVia elects plan's routes from previous: only touched prefixes while
+// the plan is the one previous was elected from; otherwise every route
+// that is touched or whose candidates moved, and the orders of routes the
+// plan dropped go. elect is as in [PolicyManager.ElectViaAfresh].
 func ElectVia(previous *ViaWinners, plan *ViaPlan, touched map[netip.Prefix]struct{}, elect func(views.Slice[types.NodeID], types.NodeID) (types.NodeID, bool)) *ViaWinners {
-	var winners *graph.Map[viaKey, types.NodeID]
+	var winners *viaRanks
 	if previous != nil {
 		winners = previous.winners
 	}
 
 	if winners == nil {
-		winners = graph.NewMap[viaKey](func(a, b types.NodeID) bool { return a == b }, nil)
+		winners = newViaRanks()
 	}
 
 	e := winners.Edit()
 
-	electScope := func(k viaKey, candidates views.Slice[types.NodeID]) {
-		incumbent, _ := e.Get(k)
-		if id, ok := elect(candidates, incumbent); ok {
-			e.Set(k, id)
+	electRoute := func(p netip.Prefix, scopes []viaScope) {
+		incumbent, _ := e.Get(p)
+		if order := electViaOrder(scopes, incumbent, elect); order.Len() > 0 {
+			e.Set(p, order)
 		} else {
-			e.Delete(k)
+			e.Delete(p)
 		}
 	}
 
 	switch {
 	case previous != nil && previous.plan == plan:
 		for p := range touched {
-			for _, scope := range plan.scopes[p] {
-				electScope(viaKey{scope.via, p}, scope.candidates)
+			if scopes, ok := plan.scopes[p]; ok {
+				electRoute(p, scopes)
 			}
 		}
 	default:
-		seen := map[viaKey]struct{}{}
-
 		for p, scopes := range plan.scopes {
-			for _, scope := range scopes {
-				k := viaKey{scope.via, p}
-				seen[k] = struct{}{}
-
-				if previous != nil && previous.plan != nil {
-					if _, ok := touched[p]; !ok {
-						if old, had := previous.plan.candidates(k); had && sameNodeIDSlice(old, scope.candidates) {
-							continue
-						}
-					}
+			if previous != nil && previous.plan != nil {
+				if _, ok := touched[p]; !ok && sameViaScopes(previous.plan.scopes[p], scopes) {
+					continue
 				}
-
-				electScope(k, scope.candidates)
 			}
+
+			electRoute(p, scopes)
 		}
 
-		for k := range winners.All() {
-			if _, ok := seen[k]; !ok {
-				e.Delete(k)
+		for p := range winners.All() {
+			if _, ok := plan.scopes[p]; !ok {
+				e.Delete(p)
 			}
 		}
 	}
 
 	return &ViaWinners{plan: plan, winners: e.Done()}
+}
+
+func sameViaScopes(a, b []viaScope) bool {
+	return slices.EqualFunc(a, b, func(a, b viaScope) bool {
+		return a.via == b.via && sameNodeIDSlice(a.candidates, b.candidates)
+	})
 }
 
 // ElectViaPlan is [ElectVia] over previous's winners, bound to plan and
@@ -3085,7 +3099,7 @@ func ElectViaPlan(
 ) (*ViaRoutes, bool) {
 	var (
 		prev *ViaWinners
-		was  *graph.Map[viaKey, types.NodeID]
+		was  *viaRanks
 	)
 
 	if previous != nil {
@@ -3124,9 +3138,9 @@ func (v *ViaRoutes) Plan() *ViaPlan {
 	return v.plan
 }
 
-// Elects reports whether r holds exactly the winners elect gives v's
-// scopes, each seeded with r's own winner. It allocates nothing while they
-// agree, so an audit can run it at every election.
+// Elects reports whether r holds exactly the orders elect gives v's
+// routes, each seeded with r's own. It allocates one pool per call, not
+// per route, so an audit can run it at every election.
 func (v *ViaPlan) Elects(r *ViaRoutes, elect func(views.Slice[types.NodeID], types.NodeID) (types.NodeID, bool)) bool {
 	return electsScopes(v.scopes, r, elect)
 }
@@ -3147,31 +3161,34 @@ func electsScopes(
 	r *ViaRoutes,
 	elect func(views.Slice[types.NodeID], types.NodeID) (types.NodeID, bool),
 ) bool {
-	var winners *graph.Map[viaKey, types.NodeID]
+	var winners *viaRanks
 	if r != nil {
 		winners = r.winners
 	}
 
-	for p, ss := range scopes {
-		for _, scope := range ss {
-			k := viaKey{scope.via, p}
-			incumbent, had := winners.Get(k)
+	// One pool, reused, keeps an agreeing check from allocating per route.
+	var pool []types.NodeID
 
-			id, ok := elect(scope.candidates, incumbent)
-			if ok != had || ok && id != incumbent {
-				return false
-			}
+	for p, ss := range scopes {
+		order, _ := winners.Get(p)
+		pool = viaPool(pool[:0], ss)
+
+		i, same := 0, true
+
+		viaOrder(ss, pool, order, elect, func(id types.NodeID) bool {
+			same = i < order.Len() && order.At(i) == id
+			i++
+
+			return same
+		})
+
+		if !same || i != order.Len() {
+			return false
 		}
 	}
 
-	for k := range winners.All() {
-		scoped := false
-
-		for _, s := range scopes[k.prefix] {
-			scoped = scoped || s.via == k.via
-		}
-
-		if !scoped {
+	for p := range winners.All() {
+		if _, ok := scopes[p]; !ok {
 			return false
 		}
 	}
@@ -3181,7 +3198,7 @@ func electsScopes(
 
 // SameWinners reports whether w and r elected the same winners.
 func (w *ViaWinners) SameWinners(r *ViaRoutes) bool {
-	var a, b *graph.Map[viaKey, types.NodeID]
+	var a, b *viaRanks
 	if w != nil {
 		a = w.winners
 	}
