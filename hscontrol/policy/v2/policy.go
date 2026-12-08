@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math/bits"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -2294,10 +2295,14 @@ func (v *ViaRoutes) ForPeer(viewer, peer types.NodeView) types.ViaRouteResult {
 			v.sides,
 			viewer,
 			peer,
-			func(grants []int, prefix netip.Prefix) types.NodeID {
+			func(grants grantSet, prefix netip.Prefix) types.NodeID {
 				order, _ := v.winners.Get(prefix)
 
-				return viaPrimary(order, v.plan.scopes[prefix], v.plan.keyOf(grants))
+				return viaPrimary(
+					order,
+					v.plan.scopes[prefix],
+					func(key string) bool { return v.plan.keyed(&grants, key) },
+				)
 			},
 		)
 	}
@@ -2312,14 +2317,11 @@ func (v *ViaRoutes) ForPeer(viewer, peer types.NodeView) types.ViaRouteResult {
 	return v.policy.viaRoutesForPeer(
 		viewer,
 		peer,
-		func(grants []int, prefix netip.Prefix) types.NodeID {
+		func(grants grantSet, prefix netip.Prefix) types.NodeID {
 			order, _ := v.winners.Get(prefix)
 
 			return viaPrimary(order, prep.scopes[prefix], func(key string) bool {
-				return slices.ContainsFunc(
-					grants,
-					func(g int) bool { return prep.via[g] == key },
-				)
+				return grants.any(func(g int) bool { return prep.via[g] == key })
 			})
 		},
 	)
@@ -2428,16 +2430,18 @@ func (pm *PolicyManager) ViaRoutesForPeer(
 	return pm.viaRoutesForPeer(
 		viewer,
 		peer,
-		func(grants []int, prefix netip.Prefix) types.NodeID {
+		func(grants grantSet, prefix netip.Prefix) types.NodeID {
 			// The lowest-ID router of the grants' routers; zero when none
 			// advertises the prefix, so nothing routes through the peer.
 			var id types.NodeID
 
-			for _, g := range grants {
+			grants.any(func(g int) bool {
 				if p := prep.primary[g][prefix]; p != 0 && (id == 0 || p < id) {
 					id = p
 				}
-			}
+
+				return false
+			})
 
 			return id
 		},
@@ -2448,14 +2452,53 @@ func (pm *PolicyManager) ViaRoutesForPeer(
 // those grants, and whether the peer carries one of their tags.
 type steeredRoute struct {
 	prefix netip.Prefix
-	grants []int
+	grants grantSet
 	tagged bool
+}
+
+// grantSet is a set of grant indexes as a bitset. The first 128 live
+// inline, so steering a route through them allocates nothing per render.
+type grantSet struct {
+	low  [2]uint64
+	high []uint64
+}
+
+func (s *grantSet) add(i int) {
+	w, bit := i/64, uint64(1)<<(i%64)
+	if w < len(s.low) {
+		s.low[w] |= bit
+		return
+	}
+
+	w -= len(s.low)
+	if w >= len(s.high) {
+		s.high = append(s.high, make([]uint64, w+1-len(s.high))...)
+	}
+
+	s.high[w] |= bit
+}
+
+// any reports whether f holds for an index in s, asking in ascending order.
+func (s *grantSet) any(f func(int) bool) bool {
+	return anyBit(s.low[:], 0, f) || anyBit(s.high, len(s.low), f)
+}
+
+func anyBit(words []uint64, first int, f func(int) bool) bool {
+	for w, word := range words {
+		for ; word != 0; word &= word - 1 {
+			if f((first+w)*64 + bits.TrailingZeros64(word)) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 //nolint:gocyclo // via-grant election followed by regular-grant overlap
 func (pm *PolicyManager) viaRoutesForPeer(
 	viewer, peer types.NodeView,
-	primary func([]int, netip.Prefix) types.NodeID,
+	primary func(grantSet, netip.Prefix) types.NodeID,
 ) types.ViaRouteResult {
 	var result types.ViaRouteResult
 
@@ -2548,7 +2591,7 @@ func (pm *PolicyManager) viaRoutesForPeer(
 				routes = append(routes, steeredRoute{prefix: prefix})
 			}
 
-			routes[j].grants = append(routes[j].grants, i)
+			routes[j].grants.add(i)
 			routes[j].tagged = routes[j].tagged || peerHasVia
 		}
 	}
