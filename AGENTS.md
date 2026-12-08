@@ -16,7 +16,7 @@ make fmt                     # format Go, docs, Nix and config files
 make lint                    # golangci-lint
 make generate                # go generate ./... + API clients in gen/
 go test ./hscontrol/state -run 'TestName$'
-nix build -L .#checks.x86_64-linux.gorace   # CI race check
+nix build -L .#checks.x86_64-linux.gorace   # CI race check (gorace-mapper: the mapper)
 
 go run ./cmd/hi doctor       # integration tests: read cmd/hi/README.md first
 go run ./cmd/hi run "TestName"

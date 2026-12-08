@@ -222,9 +222,10 @@
           );
 
           # -race needs cgo; release build and dev shell stay CGO-free.
-          # Test hscontrol, cmdline (the parser, the command library, the table,
-          # the durations), the v0 client and the CLI recursively; servertest
-          # runs in its own workflow, without -race.
+          # Test hscontrol but the mapper (gorace-mapper), cmdline (the parser,
+          # the command library, the table, the durations), the v0 client and
+          # the CLI recursively; servertest runs in its own workflow, without
+          # -race.
           gorace = kn.goTest (
             common
             // {
@@ -239,7 +240,24 @@
               ];
               goSkip = [ "TestPostgres" ];
               testPackages = "./hscontrol/... ./cmdline/... ./client/... ./cmd/headscale/cli/...";
-              testExclude = [ "/hscontrol/servertest" ];
+              testExclude = [
+                "/hscontrol/servertest"
+                "/hscontrol/mapper"
+              ];
+            }
+          );
+
+          # The mapper suite alone runs about as long under -race as the rest
+          # of gorace together; its own check keeps both under the job limit.
+          gorace-mapper = kn.goTest (
+            common
+            // {
+              name = "headscale-gorace-mapper";
+              goRace = true;
+              testEnv = "export CGO_ENABLED=1";
+              testFlags = [ "-timeout=60m" ];
+              goSkip = [ "TestPostgres" ];
+              testPackages = "./hscontrol/mapper/...";
             }
           );
 
