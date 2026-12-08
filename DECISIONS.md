@@ -96,6 +96,12 @@ was deleted, changes nothing and answers `NodeKeyExpired`, as when no node
 holds the key. Main logs out the new registration. Upstream:
 juanfont/headscale#3823 (`TestDelayedLogoutKeepsReregisteredNode`).
 
+### No policy test reruns
+
+A policy write runs its tests once, against the snapshot it was prepared on
+(see Policy writes). The `CHANGELOG.md` line from the old graph saying tests
+rerun up to three times was dropped as untrue.
+
 ### Lock order
 
 Outermost first: registration, `policyMu`, `ownersMu`, single-use key,
