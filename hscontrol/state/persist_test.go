@@ -88,6 +88,8 @@ func persistTestConfig(dbPath string) *types.Config {
 			Type: types.DatabaseSqlite,
 			Sqlite: types.SqliteConfig{
 				Path: dbPath,
+				// WAL as in production: a commit then needs no fsync.
+				WriteAheadLog: true,
 			},
 		},
 		Prefixes: types.PrefixesConfig{
