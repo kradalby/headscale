@@ -46,6 +46,8 @@ const worldSteps = 10
 func TestRapidGeneratedWorldsStart(t *testing.T) {
 	t.Parallel()
 
+	requireAuditClean(t)
+
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
 
@@ -526,6 +528,8 @@ func readsOf(st policymodel.Step, w policymodel.World) []types.NodeID {
 // inherits nothing; for stamps, the reference, which shares nothing with
 // the world (it sees which set the stamp cell reads).
 func TestRapidWorldMatchesScratchWorld(t *testing.T) {
+	requireAuditClean(t)
+
 	var shapes shapeTally
 
 	audits := watchAudits(t)
@@ -688,6 +692,18 @@ func (a *auditLines) Write(p []byte) (int, error) {
 	}
 
 	return os.Stderr.Write(p)
+}
+
+// requireAuditClean fails t if the policy audit, when on, disagreed with
+// anything served during t.
+func requireAuditClean(t *testing.T) {
+	t.Helper()
+
+	failures := PolicyAuditFailures()
+
+	t.Cleanup(func() {
+		require.Equal(t, failures, PolicyAuditFailures(), "policy audit failures")
+	})
 }
 
 // watchAudits collects the audit lines for the rest of t; nil, collecting
@@ -1005,6 +1021,8 @@ func filtersNameAll(a, c *Snapshot) bool {
 // Since's deltas miss, not what the cells serve. Under the policy audit,
 // no audit may log anything.
 func TestRapidSinceSoundOverAnyPair(t *testing.T) {
+	requireAuditClean(t)
+
 	var shapes shapeTally
 
 	counts := tally{}
@@ -1341,6 +1359,7 @@ func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
 // takes an expired router out of its elections.
 func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
+	requireAuditClean(t)
 
 	prefixes := []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/24"),
