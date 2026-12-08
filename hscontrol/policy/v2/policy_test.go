@@ -4566,7 +4566,9 @@ var nodeCapMapsBenchmarkSink map[types.NodeID]tailcfg.NodeCapMap
 
 // Each call constructs a fresh outer snapshot; there is no retained selector index.
 // Direct method calls keep interface adapters out of this isolated measurement.
-func BenchmarkNodeCapMapsSelection(b *testing.B) {
+// Named apart from upstream's BenchmarkNodeCapMapsSelection, which times
+// PolicyManager.NodeCapMapsForPeers: benchstat pairs results by name.
+func BenchmarkNodeCapMapsPeerSubset(b *testing.B) {
 	previousLevel := zerolog.GlobalLevel()
 
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)
@@ -4608,7 +4610,10 @@ func BenchmarkNodeCapMapsSelection(b *testing.B) {
 	}
 }
 
-func BenchmarkNodeCapMapsConstruction(b *testing.B) {
+// BenchmarkNodeCapMapsFromPolicy is named apart from upstream's
+// BenchmarkNodeCapMapsConstruction for the reason given at
+// [BenchmarkNodeCapMapsPeerSubset].
+func BenchmarkNodeCapMapsFromPolicy(b *testing.B) {
 	previousLevel := zerolog.GlobalLevel()
 
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)
