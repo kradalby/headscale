@@ -1,0 +1,50 @@
+name: Policy Modes
+
+on:
+  schedule:
+    # Off-peak (UTC), away from soak.yml and pbt-soak.yml.
+    - cron: "10 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: policy-modes
+  cancel-in-progress: false
+
+# Every other job runs both policy options on, or both off; here each is
+# flipped alone, under the race detector, over the packages that read them.
+# See `make test-options`.
+defaults:
+  run:
+    shell: nix develop --fallback --command bash -e {0}
+
+permissions:
+  contents: read
+
+jobs:
+  mixed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - capability_sources: "false"
+            filter_chunks: "true"
+          - capability_sources: "true"
+            filter_chunks: "false"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: NixOS/nix-installer-action@v1.0.0
+      - uses: Mic92/hestia@v3.1.0
+
+      - name: capability_sources=${{ matrix.capability_sources }} filter_chunks=${{ matrix.filter_chunks }}
+        env:
+          CAPABILITY_SOURCES: ${{ matrix.capability_sources }}
+          FILTER_CHUNKS: ${{ matrix.filter_chunks }}
+        run: >-
+          make test-options
+          CAPABILITY_SOURCES="$CAPABILITY_SOURCES"
+          FILTER_CHUNKS="$FILTER_CHUNKS"
+          TEST_PACKAGES="./hscontrol/policy/... ./hscontrol/state/... ./hscontrol/mapper/... ./hscontrol/servertest/..."
