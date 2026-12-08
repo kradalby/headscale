@@ -79,9 +79,10 @@ var defaultUsers = []User{
 }
 
 // userNames and userEmails are what users are named and renamed. Users
-// created through the API have names no other such user has; OIDC users
-// take theirs from the identity provider, and may share one, which makes
-// a token naming it ambiguous: it names nobody.
+// created through the API have names no other such user has, though an
+// OIDC user may hold one too; OIDC users take theirs from the identity
+// provider. A shared name makes a token naming it ambiguous: it names
+// nobody.
 var (
 	userNames  = []string{"erin", "alice", "bob", "carol", "dave"}
 	userEmails = []string{

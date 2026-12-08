@@ -539,7 +539,7 @@ var Required = append([]Shape{
 	},
 	{
 		Name: "shared-user-name",
-		Why:  "two users with one name, which only OIDC allows",
+		Why:  "two users with one name, at most one of them an API user",
 		Min:  0.1,
 		World: func(v *View) bool {
 			for i, u := range v.users {
