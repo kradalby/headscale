@@ -6442,7 +6442,7 @@ func TestPreparedPolicyAgainstChangedUsers(t *testing.T) {
 
 	require.ErrorIs(t, p.ValidateUsers(users), ErrMultipleUsersFound)
 
-	restored, err := NewPolicyManagerFromPrepared(nil, initial.PolicyInForce(), users, nodes)
+	restored, err := NewPolicyManagerFromPrepared(nil, &PreparedPolicy{pol: initial.pol, src: initial.src}, users, nodes)
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice@"}, restored.AmbiguousUsers())
 	require.False(t, restored.UserCanHaveTag(users[0].View(), "tag:server"))

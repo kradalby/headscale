@@ -57,7 +57,6 @@ type PolicyManager interface {
 	// every map render reads it.
 	NodeCapMaps() map[types.NodeID]tailcfg.NodeCapMap
 
-	PolicyInForce() *policyv2.PreparedPolicy
 	PolicyTags() []string
 	UndefinedTag(tags []string) (string, bool)
 	TagsOwnedByTags(ownerTags []string) []string
