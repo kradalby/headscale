@@ -4543,8 +4543,11 @@ func TestStreamViaIndependentGrants(t *testing.T) {
 		want     [2]bool
 	}{
 		{name: "empty", tags: [2][]string{{"tag:a"}, nil}, want: [2]bool{true, false}},
-		{name: "offline", tags: [2][]string{{"tag:a"}, {"tag:b"}}, offlineB: true, want: [2]bool{true, true}},
-		{name: "disjoint", tags: [2][]string{{"tag:a"}, {"tag:b"}}, want: [2]bool{true, true}},
+		// Grants with different tags steering one route share one election
+		// over their routers, as SaaS does (via-grant-v109): one router
+		// serves the viewer, never one per grant.
+		{name: "offline", tags: [2][]string{{"tag:a"}, {"tag:b"}}, offlineB: true, want: [2]bool{true, false}},
+		{name: "disjoint", tags: [2][]string{{"tag:a"}, {"tag:b"}}, want: [2]bool{true, false}},
 		{name: "overlap", tags: [2][]string{{"tag:a", "tag:b"}, {"tag:b"}}, want: [2]bool{true, false}},
 	} {
 		for _, reverse := range []bool{false, true} {
