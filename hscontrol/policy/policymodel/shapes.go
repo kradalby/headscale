@@ -561,6 +561,7 @@ var Required = append([]Shape{
 			return false
 		})
 	}},
+	{Name: "via-grants-of-one-route", Why: "via grants of different tags electing one route's router over their union", Min: 0.006, World: viaGrantsOfOneRoute},
 	{Name: "via-router-among-sources", Why: "a via router that is also a source", Min: 0.015, World: func(v *View) bool {
 		return v.anyRule(func(r Rule, _ bool) bool {
 			for _, tag := range r.Via {
@@ -876,6 +877,44 @@ func flipMoveFlipBack(vs []*View, steps []Step) bool {
 				return true
 			case read:
 				stage = 0
+			}
+		}
+	}
+
+	return false
+}
+
+// viaGrantsOfOneRoute reports whether a node is a source of two via grants
+// with different tags steering one route that a router of one of them
+// serves without the other's tags: its election over their union differs
+// from the other grant's alone.
+func viaGrantsOfOneRoute(v *View) bool {
+	grants := v.World.Policy.Grants
+
+	steers := func(r Rule, route int) bool {
+		return slices.ContainsFunc(r.Dst, func(d Dest) bool {
+			return (d.Sel.Kind == SelPrefix || d.Sel.Kind == SelHost) && v.selPrefix(d.Sel).Overlaps(Prefixes[route])
+		})
+	}
+
+	for i, a := range grants {
+		for _, b := range grants[i+1:] {
+			if len(a.Via) == 0 || len(b.Via) == 0 || slices.Equal(a.Via, b.Via) {
+				continue
+			}
+
+			if !slices.ContainsFunc(v.MembersOf(a.Src...), func(n Node) bool {
+				return slices.ContainsFunc(v.MembersOf(b.Src...), func(m Node) bool { return m.ID == n.ID })
+			}) {
+				continue
+			}
+
+			for route := range exit4 {
+				if steers(a, route) && steers(b, route) &&
+					slices.ContainsFunc(v.routersOf(route, a.Via), func(n Node) bool { return !carries(n, b.Via) }) &&
+					len(v.routersOf(route, b.Via)) > 0 {
+					return true
+				}
 			}
 		}
 	}
