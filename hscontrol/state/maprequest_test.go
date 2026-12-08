@@ -66,6 +66,9 @@ func TestMapRequestChecksNodeKeyInsideWriter(t *testing.T) {
 
 	expected := node.AsStruct()
 	expected.NodeKey = newKey
+	// The key change, a write to an offline node, freezes what peers render.
+	since, _ := expected.PeerLastSeen()
+	expected.OfflineSince = &since
 	live, ok := s.GetNodeByID(id)
 	require.True(t, ok)
 	assert.Equal(t, expected, live.AsStruct())
