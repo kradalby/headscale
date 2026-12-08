@@ -48,11 +48,12 @@ func (r *Ref) Primary(q netip.Prefix) (types.NodeID, bool) {
 	return r.elections.primary(r.routersOf(q), q)
 }
 
-// ViaPrimary is the router the election of a via grant with tags gives
-// subnet route q: among routers carrying one of tags that serve q, the
-// session ordering's choice, and with none available the lowest ID,
-// "independently of the previous winner". Grants with the same tags share
-// one election per route.
+// ViaPrimary is the router the via election gives subnet route q for a
+// viewer whose via grants steering q carry tags: among routers carrying
+// one of tags that serve q, the session ordering's choice, and with none
+// available the lowest ID, "independently of the previous winner". The
+// grants elect together, as one grant with the union of their tags
+// (via-grant-v109).
 func (r *Ref) ViaPrimary(tags []string, q netip.Prefix) (types.NodeID, bool) {
 	candidates := slices.DeleteFunc(r.routersOf(q), func(n RefNode) bool { return !n.hasTag(tags) })
 
@@ -96,10 +97,9 @@ func (r *Ref) viaRules(v RefNode, q netip.Prefix) []refRule {
 //     the other family's: never;
 //   - a subnet route a via grant steers ([Ref.Steered]) that no rule
 //     without via gives: only from the router its election picks
-//     ([Ref.ViaPrimary]), when every such grant carries the same via tags
-//     ("an overlapping grant without via uses the ordinary tailnet-wide
-//     election instead" and grants with other tags combine elections,
-//     which this does not follow: unjudged);
+//     ([Ref.ViaPrimary]) over the via tags of every such grant ("an
+//     overlapping grant without via uses the ordinary tailnet-wide
+//     election instead": unjudged);
 //   - an exit route a via grant steers: only from an exit node carrying a
 //     via tag of such a grant, or from any where a rule without via lets
 //     viewer reach the internet ("A user who matches several via grants
@@ -148,11 +148,13 @@ func (r *Ref) ServedRoutes(viewer, peer types.NodeID) ([]netip.Prefix, []netip.P
 			if slices.ContainsFunc(via, func(rl refRule) bool { return p.hasTag(rl.via) }) || r.internetWithoutVia(v) {
 				want = append(want, q)
 			}
-		case has || !sameVia(via):
+		case has:
 			unjudged = append(unjudged, q)
 		default:
-			if id, _ := r.ViaPrimary(via[0].via, q); p.hasTag(via[0].via) && id == peer {
-				want = append(want, q)
+			if tags := viaTags(via); p.hasTag(tags) {
+				if id, _ := r.ViaPrimary(tags, q); id == peer {
+					want = append(want, q)
+				}
 			}
 		}
 	}
@@ -171,11 +173,16 @@ func (r *Ref) internetWithoutVia(v RefNode) bool {
 	})
 }
 
-// sameVia reports whether rules all carry one set of via tags.
-func sameVia(rules []refRule) bool {
-	set := func(rl refRule) []string { return slices.Compact(slices.Sorted(slices.Values(rl.via))) }
+// viaTags is the union of the via tags of rules.
+func viaTags(rules []refRule) []string {
+	var tags []string
+	for _, rl := range rules {
+		tags = append(tags, rl.via...)
+	}
 
-	return !slices.ContainsFunc(rules[1:], func(rl refRule) bool { return !slices.Equal(set(rl), set(rules[0])) })
+	slices.Sort(tags)
+
+	return slices.Compact(tags)
 }
 
 // ContestedServedRoutes reports whether headscale's reading gives viewer
