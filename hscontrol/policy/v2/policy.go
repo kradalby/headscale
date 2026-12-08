@@ -1266,15 +1266,28 @@ func (pm *PolicyManager) unreducedRules(node types.NodeView) []tailcfg.FilterRul
 		rules = append(rules, cg.rules...)
 		keys = append(keys, cg.ruleKeys...)
 
-		own := pm.grantRulesFor(i, node)
-		if routes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes()); cg.self != nil && len(routes) > 0 {
-			own = nil
-			for _, uid := range selfUsers(node, routes, pm.userNodeIdx) {
-				own = append(own, pm.selfFor(i, uid).rules...)
+		if cg.self != nil {
+			// Self rules carry their keys; keying them again costs every
+			// node its user's whole device list.
+			var uids []uint
+			if routes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes()); len(routes) > 0 {
+				uids = selfUsers(node, routes, pm.userNodeIdx)
+			} else if nodeHasUserIdentity(node) {
+				uids = []uint{node.User().ID()}
 			}
+
+			for _, uid := range uids {
+				r := pm.selfFor(i, uid)
+				rules = append(rules, r.rules...)
+				keys = append(keys, r.keys...)
+			}
+
+			continue
 		}
 
+		own := pm.grantRulesFor(i, node)
 		rules = append(rules, own...)
+
 		for _, rule := range own {
 			if cg.via != nil {
 				keys = append(keys, viaRuleKey(cg, rule))
