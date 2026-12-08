@@ -531,6 +531,10 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 	for _, node := range nodes {
 		node.IsOnline = new(false)
 
+		// Peers see the stored LastSeen until the node next goes offline.
+		since, _ := node.PeerLastSeen()
+		node.OfflineSince = &since
+
 		// PostgreSQL returns the server's zone, where the latest accepted
 		// expiry is in the year 10000 and cannot be encoded.
 		if node.Expiry != nil {

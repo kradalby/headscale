@@ -204,6 +204,8 @@ func keepOfflineSince(old, n *types.Node) {
 	switch {
 	case n.Online():
 		n.OfflineSince = nil
+	case old != nil && !old.Online() && old.OfflineSince != nil:
+		n.OfflineSince = old.OfflineSince
 	case old != nil && !old.Online():
 		since, _ := old.PeerLastSeen()
 		n.OfflineSince = &since
