@@ -426,8 +426,8 @@ func rowDiff(row, n *types.Node) string {
 }
 
 // ElectionNodes is what the documented election reads of each node snap
-// holds: its routes, whether it is online and unexpired, and the HA
-// prober's mark.
+// holds: its routes, whether it is online, and the HA prober's mark. An
+// expired key counts once a write or the expiry sweep takes it offline.
 func ElectionNodes(snap *state.Snapshot) ([]policymodel.RefNode, map[types.NodeID]bool) {
 	var (
 		nodes     []policymodel.RefNode
@@ -438,7 +438,7 @@ func ElectionNodes(snap *state.Snapshot) ([]policymodel.RefNode, map[types.NodeI
 		n := nv.AsStruct()
 		nodes = append(nodes, policymodel.RefNode{
 			ID: n.ID, Tags: n.Tags, Announced: n.AnnouncedRoutes(), Approved: n.ApprovedRoutes,
-			Unavailable: !n.Online() || n.IsExpired(),
+			Unavailable: !n.Online(),
 		})
 
 		if n.Unhealthy {

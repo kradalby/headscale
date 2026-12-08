@@ -179,6 +179,12 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 	}
 
 	if !had || old != n {
+		// A write applies an expired key, as the sweep does between
+		// writes: derivations read Online, never the clock.
+		if n.Online() && n.IsExpired() {
+			n.IsOnline = new(false)
+		}
+
 		keepOfflineSince(old, n)
 	}
 
@@ -3525,8 +3531,11 @@ func uniqueGivenNames(nodes types.Nodes) map[types.NodeID]*types.Node {
 	return out
 }
 
+// servesRoutes reads no clock: Online already folds in an expired key at
+// every write, and the expiry sweep commits a key that expires between
+// writes. A clock read would make an election depend on when it ran.
 func servesRoutes(n *types.Node) bool {
-	return n.Online() && !n.IsExpired()
+	return n.Online()
 }
 
 func reservedLabel(dns types.DNSView, label string) bool {
