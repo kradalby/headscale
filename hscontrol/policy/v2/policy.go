@@ -347,11 +347,6 @@ func NewPolicyManagerFromPrepared(prev *PolicyManager, p *PreparedPolicy, users 
 	return newPolicyManager(prev, p.src, p.pol, users, nodes)
 }
 
-// PolicyInForce returns the parsed document for a later restore.
-func (pm *PolicyManager) PolicyInForce() *PreparedPolicy {
-	return &PreparedPolicy{pol: pm.pol, src: pm.src}
-}
-
 func newPolicyManager(prev *PolicyManager, b []byte, pol *Policy, users []types.User, nodes views.Slice[types.NodeView]) (*PolicyManager, error) {
 	// One tag index serves every resolution in this compile.
 	indexed := pol.withNodesByTag(nodes).withResolvedGroups(users, nodes)
