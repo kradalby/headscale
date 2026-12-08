@@ -787,30 +787,43 @@ func TestSetPolicyRefusesAmbiguousName(t *testing.T) {
 	})
 }
 
-// TestSetPolicyUnchangedClearsSSHCheckAuth re-applies the live document, as
-// a reload or a policy set of the same file does: the check-mode approvals
-// an operator expects that to revoke must be gone, as upstream clears them
-// after every successful set.
-func TestSetPolicyUnchangedClearsSSHCheckAuth(t *testing.T) {
+// TestUnchangedPolicyKeepsSSHCheckAuth: setting, reloading or writing the
+// policy in force changes nothing, so check-mode approvals stay, as on
+// upstream; a change revokes them.
+func TestUnchangedPolicyKeepsSSHCheckAuth(t *testing.T) {
 	_, s, _ := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
 
 	doc := []byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`)
 
-	_, err := s.SetPolicy(doc)
+	_, _, err := s.UpdatePolicy(doc)
 	require.NoError(t, err)
 
 	s.SetLastSSHAuth(1, 2)
 
-	_, ok := s.GetLastSSHAuth(1, 2)
-	require.True(t, ok, "test sanity: the approval is recorded")
+	approved := func() bool {
+		_, ok := s.GetLastSSHAuth(1, 2)
+		return ok
+	}
+	require.True(t, approved(), "test sanity: the approval is recorded")
 
 	changed, err := s.SetPolicy(doc)
 	require.NoError(t, err)
-	assert.False(t, changed, "test sanity: the document is unchanged")
+	require.False(t, changed, "test sanity: the document is unchanged")
+	assert.True(t, approved(), "an unchanged set revoked a check-mode approval")
 
-	_, ok = s.GetLastSSHAuth(1, 2)
-	assert.False(t, ok, "re-applying the policy keeps a check-mode approval")
+	_, err = s.ReloadPolicy()
+	require.NoError(t, err)
+	assert.True(t, approved(), "an unchanged reload revoked a check-mode approval")
+
+	_, _, err = s.UpdatePolicy(doc)
+	require.NoError(t, err)
+	assert.True(t, approved(), "an unchanged write revoked a check-mode approval")
+
+	changed, err = s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:22"]}]}`))
+	require.NoError(t, err)
+	require.True(t, changed, "test sanity: the document changed")
+	assert.False(t, approved(), "a changed policy kept a check-mode approval")
 }
 
 func TestPolicyStorageDeadlineReleasesGraph(t *testing.T) {
