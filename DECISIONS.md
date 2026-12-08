@@ -59,10 +59,27 @@ commits; indexes never read the clock.
 ### Policy writes
 
 Embedded tests run once against the preparation snapshot, outside the write
-lock. Under the lock: If-Match, declared usernames, store, then publish. No
-I/O runs under the graph lock; a refused publish deletes the stored row, and
-the previous row is never touched. Revisit with evidence that Tailscale
-reruns tests when inventory changes mid-write.
+lock. Under the lock: If-Match, declared usernames, store, then publish
+unchecked. The compile is checked when the write is prepared, against the
+snapshot of then. No I/O runs under the graph lock, and a stored row is never
+refused, so readers and a restart see only a policy the write puts in force.
+Users or nodes that change between prepare and publish count as a change just
+after the publish: the text is in force and the world keeps its last good
+compile, as after a node write that breaks the compile. Revisit with evidence that Tailscale reruns tests when inventory
+changes mid-write.
+
+Main installs first and puts the previous policy back when the store fails.
+Here a failed store publishes nothing, so nothing is put back: main's cases
+for a policy that cannot be put back (`unrestorablePM`) have no counterpart.
+A publish that fails or panics after the store puts the policy before back
+in the row, outside the graph lock; when that fails too, `policy_not_stored`
+says so until a write or reload succeeds. Writes and reloads read users
+from the graph, not the database, so main's "users cannot be read" cases
+answer success here.
+
+A rewrite that changes only comments or whitespace is kept as written (GET,
+ETag) and keeps SSH check approvals. Main also ignores other rewrites that
+compile the same, such as reordered keys; here those clear approvals.
 
 ### Empty tags use live inventory
 
