@@ -1,0 +1,115 @@
+# Graph decisions
+
+Where `kradalby/graph` deliberately differs from `main`, and why. Every
+wire-visible difference has an entry here and a `CHANGELOG.md` line
+(`REBASE.md`). Remove or rewrite an entry when the difference goes away.
+
+## Confirmed by kradalby
+
+### Remove two unused tunings
+
+`tuning.batcher_workers` and `tuning.node_mapsession_buffered_chan_size` are
+gone. A removed YAML key fails startup; a removed environment variable warns
+and is ignored.
+
+### Keep legacy v1, keep main's v0 and v2 contracts
+
+v1 keeps gateway-compatible decoding, errors and auth precedence. v0 keeps
+main's problem responses; v2 keeps main's wire formats.
+
+### Capability sources on by default
+
+Peers can read selector membership. While a node starts announcing routes, a
+client can accept ICMP beyond policy until the address filter arrives.
+`policy.capability_sources: false` opts out; see `docs/ref/policy.md`.
+
+### setACL checks If-Match before the policy
+
+A stale ETag answers 412 even for an invalid policy, as Tailscale does
+(captured). A current ETag answers 400; the validator answers 200 with
+diagnostics. Proposed upstream in juanfont/headscale#3824.
+
+### One via router per prefix and viewer, across grants
+
+Separate via grants for one prefix elect over the union of their routers,
+as one grant would; the global HA primary wins when eligible. Tailscale does
+this (capture `via-grant-v109`); main cancels the route. Failover goes to the
+next eligible router, which no capture covers yet. Upstream:
+juanfont/headscale#3827.
+
+### SSH check approvals survive an unchanged policy
+
+Set, reload, SIGHUP and API write clear approvals only when the policy
+changed, as on main.
+
+### An offline peer shows its disconnect time
+
+A peer that contacts the server without going online (re-register, lite map
+request) wakes no viewer and keeps the disconnect time as `LastSeen` in every
+map. Main shows the contact time in full maps only. API and CLI match main.
+
+### HA elections follow the expiry sweep
+
+A router whose key expires without a write stays elected until the expiry
+sweep commits it offline: up to one sweep interval. Elections change only on
+commits; indexes never read the clock.
+
+## Working decisions
+
+### Policy writes
+
+Embedded tests run once against the preparation snapshot, outside the write
+lock. Under the lock: If-Match, declared usernames, store, then publish. No
+I/O runs under the graph lock; a refused publish deletes the stored row, and
+the previous row is never touched. Revisit with evidence that Tailscale
+reruns tests when inventory changes mid-write.
+
+### Empty tags use live inventory
+
+Policy tests resolve selectors to node addresses, so assertions on a declared
+tag with no nodes differ from Tailscale in six guarded cases
+(`TestACLAssertionsForAnUnusedTag`). Revisit if tests should see declared
+identities absent from inventory.
+
+### Lock order
+
+Outermost first: registration, `policyMu`, `ownersMu`, admission, rows, the
+graph lock (comment at `ownersMu` in `hscontrol/state/state.go`). A fresh
+node's claim is released before name repair, which can wait on the row lock
+(`TestFreshNodeClaimEndsBeforeNameRepair`).
+
+### Deliver reported endpoint changes
+
+Main suppressed STUN-only changes and endpoint removals. Graph publishes every
+changed endpoint set and lets streams coalesce to the latest snapshot. Equal
+sets wake nobody; a fast-draining stream can see more updates than on main.
+Not yet measured against main under STUN churn.
+
+### Whole peers for mixed endpoint and DERP updates
+
+Tailscale v1.86 to v1.94 can lose one magicsock mutation when a patch carries
+both fields. Affected streams get the whole peer; others keep the patch.
+
+### Reserve the capability-source namespace
+
+Policy-authored capabilities under `https://headscale.net/cap/src/` are
+rejected in both modes, so a colliding stored policy prevents startup either
+way.
+
+### Graph metrics replace queue metrics
+
+`headscale_nodestore_*` and `headscale_mapper_changes_dropped_total` are
+retired. `headscale_world_commits_total` counts publications and
+`headscale_mapresponse_generated_total` counts renders per session.
+Dashboards and alerts may need revision.
+
+### HTTPS setting from the frozen DNS view
+
+The v2 settings endpoint reads the certificate toggle from the graph DNS
+snapshot, not from mutable startup config.
+
+### Cold start is an open performance question
+
+First maps from a cold hub cost more than main's per-session full map
+(about 2x time and allocations at 1000 nodes), paid once per class. Warm
+operations are faster. Revisit with a restart-storm benchmark on a quiet host.
