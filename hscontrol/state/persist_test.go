@@ -5259,6 +5259,10 @@ func TestSetLastControlAddressRejects(t *testing.T) {
 }
 
 func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
+	// Both waits only tell a hang behind the held graph from a slow
+	// machine, so the bound is far past a loaded host's scheduling delay.
+	const hangBound = 10 * time.Second
+
 	_, s, nodeID := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
 
@@ -5288,7 +5292,7 @@ func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
 	require.Eventually(
 		t,
 		func() bool { _, err := s.db.GetNodeByID(nodeID); return errors.Is(err, gorm.ErrRecordNotFound) },
-		time.Second,
+		hangBound,
 		time.Millisecond,
 		"SQL delete precedes graph publication",
 	)
@@ -5308,7 +5312,7 @@ func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
 			ErrNodeNotInNodeStore,
 			"a zero-row UPDATE cannot claim durable success",
 		)
-	case <-time.After(time.Second):
+	case <-time.After(hangBound):
 		t.Error("persist blocked behind the graph delete")
 	}
 
