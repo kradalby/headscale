@@ -250,6 +250,14 @@ type Node struct {
 	// oldest. Runtime-only.
 	SessionStart time.Time `gorm:"-"`
 
+	// OfflineSince is the LastSeen peers render while the node is offline:
+	// its LastSeen as it went offline, zero for none. Contact while
+	// offline, a re-register or a map request before the stream reopens,
+	// moves LastSeen alone, so peers learn it only with the offline
+	// transition, as on main. Nil until the world writes the node offline:
+	// a node loaded offline renders LastSeen. Runtime-only.
+	OfflineSince *time.Time `gorm:"-"`
+
 	// CapVer is the capability version from the node's latest MapRequest,
 	// sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 	// features on it (e.g. hybrid WireGuard handshakes), so peers must see
