@@ -52,7 +52,7 @@ map. Main shows the contact time in full maps only. API and CLI match main.
 
 A router whose key expires without a write stays elected until the expiry
 sweep commits it offline: up to one sweep interval. Elections change only on
-commits; indexes never read the clock.
+commits; no derivation, and no from-scratch reference, reads the clock.
 
 ## Working decisions
 
