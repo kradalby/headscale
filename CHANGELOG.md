@@ -50,6 +50,7 @@ A client steered to one subnet by several `via` grants is served it by one route
 - Read the HTTPS certificates setting from live DNS in API v2.
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
 - Skip database file locking for in-memory SQLite.
+- Node writes wait to be batched only during an HA subnet route outage; `tuning.node_store_batch_timeout` and `tuning.node_store_batch_size` bound that wait.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
 - Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
 - `POST /api/v2/tailnet/{tailnet}/acl` with a stale `If-Match` answers `412` before it validates the body, as Tailscale does: an invalid policy with a stale ETag gets `412`, not `400`.
@@ -59,6 +60,8 @@ A client steered to one subnet by several `via` grants is served it by one route
 - `headscale_world_nodes` replaces `headscale_nodestore_nodes`. `headscale_world_commits_total` counts published graph transactions after the initial snapshot, and `headscale_world_write_batch_size` records completed node batch sizes. Neither proves database persistence or client delivery.
 - `headscale_mapresponse_generated_total` counts the responses rendered for each session, by response type, instead of each change once.
 - New: `headscale_policy_compiles_total` by result, `headscale_world_commit_panics_total` and `headscale_graph_map_log_misses_total`.
+- `/debug/capability-sources`, the `headscale_policy_address_form_*` metrics and `headscale_policy_filter_deliveries_total` show which nodes and rules are sent addresses, and why. `headscale_policy_capability_sources_enabled` is 1 while `policy.capability_sources` is on. [Debugging reference](docs/ref/debug.md#capability-sources-and-filter-delivery)
+- `HEADSCALE_DEBUG_POLICY_AUDIT=1` holds every policy recompile, and what is served, against a compile from scratch and logs any difference.
 
 ## 0.30.0 (202x-xx-xx)
 
