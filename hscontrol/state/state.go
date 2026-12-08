@@ -237,6 +237,10 @@ type State struct {
 	// policyCheck is the one slot of [State.prepare].
 	policyCheck chan struct{}
 
+	// policyTagsRead, when set, runs in [State.PolicyTagsAndIndex] between
+	// its two reads; see [State.SetPolicyTagsReadHookForTesting].
+	policyTagsRead func()
+
 	// ownersMu orders every write that gives a user a node or takes one from
 	// it (a registration, the delete of a node, a tag write) against the
 	// delete of a user, which takes it exclusive for one transaction and one
@@ -5378,8 +5382,19 @@ func (s *State) PolicyTagsAndIndex() ([]string, *SnapshotIndex) {
 	defer s.policyMu.RUnlock()
 
 	snap := s.Snapshot()
+	tags := snap.Policy().PolicyTags()
 
-	return snap.Policy().PolicyTags(), snap.Index()
+	if s.policyTagsRead != nil {
+		s.policyTagsRead()
+	}
+
+	return tags, snap.Index()
+}
+
+// SetPolicyTagsReadHookForTesting runs fn in [State.PolicyTagsAndIndex]
+// after it read the policy's tags and before it reads the nodes'.
+func (s *State) SetPolicyTagsReadHookForTesting(fn func()) {
+	s.policyTagsRead = fn
 }
 
 // DeleteNodeIf holds the row lock from the revision check through graph removal.
