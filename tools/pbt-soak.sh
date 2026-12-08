@@ -88,6 +88,10 @@ add 3 "TestSidesRandomDifferential|v2|-|60m|"
 add 3 "TestFiltersChangedCoversEveryMovedFilter|v2|-|60m|"
 add 3 "TestHubSessionsConvergeUnderConcurrency|mapper|-|60m|"
 add 1 "TestHubSessionsConvergeUnderConcurrency|mapper|-|60m|race"
+# These pin their own seed and run only at 1000 checks or more, so a smoke
+# pass skips them.
+add 1 "TestScenariosShrinkToSmallCases|graph|1000|30m|"
+add 1 "TestMapHistoriesShrinkToSmallCases|graph|1000|30m|"
 
 printf '%s\n' "${PLAN[@]}" | sort -u >"$OUT/plan.txt"
 echo "plan: $(wc -l <"$OUT/plan.txt") slots, ${PBT_SOAK_SMOKE:+smoke,}$WORKERS workers, $( [ "$SMOKE" = 1 ] || echo "until $(date -d "@$END" '+%F %H:%M'), ")results in $OUT"
