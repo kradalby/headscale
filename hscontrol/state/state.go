@@ -807,7 +807,7 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
 
-	err = s.refreshUsers()
+	err = s.publishWrittenUser(user)
 	if err != nil {
 		return &user, fmt.Errorf("updating policy manager after user creation: %w", err)
 	}
@@ -867,7 +867,7 @@ func (s *State) writeUser(
 		return nil, err
 	}
 
-	err = s.refreshUsers()
+	err = s.publishWrittenUser(*user)
 	if err != nil {
 		return user, fmt.Errorf("updating policy manager after user update: %w", err)
 	}
@@ -933,6 +933,10 @@ func (s *State) refreshUsers() error {
 	s.usersMu.Lock()
 	defer s.usersMu.Unlock()
 
+	return s.refreshUsersLocked()
+}
+
+func (s *State) refreshUsersLocked() error {
 	users, err := s.ListAllUsers()
 	if err != nil {
 		s.policyUsersStale.Store(true)
@@ -949,6 +953,23 @@ func (s *State) refreshUsers() error {
 	return err
 }
 
+// publishWrittenUser hands the world the users once a write of user has
+// committed. When they cannot be listed it publishes user alone, so peers
+// learn of the write now and only the rest waits for
+// [State.CatchUpPolicyUsers]. The caller holds userUpdateMu from before the
+// commit, so no delete of user lands in between.
+func (s *State) publishWrittenUser(user types.User) error {
+	s.usersMu.Lock()
+	defer s.usersMu.Unlock()
+
+	err := s.refreshUsersLocked()
+	if err == nil {
+		return nil
+	}
+
+	return errors.Join(err, s.publishUserLocked(&user))
+}
+
 // refreshUser reads after taking usersMu so a registration's earlier user
 // copy cannot overwrite a concurrent user change.
 func (s *State) refreshUser(userID types.UserID) error {
@@ -960,6 +981,12 @@ func (s *State) refreshUser(userID types.UserID) error {
 		return fmt.Errorf("loading user for policy update: %w", err)
 	}
 
+	return s.publishUserLocked(user)
+}
+
+// publishUserLocked publishes user in place of its copy in the world. The
+// caller holds usersMu.
+func (s *State) publishUserLocked(user *types.User) error {
 	if s.beforeUsersPublish != nil {
 		s.beforeUsersPublish()
 	}
@@ -5300,7 +5327,7 @@ func (s *State) CreateLocalUser(user types.User) (*types.User, error) {
 		return nil, err
 	}
 
-	return created, s.refreshUsers()
+	return created, s.publishWrittenUser(*created)
 }
 
 // SetNodeInsertedHookForTesting runs fn after each new node's row commits
