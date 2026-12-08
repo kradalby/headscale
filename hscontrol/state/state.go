@@ -240,9 +240,12 @@ type State struct {
 	// then from the graph stays the user's whole while it runs, and no
 	// node joins a user that is gone. Without it a tag write could commit
 	// between the delete's read and its DELETE, answer success, and lose the
-	// node it had just tagged. Taken after a machine's registration lock and
-	// policyMu, before anything else, and never twice by one goroutine: a
-	// delete queued between the two would hold the second for ever.
+	// node it had just tagged. Never taken twice by one goroutine: a delete
+	// queued between the two would hold the second for ever.
+	//
+	// Lock order, outermost first; a holder may skip any: a machine's
+	// registration lock, policyMu, ownersMu, admission, rows, the graph's
+	// own lock. userUpdateMu nests inside ownersMu.
 	ownersMu sync.RWMutex
 
 	// nodeInserted, when set, runs after a new node's row commits and
