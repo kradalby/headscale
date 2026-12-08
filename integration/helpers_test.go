@@ -173,6 +173,23 @@ func TestClientOnlineMapUnavailable(t *testing.T) {
 		require.Empty(t, observed[types.NodeID(7)])
 	})
 
+	t.Run("engine residue is not a map peer", func(t *testing.T) {
+		// After a relogin a client's WireGuard engine can keep peers under
+		// their old node keys; status lists them without an ID.
+		status := &ipnstate.Status{
+			BackendState: "Running",
+			Self:         &ipnstate.PeerStatus{ID: "7"},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				key.NewNode().Public(): {ID: "8", Online: true, InNetworkMap: true},
+				key.NewNode().Public(): {InEngine: true},
+			},
+		}
+
+		observed, err := clientOnlineMap([]TailscaleClient{&onlineStatusClient{status: status}})
+		require.NoError(t, err)
+		require.Equal(t, map[types.NodeID]bool{8: true}, observed[types.NodeID(7)])
+	})
+
 	t.Run("reads clients concurrently", func(t *testing.T) {
 		const clients = 12
 
@@ -440,7 +457,7 @@ func (c *onlineOracleClient) Status() (*ipnstate.Status, error) {
 		Peer:         make(map[key.NodePublic]*ipnstate.PeerStatus),
 	}
 	for _, peer := range c.response.Peers {
-		status.Peer[peer.Key] = &ipnstate.PeerStatus{ID: peer.StableID, Online: peer.Online != nil && *peer.Online}
+		status.Peer[peer.Key] = &ipnstate.PeerStatus{ID: peer.StableID, Online: peer.Online != nil && *peer.Online, InNetworkMap: true}
 	}
 
 	return status, nil

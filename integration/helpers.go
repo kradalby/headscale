@@ -549,6 +549,12 @@ func observeClient(client TailscaleClient) clientObservation {
 			return clientObservation{err: errInvalidClientStatus}
 		}
 
+		// Status also lists engine and magicsock peers, such as old node
+		// keys WireGuard keeps after a relogin; only map peers count.
+		if !peer.InNetworkMap {
+			continue
+		}
+
 		peerID, err := strconv.ParseUint(string(peer.ID), 10, 64)
 		if err != nil {
 			return clientObservation{err: fmt.Errorf("parsing peer ID: %w", err)}
