@@ -1029,14 +1029,16 @@ func TestUpdatePolicyPublishesAfterCommittedRequestCancellation(t *testing.T) {
 	)
 
 	pool := s.db.DB.ConnPool
-	wrapped := &afterPolicyCommitPool{ConnPool: pool, after: func() {
+	// Once: the store's commit is the first; pruning the replaced row after
+	// the install commits again.
+	wrapped := &afterPolicyCommitPool{ConnPool: pool, after: sync.OnceFunc(func() {
 		// The real Commit has succeeded, but its nil result has not returned
 		// to policy acceptance, so publication must still be the old snapshot.
 		committedSnapshot = s.Snapshot()
 		_, approvedAtCommit = s.GetLastSSHAuth(id, 0)
 
 		cancel()
-	}}
+	})}
 	s.db.DB.ConnPool = wrapped
 	s.db.DB.Statement.ConnPool = wrapped
 
