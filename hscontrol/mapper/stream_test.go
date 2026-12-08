@@ -6338,6 +6338,10 @@ func TestStreamWritesOnlyVisibleKeyExpiry(t *testing.T) {
 	require.NoError(t, err)
 	check(expiry, true)
 
+	_, err = s.SetNodeKeyExpiryDisabled(target, false)
+	require.NoError(t, err)
+	check(expiry, false) // key expiry was already on
+
 	_, err = s.SetNodeKeyExpiryDisabled(target, true)
 	require.NoError(t, err)
 	check(time.Time{}, true)
@@ -6355,6 +6359,16 @@ func TestStreamWritesOnlyVisibleKeyExpiry(t *testing.T) {
 	_, err = s.SetNodeKeyExpiryDisabled(target, false)
 	require.NoError(t, err)
 	check(expiry, true)
+
+	// v1 stores a literal zero expiry, which peers see as none: turning key
+	// expiry off then changes nothing they see.
+	_, err = s.ExpireNodeAt(target, time.Time{})
+	require.NoError(t, err)
+	check(time.Time{}, true)
+
+	_, err = s.SetNodeKeyExpiryDisabled(target, true)
+	require.NoError(t, err)
+	check(time.Time{}, false)
 }
 
 // TestStreamSelfDropsHTTPSWhenAnExtraRecordTakesItsName publishes an extra
