@@ -64,6 +64,18 @@ jobs:
       - name: gorace
         run: nix build -L .#checks.x86_64-linux.gorace
 
+  gorace-mapper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: NixOS/nix-installer-action@v1.0.0
+      - uses: Mic92/hestia@v3.1.0
+      - name: gorace-mapper
+        run: nix build -L .#checks.x86_64-linux.gorace-mapper
+
   golangci-lint:
     runs-on: ubuntu-latest
     steps:
