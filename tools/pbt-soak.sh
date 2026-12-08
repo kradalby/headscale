@@ -11,7 +11,7 @@
 # default 30, a race slot at a tenth) and -test.short on, so the budget-
 # sensitive coverage floors stay out of the way; it proves every deep
 # invocation works in a bounded pass.
-# The script exits non-zero once any run failed.
+# The script exits non-zero once any run failed, printing the failed runs' logs.
 set -uo pipefail
 
 WT=$(cd "${1:-.}" && pwd) || exit 1
@@ -164,4 +164,7 @@ fi
 
 FAILED=$(awk -F'\t' '$6 != 0' "$OUT/results.tsv" | wc -l)
 echo "soak ended $(date -Is): $(wc -l <"$OUT/results.tsv") runs, $FAILED failed" | tee -a "$OUT/fails.log"
-[ "$FAILED" = 0 ] || exit 1
+[ "$FAILED" = 0 ] && exit 0
+# A CI log may be all a failed run leaves: show what reproduces it.
+find "$OUT/fails" -type f -newer "$OUT/plan.txt" -exec sh -c 'printf "== %s\n" "$1"; cat "$1"' _ {} \;
+exit 1
