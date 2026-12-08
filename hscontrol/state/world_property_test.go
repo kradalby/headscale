@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -1091,4 +1092,95 @@ func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
 	_, err = w.snapshot().FilterForNode(28)
 	require.NoError(t, err)
 	require.Equal(t, failures, PolicyAuditFailures(), "the audit found no disagreement")
+}
+
+// TestRapidIndexMatchesScratchAcrossExpiry holds the patched node index,
+// and HANodes read from it, to building them afresh while node keys
+// expire between commits: a grouping that reads the clock files a node
+// under groups its next write can no longer find.
+func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
+	prefixes := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("10.0.1.0/24")}
+	ids := []types.NodeID{1, 2, 3}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		alice := &types.User{Name: "alice"}
+		alice.ID = 1
+
+		nodes := make(types.Nodes, len(ids))
+		for i, id := range ids {
+			nodes[i] = worldNode(id, alice, fmt.Sprintf("100.64.0.%d", id))
+		}
+
+		w, err := newWorld(nodes, []types.User{*alice}, nil, types.DNSView{})
+		require.NoError(rt, err)
+
+		for step := range rapid.IntRange(1, 50).Draw(rt, "steps") {
+			id := rapid.SampledFrom(ids).Draw(rt, fmt.Sprintf("node_%d", step))
+
+			switch rapid.IntRange(0, 4).Draw(rt, fmt.Sprintf("op_%d", step)) {
+			case 0:
+				routes := rapid.SliceOfDistinct(rapid.SampledFrom(prefixes), netip.Prefix.String).Draw(rt, fmt.Sprintf("routes_%d", step))
+
+				w.UpdateNode(id, func(n *types.Node) {
+					n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: routes}
+					n.ApprovedRoutes = routes
+				})
+			case 1:
+				w.UpdateNode(id, func(n *types.Node) { n.IsOnline = new(!n.Online()) })
+			case 2:
+				// The key expires on the clock after this commit, with no
+				// write to say so. Expiry reads the wall clock, which a
+				// synctest bubble cannot fake under rapid: wait it out.
+				w.UpdateNode(id, func(n *types.Node) { n.Expiry = new(time.Now().Add(time.Millisecond)) })
+				<-time.After(2 * time.Millisecond)
+			case 3:
+				far := rapid.Bool().Draw(rt, fmt.Sprintf("renew_%d", step))
+
+				w.UpdateNode(id, func(n *types.Node) {
+					n.Expiry = nil
+					if far {
+						n.Expiry = new(time.Now().Add(time.Hour))
+					}
+				})
+			case 4:
+				w.UpdateNode(id, func(n *types.Node) { n.Unhealthy = !n.Unhealthy })
+			}
+
+			snap := w.snapshot()
+			got, want := snap.index(), updateIndex(nil, snap.nodes())
+
+			require.Equal(rt, groups(want.approvers), groups(got.approvers), "step %d", step)
+			require.Equal(rt, groups(want.routed), groups(got.routed), "step %d", step)
+			require.Equal(rt, scratchHANodes(snap), snap.HANodes(), "step %d", step)
+		}
+	})
+}
+
+// scratchHANodes is HANodes read off the nodes alone.
+func scratchHANodes(s *Snapshot) map[netip.Prefix][]types.NodeID {
+	serving := make(map[netip.Prefix][]types.NodeID)
+	unhealthy := make(map[netip.Prefix]bool)
+
+	for _, n := range s.ListNodes().All() {
+		node := n.AsStruct()
+		if !servesRoutes(node) {
+			continue
+		}
+
+		for _, p := range electionRoutes(node) {
+			serving[p] = append(serving[p], node.ID)
+			unhealthy[p] = unhealthy[p] || node.Unhealthy
+		}
+	}
+
+	out := make(map[netip.Prefix][]types.NodeID)
+
+	for p, ids := range serving {
+		if len(ids) >= 2 || unhealthy[p] {
+			slices.Sort(ids)
+			out[p] = ids
+		}
+	}
+
+	return out
 }

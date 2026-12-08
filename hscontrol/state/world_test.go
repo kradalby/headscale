@@ -3506,7 +3506,6 @@ func TestWorldIndexMatchesFullBuild(t *testing.T) {
 		require.Equal(t, groups(want.byUser), groups(got.byUser), "step %d", step)
 		require.Equal(t, groups(want.routed), groups(got.routed), "step %d", step)
 		require.Equal(t, groups(want.approvers), groups(got.approvers), "step %d", step)
-		require.Equal(t, groups(want.advertisers), groups(got.advertisers), "step %d", step)
 		require.Equal(t, groups(want.byName), groups(got.byName), "step %d", step)
 		require.Equal(t, groups(want.byUserCopy), groups(got.byUserCopy), "step %d", step)
 
@@ -3524,7 +3523,7 @@ func TestWorldIndexMatchesFullBuild(t *testing.T) {
 		require.Equal(t, moved, snap.Since(prevSnap).Primaries, "step %d", step)
 
 		// The patched outages equal scanning every primary.
-		full := patchOutages(nil, snap.nodes(), snap.index().advertisers.Groups, snap.PrimaryRoutes(), snap.PrimaryRoutes())
+		full := patchOutages(nil, snap.nodes(), snap.index().approvers.Groups, snap.PrimaryRoutes(), snap.PrimaryRoutes())
 		require.Len(t, snap.s.Get(w.primaries).outages, len(full), "step %d", step)
 
 		for p := range full {
