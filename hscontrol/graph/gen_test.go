@@ -907,10 +907,17 @@ func shrinking(t *testing.T) {
 }
 
 // deep reports whether the run asks for at least 1000 cases.
-func deep() bool {
-	n, err := strconv.Atoi(flag.Lookup("rapid.checks").Value.String())
+func deep() bool { return checks() >= 1000 }
 
-	return err == nil && n >= 1000
+// checks is the cases the run asks for, rapid's default 100 unless
+// -rapid.checks or RAPID_CHECKS says otherwise.
+func checks() int {
+	n, err := strconv.Atoi(flag.Lookup("rapid.checks").Value.String())
+	if err != nil {
+		return 100
+	}
+
+	return n
 }
 
 // failing runs prop, which must fail, and keeps rapid's report off t.

@@ -191,7 +191,8 @@ func (tl tally) require(t *testing.T, names ...string) {
 
 	t.Logf("reached:%s", b.String())
 
-	if testing.Short() {
+	// Below the default a floor measures the seed, not the code.
+	if testing.Short() || checks() < 100 {
 		return
 	}
 

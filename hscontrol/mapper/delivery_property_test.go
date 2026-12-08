@@ -1510,18 +1510,13 @@ func TestRapidDeliveryConvergesThroughTheClient(t *testing.T) {
 	// What follows asks what the run reached, which takes scenarios of
 	// full length, the whole property: under the race detector they are
 	// one step.
-	if testing.Short() || util.RaceEnabled || !r.slice.Whole() {
+	if !floored() || util.RaceEnabled || !r.slice.Whole() {
 		t.Logf("slice: %v; %d cases outside it", r.slice, r.outside)
 
 		return
 	}
 
-	deep := false
-
-	if f := flag.Lookup("rapid.checks"); f != nil {
-		n, err := strconv.Atoi(f.Value.String())
-		deep = err == nil && n >= 1000
-	}
+	deep := rapidChecks() >= 1000
 
 	if r.judges[judgeReference] {
 		r.ref.require(t, deep)

@@ -550,14 +550,11 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 			prod, all := carried(reach.writes)
 			t.Logf("node writes that reached a production entry point %d of %d", prod, all)
 
-			if f := flag.Lookup("rapid.checks"); !testing.Short() && f != nil {
-				n, err := strconv.Atoi(f.Value.String())
-				if err == nil && n >= 1000 {
-					requireCarried(t, reach.writes)
+			if floored() && rapidChecks() >= 1000 {
+				requireCarried(t, reach.writes)
 
-					if reach.writes["map request without NetInfo"] == 0 {
-						t.Errorf("no client report came without its NetInfo")
-					}
+				if reach.writes["map request without NetInfo"] == 0 {
+					t.Errorf("no client report came without its NetInfo")
 				}
 			}
 
@@ -594,11 +591,11 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 
 			t.Logf("woken between neighbouring commits %d, with nothing to send %d", woken, idle)
 
-			if !testing.Short() && idle*100 > woken*37 {
+			if floored() && idle*100 > woken*37 {
 				t.Errorf("%d of %d sessions woken between neighbouring commits had nothing to send", idle, woken)
 			}
 
-			if !testing.Short() && reach.staleBetween == 0 {
+			if floored() && reach.staleBetween == 0 {
 				t.Errorf("no coalesced pair needed a wake")
 			}
 
@@ -617,16 +614,11 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 func requireAlone(t *testing.T, w *wakeTally, capSources bool) {
 	t.Helper()
 
-	if testing.Short() {
+	if !floored() {
 		return
 	}
 
-	deep := false
-
-	if f := flag.Lookup("rapid.checks"); f != nil {
-		n, err := strconv.Atoi(f.Value.String())
-		deep = err == nil && n >= 1000
-	}
+	deep := rapidChecks() >= 1000
 
 	for _, f := range wakeFields {
 		floor, ok := aloneFloors[f.name]
@@ -647,6 +639,21 @@ func requireAlone(t *testing.T, w *wakeTally, capSources bool) {
 		t.Errorf("stale pairs woken selectively: %d, of them coalesced %d", w.selective, w.coalesced)
 	}
 }
+
+// rapidChecks is the cases a property draws in this run, rapid's default
+// 100 unless -rapid.checks or RAPID_CHECKS says otherwise.
+func rapidChecks() int {
+	n, err := strconv.Atoi(flag.Lookup("rapid.checks").Value.String())
+	if err != nil {
+		return 100
+	}
+
+	return n
+}
+
+// floored reports whether a run may be held to coverage floors: below
+// the default length a floor measures the seed, not the code.
+func floored() bool { return !testing.Short() && rapidChecks() >= 100 }
 
 // aloneFloors are the stale pairs a run of the default length wakes by
 // each part alone at least, far below what runs measure; zero asks it of
