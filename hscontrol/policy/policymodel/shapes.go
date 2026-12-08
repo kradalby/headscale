@@ -458,7 +458,7 @@ var Required = append([]Shape{
 	{Name: "oidc-user", Why: "a user named by the identity provider", Min: 0.25, World: func(v *View) bool {
 		return slices.ContainsFunc(v.users, User.OIDC)
 	}},
-	{Name: "shared-user-name", Why: "two users with one name, which only OIDC allows", Min: 0.1, World: func(v *View) bool {
+	{Name: "shared-user-name", Why: "two users with one name, at most one of them an API user", Min: 0.1, World: func(v *View) bool {
 		for i, u := range v.users {
 			if slices.ContainsFunc(v.users[i+1:], func(o User) bool { return o.Name == u.Name }) {
 				return true
