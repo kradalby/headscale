@@ -1260,7 +1260,7 @@ func TestPrimaryRoutesForNodeSorted(t *testing.T) {
 	}
 }
 
-// Policy shapes for TestWorldPeersMatchFullBuild: a global ACL,
+// Policy shapes for TestRapidWorldPeersMatchFullBuild: a global ACL,
 // autogroup:self, and a via grant.
 const (
 	policyGlobal = `{
@@ -1279,12 +1279,12 @@ const (
 		"grants": [{"src": ["u2@"], "dst": ["10.33.0.0/24"], "ip": ["*"], "via": ["tag:router"]}]}`
 )
 
-// TestWorldPeersMatchFullBuild drives random node writes through the world
+// TestRapidWorldPeersMatchFullBuild drives random node writes through the world
 // and checks after every step that the derived peer map, including one the
 // policy-nodes cutoff kept from the previous commit, matches a policy
 // compiled from scratch. Divergence means the cutoff skipped a field the
 // policy reads.
-func TestWorldPeersMatchFullBuild(t *testing.T) {
+func TestRapidWorldPeersMatchFullBuild(t *testing.T) {
 	subnet := netip.MustParsePrefix("10.33.0.0/24")
 
 	for _, tc := range []struct {
