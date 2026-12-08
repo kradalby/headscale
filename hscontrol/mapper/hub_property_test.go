@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -380,7 +379,7 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 
 			t.Log(reach)
 
-			if !testing.Short() && !mode.audit {
+			if floored() && !mode.audit {
 				floors := map[string]int{
 					"coalesced": reach.coalesced, "endedPast": reach.endedPast,
 					"endedMidRouting": reach.endedMidRouting, "second sessions": reach.events["second session"],
@@ -390,11 +389,8 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 				// Render-log wakes and retried failures come from few
 				// schedules, so a run of the default length can meet
 				// none; deep runs alone are asked for them.
-				if f := flag.Lookup("rapid.checks"); f != nil {
-					n, err := strconv.Atoi(f.Value.String())
-					if err == nil && n >= 1000 {
-						floors["render-log wakes"], floors["retried"] = reach.logWoke+reach.endWoke, reach.retried
-					}
+				if rapidChecks() >= 1000 {
+					floors["render-log wakes"], floors["retried"] = reach.logWoke+reach.endWoke, reach.retried
 				}
 
 				for name, n := range floors {
