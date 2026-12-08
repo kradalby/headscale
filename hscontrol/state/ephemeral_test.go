@@ -409,6 +409,68 @@ func TestLogoutEphemeralDeletionExcludesSessions(t *testing.T) {
 	requireNodeGone(t, s, eph.ID())
 }
 
+// TestLogoutAndGCTakeOwnersBeforeAdmission: an ephemeral logout and the GC
+// of the same node must take ownersMu and admission in one order. With a
+// user delete queued on ownersMu, a logout holding admission cannot get its
+// read lock, and a GC holding the read lock cannot get admission: all three
+// would hang for good. The test holds the node's row lock, as a persist in
+// flight does, to stop the GC between its read lock and admission.
+func TestLogoutAndGCTakeOwnersBeforeAdmission(t *testing.T) {
+	_, s, _ := persistTestSetup(t)
+
+	eph := registerEphemeralNode(t, s, "logout-gc-order")
+	other := s.CreateUserForTest("logout-gc-other")
+
+	unlockRow := sync.OnceFunc(s.rows.lock(eph.ID()))
+	defer unlockRow()
+
+	done := make(chan string, 3)
+
+	go func() {
+		_, _ = s.DeleteEphemeralNode(eph.ID())
+
+		done <- "gc"
+	}()
+
+	require.Eventually(t, func() bool {
+		return parkedIn("(*State).ephemeralDeleteCandidate", "sync.Mutex.Lock")
+	}, 5*time.Second, time.Millisecond, "GC holds ownersMu and waits for the row")
+
+	go func() {
+		_, _ = s.DeleteUserIf(types.UserID(other.ID), false, false, "")
+
+		done <- "delete user"
+	}()
+
+	require.Eventually(t, func() bool {
+		return parkedIn("(*State).DeleteUserIf", "sync.RWMutex.Lock")
+	}, 5*time.Second, time.Millisecond, "user delete queues on ownersMu")
+
+	go func() {
+		_, _ = s.LogoutNode(eph, new(time.Now().Add(-time.Hour)))
+
+		done <- "logout"
+	}()
+
+	require.Eventually(t, func() bool {
+		return parkedIn("(*State).LogoutNode", "sync.RWMutex.RLock")
+	}, 5*time.Second, time.Millisecond, "logout waits behind the queued user delete")
+
+	unlockRow()
+
+	timeout := time.After(10 * time.Second)
+
+	for range 3 {
+		select {
+		case <-done:
+		case <-timeout:
+			t.Fatal("deadlock: logout, ephemeral GC and user delete never finish")
+		}
+	}
+
+	requireNodeGone(t, s, eph.ID())
+}
+
 // requireNodeGone asserts the node is absent from memory and the database.
 func requireNodeGone(t *testing.T, s *State, id types.NodeID) {
 	t.Helper()
