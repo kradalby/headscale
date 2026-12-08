@@ -124,14 +124,18 @@ func (v DNSView) AsStruct() *tailcfg.DNSConfig {
 }
 
 // DebugConfig returns independent diagnostic metadata with this revision's
-// records, not a builder for runtime rendering.
+// records, not a builder for runtime rendering. Records loaded from
+// ExtraRecordsPath stay out: the output must load as configuration, and
+// Validate refuses records next to their path.
 func (v DNSView) DebugConfig() DNSConfig {
 	if v.settings == nil {
 		return DNSConfig{}
 	}
 
 	metadata := cloneDNSMetadata(v.settings.metadata)
-	metadata.ExtraRecords = v.records.AsSlice()
+	if metadata.ExtraRecordsPath == "" {
+		metadata.ExtraRecords = v.records.AsSlice()
+	}
 
 	return metadata
 }
