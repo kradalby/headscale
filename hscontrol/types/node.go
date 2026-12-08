@@ -1708,8 +1708,10 @@ func (nv NodeView) TailNode(
 
 	// Only an offline entry has LastSeen, as on Tailscale SaaS. An online peer
 	// can still show one on a client, which keeps it through an online patch.
-	if lastSeen, ok := nv.ж.PeerLastSeen(); ok && nv.IsOnline().Valid() && !nv.IsOnline().Get() {
-		tNode.LastSeen = &lastSeen
+	if nv.IsOnline().Valid() && !nv.IsOnline().Get() {
+		if lastSeen, ok := nv.ж.PeerLastSeen(); ok {
+			tNode.LastSeen = &lastSeen
+		}
 	}
 
 	return &tNode, nil
@@ -1835,15 +1837,16 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		return false
 	}
 
+	seen, ok := a.PeerLastSeen()
+	otherSeen, otherOK := b.PeerLastSeen()
+	ok, otherOK = ok && !a.Online(), otherOK && !b.Online()
+
+	if ok != otherOK || ok && !seen.Equal(otherSeen) {
+		return false
+	}
+
 	for _, n := range []*Node{&a, &b} {
-		seen, ok := n.PeerLastSeen()
-
-		n.LastSeen = nil
-		if ok && !n.Online() {
-			n.LastSeen = &seen
-		}
-
-		n.OfflineSince = nil
+		n.LastSeen, n.OfflineSince = nil, nil
 		// Maps read the owner's profile above, never credential/admin metadata.
 		n.User, n.AuthKey, n.AuthKeyID, n.CreatedByUserID = nil, nil, nil, nil
 		n.Expiry, n.KeyExpiryDisabled = nil, false
