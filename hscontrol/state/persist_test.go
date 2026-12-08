@@ -7079,6 +7079,78 @@ func TestDeleteNodeIfKeepsNodeWholeOnDBFailure(t *testing.T) {
 	require.NoError(t, err, "the row stays")
 }
 
+// TestDeleteNodeIfRefusesAdminWritesItRaces: an admin write or a rename of
+// a node whose guarded delete is under way waits for the delete and then
+// finds no node, never writing into a row being removed.
+func TestDeleteNodeIfRefusesAdminWritesItRaces(t *testing.T) {
+	for name, write := range map[string]func(*State, types.NodeID) error{
+		"admin write": func(s *State, id types.NodeID) error {
+			_, err := s.PatchNode(id, "", NodePatch{Name: new("renamed")})
+
+			return err
+		},
+		"rename": func(s *State, id types.NodeID) error {
+			_, err := s.RenameNode(id, "renamed")
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, s, id := persistTestSetup(t)
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			// A failed assertion before the unblock must not leave the delete held.
+			t.Cleanup(unblock)
+			require.NoError(t, s.db.DB.Callback().Delete().Before("gorm:delete").
+				Register("hold_node_delete", func(tx *gorm.DB) {
+					if tx.Statement.Table == "nodes" {
+						close(entered)
+						<-release
+					}
+				}))
+
+			deleted := make(chan error, 1)
+
+			go func() { deleted <- s.DeleteNodeIf(id, "") }()
+
+			<-entered
+
+			written := make(chan error, 1)
+
+			go func() { written <- write(s, id) }()
+
+			// The write waits for the row the delete holds.
+			require.Eventually(t, func() bool {
+				return rowHolders(s, id) == 2
+			}, 10*time.Second, time.Millisecond)
+			require.Empty(t, written, "no write ended while the delete held the row")
+			unblock()
+
+			require.NoError(t, within(t, deleted))
+			require.ErrorIs(t, within(t, written), ErrNodeNotInNodeStore)
+
+			_, ok := s.GetNodeByID(id)
+			assert.False(t, ok)
+
+			_, err := s.db.GetNodeByID(id)
+			require.Error(t, err, "the row stays deleted")
+		})
+	}
+}
+
+// rowHolders counts the holders and waiters of id's row lock.
+func rowHolders(s *State, id types.NodeID) int {
+	s.rows.mu.Lock()
+	defer s.rows.mu.Unlock()
+
+	if rl := s.rows.nodes[id]; rl != nil {
+		return rl.refs
+	}
+
+	return 0
+}
+
 // TestDeleteNodeIfPanicGivesClaimBack: a row delete that panics, recovered
 // as the HTTP server's recoverer does, leaves no claim behind: the node
 // takes admin writes and a delete again.
