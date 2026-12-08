@@ -389,9 +389,7 @@ func (s *State) reloadPolicy(data []byte, readErr error, prep *PreparedPolicy, i
 	}
 
 	// Nothing to store: it was read from where it is kept.
-	changed, derpChanged, err := s.installLocked(prep, func() (*PolicyDocument, error) {
-		return s.documentOf(pol, updated), nil
-	})
+	changed, derpChanged, err := s.installLocked(prep, s.documentOf(pol, updated))
 	if _, refusal := errors.AsType[*InvalidPolicyError](err); refusal {
 		return changed, false, s.keptRead(pol, err)
 	}
@@ -403,13 +401,11 @@ func (s *State) reloadPolicy(data []byte, readErr error, prep *PreparedPolicy, i
 	return changed, derpChanged, nil
 }
 
-// installLocked compiles and checks p before persisting it. The graph only
-// publishes the snapshot when the store confirms which document is durable.
-func (s *State) installLocked(p *PreparedPolicy, store func() (*PolicyDocument, error)) (bool, bool, error) {
-	var (
-		doc         *PolicyDocument
-		derpChanged bool
-	)
+// installLocked publishes p, kept as doc, once it compiles against the users
+// and nodes of the commit. Its check does no I/O: it runs under the graph's
+// lock, which every node write takes.
+func (s *State) installLocked(p *PreparedPolicy, doc *PolicyDocument) (bool, bool, error) {
+	var derpChanged bool
 
 	changed, err := s.world.setPolicy(policyInput{source: p.data, prepared: p.p}, func(next *Snapshot) error {
 		err := next.PolicyErr()
@@ -424,9 +420,7 @@ func (s *State) installLocked(p *PreparedPolicy, store func() (*PolicyDocument, 
 
 		derpChanged = !sameDERPMap(s.Snapshot().DERPMap(), next.DERPMap())
 
-		doc, err = store()
-
-		return err
+		return nil
 	})
 	if err != nil {
 		return false, false, err
@@ -641,50 +635,106 @@ func (s *State) writePolicyLocked(ctx context.Context, p *PreparedPolicy, invali
 		s.updatePolicyHook()
 	}
 
-	var (
-		stored     *types.Policy
-		storePanic any
-	)
+	// Checked again before the store: users may have moved since the
+	// prepare, and a policy refused now is never stored.
+	err = p.p.ValidateUsers(s.Snapshot().Users())
+	if err != nil {
+		return nil, false, false, &InvalidPolicyError{Policy: p.data, Err: err, retry: true}
+	}
 
-	changed, derpChanged, err := s.installLocked(p, func() (*PolicyDocument, error) {
-		deadline := time.Now().Add(policyPersistTimeout)
-
-		persistCtx, cancel := context.WithDeadline(ctx, time.Now().Add(min(time.Until(deadline), policyStoreTimeout)))
-		defer cancel()
-
-		var err error
-
-		func() {
-			defer func() { storePanic = recover() }()
-
-			stored, err = s.storePolicy(persistCtx, string(p.data))
-		}()
-
-		if storePanic != nil || err != nil {
-			// A caller can cancel after the database commits. Read back through the
-			// original deadline, independently of cancellation, before deciding.
-			readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), min(time.Until(deadline), policyStoreTimeout))
-			defer stop()
-
-			cause := err
-			if storePanic != nil {
-				cause = fmt.Errorf("%w: %v", errPolicyStorePanic, storePanic)
-			}
-
-			stored, err = s.storedAfterError(readCtx, p.data, cause)
-			if err != nil {
-				return nil, fmt.Errorf("storing policy: %w", err)
-			}
+	stored, storePanic, err := s.storeLocked(ctx, p)
+	if err != nil {
+		if storePanic != nil {
+			panic(storePanic)
 		}
 
-		return s.documentOf(p.data, stored.UpdatedAt), nil
-	})
+		return nil, false, false, err
+	}
+
+	// Stored before the install, outside the graph's lock, so no node write
+	// waits on the database. The rows it replaces go once it is installed;
+	// an install refused or panicking removes it instead.
+	installed := false
+
+	defer func() { s.settleStored(ctx, stored, installed) }()
+
+	changed, derpChanged, err := s.installLocked(p, s.documentOf(p.data, stored.UpdatedAt))
+	installed = err == nil
 
 	if storePanic != nil {
 		panic(storePanic)
 	}
 
 	return stored, changed, derpChanged, err
+}
+
+// storeLocked stores p, and on an error or a panic reads the row back to
+// learn whether it landed all the same. A panic is returned, for the caller
+// to raise once it is done.
+func (s *State) storeLocked(ctx context.Context, p *PreparedPolicy) (*types.Policy, any, error) {
+	deadline := time.Now().Add(policyPersistTimeout)
+
+	persistCtx, cancel := context.WithDeadline(ctx, time.Now().Add(min(time.Until(deadline), policyStoreTimeout)))
+	defer cancel()
+
+	var (
+		stored     *types.Policy
+		storePanic any
+		err        error
+	)
+
+	func() {
+		defer func() { storePanic = recover() }()
+
+		stored, err = s.storePolicy(persistCtx, string(p.data))
+	}()
+
+	if storePanic == nil && err == nil {
+		return stored, nil, nil
+	}
+
+	// A caller can cancel after the database commits. Read back through the
+	// original deadline, independently of cancellation, before deciding.
+	readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), min(time.Until(deadline), policyStoreTimeout))
+	defer stop()
+
+	cause := err
+	if storePanic != nil {
+		cause = fmt.Errorf("%w: %v", errPolicyStorePanic, storePanic)
+	}
+
+	stored, err = s.storedAfterError(readCtx, p.data, cause)
+	if err != nil {
+		return nil, storePanic, fmt.Errorf("storing policy: %w", err)
+	}
+
+	return stored, storePanic, nil
+}
+
+// settleStored removes the rows stored replaces once it is installed, or
+// stored itself when it is not, so what is kept is what is in force. When
+// stored cannot be removed, what is kept is not known.
+func (s *State) settleStored(ctx context.Context, stored *types.Policy, installed bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyStoreTimeout)
+	defer cancel()
+
+	if installed {
+		// Only the newest row is read: one left behind is never served.
+		err := s.db.PrunePoliciesContext(ctx, stored.ID)
+		if err != nil {
+			log.Warn().Err(err).Msg("could not remove the policy rows a write replaced")
+		}
+
+		return
+	}
+
+	err := s.db.DeletePolicyContext(ctx, stored.ID)
+	if err != nil {
+		log.Error().Err(err).Msg("could not remove the stored policy after its install failed")
+
+		s.policyFacts.keptKnown = false
+		s.settleWarnings()
+	}
 }
 
 // CheckPolicyIf answers what [State.UpdatePolicyTextIf] would answer for pol, and

@@ -19,24 +19,51 @@ func (hsdb *HSDatabase) SetPolicy(policy string) (*types.Policy, error) {
 // SetPolicyContext is [HSDatabase.SetPolicy] that ends with ctx.
 func (hsdb *HSDatabase) SetPolicyContext(ctx context.Context, policy string) (*types.Policy, error) {
 	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (*types.Policy, error) {
-		p := types.Policy{
-			Data: policy,
-		}
-
-		err := tx.Clauses(clause.Returning{}).Create(&p).Error
+		p, err := insertPolicy(tx, policy)
 		if err != nil {
 			return nil, err
 		}
 
-		// Unscoped: a soft delete would keep the data. Deleting by id
-		// never removes a newer row from a concurrent writer.
-		err = tx.Unscoped().Where("id < ?", p.ID).Delete(&types.Policy{}).Error
-		if err != nil {
-			return nil, err
-		}
-
-		return &p, nil
+		return p, prunePolicies(tx, p.ID)
 	})
+}
+
+// InsertPolicyContext stores policy as the newest row and keeps the older
+// ones, for a write that can still be undone: [HSDatabase.DeletePolicyContext]
+// of its row undoes it, [HSDatabase.PrunePoliciesContext] finishes it.
+func (hsdb *HSDatabase) InsertPolicyContext(ctx context.Context, policy string) (*types.Policy, error) {
+	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (*types.Policy, error) {
+		return insertPolicy(tx, policy)
+	})
+}
+
+// DeletePolicyContext removes the policy row id.
+func (hsdb *HSDatabase) DeletePolicyContext(ctx context.Context, id uint) error {
+	return hsdb.DB.WithContext(ctx).Unscoped().Delete(&types.Policy{}, id).Error
+}
+
+// PrunePoliciesContext removes every policy row older than id.
+func (hsdb *HSDatabase) PrunePoliciesContext(ctx context.Context, id uint) error {
+	return prunePolicies(hsdb.DB.WithContext(ctx), id)
+}
+
+func insertPolicy(tx *gorm.DB, policy string) (*types.Policy, error) {
+	p := types.Policy{
+		Data: policy,
+	}
+
+	err := tx.Clauses(clause.Returning{}).Create(&p).Error
+	if err != nil {
+		return nil, err
+	}
+
+	return &p, nil
+}
+
+// prunePolicies is unscoped: a soft delete would keep the data. Deleting by
+// id never removes a newer row from a concurrent writer.
+func prunePolicies(tx *gorm.DB, id uint) error {
+	return tx.Unscoped().Where("id < ?", id).Delete(&types.Policy{}).Error
 }
 
 // GetPolicy returns the latest policy in the database.

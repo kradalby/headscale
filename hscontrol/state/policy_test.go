@@ -147,6 +147,86 @@ func TestPolicyRefusedAtInstallStoresNothing(t *testing.T) {
 	require.JSONEq(t, policyOpen, persistTestReopen(t, dbPath).Policy().Data, "the policy in force before is the stored one")
 }
 
+// TestPolicyStoreHoldsNoGraphLock: the policy row is written outside the
+// graph's lock, which every node write takes, so none waits on the database.
+func TestPolicyStoreHoldsNoGraphLock(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
+		wrote := make(chan struct{})
+
+		go func() {
+			defer close(wrote)
+
+			s.world.UpdateNode(nodeID, func(n *types.Node) { n.CapVer++ })
+		}()
+
+		select {
+		case <-wrote:
+		case <-time.After(10 * time.Second):
+			t.Error("a node write waited for the policy store")
+		}
+
+		return s.db.SetPolicyContext(ctx, data)
+	}
+
+	_, _, err := s.UpdatePolicy([]byte(policyOpen))
+	require.NoError(t, err)
+}
+
+// TestPolicyRefusedAfterStoreKeepsTheRow: a user that appears after a write
+// stored its row, and before its install, makes a name of the policy
+// ambiguous. The install refuses it and removes its row, leaving the one it
+// would have replaced, so a restart installs the policy in force.
+func TestPolicyRefusedAfterStoreKeepsTheRow(t *testing.T) {
+	for _, prior := range []string{"", policyOpen} {
+		t.Run(fmt.Sprintf("prior=%t", prior != ""), func(t *testing.T) {
+			dbPath, s, _ := persistTestSetup(t)
+
+			if prior != "" {
+				_, _, err := s.UpdatePolicy([]byte(prior))
+				require.NoError(t, err)
+			}
+
+			before := s.Policy()
+			created := false
+
+			s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
+				row, err := s.db.InsertPolicyContext(ctx, data)
+				if err == nil && !created {
+					created = true
+					_, err = s.CreateUser(types.User{
+						Name: "persist-user", Provider: util.RegisterMethodOIDC,
+						ProviderIdentifier: sql.NullString{String: "https://idp.example.com/2", Valid: true},
+					})
+				}
+
+				return row, err
+			}
+
+			_, _, err := s.UpdatePolicy([]byte(policyOwner))
+			require.ErrorIs(t, err, ErrInvalidPolicy)
+			require.True(t, created, "test sanity: the user appeared after the store")
+
+			require.Equal(t, before, s.Policy())
+			require.False(t, s.PolicyNotStored())
+
+			row, err := s.GetPolicy()
+			if prior == "" {
+				require.ErrorIs(t, err, types.ErrPolicyNotFound)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, before.Data, row.Data)
+				require.True(t, before.Updated.Equal(row.UpdatedAt), "the row kept is the one replaced")
+			}
+
+			require.NoError(t, s.Close())
+			require.Equal(t, before.Data, persistTestReopen(t, dbPath).Policy().Data)
+		})
+	}
+}
+
 // TestCheckPolicyIfTakesNoLock: a dry run answers while a policy write holds
 // the lock exclusive. With a lock it would wait for the write for ever.
 func TestCheckPolicyIfTakesNoLock(t *testing.T) {

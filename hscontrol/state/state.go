@@ -707,7 +707,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		ambiguousWarned: ambiguousWarned,
 	}
 
-	s.storePolicy = db.SetPolicyContext
+	s.storePolicy = db.InsertPolicyContext
 	s.policyDoc.Store(s.documentOf(pol, polUpdated))
 
 	s.policyFacts = policyFacts{kept: kept, keptKnown: true, refused: refused}
@@ -2122,7 +2122,7 @@ func (s *State) setPolicy(pol []byte) (bool, error) {
 		return false, nil
 	}
 
-	changed, err := s.publishPolicy(bytes.Clone(pol), nil)
+	changed, err := s.publishPolicy(bytes.Clone(pol))
 	if err != nil || !changed {
 		return false, err
 	}
@@ -2156,7 +2156,7 @@ var errPolicyInputsMoved = errors.New(
 // during each earlier try leads there. The tests check a candidate compiled
 // from scratch, the commit publishes the world's incremental compile of
 // the same inputs; the policy audit is what holds the two equal.
-func (s *State) publishPolicy(pol []byte, persist func() error) (bool, error) {
+func (s *State) publishPolicy(pol []byte) (bool, error) {
 	for range policyAttempts - 1 {
 		snap := s.Snapshot()
 		users, nodes, inputs := snap.policyInputs()
@@ -2181,10 +2181,6 @@ func (s *State) publishPolicy(pol []byte, persist func() error) (bool, error) {
 				return invalidPolicyError{compileErr}
 			}
 
-			if persist != nil {
-				return persist()
-			}
-
 			return nil
 		})
 		if !errors.Is(err, errPolicyInputsMoved) {
@@ -2199,10 +2195,6 @@ func (s *State) publishPolicy(pol []byte, persist func() error) (bool, error) {
 		)
 		if validationErr != nil {
 			return invalidPolicyError{validationErr}
-		}
-
-		if persist != nil {
-			return persist()
 		}
 
 		return nil
