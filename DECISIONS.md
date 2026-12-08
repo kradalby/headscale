@@ -98,8 +98,10 @@ juanfont/headscale#3823 (`TestDelayedLogoutKeepsReregisteredNode`).
 
 ### Lock order
 
-Outermost first: registration, `policyMu`, `ownersMu`, admission, rows, the
-graph lock (comment at `ownersMu` in `hscontrol/state/state.go`). A fresh
+Outermost first: registration, `policyMu`, `ownersMu`, single-use key,
+`userUpdateMu`, `usersMu`, admission, rows, NodeKey claim, the graph lock;
+leaf locks are listed in the comment at `ownersMu` in
+`hscontrol/state/state.go`. A fresh
 node's claim is released before name repair, which can wait on the row lock
 (`TestFreshNodeClaimEndsBeforeNameRepair`).
 

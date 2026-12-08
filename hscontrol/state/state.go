@@ -248,8 +248,11 @@ type State struct {
 	// queued between the two would hold the second for ever.
 	//
 	// Lock order, outermost first; a holder may skip any: a machine's
-	// registration lock, policyMu, ownersMu, admission, rows, the graph's
-	// own lock. userUpdateMu nests inside ownersMu.
+	// registration lock, policyMu, ownersMu, a single-use key lock,
+	// userUpdateMu, usersMu, admission, rows, a NodeKey claim, the graph's
+	// own lock. Leaves, under which nothing else is taken: authCacheMu,
+	// sshCheckMu, durableMu, the ping tracker's, the world's writeMu and
+	// outageMu.
 	ownersMu sync.RWMutex
 
 	// nodeInserted, when set, runs after a new node's row commits and
