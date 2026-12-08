@@ -7043,27 +7043,80 @@ func TestMapRequestLastSeenVisibility(t *testing.T) {
 				out, err := st.Update(after)
 				require.NoError(t, err)
 
-				if online {
-					require.Empty(t, wake)
-					require.Empty(t, out, "online LastSeen is not rendered")
-				} else {
-					require.ElementsMatch(t, []types.NodeID{viewer, reporter}, slices.Collect(maps.Keys(wake)))
-					require.Len(t, out, 1)
-					require.True(t, patchOnly(out[0]), "offline LastSeen is the only changed wire field")
-					decoded := decodeMapForTest(t, out[0])
-					require.Len(t, decoded.PeersChangedPatch, 1)
-					patch := decoded.PeersChangedPatch[0]
-					require.Equal(t, &tailcfg.PeerChange{NodeID: reporter.NodeID(), LastSeen: patch.LastSeen}, patch)
-					require.NotNil(t, patch.LastSeen)
-					require.True(t, patch.LastSeen.Equal(is.LastSeen().Get()))
-					client.apply(decoded)
-				}
+				// Peers learn an offline node's LastSeen with its offline
+				// transition, as on main, not from contact before its stream
+				// reopens.
+				require.Empty(t, wake)
+				require.Empty(t, out, "the request changes nothing a peer renders")
 
 				fresh, err := NewStream(cfg, NewHub(), viewer, capVer).Initial(after)
 				require.NoError(t, err)
 				require.Empty(t, client.sameAs(newModelClient(decodeMapForTest(t, fresh[0]))))
 			})
 		}
+	}
+}
+
+// TestReregisterOfOfflineNodeWakesNoViewer holds an offline node's
+// re-register, which a client sends before it reopens its stream, to main:
+// peers get LastSeen only with the offline transition, so a relogin under the
+// same key wakes nobody.
+func TestReregisterOfOfflineNodeWakesNoViewer(t *testing.T) {
+	for _, path := range []string{"auth key", "web auth"} {
+		t.Run(path, func(t *testing.T) {
+			cfg, s, ids := streamTestState(t, "")
+			viewer := ids[0]
+			owner := mustNode(t, s, viewer).TypedUserID()
+			pak, err := s.CreatePreAuthKey(&owner, true, false, nil, nil)
+			require.NoError(t, err)
+
+			machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+			hostinfo := &tailcfg.Hostinfo{Hostname: "returning"}
+			registered, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey: nodeKey, Hostinfo: hostinfo,
+			}, machine)
+			require.NoError(t, err)
+
+			id := registered.ID()
+			require.NoError(t, s.Disconnect(id, s.Connect(id)))
+
+			stream := NewStream(cfg, NewHub(), viewer, capVer)
+			before := s.Snapshot()
+			_, err = stream.Initial(before)
+			require.NoError(t, err)
+			stream.Delivered()
+
+			switch path {
+			case "auth key":
+				_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey: nodeKey, Hostinfo: hostinfo,
+				}, machine)
+			case "web auth":
+				authID := types.MustAuthID()
+				require.NoError(t, s.SetAuthCacheEntry(authID, types.NewRegisterAuthRequest(&types.RegistrationData{
+					MachineKey: machine, NodeKey: nodeKey, Hostname: "returning", Hostinfo: hostinfo,
+				})))
+				_, err = s.HandleNodeFromAuthPath(authID, owner, nil, "webauth")
+			}
+
+			require.NoError(t, err)
+
+			after := s.Snapshot()
+			was, ok := before.GetNode(id)
+			require.True(t, ok)
+			is, ok := after.GetNode(id)
+			require.True(t, ok)
+			require.True(t, is.LastSeen().Get().After(was.LastSeen().Get()), "the re-register stamps LastSeen, as on main")
+
+			_, wake := Route(before, after, after.Since(before))
+			assert.NotContains(t, wake, viewer, "an offline node's re-register woke a viewer")
+
+			frames, err := stream.Update(after)
+			require.NoError(t, err)
+			assert.Empty(t, frames, "an offline node's re-register sent a frame")
+		})
 	}
 }
 

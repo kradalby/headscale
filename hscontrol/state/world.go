@@ -178,6 +178,10 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 		e.currentUser(n)
 	}
 
+	if !had || old != n {
+		keepOfflineSince(old, n)
+	}
+
 	e.MapEdit.Set(id, n)
 
 	// A kept name is already indexed, committed or staged.
@@ -192,6 +196,21 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 	}
 
 	e.staged[folded] = append(e.staged[folded], id)
+}
+
+// keepOfflineSince sets what peers render as n's LastSeen: a node going
+// offline shows its LastSeen, one staying offline keeps what it showed.
+func keepOfflineSince(old, n *types.Node) {
+	switch {
+	case n.Online():
+		n.OfflineSince = nil
+	case old != nil && !old.Online():
+		since, _ := old.PeerLastSeen()
+		n.OfflineSince = &since
+	default:
+		since, _ := n.PeerLastSeen()
+		n.OfflineSince = &since
+	}
 }
 
 // currentUser points n at the users list's copy of its user, when the list
