@@ -13,6 +13,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
@@ -578,4 +579,57 @@ func TestMixedViaGrantKeepsAppFilterOrder(t *testing.T) {
 	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}, filter[0].CapGrant[0].Dsts)
 	require.Empty(t, filter[1].CapGrant)
 	require.Equal(t, []tailcfg.NetPortRange{{IP: "10.1.0.0/24", Ports: tailcfg.PortRange{First: 80, Last: 80}}}, filter[1].DstPorts)
+}
+
+// TestOracleRouterSelfRulesCostFollowsCover holds the address compile to
+// what a router's routes cover: its matchers and filter look the covered
+// users up instead of walking every user's devices, so they cost about
+// the same in a tailnet fifty times the size. A walk scales with it.
+func TestOracleRouterSelfRulesCostFollowsCover(t *testing.T) {
+	const self = `{"acls": [
+		{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}]}`
+
+	matchers, filters := map[int]float64{}, map[int]float64{}
+
+	for _, n := range []int{100, 5000} {
+		users, nodes := benchNodes(n)
+		id := types.NodeID(n + 1) //nolint:gosec // small
+		routes := []string{"10.250.0.0/24", "100.64.0.0/30"}
+		router := sideNode(id, &users[0], "100.127.0.1", "", nil, routes...)
+		nodes = append(nodes, router)
+
+		pm, err := NewPolicyManager([]byte(self), users, nodes.ViewSlice())
+		require.NoError(t, err)
+
+		rv := router.View()
+		rules, err := pm.FilterForNode(rv)
+		require.NoError(t, err)
+		require.True(t, reachesIP(rules, "100.64.0.1"),
+			"the router must carry u2's self rule for the device it covers")
+
+		a := pm.addresses()
+		matchers[n] = float64(testing.Benchmark(func(b *testing.B) {
+			b.Helper()
+
+			for b.Loop() {
+				a.matchersForNodeMap.Clear()
+
+				_, _ = pm.MatchersForNode(rv)
+			}
+		}).NsPerOp())
+		filters[n] = float64(testing.Benchmark(func(b *testing.B) {
+			b.Helper()
+
+			for b.Loop() {
+				pm.unreducedRules(rv)
+			}
+		}).NsPerOp())
+	}
+
+	t.Logf("ns of a router's matchers: %v, filter: %v", matchers, filters)
+	// Far above noise, far below the fiftyfold a walk costs.
+	assert.Less(t, matchers[5000], 10*matchers[100],
+		"a router's matchers cost the tailnet's size")
+	assert.Less(t, filters[5000], 10*filters[100],
+		"a router's filter costs the tailnet's size")
 }
