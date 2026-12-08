@@ -1040,8 +1040,7 @@ func TestLogoutRechecksTaggedUnderTheNodeRowLock(t *testing.T) {
 // of LogoutNode: a logout whose view no longer matches the node, because a
 // reauthentication rotated its key before the logout took the registration
 // lock or an admin deleted it in the window before the locked write, returns
-// the error the handler reports as "node registration changed" and writes
-// nothing.
+// the error the handler answers with an expired node key, and writes nothing.
 func TestLogoutOfAReplacedRegistrationChangesNothing(t *testing.T) {
 	t.Run("rotated before the lock", func(t *testing.T) {
 		_, s, id := persistTestSetup(t)
