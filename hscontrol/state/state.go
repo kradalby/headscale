@@ -796,12 +796,8 @@ func (s *State) SetExtraRecords(records []tailcfg.DNSRecord) {
 }
 
 // CreateUser creates a new user and refreshes the users the policy reads.
-//
-// A user without a provider identifier may not take a name any user
-// already holds: as the schema's own indexes make the name unique among
-// such users, the API and the CLI, which create them, enforce it here
-// too. A user with a provider identifier shares a name as the schema
-// allows, so a login through the identity provider is not affected.
+// It is for a user of an identity provider and for /api/v1; a local user of
+// API v0 is [State.CreateLocalUser], which checks its texts.
 func (s *State) CreateUser(user types.User) (*types.User, error) {
 	s.userUpdateMu.Lock()
 	defer s.userUpdateMu.Unlock()
