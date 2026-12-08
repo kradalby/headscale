@@ -72,12 +72,12 @@ add() {
 	shift
 	for ((i = 0; i < n; i++)); do PLAN+=("$*"); done
 }
-# The nightly soak runs the HA prober by itself with its own time budget.
+# TestRapidHAProber skips itself under CI, where soak.yml runs it alone;
+# a local soak gives it servertest depth and a race slot like the rest.
 for k in "${!PKG[@]}"; do
 	tests=$("$BIN/$k.test" -test.list '^TestRapid') || exit 1
 	[ "$k" = v2 ] && tests+=$'\nTestProductionShapesReached\nTestReferenceAgreesWithCaptures'
 	for t in $tests; do
-		[ "$t" = TestRapidHAProber ] && continue
 		c=${CHECKS[$t]:-${DEPTH[$k]:-50000}}
 		add "${WEIGHT[$t]:-2}" "$t|$k|$c|90m|"
 		case " $RACED " in *" $k "*) add 1 "$t|$k|$((c / 10))|120m|race" ;; esac
