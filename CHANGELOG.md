@@ -32,7 +32,7 @@ Supported clients match source identities by capability and receive only changed
 
 ### Subnet routing
 
-Grants with different `via` tag sets elect routers independently for each subnet. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
+A client steered to one subnet by several `via` grants is served it by one router, elected over the union of their tags. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
 
 - A router of a `via` grant that is also among the grant's sources is not given other nodes' exit routes and public subnet routes through that grant, as on Tailscale.
 
