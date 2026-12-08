@@ -673,8 +673,8 @@ func (e SetOnline) String() string {
 	return fmt.Sprintf("n%d offline", e.ID)
 }
 
-// AddUser creates User: through the API with a name no other API user
-// has, or at its first OIDC login.
+// AddUser creates User: through /api/v1 with a name no other API user
+// has and not one a single user holds, or at its first OIDC login.
 type AddUser struct{ User User }
 
 func (e AddUser) apply(w *World) {

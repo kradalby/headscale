@@ -1063,15 +1063,17 @@ func drawTopology(t *rapid.T) Topology {
 	rapid.SliceOfN(rapid.Custom(func(t *rapid.T) User {
 		u := identities[len(users)]
 
-		// Only an OIDC user shares a name: the API refuses a name
-		// another user already holds, so an API user's stays unique.
+		// An OIDC user takes whatever name the provider says; an API
+		// user one /api/v1 creates beside the users before it.
 		same := chance(t, 8, "same-name")
 		as := rapid.IntRange(0, anyOf).Draw(t, "as")
 		email := chance(t, 8, "email")
 		e := pick(t, userEmails, "email")
 
-		if same && len(users) > 0 && u.OIDC() {
-			u.Name = users[as%len(users)].Name
+		if same && len(users) > 0 {
+			if name := users[as%len(users)].Name; u.OIDC() || apiCreates(users, name) {
+				u.Name = name
+			}
 		}
 
 		if email {
@@ -1608,9 +1610,8 @@ func drawUserEditOn(t *rapid.T, w World, kind int, u User) Edit {
 	name, email := pick(t, userNames, "name"), pick(t, userEmails, "email")
 	nu := User{ID: id, Name: name, Email: email}
 
-	// An API user never takes a name another user already holds: the
-	// server refuses it, so the user lands as an OIDC one instead.
-	if oidc || slices.ContainsFunc(users, func(o User) bool { return o.Name == name }) {
+	// A name /api/v1 refuses lands as an OIDC user instead.
+	if oidc || !apiCreates(users, name) {
 		nu.Provider = providerPrefix + strconv.FormatUint(uint64(id), 10)
 	}
 
@@ -1618,11 +1619,33 @@ func drawUserEditOn(t *rapid.T, w World, kind int, u User) Edit {
 }
 
 // renames is what u can be renamed to: for an API user, a name no other
-// user has; for an OIDC user, whatever the provider says.
+// API user has, which the database's index holds and /api/v1 checks no
+// further, so an OIDC user's is open to it; for an OIDC user, whatever the
+// provider says.
 func renames(users []User, u User) []string {
 	return slices.DeleteFunc(slices.Clone(userNames), func(n string) bool {
-		return n == u.Name || !u.OIDC() && slices.ContainsFunc(users, func(o User) bool { return o.ID != u.ID && o.Name == n })
+		return n == u.Name || !u.OIDC() && slices.ContainsFunc(users, func(o User) bool { return o.ID != u.ID && !o.OIDC() && o.Name == n })
 	})
+}
+
+// apiCreates reports whether /api/v1 creates an API user named name beside
+// users: the database's index refuses a name another API user holds, and
+// the API one it finds a single user holding. Two OIDC users holding it
+// make its lookup ambiguous, which it lets through.
+func apiCreates(users []User, name string) bool {
+	holders := 0
+
+	for _, o := range users {
+		if o.Name == name {
+			if !o.OIDC() {
+				return false
+			}
+
+			holders++
+		}
+	}
+
+	return holders != 1
 }
 
 // The policy edits drawPolicyEdit picks from: half the time one that

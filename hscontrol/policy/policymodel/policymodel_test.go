@@ -249,6 +249,51 @@ func TestGeneratorsAreDeterministic(t *testing.T) {
 	}
 }
 
+// TestUserEditsReachHeldNames: the generator draws what /api/v1 lets an API
+// user take: a rename onto a name one OIDC user holds, and a new user named
+// as two OIDC users are; never a name another API user holds, nor one a
+// single user holds at creation.
+func TestUserEditsReachHeldNames(t *testing.T) {
+	t.Parallel()
+
+	api := User{ID: 1, Name: "alice"}
+	w := World{Topology: Topology{NextUserID: 6, Users: []User{
+		api,
+		{ID: 2, Name: "bob"},
+		{ID: 3, Name: "carol", Provider: providerPrefix + "3"},
+		{ID: 4, Name: "dave", Provider: providerPrefix + "4"},
+		{ID: 5, Name: "dave", Provider: providerPrefix + "5"},
+	}}}
+
+	gen := rapid.Custom(func(t *rapid.T) Edit {
+		return drawUserEditOn(t, w, rapid.IntRange(0, 1).Draw(t, "kind"), api)
+	})
+	renamed, created := map[string]bool{}, map[string]bool{}
+
+	for i := range 500 {
+		switch e := gen.Example(i).(type) {
+		case RenameUser:
+			renamed[e.Name] = true
+		case AddUser:
+			if !e.User.OIDC() {
+				created[e.User.Name] = true
+			}
+		}
+	}
+
+	if !renamed["carol"] || !renamed["dave"] {
+		t.Errorf("API user renamed to %v, want carol and dave among them", renamed)
+	}
+
+	if renamed["bob"] {
+		t.Error("API user renamed onto another API user's name")
+	}
+
+	if !created["dave"] || created["alice"] || created["bob"] || created["carol"] {
+		t.Errorf("API users created as %v, want dave and none of alice, bob, carol", created)
+	}
+}
+
 // TestSimplestDrawIsPlain draws from all zeros, which is where shrinking
 // heads: it must be the plain case, so a minimised counterexample shows
 // only what its failure needs.
