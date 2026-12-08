@@ -108,7 +108,7 @@ PBT_SOAK_SMOKE=1 tools/pbt-soak.sh .
 CI runs both (`.github/workflows/pbt-soak.yml`): a nightly soak for
 about an hour on the default branch, and the smoke on every pull request
 that touches the property layer or the code it tests. The runner exits
-non-zero when any run failed.
+non-zero when any run failed, printing the failed runs' logs.
 
 A slice runs one judge at one level over one family of shapes, from the
 property's own code: judges left out are not run, and a case without the
@@ -134,7 +134,7 @@ shapes of its start world can select its cases.
 
 | Knob                                                                            | Effect                                                                                           |
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `-rapid.checks=N`                                                               | Cases per property (default 100). From 1000, coverage floors apply                               |
+| `-rapid.checks=N`                                                               | Cases per property (default 100). Coverage floors from 100, the deep ones from 1000              |
 | `-rapid.seed=N`                                                                 | Replay a run                                                                                     |
 | `-rapid.steps=N`                                                                | Longer scenarios in the stateful properties                                                      |
 | `-rapid.nofailfile`                                                             | Do not write `testdata/rapid/`; rapid replays files it finds there                               |
