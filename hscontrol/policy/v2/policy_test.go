@@ -3604,7 +3604,7 @@ func TestTagOwnedByTags(t *testing.T) {
 }
 
 // benchPolicies are the ACL shapes BenchmarkBuildPeerMap and
-// BenchmarkSetNodes measure: a global ACL, autogroup:self, and a via
+// BenchmarkReplaceNodes measure: a global ACL, autogroup:self, and a via
 // grant. hscontrol/state/node_store_test.go checks the same three
 // shapes for adjacency correctness; this is its own copy since test
 // packages can't share one. Route dsts here are 10.0.0.0/8, wider than
@@ -3643,10 +3643,10 @@ var benchPolicies = []struct {
 		"grants": [{"src": ["autogroup:member"], "dst": ["10.0.0.0/8"], "ip": ["*"], "via": ["tag:router"]}]}`, routerFiltered: true},
 }
 
-// benchSetNodesPolicies is the subset of benchPolicies BenchmarkSetNodes
-// covers: via's per-node filter cost is close enough to global's that a
-// third axis wouldn't add signal.
-var benchSetNodesPolicies = benchPolicies[:2]
+// benchReplaceNodesPolicies is the subset of benchPolicies
+// BenchmarkReplaceNodes covers: via's per-node filter cost is close
+// enough to global's that a third axis wouldn't add signal.
+var benchReplaceNodesPolicies = benchPolicies[:2]
 
 // benchNodes builds n nodes spread across 10 users for the peer-map
 // benchmarks below: ~10% tagged tag:srv, ~5% also tagged tag:router and
@@ -3804,11 +3804,12 @@ func BenchmarkViaRoutesForPeer(b *testing.B) {
 	}
 }
 
-// BenchmarkSetNodes measures PolicyManager.SetNodes when one node's
-// route changes on every call, the same per-write cost
-// BenchmarkNodeStoreWrite drives through a NodeStore.
-func BenchmarkSetNodes(b *testing.B) {
-	for _, pol := range benchSetNodesPolicies {
+// BenchmarkReplaceNodes measures replacing the policy manager when one
+// node's route changes on every call. Main's BenchmarkSetNodes also
+// compiles the filter; this one leaves the address compile lazy, as
+// serving does, so the two names never pair.
+func BenchmarkReplaceNodes(b *testing.B) {
+	for _, pol := range benchReplaceNodesPolicies {
 		b.Run(fmt.Sprintf("%s/n=%d", pol.name, 617), func(b *testing.B) {
 			users, nodes := benchNodes(617)
 			pm, err := NewPolicyManager([]byte(pol.policy), users, nodes.ViewSlice())
@@ -3821,7 +3822,7 @@ func BenchmarkSetNodes(b *testing.B) {
 				i++
 				subnet := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(200 + i%50), 0, 0}), 24) //nolint:gosec
 				// The policy manager holds views of the previous node; mutating
-				// it in place would change both sides of SetNodes' comparison.
+				// it in place would change both sides of replaceNodes' comparison.
 				nd := nodes[0].Clone()
 				nd.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{subnet}}
 				nd.ApprovedRoutes = []netip.Prefix{subnet}
@@ -3833,17 +3834,17 @@ func BenchmarkSetNodes(b *testing.B) {
 				}
 
 				if !changed {
-					b.Fatal("SetNodes must see the route change and recompile")
+					b.Fatal("replaceNodes must see the route change and recompile")
 				}
 			}
 		})
 	}
 }
 
-// BenchmarkSetNodesManyTags measures the recompile a join or delete costs
+// BenchmarkReplaceNodesManyTags measures the recompile a join or delete costs
 // when every node carries its own tag and grants reference them, a CI fleet
 // shape where resolving tags dominated the compile.
-func BenchmarkSetNodesManyTags(b *testing.B) {
+func BenchmarkReplaceNodesManyTags(b *testing.B) {
 	for _, n := range []int{1000, 4000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
 			nodes := scanManyRulesNodes(n)
@@ -4628,11 +4629,12 @@ func BenchmarkNodeCapMapsFromPolicy(b *testing.B) {
 	}
 }
 
-// BenchmarkCompileWideACL compiles a CI-shaped policy: one rule per CI tag
+// BenchmarkNewPolicyManagerWideACL compiles a CI-shaped policy: one rule per CI tag
 // to its own service, and one wide rule from every CI tag to the shared
 // services, which compiles to one grant per destination. new compiles from
-// scratch; set-nodes recompiles after a batch of tagged joins.
-func BenchmarkCompileWideACL(b *testing.B) {
+// scratch; replace-nodes recompiles after a batch of tagged joins. The
+// address compile stays lazy, so it is not main's BenchmarkCompileWideACL.
+func BenchmarkNewPolicyManagerWideACL(b *testing.B) {
 	const (
 		ciTags = 300
 		common = 100
@@ -4698,7 +4700,7 @@ func BenchmarkCompileWideACL(b *testing.B) {
 		}
 	})
 
-	b.Run("set-nodes", func(b *testing.B) {
+	b.Run("replace-nodes", func(b *testing.B) {
 		pm, err := NewPolicyManager(pol, nil, before.ViewSlice())
 		require.NoError(b, err)
 
