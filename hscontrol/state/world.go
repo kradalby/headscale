@@ -2107,6 +2107,38 @@ func (w *world) UpdateNodes(updates map[types.NodeID]UpdateNodeFunc) {
 	w.updateNodes(updates, nil, nil)
 }
 
+// expireNodes takes the nodes whose key expired since lastCheck offline.
+// Derivations never read the clock, so this commit is what ends an expired
+// node's elections.
+func (w *world) expireNodes(lastCheck time.Time) bool {
+	nodeUpdates := make(map[types.NodeID]UpdateNodeFunc)
+
+	for _, node := range w.snapshot().ListNodes().All() { //nolint:unqueryvet // Snapshot.ListNodes not a SQL query
+		if !node.Valid() {
+			continue
+		}
+
+		// Why check After(lastCheck): We only want to handle nodes that
+		// expired since the last check to avoid duplicate work.
+		if !node.IsExpired() || !node.Expiry().Get().After(lastCheck) {
+			continue
+		}
+
+		nodeUpdates[node.ID()] = func(n *types.Node) {
+			n.IsOnline = new(n.ShouldBeOnline())
+		}
+	}
+
+	// Commit simultaneous expirations together so route election sees all
+	// unavailable nodes in one snapshot. The commit also wakes map streams,
+	// which is what renders the expiry: Expired is computed from the clock,
+	// not stored. The key may have been restored since the snapshot was
+	// read; such a node is left as it is.
+	return w.UpdateNodesIf(nodeUpdates, func(n *types.Node) bool {
+		return n.IsExpired() && n.Expiry.After(lastCheck)
+	})
+}
+
 // UpdateNodesIf is [world.UpdateNodes] applying each update only to a node
 // that when accepts, checked in the writer: a write that an earlier check
 // no longer warrants stores nothing, and costs no commit. It reports
