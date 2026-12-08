@@ -19,6 +19,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/db"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
@@ -819,6 +820,23 @@ func TestUnchangedPolicyKeepsSSHCheckAuth(t *testing.T) {
 	_, _, err = s.UpdatePolicy(doc)
 	require.NoError(t, err)
 	assert.True(t, approved(), "an unchanged write revoked a check-mode approval")
+
+	// Comments and whitespace are kept as written and change no policy.
+	rewritten := []byte("// reformatted\n{\n  \"acls\": [{\"action\": \"accept\", \"src\": [\"*\"], \"dst\": [\"*:*\"]}],\n}\n")
+	_, changes, err := s.UpdatePolicy(rewritten)
+	require.NoError(t, err)
+	require.Equal(t, string(rewritten), s.Policy().Data, "test sanity: the text is kept as written")
+	assert.NotContains(t, changes, change.PolicyChange(), "a comment-only write told every node of a policy change")
+	assert.True(t, approved(), "a comment-only write revoked a check-mode approval")
+
+	changed, err = s.SetPolicy(doc)
+	require.NoError(t, err)
+	assert.False(t, changed, "a comment-only set reported a change")
+	assert.True(t, approved(), "a comment-only set revoked a check-mode approval")
+
+	_, err = s.ReloadPolicy()
+	require.NoError(t, err)
+	assert.True(t, approved(), "a comment-only reload revoked a check-mode approval")
 
 	changed, err = s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:22"]}]}`))
 	require.NoError(t, err)

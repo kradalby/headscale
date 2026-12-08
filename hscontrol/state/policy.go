@@ -14,6 +14,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/rs/zerolog/log"
+	"github.com/tailscale/hujson"
 	"gorm.io/gorm"
 )
 
@@ -476,6 +477,30 @@ func (s *State) policyKept(doc *PolicyDocument, p *PreparedPolicy) {
 // texts that differ in a comment are two policies here.
 func sameText(a, b []byte) bool {
 	return (a == nil) == (b == nil) && bytes.Equal(a, b)
+}
+
+// sameMeaning reports whether a and b are the same policy text but for
+// comments and whitespace, nil being none kept.
+func sameMeaning(a, b []byte) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+
+	return bytes.Equal(standardText(a), standardText(b))
+}
+
+// standardText is b without comments and whitespace, or b itself when it is
+// not HuJSON.
+func standardText(b []byte) []byte {
+	v, err := hujson.Parse(bytes.Clone(b))
+	if err != nil {
+		return b
+	}
+
+	v.Standardize()
+	v.Minimize()
+
+	return v.Pack()
 }
 
 // inForceText is the text of the policy in force as it is kept, nil when
