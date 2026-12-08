@@ -2341,15 +2341,19 @@ func (w *world) SetPolicy(src []byte, check func(*Snapshot) error) (bool, error)
 }
 
 func (w *world) setPolicy(input policyInput, check func(*Snapshot) error) (bool, error) {
-	var changed bool
+	var (
+		prev    policyInput
+		changed bool
+	)
 
 	w.beforePolicyCommit()
 
 	_, err := w.g.UpdateChecked(
 		func(tx *graph.Tx) error {
+			prev = graph.Peek(tx, w.policySrc)
 			// Compared under the lock, so a document set twice at once is
 			// compiled and published once.
-			changed = !sameText(graph.Peek(tx, w.policySrc).source, input.source)
+			changed = !sameText(prev.source, input.source)
 			if changed {
 				graph.Set(tx, w.policySrc, input)
 			} else {
@@ -2373,7 +2377,9 @@ func (w *world) setPolicy(input policyInput, check func(*Snapshot) error) (bool,
 		w.storeOutage(w.snapshot())
 	}
 
-	return true, nil
+	// The new text is committed for what serves the document; a rewrite of
+	// comments or whitespace changes nothing anyone is served.
+	return !sameMeaning(prev.source, input.source), nil
 }
 
 // SetDERPMap replaces the DERP map.
