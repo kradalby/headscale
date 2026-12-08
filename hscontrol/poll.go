@@ -334,6 +334,17 @@ func (m *mapSession) serveLongPoll() {
 	// Streaming requests are read-only since capability 68: clients report
 	// their state in a separate update, and a stream's captured payload may
 	// predate that update or a reauthentication.
+	// Connect before Join: an ending session that sees another hub session
+	// skips the reconnect grace, so every hub session must already hold its
+	// Connect, or that Disconnect takes the node offline under a live session.
+	connectGen = m.h.state.ConnectForMapRequest(m.node.ID(), m.node.NodeKey(), m.capVer)
+	if connectGen == 0 {
+		// An empty 200 would make the client retry an unexpected EOF (#3346).
+		httpError(m.w, state.ErrNodeNotFound)
+
+		return
+	}
+
 	// Join before rendering the initial map, so a change committed between
 	// the two wakes the loop instead of being lost.
 	sess = m.h.mapHub.Join(m.node.ID(), m.stop)
@@ -341,14 +352,6 @@ func (m *mapSession) serveLongPoll() {
 
 	if sess == nil {
 		httpError(m.w, errServerShuttingDown)
-
-		return
-	}
-
-	connectGen = m.h.state.ConnectForMapRequest(m.node.ID(), m.node.NodeKey(), m.capVer)
-	if connectGen == 0 {
-		// An empty 200 would make the client retry an unexpected EOF (#3346).
-		httpError(m.w, state.ErrNodeNotFound)
 
 		return
 	}
