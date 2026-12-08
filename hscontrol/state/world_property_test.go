@@ -1095,29 +1095,48 @@ func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
 }
 
 // TestRapidIndexMatchesScratchAcrossExpiry holds the patched node index,
-// and HANodes read from it, to building them afresh while node keys
-// expire between commits: a grouping that reads the clock files a node
-// under groups its next write can no longer find.
+// HANodes, the primaries and the via winners to building them afresh while
+// node keys expire between commits: a derivation that reads the clock
+// disagrees with one that ran before the key expired. Only the expiry sweep
+// takes an expired router out of its elections.
 func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
+
 	prefixes := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("10.0.1.0/24")}
 	ids := []types.NodeID{1, 2, 3}
+	policy := []byte(`{
+		"tagOwners": {"tag:via": ["alice@"]},
+		"grants": [
+			{"src": ["*"], "dst": ["*"], "ip": ["*"]},
+			{"src": ["100.64.0.4"], "dst": ["10.0.1.0/24"], "ip": ["*"], "via": ["tag:via"]}
+		]
+	}`)
 
 	rapid.Check(t, func(rt *rapid.T) {
 		alice := &types.User{Name: "alice"}
 		alice.ID = 1
 
-		nodes := make(types.Nodes, len(ids))
-		for i, id := range ids {
-			nodes[i] = worldNode(id, alice, fmt.Sprintf("100.64.0.%d", id))
+		nodes := make(types.Nodes, 0, 4)
+
+		for id := range types.NodeID(4) {
+			n := worldNode(id+1, alice, fmt.Sprintf("100.64.0.%d", id+1))
+			if id+1 >= 2 && id+1 <= 3 {
+				n.Tags = []string{"tag:via"}
+			}
+
+			nodes = append(nodes, n)
 		}
 
-		w, err := newWorld(nodes, []types.User{*alice}, nil, types.DNSView{})
+		w, err := newWorld(nodes, []types.User{*alice}, policy, types.DNSView{})
 		require.NoError(rt, err)
+
+		lastCheck := time.Time{}
+		failures := PolicyAuditFailures()
 
 		for step := range rapid.IntRange(1, 50).Draw(rt, "steps") {
 			id := rapid.SampledFrom(ids).Draw(rt, fmt.Sprintf("node_%d", step))
 
-			switch rapid.IntRange(0, 4).Draw(rt, fmt.Sprintf("op_%d", step)) {
+			switch rapid.IntRange(0, 5).Draw(rt, fmt.Sprintf("op_%d", step)) {
 			case 0:
 				routes := rapid.SliceOfDistinct(rapid.SampledFrom(prefixes), netip.Prefix.String).Draw(rt, fmt.Sprintf("routes_%d", step))
 
@@ -1144,6 +1163,11 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 				})
 			case 4:
 				w.UpdateNode(id, func(n *types.Node) { n.Unhealthy = !n.Unhealthy })
+			case 5:
+				next := time.Now()
+
+				w.expireNodes(lastCheck)
+				lastCheck = next
 			}
 
 			snap := w.snapshot()
@@ -1152,6 +1176,20 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 			require.Equal(rt, groups(want.approvers), groups(got.approvers), "step %d", step)
 			require.Equal(rt, groups(want.routed), groups(got.routed), "step %d", step)
 			require.Equal(rt, scratchHANodes(snap), snap.HANodes(), "step %d", step)
+
+			primaries := snap.PrimaryRoutes()
+			require.Equal(rt, electPrimaryRoutes(snap.nodes(), primaries), primaries, "step %d: primaries", step)
+
+			list := snap.ListNodes()
+			for _, viewer := range list.All() {
+				for _, peer := range list.All() {
+					compiled, err := snap.CompiledRoutesForPeer(viewer, peer)
+					require.NoError(rt, err)
+					require.Equal(rt, compiled, snap.RoutesForPeer(viewer, peer), "step %d: node %d through %d", step, viewer.ID(), peer.ID())
+				}
+			}
+
+			require.Equal(rt, failures, PolicyAuditFailures(), "step %d: policy audit", step)
 		}
 	})
 }
