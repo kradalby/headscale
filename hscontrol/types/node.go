@@ -251,11 +251,13 @@ type Node struct {
 	SessionStart time.Time `gorm:"-"`
 
 	// OfflineSince is the LastSeen peers render while the node is offline:
-	// its LastSeen as it went offline, zero for none. Contact while
-	// offline, a re-register or a map request before the stream reopens,
-	// moves LastSeen alone, so peers learn it only with the offline
-	// transition, as on main. Nil until the world writes the node offline:
-	// a node loaded offline renders LastSeen. Runtime-only.
+	// its LastSeen as it went offline, or as its last session ended after
+	// its key expired; zero for none. Contact while offline, a re-register
+	// or a map request before the stream reopens, moves LastSeen alone, so
+	// peers learn it only with the next of those. Main patches peers the
+	// same way but renders the current LastSeen in full maps; see
+	// DECISIONS.md. Nil until the world writes the node offline: a node
+	// loaded offline renders LastSeen. Runtime-only.
 	OfflineSince *time.Time `gorm:"-"`
 
 	// CapVer is the capability version from the node's latest MapRequest,
