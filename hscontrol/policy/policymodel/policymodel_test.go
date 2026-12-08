@@ -656,7 +656,8 @@ func TestRapidEditsChangeWhatTheySay(t *testing.T) {
 // every write it makes, to what headscale's own writes allow: a tagged
 // node has no user and was tagged with tags the policy defined; an
 // untagged node's user exists; API users' names are unique among them,
-// provider identifiers unique; no ID is handed out twice; a registered
+// and /api/v1 creates none under a name one user holds; provider
+// identifiers unique; no ID is handed out twice; a registered
 // node has nothing approved but what auto-approval approved; an
 // auto-approval is of a route still announced; a policy write holds no
 // token two users answer to, nor does the start.
@@ -824,8 +825,15 @@ func checkWrite(w World, e Edit) error {
 			return fmt.Errorf("%w: tagged with tags the policy does not define", errUnreachable)
 		}
 	case AddUser:
-		if e.User.ID < w.Topology.nextUserID() {
+		holders := slices.DeleteFunc(slices.Clone(w.Topology.Users), func(u User) bool { return u.Name != e.User.Name })
+
+		switch {
+		case e.User.ID < w.Topology.nextUserID():
 			return fmt.Errorf("%w: created under an ID handed out before", errUnreachable)
+		case !e.User.OIDC() && (len(holders) == 1 || slices.ContainsFunc(holders, func(u User) bool { return !u.OIDC() })):
+			// The database's index refuses an API user's name; /api/v1
+			// refuses a name its lookup finds one user holding.
+			return fmt.Errorf("%w: /api/v1 created a user under a name it refuses: %v", errUnreachable, holders)
 		}
 	case DeleteUser:
 		if slices.ContainsFunc(w.Topology.Nodes, func(n Node) bool { return n.User == e.ID }) {
