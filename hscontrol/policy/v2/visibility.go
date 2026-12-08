@@ -2867,11 +2867,9 @@ func (v *ViaPlan) sameContent(o *ViaPlan) bool {
 	return true
 }
 
-// keyOf accepts the via keys of the steer grants at the given indexes.
-func (v *ViaPlan) keyOf(grants []int) func(string) bool {
-	return func(key string) bool {
-		return slices.ContainsFunc(grants, func(g int) bool { return v.plan.steer[g].key == key })
-	}
+// keyed reports whether key is the via key of a steer grant in grants.
+func (v *ViaPlan) keyed(grants *grantSet, key string) bool {
+	return grants.any(func(g int) bool { return v.plan.steer[g].key == key })
 }
 
 // Steer returns the via steering of peer's routes for viewer, as
@@ -2880,7 +2878,7 @@ func (v *ViaPlan) keyOf(grants []int) func(string) bool {
 // primary names the router elected for a route among the routers of the
 // steer grants it indexes, zero for none. UsePrimary follows Include's
 // order, not the compile's: its readers ask whether it holds a route.
-func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(grants []int, prefix netip.Prefix) types.NodeID) types.ViaRouteResult {
+func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(grants grantSet, prefix netip.Prefix) types.NodeID) types.ViaRouteResult {
 	var result types.ViaRouteResult
 
 	if v == nil || !v.plan.hasVia || viewer.ID() == peer.ID() {
@@ -2898,14 +2896,20 @@ func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(grant
 	peerRoles, _ := s.roles.Of(peer.ID())
 	peerRoutes := peer.SubnetRoutes()
 
-	var steered []steeredRoute
+	// Backing arrays sized past a peer's usual routes keep a render off the heap.
+	var (
+		steeredBuf [4]steeredRoute
+		routesBuf  [4]netip.Prefix
+	)
+
+	steered := steeredBuf[:0]
 
 	for i, st := range steer {
 		if !st.via || !matches(i) {
 			continue
 		}
 
-		var routes []netip.Prefix
+		routes := routesBuf[:0]
 
 		for _, d := range v.dsts[i] {
 			for _, r := range peerRoutes {
@@ -2938,7 +2942,7 @@ func (v *ViaPlan) Steer(s Sides, viewer, peer types.NodeView, primary func(grant
 				steered = append(steered, steeredRoute{prefix: r})
 			}
 
-			steered[j].grants = append(steered[j].grants, i)
+			steered[j].grants.add(i)
 			steered[j].tagged = steered[j].tagged || tagged
 		}
 	}
@@ -2995,13 +2999,11 @@ func (st *steerGrant) regular(s Sides, result *types.ViaRouteResult) {
 
 // StaticPrimary is the router policy inspection names for a route steered
 // by the steer grants at the given indexes: the lowest-ID router among theirs.
-func (v *ViaPlan) StaticPrimary(grants []int, prefix netip.Prefix) types.NodeID {
-	key := v.keyOf(grants)
-
+func (v *ViaPlan) StaticPrimary(grants grantSet, prefix netip.Prefix) types.NodeID {
 	var id types.NodeID
 
 	for _, scope := range v.scopes[prefix] {
-		if key(scope.via) && (id == 0 || scope.candidates.At(0) < id) {
+		if v.keyed(&grants, scope.via) && (id == 0 || scope.candidates.At(0) < id) {
 			id = scope.candidates.At(0)
 		}
 	}

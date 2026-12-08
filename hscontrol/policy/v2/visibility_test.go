@@ -1061,6 +1061,24 @@ func BenchmarkSidesJoin(b *testing.B) {
 	}
 }
 
+// TestGrantSet holds the bitset across its inline words and the spill.
+func TestGrantSet(t *testing.T) {
+	want := []int{0, 63, 64, 127, 128, 300}
+
+	var s grantSet
+	for _, i := range slices.Backward(want) {
+		s.add(i)
+		s.add(i)
+	}
+
+	var got []int
+
+	assert.False(t, s.any(func(i int) bool { got = append(got, i); return false }))
+	assert.Equal(t, want, got)
+	assert.True(t, s.any(func(i int) bool { return i == 128 }))
+	assert.False(t, s.any(func(i int) bool { return i == 129 }))
+}
+
 // BenchmarkViaSteer renders served via steering, viewer after router, of a
 // route one via grant steers and of one two grants of different tags steer
 // and elect over together: the per-peer cost of every via render.
