@@ -62,15 +62,15 @@ func lookupIn(nodes *NodeMap) func(types.NodeID) (types.NodeView, bool) {
 // requireSortedByID requires the list a compile is fed to be sorted by ID,
 // as the world keeps it: the compile lists an owner's nodes in list order,
 // the postings in ID order.
-func requireSortedByID(t *testing.T, nodes types.Nodes) {
-	t.Helper()
+func requireSortedByID(tb testing.TB, nodes types.Nodes) {
+	tb.Helper()
 
 	ids := make([]types.NodeID, 0, len(nodes))
 	for _, n := range nodes {
 		ids = append(ids, n.ID)
 	}
 
-	require.True(t, slices.IsSorted(ids), "the node list is not sorted by ID")
+	require.True(tb, slices.IsSorted(ids), "the node list is not sorted by ID")
 }
 
 // requireExpandsLikeCompile requires x to give every node pm's filter,
