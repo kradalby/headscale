@@ -2036,35 +2036,7 @@ func (s *State) ExpireExpiredNodes(lastCheck time.Time) (time.Time, bool) {
 	// while this function is running by using a consistent timestamp for the next check
 	started := time.Now()
 
-	nodeUpdates := make(map[types.NodeID]UpdateNodeFunc)
-
-	//nolint:unqueryvet // Snapshot.ListNodes not a SQL query
-	for _, node := range s.Snapshot().ListNodes().All() {
-		if !node.Valid() {
-			continue
-		}
-
-		// Why check After(lastCheck): We only want to handle nodes that
-		// expired since the last check to avoid duplicate work.
-		if !node.IsExpired() || !node.Expiry().Get().After(lastCheck) {
-			continue
-		}
-
-		nodeUpdates[node.ID()] = func(n *types.Node) {
-			n.IsOnline = new(n.ShouldBeOnline())
-		}
-	}
-
-	// Commit simultaneous expirations together so route election sees all
-	// unavailable nodes in one snapshot. The commit also wakes map streams,
-	// which is what renders the expiry: Expired is computed from the clock,
-	// not stored. The key may have been restored since the snapshot was
-	// read; such a node is left as it is.
-	found := s.world.UpdateNodesIf(nodeUpdates, func(n *types.Node) bool {
-		return n.IsExpired() && n.Expiry.After(lastCheck)
-	})
-
-	return started, found
+	return started, s.world.expireNodes(lastCheck)
 }
 
 // SSHPolicy returns the SSH access policy for a node.
