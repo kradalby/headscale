@@ -110,13 +110,32 @@ func TestDebugConfigExtraRecordsSnapshot(t *testing.T) {
 	assert.Empty(t, s.DebugConfig().TailcfgDNSConfig().ExtraRecords)
 }
 
+// TestDebugConfigLeavesPathRecordsOut: records loaded from
+// extra_records_path are state; the debug config names the path the server
+// started with and no records, so it loads as configuration again.
+func TestDebugConfigLeavesPathRecordsOut(t *testing.T) {
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+	cfg.DNSConfig.ExtraRecordsPath = "original.json"
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	cfg.DNSConfig.ExtraRecordsPath = "changed.json"
+
+	s.SetExtraRecords([]tailcfg.DNSRecord{{Name: "svc.example.com", Type: "A", Value: "100.64.0.9"}})
+
+	out := s.DebugConfig()
+	assert.Equal(t, "original.json", out.DNSConfig.ExtraRecordsPath)
+	assert.Empty(t, out.DNSConfig.ExtraRecords)
+	assert.Empty(t, out.TailcfgDNSConfig().ExtraRecords)
+}
+
 func TestDebugConfigDNSOwnsStartupSettings(t *testing.T) {
 	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
 	cfg.DNSConfig.BaseDomain = "headscale.test"
 	cfg.DNSConfig = types.DNSConfig{
-		BaseDomain:       "headscale.test",
-		Certificates:     types.CertificatesConfig{Enabled: true},
-		ExtraRecordsPath: "original.json",
+		BaseDomain:   "headscale.test",
+		Certificates: types.CertificatesConfig{Enabled: true},
 		Nameservers: types.Nameservers{
 			Global: []string{"1.1.1.1"},
 			Split:  map[string][]string{"split.test": {"1.0.0.1"}},
@@ -132,7 +151,6 @@ func TestDebugConfigDNSOwnsStartupSettings(t *testing.T) {
 	cfg.DNSConfig.BaseDomain = "changed.test"
 	cfg.DNSConfig.BaseDomain = "changed.test"
 	cfg.DNSConfig.Certificates.Enabled = false
-	cfg.DNSConfig.ExtraRecordsPath = "changed.json"
 	cfg.DNSConfig.Nameservers.Global[0] = "9.9.9.9"
 	cfg.DNSConfig.Nameservers.Split["split.test"][0] = "9.9.9.10"
 	cfg.DNSConfig.SearchDomains[0] = "changed.test"
@@ -143,7 +161,6 @@ func TestDebugConfigDNSOwnsStartupSettings(t *testing.T) {
 		assert.Equal(t, "headscale.test", out.DNSConfig.BaseDomain)
 		assert.Equal(t, "headscale.test", out.DNSConfig.BaseDomain)
 		assert.True(t, out.DNSConfig.Certificates.Enabled)
-		assert.Equal(t, "original.json", out.DNSConfig.ExtraRecordsPath)
 		assert.Equal(t, []string{"1.1.1.1"}, out.DNSConfig.Nameservers.Global)
 		assert.Equal(t, []string{"1.0.0.1"}, out.DNSConfig.Nameservers.Split["split.test"])
 		assert.Equal(t, []string{"search.test"}, out.DNSConfig.SearchDomains)
