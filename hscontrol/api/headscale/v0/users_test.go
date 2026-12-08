@@ -880,8 +880,8 @@ func TestUpdateUser(t *testing.T) {
 // user, which would move a policy rule to another user in two calls that
 // never make a clash; an API key and the socket can.
 // TestUserWriteAfterCommit: a user write that committed and whose refresh of
-// the policy then failed answers what was stored and tells peers; the policy
-// catches up without another write.
+// the policy then failed answers what was stored and tells peers at once;
+// the policy catches up without another write.
 func TestUserWriteAfterCommit(t *testing.T) {
 	b := newBackend(t)
 
@@ -948,13 +948,14 @@ func TestUserWriteAfterCommit(t *testing.T) {
 				fail.Load(),
 				"the refresh failed after the write committed",
 			)
-			b.State.CatchUpPolicyUsers()
 
 			select {
 			case <-sub.C:
 			default:
 				t.Fatal("subscribers missed the committed user")
 			}
+
+			b.State.CatchUpPolicyUsers()
 
 			again := b.State.Snapshot().Rev()
 			b.State.CatchUpPolicyUsers()
