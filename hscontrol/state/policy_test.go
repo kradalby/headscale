@@ -562,7 +562,7 @@ func filterOf(t *testing.T, s *State, pol []byte) []tailcfg.FilterRule {
 var errStoreRefused = errors.New("store refused")
 
 // failStore makes every store of a policy fail without writing, as a lost
-// database does; before runs inside the write, before its install. The
+// database does; before runs inside the write, before its check. The
 // returned func undoes it.
 func failStore(t *testing.T, s *State, before func()) func() {
 	t.Helper()
@@ -579,9 +579,9 @@ func failStore(t *testing.T, s *State, before func()) func() {
 	}
 }
 
-// TestPolicyStoreFailsChangesNothing: a write whose store fails leaves in
-// force exactly what was, restored as it was kept and not checked again,
-// and tells the nodes; a restart installs the same.
+// TestPolicyStoreFailsChangesNothing: a write whose store fails publishes
+// nothing, so what was in force stays, unchecked; a restart installs the
+// same.
 func TestPolicyStoreFailsChangesNothing(t *testing.T) {
 	policyStores(t, func(t *testing.T, cfg *types.Config) {
 		t.Helper()
@@ -610,7 +610,7 @@ func TestPolicyStoreFailsChangesNothing(t *testing.T) {
 		before := s.Policy()
 
 		// A user that makes the stored policy ambiguous appears inside the
-		// write: putting it back must not check it again.
+		// write: what stays in force is not checked again.
 		undo = failStore(t, s, func() {
 			_, err := s.CreateUser(types.User{
 				Name: "persist-user", Provider: util.RegisterMethodOIDC,
