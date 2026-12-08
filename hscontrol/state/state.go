@@ -1725,13 +1725,15 @@ func (s *State) LogoutNode(
 
 	if current.IsEphemeral() {
 		// The delete spans row and memory; keep session admission excluded
-		// across all of it, as the ephemeral GC does. Admission is taken
-		// here, not the row lock: DeleteNode takes the row lock itself. Both are
-		// released by defers, so a panicking delete cannot wedge admission
-		// or the rest of the control plane.
+		// across all of it, as the ephemeral GC does, and take ownersMu
+		// before admission as the GC does (see ownersMu). deleteNode takes
+		// the row lock itself. All are released by defers, so a panicking
+		// delete cannot wedge admission or the rest of the control plane.
+		s.ownersMu.RLock()
+		defer s.ownersMu.RUnlock()
 		defer s.admission.lock(current.ID())()
 
-		return types.NodeView{}, s.DeleteNode(current)
+		return types.NodeView{}, s.deleteNode(current)
 	}
 
 	// beforeLogoutWrite, for tests, interposes an admin write between the
