@@ -23,6 +23,8 @@ service. Contributions made before the change stay available under the BSD
 
 Headscale builds maps from one consistent view and scopes wakeups to affected sessions. Slow clients catch up to the latest state. [#37](https://github.com/kradalby/headscale/pull/37)
 
+- An offline peer that contacts the server without going online wakes no viewer. Maps keep its disconnect time as `LastSeen`.
+
 ### Policy
 
 Supported clients match source identities by capability and receive only changed filter chunks. Membership changes travel with peer updates. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
@@ -34,6 +36,7 @@ Supported clients match source identities by capability and receive only changed
 
 A client steered to one subnet by several `via` grants is served it by one router, elected over the union of their tags. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
 
+- A router whose key expires stays elected until the expiry sweep marks it offline.
 - A router of a `via` grant that is also among the grant's sources is not given other nodes' exit routes and public subnet routes through that grant, as on Tailscale.
 
 ### Changes
