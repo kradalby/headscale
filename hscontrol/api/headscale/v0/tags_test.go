@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,6 +146,7 @@ func TestListTags(t *testing.T) {
 // it, between the two reads are not seen half.
 func TestTagsAreOneMoment(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
+	before, idx := b.State.PolicyTagsAndIndex()
 
 	var once sync.Once
 
@@ -170,10 +173,24 @@ func TestTagsAreOneMoment(t *testing.T) {
 
 	var list TagList
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Empty(t, list.Tags, "the writes wait for the read")
 
-	for _, tag := range list.Tags {
-		require.True(t, tag.InPolicy, "%s is on a node, so the policy had it", tag.Tag)
-	}
+	// The writes land once the read is done, and the list then shows both.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		rec := api.Get(Prefix+"/tags?node="+nodes[0].StringID(), auth)
+		require.Equal(c, http.StatusOK, rec.Code, rec.Body.String())
+
+		var list TagList
+		require.NoError(c, json.Unmarshal(rec.Body.Bytes(), &list))
+		require.Len(c, list.Tags, 1)
+		assert.Equal(c, "tag:next", list.Tags[0].Tag)
+		assert.True(c, list.Tags[0].InPolicy)
+		assert.Equal(c, nodes[0].StringID(), list.Tags[0].Nodes[0].ID)
+	}, 10*time.Second, time.Millisecond)
+
+	// What an earlier read returned is not changed by the writes after it.
+	require.NotContains(t, before, "tag:next")
+	require.Empty(t, idx.NodesWithTag("tag:next"))
 }
 
 // TestListTagsWalksALongTag: a tag of any length is a page boundary like any
