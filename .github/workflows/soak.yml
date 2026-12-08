@@ -103,7 +103,7 @@ jobs:
           HA: TestRapidHAProber
           # Below this the soak lost properties: renamed away from TestRapid.
           # policymodel's TestSoakFindsEveryProperty holds it to the tree.
-          MIN_PROPERTIES: "105"
+          MIN_PROPERTIES: "106"
         run: |
           mapfile -t packages < packages.txt
           testcmd=(go test)
