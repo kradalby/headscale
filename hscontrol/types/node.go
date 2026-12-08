@@ -320,6 +320,20 @@ func (node *Node) Online() bool {
 	return node.IsOnline != nil && *node.IsOnline
 }
 
+// PeerLastSeen is the LastSeen peers render while the node is offline; see
+// [Node.OfflineSince].
+func (node *Node) PeerLastSeen() (time.Time, bool) {
+	if node.OfflineSince != nil {
+		return *node.OfflineSince, !node.OfflineSince.IsZero()
+	}
+
+	if node.LastSeen == nil {
+		return time.Time{}, false
+	}
+
+	return *node.LastSeen, true
+}
+
 // ShouldBeOnline derives what [Node.IsOnline] must hold from its two inputs:
 // a live control session and an unexpired node key. An expired client keeps
 // polling control to receive auth updates, so a session alone is not enough.
@@ -1694,8 +1708,7 @@ func (nv NodeView) TailNode(
 
 	// Only an offline entry has LastSeen, as on Tailscale SaaS. An online peer
 	// can still show one on a client, which keeps it through an online patch.
-	if nv.LastSeen().Valid() && nv.IsOnline().Valid() && !nv.IsOnline().Get() {
-		lastSeen := nv.LastSeen().Get()
+	if lastSeen, ok := nv.ж.PeerLastSeen(); ok && nv.IsOnline().Valid() && !nv.IsOnline().Get() {
 		tNode.LastSeen = &lastSeen
 	}
 
@@ -1787,10 +1800,10 @@ func renderedHostinfoEqual(a, b *tailcfg.Hostinfo) bool {
 // renders (Unhealthy, read by the election; ActiveSessions, SessionEpoch,
 // ReportGen, SessionStart and UpdatedAt, kept for sessions and the database,
 // and control-address, lifetime and approval-provenance metadata),
-// and in LastSeen while online in both, so no map, the node's own or a
-// peer's, can differ between them: [NodeView.TailNode] renders LastSeen
-// only for an offline node. A map request stamping LastSeen then wakes
-// nobody.
+// and in LastSeen but as [NodeView.TailNode] renders it, for an offline
+// node alone and as of its offline transition, so no map, the node's own or
+// a peer's, can differ between them. A map request stamping LastSeen then
+// wakes nobody.
 //
 // An expired node is never the same: its render reads the clock, so the
 // expiry tick rewriting it unchanged is what tells its viewers. Every
@@ -1822,9 +1835,15 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		return false
 	}
 
-	online := a.IsOnline != nil && *a.IsOnline && b.IsOnline != nil && *b.IsOnline
-
 	for _, n := range []*Node{&a, &b} {
+		seen, ok := n.PeerLastSeen()
+
+		n.LastSeen = nil
+		if ok && !n.Online() {
+			n.LastSeen = &seen
+		}
+
+		n.OfflineSince = nil
 		// Maps read the owner's profile above, never credential/admin metadata.
 		n.User, n.AuthKey, n.AuthKeyID, n.CreatedByUserID = nil, nil, nil, nil
 		n.Expiry, n.KeyExpiryDisabled = nil, false
@@ -1832,9 +1851,6 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		n.Unhealthy, n.ActiveSessions, n.SessionEpoch, n.ReportGen, n.UpdatedAt = false, 0, 0, 0, time.Time{}
 
 		n.SessionStart, n.LastControlAddress, n.Ephemeral, n.AutoApprovedRoutes = time.Time{}, nil, false, nil
-		if online {
-			n.LastSeen = nil
-		}
 	}
 
 	return reflect.DeepEqual(a, b)

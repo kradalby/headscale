@@ -1538,6 +1538,14 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 	offlineSeen.LastSeen = new(time.Now())
 	assert.False(t, offline.View().SameRender(offlineSeen.View()), "LastSeen of an offline node is")
 
+	// Once the world wrote it offline, it renders the LastSeen of that write.
+	since := offlineSeen
+	since.OfflineSince = new(*offlineSeen.LastSeen)
+	contacted := since
+	contacted.LastSeen = new(time.Now().Add(time.Second))
+	assert.True(t, since.View().SameRender(contacted.View()), "contact while offline is not rendered")
+	assert.True(t, offlineSeen.View().SameRender(since.View()), "OfflineSince renders as the LastSeen it holds")
+
 	// An expired node renders from the clock, so no two records are the same.
 	expired := *base
 	expired.Expiry = new(time.Now().Add(-time.Minute))
