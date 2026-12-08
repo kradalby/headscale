@@ -170,6 +170,8 @@
             ./docs/ref/headscale.1
             # The heading MigrationGuide links to (TestMigrationGuideAnchor).
             ./CHANGELOG.md
+            # MIN_PROPERTIES, held to the tree's count (TestSoakFindsEveryProperty).
+            ./.github/workflows/soak.yml
           ];
         };
         # TestKitScripts checks the completion script of each shell it finds
