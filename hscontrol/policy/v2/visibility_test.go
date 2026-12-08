@@ -39,10 +39,10 @@ type sideModel struct {
 	via   ViaPlans
 }
 
-func newSideModel(t *testing.T, pm *PolicyManager, users types.Users, nodes types.Nodes) *sideModel {
-	t.Helper()
+func newSideModel(tb testing.TB, pm *PolicyManager, users types.Users, nodes types.Nodes) *sideModel {
+	tb.Helper()
 
-	requireSortedByID(t, nodes)
+	requireSortedByID(tb, nodes)
 
 	m := &sideModel{pm: pm, users: users, nodes: nodeMapOf(nodes), list: nodes}
 
@@ -1058,6 +1058,53 @@ func BenchmarkSidesJoin(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkViaSteer renders served via steering, viewer after router, of a
+// route one via grant steers and of one two grants of different tags steer
+// and elect over together: the per-peer cost of every via render.
+func BenchmarkViaSteer(b *testing.B) {
+	for _, tt := range []struct{ name, grants string }{
+		{name: "one-grant", grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]}`},
+		{name: "union", grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]},
+			{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:b"]}`},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			const viewers, routers = 64, 8
+
+			var nodes types.Nodes
+
+			for i := range viewers + routers {
+				id := types.NodeID(i + 1) //nolint:gosec // bounded
+				addr := fmt.Sprintf("100.64.%d.%d", id/256, id%256)
+
+				if i < viewers {
+					nodes = append(nodes, sideNode(id, &sideUsers[i%len(sideUsers)], addr, "", nil))
+				} else {
+					nodes = append(nodes, sideNode(id, nil, addr, "", []string{[]string{"tag:a", "tag:b"}[i%2]}, "10.1.0.0/24"))
+				}
+			}
+
+			pol := []byte(`{"tagOwners":{"tag:a":[],"tag:b":[]},"grants":[` + tt.grants + `]}`)
+			pm, err := NewPolicyManager(pol, sideUsers, nodes.ViewSlice())
+			require.NoError(b, err)
+
+			m := newSideModel(b, pm, sideUsers, nodes)
+			via, _ := ElectViaPlan(nil, m.via.Plan, m.sides, nil, func(c views.Slice[types.NodeID], _ types.NodeID) (types.NodeID, bool) {
+				return c.At(0), c.Len() > 0
+			})
+
+			require.Contains(b, via.ForPeer(nodes[0].View(), nodes[viewers].View()).Include, netip.MustParsePrefix("10.1.0.0/24"))
+
+			b.ReportAllocs()
+
+			i := 0
+			for b.Loop() {
+				via.ForPeer(nodes[i%viewers].View(), nodes[viewers+i%routers].View())
+				i++
+			}
+		})
 	}
 }
 
