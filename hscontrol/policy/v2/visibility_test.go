@@ -1014,7 +1014,7 @@ func TestElectViaIncremental(t *testing.T) {
 			return c.At(c.Len() - 1), true
 		},
 	)
-	require.Equal(t, inc.Primary(viaTags([]Tag{"tag:r"}), route), types.NodeID(6))
+	require.Equal(t, types.NodeID(6), inc.Order(route)[0])
 }
 
 // BenchmarkRolePeersBuild builds every side set and every class keyed by
