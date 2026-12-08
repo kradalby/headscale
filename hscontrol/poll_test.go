@@ -2569,7 +2569,8 @@ func TestMapFrameReportsHTTP2FlushFailure(t *testing.T) {
 type breakableResponseWriter struct {
 	header  http.Header
 	permits chan struct{}
-	waiting chan struct{}
+	// held counts writes parked waiting for a permit.
+	held    atomic.Int32
 	cut     chan struct{}
 	cutOnce sync.Once
 	broken  atomic.Bool
@@ -2599,14 +2600,14 @@ func (w *breakableResponseWriter) FlushError() error {
 
 func (w *breakableResponseWriter) Write(data []byte) (int, error) {
 	if w.permits != nil {
-		select {
-		case w.waiting <- struct{}{}:
-		default:
-		}
+		w.held.Add(1)
 
 		select {
 		case <-w.permits:
+			w.held.Add(-1)
 		case <-w.cut:
+			w.held.Add(-1)
+
 			return 0, os.ErrDeadlineExceeded
 		}
 	}
@@ -3303,7 +3304,6 @@ func TestSlowOverlappingStreamsRevokePolicyWithQueuedPings(t *testing.T) {
 		w := newBreakableResponseWriter()
 		if gated {
 			w.permits = make(chan struct{})
-			w.waiting = make(chan struct{}, 8)
 			w.cut = make(chan struct{})
 		}
 
@@ -3349,28 +3349,14 @@ func TestSlowOverlappingStreamsRevokePolicyWithQueuedPings(t *testing.T) {
 
 	require.Eventually(t, func() bool { return len(frames(fast.writer)) > 0 }, 2*time.Second, time.Millisecond)
 
-	for _, r := range []running{first, second} {
-	drain:
-		for {
-			select {
-			case <-r.writer.waiting:
-			default:
-				break drain
-			}
-		}
-	}
-
 	_, err = app.state.RenameNode(peer.ID, "slow-peer-moved")
 	require.NoError(t, err)
 
+	// A stream may already be parked on an earlier frame, such as the fast
+	// viewer coming online; either way the rename queues behind a held write.
 	for _, r := range []running{first, second} {
 		require.Eventually(t, func() bool {
-			select {
-			case <-r.writer.waiting:
-				return true
-			default:
-				return false
-			}
+			return r.writer.held.Load() > 0
 		}, 10*time.Second, time.Millisecond, "slow stream never blocked")
 	}
 
