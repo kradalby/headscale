@@ -4539,14 +4539,15 @@ func TestStreamViaIndependentGrants(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		tags     [2][]string
-		offlineB bool
+		offlineA bool
 		want     [2]bool
 	}{
 		{name: "empty", tags: [2][]string{{"tag:a"}, nil}, want: [2]bool{true, false}},
 		// Grants with different tags steering one route share one election
 		// over their routers, as SaaS does (via-grant-v109): one router
-		// serves the viewer, never one per grant.
-		{name: "offline", tags: [2][]string{{"tag:a"}, {"tag:b"}}, offlineB: true, want: [2]bool{true, false}},
+		// serves the viewer, never one per grant, and it fails over across
+		// the grants.
+		{name: "offline", tags: [2][]string{{"tag:a"}, {"tag:b"}}, offlineA: true, want: [2]bool{false, true}},
 		{name: "disjoint", tags: [2][]string{{"tag:a"}, {"tag:b"}}, want: [2]bool{true, false}},
 		{name: "overlap", tags: [2][]string{{"tag:a", "tag:b"}, {"tag:b"}}, want: [2]bool{true, false}},
 	} {
@@ -4575,7 +4576,7 @@ func TestStreamViaIndependentGrants(t *testing.T) {
 					_, err := s.SetApprovedRoutes(id, []netip.Prefix{route})
 					require.NoError(t, err)
 
-					if i != 1 || !tt.offlineB {
+					if i != 0 || !tt.offlineA {
 						s.Connect(id)
 					}
 				}
