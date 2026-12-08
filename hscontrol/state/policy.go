@@ -474,10 +474,6 @@ func (s *State) reloadPolicy(
 		return changed, false, err
 	}
 
-	if !changed {
-		s.ClearSSHCheckAuth()
-	}
-
 	return changed, derpChanged, nil
 }
 
