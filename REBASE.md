@@ -37,11 +37,11 @@ main) go upstream too, before the merge.
 - Check fixture settings main added (WAL, cleanup waits) in every fixture,
   not only the files its commit touched.
 - Prose merges: no doubled paragraphs in `AGENTS.md`; doc comments match the
-  code; old `CHANGELOG.md` entries kept; `decisions.md` anchors resolve.
+  code; old `CHANGELOG.md` entries kept; `DECISIONS.md` anchors resolve.
 - Keep a ledger outside the tree, one row per commit:
   `commit | class | retained / equivalent (where) / dropped (why, approved) | test`.
-- Beside it keep `decisions.md`: one entry per approved behaviour change or
-  drop, with its evidence. Its title says what the branch does.
+- Record each approved behaviour change or drop in `DECISIONS.md`, titled by
+  what the branch does.
 
 ## Verify
 
@@ -68,7 +68,7 @@ A pass on an earlier commit is not evidence.
   inside `Graph.mu` or an `UpdateChecked` check. Incremental indexes never
   read the clock; a rapid test compares incremental with from-scratch.
 - **Wire**: status codes, bodies and config output match main, or carry a
-  `decisions.md` entry and a `CHANGELOG.md` line.
+  `DECISIONS.md` entry and a `CHANGELOG.md` line.
 - **Performance**: `-benchtime=1x` smoke of every benchmark on both sides.
   Paired `benchstat`, `-count=6`, for the `AGENTS.md` set; compare only
   identical bodies; allocs first, time second. Explain any regression over
