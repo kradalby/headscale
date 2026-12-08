@@ -1186,14 +1186,16 @@ func TestUpdatePolicyDriftRefusalIsInvalidPolicy(t *testing.T) {
 
 			var afterDrift *Snapshot
 
-			s.world.beforePolicyCommit = sync.OnceFunc(func() {
+			// Before the check: once stored, a drift no longer refuses
+			// ([TestPolicyStoredIsNeverRefused]).
+			s.SetUpdatePolicyHookForTesting(sync.OnceFunc(func() {
 				users := s.Snapshot().Users()
 				duplicate := users[0]
 				duplicate.ID += 100
 				users = append(slices.Clone(users), duplicate)
 				require.NoError(t, s.world.SetUsers(users))
 				afterDrift = s.Snapshot()
-			})
+			}))
 			_, _, err = s.UpdatePolicyContext(t.Context(), candidate)
 			require.ErrorIs(t, err, ErrInvalidPolicy)
 			require.NotNil(t, afterDrift)
