@@ -7057,6 +7057,35 @@ func TestMapRequestLastSeenVisibility(t *testing.T) {
 	}
 }
 
+// TestLoadedNodeRequestWakesNoViewer holds a node offline since the server
+// started, which peers render with its stored LastSeen, to the same: its
+// request before its stream opens wakes nobody.
+func TestLoadedNodeRequestWakesNoViewer(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	reporter, viewer := ids[1], ids[0]
+
+	stream := NewStream(cfg, NewHub(), viewer, capVer)
+	before := s.Snapshot()
+	_, err := stream.Initial(before)
+	require.NoError(t, err)
+	stream.Delivered()
+
+	n := mustNode(t, s, reporter)
+	require.NoError(t, s.UpdateNodeFromMapRequest(reporter, tailcfg.MapRequest{NodeKey: n.NodeKey(), DiscoKey: n.DiscoKey()}))
+
+	after := s.Snapshot()
+	is, ok := after.GetNode(reporter)
+	require.True(t, ok)
+	require.True(t, is.LastSeen().Valid(), "the request stamps LastSeen, as on main")
+
+	_, wake := Route(before, after, after.Since(before))
+	assert.NotContains(t, wake, viewer)
+
+	frames, err := stream.Update(after)
+	require.NoError(t, err)
+	assert.Empty(t, frames)
+}
+
 // TestReregisterOfOfflineNodeWakesNoViewer holds an offline node's
 // re-register, which a client sends before it reopens its stream, to main:
 // peers get LastSeen only with the offline transition, so a relogin under the
