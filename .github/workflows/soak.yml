@@ -90,7 +90,7 @@ jobs:
           HA: TestRapidHAProber
           # Below this the soak lost properties: renamed away from TestRapid.
           # policymodel's TestSoakFindsEveryProperty holds it to the tree.
-          MIN_PROPERTIES: "105"
+          MIN_PROPERTIES: "106"
         run: |
           env -u CI -u GITHUB_RUN_ID RAPID_CHECKS=100 go test -json -count=1 -timeout=30m -run "^$HA\$" ./... > ha.json 2>&1 &
           ha=$!
