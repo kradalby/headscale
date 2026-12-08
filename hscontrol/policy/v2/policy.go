@@ -372,11 +372,6 @@ func NewPolicyManagerFromPrepared(
 	return newPolicyManager(prev, p.src, p.pol, users, nodes)
 }
 
-// PolicyInForce returns the parsed document for a later restore.
-func (pm *PolicyManager) PolicyInForce() *PreparedPolicy {
-	return &PreparedPolicy{pol: pm.pol, src: pm.src}
-}
-
 func newPolicyManager(
 	prev *PolicyManager,
 	b []byte,

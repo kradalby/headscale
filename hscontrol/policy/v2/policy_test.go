@@ -7329,7 +7329,7 @@ func TestPreparedPolicyAgainstChangedUsers(t *testing.T) {
 
 	restored, err := NewPolicyManagerFromPrepared(
 		nil,
-		initial.PolicyInForce(),
+		&PreparedPolicy{pol: initial.pol, src: initial.src},
 		users,
 		nodes,
 	)
