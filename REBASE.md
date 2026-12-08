@@ -49,8 +49,9 @@ All must hold on the exact final SHA before it replaces `kradalby/graph`.
 A pass on an earlier commit is not evidence.
 
 - **Suite**: `go test -race -count=1 ./...` uncached, in all four
-  `capability_sources` × `filter_chunks` modes. `-timeout` 90m for state
-  and mapper.
+  `capability_sources` × `filter_chunks` modes (`make test-options`).
+  `-timeout` 90m for state and mapper. CI covers the mixed modes only
+  nightly (`policy-modes.yml`).
 - **Tree diff**: per path, compare `base..old-graph` with `main..new-graph`;
   every missing hunk is shown to exist in main. Read leftover hunks.
 - **Test parity**: name lists (Test, Benchmark, Fuzz, Example) for main, old
