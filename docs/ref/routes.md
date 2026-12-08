@@ -365,13 +365,13 @@ still approves it; otherwise a healthy approving router with the lowest node ID 
 
 For a grant with `via`, subnet failover uses the same session ordering among routers carrying one of that grant's tags and
 advertising an approved route overlapping the grant's destination. When none is available, a `via` grant uses its lowest-ID
-approving router, independently of the previous winner. Grants with the same `via` tags share one election per
-route; grants with different tags elect separately before their route contributions are combined. An overlapping grant
-without `via` uses the ordinary tailnet-wide election instead.
+approving router, independently of the previous winner. When several `via` grants steer a client to the same route, they
+elect together, as one grant with the union of their tags, so the client is served the route by one router. An
+overlapping grant without `via` uses the ordinary tailnet-wide election instead.
 
-An election is identified by its `via` tags and route, not by the grant's position, so adding, removing or reordering other
-grants preserves its session ordering and previous assignment. A source can match through its Tailscale addresses or an
-advertised-and-approved source subnet. This route selection does not widen the grant's destination or port access.
+Elections follow the route and the `via` tags, not the grant's position, so adding, removing or reordering other grants
+preserves their session ordering. A source can match through its Tailscale addresses or an advertised-and-approved
+source subnet. This route selection does not widen the grant's destination or port access.
 
 Exit-node grants use per-node steering, not subnet-primary elections. An approved exit node carrying a matching `via` tag
 remains an exit candidate independently of subnet failover; the client selects its exit node.
