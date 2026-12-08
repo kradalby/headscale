@@ -35,7 +35,6 @@ Grants with different `via` tag sets elect routers independently for each subnet
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
 - Skip database file locking for in-memory SQLite.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
-- Integration artifacts omit per-client status dumps.
 
 ## 0.30.0 (202x-xx-xx)
 

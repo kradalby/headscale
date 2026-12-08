@@ -1063,13 +1063,21 @@ func (t *TailscaleInContainer) Status() (*ipnstate.Status, error) {
 		"--json",
 	}
 
-	status, _, err := t.execJSON[ipnstate.Status](
+	status, raw, err := t.execJSON[ipnstate.Status](
 		command,
 		"executing tailscale status command",
 		"unmarshalling tailscale status",
 	)
+	if err != nil {
+		return nil, err
+	}
 
-	return status, err
+	err = os.WriteFile(fmt.Sprintf("/tmp/control/%s_status.json", t.hostname), []byte(raw), 0o755) //nolint:gosec // test infrastructure log files
+	if err != nil {
+		return nil, fmt.Errorf("status netmap to /tmp/control: %w", err)
+	}
+
+	return status, nil
 }
 
 // MustStatus returns the [ipnstate.Status] of the Tailscale instance.
