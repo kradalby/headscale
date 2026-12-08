@@ -1759,13 +1759,44 @@ func (a *auditLines) judge() string {
 // node's history holds only the unconfirmed views a delivery has not
 // cleared.
 //
-// exhaustive walks every schedule of every scenario in a small scope, each
-// state once; drawn has rapid draw larger scenarios and schedules. Neither
-// can see what one goroutine runs whole: data races, or anything between
-// two of the hub's critical sections (the stress test and the hub
-// schedules); nor what a render holds (the scenarios and delivery
-// properties).
+// Here rapid draws larger scenarios and schedules;
+// TestHubCoreInterleavingsExhaustive walks every schedule of every scenario
+// in a small scope, each state once. Neither can see what one goroutine runs
+// whole: data races, or anything between two of the hub's critical sections
+// (the stress test and the hub schedules); nor what a render holds (the
+// scenarios and delivery properties).
 func TestRapidHubCoreInterleavings(t *testing.T) {
+	snaps := mintSnapshots(t, 16)
+
+	rapid.Check(t, func(t *rapid.T) {
+		scope := coreScope{
+			nodes:     rapid.IntRange(1, 4).Draw(t, "nodes"),
+			commits:   rapid.IntRange(1, len(snaps)-2).Draw(t, "commits"),
+			joins:     rapid.IntRange(0, 3).Draw(t, "joins"),
+			failures:  rapid.IntRange(0, 3).Draw(t, "failures"),
+			deletions: rapid.IntRange(0, 1).Draw(t, "deletions"),
+			leaves:    rapid.IntRange(0, 2).Draw(t, "leaves"),
+			drawn:     true,
+		}
+
+		m := newCoreMachine(t, snaps, scope)
+		for {
+			evs := m.enabled()
+			if len(evs) == 0 {
+				break
+			}
+
+			m.apply(rapid.SampledFrom(evs).Draw(t, "event"))
+		}
+
+		m.settle()
+	})
+}
+
+// TestHubCoreInterleavingsExhaustive judges what TestRapidHubCoreInterleavings
+// does, over every schedule of every scenario in small scopes. It draws
+// nothing, so its name keeps it out of the property soak.
+func TestHubCoreInterleavingsExhaustive(t *testing.T) {
 	snaps := mintSnapshots(t, 16)
 
 	// Each scope is small enough to walk whole; together they hold commits
@@ -1782,37 +1813,11 @@ func TestRapidHubCoreInterleavings(t *testing.T) {
 		{"a second session, a failure", coreScope{nodes: 1, commits: 2, joins: 1, failures: 1, quiet: true, global: true}},
 		{"a second session, three commits", coreScope{nodes: 1, commits: 3, joins: 1}},
 	} {
-		t.Run("exhaustive/"+sc.name, func(t *testing.T) {
+		t.Run(sc.name, func(t *testing.T) {
 			states, leaves := exploreCore(t, snaps, sc.scope)
 			t.Logf("%d states, %d of them with nothing left to do", states, leaves)
 		})
 	}
-
-	t.Run("drawn", func(t *testing.T) {
-		rapid.Check(t, func(t *rapid.T) {
-			scope := coreScope{
-				nodes:     rapid.IntRange(1, 4).Draw(t, "nodes"),
-				commits:   rapid.IntRange(1, len(snaps)-2).Draw(t, "commits"),
-				joins:     rapid.IntRange(0, 3).Draw(t, "joins"),
-				failures:  rapid.IntRange(0, 3).Draw(t, "failures"),
-				deletions: rapid.IntRange(0, 1).Draw(t, "deletions"),
-				leaves:    rapid.IntRange(0, 2).Draw(t, "leaves"),
-				drawn:     true,
-			}
-
-			m := newCoreMachine(t, snaps, scope)
-			for {
-				evs := m.enabled()
-				if len(evs) == 0 {
-					break
-				}
-
-				m.apply(rapid.SampledFrom(evs).Draw(t, "event"))
-			}
-
-			m.settle()
-		})
-	})
 }
 
 // mintSnapshots returns n snapshots of one State, one commit apart.
