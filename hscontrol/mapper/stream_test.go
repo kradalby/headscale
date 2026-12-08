@@ -481,7 +481,7 @@ func TestStreamReconnectAnnouncesMissedRemoval(t *testing.T) {
 	assert.NotNil(t, resps[1].ControlTime, "every response carries a control time")
 }
 
-// TestStreamRemovalSurvivesFailedWrite deletes a peer and loses the frames
+// TestStreamRemovalSurvivesFailedWrite deletes peers and loses the frames
 // announcing it, first the initial map's and then an update's: the next
 // session must still send the removal, since the client never got it.
 func TestStreamRemovalSurvivesFailedWrite(t *testing.T) {
@@ -494,51 +494,90 @@ func TestStreamRemovalSurvivesFailedWrite(t *testing.T) {
 		return out
 	}
 
-	t.Run("initial map lost", func(t *testing.T) {
-		cfg, s, ids := streamTestState(t, "")
-		hub := NewHub()
+	peerSets := []struct {
+		name string
+		gone []int // indexes of the deleted peers
+	}{
+		// Clients ignore an empty Peers list, so an isolated node relies on
+		// the removal entirely.
+		{"no_peers", []int{1, 2}},
+		{"with_peer", []int{1}},
+	}
 
-		first := NewStream(cfg, hub, ids[0], capVer)
-		_, err := first.Initial(s.Snapshot())
-		require.NoError(t, err)
-		first.Delivered()
-
-		require.NoError(t, s.DeleteNode(mustNode(t, s, ids[1])))
-
-		// This session's frames, the removal among them, never arrive.
-		resps, err := NewStream(cfg, hub, ids[0], capVer).Initial(s.Snapshot())
-		require.NoError(t, err)
-		require.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, removed(resps))
-
-		resps, err = NewStream(cfg, hub, ids[0], capVer).Initial(s.Snapshot())
-		require.NoError(t, err)
-		assert.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, removed(resps), "the removal was never delivered")
-	})
-
-	t.Run("update lost", func(t *testing.T) {
-		cfg, s, ids := streamTestState(t, "")
-		hub := NewHub()
-
-		st := NewStream(cfg, hub, ids[0], capVer)
-		_, err := st.Initial(s.Snapshot())
-		require.NoError(t, err)
-		st.Delivered()
-
-		require.NoError(t, s.DeleteNode(mustNode(t, s, ids[1])))
-
-		// The update carrying the removal fails to write; the session ends.
-		resps, err := st.Update(s.Snapshot())
-		require.NoError(t, err)
-		require.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, removed(resps))
-
-		for _, r := range resps {
-			assert.NotNil(t, r.ControlTime, "every response carries a control time")
+	for _, ps := range peerSets {
+		// setup deletes the peers while ids[0] holds them, and returns
+		// what it must be told was removed.
+		type fixture struct {
+			cfg  *types.Config
+			s    *state.State
+			hub  *Hub
+			st   *Stream
+			self types.NodeID
+			want []tailcfg.NodeID
 		}
 
-		resps, err = NewStream(cfg, hub, ids[0], capVer).Initial(s.Snapshot())
-		require.NoError(t, err)
-		assert.Equal(t, []tailcfg.NodeID{ids[1].NodeID()}, removed(resps), "the removal was never delivered")
-	})
+		setup := func(t *testing.T) fixture {
+			t.Helper()
+
+			cfg, s, ids := streamTestState(t, "")
+			f := fixture{cfg: cfg, s: s, hub: NewHub(), self: ids[0]}
+
+			f.st = NewStream(cfg, f.hub, ids[0], capVer)
+			_, err := f.st.Initial(s.Snapshot())
+			require.NoError(t, err)
+			f.st.Delivered()
+
+			for _, i := range ps.gone {
+				require.NoError(t, s.DeleteNode(mustNode(t, s, ids[i])))
+				f.want = append(f.want, ids[i].NodeID())
+			}
+
+			return f
+		}
+
+		// reconnect opens a session whose initial map must still carry
+		// the removal.
+		reconnect := func(t *testing.T, f fixture) {
+			t.Helper()
+
+			fresh := NewStream(f.cfg, f.hub, f.self, capVer)
+			resps, err := fresh.Initial(f.s.Snapshot())
+			require.NoError(t, err)
+			assert.ElementsMatch(t, f.want, removed(resps),
+				"the removal was never delivered")
+
+			if ps.name == "no_peers" {
+				assert.Empty(t, resps[0].Peers, "the node is isolated")
+			}
+		}
+
+		t.Run(ps.name+"/initial map lost", func(t *testing.T) {
+			f := setup(t)
+
+			// This session's frames, the removal among them, never arrive.
+			fresh := NewStream(f.cfg, f.hub, f.self, capVer)
+			resps, err := fresh.Initial(f.s.Snapshot())
+			require.NoError(t, err)
+			require.ElementsMatch(t, f.want, removed(resps))
+
+			reconnect(t, f)
+		})
+
+		t.Run(ps.name+"/update lost", func(t *testing.T) {
+			f := setup(t)
+
+			// The update carrying the removal fails to write; the session ends.
+			resps, err := f.st.Update(f.s.Snapshot())
+			require.NoError(t, err)
+			require.ElementsMatch(t, f.want, removed(resps))
+
+			for _, r := range resps {
+				assert.NotNil(t, r.ControlTime, "every response carries a control time")
+			}
+
+			reconnect(t, f)
+		})
+	}
 }
 
 // TestStreamHistoryIgnoresStaleDelivery has two sessions of one node: the
