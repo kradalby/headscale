@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
+	"tailscale.com/types/netmap"
 )
 
 func TestMapSessionOverlapLimitConcurrent(t *testing.T) {
@@ -409,40 +410,201 @@ func TestSSHPolicyEmptyOnWire(t *testing.T) {
 	}
 }
 
+// TestSSHPolicySentOnlyWhenChanged pins that updates drop an SSHPolicy the
+// client already holds, since any non-nil SSHPolicy forces a full client
+// netmap rebuild, while initial maps and real changes still carry it.
+// https://github.com/juanfont/headscale/issues/3508
 func TestSSHPolicySentOnlyWhenChanged(t *testing.T) {
-	cfg, s, ids := streamTestState(t, `{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],"ssh":[{"action":"accept","src":["u1@"],"dst":["autogroup:self"],"users":["root"]}]}`)
-	st := NewStream(cfg, NewHub(), ids[0], capVer)
+	// port varies the filter, so acl-only steps send a frame whose
+	// SSHPolicy must still be dropped.
+	policy := func(sshUser, port string) string {
+		ssh := ""
+		if sshUser != "" {
+			ssh = fmt.Sprintf(`, "ssh": [{
+				"action": "accept",
+				"src":    ["autogroup:member"],
+				"dst":    ["autogroup:self"],
+				"users":  [%q]
+			}]`, sshUser)
+		}
+
+		return fmt.Sprintf(`{
+			"acls": [{"action": "accept", "src": ["*"], "dst": ["*:%s"]}]%s
+		}`, port, ssh)
+	}
+
+	cfg, s, ids := streamTestState(t, policy("root", "*"))
+	hub := NewHub()
+	st := NewStream(cfg, hub, ids[0], capVer)
 	initial, err := st.Initial(s.Snapshot())
 	require.NoError(t, err)
 	require.NotNil(t, initial[0].SSHPolicy)
+	require.NotEmpty(t, initial[0].SSHPolicy.Rules)
+
 	s.Connect(ids[1])
 	out, err := st.Update(s.Snapshot())
 	require.NoError(t, err)
+	require.NotEmpty(t, out, "a peer coming online reaches the viewer")
 
 	for _, resp := range out {
-		require.Nil(t, resp.SSHPolicy)
+		require.Nil(t, resp.SSHPolicy, "a peer change must not resend SSHPolicy")
 	}
 
-	_, err = s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],"ssh":[]}`))
+	steps := []struct {
+		name     string
+		policy   string // empty: no policy change
+		wantSent bool
+		wantSSH  bool
+	}{
+		{"nothing changed", "", false, false},
+		{"acl-only change", policy("root", "22"), false, false},
+		{"ssh users changed", policy("alice", "22"), true, true},
+		{"ssh removed", policy("", "22"), true, false},
+		{"acl-only change without ssh", policy("", "80"), false, false},
+	}
+
+	for _, step := range steps {
+		if step.policy != "" {
+			_, err := s.SetPolicy([]byte(step.policy))
+			require.NoError(t, err)
+		}
+
+		out, err := st.Update(s.Snapshot())
+		require.NoError(t, err)
+
+		if !step.wantSent {
+			if step.policy != "" {
+				require.NotEmpty(t, out, "%s: the filter change must reach the viewer", step.name)
+			}
+
+			for _, frame := range out {
+				assert.NotNil(t, frame.PacketFilters, "%s: frame must carry the new filter", step.name)
+				assert.Nil(t, frame.SSHPolicy, "%s: unchanged SSHPolicy must be dropped", step.name)
+
+				_, delta := netmap.MutationsFromMapResponse(frame, time.Now())
+				assert.True(t, delta, "%s: frame must apply as a delta", step.name)
+			}
+
+			continue
+		}
+
+		require.Len(t, out, 1, step.name)
+		require.NotNil(t, out[0].SSHPolicy, "%s: changed SSHPolicy must be sent", step.name)
+		assert.Equal(t, step.wantSSH, len(out[0].SSHPolicy.Rules) > 0, step.name)
+	}
+
+	// A new stream gets the policy in its initial map; afterwards both
+	// streams hold it and drop it from the next policy update.
+	st2 := NewStream(cfg, hub, ids[0], capVer)
+	initial2, err := st2.Initial(s.Snapshot())
 	require.NoError(t, err)
-	out, err = st.Update(s.Snapshot())
+	require.NotNil(t, initial2[0].SSHPolicy, "every initial map must carry SSHPolicy")
+
+	_, err = s.SetPolicy([]byte(policy("", "443")))
 	require.NoError(t, err)
-	require.Len(t, out, 1)
-	require.NotNil(t, out[0].SSHPolicy, "revocation must clear the old SSH rules")
-	require.Empty(t, out[0].SSHPolicy.Rules)
+
+	for i, stream := range []*Stream{st, st2} {
+		out, err := stream.Update(s.Snapshot())
+		require.NoError(t, err)
+		require.NotEmpty(t, out, "stream %d: the filter change must reach it", i)
+
+		for _, frame := range out {
+			assert.Nil(t, frame.SSHPolicy, "stream %d already holds the policy", i)
+		}
+	}
 }
 
+// TestInvisiblePeerChangeSendsNoFrame pins that a change to a peer hidden
+// from the viewer produces no frame for it, while the same change still
+// reaches a viewer that sees the peer, and content that does not depend on
+// seeing the peer still reaches everyone.
 func TestInvisiblePeerChangeSendsNoFrame(t *testing.T) {
 	cfg, s, ids := streamTestState(t, ownUserOnly)
-	st := NewStream(cfg, NewHub(), ids[0], capVer)
-	_, err := st.Initial(s.Snapshot())
+	hub := NewHub()
+
+	// sender and sibling share a user; other belongs to the second user, so
+	// it cannot see either.
+	sender, sibling, other := ids[0], ids[1], ids[2]
+
+	siblingSt := NewStream(cfg, hub, sibling, capVer)
+	otherSt := NewStream(cfg, hub, other, capVer)
+
+	for _, st := range []*Stream{siblingSt, otherSt} {
+		initial, err := st.Initial(s.Snapshot())
+		require.NoError(t, err)
+		require.NotNil(t, initial[0].Node)
+		st.Delivered()
+	}
+
+	update := func(st *Stream) []*tailcfg.MapResponse {
+		t.Helper()
+
+		out, err := st.Update(s.Snapshot())
+		require.NoError(t, err)
+		st.Delivered()
+
+		return out
+	}
+
+	peerChanges := []struct {
+		name    string
+		write   func()
+		carries func(*tailcfg.MapResponse) bool
+	}{
+		{"changed", func() {
+			_, err := s.RenameNode(sender, "sender-renamed")
+			require.NoError(t, err)
+		}, func(r *tailcfg.MapResponse) bool {
+			return len(r.PeersChanged) == 1 && r.PeersChanged[0].ID == sender.NodeID() &&
+				len(r.PeersChangedPatch) == 0
+		}},
+		{"patched", func() {
+			require.NotZero(t, s.Connect(sender))
+		}, func(r *tailcfg.MapResponse) bool {
+			return len(r.PeersChangedPatch) == 1 && r.PeersChangedPatch[0].NodeID == sender.NodeID() &&
+				len(r.PeersChanged) == 0
+		}},
+	}
+
+	for _, tt := range peerChanges {
+		tt.write()
+
+		assert.Empty(t, update(otherSt), "%s: other cannot see sender", tt.name)
+
+		out := update(siblingSt)
+		if assert.Len(t, out, 1, "%s: sibling sees sender", tt.name) {
+			assert.True(t, tt.carries(out[0]), "%s: sibling must get the peer: %+v", tt.name, out[0])
+		}
+	}
+
+	// A policy change reaches other even though it sees no peer.
+	_, err := s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`))
 	require.NoError(t, err)
-	s.Connect(ids[2])
-	_, err = s.RenameNode(ids[2], "hidden-change")
+
+	out := update(otherSt)
+	require.NotEmpty(t, out, "policy")
+	assert.NotNil(t, out[0].PacketFilters, "policy")
+	assert.True(t, mentions(out, sender), "the wider policy shows other the sender")
+
+	// Taking the sender away again reaches other as a removal.
+	_, err = s.SetPolicy([]byte(ownUserOnly))
 	require.NoError(t, err)
-	out, err := st.Update(s.Snapshot())
+
+	var removed []tailcfg.NodeID
+	for _, r := range update(otherSt) {
+		removed = append(removed, r.PeersRemoved...)
+	}
+
+	assert.Contains(t, removed, sender.NodeID(), "removal")
+
+	_, err = s.RenameNode(other, "renamed")
 	require.NoError(t, err)
-	require.Empty(t, out)
+
+	out = update(otherSt)
+	require.NotEmpty(t, out, "self")
+	assert.NotNil(t, out[0].Node, "self")
+
+	assert.NotNil(t, otherSt.Ping(&tailcfg.PingRequest{URL: "https://ping.test"})[0].PingRequest, "ping")
 }
 
 func TestConnectDisconnectOrdinaryNodeNoRuntimeRecompute(t *testing.T) {
