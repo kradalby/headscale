@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Licence changed to EUPL-1.2
+
+Headscale is now licensed under the European Union Public Licence v. 1.2
+(`EUPL-1.2`), no longer the BSD 3-Clause License. Read [`LICENSE`](./LICENSE) for
+what it asks of those who distribute a modified Headscale or offer one as a
+service. Contributions made before the change stay available under the BSD
+3-Clause License, kept in `LICENSE.BSD-3-Clause`.
+
 ### Upgrade notes
 
 - **Policy memberships are visible to peers by default.** Clients can read their own and visible peers' source memberships and `autogroup:self` owner IDs in `tailscale debug netmap`. Set `policy.capability_sources: false` to keep these off the wire. [Policy reference](docs/ref/policy.md#what-peers-can-read)
@@ -15,13 +23,18 @@
 
 Headscale builds maps from one consistent view and scopes wakeups to affected sessions. Slow clients catch up to the latest state. [#37](https://github.com/kradalby/headscale/pull/37)
 
-### Packet filters
+### Policy
 
 Supported clients match source identities by capability and receive only changed filter chunks. Membership changes travel with peer updates. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+
+- The first response of every map stream carries `"PacketFilters": {"*": null, …}`, clearing what the client held, with either policy option on or off. Both options can be switched between restarts.
+- Rolling back to an earlier release leaves no stale chunks: the restart starts new map sessions, which replace the whole filter and drop the capability entries and `cap:` rules. Only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
 
 ### Subnet routing
 
 Grants with different `via` tag sets elect routers independently for each subnet. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
+
+- A router of a `via` grant that is also among the grant's sources is not given other nodes' exit routes and public subnet routes through that grant, as on Tailscale.
 
 ### Changes
 
@@ -35,6 +48,14 @@ Grants with different `via` tag sets elect routers independently for each subnet
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
 - Skip database file locking for in-memory SQLite.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
+- Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
+- `POST /api/v2/tailnet/{tailnet}/acl` with a stale `If-Match` answers `412` before it validates the body, as Tailscale does: an invalid policy with a stale ETag gets `412`, not `400`.
+
+### Observability
+
+- `headscale_world_nodes` replaces `headscale_nodestore_nodes`. `headscale_world_commits_total` counts published graph transactions after the initial snapshot, and `headscale_world_write_batch_size` records completed node batch sizes. Neither proves database persistence or client delivery.
+- `headscale_mapresponse_generated_total` counts the responses rendered for each session, by response type, instead of each change once.
+- New: `headscale_policy_compiles_total` by result, `headscale_world_commit_panics_total` and `headscale_graph_map_log_misses_total`.
 
 ## 0.30.0 (202x-xx-xx)
 
