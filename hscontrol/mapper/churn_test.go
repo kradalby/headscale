@@ -494,6 +494,20 @@ func (cr *churnRun) pick(tb testing.TB, i int) types.NodeView {
 	return nv
 }
 
+// bystander returns, picked in turn by i, a node with a session that the
+// write being delivered did not change. A leave's subject keeps its stream
+// until delivery, so picking from every stream could pick a deleted node.
+func (cr *churnRun) bystander(i int) types.NodeID {
+	for k := range cr.streams {
+		id := cr.streams[(i*37+11+k)%len(cr.streams)].nodeID
+		if _, subject := cr.subjects[id]; !subject {
+			return id
+		}
+	}
+
+	panic("every session is a subject")
+}
+
 // changed names the nodes the write being delivered changed.
 func (cr *churnRun) changed(ids ...types.NodeID) {
 	clear(cr.subjects)
@@ -808,7 +822,7 @@ func BenchmarkCoalescedChurn(b *testing.B) {
 
 				for b.Loop() {
 					w.write(cr, b, i)
-					scalingEndpoint(b, s, cr.streams[(i*37+11)%len(cr.streams)].nodeID, i)
+					scalingEndpoint(b, s, cr.bystander(i), i)
 					cr.deliver(b)
 
 					if w.restore != nil {
@@ -876,7 +890,7 @@ func BenchmarkEndpointAfterChurn(b *testing.B) {
 					b.StartTimer()
 
 					// A node apart from the churn's subjects, picked in turn.
-					scalingEndpoint(b, s, cr.streams[(i*37+11)%len(cr.streams)].nodeID, i)
+					scalingEndpoint(b, s, cr.bystander(i), i)
 					cr.deliver(b)
 
 					cuts += int(state.FilterCuts() - was) //nolint:gosec // small
@@ -1131,7 +1145,7 @@ func TestChurnInvariantsCapability(t *testing.T) {
 							// an endpoint write of a node apart from the
 							// subjects, whose viewers have its endpoint to
 							// render.
-							scalingEndpoint(t, s, cr.streams[(i*37+11)%len(cr.streams)].nodeID, i)
+							scalingEndpoint(t, s, cr.bystander(i), i)
 						}
 
 						cr.deliver(t)
