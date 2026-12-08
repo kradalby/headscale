@@ -38,9 +38,6 @@ zizmor, `golangci-lint --new-from-rev=HEAD~1`, vendor hash). Never skip them
   `node.IsTagged()` (`hscontrol/types/node.go`) is authoritative: a tagged node
   has no `UserID`; who registered a node is `CreatedByUserID`, which says
   nothing of its owner.
-  `node.IsTagged()` (`hscontrol/types/node.go`) is authoritative. `State`
-  clears `UserID` when a node becomes tagged, and who created it is its auth
-  key's `UserID`; fixtures and hand-built nodes can still carry both.
 
   ```go
   if node.UserID().Valid() { /* assume user-owned */ }       // WRONG
