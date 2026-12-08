@@ -1135,7 +1135,7 @@ var nodePolicyInputs = map[string]bool{
 	"Expiry": false, "KeyExpiryDisabled": false, "CapVer": false, "LastSeen": false, "CreatedAt": false, "UpdatedAt": false,
 	"DeletedAt": false, "IsOnline": false, "Unhealthy": false,
 	"ActiveSessions": false, "SessionEpoch": false, "ReportGen": false,
-	"LastControlAddress": false, "Ephemeral": false, "AutoApprovedRoutes": false, "SessionStart": false,
+	"LastControlAddress": false, "Ephemeral": false, "AutoApprovedRoutes": false, "SessionStart": false, "OfflineSince": false,
 }
 
 // TestHasPolicyChangeCoversEveryNodeField fails on a Node field nobody
