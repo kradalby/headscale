@@ -16,6 +16,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/views"
+	"tailscale.com/util/mak"
 )
 
 // grantCategory classifies a grant by what per-node work it needs.
@@ -167,6 +168,74 @@ func buildUserNodeIndex(
 	}
 
 	return idx
+}
+
+// ownerIndex is every untagged node's address with its user, sorted by
+// address, and per family the users with a node of it: a route is looked up
+// in it, not walked against every user's nodes.
+type ownerIndex struct {
+	addrs []ownerAddr
+	fams  [2][]uint
+}
+
+type ownerAddr struct {
+	addr netip.Addr
+	uid  uint
+	node types.NodeView
+}
+
+func buildOwnerIndex(userIdx userNodeIndex) ownerIndex {
+	var (
+		idx  ownerIndex
+		fams [2]map[uint]bool
+	)
+
+	for uid, nodes := range userIdx {
+		for _, n := range nodes {
+			for _, ip := range n.IPs() {
+				idx.addrs = append(idx.addrs, ownerAddr{addr: ip, uid: uid, node: n})
+
+				f := 0
+				if ip.Is6() {
+					f = 1
+				}
+
+				mak.Set(&fams[f], uid, true)
+			}
+		}
+	}
+
+	slices.SortFunc(idx.addrs, func(a, b ownerAddr) int { return a.addr.Compare(b.addr) })
+
+	for f := range fams {
+		idx.fams[f] = slices.Sorted(maps.Keys(fams[f]))
+	}
+
+	return idx
+}
+
+// in calls fn with each indexed address inside p: an exit route, every
+// user of its family once, with no node.
+func (o ownerIndex) in(p netip.Prefix, fn func(ownerAddr)) {
+	if p.Bits() == 0 {
+		f := 0
+		if p.Addr().Is6() {
+			f = 1
+		}
+
+		for _, uid := range o.fams[f] {
+			fn(ownerAddr{uid: uid})
+		}
+
+		return
+	}
+
+	p = p.Masked()
+
+	i, _ := slices.BinarySearchFunc(o.addrs, p.Addr(), func(a ownerAddr, t netip.Addr) int { return a.addr.Compare(t) })
+	for ; i < len(o.addrs) && p.Contains(o.addrs[i].addr); i++ {
+		fn(o.addrs[i])
+	}
 }
 
 // A user association alone does not establish ownership: tagged nodes may retain their creator.
@@ -663,8 +732,13 @@ func filterRulesForNode(
 	grants []compiledGrant,
 	node types.NodeView,
 	userIdx userNodeIndex,
+	owners ownerIndex,
 ) []tailcfg.FilterRule {
-	return rulesForNode(grants, node, userIdx, filterSelfRules, compileViaForNode)
+	selfRules := func(cg *compiledGrant, n types.NodeView, idx userNodeIndex) keyedRules {
+		return filterSelfRules(cg, n, idx, owners)
+	}
+
+	return rulesForNode(grants, node, userIdx, selfRules, compileViaForNode)
 }
 
 func rulesForNode(
@@ -724,35 +798,27 @@ func ownSelfRules(
 // its own, and every user with a device one of routes covers, as SaaS sends
 // them to a router. Reducing the rules to the node keeps the covered
 // destinations.
-func selfUsers(node types.NodeView, routes []netip.Prefix, userIdx userNodeIndex) []uint {
-	// Oracle paths ask this of every node; only a router needs the scan.
+func selfUsers(node types.NodeView, routes []netip.Prefix, userIdx userNodeIndex, owners ownerIndex) []uint {
+	own := nodeHasUserIdentity(node) && len(userIdx[node.User().ID()]) > 0
+	// Oracle paths ask this of every node; only a router needs the lookup.
 	if len(routes) == 0 {
-		if nodeHasUserIdentity(node) && len(userIdx[node.User().ID()]) > 0 {
+		if own {
 			return []uint{node.User().ID()}
 		}
 
 		return nil
 	}
 
-	var out []uint
-
-	for _, uid := range slices.Sorted(maps.Keys(userIdx)) {
-		own := nodeHasUserIdentity(node) && node.User().ID() == uid
-		if own || routesCoverAny(routes, userIdx[uid]) {
-			out = append(out, uid)
-		}
+	users := map[uint]bool{}
+	if own {
+		users[node.User().ID()] = true
 	}
 
-	return out
-}
+	for _, r := range routes {
+		owners.in(r, func(o ownerAddr) { users[o.uid] = true })
+	}
 
-// routesCoverAny reports whether a route contains an address of any node.
-func routesCoverAny(routes []netip.Prefix, nodes []types.NodeView) bool {
-	return slices.ContainsFunc(nodes, func(n types.NodeView) bool {
-		return slices.ContainsFunc(n.IPs(), func(ip netip.Addr) bool {
-			return slices.ContainsFunc(routes, func(r netip.Prefix) bool { return r.Contains(ip) })
-		})
-	})
+	return slices.Sorted(maps.Keys(users))
 }
 
 // filterSelfRules returns the autogroup:self rules a node's packet filter
@@ -762,6 +828,7 @@ func filterSelfRules(
 	cg *compiledGrant,
 	node types.NodeView,
 	userIdx userNodeIndex,
+	owners ownerIndex,
 ) keyedRules {
 	if cg.self == nil {
 		return keyedRules{}
@@ -774,7 +841,7 @@ func filterSelfRules(
 
 	var all keyedRules
 
-	for _, uid := range selfUsers(node, routes, userIdx) {
+	for _, uid := range selfUsers(node, routes, userIdx, owners) {
 		r := userSelfRules(cg, uid, userIdx)
 		all.rules = append(all.rules, r.rules...)
 		all.keys = append(all.keys, r.keys...)

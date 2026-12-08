@@ -93,6 +93,8 @@ type addressCompile struct {
 	// needsPerNodeFilter is true when any compiled grant requires
 	// per-node work (autogroup:self or via grants).
 	needsPerNodeFilter bool
+	// owners finds the users a router's routes cover.
+	owners ownerIndex
 
 	filter []tailcfg.FilterRule
 	// reducer reduces filter for each node, parsing it once.
@@ -149,6 +151,7 @@ func (pm *PolicyManager) addresses() *addressCompile {
 			indexed:            indexed,
 			compiledGrants:     grants,
 			needsPerNodeFilter: hasPerNodeGrants(grants),
+			owners:             buildOwnerIndex(pm.userNodeIdx),
 			filter:             filter,
 			reducer:            policyutil.NewReducer(filter),
 			matchers:           matcher.MatchesFromFilterRules(filter),
@@ -1267,7 +1270,7 @@ func (pm *PolicyManager) unreducedRules(node types.NodeView) []tailcfg.FilterRul
 			// node its user's whole device list.
 			var uids []uint
 			if routes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes()); len(routes) > 0 {
-				uids = selfUsers(node, routes, pm.userNodeIdx)
+				uids = selfUsers(node, routes, pm.userNodeIdx, a.owners)
 			} else if nodeHasUserIdentity(node) {
 				uids = []uint{node.User().ID()}
 			}
@@ -2797,27 +2800,20 @@ func (pm *PolicyManager) siblingSelfSources(nodes views.Slice[types.NodeView]) m
 			continue
 		}
 
-		routes := router.SubnetRoutes()
-		if len(routes) == 0 {
-			continue
-		}
-
 		owner := router.User().ID()
 
-		for uid, devices := range pm.userNodeIdx {
-			if uid == owner {
-				continue
-			}
-
-			for _, d := range devices {
-				if routesCoverAny(routes, []types.NodeView{d}) && pm.selfSource(uid, d) {
-					if out[owner] == nil {
-						out[owner] = map[types.NodeID]bool{}
-					}
-
-					out[owner][d.ID()] = true
+		for _, r := range router.SubnetRoutes() {
+			a.owners.in(r, func(o ownerAddr) {
+				if o.uid == owner || out[owner][o.node.ID()] || !pm.selfSource(o.uid, o.node) {
+					return
 				}
-			}
+
+				if out[owner] == nil {
+					out[owner] = map[types.NodeID]bool{}
+				}
+
+				out[owner][o.node.ID()] = true
+			})
 		}
 	}
 
@@ -2943,7 +2939,7 @@ func (pm *PolicyManager) nodeOnlyMatchers(node types.NodeView, viaRules func(*co
 		case grantCategorySelf:
 			// A subnet route over a user's device puts the router on a
 			// side of that user's rules; an exit route makes no peer.
-			for _, uid := range selfUsers(node, node.SubnetRoutes(), pm.userNodeIdx) {
+			for _, uid := range selfUsers(node, node.SubnetRoutes(), pm.userNodeIdx, a.owners) {
 				ms = append(ms, pm.selfFor(i, uid).matchers...)
 			}
 		case grantCategoryVia:
