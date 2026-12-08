@@ -40,6 +40,8 @@ main) go upstream too, before the merge.
   code; old `CHANGELOG.md` entries kept; `decisions.md` anchors resolve.
 - Keep a ledger outside the tree, one row per commit:
   `commit | class | retained / equivalent (where) / dropped (why, approved) | test`.
+- Beside it keep `decisions.md`: one entry per approved behaviour change or
+  drop, with its evidence. Its title says what the branch does.
 
 ## Verify
 
