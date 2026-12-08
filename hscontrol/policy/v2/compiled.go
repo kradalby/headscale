@@ -725,6 +725,15 @@ func ownSelfRules(
 // them to a router. Reducing the rules to the node keeps the covered
 // destinations.
 func selfUsers(node types.NodeView, routes []netip.Prefix, userIdx userNodeIndex) []uint {
+	// Oracle paths ask this of every node; only a router needs the scan.
+	if len(routes) == 0 {
+		if nodeHasUserIdentity(node) && len(userIdx[node.User().ID()]) > 0 {
+			return []uint{node.User().ID()}
+		}
+
+		return nil
+	}
+
 	var out []uint
 
 	for _, uid := range slices.Sorted(maps.Keys(userIdx)) {
