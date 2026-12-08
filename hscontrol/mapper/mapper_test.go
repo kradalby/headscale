@@ -1364,7 +1364,9 @@ func BenchmarkGenerateUserProfiles(b *testing.B) {
 								_ = generateUserProfilesOriginal(node, peers)
 							}
 						})
-						b.Run("current", func(b *testing.B) {
+						// Not "current": upstream's times generateUserProfiles,
+						// and benchstat pairs results by name.
+						b.Run("class-owners", func(b *testing.B) {
 							b.ReportAllocs()
 
 							for b.Loop() {
@@ -1376,13 +1378,6 @@ func BenchmarkGenerateUserProfiles(b *testing.B) {
 
 							for b.Loop() {
 								_ = generateUserProfilesPointerMap(node, peers)
-							}
-						})
-						b.Run("value-map", func(b *testing.B) {
-							b.ReportAllocs()
-
-							for b.Loop() {
-								_ = profilesForFixture(node, peers)
 							}
 						})
 					},
