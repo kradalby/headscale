@@ -2266,7 +2266,7 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 			reloadPhase{name: "refuse valid syntax with failing policy test", replace: failingTest, active: allow, load: true, refuse: true, keepAuth: true},
 			reloadPhase{name: "recover", replace: deny, active: deny, load: true, changed: true},
 			reloadPhase{name: "restore", replace: allow, active: allow, load: true, changed: true},
-			reloadPhase{name: "reload identical file", active: allow, load: true},
+			reloadPhase{name: "reload identical file", active: allow, load: true, keepAuth: true},
 		)
 
 		onDisk := allow
@@ -2282,8 +2282,13 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 			}
 
 			if phase.name == "reload identical file" {
+				// The approval made after "restore" revoked the first one must
+				// outlive a reload that changes nothing.
 				s.SetLastSSHAuth(sshSource, viewer)
-				_, approved := s.GetLastSSHAuth(sshSource, viewer)
+
+				var approved bool
+
+				auth, approved = s.GetLastSSHAuth(sshSource, viewer)
 				require.True(t, approved)
 			}
 
