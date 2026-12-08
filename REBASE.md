@@ -73,7 +73,9 @@ A pass on an earlier commit is not evidence.
   Paired `benchstat`, `-count=6`, for the `AGENTS.md` set; compare only
   identical bodies; allocs first, time second. Explain any regression over
   5%.
-- **Deps**: `go mod tidy -diff` prints nothing; `vendorhash` passes.
+- **Deps**: `go mod tidy -diff` prints nothing. After a `flakehashes.json`
+  conflict, blank its `goModSum` before `vendorhash update`: a carried-over
+  fingerprint skips the recompute and leaves a stale `sri`. `nix build` passes.
 - **Integration**: per `cmd/hi/README.md`, SQLite and PostgreSQL.
 - **Pending upstream**: commits after the rebase point are listed, with
   their tests pre-adapted on a scratch tree.
