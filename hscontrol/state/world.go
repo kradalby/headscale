@@ -205,18 +205,24 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 }
 
 // keepOfflineSince sets what peers render as n's LastSeen: a node going
-// offline shows its LastSeen, one staying offline keeps what it showed.
+// offline shows its LastSeen, one staying offline keeps what it showed. A
+// node offline since its key expired goes offline again, for peers, when its
+// last session ends, as main's disconnect patch does.
 func keepOfflineSince(old, n *types.Node) {
 	switch {
 	case n.Online():
 		n.OfflineSince = nil
-	case old != nil && !old.Online() && old.OfflineSince != nil:
+	case old != nil && !old.Online() && old.OfflineSince != nil && (old.ActiveSessions == 0 || n.ActiveSessions > 0):
 		n.OfflineSince = old.OfflineSince
-	case old != nil && !old.Online():
+	case old != nil && !old.Online() && (old.ActiveSessions == 0 || n.ActiveSessions > 0):
 		since, _ := old.PeerLastSeen()
 		n.OfflineSince = &since
 	default:
-		since, _ := n.PeerLastSeen()
+		var since time.Time
+		if n.LastSeen != nil {
+			since = *n.LastSeen
+		}
+
 		n.OfflineSince = &since
 	}
 }

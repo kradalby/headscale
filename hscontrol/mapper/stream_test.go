@@ -7205,6 +7205,70 @@ func TestReregisterOfOfflineNodeWakesNoViewer(t *testing.T) {
 	}
 }
 
+// TestExpiredNodeDisconnectSendsLastSeen holds a node that expires while
+// connected, so it goes offline before its session ends, to main: peers learn
+// the LastSeen its disconnect stamps, by patch and in a fresh map.
+func TestExpiredNodeDisconnectSendsLastSeen(t *testing.T) {
+	cfg, s, ids := streamTestState(t, "")
+	target, viewer := ids[1], ids[0]
+	gen := s.Connect(target)
+
+	_, err := s.ExpireNodeAt(target, time.Now().Add(-time.Minute))
+	require.NoError(t, err)
+	require.False(t, mustNode(t, s, target).IsOnline().Get())
+
+	stream := NewStream(cfg, NewHub(), viewer, capVer)
+	_, err = stream.Initial(s.Snapshot())
+	require.NoError(t, err)
+	stream.Delivered()
+
+	require.NoError(t, s.Disconnect(target, gen))
+
+	after := s.Snapshot()
+	is, ok := after.GetNode(target)
+	require.True(t, ok)
+	require.True(t, is.LastSeen().Valid(), "the disconnect stamps LastSeen")
+	down := is.LastSeen().Get()
+
+	frames, err := stream.Update(after)
+	require.NoError(t, err)
+
+	var patched *time.Time
+
+	for _, f := range frames {
+		for _, p := range f.PeersChangedPatch {
+			if p.NodeID == target.NodeID() && p.LastSeen != nil {
+				patched = p.LastSeen
+			}
+		}
+
+		for _, p := range f.PeersChanged {
+			if p.ID == target.NodeID() && p.LastSeen != nil {
+				patched = p.LastSeen
+			}
+		}
+	}
+
+	require.NotNil(t, patched, "the viewer got no LastSeen for the disconnect")
+	assert.True(t, patched.Equal(down), "patched %v, disconnect %v", patched, down)
+
+	fresh, err := NewStream(cfg, NewHub(), viewer, capVer).Initial(after)
+	require.NoError(t, err)
+
+	var rendered *time.Time
+
+	for _, m := range fresh {
+		for _, p := range m.Peers {
+			if p.ID == target.NodeID() {
+				rendered = p.LastSeen
+			}
+		}
+	}
+
+	require.NotNil(t, rendered, "a fresh map has no LastSeen for the peer")
+	assert.True(t, rendered.Equal(down), "rendered %v, disconnect %v", rendered, down)
+}
+
 func TestDeletionRoutesOnlyToPreviousVisiblePeers(t *testing.T) {
 	for _, tt := range []struct {
 		deleted types.NodeID
