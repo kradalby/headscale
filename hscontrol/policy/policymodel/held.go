@@ -126,9 +126,8 @@ func peerIDs(nm *netmap.NetworkMap) []tailcfg.NodeID {
 
 // NetmapDiff reports how the netmap a client assembled differs from the
 // one a fresh session gives, field by field, or "". Keys the client holds
-// of itself and the parsed filter (compared as rules) are not compared;
-// unseen is called for each offline peer held without its LastSeen.
-func NetmapDiff(have, want *netmap.NetworkMap, unseen func()) string {
+// of itself and the parsed filter (compared as rules) are not compared.
+func NetmapDiff(have, want *netmap.NetworkMap) string {
 	if !SameNode(have.SelfNode, want.SelfNode) {
 		return fmt.Sprintf("self: have %s, want %s", JSON(have.SelfNode), JSON(want.SelfNode))
 	}
@@ -138,26 +137,9 @@ func NetmapDiff(have, want *netmap.NetworkMap, unseen func()) string {
 	}
 
 	for i, w := range want.Peers {
-		h := have.Peers[i]
-		if SameNode(h, w) {
-			continue
+		if h := have.Peers[i]; !SameNode(h, w) {
+			return fmt.Sprintf("peer %d: have %s, want %s", w.ID(), ClientPeer(h), ClientPeer(w))
 		}
-
-		// An intended difference (render/lastseen-patchify): a peer going
-		// offline in a change no patch carries (its CapMap or endpoints
-		// emptied) is sent whole; Tailscale's client patchifies it and keeps
-		// no LastSeen it did not hold, so its session shows the peer offline
-		// without the LastSeen a fresh one does. Cosmetic; counted.
-		if hs := h.AsStruct(); hs.LastSeen == nil && w.LastSeen().Valid() && !w.Online().GetOr(true) && !h.Online().GetOr(true) {
-			hs.LastSeen = new(w.LastSeen().Get())
-			if SameNode(hs.View(), w) {
-				unseen()
-
-				continue
-			}
-		}
-
-		return fmt.Sprintf("peer %d: have %s, want %s", w.ID(), ClientPeer(h), ClientPeer(w))
 	}
 
 	if d := FilterDiff(have.PacketFilterRules.AsSlice(), want.PacketFilterRules.AsSlice(), func() ClientView {

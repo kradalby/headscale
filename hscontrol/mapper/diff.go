@@ -91,12 +91,14 @@ func diff(version tailcfg.CapabilityVersion, sent, next *netMap, frames *frameCa
 				// full netmap path that updates both fields in magicsock.
 				resp.Node = next.self
 				resp.PeersChanged = append(resp.PeersChanged, after)
+				resp.PeersChangedPatch = appendLastSeen(resp.PeersChangedPatch, before, after)
 			case patchable:
 				resp.PeersChangedPatch = append(resp.PeersChangedPatch, patch)
 			case needsPeerListRefresh(before, after):
 				refresh = true
 			default:
 				resp.PeersChanged = append(resp.PeersChanged, after)
+				resp.PeersChangedPatch = appendLastSeen(resp.PeersChangedPatch, before, after)
 			}
 		}
 	}
@@ -169,6 +171,17 @@ func diff(version tailcfg.CapabilityVersion, sent, next *netMap, frames *frameCa
 	}
 
 	return out
+}
+
+// appendLastSeen adds to patches the LastSeen a whole after carries that
+// before lacked: the client turns a whole peer it holds into a patch, and
+// that patch keeps a LastSeen only where the peer had one.
+func appendLastSeen(patches []*tailcfg.PeerChange, before, after *tailcfg.Node) []*tailcfg.PeerChange {
+	if before.LastSeen != nil || after.LastSeen == nil || after.LastSeen.IsZero() {
+		return patches
+	}
+
+	return append(patches, &tailcfg.PeerChange{NodeID: after.ID, LastSeen: new(*after.LastSeen)})
 }
 
 func needsMagicsockRefresh(firstMutationOnly bool, before, after *tailcfg.Node) bool {

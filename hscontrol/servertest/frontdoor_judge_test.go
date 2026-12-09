@@ -261,7 +261,7 @@ func (fd *frontDoor) judgeClients(at string) {
 
 			fd.run.tally.clients++
 
-			if d := policymodel.NetmapDiff(nm, fresh, func() { fd.run.tally.unseen++ }); d != "" {
+			if d := policymodel.NetmapDiff(nm, fresh); d != "" {
 				fd.t.Fatalf("%s: n%d's client, the server quiet, holds other than a fresh session of r%d is given: %s", at, n.ID, snap.Rev(), d)
 			}
 
@@ -314,7 +314,7 @@ func (fd *frontDoor) judgeClients(at string) {
 
 				fd.run.tally.clients++
 
-				if d := policymodel.NetmapDiff(extra.Netmap(), fresh, func() { fd.run.tally.unseen++ }); d != "" {
+				if d := policymodel.NetmapDiff(extra.Netmap(), fresh); d != "" {
 					fd.t.Fatalf("%s: n%d's second stream, the server quiet, holds other than a fresh session of r%d is given: %s", at, n.ID, snap.Rev(), d)
 				}
 			}
