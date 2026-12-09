@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/juanfont/headscale/hscontrol/db/sqliteconfig"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
@@ -100,6 +102,11 @@ func newHeadscaleDatabase(
 			closeLock(lock)
 		}
 	}()
+
+	err = witnessIO(dbConn)
+	if err != nil {
+		return nil, err
+	}
 
 	// PostgreSQL: before the migrations.
 	if exclusive && cfg.Database.Type == types.DatabasePostgres {
@@ -857,15 +864,12 @@ AND expiry IS NOT NULL;
 						return fmt.Errorf("adding ephemeral to nodes: %w", err)
 					}
 
-					err = tx.Exec(
-						`
+					err = tx.Exec(`
 UPDATE nodes SET ephemeral = true
 WHERE auth_key_id IN (
 SELECT id FROM credentials WHERE kind = ? AND ephemeral = true
 );
-						`,
-						types.CredentialPreAuthKey,
-					).Error
+						`, types.CredentialPreAuthKey).Error
 					if err != nil {
 						return fmt.Errorf("backfilling ephemeral on nodes: %w", err)
 					}
@@ -1356,4 +1360,24 @@ func closeGorm(db *gorm.DB) {
 	if err == nil {
 		_ = sqlDB.Close()
 	}
+}
+
+// witnessIO reports every statement to the lock witness, which, in a test
+// binary, refuses one run under the graph lock.
+func witnessIO(db *gorm.DB) error {
+	if !testing.Testing() {
+		return nil
+	}
+
+	io := func(*gorm.DB) { lockorder.IO("a database statement") }
+	cb := db.Callback()
+
+	return errors.Join(
+		cb.Create().Before("*").Register("lockorder:create", io),
+		cb.Query().Before("*").Register("lockorder:query", io),
+		cb.Update().Before("*").Register("lockorder:update", io),
+		cb.Delete().Before("*").Register("lockorder:delete", io),
+		cb.Row().Before("*").Register("lockorder:row", io),
+		cb.Raw().Before("*").Register("lockorder:raw", io),
+	)
 }

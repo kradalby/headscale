@@ -343,7 +343,7 @@ func TestSSHCheckAuthExpiresWithinBatch(t *testing.T) {
 
 		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
 			if strings.Contains(g, ".reregisterNodeWithPAK(") &&
-				strings.Contains(g, "(*rowLocks).lock(") {
+				strings.Contains(g, "(*rowLocks[...]).lock(") {
 				return true
 			}
 		}
