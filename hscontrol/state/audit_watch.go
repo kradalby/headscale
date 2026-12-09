@@ -8,6 +8,8 @@ import (
 	"os"
 	"sync"
 	"testing"
+
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 )
 
 // AuditLines holds the policy audit's log lines, so a test can name the
@@ -92,17 +94,24 @@ func WatchAudits(tb testing.TB, tap func(testing.TB, io.Writer)) *AuditLines {
 }
 
 // RequireAuditClean fails t if the policy audit, when on, disagreed with
-// anything served while t ran. Test constructors register it, so no test
-// that builds a world can forget the audit; the counter is the process's,
-// so a parallel test's disagreement fails this one too, and is still one.
+// anything served while t ran, or if a lock was taken out of order or I/O
+// ran under the graph lock ([lockorder]). Test constructors register it,
+// so no test that builds a world can forget either; the counters are the
+// process's, so a parallel test's violation fails this one too, and is
+// still one.
 func RequireAuditClean(t AuditT) {
 	t.Helper()
 
 	failures := PolicyAuditFailures()
+	locks, _ := lockorder.Violations()
 
 	t.Cleanup(func() {
 		if n := PolicyAuditFailures() - failures; n > 0 {
 			t.Fatalf("the policy audit disagreed %d times with what was served", n)
+		}
+
+		if n, last := lockorder.Violations(); n > locks {
+			t.Fatalf("locks were taken out of order %d times, latest: %s", n-locks, last)
 		}
 	})
 }
@@ -116,12 +125,18 @@ type AuditT interface {
 }
 
 // RunAudited runs m's tests for a TestMain and fails the binary if the
-// policy audit disagreed in any of them, also where no test registered
-// [RequireAuditClean].
+// policy audit or the lock witness objected in any of them, also where no
+// test registered [RequireAuditClean].
 func RunAudited(m *testing.M) int {
 	code := m.Run()
 	if n := PolicyAuditFailures(); n > 0 && code == 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: the policy audit disagreed %d times with what was served\n", n)
+
+		return 1
+	}
+
+	if n, last := lockorder.Violations(); n > 0 && code == 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: locks were taken out of order %d times, latest: %s\n", n, last)
 
 		return 1
 	}

@@ -133,6 +133,10 @@ leaf locks are listed in the comment at `ownersMu` in
 `hscontrol/state/state.go`. A fresh
 node's claim is released before name repair, which can wait on the row lock
 (`TestFreshNodeClaimEndsBeforeNameRepair`).
+Test binaries hold every named lock to this order, and every database
+statement to running outside the graph lock and every leaf lock: those guard
+memory only, and a statement under one stalls each holder
+(`hscontrol/lockorder`).
 
 ### Reconnect grace
 

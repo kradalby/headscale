@@ -30,6 +30,7 @@ import (
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/graph"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
@@ -195,7 +196,7 @@ type sshCheckPair struct {
 // Reads go through a [Snapshot], in which nodes, users, the compiled policy,
 // peers and primaries all belong to the same commit.
 type State struct {
-	singleUseKeyLocks [64]sync.Mutex
+	singleUseKeyLocks [64]lockorder.Mutex[lockorder.SingleUseKey]
 
 	policyOverride atomic.Pointer[policy.PolicyManager]
 
@@ -253,7 +254,7 @@ type State struct {
 	// own lock. Leaves, under which nothing else is taken: authCacheMu,
 	// sshCheckMu, durableMu, the ping tracker's, the world's writeMu and
 	// outageMu.
-	ownersMu sync.RWMutex
+	ownersMu lockorder.RWMutex[lockorder.Owners]
 
 	// nodeInserted, when set, runs after a new node's row commits and
 	// before the node enters the graph; see
@@ -298,7 +299,7 @@ type State struct {
 	authCacheMaxEntries     int
 	authCacheExpiration     time.Duration
 	authCacheRegularEntries atomic.Int64
-	authCacheMu             sync.Mutex
+	authCacheMu             lockorder.Mutex[lockorder.Leaf]
 	authCacheClosed         bool
 
 	// pings tracks pending ping requests and their response channels.
@@ -321,12 +322,12 @@ type State struct {
 	// Ref: https://github.com/tailscale/tailscale/issues/10480
 	// Ref: https://github.com/tailscale/tailscale/issues/7125
 	sshCheckAuth map[sshCheckPair]sshCheckAuthRecord
-	sshCheckMu   sync.RWMutex
+	sshCheckMu   lockorder.RWMutex[lockorder.Leaf]
 
 	// rows serialises node-row persistence and deletion so the database
 	// always converges on the in-memory node rather than being clobbered by a
 	// stale caller snapshot or resurrected by an update racing with deletion.
-	rows rowLocks
+	rows rowLocks[lockorder.Rows]
 	// admission serialises session admission and lifetime deletes per node:
 	// a Connect arriving while its row is being removed must wait or find
 	// the node gone, never acquire a live epoch for it. Independent nodes
@@ -335,7 +336,7 @@ type State struct {
 	// persist behind a delete waiting that session out — and a delete waiting behind registration
 	// SQL must not block admission, so the GC decides the node's lifetime
 	// first and only then takes it.
-	admission rowLocks
+	admission rowLocks[lockorder.Admission]
 
 	// reportSeq numbers the map reports worth persisting
 	// ([types.Node.ReportGen]); durable holds, per node, the highest number
@@ -344,7 +345,7 @@ type State struct {
 	// identical retry changes nothing in memory, while the write of the
 	// report it repeats may still be in flight, or may have failed.
 	reportSeq atomic.Uint64
-	durableMu sync.Mutex
+	durableMu lockorder.Mutex[lockorder.Leaf]
 	durable   map[types.NodeID]uint64
 
 	// beforeAuthWrite, for tests, runs just before a re-auth writes the
@@ -357,9 +358,9 @@ type State struct {
 
 	// usersMu serialises listing users and handing them to the world, so a
 	// slow refresh cannot replace a newer user list with an older one.
-	usersMu      sync.Mutex
-	userUpdateMu sync.RWMutex
-	policyMu     sync.RWMutex
+	usersMu      lockorder.Mutex[lockorder.Users]
+	userUpdateMu lockorder.RWMutex[lockorder.UserUpdate]
+	policyMu     lockorder.RWMutex[lockorder.Policy]
 	// ambiguousWarned identifies the set of ambiguous names last warned
 	// about, under usersMu; see [ambiguityID].
 	ambiguousWarned string
@@ -392,20 +393,22 @@ type registrationLock struct {
 // lockRegistration serialises registration for a single machine key and
 // returns the unlock function.
 func (s *State) lockRegistration(machineKey key.MachinePublic) func() {
-	return lockKeyed(s.registerLocks, machineKey)
+	return lockKeyed[lockorder.Registration](s.registerLocks, machineKey)
 }
 
 // lockNodeKey serialises writes claiming a single NodeKey — a fresh
 // registration inserting it or a re-auth rotating onto it — and returns the
 // unlock function.
 func (s *State) lockNodeKey(nodeKey key.NodePublic) func() {
-	return lockKeyed(s.claimLocks, nodeKey)
+	return lockKeyed[lockorder.NodeKey](s.claimLocks, nodeKey)
 }
 
 // lockKeyed serialises access per key with a refcounted lock: entries are
 // dropped once every holder and waiter is gone, so the maps never grow with
 // the machines or keys a tailnet has seen.
-func lockKeyed[K comparable](locks *xsync.Map[K, *registrationLock], lockKey K) func() {
+func lockKeyed[R lockorder.Rank, K comparable](locks *xsync.Map[K, *registrationLock], lockKey K) func() {
+	lockorder.Acquire[R]()
+
 	lock, _ := locks.Compute(
 		lockKey,
 		func(lock *registrationLock, loaded bool) (*registrationLock, xsync.ComputeOp) {
@@ -433,6 +436,7 @@ func lockKeyed[K comparable](locks *xsync.Map[K, *registrationLock], lockKey K) 
 				return lock, xsync.CancelOp
 			},
 		)
+		lockorder.Release[R]()
 	}
 }
 
@@ -1082,10 +1086,10 @@ func (s *State) warnAmbiguousNamesLocked() {
 // them. It is per node, as each of those invariants is, so a memory write
 // waiting for its batch (an HA outage holds every commit for the batch
 // timeout) holds back only its own node's row.
-type rowLocks struct {
+type rowLocks[R lockorder.Rank] struct {
 	// all is held shared under every node's lock and exclusively by a
 	// write spanning every row. A holder must not lock another row.
-	all sync.RWMutex
+	all lockorder.RWMutex[R]
 
 	mu    sync.Mutex
 	nodes map[types.NodeID]*rowLock
@@ -1098,7 +1102,7 @@ type rowLock struct {
 }
 
 // lock locks id's row and returns the unlock.
-func (l *rowLocks) lock(id types.NodeID) func() {
+func (l *rowLocks[R]) lock(id types.NodeID) func() {
 	l.all.RLock()
 
 	l.mu.Lock()
@@ -1134,7 +1138,7 @@ func (l *rowLocks) lock(id types.NodeID) func() {
 }
 
 // lockAll locks every row and returns the unlock.
-func (l *rowLocks) lockAll() func() {
+func (l *rowLocks[R]) lockAll() func() {
 	l.all.Lock()
 
 	return l.all.Unlock

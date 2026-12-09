@@ -3280,7 +3280,7 @@ func TestReauthPersistenceKeepsConcurrentExpiry(t *testing.T) {
 					stacks := string(buf[:runtime.Stack(buf, true)])
 					for g := range strings.SplitSeq(stacks, "\n\n") {
 						if strings.Contains(g, ".SetNodeExpiry(") &&
-							strings.Contains(g, "(*rowLocks).lock(") {
+							strings.Contains(g, "(*rowLocks[...]).lock(") {
 							return true
 						}
 					}
@@ -3426,7 +3426,7 @@ func TestPAKReregisterRollbackKeepsSameBatchWrites(t *testing.T) {
 			}
 
 			for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-				if strings.Contains(g, "(*rowLocks).lock(") && strings.Contains(g, "."+fn+"(") {
+				if strings.Contains(g, "(*rowLocks[...]).lock(") && strings.Contains(g, "."+fn+"(") {
 					return true
 				}
 			}
@@ -3528,7 +3528,7 @@ func TestPAKReregisterRollbackKeepsConcurrentWrites(t *testing.T) {
 						}
 
 						for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-							if strings.Contains(g, "(*rowLocks).lock(") && strings.Contains(g, "."+fn+"(") {
+							if strings.Contains(g, "(*rowLocks[...]).lock(") && strings.Contains(g, "."+fn+"(") {
 								return true
 							}
 						}

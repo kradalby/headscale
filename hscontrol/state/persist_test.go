@@ -24,6 +24,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/graph"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
@@ -610,7 +611,7 @@ func TestPreAuthKeyReauthRevertsMemoryOnDBFailure(t *testing.T) {
 	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
 		Register("fail_node_update", func(tx *gorm.DB) {
 			if tx.Statement.Table == "nodes" {
-				s.Connect(node.ID())
+				lockorder.Elsewhere(func() { s.Connect(node.ID()) })
 
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
@@ -1840,7 +1841,7 @@ func TestReauthPublicationKeepsConcurrentMapUpdate(t *testing.T) {
 							}
 
 							once.Do(func() {
-								s.Connect(id)
+								lockorder.Elsewhere(func() { s.Connect(id) })
 								go func() { updated <- s.UpdateNodeFromMapRequest(id, req) }()
 
 								require.Eventually(t, func() bool {
@@ -4780,7 +4781,7 @@ func TestDeletedNodeLeavesNoDurableRecord(t *testing.T) {
 	go func() { deletion <- s.DeleteNode(node) }()
 
 	<-deleted
-	s.rows.lock(id)() // the deletion released the row
+	lockorder.Elsewhere(func() { s.rows.lock(id)() }) // the deletion released the row
 
 	persisted := make(chan error, 1)
 
@@ -5414,7 +5415,7 @@ func TestPreAuthKeyReauthRevertsNodeStoreOnDBFailure(t *testing.T) {
 	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
 		Register("fail_node_update", func(tx *gorm.DB) {
 			if tx.Statement.Table == "nodes" {
-				s.Connect(node.ID())
+				lockorder.Elsewhere(func() { s.Connect(node.ID()) })
 
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
@@ -7483,14 +7484,18 @@ func TestLoginKeepsItsOwnerOverAProfileRefresh(t *testing.T) {
 
 				pool := s.db.DB.ConnPool
 				barrier := &inCommitLogin{ConnPool: pool, before: func() {
-					_, err := s.UpdateUser(
-						types.UserID(owner.ID),
-						func(u *types.User) error {
-							u.DisplayName = "Refreshed"
+					var err error
 
-							return nil
-						},
-					)
+					lockorder.Elsewhere(func() {
+						_, err = s.UpdateUser(
+							types.UserID(owner.ID),
+							func(u *types.User) error {
+								u.DisplayName = "Refreshed"
+
+								return nil
+							},
+						)
+					})
 					require.NoError(t, err)
 
 					// The old session reports a new DERP region and nothing else;
