@@ -172,6 +172,9 @@
             ./CHANGELOG.md
             # MIN_PROPERTIES, held to the tree's count (TestSoakFindsEveryProperty).
             ./.github/workflows/soak.yml
+            # The slots that name a test gated on the budget or CI.
+            ./tools/pbt-soak.sh
+            ./tools/soak-guard.sh
           ];
         };
         # TestKitScripts checks the completion script of each shell it finds
