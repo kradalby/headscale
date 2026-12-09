@@ -1,0 +1,107 @@
+package policymodel
+
+import (
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"pgregory.net/rapid"
+)
+
+// A schedule reaches the orders of two ops' points that interleave them,
+// not only the order they start in.
+func TestRapidScheduleReachesInterleavings(t *testing.T) {
+	orders := map[string]bool{}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+
+			var (
+				mu  sync.Mutex
+				got []string
+			)
+
+			op := func(name string) func() {
+				return func() {
+					for _, p := range []string{"1", "2"} {
+						s.Yield(name + p)
+
+						mu.Lock()
+
+						got = append(got, name+p)
+						mu.Unlock()
+					}
+				}
+			}
+
+			s.Run("ab", nil, op("a"), op("b"))
+
+			if len(got) != 4 {
+				rt.Fatalf("ops passed %v", got)
+			}
+
+			orders[strings.Join(got, " ")] = true
+		})
+	})
+
+	for _, want := range []string{"a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2"} {
+		if !orders[want] {
+			t.Errorf("never reached %q; reached %v", want, orders)
+		}
+	}
+}
+
+// Past the step cap a Run lets goroutines still held at a point go, so
+// one that keeps returning to a point ends.
+func TestRapidScheduleRunsPastStepCap(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+
+			op := func() {
+				for range 2 * scheduleSteps {
+					s.Yield("p")
+				}
+			}
+
+			s.Run("cap", nil, op, op)
+		})
+	})
+}
+
+// A failure the idle observation raises leaves no op running: one would
+// outlive the case, and act on what the case tore down.
+func TestRapidScheduleFailureWaitsForOps(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+
+			var started, ended atomic.Bool
+
+			defer func() {
+				r := recover()
+				if r != "idle" {
+					panic(r)
+				}
+
+				if !ended.Load() {
+					rt.Fatalf("Run raised its failure with its op still running")
+				}
+			}()
+
+			s.Run("fail", func() {
+				if started.Load() {
+					panic("idle")
+				}
+			}, func() {
+				started.Store(true)
+				s.Yield("p")
+				time.Sleep(time.Minute) //nolint:forbidigo // synctest fake clock
+				ended.Store(true)
+			})
+		})
+	})
+}

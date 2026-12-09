@@ -1464,6 +1464,8 @@ func (s *State) connect(
 	expectedKey key.NodePublic,
 	capVer tailcfg.CapabilityVersion,
 ) uint64 {
+	util.Yield("state: admit")
+
 	defer s.admission.lock(id)()
 
 	var epoch uint64
