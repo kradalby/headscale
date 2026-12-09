@@ -1,0 +1,99 @@
+# Property-based testing on graph
+
+Goal: one generic simulation of headscale that runs for a long time and
+tries to break the system. It is built from reusable generators and
+oracles: real-world inputs, real-world expectations. Each bug, from any
+source, widens it, so a long soak finds bugs nobody anticipated.
+
+## Rules
+
+- **P1 Generic.** A generator draws from the whole domain: users, nodes,
+  policies, edits, time, sessions, restarts, failures, interleavings. Reach
+  comes from exploring the state space, never from a branch that steers
+  toward one bug.
+- **P2 No cheats.** Forbidden: `if` paths, nudges, weights or scripts named
+  after a bug; fixed phase scripts; widened tolerances; exemptions that skip
+  a case the contract covers. A property shaped around one bug is a unit
+  test.
+- **P3 Contract oracles.** Expectations come from documented behaviour:
+  `DECISIONS.md`, `docs/`, and SaaS captures (`hscontrol/types/testcapture`,
+  `hscontrol/policy/v2/testdata/*_results`, `hscontrol/testdata/tailscale_api`).
+  Never from the code under test. No documented rule means a decision is
+  missing: record it first.
+- **P4 Shared, by default.** Generators live in `policymodel`. Oracles are
+  registered by the test constructors in `statemodel`, `state`, `mapper`
+  and `servertest`: audit, valid domain, served vs from-scratch, ledger.
+  A new property inherits all of them without opting in.
+- **P5 Captures are tests.** A SaaS behaviour becomes a capture, then a
+  rule in the reference model the generators are judged against.
+
+## Every bug
+
+Applies to bugs found by review, users, CI, soak, a capture or a rebase.
+
+1. Reproduce it with a unit test, or a SaaS capture where SaaS defines the
+   behaviour. It fails before the fix.
+2. Ask which generic property should have caught it, and why it did not:
+   reach (never generated), observation (not judged), or oracle (judged
+   wrongly).
+3. Widen generators or oracles under P1–P3 until an existing end-to-end
+   property fails on the pre-fix commit **without hints**. Record the
+   command, seed and number of checks.
+4. Fix the cause. Both the unit test and the property pass.
+5. Commit in this order: the widened generator or oracle, then the failing
+   test, then the fix. Keep the unit test as a pinned seed.
+6. Main has the bug too: upstream first (`REBASE.md`).
+
+A bug the property cannot reach yet is listed under **Gaps**, with the
+missing generator or oracle.
+
+## Planted bugs
+
+The reverse check. It runs on each quiet soak, and before a new property or
+oracle lands.
+
+1. Plant one plausible fault in a scratch worktree: a dropped write, a
+   swapped order, a clock read, a skipped wake, an off-by-one, a missing
+   lock, a wrong status code.
+2. Predict which test should fail, and why.
+3. Run the unit tests and the properties at normal budget.
+4. If the fault survives: classify it as reach, observation or oracle.
+   Widen under P1–P3 until the predicted property fails, then discard the
+   fault. If the fault does not change the contract, it is no bug: note why.
+5. Record the fault, the result and the fix of the gap under **Gaps**.
+
+`/pbt-explorer` drives long soaks and planted bugs.
+
+## Rebase
+
+Each `main` commit that fixes a bug with a test:
+
+1. Before porting, run its test on graph. It goes red, or graph shows it
+   never had the bug.
+2. Run the properties on the same pre-port tree. They go red too, or the
+   bug goes through **Every bug** steps 2–3 before the port lands.
+3. Port. Both go green.
+
+## Hygiene
+
+- Properties are named `TestRapid*`, and nothing else is. Heavy slots are
+  named in `tools/pbt-soak.sh` in the same change.
+- A deleted test first moves its checks into a shared oracle.
+- A new draw moves every fixed seed. Run the shrink tests without `-race`:
+  they skip under it.
+- Concurrency is driven by a deterministic scheduler, not by sleeps. A
+  wall-clock oracle is no oracle.
+- State the PR and soak cost of each change.
+
+## Gaps
+
+One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
+
+- deadlock, logout vs ephemeral GC | lock-order witness | WP5
+- reconnect flap | deterministic scheduler, stream ops | WP6
+- policy stored before install; failed DB refresh | DB level: faults, crash images | WP7
+- torn list reads; stale logout reply; status codes | front-door readers, refusal oracle | WP8
+- served config fails validation | config round trip | WP9
+- via union starved | atom reuse, swarm weights | WP10
+- time in mapper and front door | the renders read the wall clock | open
+- write to an expired node wakes viewers | violates the `DECISIONS.md` LastSeen entry | open
