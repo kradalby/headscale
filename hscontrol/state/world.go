@@ -274,7 +274,7 @@ func (e *nodeEdit) nameTaken(self types.NodeID, name string) bool {
 //
 //	nodes ──► index ──► policyNodes ─┬─► policy
 //	users ───────────────────────────┤
-//	policySrc ───────────────────────┘
+//	policySrc ──► policyMeaning ─────┘
 //	policy ──► selectors ──► userSets ◄── users
 //	userSets, nodes ──► roles ──► postings
 //	selectors ──► templates
@@ -342,6 +342,7 @@ type world struct {
 	users         graph.Input[[]types.User]
 	policyUsers   graph.Derived[[]types.User]
 	policySrc     graph.Input[policyInput]
+	policyMeaning graph.Derived[policyInput]
 	derpMap       graph.Input[*tailcfg.DERPMap]
 	effectiveDERP graph.Derived[*tailcfg.DERPMap]
 	dns           graph.Input[types.DNSView]
@@ -587,6 +588,11 @@ func newWorldMode(
 		policyInput{source: polSrc},
 		graph.Never[policyInput],
 	)
+	// A rewrite that parses to the policy in force is served as written
+	// and recompiles nothing, so it wakes no one.
+	w.policyMeaning = graph.NewDerived(g, "policy-meaning",
+		func(a, b policyInput) bool { return sameMeaning(a.source, b.source) },
+		func(s *graph.Snapshot, _ policyInput) policyInput { return s.Get(w.policySrc) })
 	// The DERP map is refreshed on a timer and DNS by the extra-records
 	// watcher; an unchanged value must not wake every session.
 	w.derpMap = g.NewInput("derp-map", (*tailcfg.DERPMap)(nil), sameDERPMap)
@@ -613,7 +619,7 @@ func newWorldMode(
 
 	w.policy = graph.NewDerived(g, "policy", graph.Same[*compiledPolicy],
 		func(s *graph.Snapshot, prev *compiledPolicy) *compiledPolicy {
-			input := s.Get(w.policySrc)
+			input := s.Get(w.policyMeaning)
 			src := input.source
 			users := s.Get(w.policyUsers)
 			nodes := s.Get(w.policyNodes).list

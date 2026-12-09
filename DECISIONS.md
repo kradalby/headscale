@@ -78,9 +78,9 @@ says so until a write or reload succeeds. Writes and reloads read users
 from the graph, not the database, so main's "users cannot be read" cases
 answer success here.
 
-A rewrite that changes only comments or whitespace is kept as written (GET,
-ETag) and keeps SSH check approvals. Main also ignores other rewrites that
-compile the same, such as reordered keys; here those clear approvals.
+A rewrite that parses to the policy in force (comments, whitespace, key
+order) is kept as written (GET, ETag), keeps SSH check approvals and wakes
+no one, as on main.
 
 ### Empty tags use live inventory
 
