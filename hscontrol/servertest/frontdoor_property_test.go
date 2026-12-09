@@ -4411,10 +4411,8 @@ type fdTally struct {
 	cases, restarts int
 	steps, edits    map[string]int
 	joins           map[string]int
-	// clients counts the clients held to a fresh session; unseen the
-	// peers held offline without the LastSeen a fresh session gives
-	// (render/lastseen-patchify).
-	clients, unseen int
+	// clients counts the clients held to a fresh session.
+	clients int
 	// quiets counts the waits for quiet, and how long they took.
 	quiets             int
 	quietAll, quietMax time.Duration
@@ -4436,14 +4434,13 @@ func (t *fdTally) String() string {
 
 	return fmt.Sprintf(
 		"front door: cases %d, server restarts %d; steps %v; joins %v; edits %v; "+
-			"clients held to a fresh session %d; peers held offline without LastSeen %d; quiet waits %d (mean %v, longest %v)",
+			"clients held to a fresh session %d; quiet waits %d (mean %v, longest %v)",
 		t.cases,
 		t.restarts,
 		t.steps,
 		t.joins,
 		t.edits,
 		t.clients,
-		t.unseen,
 		t.quiets,
 		mean,
 		t.quietMax,

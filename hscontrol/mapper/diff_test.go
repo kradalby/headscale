@@ -1000,14 +1000,7 @@ func TestPeerFieldClearsReachTheClient(t *testing.T) {
 			}
 
 			fresh := newRealClient(t).apply(t, fullResponse(cfg, next))
-			require.Empty(
-				t,
-				policymodel.NetmapDiff(
-					client.nm,
-					fresh,
-					func() { t.Error("peer held without LastSeen") },
-				),
-			)
+			require.Empty(t, policymodel.NetmapDiff(client.nm, fresh))
 		})
 	}
 }
