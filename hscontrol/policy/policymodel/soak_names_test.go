@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,10 +64,32 @@ func TestSoakFindsEveryProperty(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A test that skips itself on the budget or CI runs only where a soak
+	// slot meets its gate: the soak must name it.
+	var plans []byte
+
+	for _, glob := range []string{"tools/pbt-soak.sh", "tools/soak-guard.sh", ".github/workflows/*.yml"} {
+		paths, _ := filepath.Glob(filepath.Join(root, glob))
+		for _, path := range paths {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			plans = append(plans, b...)
+		}
+	}
+
 	count := 0
 
 	for dir, files := range byDir {
 		rel, _ := filepath.Rel(root, dir)
+
+		for name, gated := range reachIn(files, skipsOnBudget) {
+			if gated && !regexp.MustCompile(`\b`+name+`\b`).Match(plans) {
+				t.Errorf("%s: %s skips itself on the budget or CI, and no soak plan names a slot for it", rel, name)
+			}
+		}
 
 		for name, prop := range propertiesIn(files) {
 			named := strings.HasPrefix(name, "TestRapid")
@@ -126,10 +149,40 @@ func TestSoakFindsEveryPropertyGuard(t *testing.T) {
 	}
 }
 
+// TestSoakBudgetGateGuard holds skipsOnBudget to what it must see.
+func TestSoakBudgetGateGuard(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name, src string
+		gated     bool
+	}{
+		{"budget helper", `func deep() bool { return false }; func h(t *testing.T) { if !deep() { t.Skip() } }; func TestX(t *testing.T) { h(t) }`, true},
+		{"CI", `func TestX(t *testing.T) { if util.IsCI() { t.Skip("x") } }`, true},
+		{"flag", `func TestX(t *testing.T) { if flag.Lookup("rapid.checks") == nil { t.SkipNow() } }`, true},
+		{"race only", `func TestX(t *testing.T) { if util.RaceEnabled { t.Skip() } }`, false},
+		{"short", `func TestX(t *testing.T) { if testing.Short() { t.Skip() } }`, false},
+		{"gate without skip", `func TestX(t *testing.T) { if deep() { t.Log() } }`, false},
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x_test.go", "package x\n"+tt.src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := reachIn([]*ast.File{f}, skipsOnBudget)["TestX"]; got != tt.gated {
+			t.Errorf("%s: gated %v, want %v", tt.name, got, tt.gated)
+		}
+	}
+}
+
 // propertiesIn reports, for each top-level Test function of one package's
 // files, whether it reaches rapid.Check on a *testing.T it was handed, or
 // rapid.MakeCheck.
-func propertiesIn(files []*ast.File) map[string]bool {
+func propertiesIn(files []*ast.File) map[string]bool { return reachIn(files, checksDirectly) }
+
+// reachIn returns, for every Test* function of files, whether it, or a
+// function of files it names, is one direct holds of.
+func reachIn(files []*ast.File, direct func(*ast.FuncDecl) bool) map[string]bool {
 	funcs := map[string]*ast.FuncDecl{}
 	prop := map[string]bool{}
 
@@ -137,7 +190,7 @@ func propertiesIn(files []*ast.File) map[string]bool {
 		for _, d := range f.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
 				funcs[fd.Name.Name] = fd
-				prop[fd.Name.Name] = checksDirectly(fd)
+				prop[fd.Name.Name] = direct(fd)
 			}
 		}
 	}
@@ -169,6 +222,58 @@ func propertiesIn(files []*ast.File) map[string]bool {
 	}
 
 	return out
+}
+
+// budgetGates are what a test reads to skip itself on the run it is in,
+// rather than on what it tests: the budget or CI. A test skipped only
+// under the race detector still runs in every plain test run.
+var budgetGates = []string{"deep", "rapidChecks", "IsCI", `"rapid.checks"`, `"CI"`}
+
+// skipsOnBudget reports whether fd skips its test under a condition that
+// reads a budget gate. Such a test runs in no rotation that misses its
+// gate, so the soak plan must name it.
+func skipsOnBudget(fd *ast.FuncDecl) bool {
+	found := false
+
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok || found {
+			return !found
+		}
+
+		gated := false
+
+		ast.Inspect(ifs.Cond, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				gated = gated || slices.Contains(budgetGates, n.Name)
+			case *ast.SelectorExpr:
+				gated = gated || slices.Contains(budgetGates, n.Sel.Name)
+			case *ast.BasicLit:
+				gated = gated || slices.Contains(budgetGates, n.Value)
+			}
+
+			return !gated
+		})
+
+		if !gated {
+			return true
+		}
+
+		ast.Inspect(ifs.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && strings.HasPrefix(sel.Sel.Name, "Skip") {
+					found = true
+				}
+			}
+
+			return !found
+		})
+
+		return !found
+	})
+
+	return found
 }
 
 // checksDirectly reports whether fd calls rapid.MakeCheck, or rapid.Check

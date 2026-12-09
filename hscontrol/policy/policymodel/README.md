@@ -103,12 +103,24 @@ go test ./hscontrol/mapper -run 'TestRapidDeliveryConvergesThroughTheClient$' -r
 tools/pbt-soak.sh . 8 6    # worktree, hours, workers; results in ./pbt-soak/, STOP there ends it
 # Smoke: every deep invocation once, its checks capped, proving the runner still works
 PBT_SOAK_SMOKE=1 tools/pbt-soak.sh .
+# Guard: every property at two checks, judged by the nightly soak's rules
+tools/soak-guard.sh run 2 2 30m
 ```
 
 CI runs both (`.github/workflows/pbt-soak.yml`): a nightly soak for
-about an hour on the default branch, and the smoke on every pull request
-that touches the property layer or the code it tests. The runner exits
-non-zero when any run failed, printing the failed runs' logs.
+about an hour on the default branch, and the smoke and the guard on every
+pull request that touches Go code or the soak. The runner exits non-zero
+when any run failed, printing the failed runs' logs.
+
+The soaks and the guard turn the policy audit on
+(`HEADSCALE_DEBUG_POLICY_AUDIT`), and every world a test builds holds its
+test to it: `state.RequireAuditClean` from the world, level and server
+constructors, `state.RunAudited` from the package's `TestMain`. In a test
+binary every node a commit writes must be one State admits (an address,
+tags or a user, unique addresses); a test that writes other nodes on
+purpose says so with `State.AllowOutOfDomainForTest`. A test that skips
+itself on the budget or CI must be named in a soak plan
+(`TestSoakFindsEveryProperty`).
 
 A slice runs one judge at one level over one family of shapes, from the
 property's own code: judges left out are not run, and a case without the

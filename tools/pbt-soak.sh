@@ -14,6 +14,10 @@
 # The script exits non-zero once any run failed, printing the failed runs' logs.
 set -uo pipefail
 
+# Every property is held to the policy audit: an incremental derivation
+# that disagrees with a build from scratch fails its test.
+export HEADSCALE_DEBUG_POLICY_AUDIT=${HEADSCALE_DEBUG_POLICY_AUDIT:-1}
+
 WT=$(cd "${1:-.}" && pwd) || exit 1
 HOURS=${2:-8}
 WORKERS=${3:-6}
