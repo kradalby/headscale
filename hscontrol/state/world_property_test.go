@@ -196,112 +196,26 @@ func prefixesSorted(ps []netip.Prefix) []netip.Prefix {
 	return out
 }
 
-// unelected reports whether no candidate of prefix p's election serves
-// routes in s: the election then keeps whoever held p, which a world
-// built from scratch never held.
+// unelected reports whether history alone decides prefix p's primary in
+// s: no candidate is available (online and healthy) and the last holder
+// still approves p, so it keeps p (docs/ref/routes.md, "High
+// availability"). A world built from scratch never held p. Otherwise the
+// lowest-ID healthy approving router holds it, which scratch reproduces.
 func unelected(s *Snapshot, p netip.Prefix) bool {
 	for _, n := range s.nodes().All() {
-		if slices.Contains(electionRoutes(n), p) && servesRoutes(n) {
+		if slices.Contains(electionRoutes(n), p) && servesRoutes(n) && !n.Unhealthy {
 			return false
 		}
 	}
 
-	return true
-}
-
-// servedDiffers returns how inc, a world driven step by step, serves w
-// otherwise than scr, one built from scratch for w: every node's filter
-// cut afresh, and, for the sessions in reads, as served (cut or carried);
-// peers and readers; global and via-steered routes to every peer; the
-// primaries, but for a prefix no candidate serves, whose holder history
-// decides; stamps, rendered capabilities, receiver facts; the global
-// filter; and the fallback census's rules.
-func servedDiffers(inc, scr *Snapshot, reads []types.NodeID) string {
-	ui := inc.Uncached()
-
-	for _, n := range scr.ListNodes().All() {
-		id := n.ID()
-
-		got, errGot := ui.FilterForNode(id)
-		want, errWant := scr.FilterForNode(id)
-
-		if (errGot == nil) != (errWant == nil) || !reflect.DeepEqual(got, want) {
-			return fmt.Sprintf("n%d's filter cut afresh: incremental %s, from scratch %s", id, rulesString(got, errGot), rulesString(want, errWant))
-		}
-
-		if slices.Contains(reads, id) {
-			served, err := inc.FilterForNode(id)
-			if (err == nil) != (errWant == nil) || !reflect.DeepEqual(served, want) {
-				return fmt.Sprintf("n%d is served %s, from scratch %s", id, rulesString(served, err), rulesString(want, errWant))
-			}
-		}
-
-		if a, b := inc.ListPeerIDs(id), scr.ListPeerIDs(id); !slices.Equal(a, b) {
-			return fmt.Sprintf("n%d's peers: incremental %v, from scratch %v", id, a, b)
-		}
-
-		if a, b := readersOf(inc, id), readersOf(scr, id); !slices.Equal(a, b) {
-			return fmt.Sprintf("n%d's readers: incremental %v, from scratch %v", id, a, b)
-		}
-
-		if a, b := inc.Stamps(id), scr.Stamps(id); !slices.Equal(a, b) {
-			return fmt.Sprintf("n%d's stamps: incremental %v, from scratch %v", id, a, b)
-		}
-
-		if a, b := inc.NodeCaps(id), scr.NodeCaps(id); !a.Equal(b) {
-			return fmt.Sprintf("n%d's capabilities: incremental %v, from scratch %v", id, capNames(a), capNames(b))
-		}
-
-		if a, b := inc.ReceiverFacts(id), scr.ReceiverFacts(id); a != b {
-			return fmt.Sprintf("n%d's receiver facts: incremental %+v, from scratch %+v", id, a, b)
-		}
+	holder, ok := s.PrimaryRoutes()[p]
+	if !ok {
+		return false
 	}
 
-	for p, want := range scr.PrimaryRoutes() {
-		if got, ok := inc.PrimaryRoutes()[p]; (!ok || got != want) && !unelected(inc, p) {
-			return fmt.Sprintf("%s's primary: incremental n%d, from scratch n%d", p, got, want)
-		}
-	}
+	n, ok := s.nodes().Get(holder)
 
-	if len(inc.PrimaryRoutes()) != len(scr.PrimaryRoutes()) {
-		return fmt.Sprintf("primaries: incremental %v, from scratch %v", inc.PrimaryRoutes(), scr.PrimaryRoutes())
-	}
-
-	for _, v := range scr.ListNodes().All() {
-		for _, pid := range scr.ListPeerIDs(v.ID()) {
-			p, _ := scr.GetNode(pid)
-			pi, _ := inc.GetNode(pid)
-			vi, _ := inc.GetNode(v.ID())
-
-			if !slices.Equal(inc.PrimaryRoutesForNode(pid), scr.PrimaryRoutesForNode(pid)) {
-				// The primaries differ only where history decides.
-				continue
-			}
-
-			got, want := prefixesSorted(inc.RoutesForPeer(vi, pi)), prefixesSorted(scr.RoutesForPeer(v, p))
-			if !slices.Equal(got, want) {
-				return fmt.Sprintf("n%d is given %v of n%d's routes, from scratch %v", v.ID(), got, pid, want)
-			}
-		}
-	}
-
-	gi, _, errI := inc.Filter()
-	gs, _, errS := scr.Filter()
-
-	if (errI == nil) != (errS == nil) || !reflect.DeepEqual(gi, gs) {
-		return fmt.Sprintf("global filter: incremental %s, from scratch %s", rulesString(gi, errI), rulesString(gs, errS))
-	}
-
-	ci, errI := inc.FallbackCensus()
-	cs, errS := scr.FallbackCensus()
-
-	// The receivers' counts are held apart (TestReceiverKindsCountEachNodeOnce
-	// in policy/v2): they are wrong on the tree this was written for.
-	if (errI == nil) != (errS == nil) || ci.Rules != cs.Rules {
-		return fmt.Sprintf("census rules: incremental %v, from scratch %v", ci.Rules, cs.Rules)
-	}
-
-	return ""
+	return ok && slices.Contains(electionRoutes(n), p)
 }
 
 func readersOf(s *Snapshot, id types.NodeID) []types.NodeID {
@@ -431,9 +345,9 @@ func readsOf(st policymodel.Step, w policymodel.World) []types.NodeID {
 // TestRapidWorldMatchesScratchWorld drives each scenario through a world in
 // both modes, every step one commit (or its users, document and nodes
 // written apart, as drawn), and after every step holds what the world
-// serves to a world built from nothing for the same users, document and
-// nodes (servedDiffers), every node's SSH policy to that world's
-// (sshDiffers), and its stamps to the reference model (stampsDiffer).
+// serves, every exported read, to a world built from nothing for the same
+// users, document and nodes (snapshotDiffers), and its stamps to the
+// reference model (stampsDiffer).
 // Under the policy audit, no audit may log anything.
 //
 // Oracles: the world from scratch, the same cells (it sees what updating
@@ -465,11 +379,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 			w := s.Start
 			scr := scratchOf(t, s.Start, capSources)
 
-			if msg := servedDiffers(snap, scr, all); msg != "" {
-				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
-			}
-
-			if msg := sshDiffers(snap, scr); msg != "" {
+			if msg := snapshotDiffers(snap, scr, all); msg != "" {
 				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
 			}
 
@@ -486,11 +396,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 				snap = m.commit(t, next, change, apart[i])
 				scr := scratchOf(t, next, capSources)
 
-				if msg := servedDiffers(snap, scr, readsOf(st, next)); msg != "" {
-					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
-				}
-
-				if msg := sshDiffers(snap, scr); msg != "" {
+				if msg := snapshotDiffers(snap, scr, readsOf(st, next)); msg != "" {
 					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
 				}
 
@@ -513,28 +419,6 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 // sshBaseURL is the server URL SSH policies are read for: check actions
 // embed it.
 const sshBaseURL = "https://headscale.test"
-
-// sshDiffers returns how a node's SSH policy, as inc serves it, differs
-// from scr's, a world built from scratch whose compile inherits nothing.
-// Every node reads it, as a session does, so the next commit has entries
-// to carry.
-func sshDiffers(inc, scr *Snapshot) string {
-	for _, n := range scr.ListNodes().All() {
-		ni, ok := inc.GetNode(n.ID())
-		if !ok {
-			continue
-		}
-
-		got, errGot := inc.SSHPolicy(sshBaseURL, ni)
-		want, errWant := scr.SSHPolicy(sshBaseURL, n)
-
-		if (errGot == nil) != (errWant == nil) || !reflect.DeepEqual(got, want) {
-			return fmt.Sprintf("n%d's SSH policy: incremental %s, from scratch %s", n.ID(), sshString(got, errGot), sshString(want, errWant))
-		}
-	}
-
-	return ""
-}
 
 func sshString(p *tailcfg.SSHPolicy, err error) string {
 	if err != nil {
@@ -1046,10 +930,11 @@ func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
 }
 
 // TestRapidIndexMatchesScratchAcrossExpiry holds the patched node index,
-// HANodes, the primaries and the via winners to building them afresh while
-// node keys expire between commits: a derivation that reads the clock
-// disagrees with one that ran before the key expired. Only the expiry sweep
-// takes an expired router out of its elections.
+// HANodes, the primaries, the via winners and every other read
+// (snapshotDiffers) to building them afresh while node keys expire between
+// commits: a derivation that reads the clock disagrees with one that ran
+// before the key expired. Only the expiry sweep takes an expired router out
+// of its elections.
 func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
 	RequireAuditClean(t)
@@ -1088,7 +973,8 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 		for step := range rapid.IntRange(1, 50).Draw(rt, "steps") {
 			id := rapid.SampledFrom(ids).Draw(rt, fmt.Sprintf("node_%d", step))
 
-			switch rapid.IntRange(0, 5).Draw(rt, fmt.Sprintf("op_%d", step)) {
+			op := rapid.IntRange(0, 5).Draw(rt, fmt.Sprintf("op_%d", step))
+			switch op {
 			case 0:
 				routes := rapid.SliceOfDistinct(rapid.SampledFrom(prefixes), netip.Prefix.String).Draw(rt, fmt.Sprintf("routes_%d", step))
 
@@ -1123,6 +1009,14 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 			}
 
 			snap := w.snapshot()
+
+			// A write takes an expired node offline (DECISIONS.md, "HA
+			// elections follow the expiry sweep"); scratchOfSnapshot relies
+			// on it to clear only keys that fell due unswept.
+			if n, ok := snap.GetNode(id); op != 5 && ok && n.Online() && n.IsExpiredAt(snap.Time()) {
+				rt.Fatalf("step %d: n%d is online with a key due at the commit that wrote it", step, id)
+			}
+
 			got, want := snap.index(), updateIndex(nil, snap.nodes())
 
 			require.Equal(rt, groups(want.approvers), groups(got.approvers), "step %d", step)
@@ -1139,6 +1033,10 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 					require.NoError(rt, err)
 					require.Equal(rt, compiled, snap.RoutesForPeer(viewer, peer), "step %d: node %d through %d", step, viewer.ID(), peer.ID())
 				}
+			}
+
+			if msg := snapshotDiffers(snap, scratchOfSnapshot(rt, snap), ids); msg != "" {
+				rt.Fatalf("step %d: %s", step, msg)
 			}
 
 			require.Equal(rt, failures, PolicyAuditFailures(), "step %d: policy audit", step)

@@ -402,7 +402,9 @@ func snapshotPrimariesCopy(ns *world) map[netip.Prefix]types.NodeID {
 
 // TestRapidPrimaryRoutes drives NodeStore with a randomised
 // sequence of high-level operations and checks that the snapshot's
-// primaries map matches a reference model after every step.
+// primaries map matches a reference model after every step, and, in a
+// drawn share of cases, every read matches a world built from scratch
+// (snapshotDiffers).
 //
 // Op set (covers the dual-disconnect, batched-probe, and
 // all-unhealthy-fallback shapes that election has to handle):
@@ -464,6 +466,10 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 			1, numNodes,
 			func(id types.NodeID) types.NodeID { return id },
 		)
+
+		// A scratch build per op costs several times the op; a third of
+		// the cases pay it, drawn before the ops so shrinking keeps it.
+		judgeScratch := rapid.IntRange(0, 2).Draw(rt, "judge against scratch") == 0
 
 		opCount := rapid.IntRange(5, 200).Draw(rt, "opCount")
 		for step := range opCount {
@@ -631,6 +637,15 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 			m.updatePrimaries()
 
 			checkPrimariesProperties(rt, ns, m, nodeIDs, prevPrimaries)
+
+			if !judgeScratch {
+				continue
+			}
+
+			snap := ns.snapshot()
+			if msg := snapshotDiffers(snap, scratchOfSnapshot(rt, snap), nodeIDs); msg != "" {
+				rt.Fatalf("step %d, op %d: %s", step, op, msg)
+			}
 		}
 	})
 }
