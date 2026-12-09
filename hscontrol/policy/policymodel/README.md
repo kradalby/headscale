@@ -91,6 +91,12 @@ policy or state, by design.
   expiry sweep for a `Sweep` step, and judge against `World.Unswept()`, the
   sweep-lag contract (DECISIONS.md). The world level does
   (`TestRapidWorldMatchesScratchWorld`).
+- **Interleavings**: inside a `ClockCase`, make a `NewSchedule`, install
+  its `Yield` with `util.SetYield`, and run concurrent ops through
+  `Schedule.Run`: goroutines stop at `util.Yield` points and go on by draw,
+  and an idle hook observes each stop. A point must hold no lock. The front
+  door does, for a node's map streams
+  (`TestRapidFrontDoorClientsFollowTheModel`).
 - **A shape**: a row in `Required` (or the scale and prone tables), drawn
   from rapid's primitives (see below); it is a family a slice can name.
 
