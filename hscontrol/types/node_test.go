@@ -1547,6 +1547,7 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 	assert.True(t, offlineSeen.View().SameRender(since.View()), "OfflineSince renders as the LastSeen it holds")
 
 	// An expired node renders from the clock, so no two records are the same.
+	// TODO(kradalby): overwake/expired-writes
 	expired := *base
 	expired.Expiry = new(time.Now().Add(-time.Minute))
 	assert.False(t, expired.View().SameRender(expired.View()), "an expired node always renders anew")

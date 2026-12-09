@@ -3,8 +3,10 @@ package mapper
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -252,11 +254,19 @@ const (
 	writeExtraRecords
 	// writeDERPMap: the DERP map changing.
 	writeDERPMap
+	// writeReplay: a client, connected or not, sending what it last
+	// reported.
+	writeReplay
+	// writeRewrite: the policy in force written again, rendered anew, by
+	// any write path.
+	writeRewrite
+	// writeRestate: the DERP map and extra records written as they are.
+	writeRestate
 	numSessionKinds
 )
 
 var sessionKindNames = [numSessionKinds]string{
-	"reconnect", "overlap", "home DERP", "hostname", "disco key", "given name", "expiry", "health", "extra records", "DERP map",
+	"reconnect", "overlap", "home DERP", "hostname", "disco key", "given name", "expiry", "health", "extra records", "DERP map", "replay", "rewrite", "restate",
 }
 
 func (k sessionKind) String() string { return sessionKindNames[k] }
@@ -302,6 +312,10 @@ func (p *pbtWorld) session(sw sessionWrite) string {
 	p.t.Helper()
 
 	snap := p.s.Snapshot()
+
+	if sw.Kind.replays() {
+		return p.replay(sw)
+	}
 
 	if sw.Kind == writeExtraRecords || sw.Kind == writeDERPMap {
 		p.count(sw.Kind)
@@ -360,7 +374,7 @@ func (p *pbtWorld) takes(k sessionKind, n *types.Node) bool {
 		return len(p.conns[n.ID]) > 0
 	case writeHealth:
 		return n.Online() && len(n.AllApprovedRoutes()) > 0
-	case writeGivenName, writeExpiry, writeExtraRecords, writeDERPMap, numSessionKinds:
+	case writeGivenName, writeExpiry, writeExtraRecords, writeDERPMap, writeReplay, writeRewrite, writeRestate, numSessionKinds:
 	}
 
 	return true
@@ -451,10 +465,104 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 		}
 
 		return "the prober fails it"
-	case writeExtraRecords, writeDERPMap, numSessionKinds:
+	case writeReplay:
+		p.mapRequest(n, func(*tailcfg.Hostinfo, *tailcfg.MapRequest) {})
+
+		return fmt.Sprintf("replays its last report (online=%t)", n.Online())
+	case writeExtraRecords, writeDERPMap, writeRewrite, writeRestate, numSessionKinds:
 	}
 
 	return ""
+}
+
+// replays reports whether k writes only what the world holds.
+func (k sessionKind) replays() bool {
+	return k == writeReplay || k == writeRewrite || k == writeRestate
+}
+
+// replay makes sw, a write of what the world holds, and holds it to
+// changing nothing: no viewer's fresh render moves and Route wakes no one.
+func (p *pbtWorld) replay(sw sessionWrite) string {
+	p.t.Helper()
+
+	before := p.s.Snapshot()
+
+	var (
+		did string
+		// expired is whether the node written, if any, had expired.
+		expired bool
+	)
+
+	switch sw.Kind {
+	case writeRewrite:
+		// A write is refused while the users make a token of it ambiguous.
+		if len(policymodel.NewView(p.w).AmbiguousRefs()) > 0 {
+			return ""
+		}
+
+		p.count(sw.Kind)
+		p.writePolicy(p.w.Policy, true)
+
+		did = "the policy in force rewritten"
+	case writeRestate:
+		p.count(sw.Kind)
+		p.call(func() {
+			p.s.SetDERPMap(before.DERPMap())
+			p.s.SetExtraRecords(before.DNS().ExtraRecords().AsSlice())
+		})
+
+		did = "the DERP map and extra records restated"
+	case writeReplay, writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey, writeGivenName, writeExpiry, writeHealth,
+		writeExtraRecords, writeDERPMap, numSessionKinds:
+		nodes := before.ListNodes()
+		if nodes.Len() == 0 {
+			return ""
+		}
+
+		n := nodes.At(sw.Who % nodes.Len()).AsStruct()
+		expired = n.IsExpired()
+		did = fmt.Sprintf("n%d: %s", n.ID, p.sessionAt(n, sw))
+	}
+
+	after := p.s.Snapshot()
+	if after.Rev() == before.Rev() {
+		return did
+	}
+
+	// TODO(kradalby): overwake/expired-writes: every write to an expired
+	// node wakes its viewers (see [types.NodeView.SameRender]), against
+	// DECISIONS.md's "An offline peer shows its disconnect time"; counted,
+	// not judged, until the expiry sweep marks what it rendered.
+	all, wake := Route(before, after, after.Since(before))
+	if expired {
+		p.made["replay of an expired node, wakes unjudged"]++
+	} else if all || len(wake) > 0 {
+		p.t.Fatalf("%s woke viewers (all=%t, %v), changing nothing", did, all, slices.Sorted(maps.Keys(wake)))
+	}
+
+	for _, n := range after.ListNodes().All() {
+		was, is := freshRender(p.t, p.cfg, before, n.ID()), freshRender(p.t, p.cfg, after, n.ID())
+		if out := diff(capVer, was, is, nil); len(out) > 0 {
+			p.t.Fatalf("%s moved what n%d is sent: %s", did, n.ID(), describeResponses(out))
+		}
+	}
+
+	p.requireStored(did)
+
+	return did
+}
+
+// freshRender renders id at snap with caches of its own.
+func freshRender(t pbtT, cfg *types.Config, snap *state.Snapshot, id types.NodeID) *netMap {
+	rc := &renderCache{}
+	rd := &renderer{cfg: cfg, nodeID: id, capVer: capVer, renders: &rc.renders, classes: &rc.classes}
+
+	nm, err := rd.render(snap.Uncached())
+	if err != nil {
+		t.Fatalf("n%d: rendering r%d afresh: %v", id, snap.Rev(), err)
+	}
+
+	return nm
 }
 
 // mapRequest has n's client send a map request: what it holds, as edit
