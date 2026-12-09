@@ -23,15 +23,15 @@ world, the State with its hub and sessions, or the whole server.
 `servertest`, so it cannot share their bugs. Judges that read production
 types sit in `state/statemodel`, which both deep levels import.
 
-| Part          | Where                                                                                       | What                                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Generators    | `policymodel`: `gen.go`, `edit.go`, `topology.go`, `shapes.go` and the shape files          | Policies, tailnets, edits, scenarios; `Required` names every shape they must reach                                          |
-| Reference     | `policymodel`: `reference.go`, `served.go`, `sessions.go` (`Elections`)                     | Filters, peers, routes after elections, stamps, as the documentation reads                                                  |
-| Client oracle | `policymodel`: `client.go`, `views.go`, `judge.go` (`Verdicts`), `capform.go` (`FormJudge`) | Tailscale's packet filter, the view a client filters with, the contested clauses                                            |
-| Client judges | `policymodel/held.go`                                                                       | `NetmapDiff`: a client's netmap against a fresh session's; `HeldJudge`: against the reference; `ModelView` and `NetmapView` |
-| Stored judges | `state/statemodel`                                                                          | `Stored`: nodes, users and rows against the model; `Joined`; `ElectionNodes`                                                |
-| The seam      | `state/statemodel/level.go`                                                                 | `Level`: model, State, how each node joined, election history                                                               |
-| Slices        | `policymodel/slice.go`                                                                      | Run some judges over some shapes (below)                                                                                    |
+| Part          | Where                                                                                           | What                                                                                                                        |
+| ------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Generators    | `policymodel`: `gen.go`, `edit.go`, `topology.go`, `shapes.go`, `render.go` and the shape files | Policies, tailnets, edits, scenarios, the texts that mean a policy; `Required` names every shape they must reach            |
+| Reference     | `policymodel`: `reference.go`, `served.go`, `sessions.go` (`Elections`)                         | Filters, peers, routes after elections, stamps, as the documentation reads                                                  |
+| Client oracle | `policymodel`: `client.go`, `views.go`, `judge.go` (`Verdicts`), `capform.go` (`FormJudge`)     | Tailscale's packet filter, the view a client filters with, the contested clauses                                            |
+| Client judges | `policymodel/held.go`                                                                           | `NetmapDiff`: a client's netmap against a fresh session's; `HeldJudge`: against the reference; `ModelView` and `NetmapView` |
+| Stored judges | `state/statemodel`                                                                              | `Stored`: nodes, users and rows against the model; `Joined`; `ElectionNodes`                                                |
+| The seam      | `state/statemodel/level.go`                                                                     | `Level`: model, State, how each node joined, election history                                                               |
+| Slices        | `policymodel/slice.go`                                                                          | Run some judges over some shapes (below)                                                                                    |
 
 ## The levels
 
