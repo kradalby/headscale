@@ -7155,3 +7155,11 @@ func TestSSHSourceRejectsHostsAndPrefixes(t *testing.T) {
 		})
 	}
 }
+
+// An app value's spacing is the author's, not the value's: chunk names
+// hash it, so two spellings must parse to one value.
+func TestAppValuesParseCompact(t *testing.T) {
+	pol, err := unmarshalPolicy([]byte(`{"grants":[{"src":["*"],"dst":["*"],"app":{"example.com/cap/x":[ { "role" : "ops" /* c */ } ]}}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, []tailcfg.RawMessage{`{"role":"ops"}`}, pol.Grants[0].App["example.com/cap/x"])
+}

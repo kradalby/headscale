@@ -3563,11 +3563,29 @@ func unmarshalPolicy(b []byte) (*Policy, error) {
 		return nil, fmt.Errorf("parsing policy from bytes: %w", semanticPlaced(err))
 	}
 
+	policy.compactAppValues()
+
 	if err := policy.validate(); err != nil { //nolint:noinlineerr
 		return nil, err
 	}
 
 	return &policy, nil
+}
+
+// compactAppValues drops the spacing the author put in grants' app values:
+// clients are sent them compact, and the filter chunks they land in are
+// named by their bytes.
+func (pol *Policy) compactAppValues() {
+	for _, g := range pol.Grants {
+		for _, vals := range g.App {
+			for i := range vals {
+				v := jsontext.Value(vals[i])
+				if v.Compact() == nil {
+					vals[i] = tailcfg.RawMessage(v)
+				}
+			}
+		}
+	}
 }
 
 // validateProtocolPortCompatibility checks that only TCP, UDP, and SCTP [Protocol]s
