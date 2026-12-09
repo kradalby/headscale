@@ -11,6 +11,11 @@ A bug found on graph that also exists on main is fixed on main first
 graph. A graph-only bug is fixed on graph with a test that fails before the
 fix.
 
+Every bug also asks: which generic property should have found it? Widen the
+generators (time, interleavings, restarts, failures, edit kinds) until an
+existing end-to-end property reproduces it without hints, then keep the
+unit test as a pinned seed. A property shaped around one bug is a unit test.
+
 Graph fixes to code main shares (found by running graph-only tests against
 main) go upstream too, before the merge.
 
