@@ -90,7 +90,13 @@ Each `main` commit that fixes a bug with a test:
 One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 
 - deadlock, logout vs ephemeral GC | lock-order witness | WP5
-- reconnect flap | deterministic scheduler, stream ops | WP6
+- DB boundary points | synctest cannot idle past a goroutine held under a lock; needs a stack-read idle | WP7
+- race step unscheduled | no DB points yet, so scheduling would cut its interleavings | WP7
+- OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
+- restart shows an offline peer's last contact, not its disconnect time (OfflineSince unpersisted), base too | found: front-door restart + ledger, long cases | fix needs a column
+- relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
+- outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
+- expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
 - policy stored before install; failed DB refresh | DB level: faults, crash images | WP7
 - torn list reads; stale logout reply; status codes | front-door readers, refusal oracle | WP8
 - served config fails validation | config round trip | WP9

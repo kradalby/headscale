@@ -134,6 +134,14 @@ leaf locks are listed in the comment at `ownersMu` in
 node's claim is released before name repair, which can wait on the row lock
 (`TestFreshNodeClaimEndsBeforeNameRepair`).
 
+### Reconnect grace
+
+As main: a node is online while any of its sessions polls. When the last ends,
+the node stays online for 15 seconds, the time SaaS takes to tell peers a node
+left; back before then, it never went offline. An expired or deleted node goes
+offline at once. The v0 `connectedToControl` field documents this as "a short
+grace".
+
 ### Deliver reported endpoint changes
 
 Main suppressed STUN-only changes and endpoint removals. Graph publishes every
