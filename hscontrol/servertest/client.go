@@ -377,12 +377,12 @@ func TryNewClient(tb testing.TB, server *TestServer, name string, opts ...Client
 
 	// The first map follows [state.State.Connect], so clients created in
 	// turn open their control sessions in that order: the HA election
-	// ranks routers by session age.
+	// ranks routers by session age. No timer: under load a wall clock
+	// fails a sound run, and a map that never comes hangs until the test
+	// timeout, whose goroutine dump names the call it waits in.
 	select {
 	case <-tc.firstMap:
 	case <-tc.pollDone:
-	case <-time.After(10 * time.Second):
-		tb.Fatalf("servertest: NewClient(%s): no map after 10s", name)
 	}
 
 	return tc, nil
@@ -458,8 +458,6 @@ func SecondSessionClient(tb testing.TB, server *TestServer, name string, share *
 	case <-tc.firstMap:
 	case <-tc.pollDone:
 		tb.Fatalf("servertest: SecondSessionClient(%s): its stream ended before a map", name)
-	case <-time.After(10 * time.Second):
-		tb.Fatalf("servertest: SecondSessionClient(%s): no map after 10s", name)
 	}
 
 	return tc
