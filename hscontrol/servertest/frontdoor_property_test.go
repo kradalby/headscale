@@ -107,6 +107,7 @@ const (
 	stepSSHCheck
 	stepOIDC
 	stepEnd
+	stepPass
 	numSteps
 )
 
@@ -135,6 +136,7 @@ var stepNames = [numSteps]string{
 	"ssh check",
 	"oidc login",
 	"end",
+	"time passes",
 }
 
 // fdNode is a model node's client and how it joined, which a login, a
@@ -194,14 +196,16 @@ type frontDoor struct {
 	// magicDNS names nodes in the tailnet's domain, so their names and the
 	// DNS config reach every map.
 	magicDNS bool
-	// clock is whether the ephemeral inactivity timeout is drawn small
+	// clock is whether the ephemeral inactivity timeout is drawn short
 	// ([WithEphemeralTimeout]): an ephemeral node whose poll ends is
 	// deleted that long after, unless its own connect cancels the timer.
-	// A case running the small clock leaves out every step that would
-	// leave an ephemeral node sessionless with the model holding it:
-	// such a node is deleted grace and timeout later, which the model
-	// cannot see coming.
+	// The collector may then delete any ephemeral node sessionless that
+	// long; [frontDoor.collect] takes what it deleted from the model.
 	clock bool
+	// idle is, for each node without a session, the earliest its
+	// sessions can have ended: the settle before it was first seen
+	// without one.
+	idle map[types.NodeID]time.Time
 
 	w         policymodel.World
 	nodes     map[types.NodeID]*fdNode
@@ -352,10 +356,13 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		v2:         rapid.Bool().Draw(rt, "v2-api"),
 		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
 		magicDNS:   rapid.Bool().Draw(rt, "magic-dns"),
-		// The ephemeral inactivity clock, drawn small in a third of the
-		// cases, is what the clock step runs ([WithEphemeralTimeout]);
-		// the rest pin it where no timer can fire inside a case.
-		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0,
+		// The ephemeral inactivity clock, drawn short in a third of the
+		// cases in a bubble, whose clock waits it out for free, is what
+		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
+		// where no timer can fire inside a case.
+		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0 && !oidc,
+		idle:      map[types.NodeID]time.Time{},
+		settled:   time.Now(),
 		nodes:     map[types.NodeID]*fdNode{},
 		elections: policymodel.NewElections(),
 		ended:     map[types.NodeID]statemodel.Window{},
@@ -432,7 +439,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
 
-		kind := rapid.IntRange(0, 33).Draw(rt, "kind")
+		kind := rapid.IntRange(0, 34).Draw(rt, "kind")
 
 		switch {
 		case kind < 6:
@@ -473,6 +480,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 			fd.oidcStep(at)
 		case kind == 33:
 			fd.endStep(at)
+		case kind == 34:
+			fd.passStep(at)
 		}
 
 		fd.settle(at)
@@ -762,9 +771,7 @@ func (fd *frontDoor) edit(
 // setOnline brings e's client on or off its map session as the edit says:
 // a connect through its client, or a disconnect. Only a patient case
 // disconnects a node whose key is live; an expired key's session ends
-// without the grace. A case running the small ephemeral clock disconnects
-// no ephemeral node, rather than have the collector delete it under the
-// model's back.
+// without the grace.
 func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) {
 	nd := fd.nodes[e.ID]
 	n, _ := fd.w.Topology.Node(e.ID)
@@ -779,10 +786,6 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 		fd.made(kind, "connect")
 	case !fd.patient && !n.Expired:
 		fd.made(kind, "left out (a case that does not wait out the reconnect grace)")
-
-		return
-	case nd.Ephemeral && fd.clock:
-		fd.made(kind, "left out (the ephemeral clock would delete it)")
 
 		return
 	default:
@@ -1222,10 +1225,7 @@ func (fd *frontDoor) followupState() (bool, bool) {
 }
 
 // joinKind draws how n joins: with a pre-auth key, an ephemeral one, a
-// tagged key a user made, or a login. A node that starts offline never
-// polls, so its registration leaves the inactivity timer armed: a case
-// running the small clock joins it with a permanent key, which nothing
-// deletes under the model's back.
+// tagged key a user made, or a login.
 func (fd *frontDoor) joinKind(
 	n policymodel.Node,
 	owner policymodel.User,
@@ -1248,10 +1248,6 @@ func (fd *frontDoor) joinKind(
 		if fd.loginUser(owner) {
 			kinds = append(kinds, joinLogin)
 		}
-	}
-
-	if n.Offline && fd.clock {
-		kinds = slices.DeleteFunc(kinds, func(k int) bool { return k == joinEphemeral })
 	}
 
 	return kinds[rapid.IntRange(0, len(kinds)-1).Draw(fd.t, "join")]
@@ -1601,12 +1597,8 @@ func (fd *frontDoor) leave(at string, id types.NodeID) {
 	nd := fd.nodes[id]
 	n, _ := fd.w.Topology.Node(id)
 
-	if nd.Ephemeral && !n.Expired && nd.tc.Polling() && !fd.clock &&
+	if nd.Ephemeral && !n.Expired && nd.tc.Polling() &&
 		rapid.Bool().Draw(fd.t, "ephemeral-logout") {
-		// A case running the small clock never takes this path: the
-		// deletion a logged-out ephemeral node arms lands inside the
-		// case, while the model holds the node. The API delete below
-		// drops it at once instead.
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -1753,8 +1745,7 @@ func (fd *frontDoor) pick(
 func (fd *frontDoor) endStep(at string) {
 	n, ok := fd.pick("ended", func(n policymodel.Node, nd *fdNode) bool {
 		return !n.Offline && nd.tc.Polling() && len(nd.extras) == 0 &&
-			(n.Expired || fd.patient) &&
-			(!nd.Ephemeral || !fd.clock)
+			(n.Expired || fd.patient)
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepEnd]+" (no node)"]++
@@ -1770,10 +1761,7 @@ func (fd *frontDoor) endStep(at string) {
 // do; the model does not change.
 func (fd *frontDoor) weather(at string, kind int) {
 	n, ok := fd.pick("weathered", func(n policymodel.Node, nd *fdNode) bool {
-		// An ephemeral node's poll ending arms the inactivity timer; the
-		// reconnects these steps make are quick, but a case running the
-		// small clock leaves them to it alone.
-		return !n.Offline && !n.Expired && nd.tc.Polling() && (!nd.Ephemeral || !fd.clock)
+		return !n.Offline && !n.Expired && nd.tc.Polling()
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[kind]+" (no node)"]++
@@ -1883,11 +1871,10 @@ func (fd *frontDoor) weather(at string, kind int) {
 // after about that long.
 const fdGrace = 15 * time.Second
 
-// fdClock is the ephemeral inactivity timeout a case drawing the small
-// clock runs the garbage collector on: long enough that the reconnects
-// the other steps make land well inside it, short enough that a case
-// waits it out.
-const fdClock = 8 * time.Second
+// fdClock is the ephemeral inactivity timeout a case drawing the short
+// clock runs the garbage collector on: the least the documentation
+// allows, which the bubble's clock waits out for free.
+const fdClock = 66 * time.Second
 
 // clockStep exercises the inactivity clock the ephemeral garbage collector
 // runs on: an ephemeral node's poll ends, which arms its deletion timer,
@@ -1897,7 +1884,7 @@ const fdClock = 8 * time.Second
 // connect opens is what cancels the timer ([WithEphemeralTimeout]). The
 // step waits the timeout out: a timer its own connect leaves armed
 // deletes the node under its live session. Only a case that drew the
-// small clock runs it.
+// short clock runs it.
 func (fd *frontDoor) clockStep(at string) {
 	if !fd.clock {
 		fd.run.tally.steps[stepNames[stepClock]+" (no clock)"]++
@@ -1936,6 +1923,28 @@ func (fd *frontDoor) clockStep(at string) {
 
 	if !nd.tc.Polling() {
 		fd.t.Fatalf("%s: n%d does not poll again after its reconnect", at, n.ID)
+	}
+}
+
+// passStep lets the clock pass with no write, as on a quiet tailnet: on
+// the bubble's clock, up to twice the short ephemeral inactivity timeout,
+// so what runs on timers (the collector, the reconnect grace, keepalives)
+// fires as it would. The collector is looked at each second, so a
+// deletion inside the pass is judged by when it happened, not by when
+// the pass ended.
+func (fd *frontDoor) passStep(at string) {
+	if fd.sched == nil {
+		fd.run.tally.steps[stepNames[stepPass]+" (no bubble)"]++
+
+		return
+	}
+
+	fd.run.tally.steps[stepNames[stepPass]]++
+
+	n := rapid.IntRange(1, int(2*fdClock/time.Second)).Draw(fd.t, "passes")
+	for range n {
+		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+		fd.collect(at)
 	}
 }
 
@@ -2606,11 +2615,8 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 			i := can[rapid.IntRange(0, len(can)-1).Draw(fd.t, "stream ended")]
 
 			// The node's last stream ending waits out the reconnect
-			// grace: on the bubble's clock, or in a patient case; an
-			// ephemeral node's on the small clock would then be
-			// collected, which the model cannot see coming.
-			if len(can) == 1 &&
-				(fd.sched == nil && !fd.patient || nd.Ephemeral && fd.clock) {
+			// grace: on the bubble's clock, or in a patient case.
+			if len(can) == 1 && fd.sched == nil && !fd.patient {
 				continue
 			}
 
@@ -2823,9 +2829,7 @@ var fdEndpoints = [][]tailcfg.Endpoint{
 // an ephemeral one is deleted, and its session ends.
 func (fd *frontDoor) logout(at string) {
 	n, ok := fd.pick("logs-out", func(n policymodel.Node, nd *fdNode) bool {
-		// A case running the small clock leaves an ephemeral node alone:
-		// its logout would arm a deletion the model cannot see coming.
-		return !n.Expired && !nd.loggedOut && (!nd.Ephemeral || !fd.clock)
+		return !n.Expired && !nd.loggedOut
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepLogout]+" (no node)"]++
@@ -3060,6 +3064,7 @@ const (
 	ownReauthTags
 	ownOwnerGone
 	ownRetagApprover
+	ownKeyDeleted
 	numOwn
 )
 
@@ -3069,6 +3074,7 @@ var ownNames = [numOwn]string{
 	"login requesting tags",
 	"a key gone with its user",
 	"retag onto an approver",
+	"a key deleted",
 }
 
 // ownership changes who owns a node through the front door, the
@@ -3093,6 +3099,8 @@ func (fd *frontDoor) ownership(at string) {
 		done = fd.ownerGone(at)
 	case ownRetagApprover:
 		done = fd.retagApprover(at)
+	case ownKeyDeleted:
+		done = fd.keyDeleted(at)
 	}
 
 	name := stepNames[stepOwnership] + ": " + ownNames[kind]
@@ -3732,6 +3740,37 @@ func (fd *frontDoor) ownerGone(at string) bool {
 	return true
 }
 
+// keyDeleted has an admin delete the key a node registered with: the node
+// stays as it is, a login with the key is refused, and no user takes the
+// node back by it ([types.NodeView.ClaimableBy]).
+func (fd *frontDoor) keyDeleted(at string) bool {
+	n, ok := fd.pick("key-deleted", func(_ policymodel.Node, nd *fdNode) bool {
+		return nd.keyID != "" && nd.Key != ""
+	})
+	if !ok {
+		return false
+	}
+
+	nd := fd.nodes[n.ID]
+	dead := nd.Key
+
+	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+nd.keyID, nil, nil)
+	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
+
+	err := fd.keyLogin(n, dead)
+	if err == nil {
+		fd.t.Fatalf("%s: n%d logs in with its key, deleted", at, n.ID)
+	}
+
+	if !n.Offline {
+		fd.connect(at, n.ID)
+	}
+
+	fd.made("Login with a deleted key", "refused")
+
+	return true
+}
+
 // retagApprover has an admin tag a node onto a tag that auto-approves a
 // route it announces and is not approved for: the node announces one if
 // it has none, the tag is defined and made an approver of the route if it
@@ -4152,11 +4191,7 @@ func (fd *frontDoor) race(at string) {
 		}
 	default:
 		n, ok = fd.pick("racer", func(n policymodel.Node, nd *fdNode) bool {
-			// A case running the small clock leaves an ephemeral node to
-			// this racer's expiry alone: its logout would arm a deletion
-			// the model cannot see coming.
-			return !n.Expired && !nd.loggedOut &&
-				(kind != raceExpireLogout || !fd.clock || !nd.Ephemeral)
+			return !n.Expired && !nd.loggedOut
 		})
 	}
 
@@ -4377,7 +4412,7 @@ func (fd *frontDoor) restart(at string) {
 
 	ids := slices.Sorted(maps.Keys(held))
 
-	// A case running the small clock reconnects its ephemeral nodes
+	// A case running the short clock reconnects its ephemeral nodes
 	// first, with no quiet on the way: the restarted server schedules
 	// every ephemeral node's deletion when it comes up, so their
 	// reconnects must land inside the timeout, not behind other nodes'
@@ -4792,10 +4827,59 @@ func (fd *frontDoor) elect() {
 // server stored, who polls, and what each polling client holds.
 func (fd *frontDoor) settle(at string) {
 	fd.quiet(at)
+	fd.collect(at)
 	fd.ledger()
 	fd.elect()
 	fd.requireStored(at)
 	fd.judgeClients(at)
+}
+
+// collect takes from the model what the ephemeral collector deleted: an
+// ephemeral node may go once it has had no session for the inactivity
+// timeout (`node.ephemeral.inactivity_timeout`), and may stay. One gone
+// sooner is a deletion the contract does not allow; one gone with a
+// session stays in the model, for the stored judge to fail.
+func (fd *frontDoor) collect(at string) {
+	timeout := time.Hour
+	if fd.clock {
+		timeout = fdClock
+	}
+
+	now := time.Now()
+
+	for _, n := range slices.Clone(fd.w.Topology.Nodes) {
+		nd := fd.nodes[n.ID]
+		if nd == nil || nd.tc.Polling() || len(nd.extras) > 0 {
+			delete(fd.idle, n.ID)
+
+			continue
+		}
+
+		since, seen := fd.idle[n.ID]
+		if !seen {
+			since = fd.settled
+			fd.idle[n.ID] = since
+		}
+
+		if _, ok := fd.srv.State().GetNodeByID(n.ID); ok || !nd.Ephemeral {
+			continue
+		}
+
+		if idle := now.Sub(since); idle < timeout {
+			fd.t.Fatalf(
+				"%s: ephemeral n%d was deleted at most %v after its last session, before the inactivity timeout %v",
+				at,
+				n.ID,
+				idle,
+				timeout,
+			)
+		}
+
+		fd.made("Leave", "ephemeral collector")
+		fd.drop(n.ID)
+		delete(fd.idle, n.ID)
+		fd.apply(policymodel.Leave{ID: n.ID})
+	}
 }
 
 // ledger notes the sessions the step just settled ended: a node the model
@@ -4939,6 +5023,15 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	// (C35) live exactly here, so a deep run must have taken it.
 	if t.edits["a user's key takes a tagged node back"] == 0 {
 		tb.Errorf("no case claimed a tagged node back with its key")
+	}
+
+	// The lifecycle the clock and the admin end a node by: the collector
+	// deleting an ephemeral node past its timeout, a key deleted under
+	// the node it registered.
+	for _, kind := range []string{"Leave: ephemeral collector", "Login with a deleted key: refused"} {
+		if t.edits[kind] == 0 {
+			tb.Errorf("no case took the lifecycle edit: %s", kind)
+		}
 	}
 
 	// Every kind of write the v2 translation routes must have gone
