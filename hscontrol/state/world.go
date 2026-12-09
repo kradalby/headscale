@@ -142,6 +142,13 @@ func MembershipAuditRuns() uint64 { return membershipAuditRuns.Load() }
 // differ from a compile from scratch.
 func PolicyAuditFailures() uint64 { return policyAuditFailures.Load() }
 
+// auditFailed counts an audit failure, unless the world is out of domain.
+func (w *world) auditFailed() {
+	if !w.outOfDomain {
+		policyAuditFailures.Add(1)
+	}
+}
+
 // PolicyAuditRuns counts the from-scratch via election audits that ran,
 // so a test can prove the audit is wired, not merely quiet.
 func PolicyAuditRuns() uint64 { return policyAuditRuns.Load() }
@@ -314,6 +321,9 @@ type world struct {
 
 	// domain is written by commits alone, which run one at a time.
 	domain *nodeDomain
+	// outOfDomain marks a test world that holds nodes State would refuse:
+	// the audits' oracles assume the domain, so they judge nothing here.
+	outOfDomain bool
 
 	// servesRoute is [types.Config.ServesRoute]; nil serves every route.
 	servesRoute func(netip.Prefix) bool
@@ -629,7 +639,7 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 			if pmv2, ok := pm.(*policyv2.PolicyManager); ok && last != nil && policyAudit() {
 				err := pmv2.Audit(src, users, nodes)
 				if err != nil {
-					policyAuditFailures.Add(1)
+					w.auditFailed()
 					log.Error().Err(err).Msg("policy audit")
 				}
 			}
@@ -992,7 +1002,7 @@ func (w *world) auditMembership(s *graph.Snapshot, prev membershipAudit) members
 		TableAudited: prev.table == sel,
 	})
 	if err != nil {
-		policyAuditFailures.Add(1)
+		w.auditFailed()
 		log.Error().Err(err).Msg("policy audit: membership")
 
 		sel = nil
@@ -1060,7 +1070,7 @@ func (w *world) auditFilters(s *graph.Snapshot, prev filterAudit) filterAudit {
 		TemplatesAudited: prev.templates == templates,
 	})
 	if err != nil {
-		policyAuditFailures.Add(1)
+		w.auditFailed()
 		log.Error().Err(err).Msg("policy audit: filter")
 
 		templates = nil
@@ -1148,7 +1158,7 @@ func (w *world) auditSides(s *graph.Snapshot, prev sidesAudit) sidesAudit {
 	next := prev
 
 	fail := func(what string, err error) {
-		policyAuditFailures.Add(1)
+		w.auditFailed()
 		log.Error().Err(err).Msg("policy audit: " + what)
 	}
 
@@ -1642,7 +1652,7 @@ func (w *world) electPrimaries(s *graph.Snapshot, prev primaryRoutes) primaryRou
 		policyAuditRuns.Add(1)
 
 		if !plan.Elects(via, electRoute) {
-			policyAuditFailures.Add(1)
+			w.auditFailed()
 			log.Error().Msg("policy audit: via election differs from a full one")
 		}
 	}
@@ -2827,7 +2837,7 @@ func (s *Snapshot) auditServed(id types.NodeID, served []tailcfg.FilterRule) {
 	}
 
 	if err != nil {
-		policyAuditFailures.Add(1)
+		s.w.auditFailed()
 		log.Error().Err(err).Msg("policy audit: filter")
 	}
 }

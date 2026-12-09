@@ -2437,9 +2437,11 @@ func (s *State) PutNodeInStoreForTest(node types.Node) types.NodeView {
 
 // AllowOutOfDomainForTest lets a test that writes nodes State would refuse
 // on purpose (shared addresses, no owner) commit them; call it before any
-// write. See [nodeDomain].
+// write. The policy audit counts no failure of such a world: its oracles
+// assume the domain. See [nodeDomain].
 func (s *State) AllowOutOfDomainForTest() {
 	s.world.domain = nil
+	s.world.outOfDomain = true
 }
 
 // DeleteNodeFromStoreForTest removes a node from memory without touching the
