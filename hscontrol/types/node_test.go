@@ -1774,6 +1774,7 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 	)
 
 	// An expired node renders from the clock, so no two records are the same.
+	// TODO(kradalby): overwake/expired-writes
 	expired := *base
 	expired.Expiry = new(time.Now().Add(-time.Minute))
 	assert.False(
