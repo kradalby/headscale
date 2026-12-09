@@ -1812,6 +1812,12 @@ func renderedHostinfoEqual(a, b *tailcfg.Hostinfo) bool {
 // An expired node is never the same: its render reads the clock, so the
 // expiry tick rewriting it unchanged is what tells its viewers. Every
 // other write to it, a reconnect included, wakes them too.
+//
+// TODO(kradalby): overwake/expired-writes: a lite map request from an
+// expired offline node so wakes every viewer, which DECISIONS.md's "An
+// offline peer shows its disconnect time" rules out. Fixing it takes the
+// sweep's commit marking the expiry it rendered. Counted by the replay
+// writes of TestRapidSessionsFollowGeneratedScenarios.
 func (nv NodeView) SameRender(o NodeView) bool {
 	if !nv.Valid() || !o.Valid() {
 		return nv.Valid() == o.Valid()

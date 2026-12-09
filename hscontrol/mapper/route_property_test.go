@@ -1,6 +1,7 @@
 package mapper
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -91,6 +93,10 @@ type pbtWorld struct {
 	storing bool
 	// unstored leaves the stored judge out of a run narrowed past it.
 	unstored bool
+	// stored is the policy text last stored, nil before any, and
+	// storedPol the model policy it means.
+	stored    []byte
+	storedPol policymodel.Policy
 }
 
 // The driver is a level the shared judges read.
@@ -274,13 +280,7 @@ func (p *pbtWorld) write(w policymodel.World) {
 	}
 
 	if string(w.Policy.HuJSON()) != string(p.w.Policy.HuJSON()) || len(p.w.Topology.Users) == 0 {
-		p.docs++
-		p.call(func() {
-			_, err := p.s.SetPolicy(w.Policy.HuJSON())
-			if err != nil {
-				p.t.Fatalf("policy: %v", err)
-			}
-		})
+		p.writePolicy(w.Policy, false)
 	}
 
 	cur.Policy, cur.Topology.Users, cur.Topology.NextUserID = w.Policy, w.Topology.Users, w.Topology.NextUserID
@@ -315,6 +315,137 @@ func (p *pbtWorld) write(w policymodel.World) {
 
 	p.w = w
 	p.requireStored(p.kindOr("a write"))
+}
+
+// Policy write paths: the API's write, which stores; the file's set, which
+// does not; and a reload of what is stored.
+const (
+	pathUpdate = iota
+	pathSet
+	pathReload
+	numPolicyPaths
+)
+
+// writePolicy puts next in force, a drawn rendering of it by a drawn path
+// when the test draws, holding the write to what a policy write promises:
+// one meaning what is in force announces no change and keeps every SSH
+// check approval, one moving the SSH section keeps none, GET serves the
+// text last stored and the world the text last written. same says next
+// means the policy in force.
+func (p *pbtWorld) writePolicy(next policymodel.Policy, same bool) {
+	p.t.Helper()
+	p.docs++
+
+	rt, drawn := p.t.(*rapid.T)
+	if !drawn {
+		p.call(func() {
+			_, err := p.s.SetPolicy(next.HuJSON())
+			if err != nil {
+				p.t.Fatalf("policy: %v", err)
+			}
+		})
+
+		return
+	}
+
+	held := p.approvals(rt)
+
+	path := rapid.IntRange(0, numPolicyPaths-1).Draw(rt, "policy path")
+	if path == pathReload && (p.stored == nil || !samePolicy(p.storedPol, next)) {
+		path = pathUpdate
+	}
+
+	doc := p.stored
+	if path != pathReload {
+		doc = []byte(policymodel.Renderings(next).Draw(rt, "policy doc"))
+	}
+
+	var announced bool
+
+	p.call(func() {
+		var err error
+
+		switch path {
+		case pathUpdate:
+			var chs []change.Change
+
+			_, chs, err = p.s.UpdatePolicy(doc)
+			announced = slices.ContainsFunc(chs, func(c change.Change) bool { return c.IncludePolicy })
+		case pathSet:
+			announced, err = p.s.SetPolicy(doc)
+		case pathReload:
+			// Its answer is read by no caller on this branch.
+			_, err = p.s.ReloadPolicy()
+		}
+
+		if err != nil {
+			p.t.Fatalf("policy write (path %d): %v\n%s", path, err, doc)
+		}
+	})
+
+	if path == pathUpdate {
+		p.stored, p.storedPol = doc, next
+	}
+
+	if same && announced {
+		p.t.Fatalf("a policy write (path %d) meaning what is in force announced a change:\n%s", path, doc)
+	}
+
+	sshMoved := !reflect.DeepEqual(p.w.Policy.SSH, next.SSH)
+
+	for _, pair := range held {
+		_, ok := p.s.GetLastSSHAuth(pair[0], pair[1])
+		if same && !ok {
+			p.t.Fatalf("a policy write (path %d) meaning what is in force revoked the SSH check approval n%d->n%d:\n%s", path, pair[0], pair[1], doc)
+		}
+
+		if !same && sshMoved && ok {
+			p.t.Fatalf("a policy write (path %d) moved the SSH rules and kept the approval n%d->n%d", path, pair[0], pair[1])
+		}
+	}
+
+	if got := p.s.Snapshot().PolicySource(); !bytes.Equal(got, doc) {
+		p.t.Fatalf("a policy write (path %d) left another text in force:\n%s\nwant\n%s", path, got, doc)
+	}
+
+	if p.stored != nil {
+		got, err := p.s.GetPolicy()
+		if err != nil || got.Data != string(p.stored) {
+			p.t.Fatalf("GET does not serve the text last stored (%v)", err)
+		}
+	}
+}
+
+// approvals draws SSH check approvals between the nodes and returns every
+// one held.
+func (p *pbtWorld) approvals(rt *rapid.T) [][2]types.NodeID {
+	nodes := p.s.Snapshot().ListNodes()
+	if nodes.Len() == 0 {
+		return nil
+	}
+
+	for range rapid.IntRange(0, 2).Draw(rt, "approvals") {
+		src := rapid.IntRange(0, nodes.Len()-1).Draw(rt, "approval src")
+		dst := rapid.IntRange(0, nodes.Len()-1).Draw(rt, "approval dst")
+		p.s.SetLastSSHAuth(nodes.At(src).ID(), nodes.At(dst).ID())
+	}
+
+	var held [][2]types.NodeID
+
+	for _, src := range nodes.All() {
+		for _, dst := range nodes.All() {
+			if _, ok := p.s.GetLastSSHAuth(src.ID(), dst.ID()); ok {
+				held = append(held, [2]types.NodeID{src.ID(), dst.ID()})
+			}
+		}
+	}
+
+	return held
+}
+
+// samePolicy reports whether a and b are one policy to the model.
+func samePolicy(a, b policymodel.Policy) bool {
+	return reflect.DeepEqual(a, b) || bytes.Equal(a.HuJSON(), b.HuJSON())
 }
 
 // edit commits e, alone.
