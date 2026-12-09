@@ -552,6 +552,15 @@ func newWorldMode(
 
 	byID := uniqueGivenNames(nodes)
 
+	// As a write does: a world built from nodes must equal one written to them.
+	for id, n := range byID {
+		if n.Online() && n.IsExpired() {
+			n = n.Clone()
+			n.IsOnline = new(false)
+			byID[id] = n
+		}
+	}
+
 	table := graph.NewMap(graph.Same[*types.Node], byID)
 
 	w.nodes = g.NewInput("nodes", table, graph.Same[*nodeMap])
