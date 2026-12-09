@@ -456,9 +456,6 @@ type deliveryReach struct {
 	compared, lagged, failed, reconnected, flips, clears, added, deleted, wholeSent int
 	churnJudged, crossFamily, combosCompared, keptCleared                           int
 	overlapped, indexed                                                             int
-	// unseen counts offline peers a client holds without the LastSeen a
-	// fresh session shows (see [policymodel.NetmapDiff]).
-	unseen int
 	// laggedFlips counts lagged renders across a delivery flip, and
 	// laggedForms across a flip of the form the node is served.
 	laggedFlips, laggedForms int
@@ -475,11 +472,11 @@ func (r deliveryReach) String() string {
 	return fmt.Sprintf("sessions held to a fresh one %d, lagged renders %d, failed writes %d, reconnects %d, delivery flips %d, "+
 		"clears %d, chunks added %d and deleted %d, whole filters sent %d, membership-churn receivers judged %d, "+
 		"nodes held across the four combinations %d (cross-family ICMP refused %d), kept chunks cleared %d, overlapping reconnects %d, "+
-		"address indexes held %d, offline peers held without LastSeen %d, "+
+		"address indexes held %d, "+
 		"lagged renders across a delivery flip %d and across a form flip %d; writes through production entry points %v "+
 		"(node writes that reached one %d of %d), scripts %v; renders that sent something: %s",
 		r.compared, r.lagged, r.failed, r.reconnected, r.flips, r.clears, r.added, r.deleted, r.wholeSent,
-		r.churnJudged, r.combosCompared, r.crossFamily, r.keptCleared, r.overlapped, r.indexed, r.unseen,
+		r.churnJudged, r.combosCompared, r.crossFamily, r.keptCleared, r.overlapped, r.indexed,
 		r.laggedFlips, r.laggedForms, r.writes, prod, all, r.scripts, r.wakes)
 }
 
@@ -1102,7 +1099,7 @@ func (dw *deliveryWorld) fresh(at string) map[types.NodeID]*netmap.NetworkMap {
 
 		want, chunks := fresh.client(dw.t)
 
-		if d := policymodel.NetmapDiff(have, want, func() { dw.reach.unseen++ }); d != "" {
+		if d := policymodel.NetmapDiff(have, want); d != "" {
 			dw.failf(judgeClient, "%s: n%d's client, last rendered r%d, differs from a fresh session's of r%d: %s", at, id, s.rev, snap.Rev(), d)
 		}
 
@@ -2081,7 +2078,7 @@ func TestRapidDeliveryConcurrentReportsToSameNode(t *testing.T) {
 				require.Equal(t, winner.Hostinfo.NetInfo.PreferredDERP, peer.HomeDERP())
 				require.Equal(t, winner.Hostinfo.OS, peer.Hostinfo().OS())
 				fresh, _ := newFreshSession(t, cfg, after, viewer, capVer).client(t)
-				require.Empty(t, policymodel.NetmapDiff(client.nm, fresh, func() {}))
+				require.Empty(t, policymodel.NetmapDiff(client.nm, fresh))
 
 				repeat := tailcfg.MapRequest{
 					NodeKey: node.NodeKey(), DiscoKey: winner.DiscoKey,
@@ -2116,7 +2113,7 @@ func TestDeliveryClearedDiscoKeyReachesTheClient(t *testing.T) {
 	observe(before, true)
 
 	fresh, _ := newFreshSession(t, cfg, s.Snapshot(), viewer, capVer).client(t)
-	require.Empty(t, policymodel.NetmapDiff(client.nm, fresh, func() { t.Error("an online peer held without LastSeen") }))
+	require.Empty(t, policymodel.NetmapDiff(client.nm, fresh))
 }
 
 // expectedReport models only the inputs used in this history: one endpoint,
