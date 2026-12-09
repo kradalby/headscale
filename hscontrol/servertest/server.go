@@ -297,6 +297,7 @@ func start(
 	connectedSeen func() time.Time,
 ) *TestServer {
 	tb.Helper()
+	state.RequireAuditClean(tb)
 
 	ts := &TestServer{
 		memNet:           &memnet.Network{},

@@ -959,7 +959,7 @@ func putTestNodeInStore(
 ) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, hostname)
+	node := app.state.CreateRegisteredNodeForTest(user, hostname)
 	app.state.PutNodeInStoreForTest(*node)
 
 	return node
@@ -1960,7 +1960,7 @@ func putCertNode(
 ) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, name)
+	node := app.state.CreateRegisteredNodeForTest(user, name)
 	node.GivenName = name
 
 	for _, m := range modify {

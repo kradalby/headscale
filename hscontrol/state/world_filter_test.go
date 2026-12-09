@@ -571,6 +571,9 @@ func filterChurn(
 	w, err := newWorld(nil, slices.Clone(c.users), []byte(policies[0]), types.DNSView{})
 	require.NoError(t, err)
 
+	// The churn draws nodes State refuses on purpose: the cells must agree
+	// with a build from scratch whatever they hold.
+	w.domain = nil
 	c.w = w
 
 	for range 8 {

@@ -257,10 +257,10 @@ func TestGetUser(t *testing.T) {
 	// she made, which her tags own.
 	nodes := make([]*types.Node, 0, 3)
 	for _, name := range []string{"laptop", "phone", "builder"} {
-		nodes = append(nodes, b.State.CreateNodeForTest(alice, name))
+		nodes = append(nodes, b.State.CreateRegisteredNodeForTest(alice, name))
 	}
 
-	nodes[2].Tags = []string{"tag:ci"}
+	nodes[2].Tags, nodes[2].UserID = []string{"tag:ci"}, nil
 
 	stored := map[int]types.NodeView{}
 	for _, i := range []int{1, 0, 2} {

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -143,7 +144,10 @@ func userIDOf(u *types.User) string { return strconv.FormatUint(uint64(u.ID), 10
 // its ID alone, with no name made up for it.
 func TestAuthRequestNodeGone(t *testing.T) {
 	b := newBackend(t)
-	b.State.PutNodeInStoreForTest(types.Node{ID: 5, GivenName: "web"})
+	b.State.PutNodeInStoreForTest(types.Node{
+		ID: 5, GivenName: "web",
+		IPv4: new(netip.MustParseAddr("100.64.0.5")), Tags: []string{"tag:web"},
+	})
 
 	require.Equal(t, &SSHCheckNodeReference{ID: "5", Name: "web"}, b.authRequestNode(5))
 	require.Equal(t, &SSHCheckNodeReference{ID: "999"}, b.authRequestNode(999))

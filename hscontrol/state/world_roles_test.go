@@ -155,11 +155,10 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 	alice, bob, carol := &users[0], &users[1], &users[2]
 
 	web := worldNode(5, alice, "100.64.0.5")
-	web.Tags, web.UserID, web.User = []string{"tag:web"}, nil, nil
+	web.Tags, web.UserID = []string{"tag:web"}, nil
 
-	// Tagged, keeping the user who created it.
 	db := worldNode(6, alice, "100.64.0.6")
-	db.Tags = []string{"tag:db"}
+	db.Tags, db.UserID = []string{"tag:db"}, nil
 
 	w, err := newWorld(types.Nodes{
 		worldNode(1, alice, "100.64.0.1"),
@@ -278,7 +277,7 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 		{"tag", func() {
 			w.UpdateNode(
 				3,
-				func(n *types.Node) { n.Tags, n.UserID, n.User = []string{"tag:web"}, nil, nil },
+				func(n *types.Node) { n.Tags, n.UserID = []string{"tag:web"}, nil },
 			)
 		}, func(t *testing.T, before, after *Snapshot) {
 			t.Helper()
@@ -381,7 +380,7 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 				e.Delete(2)
 
 				n := *mustGet(t, e, 4)
-				n.Tags, n.UserID, n.User = []string{"tag:db"}, nil, nil
+				n.Tags, n.UserID = []string{"tag:db"}, nil
 				e.Set(4, &n)
 			})
 		}, func(t *testing.T, before, after *Snapshot) {
@@ -885,6 +884,9 @@ func membershipChurn(t *testing.T, r *rand.Rand) {
 	)
 	require.NoError(t, err)
 
+	// The churn draws nodes State refuses on purpose: the cells must agree
+	// with a build from scratch whatever they hold.
+	w.domain = nil
 	c.w = w
 
 	for range 6 {

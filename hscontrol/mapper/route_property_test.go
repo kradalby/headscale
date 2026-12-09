@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"pgregory.net/rapid"
-	"tailscale.com/envknob"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -108,6 +107,7 @@ func newPBTWorld(
 	configure ...func(*types.Config),
 ) *pbtWorld {
 	t.Helper()
+	state.RequireAuditClean(t)
 
 	p4 := netip.MustParsePrefix("100.64.0.0/10")
 	p6 := netip.MustParsePrefix("fd7a:115c:a1e0::/48")
@@ -564,7 +564,6 @@ type scenarioReach struct {
 // alone wakes some stale pair, or a routing that forgot it would pass (see
 // [requireAlone]).
 func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
-	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
 	t.Setenv(state.TestFilterChunksEnv, "false")
 
 	for _, capSources := range []bool{false, true} {

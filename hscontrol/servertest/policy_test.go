@@ -602,6 +602,11 @@ func rejectedPolicyServer(
 		node := st.CreateRegisteredNodeForTest(owner, name)
 		node.User = owner
 		node.Tags = topo.Tags
+
+		// Tags own a tagged node: it has no user.
+		if len(node.Tags) > 0 {
+			node.UserID = nil
+		}
 		v4, v6 := netip.MustParseAddr(topo.IPv4), netip.MustParseAddr(topo.IPv6)
 		node.IPv4, node.IPv6 = &v4, &v6
 		st.PutNodeInStoreForTest(*node)
