@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 )
@@ -16,11 +17,19 @@ import (
 type World struct {
 	Policy   Policy
 	Topology Topology
+	// Now is the clock, in scenarios that draw it (ClockScenarios); zero
+	// in the rest, whose nodes have no deadline.
+	Now time.Time
 }
 
 // GoString prints w as its policy document and its user and node tables.
 func (w World) GoString() string {
-	return "policy:\n" + indent(w.Policy.GoString()) + w.Topology.GoString()
+	out := "policy:\n" + indent(w.Policy.GoString()) + w.Topology.GoString()
+	if !w.Now.IsZero() {
+		out += "now: " + w.Now.Format(time.TimeOnly) + "\n"
+	}
+
+	return out
 }
 
 // Step is edits committed together, and the nodes whose sessions read
@@ -112,7 +121,8 @@ type Edit interface {
 	undo(w World) (Edit, bool)
 }
 
-// Apply returns w after edits, in order. w is not changed.
+// Apply returns w after edits, in order. w is not changed. A write to a
+// node whose key is due applies it, as the expiry sweep does.
 func (w World) Apply(edits ...Edit) World {
 	c := w.clone()
 
@@ -120,7 +130,39 @@ func (w World) Apply(edits ...Edit) World {
 		e.apply(&c)
 	}
 
+	for i, n := range c.Topology.Nodes {
+		if n.Due(c.Now) && written(w, c, n) {
+			c.Topology.Nodes[i].Expired = true
+		}
+	}
+
 	canon(&c)
+
+	return c
+}
+
+// written reports whether committing after over before writes n: it is
+// new, it changed, or its user did.
+func written(before, after World, n Node) bool {
+	old, ok := before.Topology.Node(n.ID)
+	u0, _ := before.Topology.User(n.User)
+	u1, _ := after.Topology.User(n.User)
+
+	return !ok || !reflect.DeepEqual(old, n) || u0 != u1
+}
+
+// Unswept is w as served: an online node's due key that neither the sweep
+// nor a write to the node applied still counts unexpired (DECISIONS.md,
+// "HA elections follow the expiry sweep"). Applying a key takes its node
+// offline and nothing more, so an offline node's is the same either way.
+func (w World) Unswept() World {
+	c := w.clone()
+
+	for i, n := range c.Topology.Nodes {
+		if n.Due(c.Now) && !n.Offline {
+			c.Topology.Nodes[i].Deadline = time.Time{}
+		}
+	}
 
 	return c
 }
@@ -200,11 +242,7 @@ func changes(before, after World) Change {
 	}
 
 	for _, n := range after.Topology.Nodes {
-		old, ok := before.Topology.Node(n.ID)
-		u0, _ := before.Topology.User(n.User)
-		u1, _ := after.Topology.User(n.User)
-
-		if !ok || !reflect.DeepEqual(old, n) || u0 != u1 {
+		if written(before, after, n) {
 			c.Nodes = append(c.Nodes, n.ID)
 		}
 	}
@@ -461,7 +499,7 @@ func (e Retag) apply(w *World) {
 	}
 
 	if len(e.Tags) == 0 {
-		n.Tags, n.User, n.Expired = nil, e.User, false
+		n.Tags, n.User, n.Expired, n.Deadline = nil, e.User, false, time.Time{}
 	} else {
 		n.Tags, n.User = slices.Clone(e.Tags), 0
 	}
@@ -473,7 +511,7 @@ func (e Retag) apply(w *World) {
 // retag back: no retag expires it again.
 func (e Retag) undo(w World) (Edit, bool) {
 	n := w.mustNode(e.ID)
-	if n.Expired && (len(e.Tags) == 0 || len(n.Tags) == 0) {
+	if (n.Expired || !n.Deadline.IsZero()) && (len(e.Tags) == 0 || len(n.Tags) == 0) {
 		return nil, false
 	}
 
@@ -625,7 +663,7 @@ func (e SetClient) undo(w World) (Edit, bool) { return SetClient{e.ID, w.mustNod
 
 func (e SetClient) String() string { return fmt.Sprintf("n%d client=%s", e.ID, e.Client) }
 
-// SetExpired expires a node or renews it.
+// SetExpired expires a node or renews it, disarming its deadline.
 type SetExpired struct {
 	ID      types.NodeID
 	Expired bool
@@ -633,12 +671,17 @@ type SetExpired struct {
 
 func (e SetExpired) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
-		n.Expired = e.Expired
+		n.Expired, n.Deadline = e.Expired, time.Time{}
 	}
 }
 
 func (e SetExpired) undo(w World) (Edit, bool) {
-	return SetExpired{e.ID, w.mustNode(e.ID).Expired}, true
+	n := w.mustNode(e.ID)
+	if !n.Expired && !n.Deadline.IsZero() {
+		return SetDeadline{e.ID, n.Deadline}, true
+	}
+
+	return SetExpired{e.ID, n.Expired}, n.Deadline.IsZero()
 }
 
 func (e SetExpired) String() string {
@@ -1209,6 +1252,62 @@ func (e SetAutoApprovers) undo(w World) (Edit, bool) {
 }
 
 func (e SetAutoApprovers) String() string { return "autoApprovers=" + e.AutoApprovers.json() }
+
+// SetDeadline sets a node's key to expire on the clock at At, as an
+// admin's expiry or a re-registration does, renewing an expired key; the
+// zero At never expires. Nothing is written when the clock passes At:
+// the sweep or the node's next write applies it.
+type SetDeadline struct {
+	ID types.NodeID
+	At time.Time
+}
+
+func (e SetDeadline) apply(w *World) {
+	if n := nodeIn(w, e.ID); n != nil {
+		n.Expired, n.Deadline = false, e.At
+	}
+}
+
+func (e SetDeadline) undo(w World) (Edit, bool) {
+	n := w.mustNode(e.ID)
+	if n.Expired {
+		return SetExpired{e.ID, true}, n.Deadline.IsZero()
+	}
+
+	return SetDeadline{e.ID, n.Deadline}, true
+}
+
+func (e SetDeadline) String() string {
+	if e.At.IsZero() {
+		return fmt.Sprintf("n%d never expires", e.ID)
+	}
+
+	return fmt.Sprintf("n%d expires at %s", e.ID, e.At.Format(time.TimeOnly))
+}
+
+// Tick moves the clock on by D, writing nothing.
+type Tick struct{ D time.Duration }
+
+func (e Tick) apply(w *World) { w.Now = w.Now.Add(e.D) }
+
+func (e Tick) undo(World) (Edit, bool) { return nil, false }
+
+func (e Tick) String() string { return fmt.Sprintf("clock +%s", e.D) }
+
+// Sweep is the expiry sweep's commit: it applies every due key.
+type Sweep struct{}
+
+func (Sweep) apply(w *World) {
+	for i, n := range w.Topology.Nodes {
+		if n.Due(w.Now) {
+			w.Topology.Nodes[i].Expired = true
+		}
+	}
+}
+
+func (Sweep) undo(World) (Edit, bool) { return nil, false }
+
+func (Sweep) String() string { return "expiry sweep" }
 
 func indent(s string) string {
 	var b strings.Builder

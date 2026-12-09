@@ -61,6 +61,15 @@ type Node struct {
 
 	Client           Client
 	Expired, Offline bool
+	// Deadline is when the node's key expires on the clock; zero is never.
+	// Expired says the sweep or a write applied it.
+	Deadline time.Time
+}
+
+// Due reports whether n's key passed its deadline at now and nothing has
+// applied it yet.
+func (n Node) Due(now time.Time) bool {
+	return !n.Expired && !n.Deadline.IsZero() && now.After(n.Deadline)
 }
 
 // Client is what a node's client reports of itself.
@@ -276,7 +285,10 @@ func (n Node) build(users types.Users) *types.Node {
 		tn.Hostinfo.AppConnector.Set(true)
 	}
 
-	if n.Expired {
+	switch {
+	case !n.Deadline.IsZero():
+		tn.Expiry = new(n.Deadline)
+	case n.Expired:
 		tn.Expiry = new(expiredAt)
 	}
 
@@ -350,6 +362,10 @@ func (n Node) String() string {
 
 	if n.Expired {
 		b.WriteString(" expired")
+	}
+
+	if !n.Deadline.IsZero() {
+		b.WriteString(" deadline=" + n.Deadline.Format(time.TimeOnly))
 	}
 
 	if n.Offline {

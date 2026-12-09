@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
@@ -41,7 +42,22 @@ func Worlds() *rapid.Generator[World] { return worlds }
 // scenario in longScenarios up to longScenarioTimes as many; rarely none.
 // Each step is drawn against the world the earlier ones produce, so every
 // edit is a write headscale accepts where it lands.
-func Scenarios(maxSteps int) *rapid.Generator[Scenario] {
+func Scenarios(maxSteps int) *rapid.Generator[Scenario] { return scenarios(maxSteps, time.Time{}) }
+
+// ClockScenarios is Scenarios with the clock as an input, starting at
+// start: before a step, keys are armed to expire, the clock passes with
+// nothing written, and the expiry sweep commits, each a step of its own;
+// and a key's deadline may be set in the step's own commit, mostly on a
+// node the step writes, as a re-registration renews a key with whatever
+// else it writes. A level running these must move its clock to each
+// world's Now before committing it.
+func ClockScenarios(maxSteps int, start time.Time) *rapid.Generator[Scenario] {
+	return scenarios(maxSteps, start)
+}
+
+func scenarios(maxSteps int, start time.Time) *rapid.Generator[Scenario] {
+	clock := !start.IsZero()
+
 	return rapid.Custom(func(t *rapid.T) Scenario {
 		// Scripts begin some scenarios with sequences no run of single
 		// draws reaches: an anchor's key moving, where the start holds
@@ -63,6 +79,7 @@ func Scenarios(maxSteps int) *rapid.Generator[Scenario] {
 
 		// After the scripts' chances, as in [worlds].
 		s := Scenario{Start: worlds.Draw(t, "start")}
+		s.Start.Now = start
 
 		var scripted []Step
 
@@ -109,23 +126,39 @@ func Scenarios(maxSteps int) *rapid.Generator[Scenario] {
 
 		// Steps come in runs of a few, each run keeping to a focus, and
 		// each step and each run is a group the shrinker can delete whole.
-		run := rapid.Custom(func(t *rapid.T) []Step {
+		// A drawn step carries the clock's steps before it, so the shrinker
+		// deletes them with it.
+		run := rapid.Custom(func(t *rapid.T) [][]Step {
 			f := drawFocus(t)
 
-			return rapid.SliceOfN(rapid.Custom(func(t *rapid.T) Step {
+			return rapid.SliceOfN(rapid.Custom(func(t *rapid.T) []Step {
+				var out []Step
+				if clock {
+					out = drawClockSteps(t, w)
+					for _, st := range out {
+						w = w.Apply(st.Edits...)
+					}
+				}
+
 				st := drawStep(t, w, f)
+				if clock {
+					st.Edits = append(st.Edits, drawJoinedDeadline(t, w, st)...)
+				}
+
 				w = w.Apply(st.Edits...)
 
-				return st
+				return append(out, st)
 			}), 1, bounds.each).Draw(t, "run")
 		})
 
+		var drawn [][]Step
 		for _, r := range rapid.SliceOfN(run, bounds.least, bounds.most).Draw(t, "steps") {
-			s.Steps = append(s.Steps, r...)
+			drawn = append(drawn, r...)
 		}
 
-		if len(s.Steps) > total {
-			s.Steps = s.Steps[:total]
+		// The cap counts drawn steps, not the clock's.
+		for _, g := range drawn[:max(0, min(len(drawn), total-len(s.Steps)))] {
+			s.Steps = append(s.Steps, g...)
 		}
 
 		// A node moving onto an approver comes after the drawn steps,
@@ -2173,4 +2206,92 @@ func canonTopology(tp Topology) Topology {
 	canon(&w)
 
 	return w.Topology
+}
+
+// clockMoves is the most clock steps drawn before a step.
+const clockMoves = 3
+
+// drawClockSteps draws, against w, up to clockMoves steps of the clock
+// alone: a key's deadline set (later, now, earlier, or none), the clock
+// passing, the expiry sweep.
+func drawClockSteps(t *rapid.T, w World) []Step {
+	var out []Step
+
+	for range rapid.IntRange(0, clockMoves).Draw(t, "clock-moves") {
+		switch index(t, 3, "clock") {
+		case 0:
+			if len(w.Topology.Nodes) == 0 {
+				continue
+			}
+
+			n := pickAny(t, w.Topology.Nodes, "armed")
+			out = append(out, Step{Edits: []Edit{SetDeadline{n.ID, drawDeadline(t, w.Now)}}})
+		case 1:
+			out = append(out, Step{Edits: []Edit{Tick{drawSeconds(t, "passes")}}})
+		default:
+			out = append(out, Step{Edits: []Edit{Sweep{}}})
+		}
+
+		w = w.Apply(out[len(out)-1].Edits...)
+	}
+
+	return out
+}
+
+// drawJoinedDeadline draws, one step in two, a deadline set in st's own
+// commit: on a node st writes, a due one first, as a re-registration
+// renews a key that expired on the clock with its other writes.
+func drawJoinedDeadline(t *rapid.T, w World, st Step) []Edit {
+	joined := rapid.Bool().Draw(t, "deadline-joined")
+	at := drawDeadline(t, w.Now)
+	pickFrom := rapid.IntRange(0, anyOf).Draw(t, "deadline-node")
+
+	next, change := w.Commit(st)
+	if !joined || len(next.Topology.Nodes) == 0 {
+		return nil
+	}
+
+	var written, due []Node
+
+	for _, id := range change.Nodes {
+		if n, ok := next.Topology.Node(id); ok {
+			written = append(written, n)
+
+			if old, _ := w.Topology.Node(id); old.Due(w.Now) {
+				due = append(due, n)
+			}
+		}
+	}
+
+	from := next.Topology.Nodes
+
+	switch {
+	case len(due) > 0:
+		from = due
+	case len(written) > 0:
+		from = written
+	}
+
+	return []Edit{SetDeadline{from[pickFrom%len(from)].ID, at}}
+}
+
+// drawDeadline draws a deadline against now: later, now, earlier, or none.
+func drawDeadline(t *rapid.T, now time.Time) time.Time {
+	kind := index(t, 4, "deadline")
+	d := drawSeconds(t, "deadline-in")
+
+	switch kind {
+	case 0:
+		return now.Add(d)
+	case 1:
+		return now
+	case 2:
+		return now.Add(-d)
+	}
+
+	return time.Time{}
+}
+
+func drawSeconds(t *rapid.T, label string) time.Duration {
+	return time.Duration(rapid.IntRange(1, 10).Draw(t, label)) * time.Second
 }
