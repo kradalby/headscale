@@ -362,7 +362,6 @@ var (
 		via := chance(t, 5, "via-routers")
 		down := chance(t, 2, "via-router-down")
 		cover := chance(t, 2, "via-router-covered")
-		union := chance(t, 2, "via-router-union")
 		fan := chance(t, mergeFans, "merge-fan")
 		who := rapid.IntRange(0, anyOf).Draw(t, "who")
 		viaNet := chance(t, viaInternetWorlds, "via-internet")
@@ -375,7 +374,8 @@ var (
 		w := World{Policy: policies.Draw(t, "policy"), Topology: topologies.Draw(t, "topology")}
 
 		if via {
-			viaRouters(&w, who, down, cover, union)
+			// Drawn only here, so worlds without via routers draw as before.
+			viaRouters(&w, who, down, cover, chance(t, 2, "via-router-union"))
 		}
 
 		if viaNet {
