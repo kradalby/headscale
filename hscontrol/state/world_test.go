@@ -578,7 +578,7 @@ func TestWorldSetUsersRefreshesTheChangedUsersCopies(t *testing.T) {
 	alice.ID, bob.ID = 1, 2
 
 	tagged := worldNode(3, alice, "100.64.0.3")
-	tagged.Tags = []string{"tag:srv"}
+	tagged.Tags, tagged.UserID = []string{"tag:srv"}, nil
 
 	w, users := testWorld(t, worldNode(1, alice, "100.64.0.1"), worldNode(2, bob, "100.64.0.2"), tagged, worldNode(4, bob, "100.64.0.4"))
 
@@ -674,6 +674,7 @@ func createTestNode(id types.NodeID, userID uint, username, hostname string) typ
 // other, holding nodes as PutNode stores them.
 func newTestWorld(t *testing.T, nodes ...types.Node) *world {
 	t.Helper()
+	RequireAuditClean(t)
 
 	w, err := newWorld(nil, nil, nil, types.DNSView{})
 	require.NoError(t, err)
@@ -807,7 +808,7 @@ func TestConcurrentPutNodeSameGivenNameAllUnique(t *testing.T) {
 // and deletes and checks every name chosen against scanning all nodes:
 // the name index must see the batch's own earlier writes.
 func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	pool := []string{"web", "WEB", "web-1", "Web-2", "db", "", "node", "node-1"}
 
@@ -913,8 +914,7 @@ func TestSetGivenName(t *testing.T) {
 // include the node itself, and tagged nodes belong to no user.
 func TestWorldIndex(t *testing.T) {
 	tagged := createTestNode(4, 1, "user1", "tagged")
-	tagged.UserID, tagged.User = nil, nil
-	tagged.Tags = []string{"tag:srv"}
+	tagged.Tags, tagged.UserID, tagged.User = []string{"tag:srv"}, nil, nil
 
 	snap := newTestWorld(t,
 		createTestNode(1, 1, "user1", "node1"),
@@ -946,8 +946,7 @@ func TestGetNodesByMachineKeyAllUsers(t *testing.T) {
 	owned2.MachineKey = mk
 	tagged := createTestNode(3, 3, "user3", "node3")
 	tagged.MachineKey = mk
-	tagged.UserID, tagged.User = nil, nil
-	tagged.Tags = []string{"tag:foo"}
+	tagged.Tags, tagged.UserID, tagged.User = []string{"tag:foo"}, nil, nil
 
 	require.Empty(t, newTestWorld(t).snapshot().GetNodesByMachineKeyAllUsers(mk))
 
@@ -1107,8 +1106,7 @@ func TestWorldNonPolicyWritesKeepPolicy(t *testing.T) {
 			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
 		}},
 		{name: "tags", compile: true, write: func(n *types.Node) {
-			n.Tags = []string{"tag:srv"}
-			n.UserID, n.User = nil, nil
+			n.Tags, n.UserID, n.User = []string{"tag:srv"}, nil, nil
 		}},
 		{name: "address", compile: true, write: func(n *types.Node) {
 			n.IPv4 = new(netip.MustParseAddr("100.64.9.9"))
@@ -1287,7 +1285,7 @@ const (
 // compiled from scratch. Divergence means the cutoff skipped a field the
 // policy reads.
 func TestRapidWorldPeersMatchFullBuild(t *testing.T) {
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	subnet := netip.MustParsePrefix("10.33.0.0/24")
 
@@ -1327,8 +1325,7 @@ func TestRapidWorldPeersMatchFullBuild(t *testing.T) {
 						tag := rapid.SampledFrom([]string{"tag:srv", "tag:router"}).Draw(rt, "tag")
 
 						w.UpdateNode(id, func(n *types.Node) {
-							n.Tags = []string{tag}
-							n.UserID, n.User = nil, nil
+							n.Tags, n.UserID, n.User = []string{tag}, nil, nil
 						})
 					case 2: // announce + approve subnet
 						w.UpdateNode(id, func(n *types.Node) {
@@ -1444,8 +1441,7 @@ func TestPolicyCachesSurviveStaleView(t *testing.T) {
 			// drop its SSH rules.
 			name: "ssh after tagging",
 			mutate: func(n *types.Node) {
-				n.Tags = []string{"tag:srv"}
-				n.UserID, n.User = nil, nil
+				n.Tags, n.UserID, n.User = []string{"tag:srv"}, nil, nil
 			},
 			probe: func(pm *policyv2.PolicyManager, view types.NodeView) (bool, error) {
 				sshPol, err := pm.SSHPolicy("", view)
@@ -1562,9 +1558,9 @@ func viaElectionWorld(tb testing.TB, scopes int, affected bool) *world {
 			route := ordinary
 			if i >= 2 {
 				route = scoped
-				n.Tags = []string{"tag:via"}
+				n.Tags, n.UserID = []string{"tag:via"}, nil
 			} else if affected {
-				n.Tags = []string{"tag:target"}
+				n.Tags, n.UserID = []string{"tag:target"}, nil
 			}
 
 			n.Hostinfo.RoutableIPs = []netip.Prefix{route}
@@ -1832,7 +1828,7 @@ func TestWorldViaIrrelevantElectionAllocationGrowth(t *testing.T) {
 
 						n.ApprovedRoutes = []netip.Prefix{route}
 						if i > 0 {
-							n.Tags = []string{"tag:via"}
+							n.Tags, n.UserID = []string{"tag:via"}, nil
 						}
 					}
 
@@ -1949,7 +1945,7 @@ func TestWorldViaPolicyLifecycle(t *testing.T) {
 	_, err = w.SetPolicy([]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
 		{"src":["100.64.0.5"],"dst":["10.2.0.0/24"],"ip":["*"],"via":["tag:via"]}]}`), check)
 	require.NoError(t, err)
-	w.UpdateNode(3, func(n *types.Node) { n.Tags = nil })
+	w.UpdateNode(3, func(n *types.Node) { n.Tags, n.UserID = nil, new(n.User.ID) })
 	require.Equal(t, []types.NodeID{4}, winners(w.snapshot()), "removed tag revokes candidate eligibility")
 	w.update(func(e *nodeEdit) { e.Delete(4) })
 	require.Empty(t, winners(w.snapshot()), "empty live election must not use static fallback")
@@ -2007,7 +2003,7 @@ func TestElectionRoutesMatchSubnetRoutes(t *testing.T) {
 	exits := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 
 	n := worldNode(3, alice, "100.64.0.3")
-	n.Tags = []string{"tag:via"}
+	n.Tags, n.UserID = []string{"tag:via"}, nil
 
 	n.Hostinfo.RoutableIPs = append([]netip.Prefix{subnet}, exits...)
 	n.ApprovedRoutes = append([]netip.Prefix{subnet, unannounced}, exits...)
@@ -2137,7 +2133,7 @@ func TestElectionInputChanged(t *testing.T) {
 		{"src":["alice@"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:via"]}]}`)
 
 	router := worldNode(2, alice, "100.64.0.2")
-	router.Tags = []string{"tag:via"}
+	router.Tags, router.UserID = []string{"tag:via"}, nil
 	router.Hostinfo.RoutableIPs = []netip.Prefix{route}
 	router.ApprovedRoutes = []netip.Prefix{route}
 
@@ -2186,7 +2182,7 @@ func TestElectionInputChanged(t *testing.T) {
 		{"tags only", func(e *nodeEdit) {
 			n, _ := e.Get(2)
 			c := n.Clone()
-			c.Tags = []string{"tag:other"}
+			c.Tags, c.UserID = []string{"tag:other"}, nil
 			e.Set(2, c)
 		}, true},
 		{"endpoint only", func(e *nodeEdit) {
@@ -2279,7 +2275,7 @@ func TestWorldViaElectionOutageRefresh(t *testing.T) {
 			for _, id := range []types.NodeID{3, 4} {
 				n, _ := e.Get(id)
 				n = n.Clone()
-				n.Tags = nil
+				n.Tags, n.UserID = nil, new(n.User.ID)
 				e.Set(id, n)
 			}
 		})
@@ -2336,7 +2332,7 @@ func TestWorldViaElectionAudit(t *testing.T) {
 	alice.ID = 1
 
 	n := worldNode(6, alice, "100.64.0.6")
-	n.Tags = []string{"tag:via"}
+	n.Tags, n.UserID = []string{"tag:via"}, nil
 	n.Hostinfo.RoutableIPs = []netip.Prefix{route}
 	n.ApprovedRoutes = slices.Clone(n.Hostinfo.RoutableIPs)
 
@@ -2356,7 +2352,7 @@ func TestWorldViaElectionHistory(t *testing.T) {
 	alice := &types.User{Name: "alice"}
 	alice.ID = 1
 	n := worldNode(6, alice, "100.64.0.6")
-	n.Tags = []string{"tag:via"}
+	n.Tags, n.UserID = []string{"tag:via"}, nil
 	n.Hostinfo.RoutableIPs = []netip.Prefix{netip.MustParsePrefix("10.2.0.0/24")}
 	n.ApprovedRoutes = slices.Clone(n.Hostinfo.RoutableIPs)
 
@@ -2796,7 +2792,7 @@ func TestWorldBatchReturnsFinalMergedNode(t *testing.T) {
 		for _, update := range []UpdateNodeFunc{
 			func(n *types.Node) { n.Hostname = stage + "-hostname" },
 			func(n *types.Node) { n.GivenName = stage + "-given" },
-			func(n *types.Node) { n.Tags = []string{"tag:" + stage} },
+			func(n *types.Node) { n.Tags, n.UserID = []string{"tag:" + stage}, nil },
 		} {
 			go func() { n, ok := w.UpdateNode(1, update); results <- result{n, ok} }()
 		}
@@ -4059,7 +4055,7 @@ func TestWorldMachineKeyIndexKeysTaggedNodesUnderZero(t *testing.T) {
 	alice.ID = 1
 
 	tagged := worldNode(1, alice, "100.64.0.1")
-	tagged.Tags = []string{"tag:server"}
+	tagged.Tags, tagged.UserID = []string{"tag:server"}, nil
 
 	w, _ := testWorld(t, tagged)
 
@@ -4282,9 +4278,9 @@ func TestDuplicateUserNameKeepsNodeChangesCompiling(t *testing.T) {
 	    {"action":"accept","src":["group:admins"],"dst":["tag:prod:*"]}]}`
 
 	dev := worldNode(2, alice, "100.64.0.2")
-	dev.Tags = []string{"tag:dev"}
+	dev.Tags, dev.UserID = []string{"tag:dev"}, nil
 	prod := worldNode(3, alice, "100.64.0.3")
-	prod.Tags = []string{"tag:prod"}
+	prod.Tags, prod.UserID = []string{"tag:prod"}, nil
 	aliceLaptop := worldNode(4, alice, "100.64.0.4")
 	bobLaptop := worldNode(5, bob, "100.64.0.5")
 
@@ -4327,7 +4323,7 @@ func TestDuplicateUserNameKeepsNodeChangesCompiling(t *testing.T) {
 	assert.True(t, allows("100.64.0.5"), "an unambiguous name keeps working")
 	assert.True(t, allows("100.64.0.2"), "a tag keeps working")
 
-	w.UpdateNode(2, func(n *types.Node) { n.Tags = []string{"tag:quarantine"} })
+	w.UpdateNode(2, func(n *types.Node) { n.Tags, n.UserID = []string{"tag:quarantine"}, nil })
 	assert.False(t, allows("100.64.0.2"), "a re-tag revokes access while the duplicate exists")
 	assert.NotContains(t, w.snapshot().ListPeerIDs(3), types.NodeID(2))
 
@@ -4376,6 +4372,10 @@ func TestNewNodeStoreBumpsDuplicateNames(t *testing.T) {
 		{ID: 5, GivenName: ""},
 		{ID: 6, GivenName: ""},
 	}
+	for _, n := range nodes {
+		n.IPv4, n.UserID = new(netip.MustParseAddr(fmt.Sprintf("100.64.0.%d", n.ID))), new(uint(1))
+	}
+
 	want := map[types.NodeID]string{
 		1: "db", 2: "db-2", 3: "db-1", 4: "DB-3", 5: "", 6: "",
 	}
@@ -4562,6 +4562,7 @@ func TestIsAutoDerivedGivenName(t *testing.T) {
 
 func newTestWorldFromPointers(t *testing.T, nodes types.Nodes) *world {
 	t.Helper()
+	RequireAuditClean(t)
 
 	w, err := newWorld(nodes, nil, nil, types.DNSView{})
 	require.NoError(t, err)

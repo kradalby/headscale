@@ -33,7 +33,6 @@ import (
 	"go4.org/mem"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
-	"tailscale.com/envknob"
 	"tailscale.com/health"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsdial"
@@ -1473,7 +1472,6 @@ const churnIDs = 1000
 // Each failure names its part ([deliveryJudge]); a slice
 // ([policymodel.Slice]) runs some parts alone, over some shapes.
 func TestRapidDeliveryConvergesThroughTheClient(t *testing.T) {
-	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
 	// Each world sets its own options. A configuration can only pin an
 	// option on, so the switches pin both off.
 	t.Setenv(state.TestCapabilitySourcesEnv, "false")

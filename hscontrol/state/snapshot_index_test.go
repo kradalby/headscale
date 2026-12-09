@@ -62,8 +62,8 @@ func TestSnapshotReadsOneMoment(t *testing.T) {
 	require.NotSame(t, idx, store.snapshot().Index(), "a new snapshot, a new index")
 	require.Equal(t, "n1", idx.NodesAfter(0)[0].GivenName(), "the old index keeps its moment")
 
-	store.UpdateNode(2, func(n *types.Node) { n.Tags = []string{"tag:b", "tag:a"} })
-	store.UpdateNode(3, func(n *types.Node) { n.Tags = []string{"tag:a"} })
+	store.UpdateNode(2, func(n *types.Node) { n.Tags, n.UserID = []string{"tag:b", "tag:a"}, nil })
+	store.UpdateNode(3, func(n *types.Node) { n.Tags, n.UserID = []string{"tag:a"}, nil })
 
 	idx = store.snapshot().Index()
 	require.Equal(t, []string{"tag:a", "tag:b"}, idx.Tags())

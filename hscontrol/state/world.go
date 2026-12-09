@@ -312,6 +312,9 @@ type world struct {
 	full         chan struct{}
 	inOutage     atomic.Bool
 
+	// domain is written by commits alone, which run one at a time.
+	domain *nodeDomain
+
 	// servesRoute is [types.Config.ServesRoute]; nil serves every route.
 	servesRoute func(netip.Prefix) bool
 
@@ -546,6 +549,13 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 	}
 
 	table := graph.NewMap(graph.Same[*types.Node], byID)
+
+	w.domain = newNodeDomain()
+
+	err := w.domain.admit(nil, table)
+	if err != nil {
+		return nil, err
+	}
 
 	w.nodes = g.NewInput("nodes", table, graph.Same[*nodeMap])
 	// Users are refreshed on every registration; an unchanged list must not
@@ -2006,6 +2016,11 @@ func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []b
 		next := e.Done()
 		if next == cur {
 			return nil
+		}
+
+		err := w.domain.admit(cur, next)
+		if err != nil {
+			panic(err)
 		}
 
 		if w.batchTimeout > 0 {

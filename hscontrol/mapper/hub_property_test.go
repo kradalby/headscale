@@ -1,8 +1,6 @@
 package mapper
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -298,7 +296,7 @@ type hubMachine struct {
 	audited uint64
 	// audits holds what every audit logs while audit is set (see
 	// [auditLines.judge]).
-	audits *auditLines
+	audits *state.AuditLines
 	// kind names the last commit's write, for what woke renders after it.
 	kind string
 	// script holds the acts of the script in progress (see [drawScript]),
@@ -370,7 +368,7 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 
 			reach := hubPropertyReach{events: map[string]int{}, wakes: newWakeTally()}
 
-			var audits *auditLines
+			var audits *state.AuditLines
 			if mode.audit {
 				audits = watchAudits(t)
 			}
@@ -403,9 +401,9 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 	}
 }
 
-func runHubMachine(t *rapid.T, reach *hubPropertyReach, audits *auditLines) {
+func runHubMachine(t *rapid.T, reach *hubPropertyReach, audits *state.AuditLines) {
 	// What a failed case logged after its failure is not this case's.
-	audits.take()
+	audits.Take()
 
 	world := policymodel.Worlds().Draw(t, "world")
 	mixed := pbtChance(t, 4, "mixed-versions")
@@ -483,7 +481,7 @@ func runHubMachine(t *rapid.T, reach *hubPropertyReach, audits *auditLines) {
 		}
 	}
 
-	if msg := m.audits.judge(); msg != "" {
+	if msg := m.audits.Judge(); msg != "" {
 		t.Fatalf("settled: an audit objects: %s", msg)
 	}
 }
@@ -1030,7 +1028,7 @@ func (m *hubMachine) check(t *rapid.T) {
 		t.Fatalf("the route audit held a session to r%d that is stale or due", m.w.routed.Rev())
 	}
 
-	if msg := m.audits.judge(); msg != "" {
+	if msg := m.audits.Judge(); msg != "" {
 		t.Fatalf("an audit objects at r%d: %s", m.p.s.Snapshot().Rev(), msg)
 	}
 
@@ -1159,7 +1157,6 @@ func requireRenderFresh(t pbtT, cfg *types.Config, snap *state.Snapshot, id type
 // ordering, and a failing seed does not replay its schedule; the ordering
 // properties are [TestRapidHubSessionsConvergeUnderDrawnSchedules]'s.
 func TestHubSessionsConvergeUnderConcurrency(t *testing.T) {
-	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
 	// Runs set filter_chunks in turn, and a configuration can only pin an
 	// option on.
 	t.Setenv(state.TestFilterChunksEnv, "false")
@@ -1212,7 +1209,7 @@ func TestHubSessionsConvergeUnderConcurrency(t *testing.T) {
 				run := stressConverges(t, seed, 100, writes, true, chunks)
 				reach.add(run)
 
-				if msg := audits.judge(); msg != "" {
+				if msg := audits.Judge(); msg != "" {
 					t.Errorf("filter_chunks=%t: an audit logged a line: %s", chunks, msg)
 				}
 
@@ -1673,66 +1670,12 @@ func (ls *stressSession) rendersAgain(renders int64) bool {
 	return false
 }
 
-// auditLines collects, while installed, every line the policy audits log,
-// read as the integration runs read them: any line saying "policy audit",
-// whatever counter it moved, if any.
-type auditLines struct {
-	mu    sync.Mutex
-	lines []auditLine
-}
-
-type auditLine struct {
-	Message string `json:"message"`
-	Error   string `json:"error"`
-	Diff    string `json:"diff"`
-}
-
-func (a *auditLines) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("policy audit")) {
-		l := auditLine{Message: string(p)}
-		_ = json.Unmarshal(p, &l)
-
-		a.mu.Lock()
-		a.lines = append(a.lines, l)
-		a.mu.Unlock()
-	}
-
-	return os.Stderr.Write(p)
-}
-
-// watchAudits collects the audit lines for the rest of t.
-func watchAudits(t *testing.T) *auditLines {
+// watchAudits holds t to the policy audit and collects its lines for the
+// rest of t; see [state.WatchAudits].
+func watchAudits(t *testing.T) *state.AuditLines {
 	t.Helper()
 
-	a := &auditLines{}
-	tapTo(t, a)
-
-	return a
-}
-
-// take returns the lines logged since it last returned.
-func (a *auditLines) take() []auditLine {
-	if a == nil {
-		return nil
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	out := a.lines
-	a.lines = nil
-
-	return out
-}
-
-// judge returns the first line logged since the last judge: no audit
-// line is a known false alarm.
-func (a *auditLines) judge() string {
-	for _, l := range a.take() {
-		return fmt.Sprintf("%s: %s%s", l.Message, l.Error, l.Diff)
-	}
-
-	return ""
+	return state.WatchAudits(t, tapTo)
 }
 
 // TestRapidHubCoreInterleavings drives the hub's decisions one event at a time on

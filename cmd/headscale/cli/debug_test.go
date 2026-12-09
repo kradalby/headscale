@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -300,9 +301,9 @@ func badNodes(tb testing.TB, f *fixture) {
 	tooLong := strings.Repeat("a", 300)
 
 	for _, n := range []*types.Node{
-		{ID: 41, UserID: &user.ID, GivenName: tooLong},
-		{ID: 42, UserID: &user.ID, GivenName: tooLong + "b"},
-		{ID: 43, UserID: &user.ID, GivenName: "ok", Expiry: new(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{ID: 41, IPv4: new(netip.MustParseAddr("100.64.9.41")), UserID: &user.ID, GivenName: tooLong},
+		{ID: 42, IPv4: new(netip.MustParseAddr("100.64.9.42")), UserID: &user.ID, GivenName: tooLong + "b"},
+		{ID: 43, IPv4: new(netip.MustParseAddr("100.64.9.43")), UserID: &user.ID, GivenName: "ok", Expiry: new(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
 	} {
 		f.srv.State().PutNodeInStoreForTest(*n)
 	}

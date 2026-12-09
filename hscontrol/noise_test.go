@@ -837,7 +837,7 @@ func newSSHActionRequest(t *testing.T, src, dst types.NodeID) *http.Request {
 func putTestNodeInStore(t *testing.T, app *Headscale, user *types.User, hostname string) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, hostname)
+	node := app.state.CreateRegisteredNodeForTest(user, hostname)
 	app.state.PutNodeInStoreForTest(*node)
 
 	return node
@@ -1752,7 +1752,7 @@ func setDNSTestApp(t *testing.T) (*Headscale, *dnstest.Provider) {
 func putCertNode(t *testing.T, app *Headscale, user *types.User, name string, modify ...func(*types.Node)) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, name)
+	node := app.state.CreateRegisteredNodeForTest(user, name)
 	node.GivenName = name
 
 	for _, m := range modify {

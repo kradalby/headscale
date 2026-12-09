@@ -8243,7 +8243,7 @@ func TestClassMapsWatchCleanup(t *testing.T) {
 
 					for _, id := range ids[1:] {
 						n := mustNode(t, s, id).AsStruct()
-						n.Tags = []string{"tag:isolated"}
+						n.Tags, n.UserID = []string{"tag:isolated"}, nil
 						s.PutNodeInStoreForTest(*n)
 					}
 
@@ -8276,7 +8276,7 @@ func TestClassMapsPruneOnEmptyView(t *testing.T) {
 	cfg, s, ids := streamTestState(t, "")
 	for _, id := range ids {
 		n := mustNode(t, s, id).AsStruct()
-		n.Tags = []string{"tag:isolated"}
+		n.Tags, n.UserID = []string{"tag:isolated"}, nil
 		s.PutNodeInStoreForTest(*n)
 	}
 
@@ -9475,6 +9475,9 @@ func TestClassMapsBuildAndEdit(t *testing.T) {
 	for _, kind := range []string{"user", "tagged", "ownerless", "invalid-peer"} {
 		t.Run(kind, func(t *testing.T) {
 			cfg, s, ids := streamTestState(t, "")
+			// Ownerless peers are what the class maps must survive.
+			s.AllowOutOfDomainForTest()
+
 			n := mustNode(t, s, ids[2]).AsStruct()
 			firstOwner := mustNode(t, s, ids[0]).Owner().TailscaleUserProfile()
 			lastOwner := n.View().Owner().TailscaleUserProfile()
@@ -10840,7 +10843,7 @@ var logSink = &tapWriter{}
 func TestMain(m *testing.M) {
 	log.Logger = zerolog.New(logSink).With().Timestamp().Logger()
 
-	m.Run()
+	os.Exit(state.RunAudited(m))
 }
 
 // tapWriter writes to stderr, or to the writer a test taps it with.
@@ -10862,14 +10865,14 @@ func (w *tapWriter) Write(p []byte) (int, error) {
 
 // tapTo sends what is logged until the test ends to w instead of stderr.
 // w is written under the sink's lock.
-func tapTo(t *testing.T, w io.Writer) {
-	t.Helper()
+func tapTo(tb testing.TB, w io.Writer) {
+	tb.Helper()
 
 	logSink.mu.Lock()
 	logSink.tap = w
 	logSink.mu.Unlock()
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		logSink.mu.Lock()
 		logSink.tap = nil
 		logSink.mu.Unlock()
@@ -11246,6 +11249,9 @@ func TestRouteWakesAddressSharerAsViewer(t *testing.T) {
 	cfg, s, ids := streamTestState(t, `{"groups":{"group:eng":["u2@"]},"tagOwners":{"tag:r":["u1@"]},"acls":[
 		{"action":"accept","src":["u1@"],"dst":["tag:r:*"]},
 		{"action":"accept","src":["group:eng"],"dst":["10.1.0.0/24:*"]}]}`)
+	// The sharer takes X's address on purpose.
+	s.AllowOutOfDomainForTest()
+
 	router, x := ids[0], ids[1]
 
 	subnet := netip.MustParsePrefix("10.1.0.0/24")
@@ -11536,6 +11542,7 @@ func TestStreamRemovalOfSharedAddressSendsPeerList(t *testing.T) {
 		t.Run(fmt.Sprintf("capability=%t", capSources), func(t *testing.T) {
 			t.Setenv(state.TestCapabilitySourcesEnv, "false")
 			cfg, s, ids := streamTestState(t, pol, func(c *types.Config) { c.Policy.CapabilitySources = capSources })
+			s.AllowOutOfDomainForTest()
 
 			n1, n1b := mustNode(t, s, ids[0]), mustNode(t, s, ids[1])
 
