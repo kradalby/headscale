@@ -21,6 +21,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/derp"
 	"github.com/juanfont/headscale/hscontrol/graph"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
@@ -304,7 +305,7 @@ type world struct {
 	g *graph.Graph
 
 	// writeMu guards the group-commit queue of node writes.
-	writeMu    sync.Mutex
+	writeMu    lockorder.Mutex[lockorder.Leaf]
 	writes     []*nodeWrite
 	committing bool
 
@@ -331,7 +332,7 @@ type world struct {
 	// outageMu and outageRev order the outage stores: a state computed
 	// from an older snapshot than the one already stored must not win,
 	// whichever of two concurrent writers finished first.
-	outageMu  sync.Mutex
+	outageMu  lockorder.Mutex[lockorder.Leaf]
 	outageRev uint64
 
 	// outageStores and routesClones are test oracles, world-owned so a

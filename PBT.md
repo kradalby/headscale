@@ -89,7 +89,10 @@ Each `main` commit that fixes a bug with a test:
 
 One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 
-- deadlock, logout vs ephemeral GC | lock-order witness | WP5
+- missing lock (GC without ownersMu survives every property) | the witness sees order, not absence; no level interleaves the GC with a user delete or tag write | scheduler points in both, WP7
+- network I/O under the graph lock or a leaf lock | the witness hooks database statements only | hook the HTTP clients
+- witness unjudged in db, graph, api, cli test binaries | `RunAudited` lives in state, which db and graph cannot import | a judge in lockorder
+- pre-auth key delete taking its locks out of order survives every property | no property deletes a key | key-delete op in the front door
 - DB boundary points | synctest cannot idle past a goroutine held under a lock; needs a stack-read idle | WP7
 - race step unscheduled | no DB points yet, so scheduling would cut its interleavings | WP7
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet

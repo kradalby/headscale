@@ -18,6 +18,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/graph"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
@@ -4231,7 +4232,11 @@ func TestRegistrationRollbackRestoresExpiryOnlineInvariant(t *testing.T) {
 					return
 				}
 
-				require.NotZero(t, s.Connect(id))
+				var session uint64
+
+				lockorder.Elsewhere(func() { session = s.Connect(id) })
+				require.NotZero(t, session)
+
 				live, found := s.GetNodeByID(id)
 				require.True(t, found)
 				assert.True(t, live.IsExpired())

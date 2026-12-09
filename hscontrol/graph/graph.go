@@ -22,12 +22,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 )
 
 // Graph holds cells and publishes snapshots of their values.
 type Graph struct {
 	// mu serialises transactions and registration.
-	mu    sync.Mutex
+	mu    lockorder.Mutex[lockorder.Graph]
 	cells []cellDef
 	snap  atomic.Pointer[Snapshot]
 
