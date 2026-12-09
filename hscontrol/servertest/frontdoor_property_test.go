@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -726,6 +727,16 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 	default:
 		nd.tc.Disconnect(fd.tb)
 		fd.made(kind, "disconnect")
+
+		// An expired node has no reconnect grace: offline before the
+		// bubble's clock moves.
+		if n.Expired && fd.sched != nil {
+			synctest.Wait()
+
+			if nv, ok := fd.srv.State().GetNodeByID(e.ID); ok && nv.IsOnline().Get() {
+				fd.t.Fatalf("%s: expired n%d still online once its session ended", at, e.ID)
+			}
+		}
 	}
 
 	fd.apply(e)
@@ -1605,34 +1616,80 @@ func (fd *frontDoor) weather(at string, kind int) {
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	var err error
+	var (
+		eps []tailcfg.Endpoint
+		err error
+	)
 
-	switch kind {
-	case stepFlap:
-		// The session drops and the client registers again at once, well
-		// inside the reconnect grace, with the key it still has, if any.
-		nd.tc.Disconnect(fd.tb)
-		err = nd.tc.Login(ctx, nd.tc.Persist(), nd.Key, controlclient.LoginDefault, fd.hostinfo(n, true), nil)
-	case stepRestartPoll:
-		err = nd.tc.RestartPoll(ctx)
-	case stepClientRestart:
-		err = nd.tc.Restart(ctx, fd.hostinfo(n, true))
+	if kind == stepEndpoints {
+		eps = fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
+	}
 
+	// A flapping client stays away a drawn while, on the bubble's clock:
+	// up to and past the reconnect grace. Off the grace's one-second ticks,
+	// since events of one instant run in no order a schedule replays.
+	var away time.Duration
+	if kind == stepFlap && fd.sched != nil {
+		if k := rapid.IntRange(0, 2*int(fdGrace/time.Second)).Draw(fd.t, "away"); k > 0 {
+			away = time.Duration(k)*time.Second - time.Second/2
+		}
+	}
+
+	// The step runs under the case's schedule: the old stream's end and
+	// the new one's admission interleave as the draws say. A node back
+	// inside the reconnect grace never went offline. Outside a bubble the
+	// clock is the wall's, which judges nothing.
+	start := time.Now()
+
+	fd.concurrently(at+": "+stepNames[kind], func() {
+		nv, ok := fd.srv.State().GetNodeByID(n.ID)
+		if fd.sched != nil && ok && !nv.IsOnline().Get() && time.Since(start) < fdGrace {
+			fd.t.Fatalf("%s: n%d went offline %v into a reconnect, inside the grace", at, n.ID, time.Since(start))
+		}
+	}, func() {
+		switch kind {
+		case stepFlap:
+			// The session drops and the client registers again, with the
+			// key it still has, if any.
+			nd.tc.Disconnect(fd.tb)
+
+			if away > 0 {
+				time.Sleep(away) //nolint:forbidigo // synctest fake clock
+
+				nv, ok := fd.srv.State().GetNodeByID(n.ID)
+				if online := ok && nv.IsOnline().Get(); online != (away < fdGrace) {
+					fd.t.Fatalf("%s: n%d online=%v after %v away; the grace is %v", at, n.ID, online, away, fdGrace)
+				}
+			}
+
+			err = nd.tc.Login(ctx, nd.tc.Persist(), nd.Key, controlclient.LoginDefault, fd.hostinfo(n, true), nil)
+		case stepRestartPoll:
+			err = nd.tc.RestartPoll(ctx)
+		case stepClientRestart:
+			err = nd.tc.Restart(ctx, fd.hostinfo(n, true))
+		case stepEndpoints:
+			nd.tc.Direct().SetEndpoints(eps)
+			err = nd.tc.Direct().SendUpdate(ctx)
+		}
+	})
+
+	if kind == stepClientRestart {
 		// The restart gave its client a new disco key, which its entry
 		// must carry once its registration lands.
 		keys := fd.keys[n.ID]
 		keys.disco = nd.tc.discoKey
 		fd.keys[n.ID] = keys
-	case stepEndpoints:
-		eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
-		nd.tc.Direct().SetEndpoints(eps)
-		err = nd.tc.Direct().SendUpdate(ctx)
 	}
 
 	if err != nil {
 		fd.t.Fatalf("%s: n%d %s: %v", at, n.ID, stepNames[kind], err)
 	}
 }
+
+// fdGrace is how long a map session's end waits for its node to come
+// back before it takes the node offline: SaaS tells peers a node left
+// after about that long.
+const fdGrace = 15 * time.Second
 
 // fdClock is the ephemeral inactivity timeout a case drawing the small
 // clock runs the garbage collector on: long enough that the reconnects
