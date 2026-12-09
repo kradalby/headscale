@@ -1629,6 +1629,7 @@ func (fd *frontDoor) weather(at string, kind int) {
 	// up to and past the reconnect grace. Off the grace's one-second ticks,
 	// since events of one instant run in no order a schedule replays.
 	var away time.Duration
+
 	if kind == stepFlap && fd.sched != nil {
 		if k := rapid.IntRange(0, 2*int(fdGrace/time.Second)).Draw(fd.t, "away"); k > 0 {
 			away = time.Duration(k)*time.Second - time.Second/2
