@@ -226,7 +226,8 @@ type frontDoor struct {
 	// stacks is reused by every quiet wait.
 	stacks []byte
 
-	// sched orders the case's concurrent steps; nil outside a bubble.
+	// sched orders the case's concurrent steps; nil outside a bubble,
+	// where steps run in order.
 	sched *policymodel.Schedule
 	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
 	lastSweep time.Time
@@ -1790,12 +1791,13 @@ func (fd *frontDoor) recordsStep(at string) {
 }
 
 // sessionsStep drives one node holding more than one live map session:
-// a second stream opened on the same device's identity while the first
-// still drains, a session ended while another of its node's lives, and
-// past the hub's limit, where the oldest stream is closed for the
-// newcomer. The model changes nothing — a node is online while any of
-// its sessions polls, and every client holds what a fresh session is
-// given, whatever the hub does with the streams it admits.
+// streams opened beside its first on the same device's identity, any of
+// them ended, and commits they must all see, run concurrently under the
+// case's schedule ([frontDoor.streams]); or past the hub's limit, where
+// the oldest stream is closed for the newcomer. The model changes nothing
+// — a node is online while any of its sessions polls, and every client
+// holds what a fresh session is given, whatever the hub does with the
+// streams it admits.
 func (fd *frontDoor) sessionsStep(at string) {
 	fd.run.tally.steps[stepNames[stepSecond]]++
 
@@ -1810,51 +1812,9 @@ func (fd *frontDoor) sessionsStep(at string) {
 
 	nd := fd.nodes[n.ID]
 
-	switch rapid.IntRange(0, 2).Draw(fd.t, "sessions") {
+	switch rapid.IntRange(0, 1).Draw(fd.t, "sessions") {
 	case 0:
-		// A second stream beside the first, and a commit both must see.
-		fd.run.tally.steps[stepNames[stepSecond]+": a commit both streams must see"]++
-
-		extra := fd.secondClient(n)
-		nd.extras = append(nd.extras, extra)
-
-		fd.endpointCommit(at, nd)
-		fd.settle(at)
-
-		// Ending the extra must not take the node offline: its first
-		// session still polls.
-		extra.Disconnect(fd.tb)
-
-		nd.extras = nil
-
-		fd.quiet(at)
-
-	case 1:
-		// The first session ends while the second lives: the node must
-		// stay online, and the first must be able to come back.
-		fd.run.tally.steps[stepNames[stepSecond]+": one ended while another lives"]++
-
-		extra := fd.secondClient(n)
-		nd.extras = append(nd.extras, extra)
-
-		fd.settle(at)
-
-		nd.tc.Disconnect(fd.tb)
-		fd.settle(at)
-
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
-
-		err := nd.tc.RestartPoll(ctx)
-		if err != nil {
-			fd.t.Fatalf("%s: n%d's first session does not come back: %v", at, n.ID, err)
-		}
-
-		extra.Disconnect(fd.tb)
-
-		nd.extras = nil
-
-		fd.quiet(at)
+		fd.streams(at, n)
 
 	default:
 		// Past the limit: the fifth stream closes the oldest, the node
@@ -2205,6 +2165,197 @@ func authIDOfHoldURL(holdURL string) (types.AuthID, error) {
 	}
 
 	return types.AuthIDFromString(u.Query().Get("auth_id"))
+}
+
+// fdStreams bounds the streams a streams step keeps a node at, below the
+// hub's limit, past which admission evicts (the other sessions case).
+const fdStreams = 4
+
+// fdStream is one map stream of a streams step: ready once its client
+// polls.
+type fdStream struct {
+	tc    *TestClient
+	ready chan struct{}
+}
+
+// streams draws a handful of ops on n's map streams and runs them
+// concurrently under the case's schedule: a stream opened beside the
+// others, any stream ended, whichever epoch it holds, and the node's
+// report of new endpoints, a commit every live stream must see. A stream
+// is live from its op's start until its end's, and the node may go
+// offline only while none is: at every moment the schedule stops at, a
+// node whose live streams never ran out is online. Once quiet, the State
+// counts one session per stream still polling, and the node is online
+// while any does.
+func (fd *frontDoor) streams(at string, n policymodel.Node) {
+	nd := fd.nodes[n.ID]
+
+	ready := make(chan struct{})
+	close(ready)
+
+	var (
+		mu sync.Mutex
+		// live counts the streams the ops started and did not end; ran
+		// out is whether it ever reached zero.
+		live   = 1
+		ranOut bool
+	)
+
+	streams := []*fdStream{{tc: nd.tc, ready: ready}}
+	ending := map[int]bool{}
+
+	var ops []func()
+
+	started := func(d int) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		live += d
+		ranOut = ranOut || live == 0
+	}
+
+	for range rapid.IntRange(1, 4).Draw(fd.t, "stream ops") {
+		switch rapid.IntRange(0, 2).Draw(fd.t, "stream op") {
+		case 0:
+			if len(streams) >= fdStreams {
+				continue
+			}
+
+			fd.run.tally.steps[stepNames[stepSecond]+": a stream opened"]++
+
+			s := &fdStream{ready: make(chan struct{})}
+			name := fmt.Sprintf("n%d-again-%d", n.ID, len(streams))
+			streams = append(streams, s)
+
+			ops = append(ops, func() {
+				started(1)
+
+				s.tc = SecondSessionClient(fd.tb, fd.srv, name, nd.tc, fd.hostinfo(n, true))
+				close(s.ready)
+			})
+		case 1:
+			var can []int
+
+			for i := range streams {
+				if !ending[i] {
+					can = append(can, i)
+				}
+			}
+
+			if len(can) == 0 {
+				continue
+			}
+
+			i := can[rapid.IntRange(0, len(can)-1).Draw(fd.t, "stream ended")]
+
+			// The node's last stream ending waits out the reconnect
+			// grace: on the bubble's clock, or in a patient case; an
+			// ephemeral node's on the small clock would then be
+			// collected, which the model cannot see coming.
+			if len(can) == 1 && (fd.sched == nil && !fd.patient || nd.Ephemeral && fd.clock) {
+				continue
+			}
+
+			fd.run.tally.steps[stepNames[stepSecond]+": a stream ended"]++
+
+			ending[i] = true
+			s := streams[i]
+
+			ops = append(ops, func() {
+				started(-1)
+				<-s.ready
+				s.tc.Disconnect(fd.tb)
+			})
+		default:
+			fd.run.tally.steps[stepNames[stepSecond]+": a commit every stream must see"]++
+
+			eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
+
+			ops = append(ops, func() {
+				ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+				defer cancel()
+
+				nd.tc.Direct().SetEndpoints(eps)
+
+				err := nd.tc.Direct().SendUpdate(ctx)
+				if err != nil {
+					fd.t.Fatalf("%s: n%d reports endpoints: %v", at, n.ID, err)
+				}
+			})
+		}
+	}
+
+	fd.concurrently(at+": streams", func() {
+		mu.Lock()
+		lived, streams := !ranOut, live
+		mu.Unlock()
+
+		nv, ok := fd.srv.State().GetNodeByID(n.ID)
+		if lived && ok && !nv.IsOnline().Get() {
+			fd.t.Fatalf("%s: n%d went offline with %d of its streams live throughout", at, n.ID, streams)
+		}
+	}, ops...)
+
+	fd.quiet(at)
+
+	var extras []*TestClient
+
+	polling := 0
+
+	for i, s := range streams {
+		if !s.tc.Polling() {
+			continue
+		}
+
+		polling++
+
+		if i > 0 {
+			extras = append(extras, s.tc)
+		}
+	}
+
+	nv, _ := fd.srv.State().GetNodeByID(n.ID)
+	if nv.ActiveSessions() != polling || nv.IsOnline().Get() != (polling > 0) {
+		fd.t.Fatalf("%s: n%d has %d streams polling, the State %d sessions, online %t", at, n.ID, polling, nv.ActiveSessions(), nv.IsOnline().Get())
+	}
+
+	// The model has the node polling through its first client.
+	if !nd.tc.Polling() {
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
+
+		err := nd.tc.RestartPoll(ctx)
+		if err != nil {
+			fd.t.Fatalf("%s: n%d's first session does not come back: %v", at, n.ID, err)
+		}
+	}
+
+	nd.extras = extras
+
+	fd.settle(at)
+
+	for _, extra := range extras {
+		extra.Disconnect(fd.tb)
+	}
+
+	nd.extras = nil
+
+	fd.quiet(at)
+}
+
+// concurrently runs ops under the case's schedule, idle observing each
+// moment it stops at; outside a bubble, in order, idle after each.
+func (fd *frontDoor) concurrently(label string, idle func(), ops ...func()) {
+	if fd.sched != nil {
+		fd.sched.Run(label, idle, ops...)
+
+		return
+	}
+
+	for _, op := range ops {
+		op()
+		idle()
+	}
 }
 
 // secondClient opens a further map session of node n on the same device
@@ -3978,13 +4129,22 @@ type caseTB struct {
 	// ctx is the case's, made inside its bubble when it runs in one: a
 	// goroutine waiting on the outer test's context is never idle there.
 	ctx      context.Context //nolint:containedctx // the case's lifetime
+	mu       sync.Mutex
 	cleanups []func()
 }
 
 func (c *caseTB) Context() context.Context { return c.ctx }
 
-func (c *caseTB) Helper()                           {}
-func (c *caseTB) Cleanup(f func())                  { c.cleanups = append(c.cleanups, f) }
+func (c *caseTB) Helper() {}
+
+// Cleanup may run on the goroutines of a step's concurrent ops.
+func (c *caseTB) Cleanup(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.cleanups = append(c.cleanups, f)
+}
+
 func (c *caseTB) Logf(string, ...any)               {}
 func (c *caseTB) Log(...any)                        {}
 func (c *caseTB) Errorf(format string, args ...any) { c.rt.Errorf(format, args...) }
@@ -4006,8 +4166,10 @@ func (c *caseTB) TempDir() string {
 }
 
 func (c *caseTB) end() {
+	c.mu.Lock()
 	cs := c.cleanups
 	c.cleanups = nil
+	c.mu.Unlock()
 
 	for _, f := range slices.Backward(cs) {
 		f()
