@@ -838,6 +838,13 @@ func TestUnchangedPolicyKeepsSSHCheckAuth(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, approved(), "a comment-only reload revoked a check-mode approval")
 
+	// Reordered keys parse to the same policy.
+	reordered := []byte(`{"acls":[{"dst":["*:*"],"src":["*"],"action":"accept"}]}`)
+	_, changes, err = s.UpdatePolicy(reordered)
+	require.NoError(t, err)
+	assert.NotContains(t, changes, change.PolicyChange(), "a key-reorder write told every node of a policy change")
+	assert.True(t, approved(), "a key-reorder write revoked a check-mode approval")
+
 	changed, err = s.SetPolicy([]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:22"]}]}`))
 	require.NoError(t, err)
 	require.True(t, changed, "test sanity: the document changed")
