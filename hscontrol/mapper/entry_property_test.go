@@ -879,6 +879,7 @@ func (p *pbtWorld) leave(n policymodel.Node) {
 	}
 
 	delete(p.conns, id)
+	delete(p.ended, id)
 	delete(p.reg, id)
 	delete(p.derp, id)
 }

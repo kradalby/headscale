@@ -1707,7 +1707,8 @@ func (dw *deliveryWorld) ssh(
 // enforced is what of a netmap no delivery option may move: the node and
 // its peers without the stamps capability mode adds, SSH and DNS. When a
 // node registered and last disconnected are each world's own clock's, so
-// Created and LastSeen are left out.
+// Created is left out and LastSeen only present or not; each world's
+// session ledger holds its value ([statemodel.Served]).
 func enforced(nm *netmap.NetworkMap) string {
 	strip := func(n tailcfg.NodeView) string {
 		if !n.Valid() {
@@ -1715,7 +1716,11 @@ func enforced(nm *netmap.NetworkMap) string {
 		}
 
 		c := n.AsStruct()
-		c.LastSeen, c.Created = nil, time.Time{}
+
+		c.Created = time.Time{}
+		if c.LastSeen != nil {
+			c.LastSeen = new(time.Time{})
+		}
 		maps.DeleteFunc(c.CapMap, func(k nodecap.Cap, _ []tailcfg.RawMessage) bool {
 			return strings.HasPrefix(string(k), policymodel.StampPrefix)
 		})
