@@ -264,6 +264,7 @@ func (m *mapSession) serveLongPoll() {
 
 		stillConnected := false
 		if sess != nil {
+			util.Yield("poll: leave")
 			stillConnected = m.h.mapHub.Leave(sess)
 		}
 
@@ -311,6 +312,8 @@ func (m *mapSession) serveLongPoll() {
 			}
 		}
 
+		util.Yield("poll: release")
+
 		err := m.h.state.Disconnect(m.node.ID(), connectGen)
 		if err != nil {
 			// A node deleted mid-session is gone by the time its own session
@@ -347,6 +350,8 @@ func (m *mapSession) serveLongPoll() {
 
 	// Join before rendering the initial map, so a change committed between
 	// the two wakes the loop instead of being lost.
+	util.Yield("poll: join")
+
 	sess = m.h.mapHub.Join(m.node.ID(), m.stop)
 	m.hubSession.Store(sess)
 
