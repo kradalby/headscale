@@ -533,6 +533,7 @@ func seedCaptureRouters(t *testing.T, app *Headscale, c *testcapture.Capture) ma
 		if len(node.Tags) > 0 {
 			node.UserID = nil
 		}
+
 		node.Hostinfo = &tailcfg.Hostinfo{Hostname: alias, RoutableIPs: announced}
 
 		// Who may set a router's routes can hang on its owner.
