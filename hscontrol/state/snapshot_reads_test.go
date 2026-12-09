@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"pgregory.net/rapid"
 )
 
@@ -440,7 +443,8 @@ func nodesDiffer(p readPair, get func(*Snapshot, types.NodeID) (types.NodeView, 
 		vs, _ := get(p.scr, id)
 		got, want := vi.AsStruct(), vs.AsStruct()
 
-		// The reference holds a due key unexpired (scratchOfSnapshot).
+		// The reference holds a due key unexpired (policymodel.World.Unswept,
+		// scratchOfSnapshot).
 		if got.Online() && got.IsExpired() && want.Expiry == nil {
 			want.Expiry = got.Expiry
 		}
@@ -473,7 +477,7 @@ func snapshotDiffers(inc, scr *Snapshot, reads []types.NodeID) string {
 // until the sweep commits it (DECISIONS.md, "HA elections follow the expiry
 // sweep"), so the reference holds every such key unexpired: a build would
 // otherwise apply it. That a write takes its node offline when the key is
-// due is held where the writes are driven, not here.
+// due is held where the writes are driven (dueWritesOnline), not here.
 func scratchOfSnapshot(t *rapid.T, s *Snapshot) *Snapshot {
 	nodes := make(types.Nodes, 0, s.ListNodes().Len())
 
@@ -595,8 +599,8 @@ func sortedViews(vs [][]types.NodeID) []string {
 }
 
 func nodeDiffers[E any](id types.NodeID, a, b E) string {
-	if msg := deepDiffers(a, b); msg != "" {
-		return fmt.Sprintf("n%d: %s", id, msg)
+	if deepDiffers(a, b) != "" {
+		return fmt.Sprintf("n%d (-incremental +from scratch):\n%s", id, cmp.Diff(a, b, append(util.Comparers, cmpopts.EquateEmpty(), cmpopts.IgnoreUnexported(types.User{}))...))
 	}
 
 	return ""

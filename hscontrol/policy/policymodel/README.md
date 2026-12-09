@@ -83,6 +83,11 @@ policy or state, by design.
   `statemodel.Stored`, then for each client `NetmapDiff` against a fresh
   session and `HeldJudge.At(statemodel.Moment(level)).Client`. Read a slice
   with `policymodel.SliceOf(judges...)`.
+- **The clock**: draw `ClockScenarios`, run each case in `ClockCase`, move
+  the clock with `ClockTo(next.Now)` before each commit, run the server's
+  expiry sweep for a `Sweep` step, and judge against `World.Unswept()`, the
+  sweep-lag contract (DECISIONS.md). The world level does
+  (`TestRapidWorldMatchesScratchWorld`).
 - **A shape**: a row in `Required` (or the scale and prone tables), drawn
   from rapid's primitives (see below); it is a family a slice can name.
 

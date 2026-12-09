@@ -632,7 +632,7 @@ func TestRapidEditsChangeWhatTheySay(t *testing.T) {
 	t.Parallel()
 
 	rapid.Check(t, func(t *rapid.T) {
-		s := Scenarios(10).Draw(t, "scenario")
+		s := ClockScenarios(10, ClockStart).Draw(t, "scenario")
 
 		w := s.Start
 		for _, st := range s.Steps {
@@ -860,7 +860,7 @@ func TestRapidCommitTellsWhatChanged(t *testing.T) {
 	t.Parallel()
 
 	rapid.Check(t, func(t *rapid.T) {
-		s := Scenarios(10).Draw(t, "scenario")
+		s := ClockScenarios(10, ClockStart).Draw(t, "scenario")
 
 		mirror := map[types.NodeID]Node{}
 		for _, n := range s.Start.Topology.Nodes {
@@ -1009,7 +1009,7 @@ func nodeTouch(e Edit) []string {
 	case Retag:
 		// A login that untags renews the key.
 		if len(e.Tags) == 0 {
-			return node(e.ID, "Tags", "User", "Expired", "Approved", "AutoApproved")
+			return node(e.ID, "Tags", "User", "Expired", "Deadline", "Approved", "AutoApproved")
 		}
 
 		return node(e.ID, "Tags", "User", "Approved", "AutoApproved")
@@ -1026,7 +1026,9 @@ func nodeTouch(e Edit) []string {
 	case SetClient:
 		return node(e.ID, "Client")
 	case SetExpired:
-		return node(e.ID, "Expired")
+		return node(e.ID, "Expired", "Deadline")
+	case SetDeadline:
+		return node(e.ID, "Expired", "Deadline")
 	case SetOnline:
 		return node(e.ID, "Offline")
 	}
@@ -1037,6 +1039,24 @@ func nodeTouch(e Edit) []string {
 // mayTouch is what e's name says it changes, and what headscale changes
 // with it, as touched writes it.
 func mayTouch(w World, e Edit) []string {
+	out := mayTouchAlone(w, e)
+
+	// A write to a node whose key is due applies it (World.Apply), and the
+	// sweep applies every due key.
+	_, sweep := e.(Sweep)
+
+	for _, n := range w.Topology.Nodes {
+		prefix := fmt.Sprintf("n%d ", n.ID)
+		if n.Due(w.Now) && (sweep || slices.Contains(out, "users") || slices.ContainsFunc(out, func(s string) bool { return strings.HasPrefix(s, prefix) })) {
+			out = append(out, prefix+"Expired")
+		}
+	}
+
+	return out
+}
+
+// mayTouchAlone is mayTouch but for the keys a write applies.
+func mayTouchAlone(w World, e Edit) []string {
 	if out := nodeTouch(e); out != nil {
 		return out
 	}
@@ -1084,6 +1104,8 @@ func mayTouch(w World, e Edit) []string {
 		return []string{"nodeAttrs"}
 	case SetAutoApprovers:
 		return []string{"autoApprovers"}
+	case Tick, Sweep:
+		return []string{}
 	}
 
 	panic(fmt.Sprintf("no rule for %T", e))
