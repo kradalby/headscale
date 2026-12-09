@@ -7,8 +7,9 @@ on:
   pull_request:
     paths:
       - ".github/workflows/pbt-soak.yml"
-      - "hscontrol/**/*.go"
+      - "**/*.go"
       - "tools/pbt-soak.sh"
+      - "tools/soak-guard.sh"
 
 concurrency:
   group: ${{ github.workflow }}-$${{ github.head_ref || github.run_id }}
@@ -30,6 +31,24 @@ permissions:
   contents: read
 
 jobs:
+  # Every property at two checks, judged by the nightly soak's rules: a
+  # property that skips, runs no check in some subtest, or fails a floor at
+  # a low budget fails the pull request that adds it, not a night later.
+  guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: NixOS/nix-installer-action@v1.0.0
+      - uses: Mic92/hestia@v3.1.0
+      - name: Build the tests
+        run: go test -run '^$' ./...
+      - name: every property at two checks
+        run: tools/soak-guard.sh run 2 2 30m
+
   smoke:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
