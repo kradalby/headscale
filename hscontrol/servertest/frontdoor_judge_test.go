@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/mapper"
@@ -44,6 +45,8 @@ var parkedStates = map[string]bool{
 	"chan receive (nil chan)": true, "chan send (nil chan)": true, "sync.Cond.Wait": true,
 	"sync.WaitGroup.Wait": true, "IO wait": true, "finalizer wait": true, "force gc (idle)": true,
 	"GC worker (idle)": true, "GC sweep wait": true, "GC scavenge wait": true,
+	// The goroutine running a bubble waits for it.
+	"synctest.Run": true,
 }
 
 const (
@@ -98,14 +101,25 @@ func (fd *frontDoor) quiet(at string) {
 	start := time.Now()
 
 	// The goroutines are read again at every tick until they are quiet.
-	tick := time.NewTicker(time.Millisecond)
+	// In a bubble they are read once it is idle, and a tick moves its
+	// clock: one coarse enough that a reconnect grace takes few reads.
+	every := time.Millisecond
+	if fd.sched != nil {
+		every = 100 * time.Millisecond
+	}
+
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 
 	for {
+		if fd.sched != nil {
+			synctest.Wait()
+		}
+
 		before := fd.srv.State().Snapshot().Rev()
 		busy := fd.busy()
 
-		if len(busy) == 0 && fd.srv.State().Snapshot().Rev() == before {
+		if len(busy) == 0 && fd.srv.State().Snapshot().Rev() == before && !fd.sweep() {
 			took := time.Since(start)
 			fd.run.tally.quiets++
 			fd.run.tally.quietAll += took
@@ -120,6 +134,25 @@ func (fd *frontDoor) quiet(at string) {
 
 		<-tick.C
 	}
+}
+
+// sweep runs the expiry sweep the server's scheduled tasks run, which a
+// test server leaves out, in a bubble alone: its clock stands still while
+// the server works, so a key expired "now" is due rather than past until
+// the clock moves on and the sweep commits it. It reports whether the
+// sweep expired a node.
+func (fd *frontDoor) sweep() bool {
+	if fd.sched == nil {
+		return false
+	}
+
+	time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+
+	var expired bool
+
+	fd.lastSweep, expired = fd.srv.State().ExpireExpiredNodes(fd.lastSweep)
+
+	return expired
 }
 
 // dump is every goroutine's stack, the caller's first.
@@ -162,6 +195,7 @@ func goroutines(dump string) []goroutine {
 		}
 
 		state, _, _ = strings.Cut(state, ",")
+		state = strings.TrimSuffix(state, " (durable)")
 		gr := goroutine{state: state, stack: g}
 
 		// Frames alternate a call and its file:line; the first outside

@@ -225,6 +225,11 @@ type frontDoor struct {
 
 	// stacks is reused by every quiet wait.
 	stacks []byte
+
+	// sched orders the case's concurrent steps; nil outside a bubble.
+	sched *policymodel.Schedule
+	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
+	lastSweep time.Time
 }
 
 // TestRapidFrontDoorClientsFollowTheModel holds real control clients, driven
@@ -251,7 +256,18 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 
 	run := &fdRun{steps: fdSteps(), tally: newFDTally(), loopLine: line, slice: slice}
 
-	rapid.Check(t, func(rt *rapid.T) { playFrontDoor(t, rt, run) })
+	rapid.Check(t, func(rt *rapid.T) {
+		// The identity provider serves real TCP, whose I/O no bubble
+		// idles through; every other case runs on the bubble's clock,
+		// under the scheduler.
+		if rapid.Bool().Draw(rt, "oidc") {
+			playFrontDoor(t, rt, run, true)
+
+			return
+		}
+
+		policymodel.ClockCase(t, func() { playFrontDoor(t, rt, run, false) })
+	})
 
 	t.Log(run.tally)
 	t.Log(&run.held)
@@ -294,11 +310,15 @@ func fdSteps() int {
 // fdMaxNodes bounds the start world: every node is a real client.
 const fdMaxNodes = 10
 
-func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun) {
+func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	t.Helper()
 
 	tb := &caseTB{T: t, rt: rt}
 	defer tb.end()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tb.ctx = ctx
+	tb.Cleanup(cancel)
 
 	fd := &frontDoor{
 		t: rt, tb: tb, run: run,
@@ -331,11 +351,16 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun) {
 
 	fd.idp, fd.oidcUsers = nil, map[string]uint{}
 
-	if rapid.Bool().Draw(rt, "oidc") {
+	if oidc {
 		fd.idp = NewMockIDP()
 		tb.Cleanup(fd.idp.Close)
 
 		opts = append(opts, WithOIDC(fd.idp))
+	} else {
+		fd.sched = policymodel.NewSchedule(rt)
+		tb.Cleanup(util.SetYield(fd.sched.Yield))
+
+		opts = append(opts, ForSynctest())
 	}
 
 	if fd.clock {
@@ -3624,6 +3649,13 @@ func (fd *frontDoor) restart(at string) {
 
 // api calls the v1 API as an admin.
 func (fd *frontDoor) api(method, path string, body, out any) error {
+	// A real clock moves on between two requests; a bubble's stands still
+	// until the case moves it, so a write's "now", an expiry's, would
+	// still be now at the next request.
+	if fd.sched != nil {
+		defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+	}
+
 	if fd.v2 {
 		if kind, m2, p2, b2, ctype, raw, ok := fd.translate2(method, path, body); ok {
 			// The v1 expire logs the node out whatever its key switch
@@ -3942,9 +3974,14 @@ func (fd *frontDoor) ledger() {
 type caseTB struct {
 	*testing.T
 
-	rt       *rapid.T
+	rt *rapid.T
+	// ctx is the case's, made inside its bubble when it runs in one: a
+	// goroutine waiting on the outer test's context is never idle there.
+	ctx      context.Context //nolint:containedctx // the case's lifetime
 	cleanups []func()
 }
+
+func (c *caseTB) Context() context.Context { return c.ctx }
 
 func (c *caseTB) Helper()                           {}
 func (c *caseTB) Cleanup(f func())                  { c.cleanups = append(c.cleanups, f) }

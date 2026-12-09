@@ -54,6 +54,9 @@ type TestServer struct {
 	// with, then shortened as before.
 	realListener                    bool
 	loadedTimeout, ephemeralTimeout time.Duration
+	// noSocket leaves the unix socket out: its accept waits on I/O, which
+	// keeps a synctest bubble from ever going idle.
+	noSocket bool
 
 	// stops end what the running server started, last first.
 	stops []func()
@@ -71,9 +74,11 @@ type serverConfig struct {
 	ephemeralTimeout      time.Duration
 	nodeExpiry            time.Duration
 	nodeStoreBatchTimeout time.Duration
+	nodeStoreBatchSize    int
 	taildropEnabled       bool
 	logTailEnabled        bool
 	realListener          bool
+	noSocket              bool
 	magicDNSDomain        string
 	dnsResolvers          []string
 	certProvider          hsdns.Provider
@@ -135,6 +140,15 @@ func WithNodeExpiry(d time.Duration) ServerOption {
 // path still uses memnet, so this is for REST/API tests only.
 func WithRealListener() ServerOption {
 	return func(c *serverConfig) { c.realListener = true }
+}
+
+// ForSynctest fits the server to a testing/synctest bubble, which idles
+// only once every goroutine waits on a channel, a condition or the clock:
+// no unix socket, whose accept waits on I/O ([TestServer.SocketClient] is
+// nil), and no commit lingering for a batch, which waits on the clock
+// holding a node's lock that another goroutine may wait for.
+func ForSynctest() ServerOption {
+	return func(c *serverConfig) { c.noSocket, c.nodeStoreBatchSize = true, 1 }
 }
 
 // WithTaildropEnabled toggles the Taildrop file-sharing feature.
@@ -233,6 +247,10 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 		cfg.Tuning.NodeStoreBatchTimeout = sc.nodeStoreBatchTimeout
 	}
 
+	if sc.nodeStoreBatchSize > 0 {
+		cfg.Tuning.NodeStoreBatchSize = sc.nodeStoreBatchSize
+	}
+
 	// Off unless an option sets them: tests get no DNS they did not ask
 	// for.
 	cfg.DNSConfig.MagicDNS = false
@@ -266,7 +284,7 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 		}
 	}
 
-	return start(tb, cfg, sc.ephemeralTimeout, sc.realListener, sc.connectedSeen)
+	return start(tb, cfg, sc.ephemeralTimeout, sc)
 }
 
 // NewServerFromConfig starts cfg, as loaded, as a test server. Only the
@@ -277,20 +295,21 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 func NewServerFromConfig(tb testing.TB, cfg types.Config) *TestServer {
 	tb.Helper()
 
-	return start(tb, cfg, cfg.Node.Ephemeral.InactivityTimeout, false, nil)
+	return start(tb, cfg, cfg.Node.Ephemeral.InactivityTimeout, &serverConfig{})
 }
 
 // start runs cfg through [hscontrol.NewHeadscale], then sets the ephemeral
 // timeout and starts the server's subsystems and listener.
-func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, realListener bool, connectedSeen func() time.Time) *TestServer {
+func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, sc *serverConfig) *TestServer {
 	tb.Helper()
 	state.RequireAuditClean(tb)
 
 	ts := &TestServer{
 		memNet:           &memnet.Network{},
-		realListener:     realListener,
+		realListener:     sc.realListener,
+		noSocket:         sc.noSocket,
 		loadedTimeout:    cfg.Node.Ephemeral.InactivityTimeout,
-		connectedSeen:    connectedSeen,
+		connectedSeen:    sc.connectedSeen,
 		ephemeralTimeout: ephemeralTimeout,
 	}
 
@@ -398,36 +417,10 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 
 	go httpServer.Serve(ln) //nolint:errcheck // will return on Close
 
-	// Not tb.TempDir: a socket path is limited to about 100 bytes, and a test
-	// name can be longer.
-	socketDir, err := os.MkdirTemp("", "hs-sock-") //nolint:usetesting // see above
-	if err != nil {
-		tb.Fatalf("servertest: socket dir: %v", err)
+	if !s.noSocket {
+		s.serveSocket(tb, stb, app)
 	}
 
-	stb.Cleanup(func() { _ = os.RemoveAll(socketDir) })
-
-	socketPath := filepath.Join(socketDir, "headscale.sock")
-
-	socketLn, err := new(net.ListenConfig).Listen(context.Background(), "unix", socketPath)
-	if err != nil {
-		tb.Fatalf("servertest: socket: %v", err)
-	}
-
-	socketServer := &http.Server{
-		Handler:           app.SocketHandler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	go socketServer.Serve(socketLn) //nolint:errcheck // will return on Close
-
-	s.socketServer = socketServer
-	s.SocketPath = socketPath
-	s.socketClient = &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, "unix", socketPath)
-		},
-	}}
 	serverURL := "http://" + ln.Addr().String()
 
 	// In-process clients reach a real listener's server too, at the same
@@ -509,6 +502,42 @@ func (s *TestServer) State() *state.State {
 	return s.st
 }
 
+// serveSocket serves app's socket handler on a unix socket of its own.
+func (s *TestServer) serveSocket(tb testing.TB, stb stopTB, app *hscontrol.Headscale) {
+	tb.Helper()
+
+	// Not tb.TempDir: a socket path is limited to about 100 bytes, and a test
+	// name can be longer.
+	socketDir, err := os.MkdirTemp("", "hs-sock-") //nolint:usetesting // see above
+	if err != nil {
+		tb.Fatalf("servertest: socket dir: %v", err)
+	}
+
+	stb.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+
+	socketPath := filepath.Join(socketDir, "headscale.sock")
+
+	socketLn, err := new(net.ListenConfig).Listen(context.Background(), "unix", socketPath)
+	if err != nil {
+		tb.Fatalf("servertest: socket: %v", err)
+	}
+
+	socketServer := &http.Server{
+		Handler:           app.SocketHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go socketServer.Serve(socketLn) //nolint:errcheck // will return on Close
+
+	s.socketServer = socketServer
+	s.SocketPath = socketPath
+	s.socketClient = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socketPath)
+		},
+	}}
+}
+
 // Close shuts down the in-memory HTTP server and listener.
 // The ephemeral GC stops in the [testing.TB.Cleanup] callback registered by
 // [hscontrol.Headscale.StartEphemeralGCForTest].
@@ -522,8 +551,12 @@ func (s *TestServer) Close() {
 	_ = s.httpServer.Shutdown(ctx)
 	s.httpServer.Close()
 	s.ln.Close()
-	s.socketServer.Close()
-	s.socketClient.CloseIdleConnections()
+
+	if s.socketServer != nil {
+		s.socketServer.Close()
+		s.socketClient.CloseIdleConnections()
+	}
+
 	s.App.DrainMapSessions()
 }
 
