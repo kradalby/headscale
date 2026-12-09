@@ -206,11 +206,15 @@ func (p *pbtWorld) connect(id types.NodeID) {
 }
 
 // disconnect closes id's oldest connection, as a map session's end does.
-func (p *pbtWorld) disconnect(id types.NodeID) {
+func (p *pbtWorld) disconnect(id types.NodeID) { p.disconnectAt(id, 0) }
+
+// disconnectAt closes id's i-th connection, oldest first.
+func (p *pbtWorld) disconnectAt(id types.NodeID, i int) {
 	p.t.Helper()
 
-	epoch := p.conns[id][0]
-	p.conns[id] = p.conns[id][1:]
+	epoch := p.conns[id][i]
+	p.conns[id] = slices.Delete(p.conns[id], i, i+1)
+	from := time.Now()
 
 	p.call(func() {
 		err := p.s.Disconnect(id, epoch)
@@ -218,6 +222,10 @@ func (p *pbtWorld) disconnect(id types.NodeID) {
 			p.t.Fatalf("n%d disconnects: %v", id, err)
 		}
 	})
+
+	if len(p.conns[id]) == 0 {
+		p.ended[id] = statemodel.Window{From: from, To: time.Now()}
+	}
 }
 
 // elect advances the election history to the latest commit, reading of
@@ -262,11 +270,14 @@ const (
 	writeRewrite
 	// writeRestate: the DERP map and extra records written as they are.
 	writeRestate
+	// writeEnd: one of a node's connections ends, any of them, its last
+	// taking the node offline.
+	writeEnd
 	numSessionKinds
 )
 
 var sessionKindNames = [numSessionKinds]string{
-	"reconnect", "overlap", "home DERP", "hostname", "disco key", "given name", "expiry", "health", "extra records", "DERP map", "replay", "rewrite", "restate",
+	"reconnect", "overlap", "home DERP", "hostname", "disco key", "given name", "expiry", "health", "extra records", "DERP map", "replay", "rewrite", "restate", "end",
 }
 
 func (k sessionKind) String() string { return sessionKindNames[k] }
@@ -370,7 +381,7 @@ func (p *pbtWorld) count(k sessionKind) { p.made[k.String()]++ }
 // serving routes.
 func (p *pbtWorld) takes(k sessionKind, n *types.Node) bool {
 	switch k {
-	case writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey:
+	case writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey, writeEnd:
 		return len(p.conns[n.ID]) > 0
 	case writeHealth:
 		return n.Online() && len(n.AllApprovedRoutes()) > 0
@@ -465,6 +476,17 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 		}
 
 		return "the prober fails it"
+	case writeEnd:
+		of := len(p.conns[id])
+		p.disconnectAt(id, sw.Value%of)
+
+		if of > 1 {
+			return fmt.Sprintf("connection %d of %d ends", sw.Value%of+1, of)
+		}
+
+		p.w = p.w.Apply(policymodel.SetOnline{ID: id, Online: false})
+
+		return "its last connection ends"
 	case writeReplay:
 		p.mapRequest(n, func(*tailcfg.Hostinfo, *tailcfg.MapRequest) {})
 
@@ -513,7 +535,7 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 
 		did = "the DERP map and extra records restated"
 	case writeReplay, writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey, writeGivenName, writeExpiry, writeHealth,
-		writeExtraRecords, writeDERPMap, numSessionKinds:
+		writeExtraRecords, writeDERPMap, writeEnd, numSessionKinds:
 		nodes := before.ListNodes()
 		if nodes.Len() == 0 {
 			return ""

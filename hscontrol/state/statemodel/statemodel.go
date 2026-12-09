@@ -147,6 +147,29 @@ func Served(l Level, cfg *types.Config, self tailcfg.NodeView, peers []tailcfg.N
 		if d := servedDiff(cfg, snap.DNS(), e, nv, i == 0); d != "" {
 			return fmt.Sprintf("served: n%d: %s", id, d)
 		}
+
+		if d := lastSeenDiff(l, e, i == 0); d != "" {
+			return fmt.Sprintf("served: n%d: %s", id, d)
+		}
+	}
+
+	return ""
+}
+
+// lastSeenDiff holds a peer entry's LastSeen to the ledger of the level's
+// sessions, by DECISIONS.md ("An offline peer shows its disconnect time"):
+// a peer with no session open shows when its last one ended, whatever it
+// sent since and however its key expired. Before any session ended, and
+// while one is open, the contract names no time.
+func lastSeenDiff(l Level, e tailcfg.NodeView, self bool) string {
+	ended, ok := l.Ended(types.NodeID(e.ID())) //nolint:gosec // small
+	if self || !ok {
+		return ""
+	}
+
+	if seen, has := e.LastSeen().GetOk(); !has || !ended.Holds(seen) {
+		return fmt.Sprintf("last seen %v (%t), its last session ended between %s and %s",
+			seen.Format(time.StampMicro), has, ended.From.Format(time.StampMicro), ended.To.Format(time.StampMicro))
 	}
 
 	return ""
@@ -175,11 +198,8 @@ func servedDiff(cfg *types.Config, dns types.DNSView, e tailcfg.NodeView, nv typ
 		return fmt.Sprintf("created %s, the store %s", e.Created(), nv.CreatedAt().UTC())
 	}
 
-	// A peer entry carries a LastSeen only when the render that reached
-	// the client sent it whole — the patch that marks it offline carries
-	// none — and the store's own moves with every further report of it,
-	// so what it holds is only held to be a real time, never the zero
-	// time. An own entry never carries one.
+	// An own entry never carries a LastSeen; a peer's is never the zero
+	// time.
 	if seen := e.LastSeen(); !self && seen.Valid() && seen.Get().IsZero() {
 		return "last seen the zero time"
 	}
