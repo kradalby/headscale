@@ -29,7 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
-	"tailscale.com/envknob"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -226,7 +225,6 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 		t.Skip("a server and real clients per case")
 	}
 
-	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
 	// Each case pins the options it draws on; the switches pin the rest off.
 	t.Setenv(state.TestCapabilitySourcesEnv, "false")
 	t.Setenv(state.TestFilterChunksEnv, "false")

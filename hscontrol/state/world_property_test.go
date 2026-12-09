@@ -8,13 +8,12 @@
 package state
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/netip"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -46,7 +45,7 @@ const worldSteps = 10
 func TestRapidGeneratedWorldsStart(t *testing.T) {
 	t.Parallel()
 
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
@@ -94,6 +93,8 @@ type modelWorld struct {
 }
 
 func newModelWorld(t *rapid.T, start policymodel.World, capSources bool) (*modelWorld, *Snapshot) {
+	RequireAuditClean(t)
+
 	users, nodes := start.Topology.Build()
 
 	w, err := newWorldMode(nodes, users, start.Policy.HuJSON(), types.DNSView{}, pinSources(capSources))
@@ -440,15 +441,13 @@ func readsOf(st policymodel.Step, w policymodel.World) []types.NodeID {
 // inherits nothing; for stamps, the reference, which shares nothing with
 // the world (it sees which set the stamp cell reads).
 func TestRapidWorldMatchesScratchWorld(t *testing.T) {
-	requireAuditClean(t)
-
 	var shapes shapeTally
 
 	audits := watchAudits(t)
 
 	rapid.Check(t, func(t *rapid.T) {
 		// What a failed case logged after its failure is not this case's.
-		audits.take()
+		audits.Take()
 
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
 		apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
@@ -478,7 +477,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
 			}
 
-			if msg := audits.judge(); msg != "" {
+			if msg := audits.Judge(); msg != "" {
 				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
 			}
 
@@ -499,7 +498,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
 				}
 
-				if msg := audits.judge(); msg != "" {
+				if msg := audits.Judge(); msg != "" {
 					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
 				}
 
@@ -550,85 +549,19 @@ func sshString(p *tailcfg.SSHPolicy, err error) string {
 	return string(b)
 }
 
-// auditLines collects, while installed, every line the policy audits log,
-// read as the integration runs read them: any line saying "policy audit",
-// whatever counter it moved, if any.
-type auditLines struct {
-	mu    sync.Mutex
-	lines []auditLine
-}
-
-type auditLine struct {
-	Message string `json:"message"`
-	Error   string `json:"error"`
-}
-
-func (a *auditLines) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("policy audit")) {
-		l := auditLine{Message: string(p)}
-		_ = json.Unmarshal(p, &l)
-
-		a.mu.Lock()
-		a.lines = append(a.lines, l)
-		a.mu.Unlock()
-	}
-
-	return os.Stderr.Write(p)
-}
-
-// requireAuditClean fails t if the policy audit, when on, disagreed with
-// anything served during t.
-func requireAuditClean(t *testing.T) {
+// watchAudits holds t to the policy audit and collects its lines for the
+// rest of t; see [WatchAudits].
+func watchAudits(t *testing.T) *AuditLines {
 	t.Helper()
 
-	failures := PolicyAuditFailures()
+	return WatchAudits(t, func(tb testing.TB, w io.Writer) {
+		tb.Helper()
 
-	t.Cleanup(func() {
-		require.Equal(t, failures, PolicyAuditFailures(), "policy audit failures")
+		was := log.Logger
+		log.Logger = zerolog.New(w)
+
+		tb.Cleanup(func() { log.Logger = was })
 	})
-}
-
-// watchAudits collects the audit lines for the rest of t; nil, collecting
-// nothing, when the policy audit is off.
-func watchAudits(t *testing.T) *auditLines {
-	t.Helper()
-
-	if !PolicyAudit() {
-		return nil
-	}
-
-	a := &auditLines{}
-	was := log.Logger
-	log.Logger = zerolog.New(a)
-
-	t.Cleanup(func() { log.Logger = was })
-
-	return a
-}
-
-// take returns the lines logged since it last returned.
-func (a *auditLines) take() []auditLine {
-	if a == nil {
-		return nil
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	out := a.lines
-	a.lines = nil
-
-	return out
-}
-
-// judge returns the first line logged since the last judge: no audit
-// line is a known false alarm.
-func (a *auditLines) judge() string {
-	for _, l := range a.take() {
-		return fmt.Sprintf("%s: %s", l.Message, l.Error)
-	}
-
-	return ""
 }
 
 // sinceMisses returns a served value that differs between a and c and
@@ -844,7 +777,7 @@ func filtersNameAll(a, c *Snapshot) bool {
 // Since's deltas miss, not what the cells serve. Under the policy audit,
 // no audit may log anything.
 func TestRapidSinceSoundOverAnyPair(t *testing.T) {
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	var shapes shapeTally
 
@@ -853,7 +786,7 @@ func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 
 	rapid.Check(t, func(t *rapid.T) {
 		// What a failed case logged after its failure is not this case's.
-		audits.take()
+		audits.Take()
 
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
 		apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
@@ -897,7 +830,7 @@ func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 				}
 			}
 
-			if msg := audits.judge(); msg != "" {
+			if msg := audits.Judge(); msg != "" {
 				t.Fatalf("capability sources %t: %s", capSources, msg)
 			}
 		}
@@ -1119,7 +1052,7 @@ func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
 // takes an expired router out of its elections.
 func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	prefixes := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("10.0.1.0/24")}
 	ids := []types.NodeID{1, 2, 3}
@@ -1140,7 +1073,7 @@ func TestRapidIndexMatchesScratchAcrossExpiry(t *testing.T) {
 		for id := range types.NodeID(4) {
 			n := worldNode(id+1, alice, fmt.Sprintf("100.64.0.%d", id+1))
 			if id+1 >= 2 && id+1 <= 3 {
-				n.Tags = []string{"tag:via"}
+				n.Tags, n.UserID = []string{"tag:via"}, nil
 			}
 
 			nodes = append(nodes, n)

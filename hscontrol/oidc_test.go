@@ -943,10 +943,10 @@ func TestOIDCPendingCallbackPreservesSSHVerdict(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	src := b.app.state.CreateNodeForTest(user, "oidc-ssh-source")
+	src := b.app.state.CreateRegisteredNodeForTest(user, "oidc-ssh-source")
 	b.app.state.PutNodeInStoreForTest(*src)
 
-	dst := b.app.state.CreateNodeForTest(user, "oidc-ssh-destination")
+	dst := b.app.state.CreateRegisteredNodeForTest(user, "oidc-ssh-destination")
 	b.app.state.PutNodeInStoreForTest(*dst)
 
 	authID := types.MustAuthID()
@@ -1728,7 +1728,7 @@ func TestSSHCheckNeedsConfirmation(t *testing.T) {
 				b.app.state.PutNodeInStoreForTest(*updated)
 			case "tagged":
 				updated := src.Clone()
-				updated.Tags = []string{"tag:changed"}
+				updated.Tags, updated.UserID = []string{"tag:changed"}, nil
 				b.app.state.PutNodeInStoreForTest(*updated)
 			}
 
@@ -2001,7 +2001,7 @@ func TestOIDCRegistrationRejectsOversizedMergedHostinfo(t *testing.T) {
 
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("oidc-report-user")
-	node := app.state.CreateNodeForTest(user, "oidc-report-node")
+	node := app.state.CreateRegisteredNodeForTest(user, "oidc-report-node")
 	node.Hostinfo = &tailcfg.Hostinfo{Hostname: node.Hostname, OSVersion: "v"}
 	encoded, err := json.Marshal(node.Hostinfo)
 	require.NoError(t, err)

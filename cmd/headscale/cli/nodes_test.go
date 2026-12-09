@@ -182,6 +182,11 @@ func fleet(tb testing.TB, f *fixture) {
 			node.LastControlAddress = new(netip.MustParseAddr(n.public))
 		}
 
+		// Tags own a tagged node: it has no user.
+		if len(node.Tags) > 0 {
+			node.UserID, node.User = nil, nil
+		}
+
 		require.NoError(tb, st.DB().DB.Create(&node).Error)
 
 		if n.id == 21 {
@@ -1351,8 +1356,11 @@ func untagged(tb testing.TB, f *fixture, req string) {
 
 	f.changes++
 
+	alice, err := f.srv.State().GetUserByID(3)
+	require.NoError(tb, err)
+
 	n := *nodeOf(tb, f, 13).AsStruct()
-	n.Tags = nil
+	n.Tags, n.UserID, n.User = nil, &alice.ID, alice
 	f.srv.State().PutNodeInStoreForTest(n)
 }
 

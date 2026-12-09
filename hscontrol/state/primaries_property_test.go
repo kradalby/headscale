@@ -426,7 +426,7 @@ func snapshotPrimariesCopy(ns *world) map[netip.Prefix]types.NodeID {
 func TestRapidPrimaryRoutes(t *testing.T) {
 	// Cheap enough to audit every run, and elections are what it checks.
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
-	requireAuditClean(t)
+	RequireAuditClean(t)
 
 	rapid.Check(t, func(rt *rapid.T) {
 		const numNodes = 4

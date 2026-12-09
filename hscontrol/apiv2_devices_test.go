@@ -528,6 +528,11 @@ func seedCaptureRouters(t *testing.T, app *Headscale, c *testcapture.Capture) ma
 		node := app.state.CreateRegisteredNodeForTest(user, alias)
 		node.User = user
 		node.Tags = topo.Tags
+
+		// Tags own a tagged node: it has no user.
+		if len(node.Tags) > 0 {
+			node.UserID = nil
+		}
 		node.Hostinfo = &tailcfg.Hostinfo{Hostname: alias, RoutableIPs: announced}
 
 		// Who may set a router's routes can hang on its owner.

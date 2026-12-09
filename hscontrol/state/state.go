@@ -2435,6 +2435,13 @@ func (s *State) PutNodeInStoreForTest(node types.Node) types.NodeView {
 	return s.world.PutNode(node)
 }
 
+// AllowOutOfDomainForTest lets a test that writes nodes State would refuse
+// on purpose (shared addresses, no owner) commit them; call it before any
+// write. See [nodeDomain].
+func (s *State) AllowOutOfDomainForTest() {
+	s.world.domain = nil
+}
+
 // DeleteNodeFromStoreForTest removes a node from memory without touching the
 // database. Used to force [State.UpdateNodeFromMapRequest] failures in
 // poll-session tests while keeping the DB row intact for later restore.
@@ -2467,12 +2474,31 @@ func (s *State) SkipAddressForTest() error {
 	return err
 }
 
-// CreateRegisteredNodeForTest creates a test node with allocated IPs. This is a convenience wrapper around the database layer.
+// CreateRegisteredNodeForTest creates a test node with addresses from the
+// State's own allocator, so a node registered later never takes one.
 func (s *State) CreateRegisteredNodeForTest(
 	user *types.User,
 	hostname ...string,
 ) *types.Node {
-	return s.db.CreateRegisteredNodeForTest(user, hostname...)
+	node := s.db.CreateNodeForTest(user, hostname...)
+
+	ipv4, ipv6, err := s.ipAlloc.Next()
+	if err != nil {
+		panic(fmt.Sprintf("allocating test node addresses: %v", err))
+	}
+
+	var registered *types.Node
+
+	err = s.db.Write(func(tx *gorm.DB) error {
+		registered, err = hsdb.RegisterNodeForTest(tx, *node, ipv4, ipv6)
+
+		return err
+	})
+	if err != nil {
+		panic(fmt.Sprintf("registering test node: %v", err))
+	}
+
+	return registered
 }
 
 // CreateNodesForTest creates multiple test nodes. This is a convenience wrapper around the database layer.

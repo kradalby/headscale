@@ -710,7 +710,7 @@ func TestAuthenticationFlows(t *testing.T) {
 				// delivery stays async, and the cleanup waits for it.
 				user := app.state.CreateUserForTest("followup-user")
 
-				node := app.state.CreateNodeForTest(user, "followup-success-node")
+				node := app.state.CreateRegisteredNodeForTest(user, "followup-success-node")
 				// [State.HandleNodeFromAuthPath] resolves the node from the
 				// machine key cached when the registration was opened, so on
 				// the real path the node carries the polling session's
@@ -4305,6 +4305,7 @@ func TestHandleNodeFromPreAuthKey_OldUserNil_NoPanic(t *testing.T) {
 	userIDA := userA.ID
 	orphan := types.Node{
 		ID:             99001,
+		IPv4:           new(netip.MustParseAddr("100.64.99.1")),
 		MachineKey:     machineKey.Public(),
 		NodeKey:        orphanNodeKey.Public(),
 		Hostname:       "preauth-orphan",
@@ -4365,6 +4366,7 @@ func TestHandleNodeFromAuthPath_OldUserNil_NoPanic(t *testing.T) {
 	userIDA := userA.ID
 	orphan := types.Node{
 		ID:             99002,
+		IPv4:           new(netip.MustParseAddr("100.64.99.2")),
 		MachineKey:     machineKey.Public(),
 		NodeKey:        orphanNodeKey.Public(),
 		Hostname:       "authpath-orphan",
@@ -4539,7 +4541,7 @@ func TestWaitForFollowupMachineKeyMismatch(t *testing.T) {
 		require.NoError(t, app.state.SetAuthCacheEntry(authID, regEntry))
 
 		user := app.state.CreateUserForTest(hostname + "-user")
-		node := app.state.CreateNodeForTest(user, hostname)
+		node := app.state.CreateRegisteredNodeForTest(user, hostname)
 		node.MachineKey = victimMachineKey.Public()
 		// CreateNodeForTest only sets UserID, but nodeToRegisterResponse reads
 		// the owner, and the owner's identity is exactly what must not leak.
@@ -4618,7 +4620,7 @@ func TestWaitForFollowupMachineKeyMismatch(t *testing.T) {
 		refusedAtOnce(t, url, foreignMachineKey.Public())
 
 		user := app.state.CreateUserForTest("followup-pending-user")
-		node := app.state.CreateNodeForTest(user, "followup-pending")
+		node := app.state.CreateRegisteredNodeForTest(user, "followup-pending")
 		node.MachineKey = victimMachineKey.Public()
 		node.User = user
 		regEntry.FinishAuth(types.AuthVerdict{Node: app.state.PutNodeInStoreForTest(*node)})
@@ -4668,7 +4670,7 @@ func TestFollowupWaitPrefersCompletedAuthOverExpiredContext(t *testing.T) {
 	timeouts, authorized := 0, 0
 
 	user := app.state.CreateUserForTest("followup-race-user")
-	node := app.state.CreateNodeForTest(user, "followup-race-node")
+	node := app.state.CreateRegisteredNodeForTest(user, "followup-race-node")
 	// waitForFollowup fails closed unless the node carries the polling
 	// session's machine key; production sets this via the cached
 	// RegistrationData. CreateNodeForTest picks a random one.
@@ -5439,7 +5441,7 @@ func TestFollowupVerdictReachesEveryReader(t *testing.T) {
 	require.NoError(t, app.state.SetAuthCacheEntry(authID, reg))
 
 	user := app.state.CreateUserForTest("followup-readers-user")
-	node := app.state.CreateNodeForTest(user, "followup-readers-node")
+	node := app.state.CreateRegisteredNodeForTest(user, "followup-readers-node")
 	node.MachineKey = machineKey
 	node.User = user
 	reg.FinishAuth(types.AuthVerdict{Node: app.state.PutNodeInStoreForTest(*node)})
@@ -5525,7 +5527,7 @@ func TestFollowupParksOneRequestPerRegistration(t *testing.T) {
 	before := cacheLen()
 
 	user := app.state.CreateUserForTest("followup-park-user")
-	node := app.state.CreateNodeForTest(user, "followup-park-node")
+	node := app.state.CreateRegisteredNodeForTest(user, "followup-park-node")
 	node.MachineKey = machineKey
 	node.User = user
 	reg.FinishAuth(types.AuthVerdict{Node: app.state.PutNodeInStoreForTest(*node)})

@@ -284,6 +284,7 @@ func NewServerFromConfig(tb testing.TB, cfg types.Config) *TestServer {
 // timeout and starts the server's subsystems and listener.
 func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, realListener bool, connectedSeen func() time.Time) *TestServer {
 	tb.Helper()
+	state.RequireAuditClean(tb)
 
 	ts := &TestServer{
 		memNet:           &memnet.Network{},

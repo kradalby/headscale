@@ -117,15 +117,15 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 
 	owned := putTestNodeInStore(t, app, user, "owned")
 
-	tagged := app.state.CreateNodeForTest(user, "tagged")
-	tagged.Tags = []string{"tag:derp"}
+	tagged := app.state.CreateRegisteredNodeForTest(user, "tagged")
+	tagged.Tags, tagged.UserID = []string{"tag:derp"}, nil
 	app.state.PutNodeInStoreForTest(*tagged)
 
-	ephemeral := app.state.CreateNodeForTest(user, "ephemeral")
+	ephemeral := app.state.CreateRegisteredNodeForTest(user, "ephemeral")
 	ephemeral.Ephemeral = true
 	app.state.PutNodeInStoreForTest(*ephemeral)
 
-	expired := app.state.CreateNodeForTest(user, "expired")
+	expired := app.state.CreateRegisteredNodeForTest(user, "expired")
 	expired.Expiry = new(time.Now().Add(-time.Hour))
 	app.state.PutNodeInStoreForTest(*expired)
 

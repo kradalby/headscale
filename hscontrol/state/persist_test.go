@@ -156,7 +156,11 @@ func TestPersistEmptyApprovedRoutes(t *testing.T) {
 func TestPersistEmptyTags(t *testing.T) {
 	dbPath, s, nodeID := persistTestSetup(t)
 
+	// Tags take the node from its user, as tagging does.
+	var owner *uint
+
 	_, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
+		owner, n.UserID = n.UserID, nil
 		n.Tags = []string{"tag:test"}
 	})
 	require.True(t, ok)
@@ -173,7 +177,7 @@ func TestPersistEmptyTags(t *testing.T) {
 		"tags should hold the seeded value")
 
 	cleared, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
-		n.Tags = nil
+		n.Tags, n.UserID = nil, owner
 	})
 	require.True(t, ok)
 
@@ -6493,6 +6497,7 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 
 	tagged := s.world.PutNode(types.Node{
 		ID: nodeID + 1, Hostname: "tagged", Tags: []string{"tag:server"},
+		IPv4:       new(netip.MustParseAddr("100.64.9.1")),
 		MachineKey: key.NewMachine().Public(), NodeKey: key.NewNode().Public(),
 		AuthKey: &types.Credential{ID: 2, UserID: new(user.ID), User: user.Clone()},
 	})
@@ -6501,6 +6506,7 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 
 	otherNode := s.world.PutNode(types.Node{
 		ID: nodeID + 2, Hostname: "other", UserID: new(other.ID), User: other.Clone(),
+		IPv4:       new(netip.MustParseAddr("100.64.9.2")),
 		MachineKey: key.NewMachine().Public(), NodeKey: key.NewNode().Public(),
 		AuthKey: &types.Credential{ID: 3, UserID: new(other.ID), User: other.Clone()},
 	})

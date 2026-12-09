@@ -112,7 +112,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 		provider.beginConfirmation(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), types.MustAuthID(), true, owner, nil)
 
 		tagged := nodes[0].Clone()
-		tagged.Tags = []string{"tag:changed"}
+		tagged.Tags, tagged.UserID = []string{"tag:changed"}, nil
 		b.app.state.PutNodeInStoreForTest(*tagged)
 
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
