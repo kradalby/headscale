@@ -1,6 +1,8 @@
 package statemodel
 
 import (
+	"time"
+
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -28,7 +30,17 @@ type Level interface {
 	Joined(id types.NodeID) Joined
 	// Elections is the election history the level was driven through.
 	Elections() *policymodel.Elections
+	// Ended is when id's last session ended, as the level ended it: ok
+	// while id has none open and one has ended.
+	Ended(id types.NodeID) (w Window, ok bool)
 }
+
+// Window brackets a write the level made: it committed no earlier than
+// From and no later than To.
+type Window struct{ From, To time.Time }
+
+// Holds reports whether t falls in w.
+func (w Window) Holds(t time.Time) bool { return !t.Before(w.From) && !t.After(w.To) }
 
 // Moment is the moment l is at, as the reference reads it; a level adds
 // what only it knows (routes it left unheld).

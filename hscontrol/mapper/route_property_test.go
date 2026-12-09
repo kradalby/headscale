@@ -65,8 +65,10 @@ type pbtWorld struct {
 	// conns holds each node's connections, oldest first, by epoch; runs
 	// counts the runs of connections begun, and elections is the history
 	// the documented election reads, advanced at every commit.
-	conns     map[types.NodeID][]uint64
-	runs      uint64
+	conns map[types.NodeID][]uint64
+	runs  uint64
+	// ended is when each node's last connection closed.
+	ended     map[types.NodeID]statemodel.Window
 	elections *policymodel.Elections
 	// started is when the last run began, as the State stamped it.
 	started time.Time
@@ -107,6 +109,12 @@ func (p *pbtWorld) State() *state.State                      { return p.s }
 func (p *pbtWorld) Joined(id types.NodeID) statemodel.Joined { return p.reg[id] }
 func (p *pbtWorld) Elections() *policymodel.Elections        { return p.elections }
 
+func (p *pbtWorld) Ended(id types.NodeID) (statemodel.Window, bool) {
+	w, ok := p.ended[id]
+
+	return w, ok && len(p.conns[id]) == 0
+}
+
 func newPBTWorld(t pbtT, w policymodel.World, configure ...func(*types.Config)) *pbtWorld {
 	t.Helper()
 	state.RequireAuditClean(t)
@@ -140,7 +148,7 @@ func newPBTWorld(t pbtT, w policymodel.World, configure ...func(*types.Config)) 
 	})
 
 	p := &pbtWorld{
-		t: t, cfg: cfg, s: s, conns: map[types.NodeID][]uint64{}, elections: policymodel.NewElections(), made: map[string]int{},
+		t: t, cfg: cfg, s: s, conns: map[types.NodeID][]uint64{}, ended: map[types.NodeID]statemodel.Window{}, elections: policymodel.NewElections(), made: map[string]int{},
 		reg: map[types.NodeID]statemodel.Joined{}, regkeys: map[types.NodeID]regKeys{}, derp: map[types.NodeID]tailcfg.DERPRegionID{},
 		alloc: [2]netip.Addr{cfg.Prefixes.V4.Masked().Addr(), cfg.Prefixes.V6.Masked().Addr()},
 	}

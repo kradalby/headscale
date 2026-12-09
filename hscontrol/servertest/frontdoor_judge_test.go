@@ -420,3 +420,10 @@ func (fd *frontDoor) Model() policymodel.World                 { return fd.w }
 func (fd *frontDoor) State() *state.State                      { return fd.srv.State() }
 func (fd *frontDoor) Joined(id types.NodeID) statemodel.Joined { return fd.nodes[id].Joined }
 func (fd *frontDoor) Elections() *policymodel.Elections        { return fd.elections }
+
+func (fd *frontDoor) Ended(id types.NodeID) (statemodel.Window, bool) {
+	w, ok := fd.ended[id]
+	n, has := fd.w.Topology.Node(id)
+
+	return w, ok && has && n.Offline
+}

@@ -99,6 +99,7 @@ const (
 	stepSecond
 	stepSSHCheck
 	stepOIDC
+	stepEnd
 	numSteps
 )
 
@@ -109,7 +110,7 @@ var fdJudges = []string{"stored", "client", "reference", "restart"}
 
 var stepNames = [numSteps]string{
 	"world", "burst", "flap", "poll restart", "client restart", "endpoints", "rename", "logout", "relogin", "server restart",
-	"ownership", "identity", "race", "clock", "records", "second session", "ssh check", "oidc login",
+	"ownership", "identity", "race", "clock", "records", "second session", "ssh check", "oidc login", "end",
 }
 
 // fdNode is a model node's client and how it joined, which a login, a
@@ -179,6 +180,13 @@ type frontDoor struct {
 	w         policymodel.World
 	nodes     map[types.NodeID]*fdNode
 	elections *policymodel.Elections
+	// ended is when each node's last session ended, as far as the front
+	// door can tell: between the settle before the step that took it
+	// offline and the settle after; live is who the model had online at
+	// the last settle, settled when.
+	ended   map[types.NodeID]statemodel.Window
+	live    map[types.NodeID]bool
+	settled time.Time
 	// derp is whether the policy the server holds names a DERP region the
 	// model's document does not ([recordsStep] added it); the next policy
 	// write, which PUTs the model's document, drops it again.
@@ -301,6 +309,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun) {
 		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0,
 		nodes:     map[types.NodeID]*fdNode{},
 		elections: policymodel.NewElections(),
+		ended:     map[types.NodeID]statemodel.Window{},
+		live:      map[types.NodeID]bool{},
 		unheld:    map[netip.Prefix]bool{},
 		keys:      map[types.NodeID]fdKeys{},
 		stacks:    make([]byte, 1<<20),
@@ -360,7 +370,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun) {
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
 
-		kind := rapid.IntRange(0, 32).Draw(rt, "kind")
+		kind := rapid.IntRange(0, 33).Draw(rt, "kind")
 
 		switch {
 		case kind < 6:
@@ -399,6 +409,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun) {
 			fd.sshCheckStep(at)
 		case kind == 32:
 			fd.oidcStep(at)
+		case kind == 33:
+			fd.endStep(at)
 		}
 
 		fd.settle(at)
@@ -652,12 +664,14 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 }
 
 // setOnline brings e's client on or off its map session as the edit says:
-// a connect through its client, a disconnect only a patient case makes,
-// which a case running the small ephemeral clock leaves out of an
-// ephemeral node rather than have the collector delete it under the
+// a connect through its client, or a disconnect. Only a patient case
+// disconnects a node whose key is live; an expired key's session ends
+// without the grace. A case running the small ephemeral clock disconnects
+// no ephemeral node, rather than have the collector delete it under the
 // model's back.
 func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) {
 	nd := fd.nodes[e.ID]
+	n, _ := fd.w.Topology.Node(e.ID)
 
 	switch {
 	case nd.loggedOut && e.Online:
@@ -667,7 +681,7 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 	case e.Online:
 		fd.connect(at, e.ID)
 		fd.made(kind, "connect")
-	case !fd.patient:
+	case !fd.patient && !n.Expired:
 		fd.made(kind, "left out (a case that does not wait out the reconnect grace)")
 
 		return
@@ -1516,6 +1530,22 @@ func (fd *frontDoor) pick(label string, ok func(policymodel.Node, *fdNode) bool)
 	}
 
 	return can[rapid.IntRange(0, len(can)-1).Draw(fd.t, label)], true
+}
+
+// endStep ends a polling node's session for good: an expired key's, which
+// ends without the reconnect grace, or in a patient case any.
+func (fd *frontDoor) endStep(at string) {
+	n, ok := fd.pick("ended", func(n policymodel.Node, nd *fdNode) bool {
+		return !n.Offline && nd.tc.Polling() && len(nd.extras) == 0 && (n.Expired || fd.patient) && (!nd.Ephemeral || !fd.clock)
+	})
+	if !ok {
+		fd.run.tally.steps[stepNames[stepEnd]+" (no node)"]++
+
+		return
+	}
+
+	fd.run.tally.steps[stepNames[stepEnd]]++
+	fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: false})
 }
 
 // weather moves a polling client's session as networks and tailscaled
@@ -3786,9 +3816,26 @@ func (fd *frontDoor) elect() {
 // server stored, who polls, and what each polling client holds.
 func (fd *frontDoor) settle(at string) {
 	fd.quiet(at)
+	fd.ledger()
 	fd.elect()
 	fd.requireStored(at)
 	fd.judgeClients(at)
+}
+
+// ledger notes the sessions the step just settled ended: a node the model
+// took offline since the last settle.
+func (fd *frontDoor) ledger() {
+	now := time.Now()
+
+	for _, n := range fd.w.Topology.Nodes {
+		if n.Offline && fd.live[n.ID] {
+			fd.ended[n.ID] = statemodel.Window{From: fd.settled, To: now}
+		}
+
+		fd.live[n.ID] = !n.Offline
+	}
+
+	fd.settled = now
 }
 
 // caseTB is the outer test as one rapid case uses it: what the case
