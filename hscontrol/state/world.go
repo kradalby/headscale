@@ -2154,9 +2154,9 @@ func (w *world) expireNodes(lastCheck time.Time) bool {
 			continue
 		}
 
-		// Why check After(lastCheck): We only want to handle nodes that
-		// expired since the last check to avoid duplicate work.
-		if !node.IsExpired() || !node.Expiry().Get().After(lastCheck) {
+		// Only keys that expired since the last check: one expiring at
+		// lastCheck itself had not expired at that check.
+		if !node.IsExpired() || node.Expiry().Get().Before(lastCheck) {
 			continue
 		}
 
@@ -2171,7 +2171,7 @@ func (w *world) expireNodes(lastCheck time.Time) bool {
 	// not stored. The key may have been restored since the snapshot was
 	// read; such a node is left as it is.
 	return w.UpdateNodesIf(nodeUpdates, func(n *types.Node) bool {
-		return n.IsExpired() && n.Expiry.After(lastCheck)
+		return n.IsExpired() && !n.Expiry.Before(lastCheck)
 	})
 }
 
