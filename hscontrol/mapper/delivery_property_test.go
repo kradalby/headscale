@@ -1721,6 +1721,7 @@ func enforced(nm *netmap.NetworkMap) string {
 		if c.LastSeen != nil {
 			c.LastSeen = new(time.Time{})
 		}
+
 		maps.DeleteFunc(c.CapMap, func(k nodecap.Cap, _ []tailcfg.RawMessage) bool {
 			return strings.HasPrefix(string(k), policymodel.StampPrefix)
 		})
