@@ -82,6 +82,13 @@ A rewrite that parses to the policy in force (comments, whitespace, key
 order) is kept as written (GET, ETag), keeps SSH check approvals and wakes
 no one, as on main.
 
+### App values sent compact
+
+A grant's `app` values reach clients without the author's spacing:
+`{"role": "ops"}` is sent as `{"role":"ops"}`. Filter chunks are named by
+these bytes, so respacing a policy would otherwise rename them. Main sends
+values as written.
+
 ### Empty tags use live inventory
 
 Policy tests resolve selectors to node addresses, so assertions on a declared

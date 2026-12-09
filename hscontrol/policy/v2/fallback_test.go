@@ -287,7 +287,7 @@ func TestCapFormWorkedExamples(t *testing.T) {
 				capRule(tcp(443), []int{6}, src(capMember)),
 				{SrcIPs: engSrcIPs, CapGrant: []tailcfg.CapGrant{{
 					Dsts:   []netip.Prefix{netip.MustParsePrefix("100.64.0.10/32"), netip.MustParsePrefix("fd7a:115c:a1e0::a/128")},
-					CapMap: tailcfg.PeerCapMap{capAppAdmin: {`{"role": "ops"}`}},
+					CapMap: tailcfg.PeerCapMap{capAppAdmin: {`{"role":"ops"}`}},
 				}}},
 			},
 		},

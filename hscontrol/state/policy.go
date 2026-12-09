@@ -482,13 +482,13 @@ func sameText(a, b []byte) bool {
 
 // sameMeaning reports whether a and b parse to the same policy, nil being
 // none kept: comments, whitespace and the order of an object's keys change
-// no policy, as on main. Texts that do not parse compare as text.
+// no policy, as on main. Texts that do not parse compare without comments
+// and whitespace.
 func sameMeaning(a, b []byte) bool {
 	if (a == nil) != (b == nil) {
 		return false
 	}
 
-	// Standard first: an app value keeps its spacing when parsed.
 	sa, sb := standardText(a), standardText(b)
 
 	pa, erra := policyv2.ParsePolicy(sa)
