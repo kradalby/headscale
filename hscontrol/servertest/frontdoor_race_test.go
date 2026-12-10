@@ -340,6 +340,13 @@ func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused
 	var diffs []string
 
 	for _, o := range orders {
+		// The quiet after the race ran the sweep on the model before it;
+		// the order, drawn from that world, runs it too.
+		if fd.sched != nil {
+			o.w.Now = fd.w.Now
+			o.w = o.w.Apply(policymodel.Sweep{})
+		}
+
 		// A refusal must be one the order gives. A success it refuses is
 		// a write whose effect the other made first: idempotent, and no
 		// contract yet says which it answers (PBT.md, Gaps).
