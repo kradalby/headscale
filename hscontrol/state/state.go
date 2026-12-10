@@ -1266,6 +1266,8 @@ func (s *State) forgetDurable(id types.NodeID) {
 }
 
 // DeleteNode permanently removes a node and cleans up associated resources.
+// Of concurrent deletes of one node, one that finds the row already gone
+// returns [ErrNodeNotInNodeStore].
 func (s *State) DeleteNode(node types.NodeView) error {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
@@ -1294,9 +1296,13 @@ func (s *State) deleteNode(node types.NodeView) error {
 	s.world.DeleteNode(node.ID())
 	s.forgetDurable(node.ID())
 
-	if outcome == deleteDroppedRow {
-		s.finishNodeDeletion(fresh)
+	// The delete that dropped the row answers for it; this one found the
+	// node gone, as a later delete would.
+	if outcome == deleteAlreadyGone {
+		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
 	}
+
+	s.finishNodeDeletion(fresh)
 
 	return nil
 }

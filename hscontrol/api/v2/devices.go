@@ -287,6 +287,12 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		err = b.State.DeleteNode(node)
+
+		// Another delete removed it after the lookup.
+		if errors.Is(err, state.ErrNodeNotInNodeStore) {
+			return nil, huma.Error404NotFound("no manageable device matching this ID found")
+		}
+
 		if err != nil {
 			return nil, mapError("deleting device", err)
 		}

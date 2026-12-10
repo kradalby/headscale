@@ -135,6 +135,12 @@ tag with no nodes differ from Tailscale in six guarded cases
 (`TestACLAssertionsForAnUnusedTag`). Revisit if tests should see declared
 identities absent from inventory.
 
+### The losing delete answers 404
+
+Of two concurrent deletes of one node, the one that finds the row gone
+answers 404, as a later delete does; it still removes the node from memory.
+Main answers it with success. Upstream: juanfont/headscale#3842.
+
 ### A stale logout answers its key expired
 
 A logout naming a node key that another registration replaced, or whose node
