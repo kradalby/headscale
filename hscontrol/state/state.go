@@ -1182,6 +1182,12 @@ func (s *State) persistNodeLocked(node types.NodeView) (types.NodeView, error) {
 
 	nodePtr := fresh.AsStruct()
 
+	// OfflineSince is runtime-only: an offline row keeps what peers render,
+	// so a restart reloads the disconnect time, not a later contact.
+	if since, ok := nodePtr.PeerLastSeen(); ok && !nodePtr.Online() {
+		nodePtr.LastSeen = &since
+	}
+
 	// Explicitly select all node columns so GORM includes nil/zero-value
 	// fields (e.g. UserID=nil when converting a user-owned node to tagged).
 	// Include the current expiry so a later successful write heals a failed expiry write.
