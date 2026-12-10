@@ -381,14 +381,15 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 				floors := map[string]int{
 					"coalesced": reach.coalesced, "endedPast": reach.endedPast,
 					"endedMidRouting": reach.endedMidRouting, "second sessions": reach.events["second session"],
-					"same-render kept": reach.sameRenderKept,
 				}
 
-				// Render-log wakes and retried failures come from few
-				// schedules, so a run of the default length can meet
-				// none; deep runs alone are asked for them.
+				// Render-log wakes, retried failures and sessions only the
+				// same-render cutoff kept come from few schedules, so a run
+				// of the default length can meet none; deep runs alone are
+				// asked for them.
 				if rapidChecks() >= 1000 {
 					floors["render-log wakes"], floors["retried"] = reach.logWoke+reach.endWoke, reach.retried
+					floors["same-render kept"] = reach.sameRenderKept
 				}
 
 				for name, n := range floors {
