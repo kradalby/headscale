@@ -1792,6 +1792,15 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 		expired.View().SameRender(swept.View()),
 		"an applied expiry renders anew",
 	)
+
+	// Peers see an expired node online while it polls.
+	polling := swept
+	polling.ActiveSessions = 1
+	assert.False(
+		t,
+		swept.View().SameRender(polling.View()),
+		"an expired node's session renders anew",
+	)
 }
 
 func TestValidateHostinfo(t *testing.T) {
