@@ -146,6 +146,10 @@ func (fd *frontDoor) sweep() bool {
 		return false
 	}
 
+	// The sweep commits: the history reads the commit before it, or a
+	// route the sweep strands falls back to an older holder.
+	fd.elect()
+
 	time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
 
 	var expired bool
