@@ -326,13 +326,15 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	tb.ctx = ctx
 	tb.Cleanup(cancel)
 
+	opts := policymodel.DrawOptions(rt)
+
 	fd := &frontDoor{
 		t: rt, tb: tb, run: run,
-		capSources: rapid.Bool().Draw(rt, "capability-sources"),
-		chunks:     rapid.Bool().Draw(rt, "filter-chunks"),
+		capSources: opts.CapabilitySources,
+		chunks:     opts.FilterChunks,
 		v2:         rapid.Bool().Draw(rt, "v2-api"),
 		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
-		magicDNS:   rapid.Bool().Draw(rt, "magic-dns"),
+		magicDNS:   opts.MagicDNS,
 		// The ephemeral inactivity clock, drawn short in a third of the
 		// cases in a bubble, whose clock waits it out for free, is what
 		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
@@ -356,7 +358,13 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		return
 	}
 
-	opts := []ServerOption{WithEphemeralTimeout(time.Hour), WithBatchDelay(20 * time.Millisecond)}
+	// Outside the bubble the batch delay is waited out on the wall clock.
+	delay := opts.BatchDelay
+	if oidc {
+		delay = 20 * time.Millisecond
+	}
+
+	srvOpts := []ServerOption{WithEphemeralTimeout(time.Hour), WithBatchDelay(delay)}
 
 	fd.idp, fd.oidcUsers = nil, map[string]uint{}
 
@@ -364,14 +372,14 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.idp = NewMockIDP()
 		tb.Cleanup(fd.idp.Close)
 
-		opts = append(opts, WithOIDC(fd.idp))
+		srvOpts = append(srvOpts, WithOIDC(fd.idp))
 	} else {
 		fd.sched = policymodel.NewSchedule(rt)
 		tb.Cleanup(util.SetYield(fd.sched.Yield))
 
 		// Every database statement is a point of the schedule, as every
 		// read of the world is.
-		opts = append(opts, ForSynctest(), OnBoot(func(tb testing.TB, s *state.State) {
+		srvOpts = append(srvOpts, ForSynctest(), OnBoot(func(tb testing.TB, s *state.State) {
 			tb.Helper()
 
 			err := statemodel.Points(s, func(point string) error {
@@ -386,22 +394,22 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	}
 
 	if fd.clock {
-		opts[0] = WithEphemeralTimeout(fdClock)
+		srvOpts[0] = WithEphemeralTimeout(fdClock)
 	}
 
 	if fd.capSources {
-		opts = append(opts, WithCapabilitySources())
+		srvOpts = append(srvOpts, WithCapabilitySources())
 	}
 
 	if fd.chunks {
-		opts = append(opts, WithFilterChunks())
+		srvOpts = append(srvOpts, WithFilterChunks())
 	}
 
 	if fd.magicDNS {
-		opts = append(opts, WithMagicDNS("frontdoor.example"))
+		srvOpts = append(srvOpts, WithMagicDNS("frontdoor.example"))
 	}
 
-	fd.srv = NewServer(tb, opts...)
+	fd.srv = NewServer(tb, srvOpts...)
 	fd.http = &http.Client{Transport: &http.Transport{DialContext: fd.srv.MemNet().Dial, DisableKeepAlives: true}}
 
 	key, _, err := fd.srv.State().CreateAPIKey(nil)
