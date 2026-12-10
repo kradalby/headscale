@@ -118,3 +118,5 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - `apiCreates` narrowing in `Steps` (4268e4390) | the front door's identity step sends refused names; `Steps` levels never do | refused edits apply as no-ops, levels judge the refusal
 - stale replay is logout only | map request, register, SetDNS from an old persist not drawn | more stale racers
 - v2 500 on a delete mid-write (main only) | the front door does not run on main | overlay
+- planted: `LogoutNode` without its node-key check survives 1000 front-door checks (unit tests catch it) | reach: a stale logout × key login pair whose lookup lands before the login is rare | weight races by pairs, not shapes; deeper steps in the soak
+- planted: v1 expire answering 2xx for a node gone survives | the race judges refusals only (see the 2xx gap above) | same decision
