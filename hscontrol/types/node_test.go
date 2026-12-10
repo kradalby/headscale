@@ -1773,14 +1773,14 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 		"OfflineSince renders as the LastSeen it holds",
 	)
 
-	// An expired node renders from the clock, so no two records are the same.
-	// TODO(kradalby): overwake/expired-writes
+	// A write leaving an expired node's render alone tells no viewer: an
+	// offline peer keeps showing its disconnect time (DECISIONS.md).
 	expired := *base
 	expired.Expiry = new(time.Now().Add(-time.Minute))
-	assert.False(
+	assert.True(
 		t,
 		expired.View().SameRender(expired.View()),
-		"an expired node always renders anew",
+		"an expired node renders the same until written",
 	)
 }
 
