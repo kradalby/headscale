@@ -3515,7 +3515,7 @@ func (fd *frontDoor) restart(at string) {
 	for _, id := range slices.Sorted(maps.Keys(held)) {
 		nd := fd.nodes[id]
 		if !nd.tc.Polling() {
-			fd.t.Fatalf("%s: n%d does not poll the restarted server", at, id)
+			fd.t.Fatalf("%s: n%d does not poll the restarted server: %v", at, id, nd.tc.PollErr())
 		}
 
 		if now := durable(nd.tc.Netmap()); now != held[id] && fd.run.slice.Judges("restart") {
