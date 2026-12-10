@@ -461,7 +461,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		case kind == 33:
 			fd.endStep(at)
 		case kind == 34:
-			fd.passStep(at)
+			fd.passStep()
 		}
 
 		fd.settle(at)
@@ -812,54 +812,7 @@ func (fd *frontDoor) edit(
 	case policymodel.AddUser:
 		fd.addUser(e.User)
 	case policymodel.DeleteUser:
-		fd.mustAPI(at, http.MethodDelete, fmt.Sprintf("/api/v1/user/%d", e.ID), nil, nil)
-		fd.made(kind, "API")
-		fd.apply(e)
-
-		// The user's own pre-auth keys went with it: a node it tagged away
-		// can no longer present one. Tagged keys it made stay, their tags'.
-		var keys struct {
-			PreAuthKeys []struct {
-				ID string `json:"id"`
-			} `json:"preAuthKeys"`
-		}
-
-		fd.mustAPI(at, http.MethodGet, "/api/v1/preauthkey", nil, &keys)
-
-		for _, id := range slices.Sorted(maps.Keys(fd.nodes)) {
-			nd := fd.nodes[id]
-			if nd.KeyUser != e.ID || nd.keyID == "" {
-				continue
-			}
-
-			listed := slices.ContainsFunc(keys.PreAuthKeys, func(k struct {
-				ID string `json:"id"`
-			},
-			) bool {
-				return k.ID == nd.keyID
-			})
-
-			switch {
-			case nd.Tagged && !listed:
-				fd.t.Fatalf(
-					"%s: u%d is deleted, and the tagged key n%d registered with is gone with it",
-					at,
-					e.ID,
-					id,
-				)
-			case !nd.Tagged && listed:
-				fd.t.Fatalf(
-					"%s: u%d is deleted, and its own key n%d registered with is still listed",
-					at,
-					e.ID,
-					id,
-				)
-			case !nd.Tagged:
-				nd.Key = ""
-			}
-
-			fd.made("DeleteUser", "its keys checked")
-		}
+		fd.deleteUser(at, kind, e)
 	case policymodel.RenameUser:
 		fd.renameUser(at, e)
 	case policymodel.SetEmail:
@@ -869,6 +822,7 @@ func (fd *frontDoor) edit(
 	default:
 		// A policy edit: the whole document, as an admin writes it.
 		fd.model()
+
 		next := fd.w.Apply(e)
 		if !bytes.Equal(next.Policy.HuJSON(), fd.w.Policy.HuJSON()) {
 			fd.setPolicy(next.Policy)
@@ -876,6 +830,59 @@ func (fd *frontDoor) edit(
 
 		fd.made("policy", "API")
 		fd.w = next
+	}
+}
+
+// deleteUser deletes e's user through the API, and holds the nodes that
+// registered with its keys to what the deletion leaves of them.
+func (fd *frontDoor) deleteUser(at, kind string, e policymodel.DeleteUser) {
+	fd.mustAPI(at, http.MethodDelete, fmt.Sprintf("/api/v1/user/%d", e.ID), nil, nil)
+	fd.made(kind, "API")
+	fd.apply(e)
+
+	// The user's own pre-auth keys went with it: a node it tagged away
+	// can no longer present one. Tagged keys it made stay, their tags'.
+	var keys struct {
+		PreAuthKeys []struct {
+			ID string `json:"id"`
+		} `json:"preAuthKeys"`
+	}
+
+	fd.mustAPI(at, http.MethodGet, "/api/v1/preauthkey", nil, &keys)
+
+	for _, id := range slices.Sorted(maps.Keys(fd.nodes)) {
+		nd := fd.nodes[id]
+		if nd.KeyUser != e.ID || nd.keyID == "" {
+			continue
+		}
+
+		listed := slices.ContainsFunc(keys.PreAuthKeys, func(k struct {
+			ID string `json:"id"`
+		},
+		) bool {
+			return k.ID == nd.keyID
+		})
+
+		switch {
+		case nd.Tagged && !listed:
+			fd.t.Fatalf(
+				"%s: u%d is deleted, and the tagged key n%d registered with is gone with it",
+				at,
+				e.ID,
+				id,
+			)
+		case !nd.Tagged && listed:
+			fd.t.Fatalf(
+				"%s: u%d is deleted, and its own key n%d registered with is still listed",
+				at,
+				e.ID,
+				id,
+			)
+		case !nd.Tagged:
+			nd.Key = ""
+		}
+
+		fd.made("DeleteUser", "its keys checked")
 	}
 }
 
@@ -2078,7 +2085,7 @@ func (fd *frontDoor) clockStep(at string) {
 // fires as it would. The collector is looked at each second, so a
 // deletion inside the pass is judged by when it happened, not by when
 // the pass ended.
-func (fd *frontDoor) passStep(at string) {
+func (fd *frontDoor) passStep() {
 	if fd.sched == nil {
 		fd.run.tally.steps[stepNames[stepPass]+" (no bubble)"]++
 
@@ -2903,23 +2910,6 @@ func (fd *frontDoor) secondClient(n policymodel.Node) *TestClient {
 	fd.run.tally.steps[stepNames[stepSecond]+": a second stream"]++
 
 	return tc
-}
-
-// endpointCommit has the node's client report new endpoints, as the
-// endpoints step does: a write through the map request path, so a commit
-// every one of the node's live sessions must see.
-func (fd *frontDoor) endpointCommit(at string, nd *fdNode) {
-	eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
-
-	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-	defer cancel()
-
-	nd.tc.Direct().SetEndpoints(eps)
-
-	err := nd.tc.Direct().SendUpdate(ctx)
-	if err != nil {
-		fd.t.Fatalf("%s: %s reports endpoints: %v", at, nd.tc.Name, err)
-	}
 }
 
 // rename has an admin rename a node, as `headscale nodes set <node> --name <name>` does.
