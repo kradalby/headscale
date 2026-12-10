@@ -206,6 +206,15 @@ not: fix that clause's restatement, never the judge.
 - Draw a script's chance before the lists a shrink can shorten: a shift
   there can switch on a script that fails a property alone, which the
   shrinker then cannot take out.
+- Reach comes from the draws, not from scripts. Each case draws a swarm
+  (`swarm.go`): every feature as usual, often or rarely, so that rare
+  combinations reach a share of whole runs; the steps drawn from a world
+  keep its swarm. A rule may reuse an atom an earlier rule names (its
+  sources, destinations, a via tag, capabilities, or be a copy with one part
+  changed), and a node mostly routes what the policy routes to, often as a
+  router for one rule or the standby of an earlier one.
+- A gated draw is false when shrunk, and the plain case when false; a list
+  comes right after its chance. Otherwise the shrinker cannot take it out.
 - A coverage floor must sit far below what any seed draws, or apply to deep
   runs only. A floor that one seed in a thousand misses is a red CI build.
 - A new shape is finished when a seeded bug that needs it makes a property
