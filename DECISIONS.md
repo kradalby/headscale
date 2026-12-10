@@ -48,6 +48,8 @@ A peer that contacts the server without going online (re-register, lite map
 request) wakes no viewer and keeps the disconnect time as `LastSeen` in every
 map. Main shows the contact time in full maps only. API and CLI match main.
 A node offline since its key expired still sends peers its disconnect time.
+An offline node's row stores the disconnect time, so it survives a restart;
+after one, API and CLI show it where main shows the contact time.
 
 ### HA elections follow the expiry sweep
 
