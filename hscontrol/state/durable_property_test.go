@@ -314,14 +314,17 @@ type dbResult struct {
 	err           error
 }
 
-// class is what an answered op says of its write: in (it took effect),
-// out (refused with no fault: it changed nothing), or either.
+// class is what an answered op says of its write: in (it answered
+// success, so it took effect, fault or not), out (refused with no fault:
+// it changed nothing), or either.
 func (r dbResult) class() int {
 	switch {
-	case !r.done || r.faulted:
+	case !r.done:
 		return classEither
 	case r.err == nil:
 		return classIn
+	case r.faulted:
+		return classEither
 	default:
 		return classOut
 	}
