@@ -41,6 +41,8 @@ declare -A DEPTH=([mapper]=2000 [v2]=5000 [state]=5000 [servertest]=1000)
 declare -A CHECKS=(
 	[TestRapidDeliveryConvergesThroughTheClient]=1000 [TestRapidDeliveryConcurrentReportsToSameNode]=500
 	[TestRapidDeliveryPolicyFileReplacementHistory]=1000
+	# A database file, crash copies and restarts per case.
+	[TestRapidDurableStateFollowsAcknowledgedHistory]=1000
 	[TestRapidChunkDeltaConverges]=50000 [TestRapidChunkEncodingRoundTrips]=50000
 	[TestRapidMatcherRouteRangesMatchPrefixes]=50000 [TestRapidBuildPeerMapMatchesPrefixReference]=50000
 )

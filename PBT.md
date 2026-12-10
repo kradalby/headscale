@@ -89,22 +89,26 @@ Each `main` commit that fixes a bug with a test:
 
 One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 
-- missing lock (GC without ownersMu survives every property) | the witness sees order, not absence; no level interleaves the GC with a user delete or tag write | scheduler points in both, WP7
+- missing lock (GC without ownersMu survives every property) | the witness sees order, not absence; no level interleaves the GC with a user delete or tag write | GC and tag writes in the DB level
 - network I/O under the graph lock or a leaf lock | the witness hooks database statements only | hook the HTTP clients
 - witness unjudged in db, graph, api, cli test binaries | `RunAudited` lives in state, which db and graph cannot import | a judge in lockorder
 - inactivity timeout counts from session end; docs say offline, grace later; base too | collector oracle bounds from session end | decision
 - collector armed at half the timeout on session end survives a deep run | reach: an ephemeral node left sessionless before a pass is rare | weight lifecycle draws
 - collector that never deletes survives | the collector oracle bounds early deletion only; a must-go bound needs every re-arm (session end, key registration, restart) observed | open
-- DB boundary points | synctest cannot idle past a goroutine held under a lock; needs a stack-read idle | WP7
-- race step unscheduled | no DB points yet, so scheduling would cut its interleavings | WP7
+- race step unscheduled | the front door has no DB points (`statemodel.Points`) | wire them, WP8
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
 - restart shows an offline peer's last contact, not its disconnect time (OfflineSince unpersisted), base too | found: front-door restart + ledger, long cases | fix needs a column
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
 - outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
 - expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
-- policy stored before install; failed DB refresh | DB level: faults, crash images | WP7
 - torn list reads; stale logout reply; status codes | front-door readers, refusal oracle | WP8
 - served config fails validation | config round trip | WP9
 - via union starved | atom reuse, swarm weights | WP10
 - time in mapper and front door | the renders read the wall clock | open
 - write to an expired node wakes viewers | violates the `DECISIONS.md` LastSeen entry | open
+- DB level: one backend | SQLite only; PostgreSQL (postgrestest) is real TCP, no crash copy | draw it outside the bubble
+- DB level: no sessions or clock | a crash with a key due or a session live never happens | sessions and deadlines in its alphabet
+- DB level: refusals unjudged | a refused write must change nothing, not be the right refusal | refusal oracle, WP8
+- planted: no `userUpdateMu` in `writeUser` survives 1000 checks | reach: a user write's refresh must fail after its commit while a contending delete commits in between; per-op faults and `policymodel.Contending` reach each part, rarely all | open
+- contention drawn by the DB level only | `policymodel.Contending` is in no other level's alphabet | draw it where a level judges what each write answered
+- Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen once in a DB-level run | the crash kills the process, so no seed | reproduce; report to Go
