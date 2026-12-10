@@ -357,6 +357,9 @@ type Ref struct {
 	// elections is the history elections read, if any (see
 	// [Ref.WithElections]).
 	elections *Elections
+	// tally, when set, counts the inputs the reference reads (see
+	// [buckets]).
+	tally buckets
 }
 
 // Contested is a clause of the reference that headscale is seen to
@@ -399,7 +402,7 @@ func (c Contested) String() string {
 // Without returns r with the contested clauses c left out.
 func (r *Ref) Without(c Contested) *Ref {
 	out := newRef(r.doc, r.users, r.nodes, c)
-	out.elections = r.elections
+	out.elections, out.tally = r.elections, r.tally
 
 	return out
 }

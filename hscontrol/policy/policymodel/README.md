@@ -217,5 +217,9 @@ not: fix that clause's restatement, never the judge.
   comes right after its chance. Otherwise the shrinker cannot take it out.
 - A coverage floor must sit far below what any seed draws, or apply to deep
   runs only. A floor that one seed in a thousand misses is a red CI build.
+- `TestBoundaryBuckets` counts the inputs the reference reads (routers per
+  route, via tags per election) as none, one or many, and fails on one met
+  in under a hundred worlds: a starved multiplicity, whichever feature
+  would make it.
 - A new shape is finished when a seeded bug that needs it makes a property
   fail.
