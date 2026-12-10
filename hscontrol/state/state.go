@@ -2299,8 +2299,9 @@ type HealthVerdict struct {
 // BatchSetNodeHealth applies a set of health updates atomically: the
 // election runs once after every flag has been flipped, so observers
 // never see an intermediate snapshot. Returns true when the
-// global or via-scoped primary assignment differs from before the batch. Map value
-// true = healthy; false = unhealthy (gated as in [State.SetNodeHealth]).
+// global or via-scoped primary assignment differs from before the batch.
+// Unhealthy verdicts are gated as in [State.SetNodeHealth], and any verdict
+// is dropped when its node has started another session.
 //
 // Per-call publication would let a writer applying two flips
 // back-to-back elect a node that the next snapshot demotes,
@@ -2319,8 +2320,8 @@ func (s *State) BatchSetNodeHealth(updates map[types.NodeID]HealthVerdict) bool 
 	// for the candidacy and race checks under the writer.
 	fns := make(map[types.NodeID]UpdateNodeFunc, len(updates))
 
-	for id, healthy := range updates {
-		if nv, ok := snap.GetNode(id); ok && nv.Unhealthy() == !healthy {
+	for id, v := range updates {
+		if nv, ok := snap.GetNode(id); ok && nv.Unhealthy() == !v.Healthy {
 			haHealthUpdates.WithLabelValues("unchanged").Inc()
 
 			continue
