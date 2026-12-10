@@ -509,11 +509,7 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 
 	before := p.s.Snapshot()
 
-	var (
-		did string
-		// expired is whether the node written, if any, had expired.
-		expired bool
-	)
+	var did string
 
 	switch sw.Kind {
 	case writeRewrite:
@@ -542,7 +538,6 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 		}
 
 		n := nodes.At(sw.Who % nodes.Len()).AsStruct()
-		expired = n.IsExpired()
 		did = fmt.Sprintf("n%d: %s", n.ID, p.sessionAt(n, sw))
 	}
 
@@ -551,14 +546,8 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 		return did
 	}
 
-	// TODO(kradalby): overwake/expired-writes: every write to an expired
-	// node wakes its viewers (see [types.NodeView.SameRender]), against
-	// DECISIONS.md's "An offline peer shows its disconnect time"; counted,
-	// not judged, until the expiry sweep marks what it rendered.
 	all, wake := Route(before, after, after.Since(before))
-	if expired {
-		p.made["replay of an expired node, wakes unjudged"]++
-	} else if all || len(wake) > 0 {
+	if all || len(wake) > 0 {
 		p.t.Fatalf("%s woke viewers (all=%t, %v), changing nothing", did, all, slices.Sorted(maps.Keys(wake)))
 	}
 
