@@ -101,24 +101,18 @@ type modelWorld struct {
 func newModelWorld(
 	t *rapid.T,
 	start policymodel.World,
-	capSources bool,
+	o worldOptions,
 ) (*modelWorld, *Snapshot) {
 	RequireAuditClean(t)
 
 	users, nodes := start.Topology.Build()
 
-	w, err := newWorldMode(
-		nodes,
-		users,
-		start.Policy.HuJSON(),
-		types.DNSView{},
-		pinSources(capSources),
-	)
+	w, err := newWorldMode(nodes, users, start.Policy.HuJSON(), types.DNSView{}, o)
 	if err != nil {
 		t.Fatalf("the start's policy is refused: %v", err)
 	}
 
-	return &modelWorld{w: w, capSources: capSources}, w.snapshot()
+	return &modelWorld{w: w, capSources: o.capSources}, w.snapshot()
 }
 
 // commit writes next, which change describes, and returns the snapshot
@@ -194,16 +188,10 @@ func (m *modelWorld) commit(
 }
 
 // scratchOf is a world built from nothing for w, in the mode given.
-func scratchOf(t *rapid.T, w policymodel.World, capSources bool) *Snapshot {
+func scratchOf(t *rapid.T, w policymodel.World, o worldOptions) *Snapshot {
 	users, nodes := w.Topology.Build()
 
-	sw, err := newWorldMode(
-		nodes,
-		users,
-		w.Policy.HuJSON(),
-		types.DNSView{},
-		pinSources(capSources),
-	)
+	sw, err := newWorldMode(nodes, users, w.Policy.HuJSON(), types.DNSView{}, o)
 	if err != nil {
 		t.Fatalf("the policy is refused from scratch: %v", err)
 	}
@@ -371,11 +359,16 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 				Draw(t, "scenario")
 			apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).
 				Draw(t, "written apart")
-			capSources := rapid.Bool().Draw(t, "capability sources")
+			opts := policymodel.DrawOptions(t)
+			mode := worldOptions{
+				capSources:   opts.CapabilitySources,
+				filterChunks: opts.FilterChunks,
+			}
+			capSources := mode.capSources
 
 			shapes.Add(s)
 
-			m, snap := newModelWorld(t, s.Start, capSources)
+			m, snap := newModelWorld(t, s.Start, mode)
 
 			all := make([]types.NodeID, 0, len(s.Start.Topology.Nodes))
 			for _, n := range s.Start.Topology.Nodes {
@@ -383,7 +376,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 			}
 
 			w := s.Start
-			scr := scratchOf(t, s.Start, capSources)
+			scr := scratchOf(t, s.Start, mode)
 
 			if msg := snapshotDiffers(snap, scr, all); msg != "" {
 				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
@@ -400,7 +393,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 			for i, st := range s.Steps {
 				next, change := w.Commit(st)
 				snap = m.step(t, st, next, change, apart[i])
-				scr := scratchOf(t, next.Unswept(), capSources)
+				scr := scratchOf(t, next.Unswept(), mode)
 
 				if msg := dueWritesOnline(snap, change); msg != "" {
 					t.Fatalf(
@@ -812,7 +805,7 @@ func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 		shapes.Add(s)
 
 		for _, capSources := range []bool{false, true} {
-			m, snap := newModelWorld(t, s.Start, capSources)
+			m, snap := newModelWorld(t, s.Start, pinSources(capSources))
 			snaps := make([]*Snapshot, 1, 1+len(s.Steps))
 			snaps[0] = snap
 
@@ -956,7 +949,7 @@ func TestRapidWorldCutoffsFollowWhatMoved(t *testing.T) {
 		shapes.Add(s)
 
 		for _, capSources := range []bool{false, true} {
-			m, snap := newModelWorld(t, s.Start, capSources)
+			m, snap := newModelWorld(t, s.Start, pinSources(capSources))
 			readAll(snap)
 
 			w := s.Start
