@@ -3309,7 +3309,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 			what = "a tagged node stays tagged"
 		}
 
-		if n.Expired {
+		if fd.expired(n) {
 			what += ", its key renewed"
 
 			fd.tallyRenewal(n, a.tags)
@@ -3320,7 +3320,12 @@ func (fd *frontDoor) reauthTags(at string) bool {
 		fd.apply(policymodel.Retag{ID: n.ID, Tags: a.tags})
 	}
 
-	fd.apply(policymodel.SetExpired{ID: n.ID, Expired: false})
+	// A tagged node whose key has not expired keeps its expiry; any other
+	// takes this login's, which asks none (applyReauthExpiryTransition).
+	if !n.Tagged() || fd.expired(n) {
+		fd.apply(policymodel.SetExpired{ID: n.ID, Expired: false})
+	}
+
 	fd.apply(policymodel.SetOnline{ID: n.ID, Online: true})
 	fd.autoApprove(n.ID)
 	fd.made("Login requesting tags", what)
