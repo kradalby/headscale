@@ -138,6 +138,16 @@ statement to running outside the graph lock and every leaf lock: those guard
 memory only, and a statement under one stalls each holder
 (`hscontrol/lockorder`).
 
+### What is durable is served
+
+A write committed to the database is served once it answers, whatever fails
+after the commit: a user write whose list refresh fails publishes the user
+it wrote. Memory may run ahead of the database only by a write whose own
+statement failed: node writes go to memory first, and a failed persist
+leaves the change served and unstored until the node's next stored write or
+a restart. A refused write stores nothing, so no reader and no restart sees
+it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
+
 ### Reconnect grace
 
 As main: a node is online while any of its sessions polls. When the last ends,
