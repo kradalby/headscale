@@ -449,7 +449,7 @@ func runHubMachine(t *rapid.T, reach *hubPropertyReach, audits *state.AuditLines
 		audits:  audits,
 		dropped: droppedWakes{},
 	}
-	m.p = newDrawnWorld(t, world)
+	m.p = newDrawnWorld(t, t, world)
 	m.h = NewHub()
 	m.w = newSteppedWatcher(t, m.h, m.p.s)
 	m.p.committed = func(before uint64) {

@@ -446,13 +446,7 @@ func (p *pbtWorld) settleIn(nc newcomer, w policymodel.World) {
 		})
 	}
 
-	if n.Expired {
-		p.produce(id, "expiry", func() error {
-			return setExpired(p.s, id, true)
-		})
-		p.expireSweep()
-	}
-
+	p.expiry(n, tn)
 	p.online(n)
 }
 
@@ -640,15 +634,27 @@ func (p *pbtWorld) change(
 		})
 	}
 
-	// A login renews the key.
-	if expired := was.Expired && (!owner || n.Tagged()); expired != n.Expired {
-		p.produce(id, "expiry", func() error {
-			return setExpired(p.s, id, n.Expired)
-		})
-		p.expireSweep()
+	p.expiry(n, tn)
+	p.online(n)
+}
+
+// expiry has an admin set n's key expiry as the model built it, tn, where
+// production holds another: a login renews the key, and a deadline or an
+// expiry the model drew is written as `headscale nodes expire` does. The
+// write applies a due key; the sweep is a step of its own.
+func (p *pbtWorld) expiry(n policymodel.Node, tn *types.Node) {
+	nv, ok := p.s.Snapshot().GetNode(n.ID)
+	if !ok {
+		return
 	}
 
-	p.online(n)
+	held, has := nv.Expiry().GetOk()
+	if has == (tn.Expiry != nil) && (!has || held.Equal(*tn.Expiry)) &&
+		(!has || !nv.KeyExpiryDisabled()) {
+		return
+	}
+
+	p.produce(n.ID, "expiry", func() error { return setExpiry(p.s, n.ID, tn.Expiry) })
 }
 
 // definesAll reports whether pol defines every one of tags: an admin
@@ -914,6 +920,8 @@ func (p *pbtWorld) endpoint(id types.NodeID, eps []netip.AddrPort) {
 			},
 		)
 	})
+
+	p.w = p.w.Apply(policymodel.Touch{ID: id})
 }
 
 // requireStored holds what production stored to the model after a write
