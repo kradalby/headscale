@@ -15,7 +15,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -50,52 +49,6 @@ func stageAt(prev *stage, w policymodel.World, change policymodel.Change) (*stag
 	}
 
 	return &stage{served: sv, via: UpdateViaPlans(pv, sv.sides)}, nil
-}
-
-// shapeTally counts, for one property, the classifier's shapes the
-// scenarios it judged held, so a report shows which it never met.
-type shapeTally struct {
-	mu        sync.Mutex
-	scenarios int
-	n         map[string]int
-}
-
-func (s *shapeTally) add(sc policymodel.Scenario) {
-	names := policymodel.Classify(sc, policymodel.Required)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.n == nil {
-		s.n = map[string]int{}
-	}
-
-	s.scenarios++
-
-	for _, n := range names {
-		s.n[n]++
-	}
-}
-
-// log prints what was reached and, by name, what was not.
-func (s *shapeTally) log(t *testing.T, what string) {
-	t.Helper()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var hit, missed []string
-
-	for _, sh := range policymodel.Required {
-		if c := s.n[sh.Name]; c > 0 {
-			hit = append(hit, fmt.Sprintf("%s=%d", sh.Name, c))
-		} else {
-			missed = append(missed, sh.Name)
-		}
-	}
-
-	t.Logf("%s: shapes over %d scenarios: %s", what, s.scenarios, strings.Join(hit, " "))
-	t.Logf("%s: shapes never reached: %v", what, missed)
 }
 
 // fingerprint is a stage written out layer by layer, key by key, so two
@@ -579,11 +532,11 @@ func tableDiffersFromModel(table *SelectorTable, p policymodel.Policy) string {
 func TestRapidPipelineIncrementalMatchesScratch(t *testing.T) {
 	t.Parallel()
 
-	var shapes shapeTally
+	var shapes policymodel.ShapeTally
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(propertySteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		inc, err := stageAt(nil, s.Start, policymodel.Change{})
 		if err != nil {
@@ -631,7 +584,7 @@ func TestRapidPipelineIncrementalMatchesScratch(t *testing.T) {
 		}
 	})
 
-	shapes.log(t, "incremental matches scratch")
+	shapes.Require(t, "incremental matches scratch")
 }
 
 // nodeCapsDiffer compares the compile's node capabilities, which the

@@ -153,13 +153,13 @@ func TestRapidServedFiltersWellFormed(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(propertySteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		var (
 			st  *stage
@@ -220,7 +220,7 @@ func TestRapidServedFiltersWellFormed(t *testing.T) {
 	})
 
 	t.Logf("well formed: %v", &tally)
-	shapes.log(t, "well formed")
+	shapes.Log(t, "well formed")
 }
 
 // hostileCaps are capabilities a document may try to put on a node, or
@@ -332,7 +332,7 @@ func TestRapidReservedNamespaceOnlyStamped(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
@@ -341,7 +341,7 @@ func TestRapidReservedNamespaceOnlyStamped(t *testing.T) {
 		spelling := rapid.IntRange(0, len(hostileCaps)-1).Draw(t, "spelling")
 		app := rapid.Bool().Draw(t, "as an app capability")
 
-		shapes.add(policymodel.Scenario{Start: w})
+		shapes.Add(policymodel.Scenario{Start: w})
 
 		doc, c := hostileDoc(w, hostileCaps[spelling], app)
 
@@ -377,7 +377,7 @@ func TestRapidReservedNamespaceOnlyStamped(t *testing.T) {
 	})
 
 	t.Logf("namespace: %v", &tally)
-	shapes.log(t, "namespace")
+	shapes.Log(t, "namespace")
 }
 
 // hostileViews are n's client views with peers and itself rendered as
