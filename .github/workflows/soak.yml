@@ -87,7 +87,7 @@ jobs:
         env:
           # Below this the soak lost properties: renamed away from TestRapid.
           # policymodel's TestSoakFindsEveryProperty holds it to the tree.
-          MIN_PROPERTIES: "110"
+          MIN_PROPERTIES: "111"
         run: tools/soak-guard.sh run 1000 100 120m
 
       # Each failure prints "To reproduce, specify -run=... -rapid.failfile=...
