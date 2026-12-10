@@ -1,6 +1,8 @@
 package policymodel
 
 import (
+	"runtime"
+	"strings"
 	"sync"
 	"testing/synctest"
 
@@ -25,6 +27,10 @@ type Schedule struct {
 	held []hold
 	// wake tells a driver waiting for work that a goroutine was held.
 	wake chan struct{}
+	// stacks is reused by every idle read ([Schedule.settle]); dump is
+	// the last.
+	stacks []byte
+	dump   string
 }
 
 type hold struct {
@@ -126,7 +132,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	next, steps := 0, 0
 
 	for {
-		synctest.Wait()
+		locked := s.settle()
 
 		for drained := false; !drained; {
 			select {
@@ -169,6 +175,12 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 				return
 			}
 
+			// The bubble's clock moves only once nothing waits on a lock;
+			// a holder that waits on it never lets go.
+			if locked {
+				s.t.Fatalf("%s: a goroutine waits on a lock whose holder waits on the clock or another goroutine:\n%s", label, s.dump)
+			}
+
 			// Whatever runs waits on time or on another goroutine;
 			// blocking here lets the bubble's clock move.
 			select {
@@ -205,6 +217,112 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.t.Logf("%s: release %s", label, h.point)
 		close(h.release)
 	}
+}
+
+// settle returns once every other goroutine of the bubble waits: on what
+// synctest calls durable, or on a sync lock, which [synctest.Wait] does not
+// count as waiting, though a point held under a lock leaves its waiters
+// with no way on until a draw releases the holder. locked says some did.
+func (s *Schedule) settle() bool {
+	for {
+		switch s.idle() {
+		case idleDurable:
+			// synctest.Wait never returns once a goroutine waits on a
+			// lock, so the read is made twice, apart, before it.
+			runtime.Gosched()
+
+			if s.idle() != idleDurable {
+				continue
+			}
+
+			synctest.Wait()
+
+			return false
+		case idleLocked:
+			return true
+		}
+
+		runtime.Gosched()
+	}
+}
+
+const (
+	idleBusy = iota
+	idleDurable
+	idleLocked
+)
+
+// idle reads every goroutine's state from the stacks: the bubble's, but
+// the caller, are idle when each waits durably or on a sync lock.
+func (s *Schedule) idle() int {
+	if s.stacks == nil {
+		s.stacks = make([]byte, 1<<16)
+	}
+
+	n := runtime.Stack(s.stacks, true)
+	for n == len(s.stacks) {
+		s.stacks = make([]byte, 2*len(s.stacks))
+		n = runtime.Stack(s.stacks, true)
+	}
+
+	s.dump = string(s.stacks[:n])
+
+	// The caller's own header comes first and names the bubble.
+	headers := strings.Split(s.dump, "\n\n")
+	bubble := bubbleOf(headers[0])
+	verdict := idleDurable
+
+	for _, g := range headers[1:] {
+		status := g[strings.IndexByte(g, '[')+1:]
+		status = status[:strings.IndexAny(status, ",]")]
+
+		switch b := bubbleOf(g); {
+		case b == bubble:
+		case b == "" && !outsideWait(status):
+			// A goroutine leaves its bubble while it helps the collector,
+			// so one not waiting as goroutines outside a bubble do may be
+			// the bubble's.
+			return idleBusy
+		default:
+			continue
+		}
+
+		switch {
+		case strings.HasSuffix(status, "(durable)"):
+		case status == "sync.Mutex.Lock" || status == "sync.RWMutex.Lock" || status == "sync.RWMutex.RLock":
+			verdict = idleLocked
+		default:
+			return idleBusy
+		}
+	}
+
+	return verdict
+}
+
+// outsideWait reports whether status is a wait goroutines outside any
+// bubble sit in: on a channel, I/O or the clock, never on a lock or the
+// collector.
+func outsideWait(status string) bool {
+	for _, w := range []string{"chan ", "select", "IO wait", "sleep", "sync.Cond.Wait", "sync.WaitGroup.Wait", "finalizer wait"} {
+		if strings.HasPrefix(status, w) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// bubbleOf is the synctest bubble a goroutine's stack header names, "" for
+// none.
+func bubbleOf(stack string) string {
+	header, _, _ := strings.Cut(stack, "\n")
+
+	_, b, ok := strings.Cut(header, "synctest bubble ")
+	if !ok {
+		return ""
+	}
+
+	return strings.TrimSuffix(b, "]:")
 }
 
 // off lets points pass and releases every held goroutine.
