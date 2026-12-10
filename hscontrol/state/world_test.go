@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
@@ -4671,4 +4672,41 @@ func TestUpdateChangesReportsRelationFields(t *testing.T) {
 			require.Equal(t, tt.wantElection, election, "election")
 		})
 	}
+}
+
+// A user write hands its nodes the user's new copy, which writes the nodes
+// it owns and so applies their due keys, as every write does; a key's copy
+// moving writes nothing a map shows and applies none.
+func TestUserWriteAppliesItsOwnNodesDueKeys(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		alice, bob := types.User{Name: "alice"}, types.User{Name: "bob"}
+		alice.ID, bob.ID = 1, 2
+
+		due := time.Now().Add(time.Second)
+
+		owned := worldNode(1, alice.Clone(), "100.64.0.1")
+		owned.Expiry = &due
+
+		tagged := worldNode(2, bob.Clone(), "100.64.0.2")
+		tagged.UserID, tagged.User, tagged.Tags = nil, nil, []string{"tag:a"}
+		tagged.AuthKey = &types.Credential{ID: 1, UserID: new(bob.ID), User: bob.Clone()}
+		tagged.AuthKeyID = &tagged.AuthKey.ID
+		tagged.Expiry = &due
+
+		w, err := newWorld(types.Nodes{owned, tagged}, []types.User{alice, bob}, nil, types.DNSView{})
+		require.NoError(t, err)
+
+		time.Sleep(2 * time.Second) //nolint:forbidigo // synctest fake clock
+
+		alice.Name, bob.Name = "alicia", "robert"
+		require.NoError(t, w.SetUsers([]types.User{alice, bob}))
+
+		n, _ := w.snapshot().GetNode(1)
+		assert.True(t, n.ExpiryApplied(), "the owner's write applies the due key")
+		assert.False(t, n.Online(), "and takes the node offline")
+
+		n, _ = w.snapshot().GetNode(2)
+		assert.False(t, n.ExpiryApplied(), "the key's copy is no write of the node")
+		assert.True(t, n.Online(), "the sweep takes it offline")
+	})
 }
