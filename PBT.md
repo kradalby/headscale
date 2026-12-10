@@ -121,7 +121,6 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - contention drawn by the DB level only | `policymodel.Contending` is in no other level's alphabet | draw it where a level judges what each write answered
 - Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen in DB-level runs | the crash kills the process, so no seed | reproduce; report to Go
 - torn v1/v2 list (C2#11), main too | readers judge ids and expiry, not routes; no racer fails a route over | port juanfont/headscale#3829 by rebase, then routes in the read projection
-- a write whose effect the other made first answers 2xx (two deletes of a node both succeed) | the race judges refusals only | decision: 404 or idempotent 2xx
 - policy stored before install, read through GET | no policy write races a reader | policy writes among the racers
 - reads outside races | weather and stream steps read nothing | reads in every scheduled step
 - request perturbation (If-Match, invalid bodies, scopes), per-version precedence | not drawn | precedence table from `DECISIONS.md`
@@ -129,5 +128,5 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - stale replay is logout only | map request, register, SetDNS from an old persist not drawn | more stale racers
 - v2 500 on a delete mid-write (main only) | the front door does not run on main | overlay
 - planted: `LogoutNode` without its node-key check survives 1000 front-door checks (unit tests catch it) | reach: a stale logout × key login pair whose lookup lands before the login is rare | weight races by pairs, not shapes; deeper steps in the soak
-- planted: v1 expire answering 2xx for a node gone survives | the race judges refusals only (see the 2xx gap above) | same decision
+- planted: v1 expire answering 2xx for a node gone survives | a race cannot tell it from the order where the expiry ran first | an expiry after a delete outside races
 - P01 Disconnect clears Unhealthy when 2->1 sessions | reach: HA property never has the prober mark a new session unhealthy (two cycles on one epoch) while the old session waits out its reconnect grace | HA prober under the yield scheduler with patient session ends
