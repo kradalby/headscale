@@ -57,6 +57,8 @@ type TestServer struct {
 	// noSocket leaves the unix socket out: its accept waits on I/O, which
 	// keeps a synctest bubble from ever going idle.
 	noSocket bool
+	// onBoot runs on each State booted ([OnBoot]).
+	onBoot func(tb testing.TB, s *state.State)
 
 	// stops end what the running server started, last first.
 	stops []func()
@@ -79,6 +81,7 @@ type serverConfig struct {
 	logTailEnabled        bool
 	realListener          bool
 	noSocket              bool
+	onBoot                func(tb testing.TB, s *state.State)
 	magicDNSDomain        string
 	dnsResolvers          []string
 	certProvider          hsdns.Provider
@@ -149,6 +152,12 @@ func WithRealListener() ServerOption {
 // holding a node's lock that another goroutine may wait for.
 func ForSynctest() ServerOption {
 	return func(c *serverConfig) { c.noSocket, c.nodeStoreBatchSize = true, 1 }
+}
+
+// OnBoot runs f on each State the server boots, a restart's too, before
+// anything uses it.
+func OnBoot(f func(tb testing.TB, s *state.State)) ServerOption {
+	return func(c *serverConfig) { c.onBoot = f }
 }
 
 // WithTaildropEnabled toggles the Taildrop file-sharing feature.
@@ -308,6 +317,7 @@ func start(tb testing.TB, cfg types.Config, ephemeralTimeout time.Duration, sc *
 		memNet:           &memnet.Network{},
 		realListener:     sc.realListener,
 		noSocket:         sc.noSocket,
+		onBoot:           sc.onBoot,
 		loadedTimeout:    cfg.Node.Ephemeral.InactivityTimeout,
 		connectedSeen:    sc.connectedSeen,
 		ephemeralTimeout: ephemeralTimeout,
@@ -353,6 +363,10 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 	// Validate's floor is for clients that reconnect over real networks;
 	// tests shorten it once the configuration has been validated.
 	cfg.Node.Ephemeral.InactivityTimeout = s.ephemeralTimeout
+
+	if s.onBoot != nil {
+		s.onBoot(tb, app.GetState())
+	}
 
 	stb := stopTB{TB: tb, ts: s}
 	if s.connectedSeen != nil {

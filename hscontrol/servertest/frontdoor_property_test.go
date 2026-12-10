@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -368,7 +369,20 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.sched = policymodel.NewSchedule(rt)
 		tb.Cleanup(util.SetYield(fd.sched.Yield))
 
-		opts = append(opts, ForSynctest())
+		// Every database statement is a point of the schedule, as every
+		// read of the world is.
+		opts = append(opts, ForSynctest(), OnBoot(func(tb testing.TB, s *state.State) {
+			tb.Helper()
+
+			err := statemodel.Points(s, func(point string) error {
+				util.Yield("db: " + point)
+
+				return nil
+			})
+			if err != nil {
+				tb.Fatalf("points: %v", err)
+			}
+		}))
 	}
 
 	if fd.clock {
@@ -2419,7 +2433,10 @@ func (fd *frontDoor) concurrently(label string, idle func(), ops ...func()) {
 
 	for _, op := range ops {
 		op()
-		idle()
+
+		if idle != nil {
+			idle()
+		}
 	}
 }
 
@@ -3608,193 +3625,6 @@ func (fd *frontDoor) nextUserID() uint {
 	return next
 }
 
-// The races: two front-door writes to one node at once.
-const (
-	raceExpireLogin = iota
-	raceExpireLogout
-	raceDeleteLogout
-	numRaces
-)
-
-var raceNames = [numRaces]string{"an admin's expiry and a login with the node's key", "an admin's expiry and the client's logout", "an admin's deletion and the client's logout"}
-
-// race starts two writes to one node at once, an admin's and its
-// client's, and holds the server to the outcome of one order of them or
-// the other.
-func (fd *frontDoor) race(at string) {
-	kind := rapid.IntRange(0, numRaces-1).Draw(fd.t, "race")
-	fd.run.tally.steps[stepNames[stepRace]]++
-
-	var (
-		n  policymodel.Node
-		ok bool
-	)
-
-	switch kind {
-	case raceExpireLogin:
-		n, ok = fd.pick("racer", func(n policymodel.Node, nd *fdNode) bool { return nd.Key != "" && nd.reusable && nd.keySpeaksFor(n) })
-
-		// The claim is the rarest shape a key login takes here; when the
-		// drawn racer is not one, make it, as the ownership step does
-		// ([frontDoor.makeKeyClaim]).
-		if m, made := fd.makeKeyClaim(at); made && (!ok || !n.Tagged() || fd.nodes[n.ID].Tagged || !fd.nodes[n.ID].Ephemeral) {
-			n, ok = m, true
-		}
-	default:
-		n, ok = fd.pick("racer", func(n policymodel.Node, nd *fdNode) bool {
-			return !n.Expired && !nd.loggedOut
-		})
-	}
-
-	if !ok {
-		fd.run.tally.steps[stepNames[stepRace]+": "+raceNames[kind]+" (no node)"]++
-
-		return
-	}
-
-	nd := fd.nodes[n.ID]
-	base := fd.w
-	expire := func() error {
-		return fd.api(http.MethodPost, fmt.Sprintf("/api/v1/node/%d/expire", n.ID), map[string]any{}, nil)
-	}
-	logout := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
-
-		return nd.tc.LogoutAndDisconnect(ctx)
-	}
-
-	var outcomes map[string]policymodel.World
-
-	switch kind {
-	case raceExpireLogin:
-		edits := fd.keyLoginEdits(n)
-		expiry := policymodel.SetExpired{ID: n.ID, Expired: true}
-
-		if fd.keyTagGone(nd) {
-			errA, errB := both(expire, func() error { return fd.keyLogin(n, nd.Key) })
-			if errA != nil {
-				fd.t.Fatalf("%s: n%d: the expiry racing a refused key login: %v", at, n.ID, errA)
-			}
-
-			fd.keyRefused(at, n, errB)
-
-			// The refused login dropped its stream, as in [frontDoor.relogin].
-			if !n.Offline {
-				fd.connect(at, n.ID)
-			}
-
-			outcomes = map[string]policymodel.World{"the login refused": base.Apply(expiry)}
-
-			break
-		}
-
-		errA, errB := both(expire, func() error { return fd.keyLogin(n, nd.Key) })
-		if errA != nil || errB != nil {
-			fd.t.Fatalf("%s: n%d: the expiry (%v) and the login with its key (%v) racing", at, n.ID, errA, errB)
-		}
-
-		fd.keyLoggedIn(at, n)
-
-		outcomes = map[string]policymodel.World{
-			"the login last":  base.Apply(expiry).Apply(edits...),
-			"the expiry last": base.Apply(edits...).Apply(expiry),
-		}
-	case raceExpireLogout:
-		_, errB := both(expire, logout)
-
-		fd.quiet(at)
-
-		polling := nd.tc.Polling()
-		gone := base.Apply(policymodel.Leave{ID: n.ID})
-		expired := base.Apply(policymodel.SetExpired{ID: n.ID, Expired: true}, policymodel.SetOnline{ID: n.ID, Online: polling})
-		nd.loggedOut = errB == nil
-
-		outcomes = map[string]policymodel.World{"expired": expired}
-		if nd.Ephemeral {
-			outcomes["deleted by its logout"] = gone
-		}
-	case raceDeleteLogout:
-		// Either may fail, as the other got there first; the node goes.
-		_, _ = both(func() error { return fd.api(http.MethodDelete, fmt.Sprintf("/api/v1/node/%d", n.ID), nil, nil) }, logout)
-
-		outcomes = map[string]policymodel.World{"deleted": base.Apply(policymodel.Leave{ID: n.ID})}
-	}
-
-	fd.quiet(at)
-	won := fd.outcome(at, n.ID, outcomes)
-	fd.run.tally.steps[stepNames[stepRace]+": "+raceNames[kind]+", "+won]++
-
-	// A login that lands before the expiry elects its node for a moment;
-	// the expiry then leaves it holding routes the history never saw it take.
-	fd.strand()
-}
-
-// both runs a and b at once and returns their errors.
-func both(a, b func() error) (error, error) {
-	var (
-		ea, eb error
-		wg     sync.WaitGroup
-	)
-
-	start := make(chan struct{})
-
-	wg.Go(func() {
-		<-start
-
-		ea = a()
-	})
-	wg.Go(func() {
-		<-start
-
-		eb = b()
-	})
-
-	close(start)
-	wg.Wait()
-
-	return ea, eb
-}
-
-// outcome takes as the model the outcome whose node id the server holds,
-// and fails when it holds none of them.
-func (fd *frontDoor) outcome(at string, id types.NodeID, outcomes map[string]policymodel.World) string {
-	nv, held := fd.srv.State().Snapshot().GetNode(id)
-
-	var diffs []string
-
-	for _, name := range slices.Sorted(maps.Keys(outcomes)) {
-		w := outcomes[name]
-		n, ok := w.Topology.Node(id)
-
-		switch {
-		case ok != held:
-			diffs = append(diffs, fmt.Sprintf("%s: the node held %t", name, held))
-
-			continue
-		case !ok:
-			fd.w = w
-			fd.drop(id)
-
-			return name
-		}
-
-		if d := statemodel.NodeDiff(nv.AsStruct(), w, n, fd.nodes[id].Joined); d != "" {
-			diffs = append(diffs, name+": "+d)
-
-			continue
-		}
-
-		fd.w = w
-
-		return name
-	}
-
-	fd.t.Fatalf("%s: n%d after the race matches no order of it: %s", at, id, strings.Join(diffs, "; "))
-
-	return ""
-}
-
 // restart restarts the server from its database; every client that was
 // polling reconnects, in ID order. What each held before must survive
 // but for what a restart may change (see durable).
@@ -3951,12 +3781,46 @@ func (fd *frontDoor) api(method, path string, body, out any) error {
 		return err
 	}
 
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: %d: %s", method, path, resp.StatusCode, bytes.TrimSpace(msg)) //nolint:err113
+	err = fd.answer(method, path, resp.StatusCode, msg)
+	if err != nil {
+		return err
 	}
 
 	if out != nil {
 		return json.Unmarshal(msg, out)
+	}
+
+	return nil
+}
+
+// fdRefusalError is an API answer outside 2xx.
+type fdRefusalError struct {
+	method, path string
+	status       int
+	msg          []byte
+}
+
+func (e *fdRefusalError) Error() string {
+	return fmt.Sprintf("%s %s: %d: %s", e.method, e.path, e.status, e.msg)
+}
+
+// refused reports whether err is the API refusing a request: a 4xx.
+func refused(err error) bool {
+	var r *fdRefusalError
+
+	return errors.As(err, &r) && r.status/100 == 4
+}
+
+// answer holds an API answer to its class: the front door injects no
+// fault, so no request may fail on the server's side; outside 2xx it is
+// a refusal, which the caller judges.
+func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
+	if status/100 == 5 {
+		fd.t.Fatalf("%s %s: %d with no fault injected: %s", method, path, status, bytes.TrimSpace(msg))
+	}
+
+	if status/100 != 2 {
+		return &fdRefusalError{method: method, path: path, status: status, msg: bytes.TrimSpace(msg)}
 	}
 
 	return nil
@@ -3979,7 +3843,7 @@ var fdV2Tags = []string{"tag:a", "tag:b", "tag:c"}
 // document — each in the handler it belongs to.
 func (fd *frontDoor) translate2(method, path string, body any) (string, string, string, any, string, bool, bool) {
 	tally := func(kind string) {
-		fd.run.tally.steps["v2 write: "+kind]++
+		fd.run.tally.step("v2 write: " + kind)
 	}
 
 	switch method {
@@ -4084,15 +3948,16 @@ func (fd *frontDoor) api2(kind, method, path string, body any, ctype string, raw
 		return err
 	}
 
-	if resp.StatusCode/100 != 2 {
+	err = fd.answer(method, path, resp.StatusCode, msg)
+	if err != nil {
 		// A refused write is the answer the step or edit expects, named
 		// by the v2 form it came through.
-		fd.run.tally.steps["v2 write: "+kind+" (refused)"]++
+		fd.run.tally.step("v2 write: " + kind + " (refused)")
 
-		return fmt.Errorf("%s %s: %d: %s", method, path, resp.StatusCode, bytes.TrimSpace(msg)) //nolint:err113
+		return err
 	}
 
-	fd.run.tally.steps["v2 write: "+kind+" (done)"]++
+	fd.run.tally.step("v2 write: " + kind + " (done)")
 
 	if out != nil {
 		return json.Unmarshal(msg, out)
@@ -4315,6 +4180,8 @@ func (c *caseTB) end() {
 
 // fdTally counts what a run did.
 type fdTally struct {
+	// mu guards steps for the writes a race's goroutines count.
+	mu              sync.Mutex
 	cases, restarts int
 	steps, edits    map[string]int
 	joins           map[string]int
@@ -4323,6 +4190,13 @@ type fdTally struct {
 	// quiets counts the waits for quiet, and how long they took.
 	quiets             int
 	quietAll, quietMax time.Duration
+}
+
+// step counts a step shape from any goroutine.
+func (t *fdTally) step(k string) {
+	t.mu.Lock()
+	t.steps[k]++
+	t.mu.Unlock()
 }
 
 func newFDTally() *fdTally {
