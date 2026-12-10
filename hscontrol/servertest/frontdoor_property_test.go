@@ -123,6 +123,8 @@ type fdNode struct {
 	// with it under a new node key is refused. keyID is the key's ID.
 	reusable bool
 	keyID    string
+	// keyTags are the tags its key carries.
+	keyTags []int
 	// loggedOut is set once its client logged out: it holds no node key.
 	loggedOut bool
 	// extras are further map sessions of the node this step opened: the
@@ -1170,6 +1172,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		}
 
 		nd.Tagged = n.Tagged()
+		nd.keyTags = slices.Clone(n.Tags)
 
 		if nd.KeyUser != 0 {
 			body["user"] = strconv.FormatUint(uint64(nd.KeyUser), 10)
@@ -2315,6 +2318,18 @@ func (fd *frontDoor) relogin(at string) {
 		return
 	}
 
+	// Refused, the node stays expired or logged out; the login dropped
+	// its stream, which a node online by the model opens again.
+	if fd.keyTagGone(nd) {
+		fd.keyRefused(at, n, fd.keyLogin(n, nd.Key))
+
+		if !n.Offline {
+			fd.connect(at, n.ID)
+		}
+
+		return
+	}
+
 	edits := fd.keyLoginEdits(n)
 
 	err := fd.keyLogin(n, nd.Key)
@@ -2396,6 +2411,23 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 // not carry, which the steps that log in with a key leave alone.
 func (nd *fdNode) keySpeaksFor(n policymodel.Node) bool {
 	return !n.Tagged() || nd.Method == util.RegisterMethodAuthKey
+}
+
+// keyTagGone reports whether nd's key carries a tag the policy no longer
+// defines: production refuses a registration with it (CHANGELOG, the
+// tag-gone capture) and leaves the node as it was.
+func (fd *frontDoor) keyTagGone(nd *fdNode) bool {
+	return slices.ContainsFunc(nd.keyTags, func(t int) bool { return !fd.w.Policy.DefinesTag(t) })
+}
+
+// keyRefused fails the case unless err is the refusal of a key whose tag
+// is gone.
+func (fd *frontDoor) keyRefused(at string, n policymodel.Node, err error) {
+	if err == nil || !strings.Contains(err.Error(), "non-existent tag") {
+		fd.t.Fatalf("%s: n%d logs in with a key whose tag the policy dropped: want the refusal, got %v", at, n.ID, err)
+	}
+
+	fd.made("Login with a key whose tag is gone", "refused")
 }
 
 // The ownership scripts: where a node changes hands.
@@ -2530,6 +2562,16 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 		n = m
 	}
 
+	if fd.keyTagGone(fd.nodes[n.ID]) {
+		fd.keyRefused(at, n, fd.keyLogin(n, fd.nodes[n.ID].Key))
+
+		if !n.Offline {
+			fd.connect(at, n.ID)
+		}
+
+		return true
+	}
+
 	edits := fd.keyLoginEdits(n)
 
 	err := fd.keyLogin(n, fd.nodes[n.ID].Key)
@@ -2587,7 +2629,7 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 	fd.made("Retag", "API, its key to claim it")
 
 	nd := fd.nodes[m.ID]
-	nd.Key, nd.keyID, nd.reusable, nd.KeyUser, nd.Tagged = out.PreAuthKey.Key, out.PreAuthKey.ID, true, m.User, false
+	nd.Key, nd.keyID, nd.reusable, nd.KeyUser, nd.Tagged, nd.keyTags = out.PreAuthKey.Key, out.PreAuthKey.ID, true, m.User, false, nil
 
 	n, _ := fd.w.Topology.Node(m.ID)
 
@@ -3327,6 +3369,19 @@ func (fd *frontDoor) race(at string) {
 	case raceExpireLogin:
 		edits := fd.keyLoginEdits(n)
 		expiry := policymodel.SetExpired{ID: n.ID, Expired: true}
+
+		if fd.keyTagGone(nd) {
+			errA, errB := both(expire, func() error { return fd.keyLogin(n, nd.Key) })
+			if errA != nil {
+				fd.t.Fatalf("%s: n%d: the expiry racing a refused key login: %v", at, n.ID, errA)
+			}
+
+			fd.keyRefused(at, n, errB)
+
+			outcomes = map[string]policymodel.World{"the login refused": base.Apply(expiry)}
+
+			break
+		}
 
 		errA, errB := both(expire, func() error { return fd.keyLogin(n, nd.Key) })
 		if errA != nil || errB != nil {
