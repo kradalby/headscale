@@ -4247,6 +4247,11 @@ func (fd *frontDoor) restart(at string) {
 		}
 	}
 
+	// A restart takes clock time: a key that comes due meanwhile is swept,
+	// and the client is judged by the model that sweep moved, not by
+	// what it held before.
+	model := fd.w.Topology.GoString()
+
 	fd.srv.Restart(fd.tb)
 
 	// The new server remembers no sessions, and no one who held a route.
@@ -4310,6 +4315,11 @@ func (fd *frontDoor) restart(at string) {
 
 	fd.quiet(at)
 
+	judge := fd.run.slice.Judges("restart") && fd.w.Topology.GoString() == model
+	if !judge {
+		fd.run.tally.steps[stepNames[stepServerRestart]+" (model moved)"]++
+	}
+
 	for _, id := range slices.Sorted(maps.Keys(held)) {
 		nd := fd.nodes[id]
 		if !nd.tc.Polling() {
@@ -4321,10 +4331,7 @@ func (fd *frontDoor) restart(at string) {
 			)
 		}
 
-		if now := durable(
-			nd.tc.Netmap(),
-		); now != held[id] &&
-			fd.run.slice.Judges("restart") {
+		if now := durable(nd.tc.Netmap()); now != held[id] && judge {
 			fd.t.Fatalf(
 				"%s: n%d's client holds after the restart what it did not before:\nbefore %s\nafter  %s",
 				at,
