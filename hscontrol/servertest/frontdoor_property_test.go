@@ -2302,7 +2302,7 @@ func (fd *frontDoor) relogin(at string) {
 	n, ok := fd.pick("logs-in", func(n policymodel.Node, nd *fdNode) bool {
 		owner, _ := fd.w.Topology.User(n.User)
 
-		return (n.Expired || nd.loggedOut) && (nd.Key != "" && nd.reusable && nd.keySpeaksFor(n) || !n.Tagged() && fd.loginUser(owner))
+		return (n.Expired || nd.loggedOut) && (nd.Key != "" && nd.keySpeaksFor(n) || !n.Tagged() && fd.loginUser(owner))
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepRelogin]+" (no node)"]++
@@ -2313,6 +2313,31 @@ func (fd *frontDoor) relogin(at string) {
 	fd.run.tally.steps[stepNames[stepRelogin]]++
 
 	nd := fd.nodes[n.ID]
+
+	// A single-use key is spent by the registration: presented again, it
+	// is refused and the node stays as it was. Its user may then log in
+	// interactively, when the node is theirs to log in.
+	if nd.Key != "" && !nd.reusable && nd.keySpeaksFor(n) {
+		owner, _ := fd.w.Topology.User(n.User)
+		interactive := !n.Tagged() && fd.loginUser(owner)
+
+		if !interactive || rapid.Bool().Draw(fd.t, "spent-key-first") {
+			err := fd.keyLogin(n, nd.Key)
+			if err == nil || !strings.Contains(err.Error(), "authkey already used") {
+				fd.t.Fatalf("%s: n%d logs in with its spent single-use key: want the refusal, got %v", at, n.ID, err)
+			}
+
+			fd.made("Login with a spent single-use key", "refused")
+
+			if !n.Offline {
+				fd.connect(at, n.ID)
+			}
+
+			if !interactive {
+				return
+			}
+		}
+	}
 
 	if nd.Key == "" || !nd.reusable {
 		u, _ := fd.w.Topology.User(n.User)
