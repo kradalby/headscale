@@ -34,7 +34,7 @@ import (
 // credentials, every DNS provider setting but its name and file:
 // references, and in v0 the cli section.
 func TestRapidServedConfigReloads(t *testing.T) {
-	dirs := t.TempDir()
+	dirs := policymodel.MemDir(t)
 	cases := 0
 
 	rapid.Check(t, func(rt *rapid.T) {
