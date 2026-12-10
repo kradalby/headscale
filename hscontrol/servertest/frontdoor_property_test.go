@@ -179,10 +179,14 @@ type frontDoor struct {
 	// The collector may then delete any ephemeral node sessionless that
 	// long; [frontDoor.collect] takes what it deleted from the model.
 	clock bool
-	// idle is, for each node without a session, the earliest its
-	// sessions can have ended: the settle before it was first seen
-	// without one.
+	// idle is, for each node, the earliest its sessions can have ended:
+	// when it was last seen in one, or the settle before it was first
+	// seen without one.
 	idle map[types.NodeID]time.Time
+	// gone is when each node the model holds was first seen deleted.
+	gone map[types.NodeID]time.Time
+	// at is the step running, for what the clock's moves judge.
+	at string
 
 	w         policymodel.World
 	nodes     map[types.NodeID]*fdNode
@@ -340,6 +344,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
 		// where no timer can fire inside a case.
 		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0 && !oidc,
+		at:        "the start",
+		gone:      map[types.NodeID]time.Time{},
 		idle:      map[types.NodeID]time.Time{},
 		settled:   time.Now(),
 		nodes:     map[types.NodeID]*fdNode{},
@@ -377,6 +383,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
+		fd.at = at
 
 		kind := rapid.IntRange(0, 34).Draw(rt, "kind")
 
@@ -430,6 +437,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	// The v2 key-renewal write, once per case of the v2 form, so its
 	// reach never rests on a case drawing a renewal besides.
 	if fd.v2 {
+		fd.at = "the v2 renewal"
 		fd.v2Renew("the v2 renewal")
 		fd.settle("the v2 renewal")
 	}
@@ -520,8 +528,6 @@ func (fd *frontDoor) world(at string, st policymodel.Step) {
 	for _, e := range st.Edits {
 		fd.edit(at, remap(e, ids), ids)
 		fd.quiet(at)
-		// A tick may have run the collector.
-		fd.collect(at)
 		fd.elect()
 		fd.requireStored(at + ": " + e.String())
 	}
@@ -578,14 +584,33 @@ func (fd *frontDoor) served(q netip.Prefix) bool {
 
 // remap renames the nodes e names by ids.
 func remap(e policymodel.Edit, ids map[types.NodeID]types.NodeID) policymodel.Edit {
-	id := func(x types.NodeID) types.NodeID {
+	return renode(e, func(x types.NodeID) types.NodeID {
 		if y, ok := ids[x]; ok {
 			return y
 		}
 
 		return x
-	}
+	})
+}
 
+// named is the node e writes, if it writes one that exists already.
+func named(e policymodel.Edit) (types.NodeID, bool) {
+	var (
+		id types.NodeID
+		ok bool
+	)
+
+	renode(e, func(x types.NodeID) types.NodeID {
+		id, ok = x, true
+
+		return x
+	})
+
+	return id, ok
+}
+
+// renode renames the node e names by id.
+func renode(e policymodel.Edit, id func(types.NodeID) types.NodeID) policymodel.Edit {
 	switch e := e.(type) {
 	case policymodel.Leave:
 		e.ID = id(e.ID)
@@ -636,6 +661,14 @@ func remap(e policymodel.Edit, ids map[types.NodeID]types.NodeID) policymodel.Ed
 // made.
 func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]types.NodeID) {
 	kind := strings.TrimPrefix(fmt.Sprintf("%T", e), "policymodel.")
+
+	// A step drawn whole names nodes the collector may take before the
+	// edit lands; a write racing that deletion has no one answer.
+	if id, ok := named(e); ok && fd.collectible(id) {
+		fd.made(kind, "left out (its node is the collector's)")
+
+		return
+	}
 
 	switch e := e.(type) {
 	case policymodel.Join:
@@ -819,10 +852,20 @@ func (fd *frontDoor) apply(e policymodel.Edit) {
 }
 
 // model moves the model's clock to the bubble's, which a write applies a
-// due key by; outside a bubble the model has no clock.
+// due key by, and takes from it what the collector deleted meanwhile:
+// every move of the clock passes here before the model is read or
+// written. Outside a bubble the model has no clock.
 func (fd *frontDoor) model() {
-	if fd.sched != nil {
-		fd.w.Now = time.Now()
+	if fd.sched == nil {
+		return
+	}
+
+	now := time.Now()
+	moved := now.After(fd.w.Now)
+	fd.w.Now = now
+
+	if moved {
+		fd.collect(fd.at, false)
 	}
 }
 
@@ -1554,6 +1597,8 @@ func (fd *frontDoor) drop(id types.NodeID) {
 
 	delete(fd.nodes, id)
 	delete(fd.keys, id)
+	delete(fd.idle, id)
+	delete(fd.gone, id)
 }
 
 // registrationKeys is the tunnel keys id's client registered with, for
@@ -1830,7 +1875,7 @@ func (fd *frontDoor) passStep(at string) {
 	n := rapid.IntRange(1, int(2*fdClock/time.Second)).Draw(fd.t, "passes")
 	for range n {
 		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
-		fd.collect(at)
+		fd.model()
 	}
 }
 
@@ -4143,7 +4188,8 @@ func (fd *frontDoor) elect() {
 // server stored, who polls, and what each polling client holds.
 func (fd *frontDoor) settle(at string) {
 	fd.quiet(at)
-	fd.collect(at)
+	fd.model()
+	fd.collect(at, true)
 	fd.ledger()
 	fd.elect()
 	fd.requireStored(at)
@@ -4155,18 +4201,23 @@ func (fd *frontDoor) settle(at string) {
 // timeout (`node.ephemeral.inactivity_timeout`), and may stay. One gone
 // sooner is a deletion the contract does not allow; one gone with a
 // session stays in the model, for the stored judge to fail.
-func (fd *frontDoor) collect(at string) {
-	timeout := time.Hour
-	if fd.clock {
-		timeout = fdClock
-	}
+//
+// Mid-step (judge false) a deletion inside the timeout may be the step's
+// own, which the step then models: it is only noted, and judged at the
+// settle by when it was first seen, if the step did not take it.
+func (fd *frontDoor) collect(at string, judge bool) {
+	timeout := fd.inactivity()
 
 	now := time.Now()
 
 	for _, n := range slices.Clone(fd.w.Topology.Nodes) {
 		nd := fd.nodes[n.ID]
-		if nd == nil || nd.tc.Polling() || len(nd.extras) > 0 {
-			delete(fd.idle, n.ID)
+		if nd == nil {
+			continue
+		}
+
+		if nd.tc.Polling() || len(nd.extras) > 0 {
+			fd.idle[n.ID] = now
 
 			continue
 		}
@@ -4181,15 +4232,54 @@ func (fd *frontDoor) collect(at string) {
 			continue
 		}
 
-		if idle := now.Sub(since); idle < timeout {
+		gone, noted := fd.gone[n.ID]
+		if !noted {
+			gone = now
+			fd.gone[n.ID] = now
+		}
+
+		if idle := gone.Sub(since); idle < timeout {
+			if !judge {
+				continue
+			}
+
 			fd.t.Fatalf("%s: ephemeral n%d was deleted at most %v after its last session, before the inactivity timeout %v", at, n.ID, idle, timeout)
 		}
 
 		fd.made("Leave", "ephemeral collector")
 		fd.drop(n.ID)
-		delete(fd.idle, n.ID)
 		fd.apply(policymodel.Leave{ID: n.ID})
 	}
+}
+
+// inactivity is the ephemeral inactivity timeout the case's server runs.
+func (fd *frontDoor) inactivity() time.Duration {
+	if fd.clock {
+		return fdClock
+	}
+
+	return time.Hour
+}
+
+// collectible reports whether the collector may have taken id: the model
+// no longer holds it, or it is ephemeral and has had no session for the
+// inactivity timeout since it was last seen in one.
+func (fd *frontDoor) collectible(id types.NodeID) bool {
+	nd := fd.nodes[id]
+	if _, held := fd.w.Topology.Node(id); !held || nd == nil {
+		return true
+	}
+
+	if !nd.Ephemeral || nd.tc.Polling() || len(nd.extras) > 0 {
+		return false
+	}
+
+	since, seen := fd.idle[id]
+	if !seen {
+		since = fd.settled
+	}
+
+	return !time.Now().Before(since.Add(fd.inactivity()))
 }
 
 // ledger notes the sessions the step just settled ended: a node the model
