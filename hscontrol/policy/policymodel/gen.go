@@ -1676,6 +1676,29 @@ func renames(users []User, u User) []string {
 	})
 }
 
+// Contending draws a write a second client makes at once to user id of w:
+// a delete, a rename into any name w holds, taken ones included, or an
+// email rewrite. The store decides which of two such writes lands and may
+// refuse one, so only a level that judges each write by what it answered
+// draws it; [Steps] avoids the refusals.
+func Contending(w World, id uint) *rapid.Generator[Edit] {
+	return rapid.Custom(func(t *rapid.T) Edit {
+		switch rapid.IntRange(0, 2).Draw(t, "contending write") {
+		case 0:
+			return DeleteUser{ID: id}
+		case 1:
+			users := w.Topology.Users
+
+			return RenameUser{
+				ID:   id,
+				Name: users[rapid.IntRange(0, len(users)-1).Draw(t, "taken name")].Name,
+			}
+		default:
+			return SetEmail{ID: id, Email: "contending@example.com"}
+		}
+	})
+}
+
 // apiCreates reports whether /api/v1 creates an API user named name beside
 // users: the database's index refuses a name another API user holds, and
 // the API one it finds a single user holding. Two OIDC users holding it
