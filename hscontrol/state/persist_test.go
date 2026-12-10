@@ -3771,7 +3771,7 @@ func TestDeleteNodeTwiceReleasesAddressOnce(t *testing.T) {
 	require.Equal(t, node.IPv4().Get(), *reissued)
 
 	before := s.Snapshot().Rev()
-	require.NoError(t, s.DeleteNode(stale))
+	require.ErrorIs(t, s.DeleteNode(stale), ErrNodeNotInNodeStore, "the delete that finds the row gone reports it")
 	assert.Equal(t, before, s.Snapshot().Rev(), "the second delete announces nothing")
 
 	_, _, err = s.ipAlloc.Next()
