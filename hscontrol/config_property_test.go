@@ -46,13 +46,34 @@ func TestRapidServedConfigReloads(t *testing.T) {
 			rt.Fatal(err)
 		}
 
-		file := policymodel.ConfigFile(rt)
+		file, drawnEnv := policymodel.ConfigSource(rt)
+
+		// The harness owns where the server keeps its state, from either
+		// source.
+		var env []string
+
+		for _, kv := range drawnEnv {
+			name, val, _ := strings.Cut(kv, "=")
+			switch {
+			case strings.HasPrefix(name, policymodel.ConfigEnvName("database")):
+			case name == policymodel.ConfigEnvName("policy.path"):
+				pol, _ := file["policy"].(map[string]any)
+				if pol == nil {
+					pol = map[string]any{}
+					file["policy"] = pol
+				}
+
+				pol["path"] = strings.Trim(val, `"`)
+			default:
+				env = append(env, kv)
+			}
+		}
+
 		if _, ok := file["server_url"]; !ok {
 			// The one key without a default.
 			file["server_url"] = "https://headscale.example.com"
 		}
 
-		// The harness owns where the server keeps its state.
 		db, _ := file["database"].(map[string]any)
 		if db == nil {
 			db = map[string]any{}
@@ -78,7 +99,7 @@ func TestRapidServedConfigReloads(t *testing.T) {
 		}
 
 		load := func() *types.Config {
-			l, err := config.LoadData("config", ".json", data, nil)
+			l, err := config.LoadData("config", ".json", data, env)
 			if err != nil {
 				rt.Skipf("the loader refuses the drawn file: %v", err)
 			}
