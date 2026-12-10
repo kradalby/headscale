@@ -737,7 +737,11 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				t.Errorf("no coalesced pair needed a wake")
 			}
 
-			requireAlone(t, reach.wakes, capSources)
+			// The race detector runs no scripts and half the steps, so
+			// the parts only scripts move alone are left to non-race runs.
+			if !util.RaceEnabled {
+				requireAlone(t, reach.wakes, capSources)
+			}
 		})
 	}
 }
