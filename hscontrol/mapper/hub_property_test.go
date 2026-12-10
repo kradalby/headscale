@@ -409,7 +409,7 @@ func runHubMachine(t *rapid.T, reach *hubPropertyReach, audits *state.AuditLines
 	mixed := pbtChance(t, 4, "mixed-versions")
 
 	m := &hubMachine{t: t, mixed: mixed, reach: reach, audit: audits != nil, audited: RouteAuditFailures(), audits: audits, dropped: droppedWakes{}}
-	m.p = newDrawnWorld(t, world)
+	m.p = newDrawnWorld(t, t, world)
 	m.h = NewHub()
 	m.w = newSteppedWatcher(t, m.h, m.p.s)
 	m.p.committed = func(before uint64) {

@@ -1312,6 +1312,20 @@ func (Sweep) undo(World) (Edit, bool) { return nil, false }
 
 func (Sweep) String() string { return "expiry sweep" }
 
+// Touch is a write to a node that changes nothing the model holds, a
+// client's report or a reconnect: it applies a due key, as every write does.
+type Touch struct{ ID types.NodeID }
+
+func (e Touch) apply(w *World) {
+	if n := nodeIn(w, e.ID); n != nil && n.Due(w.Now) {
+		n.Expired = true
+	}
+}
+
+func (Touch) undo(World) (Edit, bool) { return nil, false }
+
+func (e Touch) String() string { return fmt.Sprintf("n%d written", e.ID) }
+
 func indent(s string) string {
 	var b strings.Builder
 

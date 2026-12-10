@@ -62,16 +62,18 @@ type pbtWorld struct {
 	// docs counts the policy writes so far.
 	docs int
 
-	// conns holds each node's connections, oldest first, by epoch; runs
-	// counts the runs of connections begun, and elections is the history
-	// the documented election reads, advanced at every commit.
+	// conns holds each node's connections, oldest first, by epoch, and
+	// elections is the history the documented election reads, advanced
+	// at every commit.
 	conns map[types.NodeID][]uint64
-	runs  uint64
 	// ended is when each node's last connection closed.
 	ended     map[types.NodeID]statemodel.Window
 	elections *policymodel.Elections
 	// started is when the last run began, as the State stamped it.
 	started time.Time
+	// clocked says the world runs in a ClockCase bubble, whose clock
+	// moves only when the scenario says.
+	clocked bool
 	// lastExpiryCheck is the expiry sweep's clock, as the server's task
 	// loop keeps it.
 	lastExpiryCheck time.Time
@@ -147,8 +149,10 @@ func newPBTWorld(t pbtT, w policymodel.World, configure ...func(*types.Config)) 
 		Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{homeDERPRegion: {RegionID: homeDERPRegion}},
 	})
 
+	_, clocked := t.(*bubbleT)
+
 	p := &pbtWorld{
-		t: t, cfg: cfg, s: s, conns: map[types.NodeID][]uint64{}, ended: map[types.NodeID]statemodel.Window{}, elections: policymodel.NewElections(), made: map[string]int{},
+		t: t, cfg: cfg, s: s, clocked: clocked, conns: map[types.NodeID][]uint64{}, ended: map[types.NodeID]statemodel.Window{}, elections: policymodel.NewElections(), made: map[string]int{},
 		reg: map[types.NodeID]statemodel.Joined{}, regkeys: map[types.NodeID]regKeys{}, derp: map[types.NodeID]tailcfg.DERPRegionID{},
 		alloc: [2]netip.Addr{cfg.Prefixes.V4.Masked().Addr(), cfg.Prefixes.V6.Masked().Addr()},
 	}
@@ -345,6 +349,10 @@ func (p *pbtWorld) writePolicy(next policymodel.Policy, same bool) {
 	p.docs++
 
 	rt, drawn := p.t.(*rapid.T)
+	if b, ok := p.t.(*bubbleT); ok {
+		rt, drawn = b.T, true
+	}
+
 	if !drawn {
 		p.call(func() {
 			_, err := p.s.SetPolicy(next.HuJSON())
@@ -458,6 +466,20 @@ func samePolicy(a, b policymodel.Policy) bool {
 
 // edit commits e, alone.
 func (p *pbtWorld) edit(e policymodel.Edit) {
+	switch e.(type) {
+	case policymodel.Tick:
+		p.w = p.w.Apply(e)
+		policymodel.ClockTo(p.w.Now)
+
+		return
+	case policymodel.Sweep:
+		p.expireSweep()
+		p.w = p.w.Apply(e)
+		p.requireStored("the expiry sweep")
+
+		return
+	}
+
 	p.kind = strings.TrimPrefix(fmt.Sprintf("%T", e), "policymodel.")
 	if r, ok := e.(policymodel.Retag); ok && len(r.Tags) == 0 {
 		p.kind = "Login"
@@ -541,10 +563,10 @@ func pbtChance(t *rapid.T, k int, label string) bool {
 // newDrawnWorld is newPBTWorld with policy.filter_chunks drawn. A
 // configuration can only pin an option on, so its caller pins the suite's
 // switch off ([state.TestFilterChunksEnv]) and each case runs as drawn.
-func newDrawnWorld(t *rapid.T, w policymodel.World) *pbtWorld {
+func newDrawnWorld(t *rapid.T, pt pbtT, w policymodel.World) *pbtWorld {
 	chunks := rapid.Bool().Draw(t, "filter-chunks")
 
-	p := newPBTWorld(t, w, func(cfg *types.Config) { cfg.Policy.FilterChunks = chunks })
+	p := newPBTWorld(pt, w, func(cfg *types.Config) { cfg.Policy.FilterChunks = chunks })
 	if got := p.s.Snapshot().FilterChunks(); got != chunks {
 		t.Fatalf("test sanity: filter_chunks=%t built a world with %t", chunks, got)
 	}
@@ -678,7 +700,9 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				wakes: newWakeTally(), writes: map[string]int{}, scripts: map[string]int{},
 			}
 
-			rapid.Check(t, func(t *rapid.T) { playScenario(t, reach) })
+			rapid.Check(t, func(rt *rapid.T) {
+				policymodel.ClockCase(t, func() { playScenario(rt, reach) })
+			})
 
 			t.Logf("pairs judged %d (%d needed a wake), of them strictly coalesced %d (%d); reads %d, after unread commits %d",
 				reach.pairs, reach.stale, reach.pairsBetween, reach.staleBetween, reach.reads, reach.lagged)
@@ -817,8 +841,37 @@ func scenarioSteps() int {
 	return 10
 }
 
+// bubbleT is a case's rapid.T inside its ClockCase bubble: what the case
+// starts waits on a context and ends with cleanups of the bubble's own, or
+// the bubble's clock never moves and the case never ends.
+type bubbleT struct {
+	*rapid.T
+
+	ctx      context.Context //nolint:containedctx // the case's lifetime
+	cleanups []func()
+}
+
+func newBubbleT(t *rapid.T) *bubbleT {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &bubbleT{T: t, ctx: ctx, cleanups: []func(){cancel}}
+}
+
+func (b *bubbleT) Context() context.Context { return b.ctx }
+
+func (b *bubbleT) Cleanup(f func()) { b.cleanups = append(b.cleanups, f) }
+
+func (b *bubbleT) end() {
+	for _, f := range slices.Backward(b.cleanups) {
+		f()
+	}
+}
+
 func playScenario(t *rapid.T, reach *scenarioReach) {
-	s := policymodel.Scenarios(scenarioSteps()).Draw(t, "scenario")
+	bt := newBubbleT(t)
+	defer bt.end()
+
+	s := policymodel.ClockScenarios(scenarioSteps(), policymodel.ClockStart).Draw(t, "scenario")
 	coalesce := pbtChance(t, 3, "coalesce")
 	mixed := pbtChance(t, 4, "mixed-versions")
 
@@ -828,9 +881,9 @@ func playScenario(t *rapid.T, reach *scenarioReach) {
 		docs: map[uint64]int{}, dropped: droppedWakes{},
 	}
 
-	r.p = newDrawnWorld(t, s.Start)
+	r.p = newDrawnWorld(t, bt, s.Start)
 	r.h = NewHub()
-	r.w = newSteppedWatcher(t, r.h, r.p.s)
+	r.w = newSteppedWatcher(bt, r.h, r.p.s)
 	r.p.committed = r.committed
 
 	start := r.p.s.Snapshot()
