@@ -363,6 +363,9 @@ router that reconnects becomes a standby, while a router that stays connected ta
 healthy or unexpired again. When none is available, the route stays with the router that served it last while that router
 still approves it; otherwise a healthy approving router with the lowest node ID holds it until one becomes available.
 
+Health is judged per connection. A router that reconnects starts healthy: neither a probe its previous connection missed
+nor the first probe of the new connection marks it unhealthy.
+
 For a grant with `via`, subnet failover uses the same session ordering among routers carrying one of that grant's tags and
 advertising an approved route overlapping the grant's destination. When none is available, a `via` grant uses its lowest-ID
 approving router, independently of the previous winner. When several `via` grants steer a client to the same route, they
