@@ -85,6 +85,9 @@ type TestClient struct {
 	// streams and streamMaps: see [TestClient.Stream].
 	streams, streamMaps int
 
+	// pollErr is why the last map session ended; see [TestClient.PollErr].
+	pollErr error
+
 	// unknownClient: see [WithUnknownClient].
 	unknownClient bool
 
@@ -680,6 +683,7 @@ func (c *TestClient) startPollLoop() {
 	c.mu.Lock()
 	c.streams++
 	c.streamMaps = 0
+	c.pollErr = nil
 	c.stamped = false
 	c.mu.Unlock()
 
@@ -691,7 +695,11 @@ func (c *TestClient) startPollLoop() {
 			updater = deltaRecorder{c}
 		}
 
-		_ = c.direct.PollNetMap(c.pollCtx, updater)
+		err := c.direct.PollNetMap(c.pollCtx, updater)
+
+		c.mu.Lock()
+		c.pollErr = err
+		c.mu.Unlock()
 	}()
 }
 
@@ -883,6 +891,14 @@ func (c *TestClient) Disconnect(tb testing.TB) {
 		c.pollCancel()
 		<-c.pollDone
 	}
+}
+
+// PollErr is why the last map session ended, nil while it runs.
+func (c *TestClient) PollErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.pollErr
 }
 
 // Polling reports whether the client's long-poll session is running: a
