@@ -182,6 +182,11 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 				switch {
 				case tagGone && err != nil:
 					fd.made("Login with a key whose tag is gone", "refused")
+
+					// The refused login dropped its stream, as in relogin.
+					if !n.Offline {
+						fd.connect(at, n.ID)
+					}
 				case err == nil:
 					fd.keyLoggedIn(at, n)
 				}
@@ -291,15 +296,27 @@ func (fd *frontDoor) race(at string) {
 		}
 	}
 
-	won := fd.order(at, n.ID, orders, [2]bool{errs[0] != nil, errs[1] != nil})
+	// The client's side first: a key login that takes a tagged node back
+	// makes it permanent, which the order's comparison reads.
+	_, held := fd.srv.State().Snapshot().GetNode(n.ID)
 
 	for i, r := range rs {
-		if r.done != nil {
-			if _, held := fd.w.Topology.Node(n.ID); held {
-				r.done(errs[i])
-			}
+		if r.done != nil && held {
+			r.done(errs[i])
 		}
 	}
+
+	// A client's logout ends its session, its login with a key starts
+	// one; a refused login's client came back (done).
+	online := !n.Offline
+
+	for i, r := range rs {
+		if r.client != nil && errs[i] == nil {
+			online = r.keyed
+		}
+	}
+
+	won := fd.order(at, n.ID, orders, [2]bool{errs[0] != nil, errs[1] != nil}, online)
 
 	var seen []policymodel.World
 
@@ -328,10 +345,10 @@ type fdOrder struct {
 }
 
 // order takes as the model the order whose answers the writes got and
-// whose node id the server holds, and fails when none is.
-func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused [2]bool) string {
+// whose node id the server holds, with the node online as its client's
+// side left it, and fails when none is.
+func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused [2]bool, online bool) string {
 	nv, held := fd.srv.State().Snapshot().GetNode(id)
-	polling := fd.nodes[id].tc.Polling()
 
 	var diffs []string
 
@@ -365,9 +382,7 @@ func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused
 			return o.name
 		}
 
-		// Whether the node is online is its client's: a logout or a
-		// login ends or restarts its poll.
-		w := o.w.Apply(policymodel.SetOnline{ID: id, Online: polling})
+		w := o.w.Apply(policymodel.SetOnline{ID: id, Online: online})
 		n, _ := w.Topology.Node(id)
 
 		if d := statemodel.NodeDiff(nv.AsStruct(), w, n, fd.nodes[id].Joined); d != "" {
