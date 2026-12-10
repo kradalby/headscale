@@ -12,9 +12,9 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog/log"
 	"go4.org/netipx"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
-	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/views"
 	"tailscale.com/util/mak"
 )
@@ -138,7 +138,7 @@ func resolveViaDestinations(
 			continue
 		}
 
-		ips, err := d.Resolve(pol, users, nodes)
+		ips, err := pol.resolveAlias(d, users, nodes)
 		if err != nil || ips == nil {
 			continue
 		}
@@ -253,80 +253,7 @@ func (pol *Policy) compileNodeAttrs(
 	users types.Users,
 	nodes views.Slice[types.NodeView],
 ) (map[types.NodeID]tailcfg.NodeCapMap, error) {
-	empty := map[types.NodeID]tailcfg.NodeCapMap{}
-
-	if pol == nil {
-		return empty, nil
-	}
-
-	if len(pol.NodeAttrs) == 0 && !pol.RandomizeClientPort {
-		return empty, nil
-	}
-
-	result := make(map[types.NodeID]tailcfg.NodeCapMap)
-	stamp := func(id types.NodeID, attr nodecap.Cap) {
-		capMap, ok := result[id]
-		if !ok {
-			capMap = tailcfg.NodeCapMap{}
-			result[id] = capMap
-		}
-
-		// nil [tailcfg.RawMessage] matches the wire format from a
-		// Tailscale-hosted control plane: capabilities without companion
-		// data marshal as null rather than []. Storing nil keeps the
-		// merge stable and lets the compat test diff cleanly against
-		// captured netmaps.
-		if _, exists := capMap[attr]; !exists {
-			capMap[attr] = nil
-		}
-	}
-
-	// Cache each node's IPs once per call. Without the cache, the
-	// node-attr inner loop would call [types.NodeView.IPs] once per attr
-	// per node — O(grants × nodes) allocations of a 2-element slice
-	// for what is invariant per node within a single policy compile.
-	type nodeIPs struct {
-		id  types.NodeID
-		ips []netip.Addr
-	}
-
-	nodeList := make([]nodeIPs, 0, nodes.Len())
-	for _, n := range nodes.All() {
-		nodeList = append(nodeList, nodeIPs{id: n.ID(), ips: n.IPs()})
-	}
-
-	if pol.RandomizeClientPort {
-		for _, ni := range nodeList {
-			stamp(ni.id, nodecap.RandomizeClientPort)
-		}
-	}
-
-	for _, na := range pol.NodeAttrs {
-		if len(na.Attrs) == 0 {
-			continue
-		}
-
-		resolved, err := na.Targets.Resolve(pol, users, nodes)
-		if err != nil {
-			return nil, fmt.Errorf("nodeAttrs target %s: %w", na.Targets, err)
-		}
-
-		if resolved == nil {
-			continue
-		}
-
-		for _, ni := range nodeList {
-			if !slices.ContainsFunc(ni.ips, resolved.Contains) {
-				continue
-			}
-
-			for _, attr := range na.Attrs {
-				stamp(ni.id, attr)
-			}
-		}
-	}
-
-	return result, nil
+	return pol.compileNodeAttrsFrom(nil, nil, users, nodes)
 }
 
 // compileGrants resolves all policy grants into [compiledGrant] structs.
@@ -342,33 +269,19 @@ func (pol *Policy) compileGrants(
 		return nil
 	}
 
-	grants := pol.Grants
-	for _, acl := range pol.ACLs {
-		grants = append(grants, aclToGrants(acl)...)
-	}
-
+	grants := pol.allGrants()
 	compiled := make([]compiledGrant, 0, len(grants))
 	srcs := sourceCache{}
 
-	compile := func(grant Grant) {
+	for _, grant := range grants {
 		cg, err := pol.compileOneGrant(grant, users, nodes, srcs)
 		if err != nil {
 			log.Trace().Err(err).Msg("compiling grant")
-
-			return
 		}
 
 		if cg != nil {
 			cg.ruleKeys = ruleKeys(cg.rules)
 			compiled = append(compiled, *cg)
-		}
-	}
-
-	for _, grant := range grants {
-		compile(grant)
-
-		if app, ok := grant.appPart(); ok {
-			compile(app)
 		}
 	}
 
@@ -590,7 +503,7 @@ func resolveSources(
 			return nil, errSelfInSources
 		}
 
-		ips, err := src.Resolve(pol, users, nodes)
+		ips, err := pol.resolveAlias(src, users, nodes)
 		if err != nil {
 			log.Trace().Caller().Err(err).
 				Msg("resolving source ips")
@@ -675,7 +588,7 @@ func (pol *Policy) compileOtherDests(
 				continue
 			}
 
-			addresses, err := dst.Resolve(pol, users, nodes)
+			addresses, err := pol.resolveAlias(dst, users, nodes)
 			resolvedDests[i] = resolvedDestination{
 				Alias:     dst,
 				addresses: addresses,
@@ -718,27 +631,25 @@ func (pol *Policy) compileOtherDests(
 		)
 
 		for i, dst := range otherDests {
-			// Tailscale writes a destination the document repeats once.
+			// SaaS writes a destination the document repeats once.
 			if slices.ContainsFunc(otherDests[:i], func(o Alias) bool { return o.String() == dst.String() }) {
 				continue
 			}
 
-			ips, err := dst.Resolve(pol, users, nodes)
+			ips, err := pol.resolveAlias(dst, users, nodes)
 			if err != nil {
 				continue
 			}
 
-			prefixes := ips.Prefixes()
-
-			// The wildcard takes in every approved subnet route, as it does
-			// in a source. No route keeps the capability once the rule is
-			// reduced to a node, but its sources are given the route.
+			capDsts := ips.Prefixes()
+			// * is every address as a destination, as for ports: SaaS gives
+			// the sources the subnet routes. A receiver is sent its own.
 			if _, wildcard := dst.(Asterix); wildcard {
-				prefixes = append(prefixes, approvedSubnetPrefixes(nodes)...)
+				capDsts = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
 			}
 
 			capGrants = append(capGrants, tailcfg.CapGrant{
-				Dsts:   prefixes,
+				Dsts:   capDsts,
 				CapMap: grant.App,
 			})
 
@@ -790,58 +701,6 @@ func hasPerNodeGrants(grants []compiledGrant) bool {
 	return false
 }
 
-// collectRelayTargetIPs returns the set of IPs that are destinations of a
-// tailscale.com/cap/relay grant. A node whose IP is in this set is a relay
-// target: when it goes offline, peers holding a PeerRelay allocation through
-// it must recompute their netmap to drop the now-dead allocation. The relay
-// cap is carried on each grant's [tailcfg.CapGrant] with Dsts set to the
-// resolved relay destinations (see [Policy.compileOtherDests]); the reversed
-// companion rule carries [tailcfg.PeerCapabilityRelayTarget] instead and is
-// intentionally skipped.
-func collectRelayTargetIPs(grants []compiledGrant) (*netipx.IPSet, error) {
-	var b netipx.IPSetBuilder
-
-	for i := range grants {
-		for _, rule := range grants[i].rules {
-			for _, cg := range rule.CapGrant {
-				if _, ok := cg.CapMap[peercap.Relay]; !ok {
-					continue
-				}
-
-				for _, dst := range cg.Dsts {
-					b.AddPrefix(dst)
-				}
-			}
-		}
-	}
-
-	return b.IPSet()
-}
-
-// collectViaTargetTags returns the set of tags used as via targets across all
-// grants. A node carrying any of these tags is a via target: peers steering
-// traffic through it must recompute when it goes offline. Returns nil when no
-// via grants exist.
-func collectViaTargetTags(grants []compiledGrant) map[Tag]struct{} {
-	tags := make(map[Tag]struct{})
-
-	for i := range grants {
-		if grants[i].via == nil {
-			continue
-		}
-
-		for _, t := range grants[i].via.viaTags {
-			tags[t] = struct{}{}
-		}
-	}
-
-	if len(tags) == 0 {
-		return nil
-	}
-
-	return tags
-}
-
 // globalFilterRules extracts global filter rules from [compiledGrant]s.
 // Via grants produce no global rules (they are per-node only); regular
 // grants contribute their full pre-compiled ruleset; self grants
@@ -880,34 +739,6 @@ func filterRulesForNode(
 	}
 
 	return rulesForNode(grants, node, userIdx, selfRules, compileViaForNode)
-}
-
-// nodeOnlyMatchers returns the matchers of the self and via rules a node
-// adds to the pre-compiled rules every node shares. Self matchers are
-// shared per user; via rules reuse their grant's parsed sources.
-func nodeOnlyMatchers(
-	grants []compiledGrant,
-	node types.NodeView,
-	userIdx userNodeIndex,
-	viaRules func(*compiledGrant, types.NodeView) []tailcfg.FilterRule,
-) []matcher.Match {
-	var matchers []matcher.Match
-
-	for i := range grants {
-		cg := &grants[i]
-
-		switch cg.category {
-		case grantCategoryRegular:
-		case grantCategorySelf:
-			matchers = append(matchers, ownSelfRules(cg, node, userIdx).matchers...)
-		case grantCategoryVia:
-			for _, rule := range viaRules(cg, node) {
-				matchers = append(matchers, matcher.MatchFromFilterRuleSrcs(rule, cg.via.srcSet))
-			}
-		}
-	}
-
-	return matchers
 }
 
 func rulesForNode(
@@ -963,30 +794,23 @@ func ownSelfRules(
 	return userSelfRules(cg, node.User().ID(), userIdx)
 }
 
-// filterSelfRules returns the autogroup:self rules a node's packet filter
-// holds: its own user's and, in user order as Tailscale sends them, those of
-// every user with a device its approved routes cover, which on an exit node
-// is every user. Reducing the rules to the node keeps the covered
-// destinations. An exit route makes no peer of a user's device, so the peer
-// paths use [ownSelfRules]; a subnet route does through the rule's
-// destination.
-func filterSelfRules(
-	cg *compiledGrant,
-	node types.NodeView,
-	userIdx userNodeIndex,
-	owners ownerIndex,
-) keyedRules {
-	routes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes())
+// selfUsers returns, sorted, the users whose autogroup:self rules node holds:
+// its own, and every user with a device one of routes covers, as SaaS sends
+// them to a router. Reducing the rules to the node keeps the covered
+// destinations.
+func selfUsers(node types.NodeView, routes []netip.Prefix, userIdx userNodeIndex, owners ownerIndex) []uint {
+	own := nodeHasUserIdentity(node) && len(userIdx[node.User().ID()]) > 0
+	// Oracle paths ask this of every node; only a router needs the lookup.
 	if len(routes) == 0 {
-		return ownSelfRules(cg, node, userIdx)
-	}
+		if own {
+			return []uint{node.User().ID()}
+		}
 
-	if cg.self == nil {
-		return keyedRules{}
+		return nil
 	}
 
 	users := map[uint]bool{}
-	if nodeHasUserIdentity(node) {
+	if own {
 		users[node.User().ID()] = true
 	}
 
@@ -994,9 +818,30 @@ func filterSelfRules(
 		owners.in(r, func(o ownerAddr) { users[o.uid] = true })
 	}
 
+	return slices.Sorted(maps.Keys(users))
+}
+
+// filterSelfRules returns the autogroup:self rules a node's packet filter
+// holds, in user order: those of [selfUsers] over every route it serves,
+// which on an exit node is every user.
+func filterSelfRules(
+	cg *compiledGrant,
+	node types.NodeView,
+	userIdx userNodeIndex,
+	owners ownerIndex,
+) keyedRules {
+	if cg.self == nil {
+		return keyedRules{}
+	}
+
+	routes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes())
+	if len(routes) == 0 {
+		return ownSelfRules(cg, node, userIdx)
+	}
+
 	var all keyedRules
 
-	for _, uid := range slices.Sorted(maps.Keys(users)) {
+	for _, uid := range selfUsers(node, routes, userIdx, owners) {
 		r := userSelfRules(cg, uid, userIdx)
 		all.rules = append(all.rules, r.rules...)
 		all.keys = append(all.keys, r.keys...)
@@ -1166,11 +1011,9 @@ func sameUserSources(
 	return perSrc, union
 }
 
-// viaDstsForNode returns the destinations of a via grant that node's packet
-// filter holds: none unless it matches a via tag and an approved route of
-// its overlaps them, or it is an exit node under autogroup:internet. An exit
-// route counts as it does when a rule is reduced to a node; whether the
-// node then serves the sources is [viaServes].
+// viaDstsForNode returns the destinations node serves for a via grant: none
+// unless it matches a via tag and has approved routes that match them, or is an
+// exit node under autogroup:internet.
 func viaDstsForNode(
 	cg *compiledGrant,
 	node types.NodeView,
@@ -1179,25 +1022,38 @@ func viaDstsForNode(
 		return nil, false
 	}
 
-	if !slices.ContainsFunc(cg.via.viaTags, func(tag Tag) bool {
-		return node.HasTag(string(tag))
-	}) {
+	// Check if node matches any via tag.
+	matchesVia := false
+
+	for _, viaTag := range cg.via.viaTags {
+		if node.HasTag(string(viaTag)) {
+			matchesVia = true
+
+			break
+		}
+	}
+
+	if !matchesVia {
 		return nil, false
 	}
 
-	routes := node.AllApprovedRoutes()
+	// An exit route serves a destination as a subnet route does: SaaS
+	// sends a via-tagged exit node the rule for any destination of its
+	// family. autogroup:internet is handled separately: only an exit node
+	// serves it, whatever else it routes.
+	nodeRoutes := slices.Concat(node.SubnetRoutes(), node.ExitRoutes())
 
 	var viaDstPrefixes []netip.Prefix
 
 	for _, dstPrefix := range cg.via.resolvedDsts {
 		// Equality would reject any broader or narrower dst relative
 		// to the advertised route. Containment in either direction
-		// matches the operator's authorisation: a broader dst restricts
-		// traffic to the subset the router serves; a narrower dst rides
-		// on a router covering more than the operator asked for. The
-		// rule emits the literal dst either way because that is what
-		// the policy authorised.
-		if slices.ContainsFunc(routes, dstPrefix.Overlaps) {
+		// matches the operator's authorisation: the rule emits the
+		// literal dst either way, so a broader dst is served whole
+		// rather than cut to what the router serves, and a narrower
+		// dst rides on a router covering more than the operator
+		// asked for.
+		if slices.ContainsFunc(nodeRoutes, dstPrefix.Overlaps) {
 			viaDstPrefixes = append(viaDstPrefixes, dstPrefix)
 		}
 	}
@@ -1209,23 +1065,6 @@ func viaDstsForNode(
 	// [policyutil.ReduceFilterRules] strips the rule from the wire format
 	// on non-exit advertisers, preserving SaaS PacketFilter encoding.
 	return viaDstPrefixes, cg.via.hasAutoGroupInternet && node.IsExitNode()
-}
-
-// viaServes reports whether node carries the sources' traffic for a via
-// grant, which makes it their peer: through a subnet route for any
-// destination, through an exit route only for one on the internet, as for a
-// rule without via.
-func viaServes(cg *compiledGrant, node types.NodeView) bool {
-	prefixes, internet := viaDstsForNode(cg, node)
-	if internet {
-		return true
-	}
-
-	subnets := node.SubnetRoutes()
-
-	return slices.ContainsFunc(prefixes, func(dst netip.Prefix) bool {
-		return slices.ContainsFunc(subnets, dst.Overlaps) || util.TheInternet().OverlapsPrefix(dst)
-	})
 }
 
 // compileViaForNode produces via-grant filter rules for a specific
@@ -1279,81 +1118,444 @@ func compileViaForNode(
 	return rules
 }
 
-// viaSources returns the sources of each via grant node serves, see
-// [viaServes]. They link the router to those sources and to nothing else: a
-// rule naming the router's addresses would also link a node that routes them,
-// and one naming the route everything else serving it, and SaaS links neither
-// (grant-via-router-covered, via-grant-v81).
-func viaSources(grants []compiledGrant, node types.NodeView) []matcher.Match {
-	var srcs []matcher.Match
-
-	for i := range grants {
-		if cg := &grants[i]; cg.via != nil && viaServes(cg, node) {
-			srcs = append(srcs, matcher.MatchFromFilterRuleSrcs(tailcfg.FilterRule{}, cg.via.srcSet))
-		}
-	}
-
-	return srcs
+// reachInternet reports whether one of prefixes holds a public address.
+func reachInternet(prefixes []netip.Prefix) bool {
+	return slices.ContainsFunc(prefixes, util.TheInternet().OverlapsPrefix)
 }
 
-// noViaRules leaves via grants out of a node's matchers.
-func noViaRules(*compiledGrant, types.NodeView) []tailcfg.FilterRule { return nil }
+// viaPeerRule returns a rule that links node, as a via router, to the grant's
+// sources. It names the router's own addresses: the filter rule names the route,
+// which would also link a router that is a source to everything else serving
+// that route, and via-grant-v81 shows SaaS does not.
+// The peer map reads it with the router as destination only, so a node
+// routing over the router's address is not linked by it.
+func viaPeerRule(
+	cg *compiledGrant,
+	node types.NodeView,
+) []tailcfg.FilterRule {
+	prefixes, internet := viaDstsForNode(cg, node)
 
-// siblingSelfSources returns, per user, the devices of other users that a
-// subnet route of a device of the user covers and that are sources of their
-// own user's autogroup:self rules. SaaS lists such a device on every device
-// of the router's user; it lists the router alone.
-func siblingSelfSources(
-	grants []compiledGrant,
-	nodes views.Slice[types.NodeView],
-	userIdx userNodeIndex,
-	owners ownerIndex,
-) map[uint]map[types.NodeID]bool {
-	out := map[uint]map[types.NodeID]bool{}
+	// A router is shown to the sources through a subnet route, or as an
+	// exit node when a destination it is sent the rule for is on the
+	// internet: SaaS shows nobody an exit node sent the rule for a private
+	// destination, or none, for a public one of the other family.
+	subnets := node.SubnetRoutes()
+	serves := internet || slices.ContainsFunc(prefixes, func(p netip.Prefix) bool {
+		return slices.ContainsFunc(subnets, p.Overlaps) || util.TheInternet().OverlapsPrefix(p)
+	})
 
-	if !slices.ContainsFunc(grants, func(cg compiledGrant) bool { return cg.self != nil }) {
-		return out
+	if !serves {
+		return nil
 	}
 
-	for _, router := range nodes.All() {
-		if !nodeHasUserIdentity(router) {
+	ips := node.IPs()
+	destPorts := make([]tailcfg.NetPortRange, 0, len(ips))
+
+	for _, ip := range ips {
+		destPorts = append(destPorts, tailcfg.NetPortRange{
+			IP:    ip.String(),
+			Ports: tailcfg.PortRangeAny,
+		})
+	}
+
+	return []tailcfg.FilterRule{{SrcIPs: cg.via.srcIPStrings, DstPorts: destPorts}}
+}
+
+func (pol *Policy) compileNodeAttrsFrom(
+	prev map[types.NodeID]tailcfg.NodeCapMap,
+	prevNodes map[types.NodeID]types.NodeView,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+) (map[types.NodeID]tailcfg.NodeCapMap, error) {
+	empty := map[types.NodeID]tailcfg.NodeCapMap{}
+
+	if pol == nil {
+		return empty, nil
+	}
+
+	if len(pol.NodeAttrs) == 0 && !pol.RandomizeClientPort {
+		return empty, nil
+	}
+
+	type target struct {
+		ips   ResolvedAddresses
+		attrs []nodecap.Cap
+	}
+
+	// Every target resolves, so a compile fails on the same target as one
+	// from scratch.
+	targets := make([]target, 0, len(pol.NodeAttrs))
+
+	for _, na := range pol.NodeAttrs {
+		if len(na.Attrs) == 0 {
 			continue
 		}
 
-		owner := router.User().ID()
+		resolved, err := pol.resolveAliases(na.Targets, users, nodes)
+		if err != nil {
+			return nil, fmt.Errorf("nodeAttrs target %s: %w", na.Targets, err)
+		}
 
-		for _, r := range router.SubnetRoutes() {
-			owners.in(r, func(o ownerAddr) {
-				if o.uid == owner || out[owner][o.node.ID()] || !selfSource(grants, o.uid, o.node, userIdx) {
-					return
+		if resolved != nil {
+			targets = append(targets, target{ips: resolved, attrs: na.Attrs})
+		}
+	}
+
+	// capsFor stamps n's attributes in policy order. nil
+	// [tailcfg.RawMessage] matches the wire format from a Tailscale-hosted
+	// control plane: capabilities without companion data marshal as null
+	// rather than [].
+	capsFor := func(n types.NodeView) tailcfg.NodeCapMap {
+		var capMap tailcfg.NodeCapMap
+
+		stamp := func(attr nodecap.Cap) {
+			if capMap == nil {
+				capMap = tailcfg.NodeCapMap{}
+			}
+
+			if _, exists := capMap[attr]; !exists {
+				capMap[attr] = nil
+			}
+		}
+
+		if pol.RandomizeClientPort {
+			stamp(nodecap.RandomizeClientPort)
+		}
+
+		ips := n.IPs()
+
+		// Targets resolve to addresses, each held by one node: NewState
+		// refuses a shared or missing one.
+		for _, t := range targets {
+			if slices.ContainsFunc(ips, t.ips.Contains) {
+				for _, attr := range t.attrs {
+					stamp(attr)
 				}
+			}
+		}
 
-				if out[owner] == nil {
-					out[owner] = map[types.NodeID]bool{}
-				}
+		return capMap
+	}
 
-				out[owner][o.node.ID()] = true
+	result := make(map[types.NodeID]tailcfg.NodeCapMap, len(prev))
+
+	for _, n := range nodes.All() {
+		// An unchanged node keeps its attributes: they read only its own
+		// addresses, which no other node holds.
+		if old, ok := prevNodes[n.ID()]; ok && prev != nil && old == n {
+			if c, ok := prev[n.ID()]; ok {
+				result[n.ID()] = c
+			}
+
+			continue
+		}
+
+		if c := capsFor(n); c != nil {
+			result[n.ID()] = c
+		}
+	}
+
+	return result, nil
+}
+
+// nodeChange summarises what changed in the nodes between two compiles,
+// as alias resolution and SSH read them: which tags and users gained or
+// lost a node or one of its addresses or routes, whether an untagged node
+// changed, and whether approved routes changed.
+type nodeChange struct {
+	tags     map[Tag]struct{}
+	users    map[uint]struct{}
+	routes   bool // a node's approved routes changed
+	untagged bool // an untagged node, an autogroup:member, changed
+
+	// Current identities of changed owners, populated by indexUsers.
+	userNames map[string]struct{}
+	domains   []string
+	groups    Groups
+}
+
+// indexUsers projects changed owner IDs onto current users, not the possibly
+// stale user records embedded in nodes. Collisions conservatively invalidate
+// every matching token; resolution still decides precedence and ambiguity.
+func (c *nodeChange) indexUsers(pol *Policy, users types.Users) {
+	if pol == nil || len(c.users) == 0 {
+		return
+	}
+
+	c.groups = pol.Groups
+	c.userNames = make(map[string]struct{}, 3*len(c.users))
+
+	for _, user := range users {
+		if _, changed := c.users[user.ID]; !changed {
+			continue
+		}
+
+		for _, name := range []string{user.Name, user.Email} {
+			if name != "" {
+				c.userNames[name] = struct{}{}
+			}
+		}
+
+		if user.ProviderIdentifier.Valid && user.ProviderIdentifier.String != "" {
+			c.userNames[user.ProviderIdentifier.String] = struct{}{}
+		}
+
+		if _, domain, ok := strings.CutLast(user.Email, "@"); ok {
+			c.domains = append(c.domains, domain)
+		}
+	}
+}
+
+// movesSSH reports whether the change can alter how rule prepares. SSH
+// sources are identities only, and every changed node moves the
+// identities it belongs to, so a rule listing nodes one by one changes
+// only when one of its aliases moved.
+func (c *nodeChange) movesSSH(rule SSH) bool {
+	return slices.ContainsFunc(rule.Sources, c.moves) || slices.ContainsFunc(rule.Destinations, c.moves)
+}
+
+func diffNodes(prev map[types.NodeID]types.NodeView, nodes views.Slice[types.NodeView]) *nodeChange {
+	c := &nodeChange{tags: map[Tag]struct{}{}, users: map[uint]struct{}{}}
+
+	note := func(n types.NodeView) {
+		for _, t := range n.Tags().All() {
+			c.tags[Tag(t)] = struct{}{}
+		}
+
+		// By UserID, not User: a node can carry one without the other,
+		// and autogroup:member takes every untagged node either way.
+		if !n.IsTagged() {
+			c.untagged = true
+
+			if uid := n.UserID(); uid.Valid() {
+				c.users[uid.Get()] = struct{}{}
+			}
+
+			// User aliases resolve the loaded association, even without a foreign key.
+			if n.User().Valid() {
+				c.users[n.User().ID()] = struct{}{}
+			}
+		}
+	}
+
+	seen := make(map[types.NodeID]struct{}, nodes.Len())
+
+	for _, n := range nodes.All() {
+		seen[n.ID()] = struct{}{}
+
+		old, ok := prev[n.ID()]
+		if ok && (old == n || !n.HasPolicyChange(old)) {
+			continue
+		}
+
+		note(n)
+
+		if !ok {
+			c.routes = c.routes || len(rawSubnetApprovals(n)) > 0
+
+			continue
+		}
+
+		note(old)
+
+		if !slices.Equal(rawSubnetApprovals(old), rawSubnetApprovals(n)) {
+			c.routes = true
+		}
+	}
+
+	for id, old := range prev {
+		if _, ok := seen[id]; !ok {
+			note(old)
+
+			c.routes = c.routes || len(rawSubnetApprovals(old)) > 0
+		}
+	}
+
+	return c
+}
+
+// moves reports whether the change can alter what a resolves to: a tag or
+// user it names gained or lost a node or address, its autogroup's members
+// moved, or, for a wildcard, which carries every approved subnet, routes
+// changed. Groups and users are checked against the changed owners' identities;
+// addresses and hosts never change with nodes.
+func (c *nodeChange) moves(a Alias) bool {
+	switch a := a.(type) {
+	case *Tag:
+		_, ok := c.tags[*a]
+
+		return ok
+	case *Username:
+		if domain, ok := strings.CutPrefix(a.String(), "user:*@"); ok {
+			return slices.ContainsFunc(c.domains, func(changed string) bool {
+				return strings.EqualFold(changed, domain)
 			})
 		}
-	}
 
-	return out
+		_, ok := c.userNames[strings.TrimSuffix(a.String(), "@")]
+
+		return ok
+	case *Group:
+		for _, user := range c.groups[*a] {
+			if c.moves(&user) {
+				return true
+			}
+		}
+
+		return false
+	case *AutoGroup:
+		// member and self are untagged nodes, recorded by owner; tagged
+		// ones by tag; internet and danger-all are fixed.
+		switch *a {
+		case AutoGroupMember, AutoGroupSelf:
+			return c.untagged
+		case AutoGroupTagged:
+			return len(c.tags) > 0
+		case AutoGroupInternet, AutoGroupDangerAll, AutoGroupNonRoot:
+			return false
+		}
+
+		return true
+	case Asterix:
+		return c.routes
+	case *Host, *Prefix:
+		return false
+	default:
+		return true
+	}
 }
 
-// selfSource reports whether d is a source of an autogroup:self rule of its
-// user uid.
-func selfSource(grants []compiledGrant, uid uint, d types.NodeView, userIdx userNodeIndex) bool {
-	for i := range grants {
-		if grants[i].self == nil {
-			continue
+// aliasCache holds what aliases resolved to in a compile, for the grants
+// naming them and for the next compile: a CI join recompiles every grant
+// listing the joiner's tag, and each lists dozens of tags that did not
+// change.
+type aliasCache map[aliasKey]aliasResult
+
+type aliasKey struct {
+	kind string
+	name string
+}
+
+type aliasResult struct {
+	alias Alias
+	ips   ResolvedAddresses
+	err   error
+}
+
+func keyOf(a Alias) aliasKey { return aliasKey{kind: fmt.Sprintf("%T", a), name: a.String()} }
+
+// resolveAlias is a.Resolve, once per alias in a compile.
+func (pol *Policy) resolveAlias(a Alias, users types.Users, nodes views.Slice[types.NodeView]) (ResolvedAddresses, error) {
+	if pol == nil || pol.aliases == nil {
+		return a.Resolve(pol, users, nodes)
+	}
+
+	key := keyOf(a)
+	if r, ok := pol.aliases[key]; ok {
+		return r.ips, r.err
+	}
+
+	ips, err := a.Resolve(pol, users, nodes)
+	pol.aliases[key] = aliasResult{alias: a, ips: ips, err: err}
+
+	return ips, err
+}
+
+// resolveAliases is [Aliases.Resolve] through [Policy.resolveAlias].
+func (pol *Policy) resolveAliases(as Aliases, users types.Users, nodes views.Slice[types.NodeView]) (ResolvedAddresses, error) {
+	var (
+		ips  netipx.IPSetBuilder
+		errs []error
+	)
+
+	for _, a := range as {
+		r, err := pol.resolveAlias(a, users, nodes)
+		if err != nil {
+			errs = append(errs, err)
 		}
 
-		if slices.ContainsFunc(userSelfRules(&grants[i], uid, userIdx).matchers, func(m matcher.Match) bool {
-			return m.SrcsContainsIPs(d.IPs()...)
-		}) {
-			return true
+		addResolved(&ips, r)
+	}
+
+	return newResolvedAddresses(buildIPSetMultiErr(&ips, errs))
+}
+
+// addResolved adds r's addresses to b; r may be nil.
+func addResolved(b *netipx.IPSetBuilder, r ResolvedAddresses) {
+	switch r := r.(type) {
+	case nil:
+	case resolved:
+		b.AddSet(&r.ips)
+	default:
+		for _, p := range r.Prefixes() {
+			b.AddPrefix(p)
+		}
+	}
+}
+
+// aliasesOrNil returns pol's alias cache; pol may be nil.
+func (pol *Policy) aliasesOrNil() aliasCache {
+	if pol == nil {
+		return nil
+	}
+
+	return pol.aliases
+}
+
+// carry returns the entries of c the change cannot have moved.
+func (c aliasCache) carry(change *nodeChange) aliasCache {
+	next := make(aliasCache, len(c))
+
+	for k, r := range c {
+		if !change.moves(r.alias) {
+			next[k] = r
 		}
 	}
 
-	return false
+	return next
+}
+
+func (pol *Policy) allGrants() []Grant {
+	var grants []Grant
+	for _, grant := range pol.Grants {
+		grants = append(grants, grant)
+		if app, ok := grant.appPart(); ok {
+			grants = append(grants, app)
+		}
+	}
+
+	for _, acl := range pol.ACLs {
+		grants = append(grants, aclToGrants(acl)...)
+	}
+
+	return grants
+}
+
+func grantRulesForNode(cg *compiledGrant, node types.NodeView, userIdx userNodeIndex) []tailcfg.FilterRule {
+	switch cg.category {
+	case grantCategorySelf:
+		return compileAutogroupSelf(cg, node, userIdx)
+	case grantCategoryVia:
+		return compileViaForNode(cg, node)
+	case grantCategoryRegular:
+		return nil
+	}
+
+	return nil
+}
+
+func compileAutogroupSelf(cg *compiledGrant, node types.NodeView, userIdx userNodeIndex) []tailcfg.FilterRule {
+	return ownSelfRules(cg, node, userIdx).rules
+}
+
+func rawSubnetApprovals(node types.NodeView) []netip.Prefix {
+	var routes []netip.Prefix
+
+	for _, p := range node.ApprovedRoutes().All() {
+		if !tsaddr.IsExitRoute(p) {
+			routes = append(routes, p)
+		}
+	}
+
+	return routes
 }

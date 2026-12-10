@@ -385,7 +385,7 @@ func TestDeleteOAuthClient(t *testing.T) {
 		other, _, err := b.State.CreateAPIKey(nil)
 		require.NoError(t, err)
 
-		_, err = b.State.DeleteUser(types.UserID(bob.ID))
+		err = b.State.DeleteUser(types.UserID(bob.ID))
 		require.NoError(t, err)
 
 		decodeProblem(t, api.Get(Prefix+"/me", auth), CodeUnauthorized)

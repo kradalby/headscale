@@ -117,6 +117,7 @@ var (
 	ErrNodeAttrUnsupported          = errors.New("nodeAttrs uses a feature headscale does not yet support")
 	ErrNodeAttrIPPoolUnsupported    = errors.New("nodeAttrs ipPool requires the IP allocator (https://github.com/juanfont/headscale/issues/2912)")
 	ErrNodeAttrTargetUnsupported    = errors.New("nodeAttrs target alias type is not supported")
+	ErrCapReserved                  = errors.New("capabilities under " + selectorCapPrefix + " are reserved for headscale's source capabilities")
 )
 
 // NextDNSAttrPrefix is the form Tailscale uses for per-node NextDNS profile
@@ -431,18 +432,6 @@ func approvedSubnetRoutes(nodes views.Slice[types.NodeView]) []string {
 	slices.Sort(routes)
 
 	return routes
-}
-
-// approvedSubnetPrefixes is [approvedSubnetRoutes] as prefixes.
-func approvedSubnetPrefixes(nodes views.Slice[types.NodeView]) []netip.Prefix {
-	routes := approvedSubnetRoutes(nodes)
-	prefixes := make([]netip.Prefix, 0, len(routes))
-
-	for _, route := range routes {
-		prefixes = append(prefixes, netip.MustParsePrefix(route))
-	}
-
-	return prefixes
 }
 
 // Username is a string that represents a username, it must contain an @.
@@ -954,6 +943,8 @@ func (ag *AutoGroup) resolve(p *Policy, users types.Users, nodes views.Slice[typ
 	var build netipx.IPSetBuilder
 
 	switch *ag {
+	// An address set like any other, as on SaaS: a subnet router serving a
+	// public prefix takes rules to it.
 	case AutoGroupInternet:
 		return util.TheInternet(), nil
 
@@ -1721,8 +1712,8 @@ func resolveAutoApprovers(p *Policy, users types.Users, nodes views.Slice[types.
 				return nil, nil, fmt.Errorf("%w: %v", ErrAutoApproverNotAlias, autoApprover)
 			}
 			// If it does not resolve, that means the autoApprover is not associated with any IP addresses.
-			ips, _ := aa.resolve(p, users, nodes)
-			routes[prefix].AddSet(ips)
+			ips, _ := p.resolveAlias(aa, users, nodes)
+			addResolved(routes[prefix], ips)
 		}
 	}
 
@@ -2161,6 +2152,8 @@ func uniqueDestinations(dsts []AliasWithPorts) []AliasWithPorts {
 // Everything referred to in [ACL]s exists in other
 // entities.
 type Policy struct {
+	aliases aliasCache
+
 	// validated is set if the policy has been validated.
 	// It is not safe to use before it is validated, and
 	// callers using it should panic if not
@@ -2870,6 +2863,12 @@ func (p *Policy) validate() error {
 		// Tailscale requires cap names to be {domain}/{path} (no URL scheme)
 		// and rejects caps in the tailscale.com domain.
 		for capName := range grant.App {
+			if IsSourceCap(string(capName)) {
+				errs = append(errs, fmt.Errorf("%w: app %q", ErrCapReserved, capName))
+
+				continue
+			}
+
 			err := validateCapabilityName(string(capName))
 			if err != nil {
 				errs = append(errs, err)
@@ -3061,6 +3060,10 @@ func (p *Policy) validate() error {
 		}
 
 		for _, attr := range na.Attrs {
+			if IsSourceCap(string(attr)) {
+				errs = append(errs, fmt.Errorf("%w: nodeAttrs %q", ErrCapReserved, attr))
+			}
+
 			issue, ok := nodeAttrUnsupportedCaps[attr]
 			if ok {
 				errs = append(errs, fmt.Errorf("%w: %q tracked in %s", ErrNodeAttrUnsupported, attr, issue))
@@ -3560,11 +3563,29 @@ func unmarshalPolicy(b []byte) (*Policy, error) {
 		return nil, fmt.Errorf("parsing policy from bytes: %w", semanticPlaced(err))
 	}
 
+	policy.compactAppValues()
+
 	if err := policy.validate(); err != nil { //nolint:noinlineerr
 		return nil, err
 	}
 
 	return &policy, nil
+}
+
+// compactAppValues drops the spacing the author put in grants' app values:
+// clients are sent them compact, and the filter chunks they land in are
+// named by their bytes.
+func (pol *Policy) compactAppValues() {
+	for _, g := range pol.Grants {
+		for _, vals := range g.App {
+			for i := range vals {
+				v := jsontext.Value(vals[i])
+				if v.Compact() == nil {
+					vals[i] = tailcfg.RawMessage(v)
+				}
+			}
+		}
+	}
 }
 
 // validateProtocolPortCompatibility checks that only TCP, UDP, and SCTP [Protocol]s

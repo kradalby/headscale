@@ -119,9 +119,7 @@ func registerPolicy(api huma.API, b Backend) {
 			)
 		}
 
-		updated, cs, err := b.State.UpdatePolicy([]byte(in.Body.Policy)) //nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-		b.Change(cs...)
-
+		updated, _, err := b.State.UpdatePolicyContext(ctx, []byte(in.Body.Policy))
 		if err != nil {
 			return nil, mapError("setting policy", err)
 		}

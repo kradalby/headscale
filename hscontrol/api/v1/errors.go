@@ -240,7 +240,8 @@ func mapError(msg string, err error) error {
 
 	// A unique index refused the write, e.g. a racing create or a rename to a
 	// taken user name.
-	case errors.Is(err, gorm.ErrDuplicatedKey),
+	case errors.Is(err, db.ErrUserExists),
+		errors.Is(err, gorm.ErrDuplicatedKey),
 		errors.Is(err, state.ErrNodeKeyInUse),
 		errors.Is(err, state.ErrAmbiguousNodeOwnership),
 		errors.Is(err, state.ErrAuthCacheEntryExists):

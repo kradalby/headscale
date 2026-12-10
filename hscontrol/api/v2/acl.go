@@ -126,13 +126,6 @@ func registerACL(api huma.API, b Backend) {
 			)
 		}
 
-		// Checked first, tests included, so an invalid policy is refused
-		// before a stale ETag, as this API always answered.
-		prep, err := b.State.PreparePolicy(in.RawBody)
-		if err != nil {
-			return nil, mapError("setting policy", err)
-		}
-
 		// Compared under the policy lock, so two writers holding the same
 		// ETag cannot both pass, with the stored policy GET hands out.
 		var (
@@ -158,8 +151,7 @@ func registerACL(api huma.API, b Backend) {
 			}
 		}
 
-		updated, cs, err := b.State.WritePolicyIf(prep, match) //nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-		b.Change(cs...)
+		updated, _, err := b.State.UpdatePolicyIfContext(ctx, in.RawBody, match)
 
 		if loadErr != nil {
 			return nil, mapError("setting policy", fmt.Errorf("loading policy: %w", loadErr))

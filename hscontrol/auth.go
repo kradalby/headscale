@@ -198,9 +198,11 @@ func (h *Headscale) handleLogout(
 	// The expiry check below will handle the logout logic.
 
 	// If the node is expired and this is not a re-authentication attempt,
-	// force the client to re-authenticate.
+	// force the client to re-authenticate. An ephemeral node logging out is
+	// deleted below instead, expired or not.
 	// TODO(kradalby): I wonder if this is a path we ever hit?
-	if node.IsExpired() {
+	logout := !req.Expiry.IsZero() && req.Expiry.Before(time.Now())
+	if node.IsExpired() && (!logout || !node.IsEphemeral()) {
 		log.Trace().
 			EmbedObject(node).
 			Interface("reg.req", registerRequestForLog(req)).
@@ -216,8 +218,8 @@ func (h *Headscale) handleLogout(
 		}, nil
 	}
 
-	// If we get here, the node is not currently expired, and not trying to
-	// do an auth.
+	// If we get here, the node is not currently expired (or is ephemeral
+	// and logging out), and not trying to do an auth.
 	// The node is likely logging out, but before we run that logic, we will validate
 	// that the node is not attempting to tamper/extend their expiry.
 	// If it is not, we will expire the node or in the case of an ephemeral node, delete it.
@@ -226,8 +228,7 @@ func (h *Headscale) handleLogout(
 	// does and Tailscale SaaS stores, which turns expiry on for a node without
 	// one. It may not push the expiry back.
 	if req.Expiry.After(time.Now()) {
-		updatedNode, c, err := h.state.BringNodeExpiryForward(node.ID(), req.NodeKey, req.Expiry)
-		h.Change(c)
+		updatedNode, err := h.state.BringNodeExpiryForward(node.ID(), req.NodeKey, req.Expiry)
 
 		if errors.Is(err, state.ErrExpiryExtension) {
 			return nil, NewHTTPError(http.StatusBadRequest, "extending key is not allowed", nil)
@@ -240,44 +241,6 @@ func (h *Headscale) handleLogout(
 		return nodeToRegisterResponse(updatedNode), nil
 	}
 
-	// If the request expiry is in the past, we consider it a logout.
-	// Zero expiry is handled in [Headscale.handleRegister] before calling this function.
-	if req.Expiry.Before(time.Now()) {
-		log.Debug().
-			EmbedObject(node).
-			Bool("is_ephemeral", node.IsEphemeral()).
-			Bool("has_authkey", node.AuthKey().Valid()).
-			Time("req.expiry", req.Expiry).
-			Msg("Processing logout request with past expiry")
-
-		if node.IsEphemeral() {
-			log.Info().
-				EmbedObject(node).
-				Msg("Deleting ephemeral node during logout")
-
-			changes, err := h.state.DeleteNode(node)
-			h.Change(changes...)
-
-			if err != nil {
-				return nil, fmt.Errorf("deleting ephemeral node: %w", err)
-			}
-
-			// The node was authorised to log out; Tailscale answers so too.
-			return &tailcfg.RegisterResponse{
-				NodeKeyExpired:    true,
-				MachineAuthorized: true,
-			}, nil
-		}
-
-		log.Debug().
-			EmbedObject(node).
-			Msg("Node is not ephemeral, setting expiry instead of deleting")
-	}
-
-	// Update the internal state with the nodes new expiry, meaning it is
-	// logged out. A tagged node is expired too, as on Tailscale SaaS; a valid
-	// key under a new node key brings it back (#3371).
-	//
 	// Clamp the client-supplied value to now: Tailscale sends the
 	// sentinel time.Unix(123, 0) on logout (controlclient/direct.go),
 	// and storing it verbatim propagates a 1970 KeyExpiry to every
@@ -288,11 +251,19 @@ func (h *Headscale) handleLogout(
 		expiry = now
 	}
 
-	updatedNode, c, err := h.state.ExpireNodeAt(node.ID(), expiry)
-	h.Change(c)
+	updatedNode, err := h.state.LogoutNode(node, &expiry)
+	// The machine registered again, or was deleted, since node was read: the
+	// key this logout names is gone, as when no node holds it.
+	if errors.Is(err, state.ErrNodeKeyNotCurrent) || errors.Is(err, state.ErrNodeNotInNodeStore) {
+		return &tailcfg.RegisterResponse{NodeKeyExpired: true}, nil
+	}
 
 	if err != nil {
-		return nil, fmt.Errorf("setting node expiry: %w", err)
+		return nil, fmt.Errorf("logging out node: %w", err)
+	}
+
+	if !updatedNode.Valid() {
+		return &tailcfg.RegisterResponse{NodeKeyExpired: true, MachineAuthorized: true}, nil
 	}
 
 	return nodeToRegisterResponse(updatedNode), nil
@@ -496,7 +467,7 @@ func (h *Headscale) handleRegisterWithAuthKey(
 	req tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
 ) (*tailcfg.RegisterResponse, error) {
-	node, changed, err := h.state.HandleNodeFromPreAuthKey(
+	node, err := h.state.HandleNodeFromPreAuthKey(
 		req,
 		machineKey,
 	)
@@ -508,8 +479,6 @@ func (h *Headscale) handleRegisterWithAuthKey(
 	}
 
 	if err != nil {
-		h.Change(changed)
-
 		if errors.Is(err, state.ErrNodeKeyExpired) {
 			return &tailcfg.RegisterResponse{NodeKeyExpired: true, MachineAuthorized: true}, nil
 		}
@@ -532,11 +501,8 @@ func (h *Headscale) handleRegisterWithAuthKey(
 
 	// If node is not valid, it means an ephemeral node was deleted during logout
 	if !node.Valid() {
-		h.Change(changed)
 		return nil, nil //nolint:nilnil // intentional: no node to return when ephemeral deleted
 	}
-
-	h.Change(changed)
 
 	resp := &tailcfg.RegisterResponse{
 		MachineAuthorized: true,

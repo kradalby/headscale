@@ -10,6 +10,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
+	"tailscale.com/envknob"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -213,7 +214,7 @@ func samePrefixSet(a, b []netip.Prefix) bool {
 // that may stay unhealthy while no router is available.
 func checkPrimariesProperties(
 	rt *rapid.T,
-	ns *NodeStore,
+	ns *world,
 	m *primariesModel,
 	nodeIDs []types.NodeID,
 	prevSnapshotPrimaries map[netip.Prefix]types.NodeID,
@@ -226,7 +227,7 @@ func checkPrimariesProperties(
 	}
 
 	for _, id := range nodeIDs {
-		got := ns.PrimaryRoutesForNode(id)
+		got := ns.snapshot().PrimaryRoutesForNode(id)
 		want := expectedByNode[id]
 
 		if !samePrefixSet(got, want) {
@@ -236,10 +237,10 @@ func checkPrimariesProperties(
 			)
 		}
 
-		if want := !m.unhealthy[id]; ns.IsNodeHealthy(id) != want {
+		if want := !m.unhealthy[id]; ns.snapshot().IsNodeHealthy(id) != want {
 			rt.Fatalf(
 				"IsNodeHealthy(%d) = %v, want %v",
-				id, ns.IsNodeHealthy(id), want,
+				id, ns.snapshot().IsNodeHealthy(id), want,
 			)
 		}
 	}
@@ -253,7 +254,7 @@ func checkPrimariesProperties(
 			continue
 		}
 
-		got, ok := ns.PrimaryRouteFor(p)
+		got, ok := ns.snapshot().PrimaryRouteFor(p)
 		if !ok {
 			rt.Fatalf(
 				"prefix %s has a primary in the model but none in NodeStore",
@@ -272,7 +273,7 @@ func checkPrimariesProperties(
 	// Structural invariants on the live snapshot, independent of the
 	// model. These catch shapes the model alone cannot — e.g. an owner
 	// that no longer approves the prefix attributed to it.
-	snapshotPrimaries := ns.PrimaryRoutes()
+	snapshotPrimaries := ns.snapshot().PrimaryRoutes()
 
 	// A primary that owns ≥1 prefix in `routes` must also light up
 	// `isPrimaryRoute` (PrimaryRoutesForNode returns nil unless the
@@ -285,7 +286,7 @@ func checkPrimariesProperties(
 	}
 
 	for owner := range ownersInRoutes {
-		if got := ns.PrimaryRoutesForNode(owner); len(got) == 0 {
+		if got := ns.snapshot().PrimaryRoutesForNode(owner); len(got) == 0 {
 			rt.Fatalf(
 				"node %d owns a prefix in routes but PrimaryRoutesForNode is empty",
 				owner,
@@ -300,7 +301,7 @@ func checkPrimariesProperties(
 	approversByPrefix := m.approversByPrefix()
 
 	for prefix, owner := range snapshotPrimaries {
-		nv, ok := ns.GetNode(owner)
+		nv, ok := ns.snapshot().GetNode(owner)
 		if !ok || !nv.Valid() {
 			rt.Fatalf(
 				"prefix %s primary %d not present in NodeStore",
@@ -351,7 +352,7 @@ func checkPrimariesProperties(
 		// session before the primary's. A router that reconnects joins
 		// as a standby; one that keeps its session wins again.
 		for _, c := range approversByPrefix[prefix] {
-			cv, _ := ns.GetNode(c)
+			cv, _ := ns.snapshot().GetNode(c)
 			if m.available(c) && cv.SessionStart().Before(nv.SessionStart()) {
 				rt.Fatalf(
 					"prefix %s primary %d holds it over %d, whose session is older",
@@ -364,16 +365,22 @@ func checkPrimariesProperties(
 
 // nodeForRapid builds a minimal types.Node for use in property
 // tests. Tests drive (IsOnline, Hostinfo.RoutableIPs, ApprovedRoutes,
-// Unhealthy) via UpdateNode; the rest stays fixed.
+// Unhealthy) via UpdateNode; the rest stays fixed. It has addresses:
+// State refuses a node without, and the policy compile, which the audit
+// holds the served routes to, skips one.
 func nodeForRapid(id types.NodeID) types.Node {
 	mk := key.NewMachine()
 	nk := key.NewNode()
+	v4 := netip.MustParseAddr(fmt.Sprintf("100.64.0.%d", id))
+	v6 := netip.MustParseAddr(fmt.Sprintf("fd7a:115c:a1e0::%d", id))
 
 	return types.Node{
 		ID:         id,
 		Hostname:   fmt.Sprintf("rapid-%d", id),
 		MachineKey: mk.Public(),
 		NodeKey:    nk.Public(),
+		IPv4:       &v4,
+		IPv6:       &v6,
 		UserID:     new(uint(1)),
 		User:       &types.User{Name: "rapid"},
 		IsOnline:   new(false),
@@ -384,8 +391,8 @@ func nodeForRapid(id types.NodeID) types.Node {
 // snapshotPrimariesCopy returns a defensive copy of the snapshot's
 // prefix→primary map so the caller can compare against a later
 // snapshot without aliasing the live map.
-func snapshotPrimariesCopy(ns *NodeStore) map[netip.Prefix]types.NodeID {
-	live := ns.PrimaryRoutes()
+func snapshotPrimariesCopy(ns *world) map[netip.Prefix]types.NodeID {
+	live := ns.snapshot().PrimaryRoutes()
 
 	out := make(map[netip.Prefix]types.NodeID, len(live))
 	maps.Copy(out, live)
@@ -395,7 +402,9 @@ func snapshotPrimariesCopy(ns *NodeStore) map[netip.Prefix]types.NodeID {
 
 // TestRapidPrimaryRoutes drives NodeStore with a randomised
 // sequence of high-level operations and checks that the snapshot's
-// primaries map matches a reference model after every step.
+// primaries map matches a reference model after every step, and, in a
+// drawn share of cases, every read matches a world built from scratch
+// (snapshotDiffers).
 //
 // Op set (covers the dual-disconnect, batched-probe, and
 // all-unhealthy-fallback shapes that election has to handle):
@@ -417,6 +426,10 @@ func snapshotPrimariesCopy(ns *NodeStore) map[netip.Prefix]types.NodeID {
 //     (matches the Disconnect path's actual semantics versus
 //     ConnectAdvertise's full reset)
 func TestRapidPrimaryRoutes(t *testing.T) {
+	// Cheap enough to audit every run, and elections are what it checks.
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
+	RequireAuditClean(t)
+
 	rapid.Check(t, func(rt *rapid.T) {
 		const numNodes = 4
 
@@ -430,10 +443,7 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 			netip.MustParsePrefix("10.0.1.0/24"),
 		}
 
-		ns := NewNodeStore(nil, allowAllPeersFunc, TestBatchSize, TestBatchTimeout)
-
-		ns.Start()
-		defer ns.Stop()
+		ns := newTestWorld(t)
 
 		for _, id := range nodeIDs {
 			ns.PutNode(nodeForRapid(id))
@@ -456,6 +466,10 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 			1, numNodes,
 			func(id types.NodeID) types.NodeID { return id },
 		)
+
+		// A scratch build per op costs several times the op; a third of
+		// the cases pay it, drawn before the ops so shrinking keeps it.
+		judgeScratch := rapid.IntRange(0, 2).Draw(rt, "judge against scratch") == 0
 
 		opCount := rapid.IntRange(5, 200).Draw(rt, "opCount")
 		for step := range opCount {
@@ -623,6 +637,15 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 			m.updatePrimaries()
 
 			checkPrimariesProperties(rt, ns, m, nodeIDs, prevPrimaries)
+
+			if !judgeScratch {
+				continue
+			}
+
+			snap := ns.snapshot()
+			if msg := snapshotDiffers(snap, scratchOfSnapshot(rt, snap), nodeIDs); msg != "" {
+				rt.Fatalf("step %d, op %d: %s", step, op, msg)
+			}
 		}
 	})
 }

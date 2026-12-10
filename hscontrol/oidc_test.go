@@ -22,6 +22,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
+	"github.com/juanfont/headscale/hscontrol/mapper"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/oauth2-proxy/mockoidc"
@@ -30,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/key"
 )
 
@@ -931,7 +934,7 @@ func TestOIDCPendingCallbackPreservesSSHVerdict(t *testing.T) {
 	require.True(t, ok)
 
 	principal := mockoidc.DefaultUser()
-	user, _, err := a.createOrUpdateUserFromClaim(&types.OIDCClaims{
+	user, err := a.createOrUpdateUserFromClaim(&types.OIDCClaims{
 		Iss:           b.idp.Issuer(),
 		Sub:           principal.Subject,
 		Username:      principal.PreferredUsername,
@@ -940,10 +943,10 @@ func TestOIDCPendingCallbackPreservesSSHVerdict(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	src := b.app.state.CreateNodeForTest(user, "oidc-ssh-source")
+	src := b.app.state.CreateRegisteredNodeForTest(user, "oidc-ssh-source")
 	b.app.state.PutNodeInStoreForTest(*src)
 
-	dst := b.app.state.CreateNodeForTest(user, "oidc-ssh-destination")
+	dst := b.app.state.CreateRegisteredNodeForTest(user, "oidc-ssh-destination")
 	b.app.state.PutNodeInStoreForTest(*dst)
 
 	authID := types.MustAuthID()
@@ -1502,12 +1505,12 @@ func TestOIDCLoginClearsUnverifiedEmail(t *testing.T) {
 		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
 		Email: "alice@example.com", EmailVerified: true,
 	}
-	first, _, err := provider.createOrUpdateUserFromClaim(claims)
+	first, err := provider.createOrUpdateUserFromClaim(claims)
 	require.NoError(t, err)
 	require.Equal(t, "alice@example.com", first.Email)
 
 	claims.EmailVerified = false
-	second, _, err := provider.createOrUpdateUserFromClaim(claims)
+	second, err := provider.createOrUpdateUserFromClaim(claims)
 	require.NoError(t, err)
 	assert.Equal(t, first.ID, second.ID)
 	assert.Empty(t, second.Email)
@@ -1541,7 +1544,7 @@ func TestOIDCConcurrentFirstLoginCreatesOneUser(t *testing.T) {
 
 			c := claims
 
-			user, _, err := provider.createOrUpdateUserFromClaim(&c)
+			user, err := provider.createOrUpdateUserFromClaim(&c)
 			if user != nil {
 				ids[i] = user.ID
 			}
@@ -1569,7 +1572,7 @@ func TestOIDCCallbackDispatchesUserIdentityChange(t *testing.T) {
 	require.True(t, ok)
 
 	provider.cfg.EmailVerifiedRequired = true
-	user, _, err := provider.createOrUpdateUserFromClaim(&types.OIDCClaims{
+	user, err := provider.createOrUpdateUserFromClaim(&types.OIDCClaims{
 		Iss: b.idp.Issuer(), Sub: "identity-change", Username: "alice",
 		Email: "alice@old.example", EmailVerified: true,
 	})
@@ -1584,12 +1587,25 @@ func TestOIDCCallbackDispatchesUserIdentityChange(t *testing.T) {
 	}`))
 	require.NoError(t, err)
 
-	responses := make(chan *tailcfg.MapResponse, 8)
-	require.NoError(t, b.app.mapBatcher.AddNode(node.ID, responses, tailcfg.CurrentCapabilityVersion, nil))
-	t.Cleanup(func() { b.app.mapBatcher.RemoveNode(node.ID, responses) })
+	session := b.app.mapHub.Join(node.ID, nil)
+	require.NotNil(t, session)
+	t.Cleanup(func() { b.app.mapHub.Leave(session) })
 
-	initial := <-responses
-	require.NotEmpty(t, initial.PacketFilters["base"])
+	stream := mapper.NewStream(b.app.cfg, b.app.mapHub, node.ID, tailcfg.CurrentCapabilityVersion)
+	stream.Attach(session)
+	frames, err := stream.Initial(b.app.state.Snapshot())
+	require.NoError(t, err)
+	require.NotEmpty(t, frames)
+	stream.Delivered()
+
+	initial := frames[0]
+	held := policyv2.FilterChunks{}.ApplyResponse(initial)
+	require.NotEmpty(t, held.Rules())
+
+	capForm := b.app.state.Snapshot().CapabilitySources()
+	if capForm {
+		require.Contains(t, initial.Node.CapMap, nodecap.Cap("https://headscale.net/cap/src/alice@old.example"), "the node holds its stamp")
+	}
 
 	b.idp.QueueUser(&mockoidc.MockUser{
 		Subject: "identity-change", PreferredUsername: "alice",
@@ -1605,13 +1621,31 @@ func TestOIDCCallbackDispatchesUserIdentityChange(t *testing.T) {
 
 	assert.Eventually(t, func() bool {
 		select {
-		case response := <-responses:
-			filters, present := response.PacketFilters["base"]
-			return present && len(filters) == 0
+		case <-session.Wakes():
+			frames, err := stream.Update(b.app.state.Snapshot())
+			require.NoError(t, err)
+			stream.Delivered()
+
+			for _, response := range frames {
+				held = held.ApplyResponse(response)
+				if response.PacketFilters != nil && len(held.Rules()) == 0 {
+					return true
+				}
+
+				// In capability form the rule names alice@old.example
+				// whoever holds it; the node's own stamp goes instead.
+				if capForm && response.Node != nil {
+					if _, held := response.Node.CapMap[nodecap.Cap("https://headscale.net/cap/src/alice@old.example")]; !held {
+						return true
+					}
+				}
+			}
+
+			return false
 		default:
 			return false
 		}
-	}, 3*time.Second, 20*time.Millisecond, "the connected node must receive the updated filter before registration confirmation")
+	}, 3*time.Second, 20*time.Millisecond, "the connected node must receive the updated filter, or lose its stamp, before registration confirmation")
 }
 
 func (b *oidcBrowser) pendingSSHCheck(t *testing.T) (types.AuthID, types.Nodes) {
@@ -1620,7 +1654,7 @@ func (b *oidcBrowser) pendingSSHCheck(t *testing.T) (types.AuthID, types.Nodes) 
 	provider, ok := b.app.authProvider.(*AuthProviderOIDC)
 	require.True(t, ok)
 
-	owner, _, err := provider.createOrUpdateUserFromClaim(&types.OIDCClaims{
+	owner, err := provider.createOrUpdateUserFromClaim(&types.OIDCClaims{
 		Iss: b.idp.Issuer(), Sub: "ssh-owner", Username: "ssh-owner",
 	})
 	require.NoError(t, err)
@@ -1694,7 +1728,7 @@ func TestSSHCheckNeedsConfirmation(t *testing.T) {
 				b.app.state.PutNodeInStoreForTest(*updated)
 			case "tagged":
 				updated := src.Clone()
-				updated.Tags = []string{"tag:changed"}
+				updated.Tags, updated.UserID = []string{"tag:changed"}, nil
 				b.app.state.PutNodeInStoreForTest(*updated)
 			}
 
@@ -1784,7 +1818,7 @@ func TestRegisterConfirmShowsExistingNode(t *testing.T) {
 	taggedMachine := key.NewMachine().Public()
 	tagKey, err := b.app.state.CreatePreAuthKey(nil, true, false, nil, []string{"tag:server"})
 	require.NoError(t, err)
-	_, _, err = b.app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+	_, err = b.app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: tagKey.Key},
 		NodeKey:  key.NewNode().Public(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: "server"},
@@ -1967,7 +2001,7 @@ func TestOIDCRegistrationRejectsOversizedMergedHostinfo(t *testing.T) {
 
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("oidc-report-user")
-	node := app.state.CreateNodeForTest(user, "oidc-report-node")
+	node := app.state.CreateRegisteredNodeForTest(user, "oidc-report-node")
 	node.Hostinfo = &tailcfg.Hostinfo{Hostname: node.Hostname, OSVersion: "v"}
 	encoded, err := json.Marshal(node.Hostinfo)
 	require.NoError(t, err)

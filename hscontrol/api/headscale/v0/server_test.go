@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 )
 
 func TestGetVersion(t *testing.T) {
@@ -36,7 +38,7 @@ func TestGetMe(t *testing.T) {
 	require.NoError(t, err)
 
 	// Each name of the owner differs, so /me shows which one it read.
-	bob, _, err := b.State.CreateUser(
+	bob, err := b.State.CreateUser(
 		types.User{Name: "bob", DisplayName: "Bob Builder", Email: "bob@example.com"},
 	)
 	require.NoError(t, err)
@@ -182,9 +184,9 @@ func TestGetHealth(t *testing.T) {
 	tooLong := strings.Repeat("a", 300)
 
 	for _, n := range []*types.Node{
-		{ID: 41, UserID: &user.ID, GivenName: tooLong},
-		{ID: 42, UserID: &user.ID, GivenName: tooLong + "b"},
-		{ID: 43, UserID: &user.ID, GivenName: "ok", Expiry: new(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{ID: 41, IPv4: new(netip.MustParseAddr("100.64.9.41")), UserID: &user.ID, GivenName: tooLong},
+		{ID: 42, IPv4: new(netip.MustParseAddr("100.64.9.42")), UserID: &user.ID, GivenName: tooLong + "b"},
+		{ID: 43, IPv4: new(netip.MustParseAddr("100.64.9.43")), UserID: &user.ID, GivenName: "ok", Expiry: new(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))},
 	} {
 		b.State.PutNodeInStoreForTest(*n)
 	}
@@ -224,6 +226,9 @@ func TestGetHealth(t *testing.T) {
 func TestGetConfig(t *testing.T) {
 	b := newBackend(t)
 	b.Cfg.OIDC.ClientSecret = "marker-oidc-secret"
+	b.State.SetExtraRecords(
+		[]tailcfg.DNSRecord{{Name: "live.example.com", Type: "A", Value: "192.0.2.1"}},
+	)
 	api := newTestAPI(t, b)
 
 	key, _, err := b.State.CreateAPIKey(nil)
@@ -239,8 +244,10 @@ func TestGetConfig(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
 
+		require.Contains(t, rec.Body.String(), "live.example.com")
+
 		want, err := config.GenerateExample(
-			b.Cfg,
+			b.State.DebugConfig(),
 			config.ExampleOptions{Docs: docs, Redact: true, OmitClientOnly: true},
 		)
 		require.NoError(t, err)
@@ -272,18 +279,41 @@ func TestGetConfig(t *testing.T) {
 	}
 }
 
+// TestGetConfigWithExtraRecordsPath: the records loaded from
+// dns.extra_records_path are state, not configuration; serving them as
+// dns.extra_records next to the path makes a config Validate refuses.
+func TestGetConfigWithExtraRecordsPath(t *testing.T) {
+	b := newBackend(t, func(c *types.Config) {
+		c.ServerURL = "https://headscale.example.com"
+		c.DNSConfig.ExtraRecordsPath = "/var/lib/headscale/extra-records.json"
+	})
+	b.State.SetExtraRecords(
+		[]tailcfg.DNSRecord{{Name: "live.example.com", Type: "A", Value: "192.0.2.1"}},
+	)
+	api := newTestAPI(t, b)
+
+	key, _, err := b.State.CreateAPIKey(nil)
+	require.NoError(t, err)
+
+	rec := api.Get(Prefix+"/config?docs=false", "Authorization: Bearer "+key)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	l, err := config.LoadData("config", ".yaml", rec.Body.Bytes(), nil)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		"/var/lib/headscale/extra-records.json",
+		l.Config.DNSConfig.ExtraRecordsPath,
+	)
+	require.NoError(t, config.Validate(l.Config))
+}
+
 // TestGetConfigHidesEverySecret: every secret of the configuration, the
 // userinfo of every URL and every setting of every DNS provider but its
 // name, set to a marker in the file and in the environment, is nowhere in
 // GET /config. A secret that a new key declares as a plain string fails
 // here; TestSecretNamesAreSecrets says which key.
 func TestGetConfigHidesEverySecret(t *testing.T) {
-	b := newBackend(t)
-	api := newTestAPI(t, b)
-
-	key, _, err := b.State.CreateAPIKey(nil)
-	require.NoError(t, err)
-
 	d := config.Default()
 
 	file := map[string]any{}
@@ -377,7 +407,15 @@ func TestGetConfigHidesEverySecret(t *testing.T) {
 				source,
 			)
 
-			*b.Cfg = *cfg
+			b := newBackend(t, func(c *types.Config) {
+				dbType, dbPath := c.Database.Type, c.Database.Sqlite.Path
+				*c = *cfg
+				c.Database.Type, c.Database.Sqlite.Path = dbType, dbPath
+				c.Policy.Mode = types.PolicyModeDB
+			})
+			api := newTestAPI(t, b)
+			key, _, err := b.State.CreateAPIKey(nil)
+			require.NoError(t, err)
 
 			for _, path := range []string{Prefix + "/config", Prefix + "/config?docs=false"} {
 				rec := api.Get(path, "Authorization: Bearer "+key)

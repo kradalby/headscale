@@ -320,6 +320,25 @@ func (v NodeView) SessionEpoch() uint64 { return v.ж.SessionEpoch }
 // oldest. Runtime-only.
 func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
 
+// OfflineSince is the LastSeen peers render while the node is offline:
+// its LastSeen as it went offline, or as its last session ended after
+// its key expired; zero for none. Contact while offline, a re-register
+// or a map request before the stream reopens, moves LastSeen alone, so
+// peers learn it only with the next of those. Main patches peers the
+// same way but renders the current LastSeen in full maps; see
+// DECISIONS.md. Nil until the world writes the node offline: a node
+// loaded offline renders LastSeen. Runtime-only.
+func (v NodeView) OfflineSince() views.ValuePointer[time.Time] {
+	return views.ValuePointerOf(v.ж.OfflineSince)
+}
+
+// ExpiryApplied is the key's expiry as the node's last write or the
+// expiry sweep found it, which maps render: renders never read the
+// clock, so a snapshot renders the same whenever it is read, and a key
+// that expires with nothing written reaches viewers with the sweep's
+// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+func (v NodeView) ExpiryApplied() bool { return v.ж.ExpiryApplied }
+
 // CapVer is the capability version from the node's latest MapRequest,
 // sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 // features on it (e.g. hybrid WireGuard handshakes), so peers must see
@@ -327,7 +346,12 @@ func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
 // MapRequest, which clients read as "nothing new supported".
 // Runtime-only.
 func (v NodeView) CapVer() tailcfg.CapabilityVersion { return v.ж.CapVer }
-func (v NodeView) String() string                    { return v.ж.String() }
+
+// ReportGen orders the map reports applied to the node: each report
+// worth persisting takes a new, increasing value, published with it, so
+// a row write can say which reports it made durable. Memory only.
+func (v NodeView) ReportGen() uint64 { return v.ж.ReportGen }
+func (v NodeView) String() string    { return v.ж.String() }
 
 // A compilation failure here means this code must be regenerated, with the command at the top of this file.
 var _NodeViewNeedsRegeneration = Node(struct {
@@ -363,7 +387,10 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	ActiveSessions     int
 	SessionEpoch       uint64
 	SessionStart       time.Time
+	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
+	ReportGen          uint64
 }{})
 
 // View returns a read-only view of PreAuthKey.

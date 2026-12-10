@@ -781,3 +781,43 @@ func (e *ambiguousUserError) explain() string {
 	return fmt.Sprintf("%q matches more than one user, so it matches none: %s; give the users different names or emails, or name one by its provider identifier",
 		e.token, strings.Join(names, ", "))
 }
+
+// ErrPolicyNotObject is a policy text whose value is not an object, such as
+// null, a list or a string.
+var ErrPolicyNotObject = errors.New("the policy must be an object, such as {}")
+
+// ErrPolicyNUL is a policy text with a NUL byte, which PostgreSQL cannot
+// store, even in a comment.
+var ErrPolicyNUL = errors.New("the text has a NUL byte, which a policy cannot hold; remove it")
+
+// CheckPolicyText is what the text b is as a policy, the one answer that
+// start-up, a reload, the watch of the file and a write of API v0 give for
+// the same bytes: [ErrPolicyNUL], placed, for a text with a NUL byte,
+// [ErrPolicyEmpty] for a text that is empty or only white space,
+// [ErrPolicyNotObject], placed, for a value that is not an object, nil
+// otherwise. A text that does not parse is nil here; the parse says why. The
+// older APIs keep taking null, which installs no policy.
+func CheckPolicyText(b []byte) error {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		line, col := lineColumn(b, i)
+
+		return &placedError{err: ErrPolicyNUL, message: ErrPolicyNUL.Error(), line: line, column: col}
+	}
+
+	ast, err := hujson.Parse(bytes.Clone(b))
+	if err != nil {
+		if len(bytes.TrimSpace(b)) == 0 {
+			return ErrPolicyEmpty
+		}
+
+		return nil
+	}
+
+	if ast.Value.Kind() == '{' {
+		return nil
+	}
+
+	line, col := lineColumn(b, ast.StartOffset)
+
+	return &placedError{err: ErrPolicyNotObject, message: ErrPolicyNotObject.Error(), line: line, column: col}
+}

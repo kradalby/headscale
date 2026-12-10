@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // usersAPI is v0 on a fresh server, with the header of an API key.
@@ -61,7 +64,7 @@ func TestListUsers(t *testing.T) {
 	b, api, auth := usersAPI(t)
 
 	users := b.State.CreateUsersForTest(5, "user")
-	_, _, err := b.State.CreateUser(
+	_, err := b.State.CreateUser(
 		types.User{
 			Name:               "user-1",
 			Provider:           util.RegisterMethodOIDC,
@@ -254,10 +257,10 @@ func TestGetUser(t *testing.T) {
 	// she made, which her tags own.
 	nodes := make([]*types.Node, 0, 3)
 	for _, name := range []string{"laptop", "phone", "builder"} {
-		nodes = append(nodes, b.State.CreateNodeForTest(alice, name))
+		nodes = append(nodes, b.State.CreateRegisteredNodeForTest(alice, name))
 	}
 
-	nodes[2].Tags = []string{"tag:ci"}
+	nodes[2].Tags, nodes[2].UserID = []string{"tag:ci"}, nil
 
 	stored := map[int]types.NodeView{}
 	for _, i := range []int{1, 0, 2} {
@@ -314,7 +317,7 @@ func TestUsersAreOneMoment(t *testing.T) {
 
 			onQuery(t, b, "users", true, "", func() {
 				whileBlocked(t, func() {
-					_, _, err := b.State.RenameUser(types.UserID(alice.ID), "alicia")
+					_, err := b.State.RenameUser(types.UserID(alice.ID), "alicia")
 					if err != nil {
 						t.Error(err)
 					}
@@ -384,7 +387,7 @@ func TestCreateUser(t *testing.T) {
 		require.Equal(t, map[string]any{"name": "dave"}, p.Details)
 	})
 
-	erin, _, err := b.State.CreateUser(types.User{
+	erin, err := b.State.CreateUser(types.User{
 		Name: "erin", Email: "erin@corp.com", Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{String: "https://idp/erin", Valid: true},
 	})
@@ -679,7 +682,7 @@ func TestUserFieldErrorCount(t *testing.T) {
 func TestUpdateUser(t *testing.T) {
 	b, api, auth := usersAPI(t)
 
-	alice, _, err := b.State.CreateUser(
+	alice, err := b.State.CreateUser(
 		types.User{
 			Name:          "alice",
 			DisplayName:   "Alice",
@@ -691,7 +694,7 @@ func TestUpdateUser(t *testing.T) {
 
 	b.State.CreateUserForTest("bob")
 
-	oidc, _, err := b.State.CreateUser(
+	oidc, err := b.State.CreateUser(
 		types.User{
 			Name:               "carol",
 			Provider:           util.RegisterMethodOIDC,
@@ -877,12 +880,26 @@ func TestUpdateUser(t *testing.T) {
 // user, which would move a policy rule to another user in two calls that
 // never make a clash; an API key and the socket can.
 // TestUserWriteAfterCommit: a user write that committed and whose refresh of
-// the policy then failed answers what was stored and tells peers; the policy
-// catches up without another write.
+// the policy then failed answers what was stored and tells peers at once;
+// the policy catches up without another write.
 func TestUserWriteAfterCommit(t *testing.T) {
 	b := newBackend(t)
-	sent := countChanges(&b)
-	fail := failPolicyUsers(b)
+
+	var fail atomic.Bool
+
+	beforeQuery := b.State.DB().DB.Callback().Query().Before("gorm:query")
+	require.NoError(
+		t,
+		beforeQuery.Register("test:fail-user-refresh", func(tx *gorm.DB) {
+			// Name-clash checks also list users, inside their write transaction.
+			_, users := tx.Statement.Dest.(*[]types.User)
+
+			_, transaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+			if users && !transaction && fail.CompareAndSwap(true, false) {
+				_ = tx.AddError(io.ErrUnexpectedEOF)
+			}
+		}),
+	)
 
 	key, _, err := b.State.CreateAPIKey(nil)
 	require.NoError(t, err)
@@ -920,19 +937,29 @@ func TestUserWriteAfterCommit(t *testing.T) {
 		},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			sent.Store(0)
-			fail.Store(1)
+			sub := b.State.Subscribe()
+			t.Cleanup(sub.Close)
+			fail.Store(true)
 
 			rec := write.send()
 			require.Equal(t, write.code, rec.Code, rec.Body.String())
-			require.NotZero(t, sent.Load(), "peers are told what was stored")
-
 			require.False(
 				t,
-				b.State.CatchUpPolicyUsers().IsEmpty(),
-				"the policy catches up",
+				fail.Load(),
+				"the refresh failed after the write committed",
 			)
-			require.True(t, b.State.CatchUpPolicyUsers().IsEmpty(), "once")
+
+			select {
+			case <-sub.C:
+			default:
+				t.Fatal("subscribers missed the committed user")
+			}
+
+			b.State.CatchUpPolicyUsers()
+
+			again := b.State.Snapshot().Rev()
+			b.State.CatchUpPolicyUsers()
+			require.Equal(t, again, b.State.Snapshot().Rev(), "one catch-up is enough")
 		})
 	}
 
@@ -1260,7 +1287,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, err := b.State.DeleteNode(
+					err := b.State.DeleteNode(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0),
 					)
 					require.NoError(t, err)
@@ -1272,7 +1299,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, _, err := b.State.SetNodeTags(
+					_, err := b.State.SetNodeTags(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0).ID(),
 						[]string{"tag:ci"},
 					)
@@ -1329,7 +1356,7 @@ func TestDeleteUser(t *testing.T) {
 				func(t *testing.T, u *types.User) {
 					t.Helper()
 
-					_, _, err := b.State.RenameNode(
+					_, err := b.State.RenameNode(
 						b.State.ListNodesByUser(types.UserID(u.ID)).At(0).ID(),
 						"renamed",
 					)

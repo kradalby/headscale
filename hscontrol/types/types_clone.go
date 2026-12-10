@@ -84,6 +84,9 @@ func (src *Node) Clone() *Node {
 	if dst.IsOnline != nil {
 		dst.IsOnline = new(*src.IsOnline)
 	}
+	if dst.OfflineSince != nil {
+		dst.OfflineSince = new(*src.OfflineSince)
+	}
 	return dst
 }
 
@@ -121,7 +124,10 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	ActiveSessions     int
 	SessionEpoch       uint64
 	SessionStart       time.Time
+	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
+	ReportGen          uint64
 }{})
 
 // Clone makes a deep copy of PreAuthKey.

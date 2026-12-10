@@ -833,12 +833,13 @@ type DERPServerConfig struct {
 	// key. It must differ from `noise.private_key_path`.
 	PrivateKeyPath string `example:"\"/var/lib/headscale/derp_server_private.key\"" koanf:"private_key_path" nix:"external"`
 
-	// IPv4 is the server's public IPv4 address, published in the DERP map
-	// so clients reach it without DNS. Empty publishes none.
+	// IPv4 is the server's public IPv4 address. Clients connect to it
+	// instead of resolving the `server_url` hostname. Empty leaves them to
+	// DNS.
 	IPv4 string `example:"\"198.51.100.1\"" koanf:"ipv4"`
 
-	// IPv6 is the server's public IPv6 address, published in the DERP map
-	// so clients reach it without DNS. Empty publishes none.
+	// IPv6 is the server's public IPv6 address, used like
+	// `derp.server.ipv4`.
 	IPv6 string `example:"\"2001:db8::1\"" koanf:"ipv6"`
 
 	// AutomaticallyAddEmbeddedDerpRegion adds the embedded server's region
@@ -937,6 +938,34 @@ type PolicyConfig struct {
 	// Mode is where the policy is kept: in the file `policy.path`, or in
 	// the database, edited through the CLI or API.
 	Mode PolicyMode `example:"\"database\"" koanf:"mode"`
+
+	// CapabilitySources sends a rule's users, groups, tags and autogroups
+	// as node capabilities their members are stamped with: a member
+	// joining or leaving changes the capabilities its peers are sent with
+	// it, not the packet filter nodes in capability form are sent. Every
+	// peer then sees the selectors a node is in, group names included.
+	// Sources the client cannot match this way, and nodes that cannot be
+	// sent them (nodes announcing routes, approved or not, app connectors,
+	// service hosts, clients other than Tailscale's), stay as addresses. Off sends every source as
+	// addresses and stamps nothing. Read at startup only. In either mode a
+	// policy naming a capability under `https://headscale.net/cap/src/` is
+	// refused, a stored one at startup.
+	CapabilitySources bool `koanf:"capability_sources"`
+
+	// FilterChunks sends each node's packet filter as named chunks, so a
+	// change sends what changed instead of the whole filter: a chunk per
+	// rule, but one chunk for every app capability rule, sent whole again
+	// when any of them changes, since their order is what an application
+	// reads. Only Tailscale's own client is sent chunks; any other,
+	// tailscale-rs among them, is sent the whole filter. Off sends every
+	// client the whole filter. Independent of `policy.capability_sources`.
+	// Read at startup only. Every map session starts by clearing what the
+	// client held, so this can be turned on and off between restarts.
+	// Tailscale's client holds chunks per map session, so even a rollback
+	// to a headscale release that sends no such clear leaves none behind;
+	// only a client reporting itself as Tailscale's while keeping chunks
+	// across sessions could hold stale ones.
+	FilterChunks bool `koanf:"filter_chunks"`
 }
 
 func (p *PolicyConfig) IsEmpty() bool {
@@ -962,14 +991,6 @@ type Tuning struct {
 	// as one update; must be positive.
 	BatchChangeDelay time.Duration `example:"\"500ms\"" koanf:"batch_change_delay"`
 
-	// NodeMapSessionBufferedChanSize is how many map updates are queued
-	// per connected client.
-	NodeMapSessionBufferedChanSize int `example:"60" koanf:"node_mapsession_buffered_chan_size"`
-
-	// BatcherWorkers is the number of workers building map updates for
-	// connected clients. Zero picks the number from the CPU count.
-	BatcherWorkers int `defaulttext:"three quarters of the CPU cores, at least one" example:"8" koanf:"batcher_workers"`
-
 	// RegisterCacheExpiration is how long a pending registration waits
 	// to be completed. Zero uses the default.
 	RegisterCacheExpiration time.Duration `example:"\"30m\"" koanf:"register_cache_expiration"`
@@ -980,26 +1001,17 @@ type Tuning struct {
 	// [Pending authentication limits](https://headscale.net/stable/ref/registration/#pending-authentication-limits).
 	RegisterCacheMaxEntries int `example:"4096" koanf:"register_cache_max_entries"`
 
-	// NodeStoreBatchSize is how many node changes are batched before the
-	// in-memory node state, peer relationships included, is rebuilt; must
-	// be positive. Higher values save CPU on bulk changes but delay each
-	// change until its batch is full or `tuning.node_store_batch_timeout`
-	// passes.
+	// NodeStoreBatchSize is the maximum number of writes a graph commit
+	// waits to collect during an HA route outage; must be positive.
+	// Outside an outage, commits do not wait for a batch. Writes arriving
+	// during a commit can share the next one, with affected graph inputs
+	// and derived values updated together.
 	NodeStoreBatchSize int `example:"200" koanf:"node_store_batch_size"`
 
-	// NodeStoreBatchTimeout is the longest a partial batch of node changes
-	// waits before the rebuild; must be positive. Lower values answer
-	// single changes faster at the cost of more rebuilds.
+	// NodeStoreBatchTimeout is the longest a graph commit waits to collect
+	// writes during an HA route outage; must be positive. Outside an
+	// outage, commits do not wait for this timeout.
 	NodeStoreBatchTimeout time.Duration `example:"\"1s\"" koanf:"node_store_batch_timeout"`
-}
-
-// BatcherWorkerCount is BatcherWorkers, or [DefaultBatcherWorkers] when unset.
-func (t Tuning) BatcherWorkerCount() int {
-	if t.BatcherWorkers > 0 {
-		return t.BatcherWorkers
-	}
-
-	return DefaultBatcherWorkers()
 }
 
 // DERPShuffleSeed seeds the DERP node order: dns.base_domain, or the

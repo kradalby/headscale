@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
@@ -413,8 +414,12 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, huma.Error404NotFound("node not found")
 		}
 
-		changes, err := b.State.DeleteNode(node)
-		b.Change(changes...)
+		err = b.State.DeleteNode(node)
+
+		// Another delete removed it after the lookup.
+		if errors.Is(err, state.ErrNodeNotInNodeStore) {
+			return nil, huma.Error404NotFound("node not found")
+		}
 
 		if err != nil {
 			return nil, huma.Error500InternalServerError("deleting node", err)
@@ -473,9 +478,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 
 		switch {
 		case disableExpiry:
-			node, nodeChange, expErr := b.State.SetNodeKeyExpiryDisabled(nodeID, true)
-			b.Change(nodeChange)
-
+			node, expErr := b.State.SetNodeKeyExpiryDisabled(nodeID, true)
 			if expErr != nil {
 				return nil, mapError("expiring node", expErr)
 			}
@@ -489,9 +492,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		// As before key expiry could be turned off: the node expires.
-		node, nodeChange, err := b.State.ExpireNodeAt(nodeID, expiry)
-		b.Change(nodeChange)
-
+		node, err := b.State.ExpireNodeAt(nodeID, expiry)
 		if err != nil {
 			return nil, mapError("expiring node", err)
 		}
@@ -515,9 +516,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		node, nodeChange, err := b.State.RenameNode(nodeID, in.NewName)
-		b.Change(nodeChange)
-
+		node, err := b.State.RenameNode(nodeID, in.NewName)
 		if err != nil {
 			return nil, mapError("renaming node", err)
 		}
@@ -561,9 +560,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, huma.Error404NotFound("node not found")
 		}
 
-		node, nodeChange, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
-		b.Change(nodeChange)
-
+		node, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
 		if err != nil {
 			return nil, huma.Error400BadRequest("setting tags", err)
 		}
@@ -614,9 +611,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 		slices.SortFunc(newApproved, netip.Prefix.Compare)
 		newApproved = slices.Compact(newApproved)
 
-		node, nodeChange, err := b.State.SetApprovedRoutes(nodeID, newApproved)
-		b.Change(nodeChange)
-
+		node, err := b.State.SetApprovedRoutes(nodeID, newApproved)
 		if err != nil {
 			return nil, mapError("setting approved routes", err)
 		}
@@ -649,7 +644,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			return nil, mapError("looking up user", err)
 		}
 
-		node, _, nodeChange, err := b.State.HandleNodeFromAuthPathBy(
+		node, _, err := b.State.HandleNodeFromAuthPathBy(
 			ctx,
 			registrationID,
 			nil,
@@ -657,9 +652,6 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			nil,
 			util.RegisterMethodCLI,
 		)
-		// Empty changes are ignored by the change sink.
-		b.Change(nodeChange)
-
 		if err != nil {
 			return nil, mapError("registering node", err)
 		}
@@ -683,9 +675,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			return nil, huma.Error400BadRequest("backfilling node IPs", errBackfillNotConfirmed)
 		}
 
-		changes, cs, err := b.State.BackfillNodeIPs()
-		b.Change(cs...)
-
+		changes, err := b.State.BackfillNodeIPs()
 		if err != nil {
 			return nil, huma.Error500InternalServerError("backfilling node IPs", err)
 		}

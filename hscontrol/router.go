@@ -147,23 +147,25 @@ func (h *Headscale) apiHandlers() (http.Handler, http.Handler, http.Handler) {
 	h.apisOnce.Do(func() {
 		// TODO(0.33): remove with /api/v1.
 		h.legacyAPI, _ = apiv1.Handler(apiv1.Backend{
-			State:  h.state,
-			Change: h.Change,
-			Cfg:    h.cfg,
+			State: h.state,
+
+			Cfg: h.cfg,
 		})
 
 		h.tailscaleAPI, _ = apiv2.Handler(apiv2.Backend{
-			State:     h.state,
-			Change:    h.Change,
+			State: h.state,
+
 			Cfg:       h.cfg,
-			Connected: h.isConnected,
+			Connected: h.mapHub.IsConnected,
+			Ping:      h.mapHub.Ping,
 		})
 
 		h.headscaleAPI = apiv0.Handler(apiv0.Backend{
-			State:         h.state,
-			Change:        h.Change,
+			State: h.state,
+
 			Cfg:           h.cfg,
-			Connected:     h.isConnected,
+			Connected:     h.mapHub.IsConnected,
+			Ping:          h.mapHub.Ping,
 			ConnectedSeen: h.connectedSeen,
 		})
 	})

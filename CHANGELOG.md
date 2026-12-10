@@ -1,5 +1,72 @@
 # CHANGELOG
 
+## Unreleased
+
+### Licence changed to EUPL-1.2
+
+Headscale is now licensed under the European Union Public Licence v. 1.2
+(`EUPL-1.2`), no longer the BSD 3-Clause License. Read [`LICENSE`](./LICENSE) for
+what it asks of those who distribute a modified Headscale or offer one as a
+service. Contributions made before the change stay available under the BSD
+3-Clause License, kept in `LICENSE.BSD-3-Clause`.
+
+### Upgrade notes
+
+- **Policy memberships are visible to peers by default.** Clients can read their own and visible peers' source memberships and `autogroup:self` owner IDs in `tailscale debug netmap`. Set `policy.capability_sources: false` to keep these off the wire. [Policy reference](docs/ref/policy.md#what-peers-can-read)
+- **ICMP can bypass destination rules when a node starts advertising routes or becomes an app connector.** This lasts until the client installs its address filter and can persist if Headscale is unreachable or rejects the update. Set `policy.capability_sources: false` before restarting to avoid it. [Policy reference](docs/ref/policy.md#icmp-window-when-a-node-starts-announcing-routes)
+- Remove capabilities under `https://headscale.net/cap/src/` from `nodeAttrs` and app grants. Stored policies using this prefix stop startup in either mode.
+- Remove `tuning.batcher_workers` and `tuning.node_mapsession_buffered_chan_size` from your config. Both stop startup.
+- Raw map readers must handle source capabilities in filters and `CapMap`, and named chunks in `PacketFilters`. At startup, set `policy.capability_sources: false` for address rules and `policy.filter_chunks: false` for the whole filter under `"base"`. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+- Replace `headscale_nodestore_*` and `headscale_mapper_changes_dropped_total` in dashboards. [Metrics reference](docs/ref/debug.md#checking-control-plane-progress)
+
+### Map updates
+
+Headscale builds maps from one consistent view and scopes wakeups to affected sessions. Slow clients catch up to the latest state. [#37](https://github.com/kradalby/headscale/pull/37)
+
+- An offline peer that contacts the server without going online wakes no viewer. Maps keep its disconnect time as `LastSeen`.
+
+### Policy
+
+Supported clients match source identities by capability and receive only changed filter chunks. Membership changes travel with peer updates. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+
+- The first response of every map stream carries `"PacketFilters": {"*": null, …}`, clearing what the client held, with either policy option on or off. Both options can be switched between restarts.
+- Grant `app` values are sent compact, without the policy's spacing.
+- Rolling back to an earlier release leaves no stale chunks: the restart starts new map sessions, which replace the whole filter and drop the capability entries and `cap:` rules. Only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
+
+### Subnet routing
+
+A client steered to one subnet by several `via` grants is served it by one router, elected over the union of their tags. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
+
+- A router whose key expires stays elected until the expiry sweep marks it offline.
+- A router of a `via` grant that is also among the grant's sources is not given other nodes' exit routes and public subnet routes through that grant, as on Tailscale.
+
+### Changes
+
+- A peer whose key expires is shown expired once the expiry sweep or a write to it applies the expiry, in every map; a write that changes nothing else a map shows of an expired peer reaches no client.
+- Streaming map requests are read-only. Non-streaming reports apply endpoint changes and removals, including STUN-only changes.
+- Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
+- Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)
+- File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
+- Fix concurrent registration deadlock and reject writes from replaced node keys. A logout that arrives after the device logged in again under a new node key no longer logs out or deletes the new login; it answers that key expired.
+- Reject expiry writes after node deletion and persist node reports retried after a failed write.
+- Of two concurrent deletes of one node, `DELETE /api/v1/node/{id}` and `DELETE /api/v2/device/{id}` answer the one that finds the node gone with 404, as a later delete already was, not with success.
+- An ephemeral node whose key has expired is deleted when it logs out, as any other ephemeral node is. It was answered as expired and kept until the inactivity timeout.
+- Read the HTTPS certificates setting from live DNS in API v2.
+- Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
+- Skip database file locking for in-memory SQLite.
+- Node writes wait to be batched only during an HA subnet route outage; `tuning.node_store_batch_timeout` and `tuning.node_store_batch_size` bound that wait.
+- Embedded nodes reauthenticate when sent a login URL, even with a cached map.
+- Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
+- `POST /api/v2/tailnet/{tailnet}/acl` with a stale `If-Match` answers `412` before it validates the body, as Tailscale does: an invalid policy with a stale ETag gets `412`, not `400`.
+
+### Observability
+
+- `headscale_world_nodes` replaces `headscale_nodestore_nodes`. `headscale_world_commits_total` counts published graph transactions after the initial snapshot, and `headscale_world_write_batch_size` records completed node batch sizes. Neither proves database persistence or client delivery.
+- `headscale_mapresponse_generated_total` counts the responses rendered for each session, by response type, instead of each change once.
+- New: `headscale_policy_compiles_total` by result, `headscale_world_commit_panics_total` and `headscale_graph_map_log_misses_total`.
+- `/debug/capability-sources`, the `headscale_policy_address_form_*` metrics and `headscale_policy_filter_deliveries_total` show which nodes and rules are sent addresses, and why. `headscale_policy_capability_sources_enabled` is 1 while `policy.capability_sources` is on. [Debugging reference](docs/ref/debug.md#capability-sources-and-filter-delivery)
+- `HEADSCALE_DEBUG_POLICY_AUDIT=1` holds every policy recompile, and what is served, against a compile from scratch and logs any difference.
+
 ## 0.30.0 (202x-xx-xx)
 
 **Minimum supported Tailscale client version: v1.86.0**
@@ -917,7 +984,7 @@ or, negated, passes for every node: change the field, not only the command.
 
 `tailscale cert` and HTTPS with `tailscale serve` now work. Headscale publishes
 the ACME DNS-01 challenge through a built-in DNS provider: `acmedns`,
-`cloudflare`, `gigahost`, `googleclouddns`, `hetzner`, `powerdns` or `rfc2136`. `dns.base_domain` must be a public domain you control. [#3554](https://github.com/juanfont/headscale/pull/3554)
+`cloudflare`, `digitalocean`, `gigahost`, `googleclouddns`, `hetzner`, `ovh`, `porkbun`, `powerdns` or `rfc2136`. `dns.base_domain` must be a public domain you control. [#3554](https://github.com/juanfont/headscale/pull/3554)
 
 ### Update clients remotely
 
@@ -1174,6 +1241,7 @@ maps each one to its replacement.
 - `unix_socket_permission` must be a quoted octal string no higher than `"0777"`, e.g. `"0770"`. An unquoted number or an invalid value used to fall back to `0700` silently. [#3540](https://github.com/juanfont/headscale/pull/3540)
 - `database.sqlite.write_ahead_log: false` turns WAL off again. Since 0.27.0 it only skipped `wal_autocheckpoint`. SQLite now uses its rollback journal with `synchronous=FULL`, and a database left in WAL mode is converted when Headscale opens it. [#3689](https://github.com/juanfont/headscale/pull/3689)
 - `derp.server.region_id` is required and positive when `derp.server.enabled` is true. Unset, it was 0, a region clients never connect to. [#3691](https://github.com/juanfont/headscale/pull/3691)
+- `derp.server.ipv4` and `derp.server.ipv6` must be an address of their family, or empty. Another value used to make clients skip that family without resolving the hostname. The embedded DERP server is always published by the `server_url` hostname; leave both empty when clients should resolve it. [#3769](https://github.com/juanfont/headscale/issues/3769)
 - An empty value is rejected where Headscale cannot run with it: `unix_socket`, `log.level`, `log.format`, an item in a list, one half of `tls.cert_path` and `tls.key_path`, and ACME without `tls.acme.http_listen` or `tls.acme.cache_dir`. [#3687](https://github.com/juanfont/headscale/pull/3687) [#3691](https://github.com/juanfont/headscale/pull/3691)
 - `prefixes.v4` must lie inside `100.64.0.0/10` and outside `100.115.92.0/23`, which Tailscale reserves for ChromeOS VMs. `prefixes.v6` must lie inside `fd7a:115c:a1e0::/48`. Any other prefix is refused. headscale also refuses to start while a node holds an address outside these ranges. Other prefixes were unsupported, and the policy's `*` did not treat their addresses the same everywhere. A deployment with custom prefixes must give its nodes new addresses before upgrading. See [How can I migrate back to the recommended IP prefixes?](https://headscale.net/stable/about/faq/#how-can-i-migrate-back-to-the-recommended-ip-prefixes) [#3757](https://github.com/juanfont/headscale/pull/3757)
 

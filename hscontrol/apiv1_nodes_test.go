@@ -264,7 +264,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
-		_, _, err := h.app.state.SetNodeKeyExpiryDisabled(1, true)
+		_, err := h.app.state.SetNodeKeyExpiryDisabled(1, true)
 		require.NoError(t, err)
 
 		res := h.callHuma(http.MethodPost, "/api/v1/node/1/expire", nil)
@@ -283,7 +283,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
 		future := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		_, _, err := h.app.state.ExpireNodeAt(1, future)
+		_, err := h.app.state.ExpireNodeAt(1, future)
 		require.NoError(t, err)
 
 		res := h.callHuma(http.MethodPost, "/api/v1/node/1/expire", []byte(`{"disableExpiry":true}`))
@@ -300,7 +300,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		assert.True(t, node.KeyExpiryDisabled())
 		assert.False(t, node.IsExpiredAt(future.Add(time.Hour)))
 
-		node, _, err = h.app.state.SetNodeKeyExpiryDisabled(1, false)
+		node, err = h.app.state.SetNodeKeyExpiryDisabled(1, false)
 		require.NoError(t, err)
 
 		exp, ok := node.KeyExpiry()
@@ -406,10 +406,10 @@ func TestAPIV1NodeExpire(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				_, _, err := h.app.state.SetNodeKeyExpiryDisabled(1, false)
+				_, err := h.app.state.SetNodeKeyExpiryDisabled(1, false)
 				require.NoError(t, err)
 
-				_, _, err = h.app.state.SetNodeExpiry(1, &start)
+				_, err = h.app.state.SetNodeExpiry(1, &start)
 				require.NoError(t, err)
 
 				var body []byte

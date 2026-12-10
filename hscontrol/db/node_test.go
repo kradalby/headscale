@@ -69,6 +69,8 @@ func TestHardDeleteNode(t *testing.T) {
 	require.Error(t, err)
 
 	require.ErrorIs(t, db.DeleteNode(node), ErrNodeNotFound)
+	require.ErrorIs(t, db.NodeSetExpiry(node.ID, nil), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, db.NodeSetKeyExpiry(node.ID, nil, true), gorm.ErrRecordNotFound)
 }
 
 func TestListPeersManyNodes(t *testing.T) {

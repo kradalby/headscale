@@ -8,18 +8,19 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestListTags(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 
-	_, _, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci", "tag:build"})
+	_, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci", "tag:build"})
 	require.NoError(t, err)
-	_, _, err = b.State.SetNodeTags(nodes[1].ID(), []string{"tag:ci"})
+	_, err = b.State.SetNodeTags(nodes[1].ID(), []string{"tag:ci"})
 	require.NoError(t, err)
 
 	list := func(t *testing.T, query string) TagList {
@@ -140,68 +141,56 @@ func TestListTags(t *testing.T) {
 	)
 }
 
-type afterPolicyTags struct {
-	policy.PolicyManager
-
-	after func()
-}
-
-func (p afterPolicyTags) PolicyTags() []string {
-	tags := p.PolicyManager.PolicyTags()
-	p.after()
-
-	return tags
-}
-
 // TestTagsAreOneMoment: the tags of the policy and those of the nodes are
 // read at one moment; a policy that adds a tag, and a node that then takes
-// it, wait for the read.
+// it, between the two reads are not seen half.
 func TestTagsAreOneMoment(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
+	before, idx := b.State.PolicyTagsAndIndex()
 
 	var once sync.Once
 
-	b.State.WrapPolicyManagerForTest(
-		func(pm policy.PolicyManager) policy.PolicyManager {
-			return afterPolicyTags{pm, func() {
-				once.Do(func() {
-					whileBlocked(t, func() {
-						_, _, err := b.State.UpdatePolicy(
-							[]byte(
-								strings.Replace(
-									nodesPolicy,
-									"tag:unused",
-									"tag:next",
-									1,
-								),
-							),
-						)
-						if err != nil {
-							t.Error(err)
-						}
+	b.State.SetPolicyTagsReadHookForTesting(func() {
+		once.Do(func() {
+			whileBlocked(t, func() {
+				_, _, err := b.State.UpdatePolicy([]byte(strings.Replace(
+					nodesPolicy, "tag:unused", "tag:next", 1,
+				)))
+				if err != nil {
+					t.Error(err)
+				}
 
-						_, _, err = b.State.SetNodeTags(
-							nodes[0].ID(),
-							[]string{"tag:next"},
-						)
-						if err != nil {
-							t.Error(err)
-						}
-					})
-				})
-			}}
-		},
-	)
+				_, err = b.State.SetNodeTags(nodes[0].ID(), []string{"tag:next"})
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	})
 
 	rec := api.Get(Prefix+"/tags?node="+nodes[0].StringID(), auth)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var list TagList
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Empty(t, list.Tags, "the writes wait for the read")
 
-	for _, tag := range list.Tags {
-		require.True(t, tag.InPolicy, "%s is on a node, so the policy had it", tag.Tag)
-	}
+	// The writes land once the read is done, and the list then shows both.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		rec := api.Get(Prefix+"/tags?node="+nodes[0].StringID(), auth)
+		require.Equal(c, http.StatusOK, rec.Code, rec.Body.String())
+
+		var list TagList
+		require.NoError(c, json.Unmarshal(rec.Body.Bytes(), &list))
+		require.Len(c, list.Tags, 1)
+		assert.Equal(c, "tag:next", list.Tags[0].Tag)
+		assert.True(c, list.Tags[0].InPolicy)
+		assert.Equal(c, nodes[0].StringID(), list.Tags[0].Nodes[0].ID)
+	}, 10*time.Second, time.Millisecond)
+
+	// What an earlier read returned is not changed by the writes after it.
+	require.NotContains(t, before, "tag:next")
+	require.Empty(t, idx.NodesWithTag("tag:next"))
 }
 
 // TestListTagsWalksALongTag: a tag of any length is a page boundary like any

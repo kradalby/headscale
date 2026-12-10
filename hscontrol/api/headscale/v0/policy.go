@@ -154,7 +154,7 @@ func registerPolicy(api huma.API, b Backend) {
 			CodePreconditionFailed,
 			"The policy changed since its ETag was read; nothing was written. Read it again.",
 		),
-	}, func(_ context.Context, in *setPolicyInput) (*setPolicyOutput, error) {
+	}, func(ctx context.Context, in *setPolicyInput) (*setPolicyOutput, error) {
 		tags, ok := ifMatchTags(in.IfMatch)
 		if !ok {
 			p := newProblem(CodeInvalidField, "A header is not valid.")
@@ -213,10 +213,7 @@ func registerPolicy(api huma.API, b Backend) {
 			}, nil
 		}
 
-		//nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-		stored, changes, err := b.State.UpdatePolicyTextIf(pol, match)
-		b.Change(changes...)
-
+		stored, _, err := b.State.UpdatePolicyTextIfContext(ctx, pol, match)
 		if err != nil {
 			return nil, policyInvalid(
 				err,
@@ -263,9 +260,7 @@ func registerPolicy(api huma.API, b Backend) {
 		),
 	}, func(context.Context, *struct{}) (*policyOutput, error) {
 		//nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-		changes, err := b.State.ReloadPolicy()
-		b.Change(changes...)
-
+		_, err := b.State.ReloadPolicy()
 		if err != nil {
 			return nil, policyInvalid(
 				err,

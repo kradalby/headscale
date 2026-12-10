@@ -1,0 +1,933 @@
+// Properties of the world, the control plane as a graph of cells, driven
+// by generated scenarios (policymodel) step by step, a step's edits
+// committed together: what it serves after every step against a world
+// built from scratch for the same inputs; what Snapshot.Since reports
+// between any two snapshots against the two snapshots' served values; and
+// what a step's commit recomputes against what it moved.
+
+package state
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juanfont/headscale/hscontrol/graph"
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
+	"github.com/stretchr/testify/require"
+	"pgregory.net/rapid"
+	"tailscale.com/envknob"
+	"tailscale.com/tailcfg"
+)
+
+// worldSteps is how long a drawn scenario may be: the length the
+// generator's coverage is certified at.
+const worldSteps = 10
+
+// TestRapidGeneratedWorldsStart holds the generators to what a started server
+// holds: every world a scenario passes through passes the startup check,
+// and a drawn node made to hold no address, another's, or one outside the
+// Tailscale ranges fails it. That NewState runs the check is
+// TestNewStateChecksNodeAddresses.
+func TestRapidGeneratedWorldsStart(t *testing.T) {
+	t.Parallel()
+
+	RequireAuditClean(t)
+
+	rapid.Check(t, func(t *rapid.T) {
+		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
+
+		for i, w := range s.Worlds() {
+			_, nodes := w.Topology.Build()
+
+			err := checkNodeAddresses(nodes)
+			if err != nil {
+				t.Fatalf("world %d: %v", i, err)
+			}
+		}
+
+		_, nodes := s.Start.Topology.Build()
+		i := rapid.IntRange(0, len(nodes)-1).Draw(t, "node")
+		n := nodes[i]
+
+		n.IPv4, n.IPv6 = nil, nil
+		if err := checkNodeAddresses(nodes); !errors.Is(err, ErrNodeAddressMissing) { //nolint:noinlineerr
+			t.Fatalf("n%d without addresses: %v", n.ID, err)
+		}
+
+		if len(nodes) > 1 {
+			o := nodes[(i+1)%len(nodes)]
+
+			n.IPv4, n.IPv6 = o.IPv4, o.IPv6
+			if err := checkNodeAddresses(nodes); !errors.Is(err, ErrNodeAddressShared) { //nolint:noinlineerr
+				t.Fatalf("n%d on n%d's addresses: %v", n.ID, o.ID, err)
+			}
+		}
+
+		n.IPv4, n.IPv6 = new(netip.AddrFrom4([4]byte{192, 0, 2, byte(n.ID)})), nil    //nolint:gosec // any outside address
+		if err := checkNodeAddresses(nodes); !errors.Is(err, ErrNodeAddressOutside) { //nolint:noinlineerr
+			t.Fatalf("n%d on %s: %v", n.ID, n.IPv4, err)
+		}
+	})
+}
+
+// modelWorld is a world driven from a scenario: each step committed as
+// one transaction, or through the world's write methods one kind at a
+// time, as drawn.
+type modelWorld struct {
+	w          *world
+	capSources bool
+	// lastSweep is the expiry sweep's watermark, as the server's task loop
+	// keeps it.
+	lastSweep time.Time
+}
+
+func newModelWorld(t *rapid.T, start policymodel.World, o worldOptions) (*modelWorld, *Snapshot) {
+	RequireAuditClean(t)
+
+	users, nodes := start.Topology.Build()
+
+	w, err := newWorldMode(nodes, users, start.Policy.HuJSON(), types.DNSView{}, o)
+	if err != nil {
+		t.Fatalf("the start's policy is refused: %v", err)
+	}
+
+	return &modelWorld{w: w, capSources: o.capSources}, w.snapshot()
+}
+
+// commit writes next, which change describes, and returns the snapshot
+// holding it: users, the document and the nodes in one transaction, or,
+// apart, through SetUsers, SetPolicy and a node write, in that order.
+func (m *modelWorld) commit(t *rapid.T, next policymodel.World, change policymodel.Change, apart bool) *Snapshot {
+	users, built := next.Topology.Build()
+
+	editNodes := func(e *nodeEdit) {
+		for _, id := range change.Removed {
+			e.Delete(id)
+		}
+
+		for _, n := range built {
+			if slices.Contains(change.Nodes, n.ID) {
+				e.Set(n.ID, n)
+			}
+		}
+	}
+
+	if apart {
+		if change.Users {
+			_ = m.w.SetUsers(users)
+		}
+
+		if change.Policy {
+			_, err := m.w.SetPolicy(next.Policy.HuJSON(), func(*Snapshot) error { return nil })
+			if err != nil {
+				t.Fatalf("the policy write is refused: %v", err)
+			}
+		}
+
+		if len(change.Nodes)+len(change.Removed) > 0 {
+			return m.w.update(editNodes)
+		}
+
+		return m.w.snapshot()
+	}
+
+	snap, err := m.w.g.Update(func(tx *graph.Tx) error {
+		if change.Users {
+			graph.Set(tx, m.w.users, []types.User(slices.Clone(users)))
+		}
+
+		if change.Policy {
+			graph.Set(tx, m.w.policySrc, policyInput{source: next.Policy.HuJSON()})
+		}
+
+		cur := graph.Peek(tx, m.w.nodes)
+		e := &nodeEdit{MapEdit: cur.Edit(), users: graph.Peek(tx, m.w.users)}
+
+		editNodes(e)
+
+		if done := e.Done(); done != cur {
+			graph.Set(tx, m.w.nodes, done)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the commit fails: %v", err)
+	}
+
+	return &Snapshot{s: snap, w: m.w}
+}
+
+// scratchOf is a world built from nothing for w, in the mode given.
+func scratchOf(t *rapid.T, w policymodel.World, o worldOptions) *Snapshot {
+	users, nodes := w.Topology.Build()
+
+	sw, err := newWorldMode(nodes, users, w.Policy.HuJSON(), types.DNSView{}, o)
+	if err != nil {
+		t.Fatalf("the policy is refused from scratch: %v", err)
+	}
+
+	return sw.snapshot()
+}
+
+func rulesString(rules []tailcfg.FilterRule, err error) string {
+	if err != nil {
+		return "error " + err.Error()
+	}
+
+	return fmt.Sprint(rules)
+}
+
+func prefixesSorted(ps []netip.Prefix) []netip.Prefix {
+	out := slices.Clone(ps)
+	slices.SortFunc(out, netip.Prefix.Compare)
+
+	return out
+}
+
+// unelected reports whether history alone decides prefix p's primary in
+// s: no candidate is available (online and healthy) and the last holder
+// still approves p, so it keeps p (docs/ref/routes.md, "High
+// availability"). A world built from scratch never held p. Otherwise the
+// lowest-ID healthy approving router holds it, which scratch reproduces.
+func unelected(s *Snapshot, p netip.Prefix) bool {
+	for _, n := range s.nodes().All() {
+		if slices.Contains(electionRoutes(n), p) && servesRoutes(n) && !n.Unhealthy {
+			return false
+		}
+	}
+
+	holder, ok := s.PrimaryRoutes()[p]
+	if !ok {
+		return false
+	}
+
+	n, ok := s.nodes().Get(holder)
+
+	return ok && slices.Contains(electionRoutes(n), p)
+}
+
+func readersOf(s *Snapshot, id types.NodeID) []types.NodeID {
+	var out []types.NodeID
+	for _, ids := range s.PeerReaders(id) {
+		out = append(out, ids...)
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
+}
+
+func capNames(c tailcfg.NodeCapMap) []string {
+	out := make([]string, 0, len(c))
+	for k := range c {
+		out = append(out, string(k))
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// stampsDiffer holds every node's stamps, and its rendered capabilities,
+// to the reference model: a stamp for each source selector it is a member
+// of that capability form can name, an owner's when a self rule can, no
+// other capability in the reserved namespace, and none at all in address
+// mode. Membership, not holding a member's address.
+func stampsDiffer(s *Snapshot, ref *policymodel.Ref) string {
+	for _, n := range s.ListNodes().All() {
+		id := n.ID()
+
+		var want []string
+
+		if s.CapabilitySources() {
+			for _, st := range ref.Stamps(id) {
+				want = append(want, policymodel.StampPrefix+st)
+			}
+		}
+
+		var got []string
+		for _, c := range s.Stamps(id) {
+			got = append(got, string(c))
+		}
+
+		if !slices.Equal(got, want) {
+			return fmt.Sprintf("n%d is stamped %v, the reference stamps it %v", id, got, want)
+		}
+
+		for c := range s.NodeCaps(id) {
+			// The namespace as its documentation reads, with or without the
+			// scheme, not as headscale's IsSourceCap does.
+			if (strings.HasPrefix(string(c), "https://headscale.net/cap/src/") || strings.HasPrefix(string(c), "headscale.net/cap/src/")) &&
+				!slices.Contains(want, string(c)) {
+				return fmt.Sprintf("n%d is rendered with %s, the reference stamps it %v", id, c, want)
+			}
+		}
+	}
+
+	return ""
+}
+
+// tally counts what a property met.
+type tally map[string]int
+
+func (c tally) String() string {
+	out := make([]string, 0, len(c))
+	for _, k := range slices.Sorted(maps.Keys(c)) {
+		out = append(out, fmt.Sprintf("%s=%d", k, c[k]))
+	}
+
+	return strings.Join(out, " ")
+}
+
+// readsOf is the nodes of w among st's reads.
+func readsOf(st policymodel.Step, w policymodel.World) []types.NodeID {
+	return slices.DeleteFunc(slices.Clone(st.Reads), func(id types.NodeID) bool {
+		_, ok := w.Topology.Node(id)
+
+		return !ok
+	})
+}
+
+// TestRapidWorldMatchesScratchWorld drives each scenario, with the clock
+// as an input (ClockScenarios), through a world in a drawn mode, every step
+// one commit (or its users, document and nodes written apart, as drawn),
+// and after every step holds what the world serves, every exported read,
+// to a world built from nothing for the same users, document and nodes
+// (snapshotDiffers), and its stamps to the reference model (stampsDiffer).
+// The clock passes with nothing written and the expiry sweep commits as
+// steps of their own. Under the policy audit, no audit may log anything.
+//
+// Oracles: the world from scratch, the same cells (it sees what updating
+// cells, their cut-offs and carried values get wrong) and a compile that
+// inherits nothing, for the world as the sweep-lag contract serves it
+// (policymodel.World.Unswept), so a derivation reading the clock
+// disagrees; for stamps, the reference, which shares nothing with the
+// world (it sees which set the stamp cell reads).
+func TestRapidWorldMatchesScratchWorld(t *testing.T) {
+	var shapes policymodel.ShapeTally
+
+	audits := watchAudits(t)
+
+	rapid.Check(t, func(rt *rapid.T) {
+		policymodel.ClockCase(t, func() {
+			t := rt
+
+			// What a failed case logged after its failure is not this case's.
+			audits.Take()
+
+			s := policymodel.ClockScenarios(worldSteps, policymodel.ClockStart).Draw(t, "scenario")
+			apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
+			opts := policymodel.DrawOptions(t)
+			mode := worldOptions{capSources: opts.CapabilitySources, filterChunks: opts.FilterChunks}
+			capSources := mode.capSources
+
+			shapes.Add(s)
+
+			m, snap := newModelWorld(t, s.Start, mode)
+
+			all := make([]types.NodeID, 0, len(s.Start.Topology.Nodes))
+			for _, n := range s.Start.Topology.Nodes {
+				all = append(all, n.ID)
+			}
+
+			w := s.Start
+			scr := scratchOf(t, s.Start, mode)
+
+			if msg := snapshotDiffers(snap, scr, all); msg != "" {
+				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
+			}
+
+			if msg := stampsDiffer(snap, policymodel.RefOf(s.Start)); msg != "" {
+				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
+			}
+
+			if msg := audits.Judge(); msg != "" {
+				t.Fatalf("capability sources %t, at the start: %s", capSources, msg)
+			}
+
+			for i, st := range s.Steps {
+				next, change := w.Commit(st)
+				snap = m.step(t, st, next, change, apart[i])
+				scr := scratchOf(t, next.Unswept(), mode)
+
+				if msg := dueWritesOnline(snap, change); msg != "" {
+					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
+				}
+
+				if msg := snapshotDiffers(snap, scr, readsOf(st, next)); msg != "" {
+					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
+				}
+
+				if msg := stampsDiffer(snap, policymodel.RefOf(next)); msg != "" {
+					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
+				}
+
+				if msg := audits.Judge(); msg != "" {
+					t.Fatalf("capability sources %t, after step %d (%s): %s", capSources, i+1, st, msg)
+				}
+
+				w = next
+			}
+		})
+	})
+
+	shapes.Require(t, "world matches scratch")
+}
+
+// dueWritesOnline names a node change writes that s serves online with its
+// key expired: a write applies a due key, as the sweep does (DECISIONS.md,
+// "HA elections follow the expiry sweep"). The reference cannot see it,
+// since a build applies keys by the same rule.
+func dueWritesOnline(s *Snapshot, change policymodel.Change) string {
+	for _, id := range change.Nodes {
+		if n, ok := s.GetNode(id); ok && n.Online() && n.IsExpired() {
+			return fmt.Sprintf("n%d is written with its key due and stays online", id)
+		}
+	}
+
+	return ""
+}
+
+// step moves the clock to next's and commits st: the expiry sweep as the
+// server's task loop runs it, any other step as commit does.
+func (m *modelWorld) step(t *rapid.T, st policymodel.Step, next policymodel.World, change policymodel.Change, apart bool) *Snapshot {
+	policymodel.ClockTo(next.Now)
+
+	if slices.ContainsFunc(st.Edits, func(e policymodel.Edit) bool { return e == policymodel.Sweep{} }) {
+		started := time.Now()
+
+		m.w.expireNodes(m.lastSweep)
+		m.lastSweep = started
+
+		return m.w.snapshot()
+	}
+
+	return m.commit(t, next, change, apart)
+}
+
+// sshBaseURL is the server URL SSH policies are read for: check actions
+// embed it.
+const sshBaseURL = "https://headscale.test"
+
+func sshString(p *tailcfg.SSHPolicy, err error) string {
+	if err != nil {
+		return "error " + err.Error()
+	}
+
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "unencodable: " + err.Error()
+	}
+
+	return string(b)
+}
+
+// watchAudits holds t to the policy audit and collects its lines for the
+// rest of t; see [WatchAudits].
+func watchAudits(t *testing.T) *AuditLines {
+	t.Helper()
+
+	return WatchAudits(t, func(tb testing.TB, w io.Writer) {
+		tb.Helper()
+
+		was := log.Logger
+		log.Logger = zerolog.New(w)
+
+		tb.Cleanup(func() { log.Logger = was })
+	})
+}
+
+// sinceMisses returns a served value that differs between a and c and
+// that c.Since(a) does not name in the field that must name it, as Route
+// reads the change: a node's render (Nodes), its peers (PeerSets), its
+// capabilities as rendered, stamps among them (Caps), the routes it is
+// primary for (Primaries), its filter for a session that rendered a
+// (Filters), and the routes a viewer is given of a peer (the viewer's
+// RouteViewers or Nodes, the peer's Routers, Primaries or Nodes, or
+// AllRouters). read holds the nodes whose sessions rendered a.
+func sinceMisses(a, c *Snapshot, read []types.NodeID, counts tally) string {
+	ch := c.Since(a)
+
+	// Everyone is told when the filters name every node, and the other
+	// fields are still worked out: judge those.
+	judgeFilters := true
+
+	if ch.Global {
+		// TODO(kradalby): overwake/since-node-log, overwake/since-filters-unheld,
+		// overwake/since-expansion-failed, overwake/since-ssh-unprepared: a
+		// change that tells everyone is not judged field by field; judge it
+		// once Snapshot.Since and what it reads name nodes in those cases.
+		if ch.Resync || !filtersNameAll(a, c) {
+			counts["global"]++
+
+			return ""
+		}
+
+		counts["global by the filters"]++
+
+		judgeFilters = false
+	}
+
+	counts["judged"]++
+
+	ids := map[types.NodeID]bool{}
+
+	for _, s := range []*Snapshot{a, c} {
+		for _, n := range s.ListNodes().All() {
+			ids[n.ID()] = true
+		}
+	}
+
+	all := slices.Sorted(maps.Keys(ids))
+
+	if msg := nodeMisses(a, c, ch, all, read, judgeFilters, counts); msg != "" {
+		return msg
+	}
+
+	return routeMisses(a, c, ch, all, counts)
+}
+
+// nodeMisses is sinceMisses for what each node is served of itself.
+func nodeMisses(a, c *Snapshot, ch Change, ids, read []types.NodeID, judgeFilters bool, counts tally) string {
+	in := slices.Contains[[]types.NodeID]
+	uc := c.Uncached()
+
+	for _, id := range ids {
+		was, wasOK := a.GetNode(id)
+		is, isOK := c.GetNode(id)
+
+		// A node not written renders alike but for the clock, which an
+		// expired node's render reads; the expiry tick writes it.
+		if (wasOK != isOK || wasOK && was != is && !was.SameRender(is)) && !in(ch.Nodes, id) {
+			return fmt.Sprintf("n%d's render moved, and Nodes (%v) leaves it out", id, ch.Nodes)
+		}
+
+		if wasOK && isOK && in(ch.Nodes, id) && (was == is || was.SameRender(is)) && c.Rev() > a.Rev()+1 {
+			// TODO(kradalby): overwake/since-coalesced-nodes: counted, not
+			// judged; fail on it once Snapshot.Since leaves out of Nodes, across
+			// coalesced commits, a node whose render is the same at both ends.
+			counts["Nodes named across coalesced commits, render unchanged"]++
+		}
+
+		if !wasOK || !isOK {
+			continue
+		}
+
+		if x, y := a.ListPeerIDs(id), c.ListPeerIDs(id); !slices.Equal(x, y) {
+			counts["peers moved"]++
+
+			if !in(ch.PeerSets, id) {
+				return fmt.Sprintf("n%d's peers moved from %v to %v, and PeerSets (%v) leaves it out", id, x, y, ch.PeerSets)
+			}
+		}
+
+		if x, y := a.NodeCaps(id), c.NodeCaps(id); !x.Equal(y) {
+			counts["capabilities moved"]++
+
+			if !in(ch.Caps, id) {
+				return fmt.Sprintf("n%d's capabilities moved from %v to %v, and Caps (%v) leaves it out", id, capNames(x), capNames(y), ch.Caps)
+			}
+		}
+
+		if x, y := a.PrimaryRoutesForNode(id), c.PrimaryRoutesForNode(id); !slices.Equal(x, y) {
+			counts["primaries moved"]++
+
+			if !in(ch.Primaries, id) {
+				return fmt.Sprintf("n%d's primaries moved from %v to %v, and Primaries (%v) leaves it out", id, x, y, ch.Primaries)
+			}
+		}
+
+		if !judgeFilters || !in(read, id) {
+			continue
+		}
+
+		held, errHeld := a.FilterForNode(id)
+		now, errNow := uc.FilterForNode(id)
+
+		if (errHeld == nil) != (errNow == nil) || !reflect.DeepEqual(held, now) {
+			counts["filters moved"]++
+
+			if !in(ch.Filters, id) {
+				return fmt.Sprintf("n%d rendered %s, is cut %s now, and Filters (%v) leaves it out", id, rulesString(held, errHeld), rulesString(now, errNow), ch.Filters)
+			}
+		}
+	}
+
+	return ""
+}
+
+// routeMisses is sinceMisses for the routes each viewer is given of each
+// peer. It also counts the viewers, routers and changes Since names for
+// routes though no route a viewer is given moved.
+func routeMisses(a, c *Snapshot, ch Change, ids []types.NodeID, counts tally) string {
+	in := slices.Contains[[]types.NodeID]
+
+	movedViewers, movedRouters := map[types.NodeID]bool{}, map[types.NodeID]bool{}
+
+	defer func() {
+		// TODO(kradalby): overwake/route-viewers, overwake/routers-cover,
+		// overwake/all-routers: counted, not judged; fail on each once
+		// Sides.ViewersMovedSince, Sides.RoutersMovedSince and the route
+		// rules' revision in Snapshot.Since name only what moves a route.
+		for _, v := range ch.RouteViewers {
+			if !movedViewers[v] {
+				counts["RouteViewers named, no route moved"]++
+			}
+		}
+
+		for _, r := range ch.Routers {
+			if !movedRouters[r] {
+				counts["Routers named, no route moved"]++
+			}
+		}
+
+		if ch.AllRouters && len(movedRouters) == 0 {
+			counts["AllRouters set, no route moved"]++
+		}
+	}()
+
+	for _, v := range ids {
+		va, okA := a.GetNode(v)
+		vc, okC := c.GetNode(v)
+
+		if !okA || !okC {
+			continue
+		}
+
+		for _, p := range ids {
+			pa, okA := a.GetNode(p)
+			pc, okC := c.GetNode(p)
+
+			if p == v || !okA || !okC {
+				continue
+			}
+
+			x, y := prefixesSorted(a.RoutesForPeer(va, pa)), prefixesSorted(c.RoutesForPeer(vc, pc))
+			if slices.Equal(x, y) {
+				continue
+			}
+
+			counts["routes moved"]++
+
+			movedViewers[v], movedRouters[p] = true, true
+
+			if !ch.AllRouters && !in(ch.RouteViewers, v) && !in(ch.Nodes, v) && !in(ch.Routers, p) && !in(ch.Primaries, p) && !in(ch.Nodes, p) {
+				return fmt.Sprintf("n%d's routes from n%d moved from %v to %v, and neither the viewer's RouteViewers (%v) or Nodes, nor the peer's Routers (%v), Primaries (%v) or Nodes (%v), nor AllRouters names it",
+					v, p, x, y, ch.RouteViewers, ch.Routers, ch.Primaries, ch.Nodes)
+			}
+		}
+	}
+
+	return ""
+}
+
+// filtersNameAll reports whether the filters' change from a to c names
+// every node, which makes Since tell everyone.
+func filtersNameAll(a, c *Snapshot) bool {
+	cur, was := c.s.Get(c.w.filters), a.s.Get(a.w.filters)
+	if cur == was {
+		return false
+	}
+
+	if c.w.capSources {
+		_, all := cur.ChangedFor(was, c.s.Get(c.w.receivers))
+
+		return all
+	}
+
+	_, all := cur.Changed(was)
+
+	return all
+}
+
+// TestRapidSinceSoundOverAnyPair drives each scenario through a world in both
+// modes, the sessions a step marks read rendering each snapshot (every one
+// the first), and holds Snapshot.Since over every pair of snapshots along
+// it, adjacent or not, to the two snapshots' served values, field by
+// field (sinceMisses), so a miss names the field that missed it. Pairs
+// more than one commit apart are what the hub's render log asks. Oracle:
+// the served values at both ends, the world's own accessors; it sees what
+// Since's deltas miss, not what the cells serve. Under the policy audit,
+// no audit may log anything.
+func TestRapidSinceSoundOverAnyPair(t *testing.T) {
+	RequireAuditClean(t)
+
+	var shapes policymodel.ShapeTally
+
+	counts := tally{}
+	audits := watchAudits(t)
+
+	rapid.Check(t, func(t *rapid.T) {
+		// What a failed case logged after its failure is not this case's.
+		audits.Take()
+
+		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
+		apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
+
+		shapes.Add(s)
+
+		for _, capSources := range []bool{false, true} {
+			m, snap := newModelWorld(t, s.Start, pinSources(capSources))
+			snaps := make([]*Snapshot, 1, 1+len(s.Steps))
+			snaps[0] = snap
+
+			all := make([]types.NodeID, 0, len(s.Start.Topology.Nodes))
+			for _, n := range s.Start.Topology.Nodes {
+				all = append(all, n.ID)
+			}
+
+			reads := make([][]types.NodeID, 1, 1+len(s.Steps))
+			reads[0] = all
+
+			w := s.Start
+
+			for i, st := range s.Steps {
+				next, change := w.Commit(st)
+				snaps = append(snaps, m.commit(t, next, change, apart[i]))
+				reads = append(reads, readsOf(st, next))
+
+				w = next
+			}
+
+			for i, a := range snaps {
+				for _, id := range reads[i] {
+					_, _ = a.FilterForNode(id)
+				}
+			}
+
+			for i := range snaps {
+				for j := i + 1; j < len(snaps); j++ {
+					if msg := sinceMisses(snaps[i], snaps[j], reads[i], counts); msg != "" {
+						t.Fatalf("capability sources %t, from step %d to step %d (%s): %s", capSources, i, j, s.Steps[j-1], msg)
+					}
+				}
+			}
+
+			if msg := audits.Judge(); msg != "" {
+				t.Fatalf("capability sources %t: %s", capSources, msg)
+			}
+		}
+	})
+
+	t.Logf("since: %v", counts)
+	shapes.Require(t, "since")
+}
+
+// cellRevs are the revisions at which the policy pipeline's cells last
+// changed.
+type cellRevs struct {
+	policy, selectors, userSets, roles, postings, templates, approvals, sides, filters, peers, routeRules uint64
+}
+
+func (s *Snapshot) cellRevs() cellRevs {
+	return cellRevs{
+		policy:     s.PolicyRev(),
+		selectors:  graph.ChangedAt(s.s, s.w.selectors),
+		userSets:   graph.ChangedAt(s.s, s.w.userSets),
+		roles:      graph.ChangedAt(s.s, s.w.roles),
+		postings:   graph.ChangedAt(s.s, s.w.postings),
+		templates:  graph.ChangedAt(s.s, s.w.templates),
+		approvals:  graph.ChangedAt(s.s, s.w.approvals),
+		sides:      s.SidesRev(),
+		filters:    s.FiltersRev(),
+		peers:      s.PeersRev(),
+		routeRules: s.RouteRulesRev(),
+	}
+}
+
+// nonPolicyStep reports whether every edit of st changes only what no
+// policy cell reads: whether a node is online, expired, or which client
+// it runs.
+func nonPolicyStep(st policymodel.Step) bool {
+	for _, e := range st.Edits {
+		switch e.(type) {
+		case policymodel.SetOnline, policymodel.SetExpired, policymodel.SetClient:
+		default:
+			return false
+		}
+	}
+
+	return len(st.Edits) > 0
+}
+
+// roleFactsMoved counts the nodes of next whose tags or owner differ from
+// w's, joiners included: the role sets a node-only step must compute.
+func roleFactsMoved(w, next policymodel.World, change policymodel.Change) int {
+	n := 0
+
+	for _, id := range change.Nodes {
+		is, _ := next.Topology.Node(id)
+		was, had := w.Topology.Node(id)
+
+		if !had || was.User != is.User || !slices.Equal(was.Tags, is.Tags) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestRapidWorldCutoffsFollowWhatMoved drives each scenario through a world in
+// both modes, every step one commit, every session reading after it, and
+// holds what each commit recomputes to what its step moved:
+//
+//   - a step that only sets nodes online or offline, expired, or their
+//     client moves no policy cell (the compile, the selectors, user sets,
+//     roles, postings, templates, approvals, sides, filters, peers and
+//     route rules keep their revisions), and reading every filter again
+//     builds no expansion and cuts at most the filters of the nodes whose
+//     receiver facts flipped, their other form;
+//   - a step writing nodes alone computes exactly the role sets of the
+//     nodes whose tags or owner moved, joiners among them;
+//   - a document edit naming the same selectors and leaving the groups
+//     keeps the user sets, roles and postings.
+//
+// Oracle: the step as the model classifies it, against the cells'
+// revisions and the work counters. It sees a cut-off that does not cut,
+// not one that cuts too much (the other properties see those).
+func TestRapidWorldCutoffsFollowWhatMoved(t *testing.T) {
+	// The policy audit cuts afresh every filter it checks: work this
+	// property must not count.
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
+
+	var shapes policymodel.ShapeTally
+
+	counts := tally{}
+
+	rapid.Check(t, func(t *rapid.T) {
+		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
+		shapes.Add(s)
+
+		for _, capSources := range []bool{false, true} {
+			m, snap := newModelWorld(t, s.Start, pinSources(capSources))
+			readAll(snap)
+
+			w := s.Start
+
+			for i, st := range s.Steps {
+				next, change := w.Commit(st)
+				before := snap
+				snap = m.commit(t, next, change, false)
+
+				if msg := cutoffMisses(before, snap, w, next, st, change, counts); msg != "" {
+					t.Fatalf("capability sources %t, step %d (%s): %s", capSources, i+1, st, msg)
+				}
+
+				w = next
+			}
+		}
+	})
+
+	t.Logf("cut-offs: %v", counts)
+	shapes.Require(t, "cut-offs")
+}
+
+// readAll reads every node's filter from s, as every session renders.
+func readAll(s *Snapshot) {
+	for _, n := range s.ListNodes().All() {
+		_, _ = s.FilterForNode(n.ID())
+	}
+}
+
+func cutoffMisses(before, after *Snapshot, w, next policymodel.World, st policymodel.Step, change policymodel.Change, counts tally) string {
+	revs, was := after.cellRevs(), before.cellRevs()
+
+	switch {
+	case nonPolicyStep(st):
+		counts["no policy fact"]++
+
+		if revs != was {
+			return fmt.Sprintf("it moves no policy fact, yet cells recomputed: %+v, then %+v", was, revs)
+		}
+
+		var flipped uint64
+
+		for _, n := range after.ListNodes().All() {
+			if before.ReceiverFacts(n.ID()) != after.ReceiverFacts(n.ID()) {
+				flipped++
+			}
+		}
+
+		builds, cuts := policyv2.ExpansionBuilds(), policyv2.FilterCuts()
+
+		readAll(after)
+
+		if b, c := policyv2.ExpansionBuilds()-builds, policyv2.FilterCuts()-cuts; b > 0 || c > flipped {
+			return fmt.Sprintf("it moves no policy fact, yet reading every filter built %d expansions and cut %d filters, %d nodes' facts flipping", b, c, flipped)
+		}
+
+		return ""
+	case !change.Policy && !change.Users && len(change.Nodes)+len(change.Removed) > 0:
+		counts["nodes alone"]++
+
+		got, want := computedSince(before, after), roleFactsMoved(w, next, change)
+		if got != want {
+			return fmt.Sprintf("it moves the tags or owner of %d nodes, and the roles computed %d sets", want, got)
+		}
+	case change.Policy && !change.Users && len(change.Nodes)+len(change.Removed) == 0 &&
+		sameSelectorSet(w.Policy.Selectors(), next.Policy.Selectors()) && reflect.DeepEqual(w.Policy.Groups, next.Policy.Groups):
+		counts["document naming nothing new"]++
+
+		if revs.userSets != was.userSets || revs.roles != was.roles || revs.postings != was.postings {
+			return fmt.Sprintf("it names nothing new and moves no group, yet membership recomputed: %+v, then %+v", was, revs)
+		}
+	}
+
+	readAll(after)
+
+	return ""
+}
+
+func sameSelectorSet(a, b []policymodel.Sel) bool {
+	key := func(s policymodel.Sel) string { return s.String() }
+
+	return slices.Equal(slices.Sorted(slices.Values(mapStrings(a, key))), slices.Sorted(slices.Values(mapStrings(b, key))))
+}
+
+func mapStrings[E any](in []E, f func(E) string) []string {
+	out := make([]string, len(in))
+	for i, e := range in {
+		out[i] = f(e)
+	}
+
+	return out
+}
+
+// TestServedAuditAgreesWhateverTheMergeOrder holds the served filter audit
+// to a capability-form filter that says what address form says, over two
+// rules alice's nodes reach 100.64.0.28 by: alice@'s and a self rule.
+// The compile writes a self rule's sources in address order and every
+// other rule's as text, and merges rules only on equal text, so address
+// form keeps the two rules apart while the audit's expansion of
+// capability form merges them: the audit must compare the forms with
+// rules merged by source set, or it calls that a disagreement.
+func TestServedAuditAgreesWhateverTheMergeOrder(t *testing.T) {
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
+
+	users := []types.User{{ID: 1, Name: "alice"}}
+	pol := `{"acls": [{"action": "accept", "src": ["alice@"], "dst": ["alice@:22", "autogroup:self:80"]}]}`
+
+	w, err := newWorldMode(types.Nodes{capWorldNode(3, &users[0], "100.64.0.3"), capWorldNode(28, &users[0], "100.64.0.28")},
+		users, []byte(pol), types.DNSView{}, pinSources(true))
+	require.NoError(t, err)
+
+	failures := PolicyAuditFailures()
+
+	_, err = w.snapshot().FilterForNode(28)
+	require.NoError(t, err)
+	require.Equal(t, failures, PolicyAuditFailures(), "the audit found no disagreement")
+}
