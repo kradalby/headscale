@@ -1817,13 +1817,20 @@ func renderedHostinfoEqual(a, b *tailcfg.Hostinfo) bool {
 // wakes nobody.
 //
 // Expiry renders as applied ([Node.ExpiryApplied]), so the sweep's commit
-// differs and a write leaving an expired node's render alone does not.
+// differs and a write leaving an expired node's render alone does not;
+// whether it polls renders too.
 func (nv NodeView) SameRender(o NodeView) bool {
 	if !nv.Valid() || !o.Valid() {
 		return nv.Valid() == o.Valid()
 	}
 
 	if nv.ExpiryApplied() != o.ExpiryApplied() {
+		return false
+	}
+
+	// Peers see an expired node online while it polls (see the mapper's
+	// peer render), which no other field says.
+	if nv.ExpiryApplied() && (nv.ActiveSessions() > 0) != (o.ActiveSessions() > 0) {
 		return false
 	}
 
