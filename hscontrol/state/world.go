@@ -2345,7 +2345,9 @@ func (w *world) SetUsers(users []types.User) error {
 		graph.Set(tx, w.users, slices.Clone(users))
 
 		cur := graph.Peek(tx, w.nodes)
-		e := cur.Edit()
+		// A node given its owner's new copy is written: it applies a due
+		// key, as every write does.
+		e := &nodeEdit{MapEdit: cur.Edit(), users: graph.Peek(tx, w.users)}
 
 		// Only a changed user's nodes can hold a copy that differs; a
 		// login changes one user, however many nodes others hold.
@@ -2386,11 +2388,11 @@ func (w *world) SetUsers(users []types.User) error {
 
 				c := n.Clone()
 				u := current[uid]
-				edited := false
+				edited, owned := false, false
 
 				if c.User != nil && c.User.ID == uid && (u == nil || !sameUserForNodes(*c.User, *u)) {
 					c.User = u.Clone()
-					edited = true
+					edited, owned = true, true
 				}
 
 				if c.AuthKey != nil && c.AuthKey.User != nil && c.AuthKey.User.ID == uid && (u == nil || !sameUserForNodes(*c.AuthKey.User, *u)) {
@@ -2404,8 +2406,12 @@ func (w *world) SetUsers(users []types.User) error {
 					edited = true
 				}
 
-				if edited {
+				switch {
+				case owned:
 					e.Set(id, c)
+				case edited:
+					// Only the key's copy moved: nothing a map shows of the node.
+					e.MapEdit.Set(id, c)
 				}
 			}
 		}

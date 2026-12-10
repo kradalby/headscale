@@ -156,7 +156,9 @@ one sweep interval, as elections do. Main renders expiry from the clock at
 each render. Here renders never read the clock, so a snapshot renders the
 same whenever it is read, and a write to an expired node that changes
 nothing else a map shows wakes no viewer ("An offline peer shows its
-disconnect time"). A restart applies every due key.
+disconnect time"). A restart applies every due key. A write to the
+node's owner writes the node; one moving only metadata no map shows (a
+key's user copy, a deleted creator) does not, and applies nothing.
 
 ### Reconnect grace
 

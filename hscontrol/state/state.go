@@ -6005,7 +6005,9 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 
 			next := n.Clone()
 			forgetUser(next, uid, gone)
-			nodes.Set(next.ID, next)
+			// Metadata no map shows: not a write of the node, which would
+			// apply its due key.
+			nodes.MapEdit.Set(next.ID, next)
 		}
 	})
 
