@@ -320,7 +320,8 @@ func schemaKeys() []schemaKey {
 	return keys
 }
 
-func openMapKeys() []string {
+// openMapKeys is static, and the loader asks it of every key it reads.
+var openMapKeys = sync.OnceValue(func() []string {
 	var open []string
 
 	for _, k := range schemaKeys() {
@@ -330,7 +331,7 @@ func openMapKeys() []string {
 	}
 
 	return open
-}
+})
 
 func isOpenMapPath(path string) bool { return openMapRoot(path) != "" }
 
