@@ -294,9 +294,12 @@ func (f dbFault) fails(stmt, sinceCommit int) bool {
 type dbOp struct {
 	name string
 	// user is the user a user write writes, 0 for none.
-	user  uint
-	run   func() (any, error)
-	apply func(m dbWorld, res any) (dbWorld, bool)
+	user uint
+	// memoryFirst: the write reaches memory before its row, so a fault
+	// failing the row may leave it served and not stored.
+	memoryFirst bool
+	run         func() (any, error)
+	apply       func(m dbWorld, res any) (dbWorld, bool)
 }
 
 // dbWorld is the model the level holds.
@@ -457,7 +460,7 @@ func (l *dbLevel) editOp(w policymodel.World, e policymodel.Edit) *dbOp {
 			return nil
 		}
 
-		return &dbOp{name: name, apply: edit, run: func() (any, error) {
+		return &dbOp{name: name, memoryFirst: true, apply: edit, run: func() (any, error) {
 			return s.ExpireNodeAt(e.ID, time.Now().Add(-time.Second))
 		}}
 	}
@@ -782,9 +785,10 @@ func (l *dbLevel) docs(before dbWorld, ops []*dbOp, results []dbResult) []string
 // world some order of them gives from before, each in where it answered,
 // out where it was refused, either where a fault failed it or it had not
 // answered; and memory serves that world, or one the same order gives
-// with more of the writes a fault failed. What is durable is served; a
-// write whose statement failed may be served without being durable, as
-// node writes go to memory first. It returns the worlds memory and the
+// with more of the memory-first writes a fault failed. What is durable is
+// served; a write whose statement failed may be served without being
+// durable only where it goes to memory first, as node writes do: a delete
+// goes from its row first. It returns the worlds memory and the
 // database hold.
 func (l *dbLevel) quiet(
 	at string,
@@ -798,11 +802,17 @@ func (l *dbLevel) quiet(
 	var (
 		writes []int
 		tried  []string
+		// ahead is the writes memory may hold and the database not.
+		ahead uint
 	)
 
 	for i, op := range ops {
 		if op.apply != nil {
 			writes = append(writes, i)
+		}
+
+		if op.memoryFirst {
+			ahead |= 1 << i
 		}
 	}
 
@@ -819,7 +829,7 @@ func (l *dbLevel) quiet(
 			}
 
 			for _, m := range all {
-				if m.in&d.in != d.in {
+				if m.in&d.in != d.in || m.in&^d.in&^ahead != 0 {
 					continue
 				}
 
