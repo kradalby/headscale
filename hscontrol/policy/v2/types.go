@@ -3451,7 +3451,8 @@ func (p *Policy) validate() error {
 // SSHCheckPeriod represents the check period for SSH "check" mode rules.
 // nil means not specified (runtime default of 12h applies).
 // [SSHCheckPeriod.Always]=true means "always" (check on every request).
-// [SSHCheckPeriod.Duration] is an explicit period (min 1m, max 168h).
+// [SSHCheckPeriod.Duration] is an explicit period, at most 168h; the
+// hosted service takes one under a minute.
 type SSHCheckPeriod struct {
 	Always   bool
 	Duration time.Duration

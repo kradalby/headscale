@@ -81,6 +81,7 @@ type refGoldenTally struct {
 	filters, filtersAgree, probes        int
 	peers, peersAgree                    int
 	routes, routesAgree                  int
+	ssh, sshAgree                        int
 	// routesSteered counts the judged pairs via steering decides the
 	// steered routes of, which no capture can confirm or refute; the rest
 	// of each such pair is judged like any other. routesInDoubt counts
@@ -150,6 +151,7 @@ func TestReferenceAgreesWithCaptures(t *testing.T) {
 		)
 		t.Logf("filters: %d of %d agree (%d probes)", g.filtersAgree, g.filters, g.probes)
 		t.Logf("peers: %d of %d agree", g.peersAgree, g.peers)
+		t.Logf("ssh: %d of %d agree", g.sshAgree, g.ssh)
 		t.Logf(
 			"routes: %d of %d viewer and peer pairs agree; not compared: %d node captures in doubt; %d of the pairs are steered, judged outside the routes a via election decides for them; %d routes the reference gives no viewer sees as primary",
 			g.routesAgree,
@@ -259,6 +261,10 @@ func refGoldenSequence(t *testing.T, tally *refGoldenTally, id string) {
 	}
 }
 
+// capturedSSHBaseURL is the control URL the SSH captures hold in their
+// check rules' hold URL.
+const capturedSSHBaseURL = "https://unused"
+
 func refGoldenCapture(
 	t *testing.T,
 	tally *refGoldenTally,
@@ -285,6 +291,26 @@ func refGoldenCapture(
 
 		node := findNodeByGivenName(nodes, alias)
 		require.NotNilf(t, node, "node %s not built", alias)
+
+		if capture.SSHRules != nil {
+			var j policymodel.SSHJudged
+
+			msg := ref.JudgeSSHRules(capturedSSHBaseURL, node.ID, capture.SSHRules, &j)
+			sshAgrees := tally.judge(
+				t,
+				key+"/ssh",
+				msg == "",
+				func() string { return msg },
+			)
+
+			tally.add(func(g *refGoldenTally) {
+				g.ssh++
+
+				if sshAgrees {
+					g.sshAgree++
+				}
+			})
+		}
 
 		view := policymodel.ViewFromNetmap(capture.Netmap)
 		rep := policymodel.Compare(capture.PacketFilterRules, ref.Rules(node.ID), view)
@@ -883,6 +909,7 @@ var (
 	floorPeers       = judgedFloor{atStake: 0.40, cases: 450}
 	floorRoutes      = judgedFloor{atStake: 0.16, cases: 150}
 	floorStamps      = judgedFloor{atStake: 0.18, cases: 500}
+	floorSSH         = judgedFloor{atStake: 0.03, cases: 25}
 )
 
 // rapidChecks is the checks a property makes in this run.
@@ -1225,4 +1252,60 @@ func TestRapidStampsFollowReference(t *testing.T) {
 	})
 
 	requireJudged(t, "stamps", counts, floorStamps)
+}
+
+// TestRapidSSHFollowsReference holds what the policy serves for SSH, after
+// each step, to the reference's reading of the ssh section: each node's
+// rules through the client's first-match decision and the form the hosted
+// service sends them in, and the check period SSHCheckParams resolves when
+// a client calls back. Oracle: the reference and the hosted service's
+// goldens.
+func TestRapidSSHFollowsReference(t *testing.T) {
+	t.Parallel()
+
+	const baseURL = "https://headscale.example.com"
+
+	var (
+		counts judgedCounts
+		j      policymodel.SSHJudged
+	)
+
+	rapid.Check(t, func(t *rapid.T) {
+		drive(t, func(step int, sv *served, _ []types.NodeID) {
+			served := policymodel.SSHServed{
+				BaseURL: baseURL,
+				Policy: func(id types.NodeID) *tailcfg.SSHPolicy {
+					n, _ := sv.nm.Get(id)
+
+					pol, err := sv.pm.SSHPolicy(baseURL, n.View())
+					if err != nil {
+						t.Fatalf(
+							"after step %d n%d's SSH policy does not compile: %s",
+							step,
+							id,
+							stableError(err),
+						)
+					}
+
+					return pol
+				},
+				CheckParams: sv.pm.SSHCheckParams,
+			}
+
+			before := j
+
+			counts.judged++
+
+			if msg := sv.ref.JudgeSSH(served, &j); msg != "" {
+				t.Fatalf("after step %d: %s", step, msg)
+			}
+
+			if j.Granted > before.Granted || j.Rules > before.Rules {
+				counts.atStake++
+			}
+		})
+	})
+
+	t.Logf("%+v", j)
+	requireJudged(t, "ssh", counts, floorSSH)
 }
