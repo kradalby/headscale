@@ -55,11 +55,9 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 
 	present := func(w policymodel.World) (policymodel.Node, bool) { return w.Topology.Node(id) }
 
-	// A logout expires the node, an ephemeral one is deleted; one of a
-	// node gone or no longer under the key it names changes nothing and
-	// succeeds (the key is reported expired). An expired node's logout in
-	// the instant of its expiry still finds it unexpired (DECISIONS.md),
-	// so an ephemeral one may go then too.
+	// A logout expires the node, an ephemeral one is deleted, expired or
+	// not (DECISIONS.md); one of a node gone or no longer under the key it
+	// names changes nothing and succeeds (the key is reported expired).
 	logout := func(stale bool) func(policymodel.World, []*racer) []served {
 		return func(w policymodel.World, ran []*racer) []served {
 			m, ok := present(w)
@@ -70,12 +68,10 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 			gone := served{w: w.Apply(policymodel.Leave{ID: id})}
 
 			switch {
-			case m.Expired && nd.Ephemeral:
-				return []served{{w: w}, gone}
-			case m.Expired:
-				return []served{{w: w}}
 			case nd.Ephemeral:
 				return []served{gone}
+			case m.Expired:
+				return []served{{w: w}}
 			}
 
 			return []served{{w: w.Apply(policymodel.SetExpired{ID: id, Expired: true})}}
