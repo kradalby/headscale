@@ -152,13 +152,13 @@ func permuted(t *rapid.T, w policymodel.World) policymodel.World {
 func TestRapidRuleOrderChangesNoVerdict(t *testing.T) {
 	t.Parallel()
 
-	var shapes shapeTally
+	var shapes policymodel.ShapeTally
 
 	rapid.Check(t, func(t *rapid.T) {
 		w := policymodel.Worlds().Draw(t, "world")
 		v := permuted(t, w)
 
-		shapes.add(policymodel.Scenario{Start: w})
+		shapes.Add(policymodel.Scenario{Start: w})
 
 		a, errA := stageAt(nil, w, policymodel.Change{})
 		b, errB := stageAt(nil, v, policymodel.Change{})
@@ -198,7 +198,7 @@ func TestRapidRuleOrderChangesNoVerdict(t *testing.T) {
 		}
 	})
 
-	shapes.log(t, "rule order")
+	shapes.Log(t, "rule order")
 }
 
 // sameServedSets compares node an in a with bn in b: peers, with rename
@@ -262,13 +262,13 @@ func TestRapidEditThenInverseRestoresServedState(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(propertySteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		st, err := stageAt(nil, s.Start, policymodel.Change{})
 		if err != nil {
@@ -321,7 +321,7 @@ func TestRapidEditThenInverseRestoresServedState(t *testing.T) {
 	})
 
 	t.Logf("edit and inverse: %v", &tally)
-	shapes.log(t, "edit and inverse")
+	shapes.Log(t, "edit and inverse")
 }
 
 // TestRapidLeaveAndIdenticalJoinRestoresServedState takes a node out of a drawn
@@ -334,7 +334,7 @@ func TestRapidLeaveAndIdenticalJoinRestoresServedState(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
@@ -343,7 +343,7 @@ func TestRapidLeaveAndIdenticalJoinRestoresServedState(t *testing.T) {
 		who := rapid.IntRange(0, len(w.Topology.Nodes)-1).Draw(t, "who")
 		together := rapid.Bool().Draw(t, "in one commit")
 
-		shapes.add(policymodel.Scenario{Start: w})
+		shapes.Add(policymodel.Scenario{Start: w})
 
 		old := w.Topology.Nodes[who]
 		twin := old
@@ -416,7 +416,7 @@ func TestRapidLeaveAndIdenticalJoinRestoresServedState(t *testing.T) {
 	})
 
 	t.Logf("leave and join: %v", &tally)
-	shapes.log(t, "leave and join")
+	shapes.Log(t, "leave and join")
 }
 
 // sameNodeBut reports whether a and b are the same node but for the ID.
@@ -438,7 +438,7 @@ func TestRapidAddingARuleRemovesNoAccess(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
@@ -447,7 +447,7 @@ func TestRapidAddingARuleRemovesNoAccess(t *testing.T) {
 		donor := policymodel.Policies().Draw(t, "donor")
 		grant := rapid.Bool().Draw(t, "as a grant")
 
-		shapes.add(policymodel.Scenario{Start: w})
+		shapes.Add(policymodel.Scenario{Start: w})
 
 		rules := donor.List(grant)
 		if w.Policy.AllowAll || len(rules) == 0 {
@@ -491,7 +491,7 @@ func TestRapidAddingARuleRemovesNoAccess(t *testing.T) {
 	})
 
 	t.Logf("adding a rule: %v", &tally)
-	shapes.log(t, "adding a rule")
+	shapes.Log(t, "adding a rule")
 }
 
 // accessLost returns what n had in a that it lacks in b: a probe its
@@ -579,13 +579,13 @@ func TestRapidPolicyEditNamingNothingNewKeepsMembership(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(propertySteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		st, err := stageAt(nil, s.Start, policymodel.Change{})
 		if err != nil {
@@ -622,7 +622,7 @@ func TestRapidPolicyEditNamingNothingNewKeepsMembership(t *testing.T) {
 	})
 
 	t.Logf("naming nothing new: %v", &tally)
-	shapes.log(t, "naming nothing new")
+	shapes.Log(t, "naming nothing new")
 }
 
 func keptAcross(prev, cur *stage, groupsKept bool) string {

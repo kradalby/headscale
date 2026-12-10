@@ -518,7 +518,7 @@ func TestRapidFiltersChangedSoundPreciseAndCarried(t *testing.T) {
 	t.Parallel()
 
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
@@ -527,7 +527,7 @@ func TestRapidFiltersChangedSoundPreciseAndCarried(t *testing.T) {
 		coalesced := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).
 			Draw(t, "coalesced")
 
-		shapes.add(s)
+		shapes.Add(s)
 
 		st, err := stageAt(nil, s.Start, policymodel.Change{})
 		if err != nil {
@@ -666,7 +666,7 @@ func TestRapidFiltersChangedSoundPreciseAndCarried(t *testing.T) {
 	})
 
 	t.Logf("filters change: %v", &tally)
-	shapes.log(t, "filters change")
+	shapes.Log(t, "filters change")
 }
 
 // overNamed says why routing names id though nothing it is cut reads
