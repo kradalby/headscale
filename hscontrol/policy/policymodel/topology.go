@@ -285,14 +285,25 @@ func (n Node) build(users types.Users) *types.Node {
 		tn.Hostinfo.AppConnector.Set(true)
 	}
 
-	switch {
-	case !n.Deadline.IsZero():
-		tn.Expiry = new(n.Deadline)
-	case n.Expired:
-		tn.Expiry = new(expiredAt)
+	if at, ok := n.KeyExpiry(); ok {
+		tn.Expiry = new(at)
 	}
 
 	return tn
+}
+
+// KeyExpiry is when n's key expires, as headscale stores it and maps
+// carry it: its deadline, or the fixed past instant of a key expired
+// with none; false when it never expires.
+func (n Node) KeyExpiry() (time.Time, bool) {
+	switch {
+	case !n.Deadline.IsZero():
+		return n.Deadline, true
+	case n.Expired:
+		return expiredAt, true
+	}
+
+	return time.Time{}, false
 }
 
 func rawKey(kind byte, id types.NodeID) []byte {

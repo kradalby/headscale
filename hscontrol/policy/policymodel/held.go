@@ -525,10 +525,11 @@ func (h *Held) stamps(_ types.NodeID, nm *netmap.NetworkMap, capSources bool) st
 }
 
 // flags holds what a client is told of expiry on the wire: its own
-// entry is never marked expired — the key expiry carries that, zero
-// while the model keeps the node alive — and each peer it holds says
-// expired, and carries a key expiry, exactly when the model expires
-// it, an expired peer carrying neither endpoints nor a home DERP.
+// entry is never marked expired — the key expiry carries that, set
+// exactly when the model sets one; a client renewing its expired key
+// moves it, so its value is not judged — and each peer it holds says
+// expired exactly when the model expires it, with a key expiry as for its
+// own, an expired peer carrying neither endpoints nor a home DERP.
 func (h *Held) flags(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 	if !nm.SelfNode.Valid() {
 		return ""
@@ -545,8 +546,8 @@ func (h *Held) flags(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 		return "its client is told it is expired in its own entry"
 	}
 
-	if nm.SelfNode.KeyExpiry().IsZero() == self.Expired {
-		return fmt.Sprintf("its client holds itself with key expiry %v, the model expires it %t", nm.SelfNode.KeyExpiry(), self.Expired)
+	if _, ok := self.KeyExpiry(); nm.SelfNode.KeyExpiry().IsZero() == ok {
+		return fmt.Sprintf("its client holds itself with key expiry %v, the model sets one %t", nm.SelfNode.KeyExpiry(), ok)
 	}
 
 	for _, p := range nm.Peers {
@@ -557,9 +558,9 @@ func (h *Held) flags(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 
 		h.j.WireFlags++
 
-		if p.Expired() != m.Expired || p.KeyExpiry().IsZero() == m.Expired {
-			return fmt.Sprintf("its client holds n%d expired %t with key expiry %v, the model expires it %t",
-				p.ID(), p.Expired(), p.KeyExpiry(), m.Expired)
+		if _, ok := m.KeyExpiry(); p.Expired() != m.Expired || p.KeyExpiry().IsZero() == ok {
+			return fmt.Sprintf("its client holds n%d expired %t with key expiry %v, the model expires it %t and sets one %t",
+				p.ID(), p.Expired(), p.KeyExpiry(), m.Expired, ok)
 		}
 
 		if m.Expired && (p.Endpoints().Len() > 0 || p.HomeDERP() != 0) {
