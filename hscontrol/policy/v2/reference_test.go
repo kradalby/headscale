@@ -812,37 +812,20 @@ func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
 	}
 }
 
-// judgedCounts are what a property judged: cases, cases with something
-// at stake (a rule on either side, a peer, a route, a stamp), and cases
-// skipped by why.
+// judgedCounts are what a property judged: cases, and cases with
+// something at stake (a rule on either side, a peer, a route, a stamp).
 type judgedCounts struct {
 	judged, atStake int
-	skipped         map[string]int
-}
-
-func (j *judgedCounts) skip(why string) {
-	if j.skipped == nil {
-		j.skipped = map[string]int{}
-	}
-
-	j.skipped[why]++
 }
 
 func (j *judgedCounts) String() string {
-	return fmt.Sprintf(
-		"judged %d (%d with something at stake), skipped %v",
-		j.judged,
-		j.atStake,
-		j.skipped,
-	)
+	return fmt.Sprintf("judged %d (%d with something at stake)", j.judged, j.atStake)
 }
 
-// judgedFloor is what a property must judge: shares of the cases it
-// meets, and a count of cases with something at stake.
+// judgedFloor is what a property must judge: the share of judged cases
+// with something at stake, and a count of them.
 type judgedFloor struct {
-	// share is judged over judged and skipped; atStake is the share of
-	// judged cases with something at stake.
-	share, atStake float64
+	atStake float64
 	// cases is the least count with something at stake, at 100 checks.
 	cases int
 }
@@ -863,28 +846,15 @@ func requireJudged(t *testing.T, what string, j judgedCounts, floor judgedFloor)
 		return
 	}
 
-	skipped := 0
-	for _, n := range j.skipped {
-		skipped += n
-	}
-
-	share := float64(j.judged) / float64(max(1, j.judged+skipped))
 	atStake := float64(j.atStake) / float64(max(1, j.judged))
 	checks := rapidChecks()
 	cases := floor.cases * checks / 100
 
-	t.Logf("%s: %v; judged share %.2f, at stake %.2f", what, &j, share, atStake)
+	t.Logf("%s: %v; at stake %.2f", what, &j, atStake)
 
 	switch {
 	case checks < 100:
 		// Twenty checks swing too widely for a floor to mean anything.
-	case share < floor.share:
-		t.Errorf(
-			"%s: judged %.2f of the cases met, want at least %.2f",
-			what,
-			share,
-			floor.share,
-		)
 	case atStake < floor.atStake:
 		t.Errorf(
 			"%s: %.2f of the judged cases had something at stake, want at least %.2f",
@@ -908,11 +878,11 @@ func requireJudged(t *testing.T, what string, j judgedCounts, floor judgedFloor)
 // judged still fails; counts follow what a run draws, route sets most, and
 // sit lower: the route count at half the least seen.
 var (
-	floorAddressForm = judgedFloor{share: 0.40, atStake: 0.30, cases: 170}
-	floorCapForm     = judgedFloor{share: 0.40, atStake: 0.31, cases: 180}
-	floorPeers       = judgedFloor{share: 0.40, atStake: 0.40, cases: 450}
-	floorRoutes      = judgedFloor{share: 0.48, atStake: 0.16, cases: 150}
-	floorStamps      = judgedFloor{share: 0.50, atStake: 0.18, cases: 500}
+	floorAddressForm = judgedFloor{atStake: 0.30, cases: 170}
+	floorCapForm     = judgedFloor{atStake: 0.31, cases: 180}
+	floorPeers       = judgedFloor{atStake: 0.40, cases: 450}
+	floorRoutes      = judgedFloor{atStake: 0.16, cases: 150}
+	floorStamps      = judgedFloor{atStake: 0.18, cases: 500}
 )
 
 // rapidChecks is the checks a property makes in this run.
