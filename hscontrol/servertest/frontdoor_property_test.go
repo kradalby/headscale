@@ -520,6 +520,8 @@ func (fd *frontDoor) world(at string, st policymodel.Step) {
 	for _, e := range st.Edits {
 		fd.edit(at, remap(e, ids), ids)
 		fd.quiet(at)
+		// A tick may have run the collector.
+		fd.collect(at)
 		fd.elect()
 		fd.requireStored(at + ": " + e.String())
 	}
