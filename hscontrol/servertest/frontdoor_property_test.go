@@ -357,6 +357,10 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		stacks:    make([]byte, 1<<20),
 	}
 
+	// A short clock's case waits the grace out for free, and a session
+	// that ends for good is how a live ephemeral node reaches its collector.
+	fd.patient = fd.patient || fd.clock
+
 	start := policymodel.Worlds().Draw(rt, "start")
 	if !run.slice.Holds(policymodel.Scenario{Start: start}) {
 		run.outside++
@@ -432,6 +436,19 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		}
 
 		fd.settle(at)
+	}
+
+	// A short clock's case ends past its timeout, so every ephemeral node
+	// whose sessions ended meets the collector, whatever else the case drew.
+	if fd.clock {
+		fd.at = "the timeout"
+
+		for range int(fdClock/time.Second) + 4 {
+			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+			fd.model()
+		}
+
+		fd.settle("the timeout")
 	}
 
 	// The v2 key-renewal write, once per case of the v2 form, so its
