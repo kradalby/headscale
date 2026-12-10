@@ -776,7 +776,7 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 	case e.Online:
 		fd.connect(at, e.ID)
 		fd.made(kind, "connect")
-	case !fd.patient && !n.Expired:
+	case !fd.patient && !fd.expired(n):
 		fd.made(kind, "left out (a case that does not wait out the reconnect grace)")
 
 		return
@@ -786,7 +786,7 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 
 		// An expired node has no reconnect grace: offline before the
 		// bubble's clock moves.
-		if n.Expired && fd.sched != nil {
+		if fd.expired(n) && fd.sched != nil {
 			synctest.Wait()
 
 			if nv, ok := fd.srv.State().GetNodeByID(e.ID); ok && nv.IsOnline().Get() {
@@ -824,6 +824,18 @@ func (fd *frontDoor) model() {
 	if fd.sched != nil {
 		fd.w.Now = time.Now()
 	}
+}
+
+// expired reports whether n's key is past its deadline, applied or not:
+// the next write to the node applies it, as the sweep does (DECISIONS.md,
+// "Maps follow the expiry sweep"). Outside a bubble the model has no clock.
+func (fd *frontDoor) expired(n policymodel.Node) bool {
+	now := fd.w.Now
+	if fd.sched != nil {
+		now = time.Now()
+	}
+
+	return n.Expired || n.Due(now)
 }
 
 // made counts an edit of kind by the path it took.
@@ -1636,7 +1648,7 @@ func (fd *frontDoor) pick(label string, ok func(policymodel.Node, *fdNode) bool)
 // ends without the reconnect grace, or in a patient case any.
 func (fd *frontDoor) endStep(at string) {
 	n, ok := fd.pick("ended", func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Offline && nd.tc.Polling() && len(nd.extras) == 0 && (n.Expired || fd.patient)
+		return !n.Offline && nd.tc.Polling() && len(nd.extras) == 0 && (fd.expired(n) || fd.patient)
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepEnd]+" (no node)"]++
@@ -2316,9 +2328,9 @@ type fdStream struct {
 // report of new endpoints, a commit every live stream must see. A stream
 // is live from its op's start until its end's, and the node may go
 // offline only while none is: at every moment the schedule stops at, a
-// node whose live streams never ran out is online. Once quiet, the State
-// counts one session per stream still polling, and the node is online
-// while any does.
+// node whose live streams never ran out is online, its key unexpired.
+// Once quiet, the State counts one session per stream still polling, and
+// the node is online while any does, its key unexpired.
 func (fd *frontDoor) streams(at string, n policymodel.Node) {
 	nd := fd.nodes[n.ID]
 
@@ -2421,7 +2433,7 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 		mu.Unlock()
 
 		nv, ok := fd.srv.State().GetNodeByID(n.ID)
-		if lived && ok && !nv.IsOnline().Get() {
+		if lived && ok && !nv.IsOnline().Get() && !fd.expired(n) {
 			fd.t.Fatalf("%s: n%d went offline with %d of its streams live throughout", at, n.ID, streams)
 		}
 	}, ops...)
@@ -2444,8 +2456,10 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 		}
 	}
 
+	// The streams wrote the node: a key past its deadline is applied, and
+	// an expired node is offline whatever polls.
 	nv, _ := fd.srv.State().GetNodeByID(n.ID)
-	if nv.ActiveSessions() != polling || nv.IsOnline().Get() != (polling > 0) {
+	if nv.ActiveSessions() != polling || nv.IsOnline().Get() != (polling > 0 && !fd.expired(n)) {
 		fd.t.Fatalf("%s: n%d has %d streams polling, the State %d sessions, online %t", at, n.ID, polling, nv.ActiveSessions(), nv.IsOnline().Get())
 	}
 
