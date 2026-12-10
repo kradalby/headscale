@@ -169,6 +169,7 @@ func (fd *frontDoor) sweep() bool {
 	var expired bool
 
 	fd.lastSweep, expired = fd.srv.State().ExpireExpiredNodes(fd.lastSweep)
+	fd.apply(policymodel.Sweep{})
 
 	return expired
 }
