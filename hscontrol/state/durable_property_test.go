@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -131,13 +130,7 @@ func dbConfig(path string, wal bool) *types.Config {
 func newDBLevel(t *rapid.T, start policymodel.World, tally *dbTally) *dbLevel {
 	state.RequireAuditClean(t)
 
-	dir, err := os.MkdirTemp("", "dbl")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
+	dir := policymodel.MemDir(t)
 	wal := rapid.Bool().Draw(t, "write-ahead log")
 	cfg := dbConfig(filepath.Join(dir, "headscale.db"), wal)
 
