@@ -1500,13 +1500,14 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 }
 
 // leave deletes id: through the API, or, for an ephemeral node in session,
-// sometimes as its client's logout does; an expired key's logout is
-// answered as expired and leaves the node to the collector.
+// sometimes as its client's logout does. A key past its deadline, applied
+// or not, is left to the API: whether its logout deletes an ephemeral node
+// is undecided (PBT.md Gaps).
 func (fd *frontDoor) leave(at string, id types.NodeID) {
 	nd := fd.nodes[id]
 	n, _ := fd.w.Topology.Node(id)
 
-	if nd.Ephemeral && !n.Expired && nd.tc.Polling() && rapid.Bool().Draw(fd.t, "ephemeral-logout") {
+	if nd.Ephemeral && !n.Expired && !n.Due(fd.w.Now) && nd.tc.Polling() && rapid.Bool().Draw(fd.t, "ephemeral-logout") {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
