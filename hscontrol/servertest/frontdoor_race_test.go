@@ -427,9 +427,10 @@ type fdReadKind struct {
 	// one reads the node alone; list is the JSON key of the list.
 	one  bool
 	list string
-	// expiry is the JSON key of a node's expiry.
-	expiry string
-	v2     bool
+	// expiry is the JSON key of a node's expiry; off, of the switch that
+	// turns it off where the expiry shows beside it.
+	expiry, off string
+	v2          bool
 }
 
 var fdReads = []fdReadKind{
@@ -447,6 +448,7 @@ var fdReads = []fdReadKind{
 		path:   "/api/v2/tailnet/-/devices",
 		list:   "devices",
 		expiry: "expires",
+		off:    "keyExpiryDisabled",
 		v2:     true,
 	},
 	{
@@ -454,6 +456,7 @@ var fdReads = []fdReadKind{
 		path:   "/api/v2/device/%d",
 		one:    true,
 		expiry: "expires",
+		off:    "keyExpiryDisabled",
 		v2:     true,
 	},
 }
@@ -549,7 +552,7 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 
 		expired := false
 
-		if e, ok := row[kind.expiry].(string); ok {
+		if e, ok := row[kind.expiry].(string); ok && row[kind.off] != true {
 			t, err := time.Parse(time.RFC3339Nano, e)
 			if err != nil {
 				fd.t.Fatalf("%s: n%d's expiry %q: %v", kind.name, nid, e, err)
