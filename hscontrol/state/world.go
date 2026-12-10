@@ -582,7 +582,16 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 	// and recompiles nothing, so it wakes no one.
 	w.policyMeaning = graph.NewDerived(g, "policy-meaning",
 		func(a, b policyInput) bool { return sameMeaning(a.source, b.source) },
-		func(s *graph.Snapshot, _ policyInput) policyInput { return s.Get(w.policySrc) })
+		func(s *graph.Snapshot, prev policyInput) policyInput {
+			// A rewrite that means the same keeps the text compiled: the
+			// next compile, a join's say, then reuses its parse rather than
+			// make every rule new and wake every receiver.
+			if in := s.Get(w.policySrc); prev.source == nil || !sameMeaning(prev.source, in.source) {
+				return in
+			}
+
+			return prev
+		})
 	// The DERP map is refreshed on a timer and DNS by the extra-records
 	// watcher; an unchanged value must not wake every session.
 	w.derpMap = g.NewInput("derp-map", (*tailcfg.DERPMap)(nil), sameDERPMap)
