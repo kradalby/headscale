@@ -130,3 +130,4 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - v2 500 on a delete mid-write (main only) | the front door does not run on main | overlay
 - planted: `LogoutNode` without its node-key check survives 1000 front-door checks (unit tests catch it) | reach: a stale logout × key login pair whose lookup lands before the login is rare | weight races by pairs, not shapes; deeper steps in the soak
 - planted: v1 expire answering 2xx for a node gone survives | the race judges refusals only (see the 2xx gap above) | same decision
+- P01 Disconnect clears Unhealthy when 2->1 sessions | reach: HA property never has the prober mark a new session unhealthy (two cycles on one epoch) while the old session waits out its reconnect grace | HA prober under the yield scheduler with patient session ends
