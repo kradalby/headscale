@@ -119,13 +119,13 @@ func TestMayBeAddressFormCoversReceiverForm(t *testing.T) {
 // the cut's inputs (expansion, postings).
 func TestRapidFormShortcutsAgreeWithSourceForm(t *testing.T) {
 	var (
-		shapes shapeTally
+		shapes policymodel.ShapeTally
 		tally  changeTally
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(propertySteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		worlds := s.Worlds()
 
@@ -149,7 +149,7 @@ func TestRapidFormShortcutsAgreeWithSourceForm(t *testing.T) {
 	})
 
 	t.Logf("shortcuts: %v", &tally)
-	shapes.log(t, "shortcuts")
+	shapes.Log(t, "shortcuts")
 }
 
 // shortcutsDiffer builds w from scratch, with fallbacksOff as the caller

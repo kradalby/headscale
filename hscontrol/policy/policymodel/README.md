@@ -217,6 +217,8 @@ not: fix that clause's restatement, never the judge.
   comes right after its chance. Otherwise the shrinker cannot take it out.
 - A coverage floor must sit far below what any seed draws, or apply to deep
   runs only. A floor that one seed in a thousand misses is a red CI build.
+  A property judging shapes at its own budget uses `ShapeTally.Require`,
+  whose `Floor` is binomial on the cases it ran.
 - `TestBoundaryBuckets` counts the inputs the reference reads (routers per
   route, via tags per election) as none, one or many, and fails on one met
   in under a hundred worlds: a starved multiplicity, whichever feature

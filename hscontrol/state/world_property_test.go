@@ -17,7 +17,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -282,48 +281,6 @@ func stampsDiffer(s *Snapshot, ref *policymodel.Ref) string {
 	return ""
 }
 
-// shapeTally counts the classifier's shapes the scenarios a property
-// judged held.
-type shapeTally struct {
-	mu        sync.Mutex
-	scenarios int
-	n         map[string]int
-}
-
-func (s *shapeTally) add(sc policymodel.Scenario) {
-	names := policymodel.Classify(sc, policymodel.Required)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.n == nil {
-		s.n = map[string]int{}
-	}
-
-	s.scenarios++
-
-	for _, n := range names {
-		s.n[n]++
-	}
-}
-
-func (s *shapeTally) log(t *testing.T, what string) {
-	t.Helper()
-
-	var hit, missed []string
-
-	for _, sh := range policymodel.Required {
-		if c := s.n[sh.Name]; c > 0 {
-			hit = append(hit, fmt.Sprintf("%s=%d", sh.Name, c))
-		} else {
-			missed = append(missed, sh.Name)
-		}
-	}
-
-	t.Logf("%s: shapes over %d scenarios: %s", what, s.scenarios, strings.Join(hit, " "))
-	t.Logf("%s: shapes never reached: %v", what, missed)
-}
-
 // tally counts what a property met.
 type tally map[string]int
 
@@ -361,7 +318,7 @@ func readsOf(st policymodel.Step, w policymodel.World) []types.NodeID {
 // disagrees; for stamps, the reference, which shares nothing with the
 // world (it sees which set the stamp cell reads).
 func TestRapidWorldMatchesScratchWorld(t *testing.T) {
-	var shapes shapeTally
+	var shapes policymodel.ShapeTally
 
 	audits := watchAudits(t)
 
@@ -376,7 +333,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 			apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
 			capSources := rapid.Bool().Draw(t, "capability sources")
 
-			shapes.add(s)
+			shapes.Add(s)
 
 			m, snap := newModelWorld(t, s.Start, capSources)
 
@@ -426,7 +383,7 @@ func TestRapidWorldMatchesScratchWorld(t *testing.T) {
 		})
 	})
 
-	shapes.log(t, "world matches scratch")
+	shapes.Require(t, "world matches scratch")
 }
 
 // dueWritesOnline names a node change writes that s serves online with its
@@ -707,7 +664,7 @@ func filtersNameAll(a, c *Snapshot) bool {
 func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 	RequireAuditClean(t)
 
-	var shapes shapeTally
+	var shapes policymodel.ShapeTally
 
 	counts := tally{}
 	audits := watchAudits(t)
@@ -719,7 +676,7 @@ func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
 		apart := rapid.SliceOfN(rapid.Map(rapid.IntRange(0, 3), func(n int) bool { return n == 3 }), len(s.Steps), len(s.Steps)).Draw(t, "written apart")
 
-		shapes.add(s)
+		shapes.Add(s)
 
 		for _, capSources := range []bool{false, true} {
 			m, snap := newModelWorld(t, s.Start, capSources)
@@ -765,7 +722,7 @@ func TestRapidSinceSoundOverAnyPair(t *testing.T) {
 	})
 
 	t.Logf("since: %v", counts)
-	shapes.log(t, "since")
+	shapes.Require(t, "since")
 }
 
 // cellRevs are the revisions at which the policy pipeline's cells last
@@ -845,13 +802,13 @@ func TestRapidWorldCutoffsFollowWhatMoved(t *testing.T) {
 	// property must not count.
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
 
-	var shapes shapeTally
+	var shapes policymodel.ShapeTally
 
 	counts := tally{}
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := policymodel.Scenarios(worldSteps).Draw(t, "scenario")
-		shapes.add(s)
+		shapes.Add(s)
 
 		for _, capSources := range []bool{false, true} {
 			m, snap := newModelWorld(t, s.Start, capSources)
@@ -874,7 +831,7 @@ func TestRapidWorldCutoffsFollowWhatMoved(t *testing.T) {
 	})
 
 	t.Logf("cut-offs: %v", counts)
-	shapes.log(t, "cut-offs")
+	shapes.Require(t, "cut-offs")
 }
 
 // readAll reads every node's filter from s, as every session renders.
