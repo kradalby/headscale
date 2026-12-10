@@ -34,10 +34,10 @@ declare -A PKG=(
 	[mapper]=hscontrol/mapper [v2]=hscontrol/policy/v2 [state]=hscontrol/state
 	[model]=hscontrol/policy/policymodel [scope]=hscontrol/scope [types]=hscontrol/types
 	[matcher]=hscontrol/policy/matcher [servertest]=hscontrol/servertest
-	[graph]=hscontrol/graph
+	[graph]=hscontrol/graph [hscontrol]=hscontrol
 )
 # Cases per run: by package, unless the test is named. Cheap properties get more.
-declare -A DEPTH=([mapper]=2000 [v2]=5000 [state]=5000 [servertest]=1000)
+declare -A DEPTH=([mapper]=2000 [v2]=5000 [state]=5000 [servertest]=1000 [hscontrol]=2000)
 declare -A CHECKS=(
 	[TestRapidDeliveryConvergesThroughTheClient]=1000 [TestRapidDeliveryConcurrentReportsToSameNode]=500
 	[TestRapidDeliveryPolicyFileReplacementHistory]=1000
