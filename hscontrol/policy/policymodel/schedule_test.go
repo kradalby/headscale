@@ -105,3 +105,54 @@ func TestRapidScheduleFailureWaitsForOps(t *testing.T) {
 		})
 	})
 }
+
+// A point held under a lock leaves the lock's waiters idle to the
+// schedule, which synctest alone does not count as waiting: the run goes
+// on, and reaches the waiter's op waiting on the holder as well as ending
+// before it.
+func TestRapidScheduleHoldsPointsUnderLocks(t *testing.T) {
+	orders := map[string]bool{}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+
+			var (
+				lock sync.Mutex
+				mu   sync.Mutex
+				got  []string
+			)
+
+			done := func(name string) {
+				mu.Lock()
+
+				got = append(got, name)
+				mu.Unlock()
+			}
+
+			s.Run("locked", nil, func() {
+				s.Yield("before the lock")
+				lock.Lock()
+				s.Yield("under the lock")
+				lock.Unlock()
+				done("holder")
+			}, func() {
+				if !lock.TryLock() {
+					done("waits")
+					lock.Lock()
+				}
+
+				lock.Unlock()
+				done("waiter")
+			})
+
+			orders[strings.Join(got, " ")] = true
+		})
+	})
+
+	for _, want := range []string{"waiter holder", "waits holder waiter"} {
+		if !orders[want] {
+			t.Errorf("never reached %q; reached %v", want, orders)
+		}
+	}
+}
