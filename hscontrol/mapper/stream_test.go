@@ -8383,6 +8383,7 @@ func TestDeletionRoutesOnlyToPreviousVisiblePeers(t *testing.T) {
 					"a node never held is already gone",
 				)
 			}
+
 			after := s.Snapshot()
 			all, wake := Route(before, after, after.Since(before))
 			require.False(t, all)

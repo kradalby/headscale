@@ -276,8 +276,10 @@ func (m *mapSession) serveLongPoll() {
 		m.stop()
 
 		stillConnected := false
+
 		if sess != nil {
 			util.Yield("poll: leave")
+
 			stillConnected = m.h.mapHub.Leave(sess)
 		}
 
