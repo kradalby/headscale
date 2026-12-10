@@ -264,7 +264,9 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 
 	if f := flag.Lookup("rapid.checks"); f != nil {
 		n, err := strconv.Atoi(f.Value.String())
-		if err == nil && n >= 1000 {
+		// The race detector halves the steps, so the reach floors are
+		// left to runs without it.
+		if err == nil && n >= 1000 && !util.RaceEnabled {
 			run.tally.require(t, &run.held)
 		}
 	}
