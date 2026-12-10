@@ -1475,3 +1475,40 @@ func peerHostinfoEqual(a, b tailcfg.HostinfoView) bool {
 	return types.PeerHostinfo(a).Equal(types.PeerHostinfo(b)) &&
 		views.SliceEqual(a.RoutableIPs(), b.RoutableIPs())
 }
+
+// TestOfflineReportKeepsPeerLastSeenAcrossRestart holds DECISIONS.md "An
+// offline peer shows its disconnect time" across a restart: a report from
+// an offline node moves its LastSeen, as on main, while peers keep its
+// disconnect time, also once the server reloads the node from the database.
+func TestOfflineReportKeepsPeerLastSeenAcrossRestart(t *testing.T) {
+	dbPath, s, id := persistTestSetup(t)
+
+	drainSessions(t, s, id, s.Connect(id))
+
+	disconnected := mustLastSeen(t, s, id)
+
+	nv, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+
+	// LastSeen is stamped with the wall clock: let it move.
+	time.Sleep(2 * time.Millisecond) //nolint:forbidigo
+
+	// A new client version persists the report.
+	require.NoError(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+		Version:  tailcfg.CurrentCapabilityVersion,
+		NodeKey:  nv.NodeKey(),
+		DiscoKey: nv.DiscoKey(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), IPNVersion: "1.90.0"},
+	}))
+	requireOnline(t, s, id, false)
+	require.True(t, mustLastSeen(t, s, id).After(disconnected), "the report moves LastSeen, as on main")
+
+	require.NoError(t, s.Close())
+
+	reloaded, ok := persistTestReopen(t, dbPath).GetNodeByID(id)
+	require.True(t, ok)
+
+	seen, ok := reloaded.AsStruct().PeerLastSeen()
+	require.True(t, ok)
+	assert.True(t, disconnected.Equal(seen), "peers see %v after a restart, not the disconnect time %v", seen, disconnected)
+}
