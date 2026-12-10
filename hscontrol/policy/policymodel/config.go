@@ -9,14 +9,15 @@ import (
 	"pgregory.net/rapid"
 )
 
-// ConfigFile draws a configuration file over every key of [types.Config]:
-// a few keys, each set to its documented example, to the empty value of
-// the example's kind, or for a boolean to either value; a secret may also
-// be a literal and a URL may carry credentials, which a served copy must
-// hide. Every other key is left out, so it loads as its default. The
-// result is the file's keys nested as YAML or JSON writes them; what the
-// loader or Validate refuses is the caller's to reject.
-func ConfigFile(t *rapid.T) map[string]any {
+// ConfigSource draws a configuration over every key of [types.Config]: a
+// few keys, each set to its documented example, to the empty value of the
+// example's kind, or for a boolean to either value; a secret may also be
+// a literal and a URL may carry credentials, which a served copy must
+// hide. Each key is written to the file or to its variable;
+// every other key is left out, so it loads as its default. The file is
+// its keys nested as YAML or JSON writes them; what the loader or
+// Validate refuses is the caller's to reject.
+func ConfigSource(t *rapid.T) (map[string]any, []string) {
 	fields := types.ConfigFields(&types.Config{})
 	leaves := make(map[string]types.ConfigField, len(fields))
 	paths := make([]string, 0, len(fields))
@@ -28,13 +29,47 @@ func ConfigFile(t *rapid.T) map[string]any {
 
 	file := map[string]any{}
 
+	var env []string
+
 	n := rapid.IntRange(0, 8).Draw(t, "config keys")
 	for range n {
 		path := rapid.SampledFrom(paths).Draw(t, "config key")
-		setConfigPath(file, path, configValue(t, leaves[path]))
+		v := configValue(t, leaves[path])
+
+		if rapid.Bool().Draw(t, "in the environment") {
+			env = append(env, ConfigEnvName(path)+"="+envValue(v))
+		} else {
+			setConfigPath(file, path, v)
+		}
 	}
 
-	return file
+	return file, env
+}
+
+// ConfigEnvName is the variable of the key at path, as the configuration
+// docs name it.
+func ConfigEnvName(path string) string {
+	return "HEADSCALE_" + strings.ToUpper(strings.ReplaceAll(path, ".", "_"))
+}
+
+// envValue is v as a variable holds it: text as is, `""` for the empty
+// text, anything else as JSON.
+func envValue(v any) string {
+	if s, ok := v.(string); ok {
+		if s == "" {
+			return `""`
+		}
+
+		return s
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		// v is a value an example tag's JSON gave.
+		panic(err)
+	}
+
+	return string(b)
 }
 
 var (
