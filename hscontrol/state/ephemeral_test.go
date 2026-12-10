@@ -670,8 +670,8 @@ func TestUpdateAfterDeleteInOneBatch(t *testing.T) {
 }
 
 // TestDoubleDeleteRunsTeardownOnce pins the delete's ownership rule: a second
-// delete arriving for a node whose row another delete already dropped must
-// not report failure, and must not run the teardown (IP frees, deleted
+// delete arriving for a node whose row another delete already dropped
+// reports the node gone, and must not run the teardown (IP frees, deleted
 // callbacks) a second time — a double free could hand out an IP that was
 // already reallocated. The GC completes fully before the admin API's stale
 // view reaches its delete, so the sequence is deterministic.
@@ -699,8 +699,8 @@ func TestDoubleDeleteRunsTeardownOnce(t *testing.T) {
 	require.Len(t, deleted, 1, "the winning delete runs the teardown")
 
 	// The admin delete arrives with its stale view. The row is already
-	// gone, so it reports success and must not run the teardown again.
-	require.NoError(t, s.DeleteNode(stale), "an already-deleted row is success, not an error")
+	// gone, so it reports the node gone and must not run the teardown again.
+	require.ErrorIs(t, s.DeleteNode(stale), ErrNodeNotInNodeStore, "an already-deleted row is the node gone")
 	require.Len(t, deleted, 1, "the teardown must run exactly once")
 	require.Equal(t, eph.ID(), <-deleted)
 
@@ -885,8 +885,9 @@ func TestDeleteRemovesWorldNodeOrphanedByADeadWinner(t *testing.T) {
 	view, ok := s.GetNodeByID(eph.ID())
 	require.True(t, ok)
 
-	// The admin delete completes the world removal.
-	require.NoError(t, s.DeleteNode(view))
+	// The admin delete completes the world removal, and reports the row
+	// it found gone.
+	require.ErrorIs(t, s.DeleteNode(view), ErrNodeNotInNodeStore)
 
 	_, ok = s.GetNodeByID(eph.ID())
 	require.False(t, ok, "a delete arriving for a dead winner's node must remove it from memory")

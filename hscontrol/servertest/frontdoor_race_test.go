@@ -343,10 +343,9 @@ func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused
 			o.w = o.w.Apply(policymodel.Sweep{})
 		}
 
-		// A refusal must be one the order gives. A success it refuses is
-		// a write whose effect the other made first: idempotent, and no
-		// contract yet says which it answers (PBT.md, Gaps).
-		if refused[0] && !o.refused[0] || refused[1] && !o.refused[1] {
+		// Each answer must be the one the order gives: a write whose
+		// effect the other made first is refused, as it is alone.
+		if refused != o.refused {
 			diffs = append(diffs, fmt.Sprintf("%s: refuses %v, not %v", o.name, o.refused, refused))
 
 			continue
