@@ -775,8 +775,11 @@ func (s *State) Close() error {
 }
 
 // Snapshot returns the latest consistent view of the control plane. Take
-// one per operation when several reads must agree.
+// one per operation when several reads must agree. Each is a yield point:
+// what a reader sees depends on which commits it lands between.
 func (s *State) Snapshot() *Snapshot {
+	util.Yield("state: snapshot")
+
 	return s.world.snapshot()
 }
 
