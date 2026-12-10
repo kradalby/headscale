@@ -487,6 +487,9 @@ func TestRapidInvalidPoliciesRefused(t *testing.T) {
 		policymodel.DefectGroupMemberWildcard: ErrInvalidGroupMember,
 		policymodel.DefectViaNonIPDst:         ErrGrantViaNonIPDst,
 		policymodel.DefectViaTailscaleIPDst:   ErrGrantViaTailscaleIP,
+		policymodel.DefectCheckPeriodAboveMax: ErrSSHCheckPeriodAboveMax,
+		policymodel.DefectCheckPeriodNegative: ErrSSHCheckPeriodNegative,
+		policymodel.DefectCheckPeriodOnAccept: ErrSSHCheckPeriodOnNonCheck,
 	}
 
 	rapid.Check(t, func(t *rapid.T) {

@@ -38,7 +38,7 @@ import (
 )
 
 // Doc is a policy document as the reference reads it: what decides
-// access, visibility and stamps. SSH, nodeAttrs, tag owners and
+// access, visibility, stamps and SSH. NodeAttrs, tag owners and
 // auto-approvers decide none of them.
 type Doc struct {
 	Groups map[string][]string
@@ -46,6 +46,7 @@ type Doc struct {
 	// Rules are the ACLs, one per destination entry, then the grants, in
 	// document order.
 	Rules []DocRule
+	SSH   []DocSSH
 }
 
 // DocRule is one grant, or one destination entry of an ACL, which
@@ -79,6 +80,7 @@ func ParseDoc(b []byte) (Doc, error) {
 			Src, Dst, IP, Via []string
 			App               map[string][]json.RawMessage
 		} `json:"grants"`
+		SSH []DocSSH `json:"ssh"`
 	}
 
 	err := json.Unmarshal(b, &raw)
@@ -86,11 +88,21 @@ func ParseDoc(b []byte) (Doc, error) {
 		return Doc{}, err
 	}
 
-	if raw.ACLs == nil && raw.Grants == nil {
-		return ParseDoc([]byte(`{"acls": [{"src": ["*"], "dst": ["*:*"]}]}`))
+	for _, d := range raw.SSH {
+		_, err := d.period()
+		if err != nil {
+			return Doc{}, fmt.Errorf("checkPeriod: %w", err)
+		}
 	}
 
-	doc := Doc{Groups: raw.Groups, Hosts: map[string]netip.Prefix{}}
+	if raw.ACLs == nil && raw.Grants == nil {
+		doc, err := ParseDoc([]byte(`{"acls": [{"src": ["*"], "dst": ["*:*"]}]}`))
+		doc.Groups, doc.SSH = raw.Groups, raw.SSH
+
+		return doc, err
+	}
+
+	doc := Doc{Groups: raw.Groups, Hosts: map[string]netip.Prefix{}, SSH: raw.SSH}
 
 	for name, h := range raw.Hosts {
 		p, err := parsePrefix(h)
@@ -189,6 +201,8 @@ var errNoPorts = errors.New("acl destination has no ports")
 
 // internetSel is autogroup:internet, which via grants read apart.
 const internetSel = "autogroup:internet"
+
+const selfSel = "autogroup:self"
 
 // ianaProtocols are the protocol names a policy may write, by number.
 var ianaProtocols = map[string]int{
@@ -378,6 +392,8 @@ type Ref struct {
 	nodes []RefNode
 	// rules are the document's rules resolved to addresses.
 	rules []refRule
+	// ssh are the document's ssh rules resolved to addresses.
+	ssh []refSSH
 	// without is the contested clauses left out.
 	without Contested
 	// elections is the history elections read, if any (see
@@ -518,6 +534,10 @@ func NewRef(
 
 func newRef(doc Doc, users []User, nodes []RefNode, without Contested) *Ref {
 	r := &Ref{doc: doc, users: users, nodes: nodes, without: without}
+
+	for _, d := range doc.SSH {
+		r.addSSH(d)
+	}
 
 	for _, d := range doc.Rules {
 		var dsts []string
