@@ -10,12 +10,18 @@ import (
 	"pgregory.net/rapid"
 )
 
+// minReachCases is the fewest cases a run draws for its reach to be
+// judged.
+const minReachCases = 100
+
 // A schedule reaches the orders of two ops' points that interleave them,
 // not only the order they start in.
 func TestRapidScheduleReachesInterleavings(t *testing.T) {
-	orders := map[string]bool{}
+	orders, cases := map[string]bool{}, 0
 
 	rapid.Check(t, func(rt *rapid.T) {
+		cases++
+
 		ClockCase(t, func() {
 			s := NewSchedule(rt)
 
@@ -46,6 +52,12 @@ func TestRapidScheduleReachesInterleavings(t *testing.T) {
 			orders[strings.Join(got, " ")] = true
 		})
 	})
+
+	// A run of a few cases says nothing of reach: the pull request's
+	// soak budget draws two.
+	if cases < minReachCases {
+		return
+	}
 
 	for _, want := range []string{"a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2"} {
 		if !orders[want] {
@@ -111,9 +123,11 @@ func TestRapidScheduleFailureWaitsForOps(t *testing.T) {
 // on, and reaches the waiter's op waiting on the holder as well as ending
 // before it.
 func TestRapidScheduleHoldsPointsUnderLocks(t *testing.T) {
-	orders := map[string]bool{}
+	orders, cases := map[string]bool{}, 0
 
 	rapid.Check(t, func(rt *rapid.T) {
+		cases++
+
 		ClockCase(t, func() {
 			s := NewSchedule(rt)
 
@@ -149,6 +163,12 @@ func TestRapidScheduleHoldsPointsUnderLocks(t *testing.T) {
 			orders[strings.Join(got, " ")] = true
 		})
 	})
+
+	// A run of a few cases says nothing of reach: the pull request's
+	// soak budget draws two.
+	if cases < minReachCases {
+		return
+	}
 
 	for _, want := range []string{"waiter holder", "waits holder waiter"} {
 		if !orders[want] {
