@@ -921,10 +921,8 @@ func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 // TestRapidPeersAndRoutesFollowReference holds headscale's peers, after every
 // step, to the reference's visibility, and route access between peers to
 // the reference's. Route access is compared on every route the peer
-// serves, before elections. A pair where the viewer is a source of a via
-// grant one of the peer's routes reaches is left out: via steering decides
-// it, which the reference does not model. A via router's routes back to a
-// via grant's sources are judged.
+// serves, before elections: a via grant gives its sources none, steering
+// does ([policymodel.Ref.ServedRoutes]).
 func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 	t.Parallel()
 
@@ -974,12 +972,6 @@ func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 					}
 
 					if len(routes) == 0 {
-						continue
-					}
-
-					if sv.ref.Steered(v.ID, p) {
-						routeCounts.skip("via steering decides")
-
 						continue
 					}
 

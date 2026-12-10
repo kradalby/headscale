@@ -130,8 +130,8 @@ func drawTopologySize(t *rapid.T) topologySize {
 
 // ruleRuns draws how a policy's rules come: one run mostly, several in a
 // long policy.
-func ruleRuns(t *rapid.T) runs {
-	if chance(t, longPolicies, "long-policy") {
+func ruleRuns(t *rapid.T, sw swarm) runs {
+	if sw.chance(t, featLong, longPolicies, "long-policy") {
 		return runs{each: ruleRun, least: 1, most: longRuleRuns}
 	}
 

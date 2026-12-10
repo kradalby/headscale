@@ -20,6 +20,10 @@ type World struct {
 	// Now is the clock, in scenarios that draw it (ClockScenarios); zero
 	// in the rest, whose nodes have no deadline.
 	Now time.Time
+
+	// sw weighs what is drawn from the world: its case's swarm, so a
+	// case's steps lean the way its start world does.
+	sw swarm
 }
 
 // GoString prints w as its policy document and its user and node tables.
