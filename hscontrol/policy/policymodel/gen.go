@@ -362,11 +362,27 @@ func anchorMove(w World) []Step {
 // Steps draws one step valid against w, for a state machine that takes
 // its steps as it goes: one edit mostly; sometimes several committed
 // together, a node deleted and another registered at its address, or a
-// route announced and approved in one go; then which sessions read.
+// route announced and approved in one go; then which sessions read. A
+// world with a clock (Now set) has the clock's edits drawn as in
+// ClockScenarios: its steps first, then a deadline joined to the step's.
 func Steps(w World) *rapid.Generator[Step] {
 	return rapid.Custom(func(t *rapid.T) Step {
+		var clock []Edit
+
+		if !w.Now.IsZero() {
+			for _, st := range drawClockSteps(t, w) {
+				clock = append(clock, st.Edits...)
+				w = w.Apply(st.Edits...)
+			}
+		}
+
 		st := Step{Edits: drawEdits(t, w)}
+		if !w.Now.IsZero() {
+			st.Edits = append(st.Edits, drawJoinedDeadline(t, w, st)...)
+		}
+
 		st.Reads = drawReads(t, w.Apply(st.Edits...))
+		st.Edits = append(clock, st.Edits...)
 
 		return st
 	})
