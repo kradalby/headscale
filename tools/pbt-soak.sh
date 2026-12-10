@@ -34,7 +34,7 @@ declare -A PKG=(
 	[mapper]=hscontrol/mapper [v2]=hscontrol/policy/v2 [state]=hscontrol/state
 	[model]=hscontrol/policy/policymodel [scope]=hscontrol/scope [types]=hscontrol/types
 	[matcher]=hscontrol/policy/matcher [servertest]=hscontrol/servertest
-	[graph]=hscontrol/graph [hscontrol]=hscontrol
+	[graph]=hscontrol/graph [hscontrol]=hscontrol [apiv0]=hscontrol/api/headscale/v0
 )
 # Cases per run: by package, unless the test is named. Cheap properties get more.
 declare -A DEPTH=([mapper]=2000 [v2]=5000 [state]=5000 [servertest]=1000 [hscontrol]=2000)
@@ -43,6 +43,8 @@ declare -A CHECKS=(
 	[TestRapidDeliveryPolicyFileReplacementHistory]=1000
 	# A database file, crash copies and restarts per case.
 	[TestRapidDurableStateFollowsAcknowledgedHistory]=1000
+	# A database per case.
+	[TestRapidPagedListsWalk]=5000
 	[TestRapidChunkDeltaConverges]=50000 [TestRapidChunkEncodingRoundTrips]=50000
 	[TestRapidMatcherRouteRangesMatchPrefixes]=50000 [TestRapidBuildPeerMapMatchesPrefixReference]=50000
 )
