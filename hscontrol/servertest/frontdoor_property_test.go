@@ -212,9 +212,9 @@ type frontDoor struct {
 	// oidcClaims are the claims the next login's callback carries; set by
 	// the oidc step, consumed by the first interactive login after it.
 	oidcClaims map[string]any
-	// unheld are the subnet routes a burst left with no router available:
-	// who held them last is history the election history missed, so the
-	// routes go unjudged until a router can take them again.
+	// unheld are the subnet routes a burst or a race left with no router
+	// available: who held them last is history the election history
+	// missed, so the routes go unjudged until a router can take them again.
 	unheld map[netip.Prefix]bool
 
 	// keys are the tunnel keys each node's client registered with, as
@@ -479,10 +479,14 @@ func (fd *frontDoor) burst(at string, n int) {
 
 	fd.quiet(at)
 	fd.elect()
+	fd.strand()
+}
 
-	// The election history read only the burst's end: a route that ended
-	// with no router to take it stays with whoever held it last, which
-	// only the commits in between could say.
+// strand leaves unjudged the subnet routes no router can take, after a
+// step whose commits the election history did not read one by one: such
+// a route stays with whoever held it last, which only the commits in
+// between could say.
+func (fd *frontDoor) strand() {
 	for _, n := range fd.w.Topology.Nodes {
 		for _, r := range n.Approved {
 			if q := policymodel.Prefixes[r]; q.Bits() > 0 && slices.Contains(n.Announced, r) && !fd.served(q) {
@@ -3420,6 +3424,10 @@ func (fd *frontDoor) race(at string) {
 	fd.quiet(at)
 	won := fd.outcome(at, n.ID, outcomes)
 	fd.run.tally.steps[stepNames[stepRace]+": "+raceNames[kind]+", "+won]++
+
+	// A login that lands before the expiry elects its node for a moment;
+	// the expiry then leaves it holding routes the history never saw it take.
+	fd.strand()
 }
 
 // both runs a and b at once and returns their errors.
