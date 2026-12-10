@@ -7311,7 +7311,12 @@ func TestDeletionRoutesOnlyToPreviousVisiblePeers(t *testing.T) {
 				victim = (&types.Node{ID: tt.deleted}).View()
 			}
 
-			require.NoError(t, s.DeleteNode(victim))
+			err := s.DeleteNode(victim)
+			if ok {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, state.ErrNodeNotInNodeStore, "a node never held is already gone")
+			}
 			after := s.Snapshot()
 			all, wake := Route(before, after, after.Since(before))
 			require.False(t, all)
