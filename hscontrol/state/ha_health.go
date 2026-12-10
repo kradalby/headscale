@@ -112,7 +112,7 @@ func (p *HAHealthProber) ProbeOnce(ctx context.Context) {
 
 	var (
 		wg       sync.WaitGroup
-		results  = xsync.NewMap[types.NodeID, bool]()
+		results  = xsync.NewMap[types.NodeID, HealthVerdict]()
 		deferred = xsync.NewMap[types.NodeID, struct{}]()
 	)
 
@@ -156,7 +156,7 @@ func (p *HAHealthProber) ProbeOnce(ctx context.Context) {
 					Dur("latency", latency).
 					Msg("HA probe: node responded")
 
-				results.Store(id, true)
+				results.Store(id, HealthVerdict{Healthy: true, Session: probeSession})
 
 			case <-timer.C:
 				p.state.CancelPing(pingID)
@@ -202,7 +202,7 @@ func (p *HAHealthProber) ProbeOnce(ctx context.Context) {
 					Dur("timeout", p.cfg.ProbeTimeout).
 					Msg("HA probe: node did not respond")
 
-				results.Store(id, false)
+				results.Store(id, HealthVerdict{Session: probeSession})
 
 			case <-ctx.Done():
 				p.state.CancelPing(pingID)
@@ -214,10 +214,10 @@ func (p *HAHealthProber) ProbeOnce(ctx context.Context) {
 
 	undecided := undecidedHANodes(haNodes, deferred)
 
-	healthByNode := make(map[types.NodeID]bool, results.Size())
-	results.Range(func(id types.NodeID, healthy bool) bool {
+	healthByNode := make(map[types.NodeID]HealthVerdict, results.Size())
+	results.Range(func(id types.NodeID, v HealthVerdict) bool {
 		if !undecided.Contains(id) {
-			healthByNode[id] = healthy
+			healthByNode[id] = v
 		}
 
 		return true

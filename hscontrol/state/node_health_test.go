@@ -136,7 +136,7 @@ func TestBatchSetNodeHealthUnchangedSkipsWrite(t *testing.T) {
 	// The node starts with Unhealthy=false. Asking for "healthy=true"
 	// means Unhealthy stays false — no change.
 	for range 20 {
-		changed := s.BatchSetNodeHealth(map[types.NodeID]bool{nodeID: true})
+		changed := s.BatchSetNodeHealth(map[types.NodeID]HealthVerdict{nodeID: {Healthy: true}})
 		require.False(t, changed,
 			"unchanged health write must not report a route-primary change")
 		require.Equal(t, rev, s.Snapshot().Rev(),
