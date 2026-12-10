@@ -107,17 +107,19 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - audit not drawn per case | `HEADSCALE_DEBUG_POLICY_AUDIT` is process-wide, and off it judges nothing | decision: keep it on wherever the soak runs
 - options drawn per case at the world (matches scratch) and the front door only | route, hub and delivery pin modes as subtests with per-mode floors; primaries, durable and HA pin theirs | per-mode floors through `Floor`, then `DrawOptions`
 - one user-name pool with no `apiCreates` filter | levels do not judge refusals | WP8
-- planted: tie on `SessionStart` broken by the highest ID survives every property | reach: no level starts two routers' sessions at one clock reading | simultaneous starts in the bubble
+- planted: tie on `SessionStart` broken by the highest ID survives every property (unit tests catch it) | the route property ties starts in its bubble but judges no election; delivery judges elections on the wall clock, where starts never tie | delivery in a `ClockCase` with the clock alphabet
 - planted: via order forgetting its incumbent survives | no bug: the via election ignores the incumbent (session ordering is a fixed preference) | none
 - mapper floors (`requireAlone`, delivery's) are budget-gated counts, not rates | no rate to hold a binomial floor to | rates from deep runs, then `Floor`
-- time in mapper and front door | the renders read the wall clock | open
-- write to an expired node wakes viewers | violates the `DECISIONS.md` LastSeen entry | open
+- planted: `SameRender` ignoring the applied expiry survives the route property at 1000 checks and the front door (`TestSameRender*` catches it) | reach: a sweep applying an offline node's due key while a session holds the node is rare | lean deadlines toward nodes sessions read
+- clock in hub and delivery properties | they draw `Scenarios` on the wall clock | `ClockCase` + `ClockScenarios`, as the route property
+- front-door weather and the ephemeral clock step skip nodes with a deadline | a key expiring mid-step asks the client to log in again, which the steps do not model | model the re-auth answer, then drop the filter
+- front door: a key expiry's value unjudged, presence only | a client renewing its expired key moves it | model the renewal
 - DB level: one backend | SQLite only; PostgreSQL (postgrestest) is real TCP, no crash copy | draw it outside the bubble
 - DB level: no sessions or clock | a crash with a key due or a session live never happens | sessions and deadlines in its alphabet
 - DB level: refusals unjudged | a refused write must change nothing, not be the right refusal | refusal oracle, WP8
 - planted: no `userUpdateMu` in `writeUser` survives 1000 checks | reach: a user write's refresh must fail after its commit while a contending delete commits in between; per-op faults and `policymodel.Contending` reach each part, rarely all | open
 - contention drawn by the DB level only | `policymodel.Contending` is in no other level's alphabet | draw it where a level judges what each write answered
-- Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen once in a DB-level run | the crash kills the process, so no seed | reproduce; report to Go
+- Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen in DB-level runs | the crash kills the process, so no seed | reproduce; report to Go
 - torn v1/v2 list (C2#11), main too | readers judge ids and expiry, not routes; no racer fails a route over | port juanfont/headscale#3829 by rebase, then routes in the read projection
 - a write whose effect the other made first answers 2xx (two deletes of a node both succeed) | the race judges refusals only | decision: 404 or idempotent 2xx
 - policy stored before install, read through GET | no policy write races a reader | policy writes among the racers
