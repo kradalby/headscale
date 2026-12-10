@@ -401,6 +401,11 @@ func TryNewClient(
 	select {
 	case <-tc.firstMap:
 	case <-tc.pollDone:
+		return tc, fmt.Errorf(
+			"servertest: NewClient(%s): its stream ended before a map: %w",
+			name,
+			tc.PollErr(),
+		)
 	}
 
 	return tc, nil
