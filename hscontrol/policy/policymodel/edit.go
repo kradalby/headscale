@@ -155,15 +155,14 @@ func written(before, after World, n Node) bool {
 	return !ok || !reflect.DeepEqual(old, n) || u0 != u1
 }
 
-// Unswept is w as served: an online node's due key that neither the sweep
-// nor a write to the node applied still counts unexpired (DECISIONS.md,
-// "HA elections follow the expiry sweep"). Applying a key takes its node
-// offline and nothing more, so an offline node's is the same either way.
+// Unswept is w as served: a due key that neither the sweep nor a write to
+// the node applied still counts unexpired, in elections and in maps
+// (DECISIONS.md, "HA elections follow the expiry sweep").
 func (w World) Unswept() World {
 	c := w.clone()
 
 	for i, n := range c.Topology.Nodes {
-		if n.Due(c.Now) && !n.Offline {
+		if n.Due(c.Now) {
 			c.Topology.Nodes[i].Deadline = time.Time{}
 		}
 	}

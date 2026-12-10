@@ -332,6 +332,13 @@ func (v NodeView) OfflineSince() views.ValuePointer[time.Time] {
 	return views.ValuePointerOf(v.ж.OfflineSince)
 }
 
+// ExpiryApplied is the key's expiry as the node's last write or the
+// expiry sweep found it, which maps render: renders never read the
+// clock, so a snapshot renders the same whenever it is read, and a key
+// that expires with nothing written reaches viewers with the sweep's
+// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+func (v NodeView) ExpiryApplied() bool { return v.ж.ExpiryApplied }
+
 // CapVer is the capability version from the node's latest MapRequest,
 // sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 // features on it (e.g. hybrid WireGuard handshakes), so peers must see
@@ -381,6 +388,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	SessionEpoch       uint64
 	SessionStart       time.Time
 	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
 	ReportGen          uint64
 }{})

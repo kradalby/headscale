@@ -260,6 +260,13 @@ type Node struct {
 	// loaded offline renders LastSeen. Runtime-only.
 	OfflineSince *time.Time `gorm:"-"`
 
+	// ExpiryApplied is the key's expiry as the node's last write or the
+	// expiry sweep found it, which maps render: renders never read the
+	// clock, so a snapshot renders the same whenever it is read, and a key
+	// that expires with nothing written reaches viewers with the sweep's
+	// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+	ExpiryApplied bool `gorm:"-"`
+
 	// CapVer is the capability version from the node's latest MapRequest,
 	// sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 	// features on it (e.g. hybrid WireGuard handshakes), so peers must see
@@ -1705,7 +1712,7 @@ func (nv NodeView) TailNode(
 
 		Tags: nv.Tags().AsSlice(),
 
-		Expired: nv.IsExpired(),
+		Expired: nv.ExpiryApplied(),
 	}
 
 	// Only an offline entry has LastSeen, as on Tailscale SaaS. An online peer
@@ -1809,21 +1816,14 @@ func renderedHostinfoEqual(a, b *tailcfg.Hostinfo) bool {
 // a peer's, can differ between them. A map request stamping LastSeen then
 // wakes nobody.
 //
-// An expired node is never the same: its render reads the clock, so the
-// expiry tick rewriting it unchanged is what tells its viewers. Every
-// other write to it, a reconnect included, wakes them too.
-//
-// TODO(kradalby): overwake/expired-writes: a lite map request from an
-// expired offline node so wakes every viewer, which DECISIONS.md's "An
-// offline peer shows its disconnect time" rules out. Fixing it takes the
-// sweep's commit marking the expiry it rendered. Counted by the replay
-// writes of TestRapidSessionsFollowGeneratedScenarios.
+// Expiry renders as applied ([Node.ExpiryApplied]), so the sweep's commit
+// differs and a write leaving an expired node's render alone does not.
 func (nv NodeView) SameRender(o NodeView) bool {
 	if !nv.Valid() || !o.Valid() {
 		return nv.Valid() == o.Valid()
 	}
 
-	if nv.IsExpired() || o.IsExpired() {
+	if nv.ExpiryApplied() != o.ExpiryApplied() {
 		return false
 	}
 

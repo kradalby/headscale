@@ -1135,7 +1135,7 @@ var nodePolicyInputs = map[string]bool{
 	"Expiry": false, "KeyExpiryDisabled": false, "CapVer": false, "LastSeen": false, "CreatedAt": false, "UpdatedAt": false,
 	"DeletedAt": false, "IsOnline": false, "Unhealthy": false,
 	"ActiveSessions": false, "SessionEpoch": false, "ReportGen": false,
-	"LastControlAddress": false, "Ephemeral": false, "AutoApprovedRoutes": false, "SessionStart": false, "OfflineSince": false,
+	"LastControlAddress": false, "Ephemeral": false, "AutoApprovedRoutes": false, "SessionStart": false, "OfflineSince": false, "ExpiryApplied": false,
 }
 
 // TestHasPolicyChangeCoversEveryNodeField fails on a Node field nobody
@@ -1551,6 +1551,11 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 	expired := *base
 	expired.Expiry = new(time.Now().Add(-time.Minute))
 	assert.True(t, expired.View().SameRender(expired.View()), "an expired node renders the same until written")
+
+	// The sweep's commit applying the expiry is what tells its viewers.
+	swept := expired
+	swept.ExpiryApplied = true
+	assert.False(t, expired.View().SameRender(swept.View()), "an applied expiry renders anew")
 }
 
 func TestValidateHostinfo(t *testing.T) {
