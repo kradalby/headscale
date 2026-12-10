@@ -104,7 +104,12 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - config: one key's value is often missed at the PR budget (the `extra_records_path` bite needs soak depth) | reach: keys drawn uniformly over all leaves | sections or swarm weights per case
 - config: no runtime move but the records watcher; nameserver URLs with credentials and provider literals not drawn | reach | DERP, policy and user writes beside the reads; credentials in every URL-like leaf
 - planted: served copy dropping an explicit empty list (plainFields' clearable case) survives 1000 checks | no bug: the loader never makes a nil list, from file or environment; TestRoundTrip holds Go-built configs | none
-- via union starved | atom reuse, swarm weights | WP10
+- audit not drawn per case | `HEADSCALE_DEBUG_POLICY_AUDIT` is process-wide, and off it judges nothing | decision: keep it on wherever the soak runs
+- options drawn per case at the world (matches scratch) and the front door only | route, hub and delivery pin modes as subtests with per-mode floors; primaries, durable and HA pin theirs | per-mode floors through `Floor`, then `DrawOptions`
+- one user-name pool with no `apiCreates` filter | levels do not judge refusals | WP8
+- planted: tie on `SessionStart` broken by the highest ID survives every property | reach: no level starts two routers' sessions at one clock reading | simultaneous starts in the bubble
+- planted: via order forgetting its incumbent survives | no bug: the via election ignores the incumbent (session ordering is a fixed preference) | none
+- mapper floors (`requireAlone`, delivery's) are budget-gated counts, not rates | no rate to hold a binomial floor to | rates from deep runs, then `Floor`
 - time in mapper and front door | the renders read the wall clock | open
 - write to an expired node wakes viewers | violates the `DECISIONS.md` LastSeen entry | open
 - DB level: one backend | SQLite only; PostgreSQL (postgrestest) is real TCP, no crash copy | draw it outside the bubble
