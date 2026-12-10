@@ -358,58 +358,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		return
 	}
 
-	// Outside the bubble the batch delay is waited out on the wall clock.
-	delay := opts.BatchDelay
-	if oidc {
-		delay = 20 * time.Millisecond
-	}
-
-	srvOpts := []ServerOption{WithEphemeralTimeout(time.Hour), WithBatchDelay(delay)}
-
-	fd.idp, fd.oidcUsers = nil, map[string]uint{}
-
-	if oidc {
-		fd.idp = NewMockIDP()
-		tb.Cleanup(fd.idp.Close)
-
-		srvOpts = append(srvOpts, WithOIDC(fd.idp))
-	} else {
-		fd.sched = policymodel.NewSchedule(rt)
-		tb.Cleanup(util.SetYield(fd.sched.Yield))
-
-		// Every database statement is a point of the schedule, as every
-		// read of the world is.
-		srvOpts = append(srvOpts, ForSynctest(), OnBoot(func(tb testing.TB, s *state.State) {
-			tb.Helper()
-
-			err := statemodel.Points(s, func(point string) error {
-				util.Yield("db: " + point)
-
-				return nil
-			})
-			if err != nil {
-				tb.Fatalf("points: %v", err)
-			}
-		}))
-	}
-
-	if fd.clock {
-		srvOpts[0] = WithEphemeralTimeout(fdClock)
-	}
-
-	if fd.capSources {
-		srvOpts = append(srvOpts, WithCapabilitySources())
-	}
-
-	if fd.chunks {
-		srvOpts = append(srvOpts, WithFilterChunks())
-	}
-
-	if fd.magicDNS {
-		srvOpts = append(srvOpts, WithMagicDNS("frontdoor.example"))
-	}
-
-	fd.srv = NewServer(tb, srvOpts...)
+	fd.srv = NewServer(tb, fd.serverOptions(opts, oidc)...)
 	fd.http = &http.Client{Transport: &http.Transport{DialContext: fd.srv.MemNet().Dial, DisableKeepAlives: true}}
 
 	key, _, err := fd.srv.State().CreateAPIKey(nil)
@@ -484,6 +433,63 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.v2Renew("the v2 renewal")
 		fd.settle("the v2 renewal")
 	}
+}
+
+// serverOptions builds the server a case runs: the options drawn, and
+// either the mock IdP or the schedule every database statement yields to.
+func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []ServerOption {
+	// Outside the bubble the batch delay is waited out on the wall clock.
+	delay := opts.BatchDelay
+	if oidc {
+		delay = 20 * time.Millisecond
+	}
+
+	srvOpts := []ServerOption{WithEphemeralTimeout(time.Hour), WithBatchDelay(delay)}
+
+	fd.idp, fd.oidcUsers = nil, map[string]uint{}
+
+	if oidc {
+		fd.idp = NewMockIDP()
+		fd.tb.Cleanup(fd.idp.Close)
+
+		srvOpts = append(srvOpts, WithOIDC(fd.idp))
+	} else {
+		fd.sched = policymodel.NewSchedule(fd.t)
+		fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
+
+		// Every database statement is a point of the schedule, as every
+		// read of the world is.
+		srvOpts = append(srvOpts, ForSynctest(), OnBoot(func(tb testing.TB, s *state.State) {
+			tb.Helper()
+
+			err := statemodel.Points(s, func(point string) error {
+				util.Yield("db: " + point)
+
+				return nil
+			})
+			if err != nil {
+				tb.Fatalf("points: %v", err)
+			}
+		}))
+	}
+
+	if fd.clock {
+		srvOpts[0] = WithEphemeralTimeout(fdClock)
+	}
+
+	if fd.capSources {
+		srvOpts = append(srvOpts, WithCapabilitySources())
+	}
+
+	if fd.chunks {
+		srvOpts = append(srvOpts, WithFilterChunks())
+	}
+
+	if fd.magicDNS {
+		srvOpts = append(srvOpts, WithMagicDNS("frontdoor.example"))
+	}
+
+	return srvOpts
 }
 
 // begin brings the start world in as an admin and clients would: users,
