@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
@@ -21,7 +20,7 @@ import (
 func TestProbeVerdictDroppedWhenSessionMovesBeforeWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		route := netip.MustParsePrefix("10.55.2.0/24")
-		s, ids, _ := newAutoApproveTestState(t, func(nodes []*types.Node) {
+		s, ids := newAutoApproveTestState(t, func(nodes []*types.Node) {
 			for _, n := range nodes[:2] {
 				n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
 				n.ApprovedRoutes = []netip.Prefix{route}
@@ -55,43 +54,32 @@ func TestProbeVerdictDroppedWhenSessionMovesBeforeWrite(t *testing.T) {
 
 				return true
 			},
-		)
-
-		dispatch := func(cs ...change.Change) {
-			for _, c := range cs {
-				if c.PingRequest == nil {
-					continue
-				}
-
+			func(id types.NodeID, _ *tailcfg.PingRequest) bool {
 				switch pings.Add(1) {
 				case 3:
-					victim.Store(c.TargetNode.Uint64())
+					victim.Store(id.Uint64())
 				case 4:
 					<-time.After(10 * time.Millisecond)
-					late.Store(c.TargetNode.Uint64())
+					late.Store(id.Uint64())
 					armed.Store(true)
 				}
-			}
-		}
+
+				return true
+			},
+		)
 
 		// The first cycle sees fresh sessions and defers; the second
 		// judges them stable.
-		prober.ProbeOnce(t.Context(), dispatch)
+		prober.ProbeOnce(t.Context())
 		require.True(t, s.IsNodeHealthy(ids[0]))
 		require.True(t, s.IsNodeHealthy(ids[1]))
 
-		prober.ProbeOnce(t.Context(), dispatch)
+		prober.ProbeOnce(t.Context())
 
 		require.False(t, armed.Load(), "the first node reconnected during the probe")
-		assert.False(
-			t,
-			s.IsNodeHealthy(types.NodeID(late.Load())),
-			"a stable session that missed its probe is unhealthy",
-		)
-		assert.True(
-			t,
-			s.IsNodeHealthy(types.NodeID(victim.Load())),
-			"a verdict on the replaced session must not mark the new one unhealthy",
-		)
+		assert.False(t, s.IsNodeHealthy(types.NodeID(late.Load())),
+			"a stable session that missed its probe is unhealthy")
+		assert.True(t, s.IsNodeHealthy(types.NodeID(victim.Load())),
+			"a verdict on the replaced session must not mark the new one unhealthy")
 	})
 }
