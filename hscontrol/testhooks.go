@@ -52,6 +52,14 @@ func (h *Headscale) StartMapSessionsForTest(tb testing.TB) {
 	tb.Cleanup(h.startMapSessions(func() context.Context { return context.WithoutCancel(tb.Context()) }))
 }
 
+// CloseOIDCForTest stops the OIDC state cache when tb ends, as
+// [Headscale.Serve] does when it returns. Its sweeper holds the whole
+// server until then.
+func (h *Headscale) CloseOIDCForTest(tb testing.TB) {
+	tb.Helper()
+	tb.Cleanup(h.closeOIDC)
+}
+
 // StartEphemeralGCForTest starts the ephemeral node garbage collector as
 // [Headscale.Serve] does. It registers a cleanup function on tb to stop the
 // collector.

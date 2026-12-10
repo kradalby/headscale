@@ -346,6 +346,7 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 			tb.Errorf("servertest: close state: %v", err)
 		}
 	})
+	app.CloseOIDCForTest(stb)
 
 	// Set a minimal DERP map so MapResponse generation works.
 	app.GetState().SetDERPMap(&tailcfg.DERPMap{
