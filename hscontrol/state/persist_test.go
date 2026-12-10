@@ -1842,6 +1842,7 @@ func TestReauthPublicationKeepsConcurrentMapUpdate(t *testing.T) {
 
 							once.Do(func() {
 								lockorder.Elsewhere(func() { s.Connect(id) })
+
 								go func() { updated <- s.UpdateNodeFromMapRequest(id, req) }()
 
 								require.Eventually(t, func() bool {
