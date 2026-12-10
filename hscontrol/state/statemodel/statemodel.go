@@ -249,7 +249,7 @@ func servedDiff(
 		derp = nv.Hostinfo().NetInfo().PreferredDERP()
 	}
 
-	if !self && nv.IsExpired() {
+	if !self && nv.ExpiryApplied() {
 		endpoints, derp = nil, 0
 	}
 
@@ -479,8 +479,8 @@ func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
 		differ("client", a, b)
 	}
 
-	if got.IsExpired() != n.Expired {
-		differ("expired", got.IsExpired(), n.Expired)
+	if got.ExpiryApplied != n.Expired {
+		differ("expired", got.ExpiryApplied, n.Expired)
 	}
 
 	if online := !n.Offline && !n.Expired; got.Online() != online {

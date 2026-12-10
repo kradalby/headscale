@@ -553,7 +553,7 @@ func nodesDiffer(
 
 		// The reference holds a due key unexpired (policymodel.World.Unswept,
 		// scratchOfSnapshot).
-		if got.Online() && got.IsExpired() && want.Expiry == nil {
+		if got.IsExpired() && !got.ExpiryApplied && want.Expiry == nil {
 			want.Expiry = got.Expiry
 		}
 
@@ -581,7 +581,7 @@ func snapshotDiffers(inc, scr *Snapshot, reads []types.NodeID) string {
 }
 
 // scratchOfSnapshot is a world built from nothing for s's nodes, users,
-// policy, DNS and options. A due key on an online node counts unexpired
+// policy, DNS and options. A due key that no write applied counts unexpired
 // until the sweep commits it (DECISIONS.md, "HA elections follow the expiry
 // sweep"), so the reference holds every such key unexpired: a build would
 // otherwise apply it. That a write takes its node offline when the key is
@@ -591,7 +591,7 @@ func scratchOfSnapshot(t *rapid.T, s *Snapshot) *Snapshot {
 
 	for _, v := range s.ListNodes().All() {
 		n := v.AsStruct()
-		if n.Online() && n.IsExpired() {
+		if n.IsExpired() && !n.ExpiryApplied {
 			n.Expiry = nil
 		}
 

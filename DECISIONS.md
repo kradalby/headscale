@@ -148,6 +148,16 @@ leaves the change served and unstored until the node's next stored write or
 a restart. A refused write stores nothing, so no reader and no restart sees
 it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
+### Maps follow the expiry sweep
+
+A key that expires without a write is rendered unexpired, with its
+endpoints, until the expiry sweep or a write to its node applies it: up to
+one sweep interval, as elections do. Main renders expiry from the clock at
+each render. Here renders never read the clock, so a snapshot renders the
+same whenever it is read, and a write to an expired node that changes
+nothing else a map shows wakes no viewer ("An offline peer shows its
+disconnect time"). A restart applies every due key.
+
 ### Reconnect grace
 
 As main: a node is online while any of its sessions polls. When the last ends,

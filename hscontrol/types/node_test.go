@@ -1280,6 +1280,7 @@ var nodePolicyInputs = map[string]bool{
 	"AutoApprovedRoutes": false,
 	"SessionStart":       false,
 	"OfflineSince":       false,
+	"ExpiryApplied":      false,
 }
 
 // TestHasPolicyChangeCoversEveryNodeField fails on a Node field nobody
@@ -1781,6 +1782,15 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 		t,
 		expired.View().SameRender(expired.View()),
 		"an expired node renders the same until written",
+	)
+
+	// The sweep's commit applying the expiry is what tells its viewers.
+	swept := expired
+	swept.ExpiryApplied = true
+	assert.False(
+		t,
+		expired.View().SameRender(swept.View()),
+		"an applied expiry renders anew",
 	)
 }
 
