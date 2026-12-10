@@ -95,13 +95,11 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - inactivity timeout counts from session end; docs say offline, grace later; base too | collector oracle bounds from session end | decision
 - collector armed at half the timeout on session end survives a deep run | reach: an ephemeral node left sessionless before a pass is rare | weight lifecycle draws
 - collector that never deletes survives | the collector oracle bounds early deletion only; a must-go bound needs every re-arm (session end, key registration, restart) observed | open
-- race step unscheduled | the front door has no DB points (`statemodel.Points`) | wire them, WP8
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
 - restart shows an offline peer's last contact, not its disconnect time (OfflineSince unpersisted), base too | found: front-door restart + ledger, long cases | fix needs a column
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
 - outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
 - expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
-- torn list reads; stale logout reply; status codes | front-door readers, refusal oracle | WP8
 - served config fails validation | config round trip | WP9
 - via union starved | atom reuse, swarm weights | WP10
 - time in mapper and front door | the renders read the wall clock | open
@@ -112,3 +110,11 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - planted: no `userUpdateMu` in `writeUser` survives 1000 checks | reach: a user write's refresh must fail after its commit while a contending delete commits in between; per-op faults and `policymodel.Contending` reach each part, rarely all | open
 - contention drawn by the DB level only | `policymodel.Contending` is in no other level's alphabet | draw it where a level judges what each write answered
 - Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen once in a DB-level run | the crash kills the process, so no seed | reproduce; report to Go
+- torn v1/v2 list (C2#11), main too | readers judge ids and expiry, not routes; no racer fails a route over | port juanfont/headscale#3829 by rebase, then routes in the read projection
+- a write whose effect the other made first answers 2xx (two deletes of a node both succeed) | the race judges refusals only | decision: 404 or idempotent 2xx
+- policy stored before install, read through GET | no policy write races a reader | policy writes among the racers
+- reads outside races | weather and stream steps read nothing | reads in every scheduled step
+- request perturbation (If-Match, invalid bodies, scopes), per-version precedence | not drawn | precedence table from `DECISIONS.md`
+- `apiCreates` narrowing in `Steps` (4268e4390) | the front door's identity step sends refused names; `Steps` levels never do | refused edits apply as no-ops, levels judge the refusal
+- stale replay is logout only | map request, register, SetDNS from an old persist not drawn | more stale racers
+- v2 500 on a delete mid-write (main only) | the front door does not run on main | overlay
