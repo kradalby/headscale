@@ -977,6 +977,23 @@ func (s *State) publishWrittenUser(user types.User) error {
 	return errors.Join(err, s.publishUserLocked(&user))
 }
 
+// publishDeletedUser hands the world the users once a delete of user id
+// has committed. When they cannot be listed it takes id out alone, as
+// [State.publishWrittenUser] puts a written user in.
+func (s *State) publishDeletedUser(id uint) error {
+	s.usersMu.Lock()
+	defer s.usersMu.Unlock()
+
+	err := s.refreshUsersLocked()
+	if err == nil {
+		return nil
+	}
+
+	users := slices.DeleteFunc(slices.Clone(s.world.snapshot().Users()), func(u types.User) bool { return u.ID == id })
+
+	return errors.Join(err, s.publishUsersLocked(users))
+}
+
 // refreshUser reads after taking usersMu so a registration's earlier user
 // copy cannot overwrite a concurrent user change.
 func (s *State) refreshUser(userID types.UserID) error {
@@ -5186,7 +5203,7 @@ func (s *State) DeleteUserIf(
 		Int(zf.UserAPIKeyCount, len(del.APIKeys)).
 		Msg("user deleted")
 
-	err = s.refreshUsers()
+	err = s.publishDeletedUser(del.User.ID)
 	if err != nil {
 		log.Error().Err(err).Msg("refreshing users after deletion")
 	}
