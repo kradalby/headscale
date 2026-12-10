@@ -359,7 +359,7 @@ func (pr *peerRenders) render(
 
 	tn.Hostinfo = types.PeerHostinfo(tn.Hostinfo)
 
-	if peer.IsExpired() {
+	if peer.ExpiryApplied() {
 		if peer.ActiveSessions() > 0 {
 			tn.Online, tn.LastSeen = new(true), nil
 		}

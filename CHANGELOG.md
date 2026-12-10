@@ -42,6 +42,7 @@ A client steered to one subnet by several `via` grants is served it by one route
 
 ### Changes
 
+- A peer whose key expires is shown expired once the expiry sweep or a write to it applies the expiry, in every map; a write that changes nothing else a map shows of an expired peer reaches no client.
 - Streaming map requests are read-only. Non-streaming reports apply endpoint changes and removals, including STUN-only changes.
 - Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
 - Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)

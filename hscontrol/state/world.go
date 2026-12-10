@@ -188,8 +188,10 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 
 	if !had || old != n {
 		// A write applies an expired key, as the sweep does between
-		// writes: derivations read Online, never the clock.
-		if n.Online() && n.IsExpired() {
+		// writes: derivations and renders read Online and ExpiryApplied,
+		// never the clock.
+		n.ExpiryApplied = n.IsExpired()
+		if n.Online() && n.ExpiryApplied {
 			n.IsOnline = new(false)
 		}
 
@@ -553,9 +555,15 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 
 	// As a write does: a world built from nodes must equal one written to them.
 	for id, n := range byID {
-		if n.Online() && n.IsExpired() {
+		if expired := n.IsExpired(); expired != n.ExpiryApplied || n.Online() && expired {
+			online := n.Online() && !expired
 			n = n.Clone()
-			n.IsOnline = new(false)
+			n.ExpiryApplied = expired
+
+			if !online && n.Online() {
+				n.IsOnline = new(false)
+			}
+
 			byID[id] = n
 		}
 	}
