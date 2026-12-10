@@ -180,15 +180,15 @@ func (p *pbtWorld) connect(id types.NodeID) {
 
 	run := len(p.conns[id]) == 0
 	if run {
-		p.runs++
-		p.elections.Started[id] = p.runs
-
-		// A run starts when the State's clock says: one starting at the
-		// instant the last did would tie, which the election breaks by ID,
-		// not by the order the runs began in. The clock only waits here.
-		for !time.Now().After(p.started) {
+		// A run starts when the State's clock says. On the wall clock the
+		// next reading is waited for, so runs keep the order they began
+		// in; a bubble's clock stands still, so runs begun in one tick tie,
+		// which the election breaks to the lowest ID.
+		for !p.clocked && !time.Now().After(p.started) {
 			runtime.Gosched()
 		}
+
+		p.elections.Started[id] = uint64(time.Now().UnixNano()) //nolint:gosec // after 1970
 	}
 
 	p.call(func() {
@@ -306,7 +306,17 @@ var expiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 // on where a tagged node has it off, or clears its expiry.
 func setExpired(s *state.State, id types.NodeID, expired bool) error {
 	if expired {
-		_, err := s.ExpireNodeAt(id, expiredAt)
+		return setExpiry(s, id, &expiredAt)
+	}
+
+	return setExpiry(s, id, nil)
+}
+
+// setExpiry sets id's key to expire at at as an admin's expire does, or
+// clears its expiry when at is nil.
+func setExpiry(s *state.State, id types.NodeID, at *time.Time) error {
+	if at != nil {
+		_, err := s.ExpireNodeAt(id, *at)
 
 		return err
 	}
@@ -397,6 +407,15 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 
 	p.count(sw.Kind)
 
+	// Whatever the write, it applies the node's due key.
+	before := p.s.Snapshot().Rev()
+
+	defer func() {
+		if p.s.Snapshot().Rev() != before {
+			p.w = p.w.Apply(policymodel.Touch{ID: id})
+		}
+	}()
+
 	switch sw.Kind {
 	case writeReconnect:
 		p.disconnect(id)
@@ -450,7 +469,7 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 
 		return "given name " + name
 	case writeExpiry:
-		expired := !n.IsExpired()
+		expired := !n.ExpiryApplied
 
 		p.call(func() {
 			err := setExpired(p.s, id, expired)
@@ -509,7 +528,10 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 
 	before := p.s.Snapshot()
 
-	var did string
+	var (
+		did string
+		due bool
+	)
 
 	switch sw.Kind {
 	case writeRewrite:
@@ -538,11 +560,13 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 		}
 
 		n := nodes.At(sw.Who % nodes.Len()).AsStruct()
+		// A write applies the node's due key, which is a change.
+		due = n.IsExpired() && !n.ExpiryApplied
 		did = fmt.Sprintf("n%d: %s", n.ID, p.sessionAt(n, sw))
 	}
 
 	after := p.s.Snapshot()
-	if after.Rev() == before.Rev() {
+	if after.Rev() == before.Rev() || due {
 		return did
 	}
 
