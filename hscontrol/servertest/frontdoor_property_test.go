@@ -433,6 +433,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 		switch {
 		case kind < 6:
+			fd.model()
 			fd.world(at, policymodel.Steps(fd.w).Draw(rt, "edits"))
 		case kind < 9:
 			fd.burst(at, rapid.IntRange(2, 4).Draw(rt, "burst"))
@@ -528,6 +529,8 @@ func (fd *frontDoor) burst(at string, n int) {
 	for range n {
 		ids := map[types.NodeID]types.NodeID{}
 
+		fd.model()
+
 		for _, e := range policymodel.Steps(fd.w).Draw(fd.t, "edits").Edits {
 			fd.edit(at, remap(e, ids), ids)
 			fd.run.tally.edits["(in a burst)"]++
@@ -608,6 +611,10 @@ func remap(e policymodel.Edit, ids map[types.NodeID]types.NodeID) policymodel.Ed
 		e.ID = id(e.ID)
 
 		return e
+	case policymodel.SetDeadline:
+		e.ID = id(e.ID)
+
+		return e
 	case policymodel.SetOnline:
 		e.ID = id(e.ID)
 
@@ -665,6 +672,22 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 		fd.mustAPI(at, http.MethodPost, fmt.Sprintf("/api/v1/node/%d/expire", e.ID), body, nil)
 		fd.made(kind, "API")
 		fd.apply(e)
+	case policymodel.SetDeadline:
+		body := map[string]any{"expiry": e.At}
+		if e.At.IsZero() {
+			body = map[string]any{"disableExpiry": true}
+		}
+
+		fd.mustAPI(at, http.MethodPost, fmt.Sprintf("/api/v1/node/%d/expire", e.ID), body, nil)
+		fd.made(kind, "API")
+		fd.apply(e)
+	case policymodel.Tick:
+		time.Sleep(e.D) //nolint:forbidigo // the bubble's clock
+		fd.made(kind, "the clock")
+		fd.model()
+	case policymodel.Sweep:
+		fd.sweep()
+		fd.made(kind, "the sweep")
 	case policymodel.SetOnline:
 		fd.setOnline(at, kind, e)
 	case policymodel.SetAddr:
@@ -718,6 +741,7 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 		fd.apply(e)
 	default:
 		// A policy edit: the whole document, as an admin writes it.
+		fd.model()
 		next := fd.w.Apply(e)
 		if !bytes.Equal(next.Policy.HuJSON(), fd.w.Policy.HuJSON()) {
 			fd.setPolicy(next.Policy)
@@ -781,7 +805,18 @@ func nodeOf(e policymodel.Edit) types.NodeID {
 }
 
 // apply applies e to the model.
-func (fd *frontDoor) apply(e policymodel.Edit) { fd.w = fd.w.Apply(e) }
+func (fd *frontDoor) apply(e policymodel.Edit) {
+	fd.model()
+	fd.w = fd.w.Apply(e)
+}
+
+// model moves the model's clock to the bubble's, which a write applies a
+// due key by; outside a bubble the model has no clock.
+func (fd *frontDoor) model() {
+	if fd.sched != nil {
+		fd.w.Now = time.Now()
+	}
+}
 
 // made counts an edit of kind by the path it took.
 func (fd *frontDoor) made(kind, path string) { fd.run.tally.edits[kind+": "+path]++ }
@@ -1610,8 +1645,10 @@ func (fd *frontDoor) endStep(at string) {
 // weather moves a polling client's session as networks and tailscaled
 // do; the model does not change.
 func (fd *frontDoor) weather(at string, kind int) {
+	// A key armed to expire may do so while the client is away, which
+	// asks it to log in again: weather is for live keys.
 	n, ok := fd.pick("weathered", func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Offline && !n.Expired && nd.tc.Polling()
+		return !n.Offline && !n.Expired && n.Deadline.IsZero() && nd.tc.Polling()
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[kind]+" (no node)"]++
@@ -1724,7 +1761,7 @@ func (fd *frontDoor) clockStep(at string) {
 	}
 
 	n, ok := fd.pick("clocked", func(n policymodel.Node, nd *fdNode) bool {
-		if !nd.Ephemeral || n.Offline || n.Expired || !nd.tc.Polling() {
+		if !nd.Ephemeral || n.Offline || n.Expired || !n.Deadline.IsZero() || !nd.tc.Polling() {
 			return false
 		}
 
@@ -2633,6 +2670,7 @@ func (fd *frontDoor) relogin(at string) {
 	}
 
 	fd.keyLoggedIn(at, n)
+	fd.model()
 	fd.w = fd.w.Apply(edits...)
 }
 
@@ -2878,6 +2916,7 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 	}
 
 	fd.keyLoggedIn(at, n)
+	fd.model()
 	fd.w = fd.w.Apply(edits...)
 
 	return true
@@ -3878,6 +3917,11 @@ func (fd *frontDoor) translate2(method, path string, body any) (string, string, 
 			// v1: disableExpiry => a nil expiry; absent body => now.
 			// v2: the key switch is the renewal, the expire path now, once
 			// [frontDoor.api] has turned the switch on.
+			// v2 has no write of a given expiry: that one stays v1's.
+			if body, isMap := body.(map[string]any); isMap && body["expiry"] != nil {
+				return "", "", "", nil, "", false, false
+			}
+
 			if body, isMap := body.(map[string]any); isMap && body["disableExpiry"] == true {
 				tally("key renewed")
 
