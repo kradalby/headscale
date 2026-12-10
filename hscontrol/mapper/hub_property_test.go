@@ -1889,7 +1889,8 @@ type coreMachine struct {
 	joins, failures, dels, leaves int
 	histRev                       [4]uint64
 	// attempts is the model of the unconfirmed views a node's history
-	// holds: what mayHavePeers appends and a delivery clears.
+	// holds: what mayHavePeers appends, a delivery clears, and the
+	// attempt past maxPeerAttempts folds into the history's view.
 	attempts [4]int
 	path     []coreEvent
 }
@@ -2216,7 +2217,9 @@ func (m *coreMachine) end(s *coreSess, ok bool) {
 		m.h.mayHavePeers(s.sess, m.id(s.n), s.pending)
 
 		if !s.sess.left {
-			m.attempts[s.n]++
+			if m.attempts[s.n]++; m.attempts[s.n] > maxPeerAttempts {
+				m.attempts[s.n] = 0
+			}
 		}
 
 		s.phase = coreWritten
