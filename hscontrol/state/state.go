@@ -1784,10 +1784,8 @@ func (s *State) LogoutNode(
 		return types.NodeView{}, ErrNodeKeyChanged
 	}
 
-	if current.IsExpired() {
-		return current, nil
-	}
-
+	// An ephemeral node is deleted on logout, its key expired or not
+	// (DECISIONS.md).
 	if current.IsEphemeral() {
 		// The delete spans row and memory; keep session admission excluded
 		// across all of it, as the ephemeral GC does, and take ownersMu
@@ -1799,6 +1797,10 @@ func (s *State) LogoutNode(
 		defer s.admission.lock(current.ID())()
 
 		return types.NodeView{}, s.deleteNode(current)
+	}
+
+	if current.IsExpired() {
+		return current, nil
 	}
 
 	// beforeLogoutWrite, for tests, interposes an admin write between the

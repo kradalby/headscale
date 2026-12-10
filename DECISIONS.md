@@ -87,6 +87,13 @@ left; back before then, it never went offline. An expired or deleted node goes
 offline at once. The v0 `connectedToControl` field documents this as "a short
 grace".
 
+### An ephemeral node that logs out is deleted
+
+An ephemeral node is deleted when its client logs out, its key expired or
+not. Main answers an expired node's logout as a re-authentication and keeps
+the node for the collector. Upstream: branch
+`upstream-fix/ephemeral-expired-logout`.
+
 ## Working decisions
 
 ### Policy writes

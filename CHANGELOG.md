@@ -49,6 +49,7 @@ A client steered to one subnet by several `via` grants is served it by one route
 - File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
 - Fix concurrent registration deadlock and reject writes from replaced node keys. A logout that arrives after the device logged in again under a new node key no longer logs out or deletes the new login; it answers that key expired.
 - Reject expiry writes after node deletion and persist node reports retried after a failed write.
+- An ephemeral node whose key has expired is deleted when it logs out, as any other ephemeral node is. It was answered as expired and kept until the inactivity timeout.
 - Read the HTTPS certificates setting from live DNS in API v2.
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
 - Skip database file locking for in-memory SQLite.
