@@ -25,6 +25,9 @@ type Schedule struct {
 	mu   sync.Mutex
 	on   bool
 	held []hold
+	// observing is set while Run's idle observes: its own reads must not
+	// hold the goroutine that draws the releases.
+	observing bool
 	// wake tells a driver waiting for work that a goroutine was held.
 	wake chan struct{}
 	// stacks is reused by every idle read ([Schedule.settle]); dump is
@@ -48,7 +51,7 @@ func NewSchedule(t *rapid.T) *Schedule {
 func (s *Schedule) Yield(point string) {
 	s.mu.Lock()
 
-	if !s.on {
+	if !s.on || s.observing {
 		s.mu.Unlock()
 
 		return
@@ -144,7 +147,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 
 		if idle != nil {
-			idle()
+			s.observe(idle)
 		}
 
 		s.mu.Lock()
@@ -217,6 +220,21 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.t.Logf("%s: release %s", label, h.point)
 		close(h.release)
 	}
+}
+
+// observe runs idle with the points passing.
+func (s *Schedule) observe(idle func()) {
+	s.mu.Lock()
+	s.observing = true
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.observing = false
+		s.mu.Unlock()
+	}()
+
+	idle()
 }
 
 // settle returns once every other goroutine of the bubble waits: on what
