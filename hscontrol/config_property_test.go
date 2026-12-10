@@ -46,6 +46,10 @@ func TestRapidServedConfigReloads(t *testing.T) {
 			rt.Fatal(err)
 		}
 
+		// Registered first, so it runs once the server has stopped: a deep
+		// run keeps no case's database.
+		defer os.RemoveAll(dir)
+
 		file, drawnEnv := policymodel.ConfigSource(rt)
 
 		// The harness owns where the server keeps its state, from either
