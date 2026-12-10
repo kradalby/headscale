@@ -952,6 +952,9 @@ func drawNewRule(t *rapid.T, grant bool, p Policy, sw swarm) Rule {
 	appAndIP := chance(t, 3, "app-and-ip")
 	via := sw.chance(t, featVia, 4, "via")
 	viaTag := index(t, numTags, "via-tag")
+	// A via grant may carry several tags, which elect as one (via-grant-v109).
+	viaSecond := chance(t, 2, "via-second-tag")
+	viaNext := index(t, numTags, "via-tag")
 	reuseDst := sw.chance(t, featReuse, 3, "reuse-dst")
 	reuseVia := sw.chance(t, featReuse, 3, "reuse-via")
 	reuseCap := sw.chance(t, featReuse, 3, "reuse-cap")
@@ -1062,6 +1065,9 @@ func drawNewRule(t *rapid.T, grant bool, p Policy, sw swarm) Rule {
 
 	if !self && len(r.IP) > 0 && via {
 		r.Via = []int{viaTag}
+		if viaSecond && viaNext != viaTag {
+			r.Via = []int{min(viaTag, viaNext), max(viaTag, viaNext)}
+		}
 
 		for i := range r.Dst {
 			r.Dst[i].Sel = p.viaSel(r.Dst[i].Sel)

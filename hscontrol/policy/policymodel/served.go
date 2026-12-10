@@ -45,7 +45,10 @@ func (r *Ref) routersOf(q netip.Prefix) []RefNode {
 // approves it, or goes to the lowest-ID healthy approving router, which
 // only a history can say.
 func (r *Ref) Primary(q netip.Prefix) (types.NodeID, bool) {
-	return r.elections.primary(r.routersOf(q), q)
+	routers := r.routersOf(q)
+	r.tally.note("routers electing a route", len(routers))
+
+	return r.elections.primary(routers, q)
 }
 
 // ViaPrimary is the router the via election gives subnet route q for a
@@ -56,6 +59,8 @@ func (r *Ref) Primary(q netip.Prefix) (types.NodeID, bool) {
 // (via-grant-v109).
 func (r *Ref) ViaPrimary(tags []string, q netip.Prefix) (types.NodeID, bool) {
 	candidates := slices.DeleteFunc(r.routersOf(q), func(n RefNode) bool { return !n.hasTag(tags) })
+	r.tally.note("via tags electing a route", len(tags))
+	r.tally.note("via routers electing a route", len(candidates))
 
 	if id, ok := r.elections.elect(candidates); ok {
 		return id, true
@@ -124,6 +129,7 @@ func (r *Ref) ServedRoutes(viewer, peer types.NodeID) ([]netip.Prefix, []netip.P
 	for _, q := range p.routes() {
 		has := slices.Contains(given, q)
 		via := r.viaRules(v, q)
+		r.tally.note("via rules steering a viewer's route", len(via))
 
 		switch {
 		case NamesNode(q):
