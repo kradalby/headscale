@@ -3934,6 +3934,11 @@ func (fd *frontDoor) race(at string) {
 
 			fd.keyRefused(at, n, errB)
 
+			// The refused login dropped its stream, as in [frontDoor.relogin].
+			if !n.Offline {
+				fd.connect(at, n.ID)
+			}
+
 			outcomes = map[string]policymodel.World{
 				"the login refused": base.Apply(expiry),
 			}
