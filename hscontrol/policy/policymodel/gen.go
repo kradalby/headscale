@@ -374,12 +374,17 @@ func Steps(w World) *rapid.Generator[Step] {
 
 var (
 	policies = rapid.Custom(func(t *rapid.T) Policy {
-		return canonPolicy(drawPolicy(t))
+		return canonPolicy(drawPolicy(t, drawSwarm(t)))
 	})
 	topologies = rapid.Custom(func(t *rapid.T) Topology {
-		return canonTopology(drawTopology(t))
+		return canonTopology(drawTopology(t, drawSwarm(t), atoms{}))
 	})
 	worlds = rapid.Custom(func(t *rapid.T) World {
+		// One swarm weighs the policy, the topology and the scripts alike,
+		// so a case often drawing via grants also often draws tagged
+		// routers, and a case drawing few scripts leaves its own draws be.
+		sw := drawSwarm(t)
+
 		// Shapes a policy and a topology make only together, each in one
 		// world in eight to sixteen: an own rule that reaches nothing on
 		// its receiver yet places a merged rule; an app grant to public space
@@ -389,22 +394,28 @@ var (
 		// beside public routes; a router meeting three contested clauses.
 		// The merges go in last, as the first of them takes every ACL
 		// away.
-		merge := chance(t, 14, "merge-anchor")
-		anchor := chance(t, 8, "own-anchor")
-		oneWay := chance(t, 8, "one-way-world")
-		via := chance(t, 5, "via-routers")
+		merge := sw.chance(t, featScript, 14, "merge-anchor")
+		anchor := sw.chance(t, featScript, 8, "own-anchor")
+		oneWay := sw.chance(t, featScript, 8, "one-way-world")
+		via := sw.chance(t, featScript, 5, "via-routers")
 		down := chance(t, 2, "via-router-down")
 		cover := chance(t, 2, "via-router-covered")
-		fan := chance(t, mergeFans, "merge-fan")
+		fan := sw.chance(t, featScript, mergeFans, "merge-fan")
 		who := rapid.IntRange(0, anyOf).Draw(t, "who")
-		viaNet := chance(t, viaInternetWorlds, "via-internet")
+		viaNet := sw.chance(t, featScript, viaInternetWorlds, "via-internet")
 		viaNetShape := viaInternets.Draw(t, "via-internet-shape")
-		stacked := chance(t, stackedRouters, "stacked-router")
+		stacked := sw.chance(t, featScript, stackedRouters, "stacked-router")
 
 		// The policy and topology come after the chances: shrinking a list
 		// moves every later draw, which could switch on a script that fails
 		// a property alone, and the shrinker cannot take that out again.
-		w := World{Policy: policies.Draw(t, "policy"), Topology: topologies.Draw(t, "topology")}
+		p := rapid.Custom(func(t *rapid.T) Policy { return canonPolicy(drawPolicy(t, sw)) }).Draw(t, "policy")
+		// Nodes route what the policy names more often than not, so the
+		// rules and the routes meet.
+		named := p.atoms()
+		w := World{Policy: p, Topology: rapid.Custom(func(t *rapid.T) Topology {
+			return canonTopology(drawTopology(t, sw, named))
+		}).Draw(t, "topology"), sw: sw}
 
 		if via {
 			// Drawn only here, so worlds without via routers draw as before.
@@ -789,10 +800,10 @@ var (
 	portDraws = rapid.SliceOfN(rapid.Custom(drawPorts), 3, 3)
 )
 
-func drawPolicy(t *rapid.T) Policy {
+func drawPolicy(t *rapid.T, sw swarm) Policy {
 	var p Policy
 
-	rules := ruleRuns(t)
+	rules := ruleRuns(t, sw)
 
 	for g := range numGroups {
 		p.Groups[g] = groupMembers(drawMembers(t))
@@ -820,8 +831,8 @@ func drawPolicy(t *rapid.T) Policy {
 
 	// Each rule sees those before it, so it can take one's sources.
 	runsOf(t, rapid.Custom(func(t *rapid.T) bool {
-		grant := chance(t, 2, "grant")
-		r := drawRule(t, grant, p)
+		grant := sw.chance(t, featGrant, 2, "grant")
+		r := drawRule(t, grant, p, sw)
 
 		l := ruleList(&p, grant)
 		*l = append(*l, r)
@@ -852,7 +863,7 @@ func drawPolicy(t *rapid.T) Policy {
 	}
 
 	if chance(t, 4, "autoApprovers") {
-		p.AutoApprovers = drawAutoApprovers(t)
+		p.AutoApprovers = drawAutoApprovers(t, p, sw)
 	}
 
 	// Approvers alice's nodes hold, for the routes and exits they draw
@@ -888,11 +899,57 @@ func drawMembers(t *rapid.T) []int {
 // drawRule draws an ACL or a grant to add to p. Every rule draws general
 // sources and destinations, protocols and capabilities, then takes what
 // its shape allows of them: a self rule, an app grant, one taking the
-// sources of a rule p has so that they share a merge key.
-func drawRule(t *rapid.T, grant bool, p Policy) Rule {
-	self := chance(t, 4, "self")
-	app := grant && chance(t, 4, "app")
-	same := chance(t, 3, "same-sources")
+// sources of a rule p has so that they share a merge key. Each atom, the
+// sources, the destinations, a via tag and the capabilities, may instead
+// be one p names already: rules that meet on an atom are where a policy's
+// rules interact.
+func drawRule(t *rapid.T, grant bool, p Policy, sw swarm) Rule {
+	variant := sw.chance(t, featReuse, 4, "variant")
+	from := rapid.IntRange(0, 15).Draw(t, "variant-of")
+	part := index(t, 2, "variant-part")
+	tag := index(t, numTags, "variant-via")
+	r := drawNewRule(t, grant, p, sw)
+
+	if base, ok := reuseAt(p.List(grant), from); variant && ok {
+		return variantOf(base, r, part, tag, grant, p)
+	}
+
+	return r
+}
+
+// variantOf is base, a rule of p, with one part changed, as a rule copied
+// and edited is: its sources taken from r, or, for a grant to addresses,
+// its via tag set to tag, or, for a grant steering already, to another.
+func variantOf(base, r Rule, part, tag int, grant bool, p Policy) Rule {
+	v := base.clone()
+	self := slices.ContainsFunc(v.Dst, func(d Dest) bool { return d.Sel.Kind == SelSelf })
+
+	switch {
+	case part == 1 && grant && !self && len(v.IP) > 0:
+		if len(v.Via) > 0 {
+			tag = (v.Via[0] + 1 + tag%(numTags-1)) % numTags
+		}
+
+		v.Via = []int{tag}
+		for i := range v.Dst {
+			v.Dst[i].Sel = p.viaSel(v.Dst[i].Sel)
+		}
+	case self && grant:
+		v.Src = asAll(r.Src, selfSrcGrant)
+	case self:
+		v.Src = asAll(r.Src, selfSrcACL)
+	default:
+		v.Src = slices.Clone(r.Src)
+	}
+
+	return v
+}
+
+// drawNewRule is [drawRule] for a rule of its own.
+func drawNewRule(t *rapid.T, grant bool, p Policy, sw swarm) Rule {
+	self := sw.chance(t, featSelf, 4, "self")
+	app := grant && sw.chance(t, featApp, 4, "app")
+	same := sw.chance(t, featReuse, 3, "same-sources")
 	from := rapid.IntRange(0, 15).Draw(t, "from")
 	src := srcs.Draw(t, "src")
 	ident := chance(t, 3, "identity-src")
@@ -908,8 +965,38 @@ func drawRule(t *rapid.T, grant bool, p Policy) Rule {
 	apps := drawApps(t)
 	ipList := ips.Draw(t, "ip")
 	appAndIP := chance(t, 3, "app-and-ip")
-	via := chance(t, 4, "via")
+	via := sw.chance(t, featVia, 4, "via")
 	viaTag := index(t, numTags, "via-tag")
+	reuseDst := sw.chance(t, featReuse, 3, "reuse-dst")
+	reuseVia := sw.chance(t, featReuse, 3, "reuse-via")
+	reuseCap := sw.chance(t, featReuse, 3, "reuse-cap")
+	dstAtom := rapid.IntRange(0, 15).Draw(t, "dst-atom")
+	viaAtom := rapid.IntRange(0, 15).Draw(t, "via-atom")
+	capAtom := rapid.IntRange(0, 15).Draw(t, "cap-atom")
+
+	if ref, ok := reuseAt(p.Refs(), dstAtom); reuseDst && ok {
+		var named []Sel
+
+		for _, d := range p.Rule(ref).Dst {
+			if d.Sel.Kind != SelSelf {
+				named = append(named, d.Sel)
+			}
+		}
+
+		if len(named) > 0 {
+			dst = named
+		}
+	}
+
+	if tag, ok := reuseAt(p.namedTags(), viaAtom); reuseVia && ok {
+		viaTag = tag
+	}
+
+	if granted := slices.DeleteFunc(slices.Clone(p.Grants), func(r Rule) bool { return len(r.App) == 0 }); reuseCap {
+		if r, ok := reuseAt(granted, capAtom); ok {
+			apps = slices.Clone(r.App)
+		}
+	}
 
 	selfSrc := selfSrcACL
 	if grant {
@@ -1075,7 +1162,9 @@ func drawSSH(t *rapid.T) SSHRule {
 	return r
 }
 
-func drawAutoApprovers(t *rapid.T) AutoApprovers {
+// drawAutoApprovers draws an autoApprovers section for p: its first
+// route and approvers may be a prefix p names and a rule's sources.
+func drawAutoApprovers(t *rapid.T, p Policy, sw swarm) AutoApprovers {
 	var aa AutoApprovers
 
 	routes := chance(t, 2, "routes")
@@ -1085,6 +1174,17 @@ func drawAutoApprovers(t *rapid.T) AutoApprovers {
 	route2, by2 := other(t, numRulePrefixes, first, "route"), owners.Draw(t, "by")
 	exit := chance(t, 2, "exit")
 	exitBy := owners.Draw(t, "exit")
+	reuseRoute := sw.chance(t, featReuse, 3, "reuse-route")
+	reuseBy := sw.chance(t, featReuse, 3, "reuse-approver")
+	atom := rapid.IntRange(0, 15).Draw(t, "atom")
+
+	if q, ok := reuseAt(p.namedPrefixes(), atom); reuseRoute && ok && q != route2 {
+		first = q
+	}
+
+	if ref, ok := reuseAt(p.Refs(), atom); reuseBy && ok {
+		by = asAll(p.Rule(ref).Src, ownerKinds)
+	}
 
 	if routes {
 		aa.Routes = []RouteApproval{{Route: first, By: by}}
@@ -1100,7 +1200,9 @@ func drawAutoApprovers(t *rapid.T) AutoApprovers {
 	return aa
 }
 
-func drawTopology(t *rapid.T) Topology {
+// drawTopology draws users and nodes whose routes and tags are mostly
+// among named, what a policy names, where it names any.
+func drawTopology(t *rapid.T, sw swarm, named atoms) Topology {
 	var (
 		users []User
 		nodes []Node
@@ -1135,7 +1237,10 @@ func drawTopology(t *rapid.T) Topology {
 
 	// Nodes come in runs, so that a large topology grows to dozens.
 	runsOf(t, rapid.Custom(func(t *rapid.T) Node {
-		n := drawNode(t, types.NodeID(len(nodes)+1), users, allTags) //nolint:gosec // small
+		a := named
+		a.routed = routedOf(nodes)
+
+		n := drawNode(t, types.NodeID(len(nodes)+1), users, allTags, sw, a) //nolint:gosec // small
 		nodes = append(nodes, n)
 
 		return n
@@ -1171,13 +1276,47 @@ func drawTopology(t *rapid.T) Topology {
 
 var allTags = []int{0, 1, 2}
 
-// drawNode draws node id: owned by a user, or by tags from tags.
-func drawNode(t *rapid.T, id types.NodeID, users []User, tags []int) Node {
+// drawNode draws node id: owned by a user, or by tags from tags, routing
+// mostly among named.
+func drawNode(t *rapid.T, id types.NodeID, users []User, tags []int, sw swarm, named atoms) Node {
 	n := Node{ID: id}
 
-	tagged := chance(t, 5, "tagged")
+	// The routes right after their chance, so that the shrinker drops
+	// both. A router is often tagged, as its documentation advises, and
+	// the tags are often ones the policy names.
+	var routes []routeEntry
+	if sw.chance(t, featRoutes, 3, "routes") {
+		routes = routeLists(named, sw).Draw(t, "routes")
+	}
+
+	tagged := sw.chance(t, featTagged, 5, "tagged")
+	taggedRouter := chance(t, 2, "tagged-router")
+	namedTag := chance(t, 2, "named-tag")
+
+	if namedTag && len(named.tags) > 0 {
+		tags = named.tags
+	}
+
 	ts := drawTags(t, tags)
 	owner := rapid.IntRange(0, anyOf).Draw(t, "owner")
+	tagged = tagged || len(routes) > 0 && taggedRouter
+
+	// A router for a rule: tagged with a tag the rule names, routing a
+	// prefix it routes to.
+	forRule := sw.chance(t, featRoutes, 3, "router-for-rule")
+	rule := rapid.IntRange(0, 15).Draw(t, "rule")
+	ruleTag := rapid.IntRange(0, 15).Draw(t, "rule-tag")
+	rulePrefix := rapid.IntRange(0, 15).Draw(t, "rule-prefix")
+
+	var routeFor []int
+
+	if ra, ok := reuseAt(named.rules, rule); forRule && ok {
+		routeFor = []int{ra.prefixes[rulePrefix%len(ra.prefixes)]}
+
+		if tag, ok := reuseAt(ra.tags, ruleTag); ok && slices.Contains(tags, tag) {
+			ts, tagged = []int{tag}, true
+		}
+	}
 
 	switch {
 	case len(tags) > 0 && (tagged || len(users) == 0):
@@ -1193,12 +1332,12 @@ func drawNode(t *rapid.T, id types.NodeID, users []User, tags []int) Node {
 		n.V4 = ownAddr(4, uint64(id))
 	}
 
-	if chance(t, 3, "routes") {
-		for _, rt := range routeLists.Draw(t, "routes") {
-			n.Announced = addRoutes(n.Announced, rt.announce)
-			n.Approved = addRoutes(n.Approved, rt.approve)
-		}
+	for _, rt := range routes {
+		n.Announced = addRoutes(n.Announced, rt.announce)
+		n.Approved = addRoutes(n.Approved, rt.approve)
 	}
+
+	n.Announced, n.Approved = addRoutes(n.Announced, routeFor), addRoutes(n.Approved, routeFor)
 
 	client := chance(t, 6, "client")
 	c := Client(1 + index(t, numClients-1, "client")) //nolint:gosec // a few clients
@@ -1245,13 +1384,18 @@ func drawAddr(t *rapid.T, family int, id types.NodeID) netip.Addr {
 // route, both halves together.
 const routeChoices = numRulePrefixes + 1
 
-// drawRouteChoice draws routes to announce or approve together.
-func drawRouteChoice(t *rapid.T) []int {
+// drawRouteChoice draws routes to announce or approve together: mostly
+// one of named, the prefixes a policy names, where there are any.
+func drawRouteChoice(t *rapid.T, named []int) []int {
 	c := index(t, routeChoices, "route")
 	oneFamily := chance(t, 4, "one-family")
 	family := index(t, 2, "family")
+	onNamed := usually(t, 2, "named-route")
+	which := rapid.IntRange(0, 15).Draw(t, "named")
 
-	switch {
+	switch q, ok := reuseAt(named, which); {
+	case onNamed && ok:
+		return []int{q}
 	case c < numRulePrefixes:
 		return []int{c}
 	case oneFamily:
@@ -1264,8 +1408,21 @@ func drawRouteChoice(t *rapid.T) []int {
 // routeEntry is routes a node announces, has approved, or both.
 type routeEntry struct{ announce, approve []int }
 
-var routeLists = rapid.SliceOfN(rapid.Custom(func(t *rapid.T) routeEntry {
-	rs := drawRouteChoice(t)
+// routeLists draws a node's routes: mostly among what the policy names,
+// and sometimes one an earlier node routes, its standby.
+func routeLists(named atoms, sw swarm) *rapid.Generator[[]routeEntry] {
+	return rapid.SliceOfN(rapid.Custom(func(t *rapid.T) routeEntry { return drawRouteEntry(t, named, sw) }), 1, 2)
+}
+
+func drawRouteEntry(t *rapid.T, named atoms, sw swarm) routeEntry {
+	rs := drawRouteChoice(t, named.prefixes)
+	standby := sw.chance(t, featStandby, 3, "standby-route")
+	which := rapid.IntRange(0, 15).Draw(t, "standby")
+
+	if q, ok := reuseAt(named.routed, which); standby && ok {
+		rs = []int{q}
+	}
+
 	unapproved := chance(t, 4, "unapproved")
 	unannounced := chance(t, 5, "unannounced")
 
@@ -1277,7 +1434,7 @@ var routeLists = rapid.SliceOfN(rapid.Custom(func(t *rapid.T) routeEntry {
 	}
 
 	return routeEntry{announce: rs, approve: rs}
-}), 1, 2)
+}
 
 func drawEdits(t *rapid.T, w World) []Edit {
 	nodes := w.Topology.Nodes
@@ -1365,7 +1522,7 @@ func drawJoiner(t *rapid.T, w World) (Node, bool) {
 		}
 	}
 
-	n := drawNode(t, w.Topology.nextID(), w.Topology.Users, defined)
+	n := drawNode(t, w.Topology.nextID(), w.Topology.Users, defined, w.sw, w.Policy.atoms())
 	n.Approved, n.AutoApproved, n.Expired = nil, nil, false
 
 	return n, len(w.Topology.Users) > 0 || len(defined) > 0
@@ -1392,7 +1549,7 @@ func drawAnnounceApprove(t *rapid.T, w World) []Edit {
 
 	slices.Sort(served)
 
-	rs := drawRouteChoice(t)
+	rs := drawRouteChoice(t, w.Policy.namedPrefixes())
 	unserved := chance(t, 4, "unserved")
 	s := rapid.IntRange(0, 15).Draw(t, "served")
 
@@ -1495,7 +1652,7 @@ func drawNodeEditOn(t *rapid.T, w World, kind int, n Node) Edit {
 			return Withdraw{n.ID, drawHeld(t, n.Announced)}
 		}
 
-		if rs := dropRoutes(drawRouteChoice(t), n.Announced); len(rs) > 0 {
+		if rs := dropRoutes(drawRouteChoice(t, w.Policy.namedPrefixes()), n.Announced); len(rs) > 0 {
 			return Announce{n.ID, rs}
 		}
 
@@ -1510,7 +1667,7 @@ func drawNodeEditOn(t *rapid.T, w World, kind int, n Node) Edit {
 			return Approve{n.ID, drawHeld(t, pending)}
 		}
 
-		if rs := dropRoutes(drawRouteChoice(t), n.Approved); len(rs) > 0 {
+		if rs := dropRoutes(drawRouteChoice(t, w.Policy.namedPrefixes()), n.Approved); len(rs) > 0 {
 			return Approve{n.ID, rs}
 		}
 
@@ -1863,12 +2020,12 @@ func drawPolicyEditKind(t *rapid.T, w World) Edit {
 			return SetAutoApprovers{}
 		}
 
-		return SetAutoApprovers{drawAutoApprovers(t)}
+		return SetAutoApprovers{drawAutoApprovers(t, w.Policy, w.sw)}
 	}
 
-	grant := chance(t, 2, "grant")
+	grant := w.sw.chance(t, featGrant, 2, "grant")
 
-	return AddRule{RuleRef{grant, rapid.IntRange(0, len(p.List(grant))).Draw(t, "at")}, drawRule(t, grant, p)}
+	return AddRule{RuleRef{grant, rapid.IntRange(0, len(p.List(grant))).Draw(t, "at")}, drawRule(t, grant, p, w.sw)}
 }
 
 // remapRefs returns e with every user token in what it writes passed
