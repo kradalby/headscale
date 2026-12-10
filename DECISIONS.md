@@ -57,6 +57,36 @@ A router whose key expires without a write stays elected until the expiry
 sweep commits it offline: up to one sweep interval. Elections change only on
 commits; no derivation, and no from-scratch reference, reads the clock.
 
+### What is durable is served
+
+A write committed to the database is served once it answers, whatever fails
+after the commit: a user write whose list refresh fails publishes the user
+it wrote. Memory may run ahead of the database only by a write whose own
+statement failed: node writes go to memory first, and a failed persist
+leaves the change served and unstored until the node's next stored write or
+a restart. A refused write stores nothing, so no reader and no restart sees
+it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
+
+### Maps follow the expiry sweep
+
+A key that expires without a write is rendered unexpired, with its
+endpoints, until the expiry sweep or a write to its node applies it: up to
+one sweep interval, as elections do. Main renders expiry from the clock at
+each render. Here renders never read the clock, so a snapshot renders the
+same whenever it is read, and a write to an expired node that changes
+nothing else a map shows wakes no viewer ("An offline peer shows its
+disconnect time"). A restart applies every due key. A write to the
+node's owner writes the node; one moving only metadata no map shows (a
+key's user copy, a deleted creator) does not, and applies nothing.
+
+### Reconnect grace
+
+As main: a node is online while any of its sessions polls. When the last ends,
+the node stays online for 15 seconds, the time SaaS takes to tell peers a node
+left; back before then, it never went offline. An expired or deleted node goes
+offline at once. The v0 `connectedToControl` field documents this as "a short
+grace".
+
 ## Working decisions
 
 ### Policy writes
@@ -137,36 +167,6 @@ Test binaries hold every named lock to this order, and every database
 statement to running outside the graph lock and every leaf lock: those guard
 memory only, and a statement under one stalls each holder
 (`hscontrol/lockorder`).
-
-### What is durable is served
-
-A write committed to the database is served once it answers, whatever fails
-after the commit: a user write whose list refresh fails publishes the user
-it wrote. Memory may run ahead of the database only by a write whose own
-statement failed: node writes go to memory first, and a failed persist
-leaves the change served and unstored until the node's next stored write or
-a restart. A refused write stores nothing, so no reader and no restart sees
-it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
-
-### Maps follow the expiry sweep
-
-A key that expires without a write is rendered unexpired, with its
-endpoints, until the expiry sweep or a write to its node applies it: up to
-one sweep interval, as elections do. Main renders expiry from the clock at
-each render. Here renders never read the clock, so a snapshot renders the
-same whenever it is read, and a write to an expired node that changes
-nothing else a map shows wakes no viewer ("An offline peer shows its
-disconnect time"). A restart applies every due key. A write to the
-node's owner writes the node; one moving only metadata no map shows (a
-key's user copy, a deleted creator) does not, and applies nothing.
-
-### Reconnect grace
-
-As main: a node is online while any of its sessions polls. When the last ends,
-the node stays online for 15 seconds, the time SaaS takes to tell peers a node
-left; back before then, it never went offline. An expired or deleted node goes
-offline at once. The v0 `connectedToControl` field documents this as "a short
-grace".
 
 ### Deliver reported endpoint changes
 
