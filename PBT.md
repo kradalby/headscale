@@ -100,7 +100,10 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
 - outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
 - expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
-- served config fails validation | config round trip | WP9
+- `generate config --running` not driven | the property reads v0 `/config`, which the CLI prints as sent | CLI against the socket in the config property
+- config: one key's value is often missed at the PR budget (the `extra_records_path` bite needs soak depth) | reach: keys drawn uniformly over all leaves | sections or swarm weights per case
+- config: no runtime move but the records watcher; nameserver URLs with credentials and provider literals not drawn | reach | DERP, policy and user writes beside the reads; credentials in every URL-like leaf
+- planted: served copy dropping an explicit empty list (plainFields' clearable case) survives 1000 checks | no bug: the loader never makes a nil list, from file or environment; TestRoundTrip holds Go-built configs | none
 - via union starved | atom reuse, swarm weights | WP10
 - time in mapper and front door | the renders read the wall clock | open
 - write to an expired node wakes viewers | violates the `DECISIONS.md` LastSeen entry | open
