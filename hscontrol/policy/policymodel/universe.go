@@ -159,6 +159,17 @@ const appSingles = 2
 // SSHUsers are the logins an SSH rule grants.
 var SSHUsers = []string{"root", "autogroup:nonroot", "localpart:*@example.com", "alice"}
 
+// SSHEnvs are the acceptEnv lists an SSH rule passes, none first: names
+// and globs (ssh-g1, ssh-g2).
+var SSHEnvs = [][]string{nil, {"TERM"}, {"LC_*", "LANG"}, {"GIT_?*"}}
+
+// CheckPeriods are how a check rule's checkPeriod is written; the first
+// leaves it out. The edges the hosted service takes: zero and always
+// (every login), under a minute (ssh-malformed-checkperiod-too-short), the
+// inclusive max (ssh-malformed-checkperiod-exact-max); then the default
+// written out, and periods no larger unit holds whole.
+var CheckPeriods = []string{"", "always", "0s", "30s", "1m", "90m", "12h", "24h", "168h", "1h0m1s"}
+
 // Attrs are the node attributes nodeAttrs grants; service-host makes a
 // node a service host, which takes it out of capability form; disable-ipv4
 // takes the node's IPv4 address from its own netmap and every peer's, and

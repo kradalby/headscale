@@ -785,16 +785,15 @@ func asAll(sels []Sel, kinds []SelKind) []Sel {
 }
 
 var (
-	srcs         = rapid.SliceOfN(selGen(srcKinds), 1, 3)
-	dsts         = rapid.SliceOfN(selGen(dstKinds), 1, 3)
-	targets      = rapid.SliceOfN(selGen(targetKinds), 1, 2)
-	owners       = rapid.SliceOfN(selGen(ownerKinds), 1, 2)
-	sshSrcs      = rapid.SliceOfN(selGen(sshSrcKinds), 1, 2)
-	sshDsts      = rapid.SliceOfN(selGen(sshDstKinds), 1, 2)
-	sshLogins    = rapid.SliceOfN(rapid.IntRange(0, len(SSHUsers)-1), 1, 2)
-	attrLists    = rapid.SliceOfN(rapid.IntRange(0, len(Attrs)-1), 1, 2)
-	sshRuleLists = rapid.SliceOfN(rapid.Custom(drawSSH), 1, 2)
-	attrRules    = rapid.SliceOfN(rapid.Custom(func(t *rapid.T) NodeAttr {
+	srcs      = rapid.SliceOfN(selGen(srcKinds), 1, 3)
+	dsts      = rapid.SliceOfN(selGen(dstKinds), 1, 3)
+	targets   = rapid.SliceOfN(selGen(targetKinds), 1, 2)
+	owners    = rapid.SliceOfN(selGen(ownerKinds), 1, 2)
+	sshSrcs   = rapid.SliceOfN(selGen(sshSrcKinds), 1, 2)
+	sshDsts   = rapid.SliceOfN(selGen(sshDstKinds), 1, 2)
+	sshLogins = rapid.SliceOfN(rapid.IntRange(0, len(SSHUsers)-1), 1, 2)
+	attrLists = rapid.SliceOfN(rapid.IntRange(0, len(Attrs)-1), 1, 2)
+	attrRules = rapid.SliceOfN(rapid.Custom(func(t *rapid.T) NodeAttr {
 		return NodeAttr{Targets: targets.Draw(t, "target"), Attrs: attrLists.Draw(t, "attr")}
 	}), 1, 2)
 	ips       = rapid.SliceOfN(rapid.Custom(drawIP), 1, 2)
@@ -855,8 +854,8 @@ func drawPolicy(t *rapid.T, sw swarm) Policy {
 		p.ACLs, p.Grants, p.AllowAll = nil, nil, true
 	}
 
-	if chance(t, 3, "ssh") {
-		p.SSH = sshRuleLists.Draw(t, "ssh")
+	if sw.chance(t, featSSH, 3, "ssh") {
+		p.SSH = sshRules(sw).Draw(t, "ssh")
 	}
 
 	if chance(t, 3, "nodeAttrs") {
@@ -1142,18 +1141,30 @@ func drawApps(t *rapid.T) []App {
 	return out
 }
 
+// sshRules draws an ssh section's rules, weighed by sw.
+func sshRules(sw swarm) *rapid.Generator[[]SSHRule] {
+	return rapid.SliceOfN(rapid.Custom(func(t *rapid.T) SSHRule { return drawSSH(t, sw) }), 1, 2)
+}
+
 // drawSSH draws an SSH rule: a user to itself, or sources to their own
 // nodes or tagged ones; a tagged source reaches only tagged nodes and
 // cannot be checked.
-func drawSSH(t *rapid.T) SSHRule {
+func drawSSH(t *rapid.T, sw swarm) SSHRule {
 	var r SSHRule
 
 	toUser := chance(t, 6, "to-user")
 	u := Sel{Kind: SelUser, I: index(t, refUsers, "user")}
 	src := sshSrcs.Draw(t, "src")
 	dst := sshDsts.Draw(t, "dst")
-	check := chance(t, 4, "check")
+	check := sw.chance(t, featSSH, 4, "check")
+	period := 0
+
+	if chance(t, 2, "check-period") {
+		period = 1 + index(t, len(CheckPeriods)-1, "period")
+	}
+
 	r.Users = sshLogins.Draw(t, "users")
+	r.Env = index(t, len(SSHEnvs), "accept-env")
 
 	tagged := slices.ContainsFunc(src, func(s Sel) bool { return s.Kind == SelTag || s.Kind == SelTagged })
 
@@ -1164,6 +1175,10 @@ func drawSSH(t *rapid.T) SSHRule {
 		r.Src, r.Dst = src, asAll(dst, sshTaggedDst)
 	default:
 		r.Src, r.Dst, r.Check = src, dst, check
+	}
+
+	if r.Check {
+		r.Period = period
 	}
 
 	return r
@@ -2014,7 +2029,7 @@ func drawPolicyEditKind(t *rapid.T, w World) Edit {
 			return SetSSH{}
 		}
 
-		return SetSSH{sshRuleLists.Draw(t, "ssh")}
+		return SetSSH{sshRules(w.sw).Draw(t, "ssh")}
 	case editNodeAttrs:
 		// Without its service hosts, mostly, when it has any.
 		if chance(t, 4, "none") || len(NewView(w).ServiceHosts()) > 0 && chance(t, 2, "drop-service") {

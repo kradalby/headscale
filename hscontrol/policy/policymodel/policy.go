@@ -71,6 +71,10 @@ type SSHRule struct {
 	Src, Dst []Sel
 	// Users holds logins, indices into SSHUsers.
 	Users []int
+	// Period indexes CheckPeriods; a check rule's only.
+	Period int
+	// Env indexes SSHEnvs.
+	Env int
 }
 
 // NodeAttr grants node attributes, indices into Attrs, to its targets.
@@ -603,12 +607,21 @@ func (r SSHRule) json() string {
 		users[i] = SSHUsers[u]
 	}
 
-	return object(
-		member{"action", quote(action)},
-		member{"src", strs(selStrings(r.Src))},
-		member{"dst", strs(selStrings(r.Dst))},
-		member{"users", strs(users)},
-	)
+	ms := []member{
+		{"action", quote(action)},
+		{"src", strs(selStrings(r.Src))},
+		{"dst", strs(selStrings(r.Dst))},
+		{"users", strs(users)},
+	}
+	if r.Period != 0 {
+		ms = append(ms, member{"checkPeriod", quote(CheckPeriods[r.Period])})
+	}
+
+	if r.Env != 0 {
+		ms = append(ms, member{"acceptEnv", strs(SSHEnvs[r.Env])})
+	}
+
+	return object(ms...)
 }
 
 func (a NodeAttr) json() string {

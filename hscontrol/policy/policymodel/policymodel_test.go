@@ -1427,10 +1427,10 @@ func (r *failureLog) Fail()                             { r.failed = true }
 func (r *failureLog) Failed() bool                      { return r.failed }
 
 // defectReachFloor is the least drawn defects a coverage sample of 1000
-// may hold: the draw is uniform over every defect, which puts the mean
-// near 56 at eighteen defects, so a floor this far below catches a draw
-// that stops reaching a defect, not noise.
-const defectReachFloor = 20
+// may hold: the draw is uniform over every defect, and a floor near a
+// quarter of the mean catches a draw that stops reaching a defect, not
+// noise.
+const defectReachFloor = 12
 
 // TestInvalidPoliciesDrawEveryDefect holds the invalid-policy draw to
 // reaching every defect: a defect it stops reaching would leave the

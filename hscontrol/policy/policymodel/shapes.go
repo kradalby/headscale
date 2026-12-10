@@ -633,6 +633,12 @@ var Required = append([]Shape{
 	{Name: "ssh-check", Why: "check actions", Min: 0.032, World: func(v *View) bool {
 		return slices.ContainsFunc(v.World.Policy.SSH, func(r SSHRule) bool { return r.Check })
 	}},
+	{Name: "ssh-check-default", Why: "a check rule without checkPeriod", Min: 0.01, World: func(v *View) bool {
+		return slices.ContainsFunc(v.World.Policy.SSH, func(r SSHRule) bool { return r.Check && r.Period == 0 })
+	}},
+	{Name: "ssh-check-period", Why: "a check rule with checkPeriod", Min: 0.01, World: func(v *View) bool {
+		return slices.ContainsFunc(v.World.Policy.SSH, func(r SSHRule) bool { return r.Check && r.Period != 0 })
+	}},
 	{Name: "auto-approvers", Why: "route auto-approval", Min: 0.15, World: func(v *View) bool {
 		aa := v.World.Policy.AutoApprovers
 

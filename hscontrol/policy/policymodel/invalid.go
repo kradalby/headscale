@@ -52,9 +52,18 @@ const (
 	// DefectViaTailscaleIPDst steers a grant with via into the
 	// Tailscale address ranges.
 	DefectViaTailscaleIPDst
+	// DefectCheckPeriodAboveMax checks SSH a second past the 168h max
+	// (ssh-malformed-checkperiod-over-max-by-1s).
+	DefectCheckPeriodAboveMax
+	// DefectCheckPeriodNegative checks SSH with a negative period
+	// (ssh-malformed-checkperiod-negative).
+	DefectCheckPeriodNegative
+	// DefectCheckPeriodOnAccept gives an accept rule a checkPeriod
+	// (ssh-reject-checkperiod-on-accept).
+	DefectCheckPeriodOnAccept
 )
 
-const numDefects = int(DefectViaTailscaleIPDst) + 1
+const numDefects = int(DefectCheckPeriodOnAccept) + 1
 
 func (d Defect) String() string {
 	return [...]string{
@@ -62,6 +71,7 @@ func (d Defect) String() string {
 		"default-route-dst", "app-to-internet", "ports-on-icmp", "funnel-attr", "via-in-acl",
 		"ssh-wildcard-source", "tag-starts-with-digit", "grant-without-ip-or-app",
 		"tag-owner-wildcard", "group-member-wildcard", "via-non-ip-dst", "via-tailscale-ip-dst",
+		"check-period-above-max", "check-period-negative", "check-period-on-accept",
 	}[d]
 }
 
@@ -193,6 +203,20 @@ func (iv InvalidPolicy) HuJSON() []byte {
 		}
 
 		add("grants", map[string]any{"src": all, "dst": []any{dst}, "via": []any{Tags[0]}, "ip": all})
+	case DefectCheckPeriodAboveMax, DefectCheckPeriodNegative, DefectCheckPeriodOnAccept:
+		action, period := "check", "168h0m1s"
+
+		switch iv.Defect { //nolint:exhaustive // the check period defects
+		case DefectCheckPeriodNegative:
+			period = "-1m"
+		case DefectCheckPeriodOnAccept:
+			action, period = "accept", "1h"
+		}
+
+		add("ssh", map[string]any{
+			"action": action, "src": []any{"autogroup:member"}, "dst": []any{selfSel},
+			"users": []any{"root"}, "checkPeriod": period,
+		})
 	}
 
 	b, err := json.MarshalIndent(doc, "", "  ")

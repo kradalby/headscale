@@ -766,7 +766,7 @@ func (h *Held) ssh(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 
 			h.j.SSHDecisions++
 
-			got, local := sshWireDecision(rules, now, src.ID, addr, userLogin, login)
+			got, local, _ := sshWireDecision(rules, now, src.ID, addr, userLogin, login)
 			if got != want || (got != sshDeny && local != login) {
 				return fmt.Sprintf("SSH decision from %s for %q: got %s as %q, want %s", addr, login, got, local, want)
 			}
@@ -915,7 +915,7 @@ func (h *Held) sshSelectors(sels []Sel, n, src Node) (bool, bool) {
 
 // sshWireDecision reads first-match wire rules for a probe with a local
 // account. The model supplies the SSH source identity even without a peer.
-func sshWireDecision(rules []*tailcfg.SSHRule, now time.Time, src types.NodeID, addr netip.Addr, userLogin, login string) (sshAction, string) {
+func sshWireDecision(rules []*tailcfg.SSHRule, now time.Time, src types.NodeID, addr netip.Addr, userLogin, login string) (sshAction, string, *tailcfg.SSHRule) {
 	for _, r := range rules {
 		if r == nil || r.Action == nil || (r.RuleExpires != nil && !now.Before(*r.RuleExpires)) {
 			continue
@@ -948,13 +948,13 @@ func sshWireDecision(rules []*tailcfg.SSHRule, now time.Time, src types.NodeID, 
 
 		switch {
 		case r.Action.Accept:
-			return sshAccept, local
+			return sshAccept, local, r
 		case r.Action.HoldAndDelegate != "":
-			return sshCheck, local
+			return sshCheck, local, r
 		default:
-			return sshDeny, ""
+			return sshDeny, "", nil
 		}
 	}
 
-	return sshDeny, ""
+	return sshDeny, "", nil
 }
