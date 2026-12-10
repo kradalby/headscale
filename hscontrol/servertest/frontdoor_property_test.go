@@ -3497,10 +3497,13 @@ func (fd *frontDoor) restart(at string) {
 	fd.records = nil
 
 	held := map[types.NodeID]string{}
+	// stale is each held session's pollDone: the old server's stream.
+	stale := map[types.NodeID]chan struct{}{}
 
 	for _, id := range slices.Sorted(maps.Keys(fd.nodes)) {
 		if nd := fd.nodes[id]; nd.tc.Polling() {
 			held[id] = durable(nd.tc.Netmap())
+			stale[id] = nd.tc.pollDone
 		}
 	}
 
@@ -3544,11 +3547,11 @@ func (fd *frontDoor) restart(at string) {
 		nd := fd.nodes[id]
 
 		// The old server ended the session; the client sees the stream
-		// close, then polls the new one. A node the clock pre-pass
-		// already reconnected holds a fresh session with this server:
-		// its pollDone is a new channel, so closing the old one again is
-		// not what it waits for.
-		if !nd.tc.Polling() {
+		// close, then polls the new one. Polling is no test of that: a
+		// loaded client may not have seen the close yet. A node the clock
+		// pre-pass already reconnected holds a fresh session with this
+		// server: its pollDone is a new channel.
+		if nd.tc.pollDone == stale[id] {
 			select {
 			case <-nd.tc.pollDone:
 			case <-ctx.Done():
