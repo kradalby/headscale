@@ -119,7 +119,10 @@ func checkLookupWord(
 	t.Helper()
 	rt.Helper()
 
-	got := f.run(t, cliCase{args: "users get " + word + " -o json", pageSize: 1})
+	got := f.run(t, cliCase{
+		args:     "users get " + word + " -o json",
+		pageSize: drawPageSize(rt, 2),
+	})
 	if want.ID != "" {
 		checkResolvedUser(rt, got, want)
 		return

@@ -392,7 +392,7 @@ func TestRapidNodeFieldValues(t *testing.T) {
 
 	rapid.Check(t, func(rt *rapid.T) {
 		count := rapid.IntRange(1, len(ids)).Draw(rt, "nodes")
-		size := rapid.IntRange(1, count).Draw(rt, "page size")
+		size := drawPageSize(rt, count)
 		columns := []string{"os", "ephemeral", "update-available", "auth-key", "ip"}
 		rows := make([]map[string]json.RawMessage, 0, count)
 
@@ -490,10 +490,6 @@ func TestRapidNodeFieldValues(t *testing.T) {
 
 		serve(rows, size)
 
-		if size < count {
-			pages++
-		}
-
 		run := func(value string) result {
 			return f.run(
 				t,
@@ -515,9 +511,23 @@ func TestRapidNodeFieldValues(t *testing.T) {
 			}
 
 			if got.code != 0 || got.stderr != "" ||
-				got.stdout != strings.Join(want, "\n")+"\n" ||
-				len(got.answers[nodesPath]) != (count+size-1)/size {
+				got.stdout != strings.Join(want, "\n")+"\n" {
 				fatalf(rt, "single column %s differs from supplied page values", col)
+			}
+
+			walked := walkedPageSize(rt, got, nodesPath, size)
+			if len(got.answers[nodesPath]) != (count+walked-1)/walked {
+				fatalf(
+					rt,
+					"single column %s: %d pages of %d",
+					col,
+					len(got.answers[nodesPath]),
+					walked,
+				)
+			}
+
+			if col == columns[0] && walked < count {
+				pages++
 			}
 		}
 
