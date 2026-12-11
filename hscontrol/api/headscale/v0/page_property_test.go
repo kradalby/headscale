@@ -52,6 +52,8 @@ type pagedList struct {
 	filters map[string]func(w *pagingWorld) []string
 	rows    func(w *pagingWorld, f url.Values) []string
 	order   func(w *pagingWorld, a, b string) int
+	// remove takes a row out of the list; nil where a row stays listed.
+	remove func(rt *rapid.T, c *pagingCase, key string)
 }
 
 func byID(_ *pagingWorld, a, b string) int {
@@ -144,10 +146,13 @@ var pagedLists = []pagedList{
 		rows: func(w *pagingWorld, f url.Values) []string {
 			return ids(w.nodes, ownedBy(f))
 		},
-		order: byID,
+		order:  byID,
+		remove: func(_ *rapid.T, c *pagingCase, k string) { c.deleteNode(parseID(k)) },
 	},
 	{
-		path: "/users", member: "users", key: "id",
+		path:   "/users",
+		member: "users",
+		key:    "id",
 		filters: map[string]func(*pagingWorld) []string{
 			"name": func(w *pagingWorld) []string {
 				return texts(w, "nobody", func(u pagingUser) string { return u.name })
@@ -166,7 +171,8 @@ var pagedLists = []pagedList{
 					(!f.Has("email") || u.email == f.Get("email"))
 			})
 		},
-		order: byID,
+		order:  byID,
+		remove: func(rt *rapid.T, c *pagingCase, k string) { c.deleteUser(rt, parseID(k)) },
 	},
 	{
 		path:   "/auth-keys",
@@ -179,7 +185,8 @@ var pagedLists = []pagedList{
 		rows: func(w *pagingWorld, f url.Values) []string {
 			return ids(w.authKeys, ownedBy(f))
 		},
-		order: byID,
+		order:  byID,
+		remove: func(_ *rapid.T, c *pagingCase, k string) { c.removeAuthKey(parseID(k)) },
 	},
 	{
 		path: "/api-keys", member: "apiKeys", key: "id",
@@ -232,7 +239,8 @@ var pagedLists = []pagedList{
 
 			return append([]string{}, slices.Compact(tags)...)
 		},
-		order: func(_ *pagingWorld, a, b string) int { return strings.Compare(a, b) },
+		order:  func(_ *pagingWorld, a, b string) int { return strings.Compare(a, b) },
+		remove: func(rt *rapid.T, c *pagingCase, k string) { c.removeTag(rt, k) },
 	},
 }
 
@@ -354,30 +362,7 @@ var pagingWrites = []pagingWrite{
 			return
 		}
 
-		withNodes := rapid.Bool().Draw(rt, "with nodes")
-
-		_, err := c.b.State.DeleteUserIf(types.UserID(id), withNodes, false, "")
-		if err != nil {
-			return
-		}
-
-		delete(c.w.users, id)
-
-		if withNodes {
-			maps.DeleteFunc(
-				c.w.nodes,
-				func(_ uint64, o pagingOwned) bool { return o.user == id },
-			)
-		}
-
-		maps.DeleteFunc(
-			c.w.authKeys,
-			func(_ uint64, o pagingOwned) bool { return o.user == id },
-		)
-		maps.DeleteFunc(
-			c.w.apiKeys,
-			func(_ uint64, owner uint64) bool { return owner == id },
-		)
+		c.deleteUser(rt, id)
 	}},
 	{"create node", func(rt *rapid.T, c *pagingCase) {
 		id, ok := drawKey(rt, c.w.users, "owner")
@@ -417,10 +402,7 @@ var pagingWrites = []pagingWrite{
 			return
 		}
 
-		nv, found := c.b.State.GetNodeByID(types.NodeID(id))
-		if found && c.b.State.DeleteNode(nv) == nil {
-			delete(c.w.nodes, id)
-		}
+		c.deleteNode(id)
 	}},
 	{"create auth key", func(rt *rapid.T, c *pagingCase) {
 		var (
@@ -461,13 +443,8 @@ var pagingWrites = []pagingWrite{
 		}
 	}},
 	{"remove auth key", func(rt *rapid.T, c *pagingCase) {
-		if id, ok := drawKey(
-			rt,
-			c.w.authKeys,
-			"key",
-		); ok &&
-			c.b.State.DeletePreAuthKey(id) == nil {
-			delete(c.w.authKeys, id)
+		if id, ok := drawKey(rt, c.w.authKeys, "key"); ok {
+			c.removeAuthKey(id)
 		}
 	}},
 	{"create API key", func(rt *rapid.T, c *pagingCase) {
@@ -528,31 +505,108 @@ var pagingWrites = []pagingWrite{
 			tags = slices.Compact(tags)
 		}
 
-		owners := map[string][]string{}
-		for _, t := range tags {
-			owners[t] = []string{}
-		}
-
-		pol, err := json.Marshal(map[string]any{
-			"tagOwners": owners,
-			"acls": []any{
-				map[string]any{
-					"action": "accept",
-					"src":    []string{"*"},
-					"dst":    []string{"*:*"},
-				},
-			},
-		})
-		if err != nil {
-			fatalf(rt, "%v", err)
-		}
-
-		_, _, err = c.b.State.UpdatePolicy(pol)
-		if err == nil {
-			slices.Sort(tags)
-			c.w.policy = tags
-		}
+		c.setPolicy(rt, tags)
 	}},
+}
+
+func (c *pagingCase) setPolicy(rt *rapid.T, tags []string) {
+	owners := map[string][]string{}
+	for _, t := range tags {
+		owners[t] = []string{}
+	}
+
+	pol, err := json.Marshal(map[string]any{
+		"tagOwners": owners,
+		"acls": []any{
+			map[string]any{
+				"action": "accept",
+				"src":    []string{"*"},
+				"dst":    []string{"*:*"},
+			},
+		},
+	})
+	if err != nil {
+		fatalf(rt, "%v", err)
+	}
+
+	_, _, err = c.b.State.UpdatePolicy(pol)
+	if err == nil {
+		slices.Sort(tags)
+		c.w.policy = tags
+	}
+}
+
+func (c *pagingCase) deleteUser(rt *rapid.T, id uint64) {
+	withNodes := rapid.Bool().Draw(rt, "with nodes")
+
+	_, err := c.b.State.DeleteUserIf(types.UserID(id), withNodes, false, "")
+	if err != nil {
+		return
+	}
+
+	delete(c.w.users, id)
+
+	if withNodes {
+		maps.DeleteFunc(
+			c.w.nodes,
+			func(_ uint64, o pagingOwned) bool { return o.user == id },
+		)
+	}
+
+	maps.DeleteFunc(
+		c.w.authKeys,
+		func(_ uint64, o pagingOwned) bool { return o.user == id },
+	)
+	maps.DeleteFunc(
+		c.w.apiKeys,
+		func(_ uint64, owner uint64) bool { return owner == id },
+	)
+}
+
+func (c *pagingCase) deleteNode(id uint64) {
+	nv, found := c.b.State.GetNodeByID(types.NodeID(id))
+	if found && c.b.State.DeleteNode(nv) == nil {
+		delete(c.w.nodes, id)
+	}
+}
+
+func (c *pagingCase) removeAuthKey(id uint64) {
+	if c.b.State.DeletePreAuthKey(id) == nil {
+		delete(c.w.authKeys, id)
+	}
+}
+
+// removeTag takes a tag off every node, deleting a node it was the last
+// tag of, and out of the policy.
+func (c *pagingCase) removeTag(rt *rapid.T, tag string) {
+	isTag := func(t string) bool { return t == tag }
+
+	for _, id := range slices.Sorted(maps.Keys(c.w.nodes)) {
+		o := c.w.nodes[id]
+		if !slices.Contains(o.tags, tag) {
+			continue
+		}
+
+		rest := slices.DeleteFunc(slices.Clone(o.tags), isTag)
+		if len(rest) == 0 {
+			c.deleteNode(id)
+
+			continue
+		}
+
+		_, err := c.b.State.SetNodeTags(types.NodeID(id), rest)
+		if err == nil {
+			c.w.nodes[id] = pagingOwned{tags: rest}
+		}
+	}
+
+	c.setPolicy(rt, slices.DeleteFunc(slices.Clone(c.w.policy), isTag))
+}
+
+func parseID(key string) uint64 {
+	id, _ := strconv.ParseUint(key, 10, 64)
+
+	return id
 }
 
 // write applies one write of the alphabet, weighed by the case's weights
@@ -637,7 +691,12 @@ func (c *pagingCase) probe(rt *rapid.T, s *pagingStats) {
 		return
 	}
 
-	sent := rapid.SampledFrom(c.tokens).Draw(rt, "probe token")
+	// Half the time the token just sent, so every list is probed as often
+	// as it is walked.
+	sent := c.tokens[len(c.tokens)-1]
+	if rapid.Bool().Draw(rt, "an older token") {
+		sent = rapid.SampledFrom(c.tokens).Draw(rt, "probe token")
+	}
 	token := sent.token
 
 	switch rapid.IntRange(0, 3).Draw(rt, "probe change") {
@@ -652,18 +711,27 @@ func (c *pagingCase) probe(rt *rapid.T, s *pagingStats) {
 	}
 
 	// The token goes to any list with any filters, to its own list with
-	// filters drawn anew, or with its own filters but one changed.
+	// filters drawn anew, or, half the time, with its own filters but one
+	// changed: the token closest to valid.
 	l, f := drawList(rt, "probe list"), url.Values{}
 
-	switch rapid.IntRange(0, 2).Draw(rt, "probe target") {
+	switch rapid.IntRange(0, 3).Draw(rt, "probe target") {
 	case 0:
 		f = c.drawFilters(rt, l)
 	case 1:
 		l = sent.list
 		f = c.drawFilters(rt, l)
-	case 2:
+	default:
 		l, f = sent.list, maps.Clone(sent.f)
-		if names := slices.Sorted(maps.Keys(l.filters)); len(names) > 0 {
+		names := slices.Sorted(maps.Keys(l.filters))
+		// Changing a filter the token was made with is the subtle case.
+		if set := slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+			return !f.Has(n)
+		}); len(set) > 0 && rapid.Bool().Draw(rt, "a set filter") {
+			names = set
+		}
+
+		if len(names) > 0 {
 			name := rapid.SampledFrom(names).Draw(rt, "changed filter")
 			if f.Has(name) && rapid.Bool().Draw(rt, "drop it") {
 				f.Del(name)
@@ -1102,6 +1170,12 @@ func (c *pagingCase) walk(rt *rapid.T, weights []int, s *pagingStats) {
 			before := l.rows(c.w, f)
 			k := rapid.IntRange(0, min(budget, 3)).Draw(rt, "writes")
 			budget -= k
+
+			// The row the page ended on goes: the token's key is gone.
+			if l.remove != nil && len(pg.keys) > 0 &&
+				rapid.IntRange(0, 3).Draw(rt, "remove cursor") == 0 {
+				l.remove(rt, c, pg.keys[len(pg.keys)-1])
+			}
 
 			for range k {
 				c.write(rt, weights)
