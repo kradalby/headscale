@@ -27,9 +27,10 @@ type racer struct {
 	// one client makes one request at a time.
 	client *TestClient
 	// keyed: the racer moves the node to a new node key; deletes: it may
-	// delete the node.
-	keyed, deletes bool
-	run            func() error
+	// delete the node; stale: it speaks under the node key held when the
+	// race began.
+	keyed, deletes, stale bool
+	run                   func() error
 	// serial is what running alone on w may leave, each with whether it
 	// is refused; ran are the racers that ran before it.
 	serial func(w policymodel.World, ran []*racer) []served
@@ -133,6 +134,7 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 	out = append(out, &racer{
 		name:    "a stale logout",
 		deletes: nd.Ephemeral,
+		stale:   true,
 		run: func() error {
 			stale, err := nd.tc.newDirect(held, "", hi)
 			if err != nil {
@@ -222,6 +224,19 @@ func (fd *frontDoor) race(at string) {
 	all := fd.racers(at, n)
 	a := all[uniform(fd.t, len(all), "racer a")]
 	b := all[uniform(fd.t, len(all), "racer b")]
+
+	// A login that re-keys the node beside a request its old key still
+	// carries is the one pairing in which a racer's key goes stale; drawn
+	// evenly it is two pairs of the most racers, so it is drawn on its own.
+	keyed := slices.IndexFunc(all, func(r *racer) bool { return r.keyed })
+	stale := slices.IndexFunc(all, func(r *racer) bool { return r.stale })
+
+	if keyed >= 0 && stale >= 0 && rapid.Bool().Draw(fd.t, "stale beside a re-key") {
+		a, b = all[keyed], all[stale]
+		if rapid.Bool().Draw(fd.t, "stale drawn first") {
+			a, b = b, a
+		}
+	}
 	shape := stepNames[stepRace] + ": " + a.name + " × " + b.name
 
 	switch {
