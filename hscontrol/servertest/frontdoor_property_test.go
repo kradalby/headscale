@@ -205,8 +205,12 @@ type frontDoor struct {
 	// at is the step running, for what the clock's moves judge.
 	at string
 
-	w         policymodel.World
-	nodes     map[types.NodeID]*fdNode
+	w     policymodel.World
+	nodes map[types.NodeID]*fdNode
+	// approvals are the SSH checks approved that may still stand, and
+	// policyDoc the policy document the server last took.
+	approvals map[fdSSHPair]fdApproval
+	policyDoc string
 	elections *policymodel.Elections
 	// ended is when each node's last session ended, as far as the front
 	// door can tell: between the settle before the step that took it
@@ -980,6 +984,8 @@ func (fd *frontDoor) apply(e policymodel.Edit) {
 // every move of the clock passes here before the model is read or
 // written. Outside a bubble the model has no clock.
 func (fd *frontDoor) model() {
+	fd.sshWatch()
+
 	if fd.sched == nil {
 		return
 	}
@@ -2273,11 +2279,12 @@ func (fd *frontDoor) checkPairs(rules []*tailcfg.SSHRule) ([]sshPair, map[types.
 }
 
 // makeCheckPair leaves the world holding a check rule covering a root
-// login between dst's user's nodes, as an admin writes one, reporting
-// whether it did: it needs a reference naming the user alone, a
-// user-owned destination and a policy the tokens of which are
-// unambiguous. A literal login is only allowed within one user, so the
-// rule stays on that user's both sides.
+// login to dst, as an admin writes one, reporting whether it did: it
+// needs a policy the tokens of which are unambiguous, and for a user's
+// destination a reference naming the user alone. A literal login is
+// only allowed within one user, so a user's rule stays on that user's
+// both sides; a tagged destination takes one user's source or every
+// member's. The rule's check period is drawn as written.
 func (fd *frontDoor) makeCheckPair(dst policymodel.Node) bool {
 	v := policymodel.NewView(fd.w)
 
@@ -2285,19 +2292,37 @@ func (fd *frontDoor) makeCheckPair(dst policymodel.Node) bool {
 		return false
 	}
 
-	dstUser, _ := fd.w.Topology.User(dst.User)
+	var src, to policymodel.Sel
 
-	ref := soloRef(v, dstUser)
-	if dst.Tagged() || dstUser.ID == 0 || ref < 0 {
-		return false
+	if dst.Tagged() {
+		to = policymodel.Sel{Kind: policymodel.SelTag, I: dst.Tags[0]}
+		src = policymodel.Sel{Kind: policymodel.SelMember}
+
+		if users := fd.w.Topology.Users; len(users) > 0 && uniform(fd.t, 2, "check-src-member") == 0 {
+			u := users[uniform(fd.t, len(users), "check-src-user")]
+			if ref := soloRef(v, u); ref >= 0 {
+				src = policymodel.Sel{Kind: policymodel.SelUser, I: ref}
+			}
+		}
+	} else {
+		dstUser, _ := fd.w.Topology.User(dst.User)
+
+		ref := soloRef(v, dstUser)
+		if dstUser.ID == 0 || ref < 0 {
+			return false
+		}
+
+		src = policymodel.Sel{Kind: policymodel.SelUser, I: ref}
+		to = src
 	}
 
 	p := fd.w.Policy
 	p.SSH = append(slices.Clone(p.SSH), policymodel.SSHRule{
-		Check: true,
-		Src:   []policymodel.Sel{{Kind: policymodel.SelUser, I: ref}},
-		Dst:   []policymodel.Sel{{Kind: policymodel.SelUser, I: ref}},
-		Users: []int{0}, // root
+		Check:  true,
+		Src:    []policymodel.Sel{src},
+		Dst:    []policymodel.Sel{to},
+		Users:  []int{0}, // root
+		Period: uniform(fd.t, len(policymodel.CheckPeriods), "check-period"),
 	})
 
 	fd.setPolicy(p)
@@ -2352,7 +2377,17 @@ func (fd *frontDoor) sshCheckStep(at string) {
 
 	covered, uncovered := fd.checkPairs(rules)
 
-	kind := uniform(fd.t, 3, "ssh-check")
+	kind := uniform(fd.t, 4, "ssh-check")
+
+	if kind == 3 {
+		// An approval an earlier step made, polled again after whatever
+		// ran since.
+		if !fd.repollApproved(at) {
+			fd.run.tally.steps[stepNames[stepSSHCheck]+" (no approval to poll again)"]++
+		}
+
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -2413,26 +2448,12 @@ func (fd *frontDoor) sshCheckStep(at string) {
 		p := covered[rapid.IntRange(0, len(covered)-1).Draw(fd.t, "checked")]
 		g := fd.checkParams(at, p.src.ID, n.ID, p.login)
 
-		action, err := nd.tc.SSHAction(ctx, p.src.ID, n.ID, p.login, "")
-		if err != nil {
-			fd.t.Fatalf("%s: n%d's check of n%d as %s: %v", at, p.src.ID, n.ID, p.login, err)
-		}
-
-		if action.Accept && g.Period == 0 {
-			fd.t.Fatalf("%s: n%d's check of n%d as %s is accepted without a check, its period zero", at, p.src.ID, n.ID, p.login)
-		}
-
+		action := fd.sshPoll(at, p.src.ID, n.ID, p.login, "check")
 		if action.Accept {
-			// Checked recently within the check period: the connection
-			// is allowed without a new check.
-			fd.run.tally.steps[stepNames[stepSSHCheck]+": auto-approved within the period"]++
-
 			return
 		}
 
-		if action.HoldAndDelegate == "" {
-			fd.t.Fatalf("%s: n%d's check of n%d as %s is neither held nor accepted: %+v", at, p.src.ID, n.ID, p.login, action)
-		}
+		approving := time.Now()
 
 		spent, err := authIDOfHoldURL(action.HoldAndDelegate)
 		if err != nil {
@@ -2453,6 +2474,8 @@ func (fd *frontDoor) sshCheckStep(at string) {
 		if !follow.Accept {
 			fd.t.Fatalf("%s: n%d's approved check of n%d as %s is not accepted: %+v", at, p.src.ID, n.ID, p.login, follow)
 		}
+
+		fd.sshApproved(p.src.ID, n.ID, p.login, approving)
 
 		again, err := nd.tc.SSHAction(ctx, p.src.ID, n.ID, p.login, spent.Raw())
 		if err != nil {
@@ -2487,7 +2510,7 @@ func (fd *frontDoor) sshCheckStep(at string) {
 			fd.t.Fatalf("%s: n%d's rejected check of n%d as %s is not rejected: %+v", at, p.src.ID, n.ID, p.login, last)
 		}
 
-		fd.recheck(at, nd, p, n.ID, g)
+		fd.recheck(at, p, n.ID, g)
 	}
 }
 
@@ -2503,73 +2526,6 @@ func (fd *frontDoor) checkParams(at string, src, dst types.NodeID, login string)
 	}
 
 	return g
-}
-
-// fdSSHWait is the longest check period a recheck waits out on the
-// bubble's clock, a second at a time.
-const fdSSHWait = time.Minute
-
-// recheck polls a check again after its approval: accepted inside the
-// check period, held once it passed, and at once for a period of zero.
-// On the bubble's clock it may first wait half the period, or past it.
-func (fd *frontDoor) recheck(at string, nd *fdNode, p sshPair, dst types.NodeID, g policymodel.SSHGrant) {
-	var wait time.Duration
-
-	if fd.sched != nil && g.Period > 0 && g.Period <= fdSSHWait {
-		switch rapid.IntRange(0, 2).Draw(fd.t, "ssh-wait") {
-		case 1:
-			wait = g.Period / 2
-		case 2:
-			wait = g.Period + time.Second
-		}
-	}
-
-	for passed := time.Duration(0); passed < wait; passed += time.Second {
-		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
-		fd.model()
-	}
-
-	// An approval stands for an unexpired source; the wait may have
-	// expired or collected either side.
-	src, ok := fd.w.Topology.Node(p.src.ID)
-	d, ok2 := fd.w.Topology.Node(dst)
-
-	if !ok || !ok2 || fd.expired(src) || fd.expired(d) || !nd.tc.Polling() {
-		fd.run.tally.steps[stepNames[stepSSHCheck]+": recheck (a side gone)"]++
-
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-	defer cancel()
-
-	action, err := nd.tc.SSHAction(ctx, p.src.ID, dst, p.login, "")
-	if err != nil {
-		fd.t.Fatalf("%s: n%d's recheck of n%d as %s: %v", at, p.src.ID, dst, p.login, err)
-	}
-
-	inside := wait < g.Period
-	if action.Accept != inside || (!inside && action.HoldAndDelegate == "") {
-		fd.t.Fatalf("%s: n%d's recheck of n%d as %s %v after its approval, period %v: %+v",
-			at, p.src.ID, dst, p.login, wait, g.Period, action)
-	}
-
-	fd.run.tally.steps[fmt.Sprintf("%s: recheck inside %t", stepNames[stepSSHCheck], inside)]++
-
-	if !inside {
-		// The fresh check is left rejected, as the step leaves its own.
-		hold, err := authIDOfHoldURL(action.HoldAndDelegate)
-		if err != nil {
-			fd.t.Fatalf("%s: n%d's recheck of n%d as %s holds no auth id: %v", at, p.src.ID, dst, p.login, err)
-		}
-
-		fd.mustAPI(at, http.MethodPost, "/api/v1/auth/reject", map[string]any{"authId": hold.Raw()}, nil)
-
-		last, err := nd.tc.SSHAction(ctx, p.src.ID, dst, p.login, hold.Raw())
-		if err != nil || !last.Reject {
-			fd.t.Fatalf("%s: n%d's rejected recheck of n%d as %s: %+v, %v", at, p.src.ID, dst, p.login, last, err)
-		}
-	}
 }
 
 // fdSSHLogins are the concrete destination logins a check rule may map.
@@ -4006,8 +3962,10 @@ func (fd *frontDoor) restart(at string) {
 	fd.srv.Restart(fd.tb)
 	fd.restarted = time.Now()
 
-	// The new server remembers no sessions, and no one who held a route.
+	// The new server remembers no sessions, no one who held a route, and
+	// no SSH approval.
 	fd.elections = policymodel.NewElections()
+	clear(fd.approvals)
 	clear(fd.unheld)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
@@ -4113,7 +4071,15 @@ func (fd *frontDoor) restart(at string) {
 }
 
 // api calls the v1 API as an admin.
-func (fd *frontDoor) api(method, path string, body, out any) error {
+func (fd *frontDoor) api(method, path string, body, out any) (err error) {
+	if method == http.MethodPut && path == "/api/v1/policy" {
+		defer func() {
+			if err == nil {
+				fd.policyWritten(body.(map[string]any)["policy"].(string)) //nolint:forcetypeassert // every policy write's form
+			}
+		}()
+	}
+
 	// A real clock moves on between two requests; a bubble's stands still
 	// until the case moves it, so a write's "now", an expiry's, would
 	// still be now at the next request.
