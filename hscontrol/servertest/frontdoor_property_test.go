@@ -136,6 +136,18 @@ type fdNode struct {
 	extras []*TestClient
 }
 
+// fdArm is what last re-armed a node's collector timer, as far as the
+// front door can tell: a session ending, a stream opening, or a register
+// exchange (`hscontrol/poll.go`, `hscontrol/auth.go`), each seen at the
+// first look after it.
+type fdArm struct {
+	at      time.Time
+	tc      *TestClient
+	streams int
+	regs    int
+	live    bool
+}
+
 // fdKeys is a node's tunnel keys as its client last registered with.
 type fdKeys struct {
 	node  key.NodePublic
@@ -183,6 +195,11 @@ type frontDoor struct {
 	// when it was last seen in one, or the settle before it was first
 	// seen without one.
 	idle map[types.NodeID]time.Time
+	// armed is, for each node, the latest its collector timer can have
+	// been armed by what the front door saw of it; restarted is when the
+	// server last came up, which arms every ephemeral node's timer.
+	armed     map[types.NodeID]fdArm
+	restarted time.Time
 	// gone is when each node the model holds was first seen deleted.
 	gone map[types.NodeID]time.Time
 	// at is the step running, for what the clock's moves judge.
@@ -347,6 +364,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		at:        "the start",
 		gone:      map[types.NodeID]time.Time{},
 		idle:      map[types.NodeID]time.Time{},
+		armed:     map[types.NodeID]fdArm{},
 		settled:   time.Now(),
 		nodes:     map[types.NodeID]*fdNode{},
 		elections: policymodel.NewElections(),
@@ -438,12 +456,13 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.settle(at)
 	}
 
-	// A short clock's case ends past its timeout, so every ephemeral node
-	// whose sessions ended meets the collector, whatever else the case drew.
+	// A short clock's case ends past its timeout and the reconnect grace
+	// before it, so every ephemeral node whose sessions ended meets the
+	// collector, and must be gone, whatever else the case drew.
 	if fd.clock {
 		fd.at = "the timeout"
 
-		for range int(fdClock/time.Second) + 4 {
+		for range int((fdClock+fdGrace)/time.Second) + 4 {
 			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
 			fd.model()
 		}
@@ -3865,6 +3884,7 @@ func (fd *frontDoor) restart(at string) {
 	model := fd.w.Topology.GoString()
 
 	fd.srv.Restart(fd.tb)
+	fd.restarted = time.Now()
 
 	// The new server remembers no sessions, and no one who held a route.
 	fd.elections = policymodel.NewElections()
@@ -4293,9 +4313,10 @@ func (fd *frontDoor) settle(at string) {
 
 // collect takes from the model what the ephemeral collector deleted: an
 // ephemeral node may go once it has had no session for the inactivity
-// timeout (`node.ephemeral.inactivity_timeout`), and may stay. One gone
-// sooner is a deletion the contract does not allow; one gone with a
-// session stays in the model, for the stored judge to fail.
+// timeout (`node.ephemeral.inactivity_timeout`), and must go by
+// [frontDoor.mustCollect]'s bound. One gone sooner is a deletion the
+// contract does not allow; one gone with a session stays in the model,
+// for the stored judge to fail.
 //
 // Mid-step (judge false) a deletion inside the timeout may be the step's
 // own, which the step then models: it is only noted, and judged at the
@@ -4311,7 +4332,16 @@ func (fd *frontDoor) collect(at string, judge bool) {
 			continue
 		}
 
-		if nd.tc.Polling() || len(nd.extras) > 0 {
+		live := nd.tc.Polling() || len(nd.extras) > 0
+		streams, _ := nd.tc.Stream()
+		regs := len(nd.tc.RegisterAttempts())
+
+		a, seen := fd.armed[n.ID]
+		if !seen || live || a.live || a.tc != nd.tc || a.streams != streams || a.regs != regs {
+			fd.armed[n.ID] = fdArm{at: now, tc: nd.tc, streams: streams, regs: regs, live: live}
+		}
+
+		if live {
 			fd.idle[n.ID] = now
 
 			continue
@@ -4324,6 +4354,10 @@ func (fd *frontDoor) collect(at string, judge bool) {
 		}
 
 		if _, ok := fd.srv.State().GetNodeByID(n.ID); ok || !nd.Ephemeral {
+			if ok && nd.Ephemeral {
+				fd.mustCollect(at, n.ID, now, timeout)
+			}
+
 			continue
 		}
 
@@ -4344,6 +4378,21 @@ func (fd *frontDoor) collect(at string, judge bool) {
 		fd.made("Leave", "ephemeral collector")
 		fd.drop(n.ID)
 		fd.apply(policymodel.Leave{ID: n.ID})
+	}
+}
+
+// mustCollect fails a sessionless ephemeral node still stored past its
+// timeout: armed at the latest when its session ended (after the reconnect
+// grace), it registered, or the server came up, the collector must have
+// deleted it by then. The second is the look's granularity.
+func (fd *frontDoor) mustCollect(at string, id types.NodeID, now time.Time, timeout time.Duration) {
+	armed := fd.armed[id].at
+	if fd.restarted.After(armed) {
+		armed = fd.restarted
+	}
+
+	if due := armed.Add(fdGrace + timeout + time.Second); now.After(due) {
+		fd.t.Fatalf("%s: ephemeral n%d is still stored %v after its timer was last armed, past the inactivity timeout %v and the reconnect grace", at, id, now.Sub(armed), timeout)
 	}
 }
 
