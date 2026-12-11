@@ -83,8 +83,7 @@ func TestGoldenSides(t *testing.T) {
 			t.Run(filepath.Join(src.dir, filepath.Base(file)), func(t *testing.T) {
 				t.Parallel()
 
-				c, err := testcapture.Read(file)
-				require.NoError(t, err)
+				c := readCapture(t, file)
 
 				tally.add(func(g *sidesTally) { g.files++ })
 
@@ -313,13 +312,13 @@ func goldenSidesAgainstSaaS(t *testing.T, tally *sidesTally, id string, m *sideM
 func goldenSidesSequence(t *testing.T, tally *sidesTally, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
-	require.NoError(t, err)
+	c := readCapture(t, filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
 
 	users := setupGrantsCompatUsers()
 	ids := map[string]types.NodeID{}
 
 	var (
+		err    error
 		m      = &sideModel{users: users, nodes: graph.NewMap[types.NodeID, *types.Node](graph.Same[*types.Node], nil)}
 		sel    *Selectors
 		us     *UserSets

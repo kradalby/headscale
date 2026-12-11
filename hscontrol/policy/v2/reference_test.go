@@ -145,8 +145,7 @@ func TestReferenceAgreesWithCaptures(t *testing.T) {
 			t.Run(filepath.Join(src.dir, filepath.Base(file)), func(t *testing.T) {
 				t.Parallel()
 
-				c, err := testcapture.Read(file)
-				require.NoError(t, err)
+				c := readCapture(t, file)
 
 				tally.add(func(g *refGoldenTally) { g.files++ })
 
@@ -194,8 +193,7 @@ var refGoldenDivergences = map[string]string{
 func refGoldenSequence(t *testing.T, tally *refGoldenTally, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
-	require.NoError(t, err)
+	c := readCapture(t, filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
 
 	users := setupGrantsCompatUsers()
 	ids := map[string]types.NodeID{}
