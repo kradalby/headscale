@@ -140,4 +140,4 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - front door's ssh step is rare (a few per 100 cases) | reach: step weights | `pbt/reach`'s weights
 - numeric e-mail local parts not drawn; production skips them for localpart, the reference says nothing | reach, decision: a numeric login is a UID | decision, then a numeric e-mail in `userEmails`
 - malformed checkPeriod (`abc`) refusal not drawn | reach: its error is `time`'s, no sentinel | sentinel, then a defect
-- planted: CLI default page size above v0's largest, or 0, survived every CLI property | reach: each set a page size | fixed: `drawPageSize` draws the CLI's own first; the collection, workflow and transfer properties still pin 1 to cross pages
+- planted: CLI default page size above v0's largest, or 0, survived every CLI property | reach: each set a page size | fixed: `drawPageSize` draws the CLI's own a tenth of the time; the collection, workflow and transfer properties still pin 1 to cross pages
