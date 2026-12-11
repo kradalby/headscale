@@ -1703,6 +1703,21 @@ func drawNodeEditOn(t *rapid.T, w World, kind int, n Node) Edit {
 	return SetClient{n.ID, Client(other(t, numClients, int(n.Client), "client"))} //nolint:gosec // a few clients
 }
 
+// Retags draws an owner move of node id as [drawRetag] does, nil when
+// there is none to draw.
+func Retags(w World, id types.NodeID) *rapid.Generator[Edit] {
+	return rapid.Custom(func(t *rapid.T) Edit {
+		n, ok := w.Topology.Node(id)
+		if !ok {
+			return nil
+		}
+
+		e, _ := drawRetag(t, w, n)
+
+		return e
+	})
+}
+
 // drawRetag tags n with tags the policy defines, as an admin does; or,
 // for a tagged node, mostly, logs it in as a user, which untags it.
 func drawRetag(t *rapid.T, w World, n Node) (Edit, bool) {
