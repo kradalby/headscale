@@ -166,7 +166,7 @@ var pagedLists = []pagedList{
 					(!f.Has("email") || u.email == f.Get("email"))
 			})
 		},
-		// Open: the document states no order of users.
+		order: byID,
 	},
 	{
 		path:   "/auth-keys",
@@ -518,8 +518,15 @@ var pagingWrites = []pagingWrite{
 		}
 	}},
 	{"write policy", func(rt *rapid.T, c *pagingCase) {
+		// An edit: some tags stay, so a walk over tags has rows that
+		// outlive the tag its page ended on.
 		tags := rapid.SliceOfNDistinct(rapid.Custom(drawTagName), 0, 12, rapid.ID).
 			Draw(rt, "tagOwners")
+		if rapid.Bool().Draw(rt, "keep some") {
+			tags = append(tags, drawSubset(rt, c.w.policy, "kept")...)
+			slices.Sort(tags)
+			tags = slices.Compact(tags)
+		}
 
 		owners := map[string][]string{}
 		for _, t := range tags {
@@ -580,19 +587,9 @@ func (c *pagingCase) get(l pagedList, q url.Values) (int, []byte) {
 	return rec.Code, rec.Body.Bytes()
 }
 
-// fetch reads a page; ok is false when the token was refused after the
-// list moved, which the document leaves open.
-func (c *pagingCase) fetch(
-	rt *rapid.T,
-	l pagedList,
-	q url.Values,
-	moved bool,
-) (listPage, bool) {
+// fetch reads a page; every token the walk was sent is good until a restart.
+func (c *pagingCase) fetch(rt *rapid.T, l pagedList, q url.Values) listPage {
 	code, body := c.get(l, q)
-	if moved && isProblem(body, CodeInvalidPageToken, code) {
-		return listPage{}, false
-	}
-
 	if code != http.StatusOK {
 		fatalf(rt, "GET %s?%s: %d %s", l.path, q.Encode(), code, body)
 	}
@@ -624,7 +621,7 @@ func (c *pagingCase) fetch(
 		}
 	}
 
-	return pg, true
+	return pg
 }
 
 // pageTokenAlphabet is every character of a token: base64url and the dot.
@@ -633,8 +630,8 @@ const pageTokenAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 // probe sends a token drawn from those the server sent, or one of them
 // changed, to a list with filters drawn anew. Only a token this server
 // made for that list and those filters is accepted, else the answer is
-// invalid_page_token, a token from before a restart too. Whether a token
-// may be refused once its list moved is open.
+// invalid_page_token, a token from before a restart too, whatever the list
+// holds now.
 func (c *pagingCase) probe(rt *rapid.T, s *pagingStats) {
 	if len(c.tokens) == 0 {
 		return
@@ -695,8 +692,6 @@ func (c *pagingCase) probe(rt *rapid.T, s *pagingStats) {
 	switch {
 	case i >= 0 && code == http.StatusOK:
 		s.accepted++
-	case i >= 0 && refused && !slices.Equal(c.tokens[i].rows, l.rows(c.w, f)):
-		s.ended++
 	case i >= 0:
 		fatalf(
 			rt,
@@ -768,8 +763,8 @@ func (c *caseTB) close() {
 
 // pagingStats counts the classes the property met.
 type pagingStats struct {
-	walks, quiet, moved, ended, restarted, paged, exact, oversize, defaults, refused, accepted, badSize, missed int
-	lists                                                                                                       map[string]int
+	walks, quiet, moved, restarted, paged, exact, oversize, defaults, refused, accepted, badSize int
+	lists                                                                                        map[string]int
 }
 
 func (s *pagingStats) count(path string, pages, n, rows int, byDefault bool) {
@@ -873,7 +868,7 @@ func TestRapidPagedListsWalk(t *testing.T) {
 	})
 	t.Logf(
 		"model classes walks=%d quiet=%d moved=%d paged=%d exact-multiple=%d size-over-list=%d default-size=%d "+
-			"probes-refused=%d probes-accepted=%d size-refused=%d moved-walk-missed-a-survivor=%d moved-walk-token-refused=%d restarted=%d by-list=%v",
+			"probes-refused=%d probes-accepted=%d size-refused=%d restarted=%d by-list=%v",
 		s.walks,
 		s.quiet,
 		s.moved,
@@ -884,8 +879,6 @@ func TestRapidPagedListsWalk(t *testing.T) {
 		s.refused,
 		s.accepted,
 		s.badSize,
-		s.missed,
-		s.ended,
 		s.restarted,
 		s.lists,
 	)
@@ -924,14 +917,14 @@ func (c *pagingCase) drawFilters(rt *rapid.T, l pagedList) url.Values {
 }
 
 // judgePage holds one page, read at now, to the documented rules; walk
-// ends with its rows.
+// ends with its rows, and owed holds the rows there for the whole walk.
 func judgePage(
 	rt *rapid.T,
 	w *pagingWorld,
 	l pagedList,
 	q url.Values,
 	pg listPage,
-	now, walk []string,
+	now, owed, walk []string,
 	rows int,
 ) {
 	if len(pg.keys) > rows || (pg.next != nil && len(pg.keys) != rows) {
@@ -972,11 +965,12 @@ func judgePage(
 			}
 		}
 
-		// No token is the last page: nothing in the list follows it.
+		// No token is the last page: nothing owed follows it. A row made
+		// meanwhile may come or not.
 		if pg.next == nil && len(walk) > 0 {
 			last := walk[len(walk)-1]
 			if i := slices.IndexFunc(
-				now,
+				owed,
 				func(k string) bool { return l.order(w, k, last) > 0 },
 			); i >= 0 {
 				fatalf(
@@ -984,7 +978,7 @@ func judgePage(
 					"GET %s?%s: no token, but %s follows %s in %v",
 					l.path,
 					q.Encode(),
-					now[i],
+					owed[i],
 					last,
 					now,
 				)
@@ -1047,7 +1041,9 @@ func (c *pagingCase) walk(rt *rapid.T, weights []int, s *pagingStats) {
 		pages []listPage
 		moved bool
 		token string
-		epoch = c.epoch
+		// The rows there for the whole walk, so far.
+		survivors = slices.Clone(start)
+		epoch     = c.epoch
 	)
 
 	for {
@@ -1080,17 +1076,12 @@ func (c *pagingCase) walk(rt *rapid.T, weights []int, s *pagingStats) {
 
 		now := l.rows(c.w, f)
 
-		pg, ok := c.fetch(rt, l, q, moved)
-		if !ok {
-			s.ended++
-
-			return
-		}
+		pg := c.fetch(rt, l, q)
 
 		pages = append(pages, pg)
 
 		walk = append(walk, pg.keys...)
-		judgePage(rt, c.w, l, q, pg, now, walk, rows)
+		judgePage(rt, c.w, l, q, pg, now, survivors, walk, rows)
 
 		if pg.next == nil {
 			break
@@ -1116,7 +1107,12 @@ func (c *pagingCase) walk(rt *rapid.T, weights []int, s *pagingStats) {
 				c.write(rt, weights)
 			}
 
-			moved = moved || !slices.Equal(before, l.rows(c.w, f))
+			after := l.rows(c.w, f)
+			moved = moved || !slices.Equal(before, after)
+			// A survivor is in the list throughout: after every write.
+			survivors = slices.DeleteFunc(survivors, func(k string) bool {
+				return !slices.Contains(after, k)
+			})
 		}
 
 		// A restart: the server's page key is all a restart changes for a token.
@@ -1130,14 +1126,28 @@ func (c *pagingCase) walk(rt *rapid.T, weights []int, s *pagingStats) {
 	s.count(l.path, len(pages), n, rows, param == "")
 
 	if moved {
-		// Open: which rows a walk owes when the list moved under it. Count
-		// the rows held throughout that it missed, judge nothing.
+		// A row there for the whole walk comes exactly once; a row made or
+		// removed meanwhile may come or not. Order is judged per page.
 		s.moved++
 
-		end := l.rows(c.w, f)
-		for _, k := range start {
-			if slices.Contains(end, k) && !slices.Contains(walk, k) {
-				s.missed++
+		for _, k := range survivors {
+			if n := len(
+				walk,
+			) - len(
+				slices.DeleteFunc(
+					slices.Clone(walk),
+					func(w string) bool { return w == k },
+				),
+			); n != 1 {
+				fatalf(
+					rt,
+					"GET %s%v: %q, there for the whole walk, came %d times: %v",
+					l.path,
+					f,
+					k,
+					n,
+					walk,
+				)
 			}
 		}
 
