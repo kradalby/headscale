@@ -2506,6 +2506,7 @@ func (fd *frontDoor) sshCheckStep(at string) {
 		}
 
 		p := covered[rapid.IntRange(0, len(covered)-1).Draw(fd.t, "checked")]
+		g := fd.checkParams(at, p.src.ID, n.ID, p.login)
 
 		action, err := nd.tc.SSHAction(ctx, p.src.ID, n.ID, p.login, "")
 		if err != nil {
@@ -2516,6 +2517,16 @@ func (fd *frontDoor) sshCheckStep(at string) {
 				n.ID,
 				p.login,
 				err,
+			)
+		}
+
+		if action.Accept && g.Period == 0 {
+			fd.t.Fatalf(
+				"%s: n%d's check of n%d as %s is accepted without a check, its period zero",
+				at,
+				p.src.ID,
+				n.ID,
+				p.login,
 			)
 		}
 
@@ -2662,6 +2673,137 @@ func (fd *frontDoor) sshCheckStep(at string) {
 				n.ID,
 				p.login,
 				last,
+			)
+		}
+
+		fd.recheck(at, nd, p, n.ID, g)
+	}
+}
+
+// checkParams holds the check period the server resolves for src logging
+// in to dst as login to the reference's, and returns the reference's.
+func (fd *frontDoor) checkParams(
+	at string,
+	src, dst types.NodeID,
+	login string,
+) policymodel.SSHGrant {
+	g, _ := policymodel.RefOf(fd.w).SSH(src, dst, login)
+
+	period, found := fd.srv.State().SSHCheckParams(src, dst, login)
+	if found != g.Check || period != g.Period {
+		fd.t.Fatalf(
+			"%s: n%d's check of n%d as %s resolves to (%v, %t), the policy grants (%v, %t)",
+			at,
+			src,
+			dst,
+			login,
+			period,
+			found,
+			g.Period,
+			g.Check,
+		)
+	}
+
+	return g
+}
+
+// fdSSHWait is the longest check period a recheck waits out on the
+// bubble's clock, a second at a time.
+const fdSSHWait = time.Minute
+
+// recheck polls a check again after its approval: accepted inside the
+// check period, held once it passed, and at once for a period of zero.
+// On the bubble's clock it may first wait half the period, or past it.
+func (fd *frontDoor) recheck(
+	at string,
+	nd *fdNode,
+	p sshPair,
+	dst types.NodeID,
+	g policymodel.SSHGrant,
+) {
+	var wait time.Duration
+
+	if fd.sched != nil && g.Period > 0 && g.Period <= fdSSHWait {
+		switch rapid.IntRange(0, 2).Draw(fd.t, "ssh-wait") {
+		case 1:
+			wait = g.Period / 2
+		case 2:
+			wait = g.Period + time.Second
+		}
+	}
+
+	for passed := time.Duration(0); passed < wait; passed += time.Second {
+		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+		fd.model()
+	}
+
+	// An approval stands for an unexpired source; the wait may have
+	// expired or collected either side.
+	src, ok := fd.w.Topology.Node(p.src.ID)
+	d, ok2 := fd.w.Topology.Node(dst)
+
+	if !ok || !ok2 || fd.expired(src) || fd.expired(d) || !nd.tc.Polling() {
+		fd.run.tally.steps[stepNames[stepSSHCheck]+": recheck (a side gone)"]++
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	action, err := nd.tc.SSHAction(ctx, p.src.ID, dst, p.login, "")
+	if err != nil {
+		fd.t.Fatalf("%s: n%d's recheck of n%d as %s: %v", at, p.src.ID, dst, p.login, err)
+	}
+
+	inside := wait < g.Period
+	if action.Accept != inside || (!inside && action.HoldAndDelegate == "") {
+		fd.t.Fatalf(
+			"%s: n%d's recheck of n%d as %s %v after its approval, period %v: %+v",
+			at,
+			p.src.ID,
+			dst,
+			p.login,
+			wait,
+			g.Period,
+			action,
+		)
+	}
+
+	fd.run.tally.steps[fmt.Sprintf("%s: recheck inside %t", stepNames[stepSSHCheck], inside)]++
+
+	if !inside {
+		// The fresh check is left rejected, as the step leaves its own.
+		hold, err := authIDOfHoldURL(action.HoldAndDelegate)
+		if err != nil {
+			fd.t.Fatalf(
+				"%s: n%d's recheck of n%d as %s holds no auth id: %v",
+				at,
+				p.src.ID,
+				dst,
+				p.login,
+				err,
+			)
+		}
+
+		fd.mustAPI(
+			at,
+			http.MethodPost,
+			"/api/v1/auth/reject",
+			map[string]any{"authId": hold.Raw()},
+			nil,
+		)
+
+		last, err := nd.tc.SSHAction(ctx, p.src.ID, dst, p.login, hold.Raw())
+		if err != nil || !last.Reject {
+			fd.t.Fatalf(
+				"%s: n%d's rejected recheck of n%d as %s: %+v, %v",
+				at,
+				p.src.ID,
+				dst,
+				p.login,
+				last,
+				err,
 			)
 		}
 	}
