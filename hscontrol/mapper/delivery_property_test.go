@@ -1898,9 +1898,9 @@ func TestDeliverySSHDecisionsAcrossRevocationAndDeletion(t *testing.T) {
 				swapped := client.nm.SSHPolicy.Clone()
 				require.Len(t, swapped.Rules, 2)
 				swapped.Rules[0], swapped.Rules[1] = swapped.Rules[1], swapped.Rules[0]
-				require.Contains(t, replaceSSH(swapped), `for "alice": got accept as "alice", want check`)
+				require.Contains(t, replaceSSH(swapped), `as "alice": the client decides accept as "alice", the policy grants check`)
 
-				// A group check may shadow the explicit accept for alice.
+				// A group check shadows the explicit accept for alice.
 				broad := policymodel.SSHRule{Src: []policymodel.Sel{{Kind: policymodel.SelGroup}}, Dst: rule.Dst, Check: true, Users: []int{1}}
 				disjoint := policymodel.SSHRule{Src: broad.Src, Dst: []policymodel.Sel{tag}, Check: true, Users: []int{0}}
 				edit(policymodel.SetSSH{Rules: []policymodel.SSHRule{rule, broad, disjoint}})
@@ -1911,7 +1911,7 @@ func TestDeliverySSHDecisionsAcrossRevocationAndDeletion(t *testing.T) {
 					delete(r.SSHUsers, "root")
 				}
 
-				require.Contains(t, replaceSSH(missingRoot), `for "root"`, "overlap on alice must leave root judged")
+				require.Contains(t, replaceSSH(missingRoot), `as "root"`, "overlap on alice must leave root judged")
 				edit(policymodel.SetSSH{Rules: []policymodel.SSHRule{rule}})
 			}
 

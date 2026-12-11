@@ -202,8 +202,8 @@ type SSHJudged struct {
 var sshProbeLogins = []string{"root", "alice", "headscale-ssh-probe"}
 
 // JudgeSSH holds what s serves to r: each node's rules (JudgeSSHRules),
-// and for each pair of nodes and each login the check period served when
-// the client calls back. It returns the first difference.
+// and the check period served when a client calls back
+// (JudgeCheckParams). It returns the first difference.
 func (r *Ref) JudgeSSH(s SSHServed, j *SSHJudged) string {
 	nodes := sampleNodes(r.nodes, 10)
 	logins := r.sshLogins()
@@ -217,12 +217,23 @@ func (r *Ref) JudgeSSH(s SSHServed, j *SSHJudged) string {
 		if msg := r.judgeRules(s.BaseURL, dst, pol.Rules, nodes, logins, j); msg != "" {
 			return msg
 		}
+	}
 
+	return r.JudgeCheckParams(s.CheckParams)
+}
+
+// JudgeCheckParams holds the check period params resolves, for pairs of
+// nodes spread across them and each login, to what the policy grants.
+func (r *Ref) JudgeCheckParams(params func(src, dst types.NodeID, login string) (time.Duration, bool)) string {
+	nodes := sampleNodes(r.nodes, 10)
+	logins := r.sshLogins()
+
+	for _, dst := range nodes {
 		for _, src := range nodes {
 			for _, as := range logins {
 				g, _ := r.SSH(src.ID, dst.ID, as)
 
-				period, found := s.CheckParams(src.ID, dst.ID, as)
+				period, found := params(src.ID, dst.ID, as)
 				if found != g.Check || period != g.Period {
 					return fmt.Sprintf("n%d to n%d as %q: the check resolves to (%v, %t), the policy grants (%v, %t)",
 						src.ID, dst.ID, as, period, found, g.Period, g.Check)
@@ -318,13 +329,19 @@ func (r *Ref) judgeRules(baseURL string, dst RefNode, rules []*tailcfg.SSHRule, 
 	return ""
 }
 
+const sshHoldPath = "/machine/ssh/action/$SRC_NODE_ID/to/$DST_NODE_ID?local_user=$LOCAL_USER"
+
 // sshWireForm holds one wire rule to the form the hosted service sends
 // (the ssh goldens): accept with every forwarding allowed; check as only
 // the hold URL, so the server decides; no expiry; uid 0 never mapped; each
 // principal one node's address.
 func sshWireForm(baseURL string, rl *tailcfg.SSHRule, known map[string]bool) string {
 	accept := tailcfg.SSHAction{Accept: true, AllowAgentForwarding: true, AllowLocalPortForwarding: true, AllowRemotePortForwarding: true}
-	check := tailcfg.SSHAction{HoldAndDelegate: baseURL + "/machine/ssh/action/$SRC_NODE_ID/to/$DST_NODE_ID?local_user=$LOCAL_USER"}
+	check := tailcfg.SSHAction{HoldAndDelegate: baseURL + sshHoldPath}
+	// Without a base URL, the path alone.
+	if a := rl.Action; baseURL == "" && a != nil && strings.HasSuffix(a.HoldAndDelegate, sshHoldPath) {
+		check.HoldAndDelegate = a.HoldAndDelegate
+	}
 
 	switch {
 	case rl == nil || rl.Action == nil:
