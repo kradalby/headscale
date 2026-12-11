@@ -229,6 +229,8 @@ type frontDoor struct {
 	// v2token is the case's v2 bearer, minted at the first translated
 	// write.
 	v2token string
+	// v2tags are the indexes of the tags the case's v2 client holds.
+	v2tags []int
 	// idp is the case's identity provider, when it drew one: interactive
 	// registrations go through its real callback.
 	idp *MockIDP
@@ -378,6 +380,18 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	// A short clock's case waits the grace out for free, and a session
 	// that ends for good is how a live ephemeral node reaches its collector.
 	fd.patient = fd.patient || fd.clock
+
+	// The v2 client's tags: the policy's own three, some of them, or none.
+	// A token missing a device's tag meets the grant check v1 has not.
+	fd.v2tags = []int{0, 1, 2}
+	if fd.v2 {
+		switch uniform(rt, 3, "v2-tags") {
+		case 1:
+			fd.v2tags = slices.DeleteFunc(fd.v2tags, func(int) bool { return rapid.Bool().Draw(rt, "v2-tag dropped") })
+		case 2:
+			fd.v2tags = nil
+		}
+	}
 
 	start := policymodel.Worlds().Draw(rt, "start")
 	if !run.slice.Holds(policymodel.Scenario{Start: start}) {
@@ -4112,6 +4126,10 @@ func (fd *frontDoor) api(method, path string, body, out any) error {
 			// The v1 expire logs the node out whatever its key switch
 			// held; the v2 one only writes the time, as on Tailscale, so
 			// the switch is turned on first.
+			if kind == "tags" {
+				return fd.v2Tags(method, path, body, p2, b2, out)
+			}
+
 			if kind == "expired" {
 				err := fd.api2("key expiry on", http.MethodPost, strings.TrimSuffix(p2, "/expire")+"/key",
 					map[string]any{"keyExpiryDisabled": false}, "", false, nil)
@@ -4206,9 +4224,30 @@ func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
 // the property translates.
 var fdV2Scopes = []string{"devices:core", "devices:routes", "policy_file"}
 
-// fdV2Tags are the client's tags: the policy's own three, so the v2 tag
-// write's grant check — which no v1 write has — is always satisfied.
-var fdV2Tags = []string{"tag:a", "tag:b", "tag:c"}
+// v2Owns reports whether the case's v2 client may put tag t on a device
+// or take it off: it holds t, or holds a tag t's owners name, one step and
+// no further (docs/ref/api.md; probe-V Y3f).
+func (fd *frontDoor) v2Owns(t int) bool {
+	return slices.Contains(fd.v2tags, t) || slices.ContainsFunc(fd.w.Policy.TagOwners[t], func(s policymodel.Sel) bool {
+		return s.Kind == policymodel.SelTag && slices.Contains(fd.v2tags, s.I)
+	})
+}
+
+// v2TagsRefused is the refusal a v2 tag write of tags onto id meets from
+// the case's client, "" when it is let through: it must own every tag the
+// device holds, then every tag asked (probe-V Y3a-Y3e).
+func (fd *frontDoor) v2TagsRefused(id types.NodeID, tags []int) string {
+	n, _ := fd.w.Topology.Node(id)
+
+	switch {
+	case slices.ContainsFunc(n.Tags, func(t int) bool { return !fd.v2Owns(t) }):
+		return "cannot remove current tags: "
+	case slices.ContainsFunc(tags, func(t int) bool { return !fd.v2Owns(t) }):
+		return "requested tags "
+	}
+
+	return ""
+}
 
 // translate2 is the v2 form of one of the property's admin writes, with
 // the reach tally of its kind. ok reports that the write has a v2 form
@@ -4286,6 +4325,44 @@ func (fd *frontDoor) translate2(method, path string, body any) (string, string, 
 	return "", "", "", nil, "", false, false
 }
 
+// v2Tags writes a device's tags through the v2 form, held to the refusal
+// the client's tags give; a refused write is then made with the admin's
+// key, as an admin whose token cannot would.
+func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out any) error {
+	rest, _ := strings.CutPrefix(path, "/api/v1/node/")
+	sid, _, _ := strings.Cut(rest, "/")
+	id, _ := strconv.ParseUint(sid, 10, 64)
+
+	names := body.(map[string]any)["tags"].([]string) //nolint:forcetypeassert // tagNames made it
+	tags := make([]int, 0, len(names))
+
+	for _, name := range names {
+		tags = append(tags, slices.Index(policymodel.Tags, name))
+	}
+
+	want := fd.v2TagsRefused(types.NodeID(id), tags)
+
+	err := fd.api2("tags", http.MethodPost, p2, b2, "", false, out)
+
+	switch {
+	case want == "":
+		return err
+	case err == nil:
+		fd.t.Fatalf("v2 tags %v onto n%d by a client holding %v: let through, want the refusal %q", tagNames(tags), id, tagNames(fd.v2tags), want)
+	case !refused(err) || err.(*fdRefusalError).status != http.StatusBadRequest || !strings.Contains(string(err.(*fdRefusalError).msg), `"message":"`+want): //nolint:errorlint,forcetypeassert // refused checked it
+		fd.t.Fatalf("v2 tags %v onto n%d by a client holding %v: %v, want a 400 %q", tagNames(tags), id, tagNames(fd.v2tags), err, want)
+	}
+
+	fd.run.tally.step("v2 write: tags (refused: the client's tags)")
+
+	v2 := fd.v2
+	fd.v2 = false
+
+	defer func() { fd.v2 = v2 }()
+
+	return fd.api(method, path, body, out)
+}
+
 // api2 is [frontDoor.api] for the v2 form of a write: the case's OAuth
 // token, the content type the translated write needs.
 func (fd *frontDoor) api2(kind, method, path string, body any, ctype string, raw bool, out any) error {
@@ -4357,7 +4434,7 @@ func (fd *frontDoor) v2Token() string {
 		return fd.v2token
 	}
 
-	secret, _, err := fd.srv.State().CreateOAuthClient(fdV2Scopes, fdV2Tags, "front door", nil)
+	secret, _, err := fd.srv.State().CreateOAuthClient(fdV2Scopes, tagNames(fd.v2tags), "front door", nil)
 	if err != nil {
 		fd.t.Fatalf("minting the v2 OAuth client: %v", err)
 	}
