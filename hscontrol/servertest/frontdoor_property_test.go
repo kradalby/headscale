@@ -401,55 +401,54 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	fd.begin(start)
 	fd.settle("the start")
 
-	steps := rapid.IntRange(0, run.steps).Draw(rt, "steps")
+	weights := drawStepSwarm(rt)
+	steps := uniform(rt, run.steps+1, "steps")
 
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
 		fd.at = at
 
-		kind := rapid.IntRange(0, 34).Draw(rt, "kind")
-
-		switch {
-		case kind < 6:
+		switch drawStep(rt, weights) {
+		case stepWorld:
 			fd.model()
 			fd.world(at, policymodel.Steps(fd.w).Draw(rt, "edits"))
-		case kind < 9:
+		case stepBurst:
 			fd.burst(at, rapid.IntRange(2, 4).Draw(rt, "burst"))
-		case kind < 11:
+		case stepFlap:
 			fd.weather(at, stepFlap)
-		case kind < 12:
+		case stepRestartPoll:
 			fd.weather(at, stepRestartPoll)
-		case kind < 13:
+		case stepClientRestart:
 			fd.weather(at, stepClientRestart)
-		case kind < 14:
+		case stepEndpoints:
 			fd.weather(at, stepEndpoints)
-		case kind < 15:
+		case stepRename:
 			fd.rename(at)
-		case kind < 16:
+		case stepLogout:
 			fd.logout(at)
-		case kind < 17:
+		case stepRelogin:
 			fd.relogin(at)
-		case kind < 19:
+		case stepServerRestart:
 			fd.restart(at)
-		case kind < 23:
+		case stepOwnership:
 			fd.ownership(at)
-		case kind < 26:
+		case stepIdentity:
 			fd.identity(at)
-		case kind < 28:
+		case stepRace:
 			fd.race(at)
-		case kind == 28:
+		case stepClock:
 			fd.clockStep(at)
-		case kind == 29:
+		case stepRecords:
 			fd.recordsStep(at)
-		case kind == 30:
+		case stepSecond:
 			fd.sessionsStep(at)
-		case kind == 31:
+		case stepSSHCheck:
 			fd.sshCheckStep(at)
-		case kind == 32:
+		case stepOIDC:
 			fd.oidcStep(at)
-		case kind == 33:
+		case stepEnd:
 			fd.endStep(at)
-		case kind == 34:
+		case stepPass:
 			fd.passStep()
 		}
 
@@ -477,6 +476,74 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.v2Renew("the v2 renewal")
 		fd.settle("the v2 renewal")
 	}
+}
+
+// fdStepWeights is how often a case draws each step as usual. A step
+// that needs a node in some state (logged out, raced, sessionless) or a
+// rule the policy rarely holds (an SSH check) weighs more than its share
+// of the alphabet, so a case meets that state at all.
+var fdStepWeights = [numSteps]int{
+	stepWorld: 8, stepBurst: 3, stepFlap: 2, stepRestartPoll: 1, stepClientRestart: 1, stepEndpoints: 1,
+	stepRename: 1, stepLogout: 3, stepRelogin: 2, stepServerRestart: 2, stepOwnership: 4, stepIdentity: 3,
+	stepRace: 4, stepClock: 1, stepRecords: 1, stepSecond: 1, stepSSHCheck: 2, stepOIDC: 1, stepEnd: 2, stepPass: 1,
+}
+
+// drawStepSwarm weighs one case's steps (swarm testing): each as usual,
+// often or rarely. A flat draw meets two rare steps on one node once in
+// thousands of cases; a case leaning on both meets them in a few dozen,
+// and the cases leaning elsewhere leave room for the rest. Usual when
+// shrunk.
+func drawStepSwarm(t *rapid.T) [numSteps]int {
+	var w [numSteps]int
+
+	for k, base := range fdStepWeights {
+		switch rapid.IntRange(0, 2).Draw(t, "step-swarm") {
+		case 0:
+			w[k] = 3 * base
+		case 1:
+			w[k] = 12 * base
+		default:
+			w[k] = base
+		}
+	}
+
+	return w
+}
+
+// drawStep draws a step kind by the case's weights.
+func drawStep(t *rapid.T, w [numSteps]int) int {
+	total := 0
+	for _, x := range w {
+		total += x
+	}
+
+	v := uniform(t, total, "kind")
+
+	for k, x := range w {
+		if v < x {
+			return k
+		}
+
+		v -= x
+	}
+
+	panic("unreachable")
+}
+
+// uniform draws from [0, n) evenly, 0 when shrunk. Rapid's integers lean
+// to short bit lengths, so a plain range draw weighs a choice by its place
+// in a list, the first ones several times the rest.
+func uniform(t *rapid.T, n int, label string) int {
+	v := 0
+
+	for range 16 {
+		v <<= 1
+		if rapid.Bool().Draw(t, label) {
+			v |= 1
+		}
+	}
+
+	return v % n
 }
 
 // serverOptions builds the server a case runs: the options drawn, and
@@ -1462,7 +1529,24 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		fd.apply(policymodel.Announce{ID: id, Routes: want.Announced})
 	}
 
-	if want.Expired {
+	switch {
+	case want.Expired && want.Offline && !nd.Ephemeral && rapid.Bool().Draw(fd.t, "logged-out"):
+		// Its own client's logout expired it, which leaves the client
+		// holding no node key: what a client report or connect of it
+		// then meets.
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
+
+		err := tc.LogoutAndDisconnect(ctx)
+		if err != nil {
+			fd.t.Fatalf("%s: n%d logs out: %v", at, id, err)
+		}
+
+		nd.loggedOut = true
+
+		fd.made("Join", "then its client logged out")
+		fd.apply(policymodel.SetExpired{ID: id, Expired: true})
+	case want.Expired:
 		fd.mustAPI(at, http.MethodPost, fmt.Sprintf("/api/v1/node/%d/expire", id), map[string]any{}, nil)
 		fd.apply(policymodel.SetExpired{ID: id, Expired: true})
 	}
@@ -2254,7 +2338,7 @@ func (fd *frontDoor) sshCheckStep(at string) {
 
 	covered, uncovered := fd.checkPairs(rules)
 
-	kind := rapid.IntRange(0, 2).Draw(fd.t, "ssh-check")
+	kind := uniform(fd.t, 3, "ssh-check")
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -2962,7 +3046,7 @@ var ownNames = [numOwn]string{"claim back by login", "login with its key", "logi
 // user's node or keeps a tagged node tagged, renewing an expired key; a
 // user's own key dies with the user, and a login with it is refused.
 func (fd *frontDoor) ownership(at string) {
-	kind := rapid.IntRange(0, numOwn-1).Draw(fd.t, "ownership")
+	kind := uniform(fd.t, numOwn, "ownership")
 
 	var done bool
 
@@ -3253,13 +3337,31 @@ func (fd *frontDoor) makeTagOwner(at string) {
 	o := can[rapid.IntRange(0, len(can)-1).Draw(fd.t, "tag-owner")]
 	by := policymodel.Sel{Kind: policymodel.SelUser, I: o.ref}
 
-	for _, t := range o.n.Tags {
+	// Owning another tag, the user's login moves the node to it rather
+	// than keeping it where it is.
+	tags, what := o.n.Tags, "a login's user made an owner of a tagged node's tags"
+
+	if rapid.Bool().Draw(fd.t, "owner-of-another") {
+		var other []int
+
+		for t := range policymodel.Tags {
+			if !slices.Contains(o.n.Tags, t) {
+				other = append(other, t)
+			}
+		}
+
+		if len(other) > 0 {
+			tags, what = other[rapid.IntRange(0, len(other)-1).Draw(fd.t, "other-tag"):][:1], "a login's user made an owner of a tag its tagged node lacks"
+		}
+	}
+
+	for _, t := range tags {
 		if owners := fd.w.Policy.TagOwners[t]; !slices.Contains(owners, by) {
 			fd.edit(at, policymodel.SetTagOwners{Tag: t, Owners: append(slices.Clone(owners), by), Defined: true}, nil)
 		}
 	}
 
-	fd.made("policy", "a login's user made an owner of a tagged node's tags")
+	fd.made("policy", what)
 }
 
 // makeRenewable leaves the world holding a node an interactive login can
@@ -3408,9 +3510,13 @@ func (fd *frontDoor) reauthTags(at string) bool {
 	// renews a tagged node's key while it stays tagged.
 	if same := slices.DeleteFunc(slices.Clone(pool), func(a tagAsk) bool { return !a.n.Tagged() || !slices.Equal(a.n.Tags, a.tags) }); len(same) > 0 && (renewal || rapid.Bool().Draw(fd.t, "keep-tags")) {
 		pool = same
+	} else if moved := slices.DeleteFunc(slices.Clone(pool), func(a tagAsk) bool { return !a.n.Tagged() || slices.Equal(a.n.Tags, a.tags) }); len(moved) > 0 && rapid.Bool().Draw(fd.t, "move-tags") {
+		// Then one asking for other tags: a tagged node moved at a login,
+		// which the user's nodes asking for tags would otherwise crowd out.
+		pool = moved
 	}
 
-	a := pool[rapid.IntRange(0, len(pool)-1).Draw(fd.t, "tags-login")]
+	a := pool[uniform(fd.t, len(pool), "tags-login")]
 	n, nd := a.n, fd.nodes[a.n.ID]
 
 	if !refuse && n.Tagged() && !n.Expired && (renewal || rapid.Bool().Draw(fd.t, "expire-first")) {
