@@ -322,10 +322,10 @@ func (s *Schedule) idle() int {
 }
 
 // outsideWait reports whether status is a wait goroutines outside any
-// bubble sit in: on a channel, I/O or the clock, never on a lock or the
-// collector.
+// bubble sit in: on a channel, I/O, a syscall (the signal loop, the CPU
+// profiler's writer) or the clock, never on a lock or the collector.
 func outsideWait(status string) bool {
-	for _, w := range []string{"chan ", "select", "IO wait", "sleep", "sync.Cond.Wait", "sync.WaitGroup.Wait", "finalizer wait"} {
+	for _, w := range []string{"chan ", "select", "syscall", "IO wait", "sleep", "sync.Cond.Wait", "sync.WaitGroup.Wait", "finalizer wait"} {
 		if strings.HasPrefix(status, w) {
 			return true
 		}
