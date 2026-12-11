@@ -420,6 +420,13 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	fd.settle("the start")
 
 	weights := drawStepSwarm(rt)
+
+	// A short clock's case is where the collector acts: it leans on the
+	// steps that change a node's lifetime (claims, logins with a key).
+	if fd.clock {
+		weights[stepOwnership] *= 3
+	}
+
 	steps := uniform(rt, run.steps+1, "steps")
 
 	for i := range steps {
@@ -1399,6 +1406,14 @@ func (fd *frontDoor) joinKind(n policymodel.Node, owner policymodel.User, users 
 		kinds = []int{joinKey, joinEphemeral}
 		if fd.loginUser(owner) {
 			kinds = append(kinds, joinLogin)
+		}
+	}
+
+	// A short clock's case is where the collector acts: ephemeral nodes
+	// weigh as much as all other joins together.
+	if fd.clock {
+		for range len(kinds) - 1 {
+			kinds = append(kinds, joinEphemeral)
 		}
 	}
 

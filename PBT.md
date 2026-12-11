@@ -95,9 +95,9 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - inactivity timeout counts from session end; docs say offline, grace later; base too | collector oracle bounds from session end | decision
 - collector armed at half the timeout on session end survives a deep run | reach: an ephemeral node left sessionless before a pass is rare | weight lifecycle draws
 - collector that never deletes survives | closed: `mustCollect` fails a sessionless ephemeral node stored past its last arm (session end, stream, register exchange, restart) plus grace and timeout | done
-- plant: collector deletes a node made permanent (IsEphemeral rechecks dropped) | reach: a re-login polls at once and cancels the timer; a login now may leave before its first poll, caught in 3 of 5 seeds by 1500 checks (claim of a node an ephemeral key registered, short clock) | weight key claims in short-clock cases
+- plant: collector deletes a node made permanent (IsEphemeral rechecks dropped) | closed: a login may leave before its first poll; short-clock cases weigh ephemeral joins and ownership steps; caught in 5 of 5 seeds by 457 checks | done
 - restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
-- plant: restart arms online ephemeral nodes only survives the PR budget (caught at 214–350 checks) | reach: a short-clock case ending an ephemeral node's session, then a restart inside the timeout, is rare | weight lifecycle draws
+- plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
 - restart shows an offline peer's last contact, not its disconnect time (OfflineSince unpersisted), base too | found: front-door restart + ledger, long cases | fix needs a column
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
