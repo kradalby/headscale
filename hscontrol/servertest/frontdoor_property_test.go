@@ -1247,7 +1247,7 @@ func (fd *frontDoor) oidcStep(at string) {
 		fd.run.tally.steps[stepNames[stepOIDC]+": a changed e-mail"]++
 
 		node, _ := fd.w.Topology.Node(n)
-		fd.login(at, n, u, node)
+		fd.apply(policymodel.SetOnline{ID: n, Online: fd.login(at, n, u, node)})
 		// The changed e-mail can bring the owner under an auto-approver.
 		fd.autoApprove(n)
 
@@ -1770,10 +1770,10 @@ func (fd *frontDoor) untag(at string, e policymodel.Retag) {
 	}
 
 	n, _ := fd.w.Topology.Node(e.ID)
-	fd.login(at, e.ID, u, n)
+	polls := fd.login(at, e.ID, u, n)
 	fd.made("Login", "interactive login")
 	fd.apply(e)
-	fd.apply(policymodel.SetOnline{ID: e.ID, Online: true})
+	fd.apply(policymodel.SetOnline{ID: e.ID, Online: polls})
 }
 
 // autoApprove has the model run auto-approval on id, as the server does
@@ -1793,14 +1793,16 @@ func (fd *frontDoor) autoApprove(id types.NodeID) {
 // that renews a user's node keeps how it registered. One that takes a
 // tagged node back registers it as the login does and drops its key, and
 // the device the user claimed is no longer ephemeral (processReauthTags),
-// so the collector cannot delete it at its next disconnect.
-func (fd *frontDoor) login(at string, id types.NodeID, u policymodel.User, n policymodel.Node) {
+// so the collector cannot delete it, not even by a timer its last
+// disconnect armed. It reports whether the client polls ([frontDoor.away]).
+func (fd *frontDoor) login(at string, id types.NodeID, u policymodel.User, n policymodel.Node) bool {
 	nd := fd.nodes[id]
+	polls := !fd.away(n)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	err := nd.tc.Login(ctx, nd.tc.Persist(), "", controlclient.LoginInteractive, fd.hostinfo(n, true), fd.loginApprover(u))
+	err := nd.tc.login(ctx, nd.tc.Persist(), "", controlclient.LoginInteractive, fd.hostinfo(n, true), fd.loginApprover(u), polls)
 	if err != nil {
 		fd.t.Fatalf("%s: n%d logs in as u%d: %v", at, id, u.ID, err)
 	}
@@ -1810,13 +1812,51 @@ func (fd *frontDoor) login(at string, id types.NodeID, u policymodel.User, n pol
 	nd.loggedOut = false
 
 	if !n.Tagged() {
-		return
+		return polls
 	}
 
 	nd.Method, nd.Key, nd.KeyUser, nd.reusable, nd.Tagged, nd.Ephemeral = util.RegisterMethodCLI, "", 0, false, false, false
 	if u.OIDC() {
 		nd.Method = util.RegisterMethodOIDC
 	}
+
+	return polls
+}
+
+// away draws whether a node's client, once logged in, is gone before its
+// first poll, as a daemon stopped right after `tailscale up`: no session
+// cancels a deletion timer its node's last disconnect or registration
+// armed. An online node goes offline by it only where the case waits out
+// the reconnect grace, as [frontDoor.setOnline] has it; only in a bubble,
+// whose quiet waits out the session's end.
+func (fd *frontDoor) away(n policymodel.Node) bool {
+	if fd.sched == nil || !n.Offline && !fd.patient && !fd.expired(n) {
+		return false
+	}
+
+	return rapid.IntRange(0, 2).Draw(fd.t, "gone-before-poll") == 2
+}
+
+// keyLoginAway logs n in again with its key as [frontDoor.keyLogin] does,
+// or, gone before its first poll ([frontDoor.away]), without its session:
+// edits, from [frontDoor.keyLoginEdits], then take n offline.
+func (fd *frontDoor) keyLoginAway(n policymodel.Node, edits []policymodel.Edit) ([]policymodel.Edit, error) {
+	if !fd.away(n) {
+		return edits, fd.keyLogin(n, fd.nodes[n.ID].Key)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	tc := fd.nodes[n.ID].tc
+	err := tc.login(ctx, tc.Persist(), fd.nodes[n.ID].Key, controlclient.LoginInteractive, fd.hostinfo(n, true), nil, false)
+
+	edits = slices.DeleteFunc(edits, func(e policymodel.Edit) bool {
+		_, online := e.(policymodel.SetOnline)
+		return online
+	})
+
+	return append(edits, policymodel.SetOnline{ID: n.ID, Online: false}), err
 }
 
 // pick draws one of the nodes ok accepts, in ID order; false when none.
@@ -2875,9 +2915,10 @@ func (fd *frontDoor) relogin(at string) {
 
 	if nd.Key == "" || !nd.reusable {
 		u, _ := fd.w.Topology.User(n.User)
-		fd.login(at, n.ID, u, n)
+		polls := fd.login(at, n.ID, u, n)
 		fd.apply(policymodel.SetExpired{ID: n.ID, Expired: false})
-		fd.apply(policymodel.SetOnline{ID: n.ID, Online: true})
+		fd.apply(policymodel.SetOnline{ID: n.ID, Online: polls})
+
 		fd.autoApprove(n.ID)
 
 		return
@@ -2895,9 +2936,7 @@ func (fd *frontDoor) relogin(at string) {
 		return
 	}
 
-	edits := fd.keyLoginEdits(n)
-
-	err := fd.keyLogin(n, nd.Key)
+	edits, err := fd.keyLoginAway(n, fd.keyLoginEdits(n))
 	if err != nil {
 		fd.t.Fatalf("%s: n%d logs in again with its key: %v", at, n.ID, err)
 	}
@@ -3141,9 +3180,7 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 		return true
 	}
 
-	edits := fd.keyLoginEdits(n)
-
-	err := fd.keyLogin(n, fd.nodes[n.ID].Key)
+	edits, err := fd.keyLoginAway(n, fd.keyLoginEdits(n))
 	if err != nil {
 		fd.t.Fatalf("%s: n%d logs in again with its key: %v", at, n.ID, err)
 	}
