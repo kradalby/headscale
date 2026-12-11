@@ -559,15 +559,17 @@ func fatalf(rt rapid.TB, format string, args ...any) {
 // serverMaxPage is v0's largest pageSize (docs/ref/api/headscale-v0.yaml).
 const serverMaxPage = 1000
 
-// drawPageSize draws the page size of a walk: a quarter the CLI's own
-// (cliPages), which operators always walk with, a quarter at v0's largest,
+// drawPageSize draws the page size of a walk: a tenth the CLI's own
+// (cliPages), which operators always walk with, a tenth at v0's largest,
 // the rest from 1 to rows, so walks still cross pages.
 func drawPageSize(rt *rapid.T, rows int) int {
+	small := rapid.IntRange(1, rows)
+	largest := rapid.SampledFrom([]int{serverMaxPage - 1, serverMaxPage})
+
 	return rapid.OneOf(
 		rapid.Just(cliPages),
-		rapid.IntRange(1, rows),
-		rapid.IntRange(1, rows),
-		rapid.SampledFrom([]int{serverMaxPage - 1, serverMaxPage}),
+		small, small, small, small, small, small, small, small,
+		largest,
 	).Draw(rt, "page size")
 }
 
