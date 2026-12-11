@@ -424,9 +424,11 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	weights := drawStepSwarm(rt)
 
 	// A short clock's case is where the collector acts: it leans on the
-	// steps that change a node's lifetime (claims, logins with a key).
+	// steps that change a node's lifetime (claims, logins with a key) and
+	// that end its sessions.
 	if fd.clock {
 		weights[stepOwnership] *= 3
+		weights[stepEnd] *= 3
 	}
 
 	steps := uniform(rt, run.steps+1, "steps")
@@ -1923,7 +1925,38 @@ func (fd *frontDoor) endStep(at string) {
 	}
 
 	fd.run.tally.steps[stepNames[stepEnd]]++
+	fd.flapBeforeEnd(at, n)
 	fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: false})
+}
+
+// flapBeforeEnd drops n's session once or twice before it ends for good,
+// as a failing network does: each time the client is back inside the
+// reconnect grace, so n never goes offline, and its session lives on a
+// drawn while. The old session's end arms the collector's timer under the
+// new one; the end for good must re-arm it. On the bubble's clock, for a
+// live key with no deadline that could fall while the client is away.
+func (fd *frontDoor) flapBeforeEnd(at string, n policymodel.Node) {
+	if fd.sched == nil || n.Expired || !n.Deadline.IsZero() {
+		return
+	}
+
+	nd := fd.nodes[n.ID]
+
+	for range rapid.IntRange(0, 2).Draw(fd.t, "flaps-before-end") {
+		fd.run.tally.steps[stepNames[stepEnd]+": a flap first"]++
+
+		// Off the grace's one-second ticks, as weather has it.
+		away := rapid.IntRange(1, int(fdGrace/time.Second)-1).Draw(fd.t, "flap-away")
+
+		nd.tc.Disconnect(fd.tb)
+		time.Sleep(time.Duration(away)*time.Second - time.Second/2) //nolint:forbidigo // the bubble's clock
+		fd.connect(at, n.ID)
+
+		for range rapid.IntRange(0, int(fdClock/time.Second)/2).Draw(fd.t, "flap-stay") {
+			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+			fd.model()
+		}
+	}
 }
 
 // weather moves a polling client's session as networks and tailscaled
