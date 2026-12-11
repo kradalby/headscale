@@ -1675,11 +1675,14 @@ func (r *failureLog) FailNow()                          { r.failed = true }
 func (r *failureLog) Fail()                             { r.failed = true }
 func (r *failureLog) Failed() bool                      { return r.failed }
 
-// defectReachFloor is the least drawn defects a coverage sample of 1000
-// may hold: the draw is uniform over every defect, and a floor near a
-// quarter of the mean catches a draw that stops reaching a defect, not
-// noise.
-const defectReachFloor = 12
+// defectReachFloor is the least times a coverage sample of defectSamples
+// may draw a defect: the draw is uniform, so the floor is a quarter of the mean
+// and follows the number of defects; it catches a draw that stops
+// reaching a defect, not noise.
+const (
+	defectSamples    = 1000
+	defectReachFloor = defectSamples / numDefects / 4
+)
 
 // TestInvalidPoliciesDrawEveryDefect holds the invalid-policy draw to
 // reaching every defect: a defect it stops reaching would leave the
@@ -1688,10 +1691,8 @@ const defectReachFloor = 12
 func TestInvalidPoliciesDrawEveryDefect(t *testing.T) {
 	t.Parallel()
 
-	const samples = 1000
-
 	drawn := make([]int, numDefects)
-	for i := range samples {
+	for i := range defectSamples {
 		drawn[InvalidPolicies().Example(i).Defect]++
 	}
 
@@ -1701,7 +1702,7 @@ func TestInvalidPoliciesDrawEveryDefect(t *testing.T) {
 				"%s drawn in %d of %d samples, floor %d",
 				Defect(d),
 				drawn[d],
-				samples,
+				defectSamples,
 				defectReachFloor,
 			)
 		}
