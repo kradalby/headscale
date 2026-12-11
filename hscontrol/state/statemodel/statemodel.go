@@ -38,7 +38,8 @@ type Joined struct {
 // Stored holds what l's State stored to the model l was driven to: every
 // node equals the model's on what the model holds and on how it joined,
 // the users equal the model's, and every database row equals its node in
-// memory. It says how they differ, or "".
+// memory, and the check period the State resolves for an SSH check is
+// the policy's. It says how they differ, or "".
 func Stored(l Level) string {
 	s, w := l.State(), l.Model()
 	snap := s.Snapshot()
@@ -108,6 +109,10 @@ func Stored(l Level) string {
 				d,
 			)
 		}
+	}
+
+	if d := policymodel.RefOf(w).JudgeCheckParams(s.SSHCheckParams); d != "" {
+		return "SSH check: " + d
 	}
 
 	return ""

@@ -1,7 +1,6 @@
 package policymodel
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -357,7 +356,6 @@ type Held struct {
 	// the whole of it where a contested clause decided, else every node's
 	// addresses.
 	world, known string
-	sshKnown     map[netip.Addr]bool
 }
 
 // At is the reference for m.
@@ -943,11 +941,11 @@ const (
 
 func (a sshAction) String() string { return [...]string{"deny", "accept", "check"}[a] }
 
-// ssh compares decisions, including those for sources that SSH alone doesn't make peers.
+// ssh holds the SSH rules nm carries to the reference (Ref.JudgeSSHRules)
+// for sources spread across the nodes. The hold URL is judged by its path:
+// the server's URL is the level's.
 func (h *Held) ssh(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
-	w := h.m.World
-
-	dst, ok := w.Topology.Node(id)
+	dst, ok := h.plain.node(id)
 	if !ok {
 		return ""
 	}
@@ -957,182 +955,27 @@ func (h *Held) ssh(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 		rules = nm.SSHPolicy.Rules
 	}
 
-	if len(w.Policy.SSH) == 0 && len(rules) == 0 {
+	if len(h.plain.ssh) == 0 && len(rules) == 0 {
 		return ""
 	}
 
-	now := time.Now()
+	var j SSHJudged
 
-	for _, source := range h.sshSources(rules) {
-		src, addr := source.node, source.addr
-		user, _ := w.Topology.User(src.User)
+	msg := h.plain.judgeRules(
+		"",
+		dst,
+		rules,
+		sampleNodes(h.plain.nodes, 8),
+		h.plain.sshLogins(),
+		&j,
+	)
+	h.j.SSHDecisions += j.Probes
 
-		userLogin := cmp.Or(user.Email, user.Name, user.Provider)
-		if src.Tagged() {
-			userLogin = types.TaggedDevices.Name
-		}
-
-		for _, login := range []string{"root", "alice", "headscale-ssh-probe"} {
-			want, possible := h.sshIntent(src, dst, login)
-			if want != possible {
-				continue
-			}
-
-			h.j.SSHDecisions++
-
-			got, local, _ := sshWireDecision(rules, now, src.ID, addr, userLogin, login)
-			if got != want || (got != sshDeny && local != login) {
-				return fmt.Sprintf(
-					"SSH decision from %s for %q: got %s as %q, want %s",
-					addr,
-					login,
-					got,
-					local,
-					want,
-				)
-			}
-		}
+	if msg != "" {
+		return "SSH decision: " + msg
 	}
 
 	return ""
-}
-
-type sshSource struct {
-	node Node
-	addr netip.Addr
-}
-
-// sshSources samples large worlds across IDs and reserves probes for stale principals.
-func (h *Held) sshSources(rules []*tailcfg.SSHRule) []sshSource {
-	const maxSources = 8
-
-	nodes := h.m.World.Topology.Nodes
-	if h.sshKnown == nil {
-		h.sshKnown = make(map[netip.Addr]bool, len(nodes))
-
-		for _, src := range nodes {
-			for _, addr := range src.Addrs() {
-				h.sshKnown[addr] = true
-			}
-		}
-	}
-
-	var sources []sshSource
-
-	count := min(len(nodes), maxSources)
-	for i := range count {
-		src := nodes[i*(len(nodes)-1)/max(1, count-1)]
-		for _, addr := range src.Addrs() {
-			sources = append(sources, sshSource{src, addr})
-		}
-	}
-
-	stale := make(map[netip.Addr]bool)
-
-	for _, rule := range rules {
-		if rule == nil {
-			continue
-		}
-
-		for _, p := range rule.Principals {
-			if p == nil {
-				continue
-			}
-
-			addr, err := netip.ParseAddr(p.NodeIP)
-			if err != nil || h.sshKnown[addr] || stale[addr] {
-				continue
-			}
-
-			sources = append(sources, sshSource{addr: addr})
-			stale[addr] = true
-
-			if len(stale) == maxSources {
-				return sources
-			}
-		}
-	}
-
-	return sources
-}
-
-// sshIntent bounds the decision when an unsupported selector or login might
-// overlap this probe. A possible check can shadow an explicit accept.
-func (h *Held) sshIntent(src, dst Node, login string) (sshAction, sshAction) {
-	if src.ID == 0 {
-		return sshDeny, sshDeny
-	}
-
-	var certain, possible sshAction
-
-	for _, r := range h.m.World.Policy.SSH {
-		srcMatch, srcPossible := h.sshSelectors(r.Src, src, Node{})
-		if !srcPossible {
-			continue
-		}
-
-		dstMatch, dstPossible := h.sshSelectors(r.Dst, dst, src)
-
-		action := sshAccept
-		if r.Check {
-			action = sshCheck
-		}
-
-		var explicit, nonroot, localpart bool
-
-		for _, u := range r.Users {
-			switch name := SSHUsers[u]; {
-			case name == login:
-				explicit = true
-			case name == "autogroup:nonroot":
-				nonroot = login != "root"
-			case strings.HasPrefix(name, "localpart:"):
-				localpart = true
-			}
-		}
-
-		if srcMatch && dstMatch && explicit {
-			certain = max(certain, action)
-		}
-
-		// Localpart rules can also grant self access outside their destinations.
-		if (dstPossible && (explicit || nonroot || localpart)) ||
-			(localpart && (sshSameOwner(src, dst) || src.ID == dst.ID)) {
-			possible = max(possible, action)
-		}
-	}
-
-	return certain, possible
-}
-
-func sshSameOwner(a, b Node) bool {
-	return a.User != 0 && a.User == b.User && !a.Tagged() && !b.Tagged()
-}
-
-func (h *Held) sshSelectors(sels []Sel, n, src Node) (bool, bool) {
-	hasAddress := n.V4.IsValid() || n.V6.IsValid()
-
-	var certain, possible bool
-
-	for _, sel := range sels {
-		switch sel.Kind {
-		case SelSelf:
-			certain = certain || sshSameOwner(src, n)
-		case SelUser:
-			certain = certain ||
-				(hasAddress && !n.Tagged() && slices.Contains(h.plain.usersOf(sel.String()), n.User))
-		case SelTag:
-			certain = certain || (hasAddress && slices.Contains(n.Tags, sel.I))
-		case SelGroup, SelMember:
-			possible = possible || (hasAddress && !n.Tagged())
-		case SelTagged:
-			possible = possible || (hasAddress && n.Tagged())
-		case SelAll, SelHost, SelPrefix, SelInternet, SelDangerAll:
-			possible = possible || hasAddress
-		}
-	}
-
-	return certain, certain || possible
 }
 
 // sshWireDecision reads first-match wire rules for a probe with a local
