@@ -5385,6 +5385,33 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 		}
 	}
 
+	// The race's orders: a write drawn second that led and won, and a
+	// login with the node's key raced to an end, its rarest racer.
+	var led, keyed int
+
+	for k, n := range t.steps {
+		if !strings.HasPrefix(k, stepNames[stepRace]+": ") ||
+			!strings.HasSuffix(k, " first") {
+			continue
+		}
+
+		if strings.HasSuffix(k, "(b) first") {
+			led += n
+		}
+
+		if strings.Contains(k, "a login with its key") {
+			keyed += n
+		}
+	}
+
+	if led == 0 {
+		tb.Errorf("no race was won by the write drawn second")
+	}
+
+	if keyed == 0 {
+		tb.Errorf("no race ran a login with its key to an end")
+	}
+
 	// Every kind of write the v2 translation routes must have gone
 	// through it somewhere in a deep run.
 	for _, kind := range []string{
