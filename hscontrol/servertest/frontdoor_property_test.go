@@ -1083,6 +1083,7 @@ func nodeOf(e policymodel.Edit) types.NodeID {
 func (fd *frontDoor) apply(e policymodel.Edit) {
 	fd.model()
 	fd.setWorld(fd.w.Apply(e))
+	fd.sshExpiring(e)
 }
 
 // setWorld moves the model to w, noting who it has online for the ledger.
@@ -2657,8 +2658,9 @@ func (fd *frontDoor) checkPairs(
 // needs a policy the tokens of which are unambiguous, and for a user's
 // destination a reference naming the user alone. A literal login is
 // only allowed within one user, so a user's rule stays on that user's
-// both sides; a tagged destination takes one user's source or every
-// member's. The rule's check period is drawn as written.
+// both sides; a tagged destination takes every member's source, so a
+// source's move to another user stays checked, or one user's. The
+// rule's check period is drawn as written.
 func (fd *frontDoor) makeCheckPair(dst policymodel.Node) bool {
 	v := policymodel.NewView(fd.w)
 
@@ -2673,7 +2675,7 @@ func (fd *frontDoor) makeCheckPair(dst policymodel.Node) bool {
 		src = policymodel.Sel{Kind: policymodel.SelMember}
 
 		if users := fd.w.Topology.Users; len(users) > 0 &&
-			uniform(fd.t, 2, "check-src-member") == 0 {
+			uniform(fd.t, 8, "check-src-member") == 0 {
 			u := users[uniform(fd.t, len(users), "check-src-user")]
 			if ref := soloRef(v, u); ref >= 0 {
 				src = policymodel.Sel{Kind: policymodel.SelUser, I: ref}
@@ -2697,13 +2699,32 @@ func (fd *frontDoor) makeCheckPair(dst policymodel.Node) bool {
 		Src:    []policymodel.Sel{src},
 		Dst:    []policymodel.Sel{to},
 		Users:  []int{0}, // root
-		Period: uniform(fd.t, len(policymodel.CheckPeriods), "check-period"),
+		Period: fd.checkPeriod(),
 	})
 
 	fd.setPolicy(p)
 	fd.made("policy", "a check rule for the ssh step")
 
 	return true
+}
+
+// checkPeriod draws a check rule's period, on the bubble's clock mostly
+// one a recheck can wait out.
+func (fd *frontDoor) checkPeriod() int {
+	var short []int
+
+	for i, p := range policymodel.CheckPeriods {
+		d, err := time.ParseDuration(p)
+		if err == nil && d > 0 && d <= fdSSHWait {
+			short = append(short, i)
+		}
+	}
+
+	if fd.sched != nil && uniform(fd.t, 4, "short-period") != 0 {
+		return short[uniform(fd.t, len(short), "check-period")]
+	}
+
+	return uniform(fd.t, len(policymodel.CheckPeriods), "check-period")
 }
 
 // soloRef is a user reference naming u alone, or -1.
@@ -2733,10 +2754,19 @@ func (fd *frontDoor) sshCheckStep(at string) {
 	fd.run.tally.steps[stepNames[stepSSHCheck]]++
 
 	// The destination: a live node whose client polls, its served rules
-	// what the client itself has.
-	n, ok := fd.pick("ssh-dst", func(n policymodel.Node, nd *fdNode) bool {
+	// what the client itself has. Mostly a tagged one, which any user's
+	// source may reach.
+	live := func(n policymodel.Node, nd *fdNode) bool {
 		return !n.Offline && !nd.loggedOut && nd.tc.Polling() && nd.tc.Netmap() != nil
+	}
+
+	n, ok := fd.pick("ssh-dst", func(n policymodel.Node, nd *fdNode) bool {
+		return live(n, nd) && n.Tagged()
 	})
+	if !ok || uniform(fd.t, 4, "ssh-dst-any") == 0 {
+		n, ok = fd.pick("ssh-dst", live)
+	}
+
 	if !ok {
 		fd.run.tally.steps[stepNames[stepSSHCheck]+" (no node)"]++
 
@@ -2767,9 +2797,10 @@ func (fd *frontDoor) sshCheckStep(at string) {
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	if kind < 2 && len(covered) == 0 {
+	if kind < 2 && (len(covered) == 0 || uniform(fd.t, 4, "own-check-rule") != 0) {
 		// The drawn policy drew no check rule a concrete pair and login
-		// answer to; write one, so the approve and reject shapes run
+		// answer to, or the step writes its own, whose period and
+		// sources it draws; so the approve and reject shapes run
 		// wherever the step is drawn. The re-read rules then name the
 		// pair; the uncovered set the refusal shape reads is stale, and
 		// that shape was not drawn.
@@ -2825,6 +2856,14 @@ func (fd *frontDoor) sshCheckStep(at string) {
 			fd.run.tally.steps[stepNames[stepSSHCheck]+" (no check rule with a concrete login)"]++
 
 			return
+		}
+
+		// Mostly a source another user's login can claim, whose
+		// owner the recheck may move to that user.
+		if claimable := slices.DeleteFunc(slices.Clone(covered), func(p sshPair) bool {
+			return fd.nodes[p.src.ID].Method == util.RegisterMethodAuthKey
+		}); len(claimable) > 0 && uniform(fd.t, 4, "claimable-src") != 0 {
+			covered = claimable
 		}
 
 		p := covered[rapid.IntRange(0, len(covered)-1).Draw(fd.t, "checked")]
