@@ -27,7 +27,7 @@ func TestRapidUserListJSONArray(t *testing.T) {
 			output := rapid.SampledFrom([]string{"-o json", "--output=json"}).
 				Draw(rt, "output")
 			sort := rapid.SampledFrom([]string{"name", "-name"}).Draw(rt, "sort")
-			size := rapid.IntRange(1, 3).Draw(rt, "page size")
+			size := drawPageSize(rt, 3)
 			args := "users " + leaf + " " + output + " --sort " + sort + filter
 			r := f.run(t, cliCase{args: args, pageSize: size})
 
@@ -91,7 +91,7 @@ func TestRapidUserQuery(t *testing.T) {
 		sort := rapid.SampledFrom([]string{"name", "-name"}).Draw(rt, "order")
 		match := rapid.SampledFrom([]string{"a", "b", "absent", "e", "o"}).
 			Draw(rt, "substring")
-		size := rapid.IntRange(1, 4).Draw(rt, "page size")
+		size := drawPageSize(rt, 4)
 		filter := "--filter name:" + match
 		sortFlag := "--sort=" + sort
 
@@ -153,6 +153,8 @@ func TestRapidUserQuery(t *testing.T) {
 
 func checkUserPages(rt *rapid.T, r result, args string, names []string, size int) {
 	pages := r.answers["/api/headscale/v0/users"]
+	size = walkedPageSize(rt, r, "/api/headscale/v0/users", size)
+
 	if len(pages) == 0 || len(r.asked) != len(pages) {
 		fatalf(rt, "%s: %d pages, requests %q", args, len(pages), r.asked)
 	}
@@ -170,8 +172,7 @@ func checkUserPages(rt *rapid.T, r result, args string, names []string, size int
 		}
 
 		q := u.Query()
-		if q.Get("pageSize") != strconv.Itoa(size) ||
-			(prev != nil) != q.Has("pageToken") ||
+		if (prev != nil) != q.Has("pageToken") ||
 			prev != nil && q.Get("pageToken") != *prev {
 			fatalf(rt, "%s page %d: query=%v previous next token=%v", args, i, q, prev)
 		}
