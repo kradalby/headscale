@@ -1089,6 +1089,20 @@ func (c *TestClient) Login(
 	hi *tailcfg.Hostinfo,
 	approve func(authID string) error,
 ) error {
+	return c.login(ctx, p, authKey, flags, hi, approve, true)
+}
+
+// login is [TestClient.Login]; without poll the client is gone once it
+// registered, as a daemon stopped before its first map request.
+func (c *TestClient) login(
+	ctx context.Context,
+	p persist.Persist,
+	authKey string,
+	flags controlclient.LoginFlags,
+	hi *tailcfg.Hostinfo,
+	approve func(authID string) error,
+	poll bool,
+) error {
 	if c.stopFollowup != nil {
 		c.stopFollowup()
 	}
@@ -1122,7 +1136,10 @@ func (c *TestClient) Login(
 	}
 
 	c.resetNetmapState()
-	c.startPollLoop()
+
+	if poll {
+		c.startPollLoop()
+	}
 
 	return nil
 }
