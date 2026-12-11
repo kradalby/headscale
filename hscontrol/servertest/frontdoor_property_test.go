@@ -521,14 +521,14 @@ var fdStepWeights = [numSteps]int{
 	stepRename:        1,
 	stepLogout:        3,
 	stepRelogin:       2,
-	stepServerRestart: 2,
+	stepServerRestart: 3,
 	stepOwnership:     4,
 	stepIdentity:      3,
 	stepRace:          4,
 	stepClock:         1,
 	stepRecords:       1,
 	stepSecond:        1,
-	stepSSHCheck:      2,
+	stepSSHCheck:      4,
 	stepOIDC:          1,
 	stepEnd:           2,
 	stepPass:          1,
@@ -4623,6 +4623,24 @@ func (fd *frontDoor) restart(at string) {
 
 	ids := slices.Sorted(maps.Keys(held))
 
+	// A client may be away while the server restarts, as a device asleep
+	// is: its session ends with the old server and none follows. Only a
+	// patient case waits that out.
+	var away []types.NodeID
+
+	if fd.patient {
+		ids = slices.DeleteFunc(ids, func(id types.NodeID) bool {
+			if len(fd.nodes[id].extras) > 0 ||
+				uniform(fd.t, 2, "away at the restart") != 1 {
+				return false
+			}
+
+			away = append(away, id)
+
+			return true
+		})
+	}
+
 	// A case running the short clock reconnects its ephemeral nodes
 	// first, with no quiet on the way: the restarted server schedules
 	// every ephemeral node's deletion when it comes up, so their
@@ -4680,7 +4698,7 @@ func (fd *frontDoor) restart(at string) {
 		fd.run.tally.steps[stepNames[stepServerRestart]+" (model moved)"]++
 	}
 
-	for _, id := range slices.Sorted(maps.Keys(held)) {
+	for _, id := range ids {
 		nd := fd.nodes[id]
 		if !nd.tc.Polling() {
 			fd.t.Fatalf(
@@ -4700,6 +4718,17 @@ func (fd *frontDoor) restart(at string) {
 				now,
 			)
 		}
+	}
+
+	for _, id := range away {
+		select {
+		case <-stale[id]:
+		case <-ctx.Done():
+			fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
+		}
+
+		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
+		fd.apply(policymodel.SetOnline{ID: id, Online: false})
 	}
 }
 
