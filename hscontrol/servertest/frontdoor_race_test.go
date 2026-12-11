@@ -365,6 +365,12 @@ func (fd *frontDoor) race(at string) {
 		seen = append(seen, o.mid, o.w)
 	}
 
+	// A read during the race may come before or after the collector takes
+	// a bystander.
+	for _, w := range slices.Clone(seen) {
+		seen = append(seen, fd.keepCollected(w, n.ID))
+	}
+
 	for _, r := range got {
 		fd.judgeRead(at, r, seen)
 	}
@@ -374,6 +380,25 @@ func (fd *frontDoor) race(at string) {
 	// A login that lands before the expiry elects its node for a moment;
 	// the expiry then leaves it holding routes the history never saw it take.
 	fd.strand()
+}
+
+// keepCollected takes from w, an order drawn from the world before the
+// race, the nodes but id the collector took from the model meanwhile: the
+// quiet after a race moves the clock.
+func (fd *frontDoor) keepCollected(
+	w policymodel.World,
+	id types.NodeID,
+) policymodel.World {
+	for _, n := range w.Topology.Nodes {
+		if _, held := fd.w.Topology.Node(
+			n.ID,
+		); !held && n.ID != id &&
+			fd.nodes[n.ID] == nil {
+			w = w.Apply(policymodel.Leave{ID: n.ID})
+		}
+	}
+
+	return w
 }
 
 // fdOrder is a serial order of a race: the world it leaves, the one
@@ -409,6 +434,8 @@ func (fd *frontDoor) order(
 			o.w.Now = fd.w.Now
 			o.w = o.w.Apply(policymodel.Sweep{})
 		}
+
+		o.w = fd.keepCollected(o.w, id)
 
 		// Each answer must be the one the order gives: a write whose
 		// effect the other made first is refused, as it is alone.
