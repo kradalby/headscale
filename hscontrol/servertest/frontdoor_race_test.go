@@ -395,6 +395,10 @@ func (fd *frontDoor) order(
 ) string {
 	nv, held := fd.srv.State().Snapshot().GetNode(id)
 
+	// Whether an order expired the node on the way, revoking its SSH
+	// approvals, its end state does not tell.
+	fd.sshDoubt(id)
+
 	var diffs []string
 
 	for _, o := range orders {
