@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,6 +81,46 @@ func TestRapidScheduleRunsPastStepCap(t *testing.T) {
 			}
 
 			s.Run("cap", nil, op, op)
+		})
+	})
+}
+
+// A goroutine outside the bubble sitting in a syscall, as the signal loop
+// and the CPU profiler's writer do for good, is none of the bubble's: the
+// schedule settles beside it.
+func TestRapidScheduleSettlesBesideOutsideSyscalls(t *testing.T) {
+	var fds [2]int
+
+	err := syscall.Pipe(fds[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := make(chan struct{})
+
+	go func() {
+		defer close(read)
+
+		var b [1]byte
+
+		_, _ = syscall.Read(fds[0], b[:])
+	}()
+
+	t.Cleanup(func() {
+		_, _ = syscall.Write(fds[1], []byte{0})
+
+		<-read
+
+		_ = syscall.Close(fds[0])
+		_ = syscall.Close(fds[1])
+	})
+
+	rapid.Check(t, func(rt *rapid.T) {
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+			op := func() { s.Yield("p") }
+
+			s.Run("beside", nil, op, op)
 		})
 	})
 }
