@@ -237,8 +237,8 @@ func (fd *frontDoor) race(at string) {
 	}
 
 	all := fd.racers(at, n)
-	a := all[rapid.IntRange(0, len(all)-1).Draw(fd.t, "racer a")]
-	b := all[rapid.IntRange(0, len(all)-1).Draw(fd.t, "racer b")]
+	a := all[uniform(fd.t, len(all), "racer a")]
+	b := all[uniform(fd.t, len(all), "racer b")]
 	shape := stepNames[stepRace] + ": " + a.name + " × " + b.name
 
 	switch {
@@ -294,6 +294,13 @@ func (fd *frontDoor) race(at string) {
 	ops := []func(){
 		func() { errs[0] = a.run() },
 		func() { errs[1] = b.run() },
+	}
+
+	// The schedule starts ops in order and shrinks toward the first
+	// finishing first; which write leads is a draw of its own, so each
+	// order of a pair is as likely.
+	if rapid.Bool().Draw(fd.t, "b leads") {
+		ops[0], ops[1] = ops[1], ops[0]
 	}
 
 	if reads > 0 {
