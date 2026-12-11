@@ -28,7 +28,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/envknob"
 	"tailscale.com/net/tsaddr"
@@ -623,8 +622,7 @@ func TestGoldenCapForm(t *testing.T) {
 			t.Run(filepath.Join(src.dir, filepath.Base(file)), func(t *testing.T) {
 				t.Parallel()
 
-				c, err := testcapture.Read(file)
-				require.NoError(t, err)
+				c := readCapture(t, file)
 
 				tally.add(func(g *goldenCapTally) { g.files++ })
 
@@ -873,10 +871,10 @@ func (c capCheck) form() (string, map[string]bool) {
 func goldenCapSequence(t *testing.T, tally *goldenCapTally, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(
+	c := readCapture(
+		t,
 		filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"),
 	)
-	require.NoError(t, err)
 
 	users := setupGrantsCompatUsers()
 	ids := map[string]types.NodeID{}
@@ -1350,8 +1348,7 @@ func sensitivityOnGoldens(t *testing.T) string {
 		require.NoError(t, err)
 
 		for _, file := range files {
-			c, err := testcapture.Read(file)
-			require.NoError(t, err)
+			c := readCapture(t, file)
 
 			if c.Error || c.Input.APIResponseCode != 200 {
 				continue

@@ -816,8 +816,7 @@ func TestGoldenMembership(t *testing.T) {
 			t.Run(filepath.Join(src.dir, filepath.Base(file)), func(t *testing.T) {
 				t.Parallel()
 
-				c, err := testcapture.Read(file)
-				require.NoError(t, err)
+				c := readCapture(t, file)
 
 				tally.add(func(g *membershipTally) { g.files++ })
 
@@ -825,7 +824,7 @@ func TestGoldenMembership(t *testing.T) {
 
 				// SaaS refusals count too: an alias means the same in a
 				// document SaaS refused, as long as headscale parses it.
-				_, err = unmarshalPolicy(policy)
+				_, err := unmarshalPolicy(policy)
 				if err != nil {
 					tally.add(
 						func(g *membershipTally) { g.refused = append(g.refused, c.TestID) },
@@ -887,15 +886,16 @@ func TestGoldenMembership(t *testing.T) {
 func goldenMembershipSequence(t *testing.T, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(
+	c := readCapture(
+		t,
 		filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"),
 	)
-	require.NoError(t, err)
 
 	users := setupGrantsCompatUsers()
 	ids := map[string]types.NodeID{}
 
 	var (
+		err    error
 		pm     *PolicyManager
 		sel    *Selectors
 		us     *UserSets
