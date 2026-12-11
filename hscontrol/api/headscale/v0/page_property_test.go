@@ -697,6 +697,7 @@ func (c *pagingCase) probe(rt *rapid.T, s *pagingStats) {
 	if rapid.Bool().Draw(rt, "an older token") {
 		sent = rapid.SampledFrom(c.tokens).Draw(rt, "probe token")
 	}
+
 	token := sent.token
 
 	switch rapid.IntRange(0, 3).Draw(rt, "probe change") {
@@ -804,18 +805,29 @@ func (c *caseTB) Cleanup(
 ) {
 	c.cleanups = append(c.cleanups, f)
 }
-func (c *caseTB) Helper()                           {}
-func (c *caseTB) Log(...any)                        {}
-func (c *caseTB) Logf(string, ...any)               {}
-func (c *caseTB) Errorf(format string, args ...any) { c.rt.Errorf(format, args...) }
-func (c *caseTB) Fatalf(format string, args ...any) { c.rt.Fatalf(format, args...) }
-func (c *caseTB) Fatal(args ...any)                 { c.rt.Fatal(args...) }
-func (c *caseTB) FailNow()                          { c.rt.FailNow() }
+func (c *caseTB) Helper()             {}
+func (c *caseTB) Log(...any)          {}
+func (c *caseTB) Logf(string, ...any) {}
+func (c *caseTB) FailNow()            { c.rt.FailNow() }
+
+// A failure reads the same on replay, so Rapid can shrink it: the text is
+// fixed and the values go to the log.
+func (c *caseTB) Errorf(format string, args ...any) {
+	c.rt.Logf(format, args...)
+	c.rt.Fail()
+}
+
+func (c *caseTB) Fatalf(format string, args ...any) { fatalf(c.rt, format, args...) }
+
+func (c *caseTB) Fatal(args ...any) {
+	c.rt.Log(args...)
+	c.rt.Fatal("fatal")
+}
 
 func (c *caseTB) TempDir() string {
 	d, err := os.MkdirTemp("", "paging-")
 	if err != nil {
-		c.rt.Fatalf("temp dir: %v", err)
+		fatalf(c.rt, "temp dir: %v", err)
 	}
 
 	c.Cleanup(func() { _ = os.RemoveAll(d) })
