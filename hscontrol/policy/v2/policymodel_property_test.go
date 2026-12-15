@@ -307,7 +307,8 @@ func policyOnly(st policymodel.Step) bool {
 		case policymodel.Join, policymodel.Leave, policymodel.Retag, policymodel.SetAddr,
 			policymodel.Announce, policymodel.Withdraw, policymodel.Approve, policymodel.Unapprove,
 			policymodel.SetClient, policymodel.SetExpired, policymodel.SetOnline,
-			policymodel.AddUser, policymodel.DeleteUser, policymodel.RenameUser, policymodel.SetEmail:
+			policymodel.AddUser, policymodel.DeleteUser, policymodel.RenameUser, policymodel.SetEmail,
+			policymodel.SetDisplayName:
 			return false
 		}
 	}

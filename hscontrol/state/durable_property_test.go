@@ -424,6 +424,14 @@ func (l *dbLevel) editOp(w policymodel.World, e policymodel.Edit) *dbOp {
 				return nil
 			})
 		}}
+	case policymodel.SetDisplayName:
+		return &dbOp{name: name, user: e.ID, apply: edit, run: func() (any, error) {
+			return s.UpdateUser(types.UserID(e.ID), func(cur *types.User) error {
+				cur.DisplayName = e.Name
+
+				return nil
+			})
+		}}
 	case policymodel.DeleteUser:
 		return &dbOp{
 			name: name,
@@ -969,11 +977,12 @@ func usersText(users []types.User) string {
 	for _, u := range users {
 		fmt.Fprintf(
 			&sb,
-			"u%d %q <%s> %s\n",
+			"u%d %q <%s> %s display=%q\n",
 			u.ID,
 			u.Name,
 			u.Email,
 			u.ProviderIdentifier.String,
+			u.DisplayName,
 		)
 	}
 

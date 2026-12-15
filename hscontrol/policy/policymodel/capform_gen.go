@@ -182,13 +182,13 @@ func tourFlip(w World, n Node, ref RuleRef, target Sel, stop int) [][]Edit {
 			return nil
 		}
 
-		return [][]Edit{{Announce{n.ID, routes}}, {Withdraw{n.ID, routes}}}
+		return [][]Edit{{Announce{ID: n.ID, Routes: routes}}, {Withdraw{n.ID, routes}}}
 	case tourApproved:
 		if route < 0 {
 			return nil
 		}
 
-		return [][]Edit{{Announce{n.ID, routes}, Approve{n.ID, routes}}, {Withdraw{n.ID, routes}, Unapprove{n.ID, routes}}}
+		return [][]Edit{{Announce{ID: n.ID, Routes: routes}, Approve{n.ID, routes}}, {Withdraw{n.ID, routes}, Unapprove{n.ID, routes}}}
 	case tourAppConnector:
 		return [][]Edit{{SetClient{n.ID, AppConnector}}, {official}}
 	case tourServiceHost, tourNoIPv4:

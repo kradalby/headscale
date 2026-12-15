@@ -1373,6 +1373,23 @@ var Required = append([]Shape{
 		Step: func(_, _ *View, st Step) bool { return len(edits[SetEmail](st)) > 0 },
 	},
 	{
+		Name: "user-display-name-changed",
+		Why:  "profiles follow display names",
+		Min:  0.04,
+		Step: func(_, _ *View, st Step) bool { return len(edits[SetDisplayName](st)) > 0 },
+	},
+	{
+		Name: "routes-replaced",
+		Why:  "a report trades announced routes for others",
+		Min:  0.02,
+		Step: func(_, _ *View, st Step) bool {
+			return slices.ContainsFunc(
+				edits[Announce](st),
+				func(e Announce) bool { return len(e.Withdrawn) > 0 },
+			)
+		},
+	},
+	{
 		Name: "receiver-flip",
 		Why:  "a node's capability form flips",
 		Min:  0.15,

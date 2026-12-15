@@ -11,6 +11,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"go4.org/mem"
+	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -31,6 +32,9 @@ type Topology struct {
 type User struct {
 	ID          uint
 	Name, Email string
+	// DisplayName is the name profiles show, "" for none: set at creation
+	// or later, through the API or an identity provider's name claim.
+	DisplayName string
 	// Provider is the provider identifier of a user who logged in through
 	// OIDC, and "" for one created through the API. API users' names are
 	// unique among themselves; OIDC users' names and e-mails are whatever
@@ -199,6 +203,96 @@ func officialHostinfo(hi *tailcfg.Hostinfo) {
 	)
 }
 
+// HostMove is what a client's report changes of its host, part by part:
+// 0 leaves a part as it is, any other value reports that part anew. Peers
+// are served the hostname, OS, services and SSH host keys; the OS
+// version only the node itself.
+type HostMove struct{ Hostname, OS, OSVersion, Services, SSHKeys int }
+
+// hostParts is how many parts a HostMove moves, and how many values each
+// part takes.
+const hostParts, hostValues = 5, 3
+
+// HostMoves draws a move of one part alone or of any parts together;
+// shrunk, the hostname alone.
+var HostMoves = rapid.Custom(func(t *rapid.T) HostMove {
+	var v [hostParts]int
+
+	if rapid.Bool().Draw(t, "together") {
+		for i := range v {
+			v[i] = rapid.IntRange(0, hostValues).Draw(t, "host part")
+		}
+	} else {
+		v[index(t, hostParts, "host part")] = rapid.IntRange(1, hostValues).
+			Draw(t, "host value")
+	}
+
+	if v == [hostParts]int{} {
+		v[0] = 1
+	}
+
+	return HostMove{v[0], v[1], v[2], v[3], v[4]}
+})
+
+// Apply reports m in hi, the host of node id.
+func (m HostMove) Apply(hi *tailcfg.Hostinfo, id types.NodeID) {
+	if m.Hostname > 0 {
+		hi.Hostname = fmt.Sprintf("h%d-%d", id, m.Hostname-1)
+	}
+
+	if m.OS > 0 {
+		hi.OS = [...]string{"windows", "macOS", "linux"}[m.OS-1]
+	}
+
+	if m.OSVersion > 0 {
+		hi.OSVersion = fmt.Sprintf("%d.0", m.OSVersion)
+	}
+
+	// The PeerAPI port moves, or its description, or it goes; the DNS
+	// proxy stays, as a client runs it whatever its PeerAPI does.
+	if m.Services > 0 {
+		hi.Services = []tailcfg.Service{{Proto: tailcfg.PeerAPIDNS, Port: 1}}
+
+		switch m.Services {
+		case 1:
+			hi.Services = append(
+				hi.Services,
+				tailcfg.Service{Proto: tailcfg.PeerAPI4, Port: 2},
+			)
+		case 2:
+			hi.Services = append(
+				hi.Services,
+				tailcfg.Service{Proto: tailcfg.PeerAPI4, Port: 1, Description: "peerapi"},
+			)
+		}
+	}
+
+	// A key rotated, or the host's SSH server gone.
+	if m.SSHKeys > 0 {
+		hi.SSH_HostKeys = nil
+		if m.SSHKeys < hostValues {
+			hi.SSH_HostKeys = []string{
+				fmt.Sprintf("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK%d", m.SSHKeys),
+			}
+		}
+	}
+}
+
+func (m HostMove) String() string {
+	var parts []string
+
+	for _, p := range []struct {
+		name string
+		v    int
+	}{{"hostname", m.Hostname}, {"OS", m.OS}, {"OS version", m.OSVersion}, {"services", m.Services}, {"SSH keys", m.SSHKeys}} {
+		if p.v > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", p.name, p.v))
+		}
+	}
+
+	return strings.Join(parts, " ")
+}
+
 // expiredAt is when expired nodes expired: a fixed time in the past, so
 // building twice gives the same nodes.
 var expiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -209,7 +303,7 @@ var expiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 func (t Topology) Build() (types.Users, types.Nodes) {
 	users := make(types.Users, len(t.Users))
 	for i, u := range t.Users {
-		users[i] = types.User{Name: u.Name, Email: u.Email}
+		users[i] = types.User{Name: u.Name, Email: u.Email, DisplayName: u.DisplayName}
 		users[i].ID = u.ID
 
 		if u.OIDC() {
@@ -327,6 +421,10 @@ func (u User) String() string {
 	s := fmt.Sprintf("u%d %s", u.ID, u.Name)
 	if u.Email != "" {
 		s += " <" + u.Email + ">"
+	}
+
+	if u.DisplayName != "" {
+		s += fmt.Sprintf(" display=%q", u.DisplayName)
 	}
 
 	if u.OIDC() {
