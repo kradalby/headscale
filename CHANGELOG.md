@@ -47,16 +47,14 @@ A client steered to one subnet by several `via` grants is served it by one route
 - Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
 - Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)
 - File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
-- Fix concurrent registration deadlock and reject writes from replaced node keys. A logout that arrives after the device logged in again under a new node key no longer logs out or deletes the new login; it answers that key expired.
+- Fix concurrent registration deadlock and reject writes from replaced node keys. A logout read before the device logged in again under a new node key answers that key expired.
 - Reject expiry writes after node deletion and persist node reports retried after a failed write.
-- An ephemeral node whose key has expired is deleted when it logs out, as any other ephemeral node is. It was answered as expired and kept until the inactivity timeout.
 - Read the HTTPS certificates setting from live DNS in API v2.
 - Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
 - Skip database file locking for in-memory SQLite.
 - Node writes wait to be batched only during an HA subnet route outage; `tuning.node_store_batch_timeout` and `tuning.node_store_batch_size` bound that wait.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
 - Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
-- `POST /api/v2/tailnet/{tailnet}/acl` with a stale `If-Match` answers `412` before it validates the body, as Tailscale does: an invalid policy with a stale ETag gets `412`, not `400`.
 
 ### Observability
 

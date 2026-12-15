@@ -23,12 +23,6 @@ Peers can read selector membership. While a node starts announcing routes, a
 client can accept ICMP beyond policy until the address filter arrives.
 `policy.capability_sources: false` opts out; see `docs/ref/policy.md`.
 
-### setACL checks If-Match before the policy
-
-A stale ETag answers 412 even for an invalid policy, as Tailscale does
-(captured). A current ETag answers 400; the validator answers 200 with
-diagnostics. Proposed upstream in juanfont/headscale#3824.
-
 ### One via router per prefix and viewer, across grants
 
 Separate via grants for one prefix elect over the union of their routers,
@@ -87,13 +81,6 @@ left; back before then, it never went offline. An expired or deleted node goes
 offline at once. The v0 `connectedToControl` field documents this as "a short
 grace".
 
-### An ephemeral node that logs out is deleted
-
-An ephemeral node is deleted when its client logs out, its key expired or
-not. Main answers an expired node's logout as a re-authentication and keeps
-the node for the collector. Upstream: branch
-`upstream-fix/ephemeral-expired-logout`.
-
 ## Working decisions
 
 ### Policy writes
@@ -117,6 +104,10 @@ says so until a write or reload succeeds. Writes and reloads read users
 from the graph, not the database, so main's "users cannot be read" cases
 answer success here.
 
+A request cancelled before its store lands publishes nothing; a store
+that commits before the cancellation is read back and stays. Main
+(441d598c8) finishes the store after the caller disconnects.
+
 A rewrite that parses to the policy in force (comments, whitespace, key
 order) is kept as written (GET, ETag), keeps SSH check approvals and wakes
 no one, as on main.
@@ -139,8 +130,7 @@ identities absent from inventory.
 
 A logout naming a node key that another registration replaced, or whose node
 was deleted, changes nothing and answers `NodeKeyExpired`, as when no node
-holds the key. Main logs out the new registration. Upstream:
-juanfont/headscale#3823 (`TestDelayedLogoutKeepsReregisteredNode`).
+holds the key. Main keeps the new registration too.
 
 ### No policy test reruns
 
