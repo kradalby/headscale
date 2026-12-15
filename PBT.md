@@ -85,6 +85,37 @@ Each `main` commit that fixes a bug with a test:
   wall-clock oracle is no oracle.
 - State the PR and soak cost of each change.
 
+## Replay a soak failure
+
+- Replay the failing check's seed, the `(or -rapid.seed=N)` of rapid's
+  report, with `-rapid.checks=1`. The run's base seed (`ran:`) replays its
+  first check, not the failing one.
+- "flaky test, can not reproduce a failure" is rapid's verdict on its
+  shrink, not on the bug: the yield scheduler's draws follow which
+  goroutines reach a point, so the failfile's bitstream overruns. The
+  check's seed still builds the case, and may fail on every run.
+- rapid replays every `testdata/rapid/<Test>/*.fail` before it generates.
+  Delete that directory between native replays, or every seed reruns the
+  last failure.
+- Seeds that pass natively go to Rewind (`nix/rewind/README.md`). The
+  `server` suite skips `TestRapid*`, so name the package:
+
+  ```sh
+  rewind test --schedules 100 -run '^TestRapidX$' ./hscontrol/servertest \
+      -rapid.checks=1 -rapid.seed=N
+  ```
+
+  A failing schedule leaves `failure.rwd`, which `rewind debug` replays
+  identically; `rewind cat RUN STEP FILE` reads the guest's database as it
+  was at any step.
+
+- Leave `GOMAXPROCS` unset under Rewind. Set above the guest's cores, a
+  case of seconds ran for many minutes: Go's spinning threads keep the CPU
+  without moving the VM's clock.
+- A recording holds the binary it ran, so the fix cannot replay it. Red to
+  green is the failing schedule recorded before the fix and the same seed
+  passing every schedule after.
+
 ## Gaps
 
 One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
