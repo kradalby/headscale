@@ -310,7 +310,7 @@ func primaryDown(w World) []Step {
 	for r := range Prefixes {
 		routers := byRoute[r]
 
-		i := slices.IndexFunc(routers, func(n Node) bool { return !n.Offline && !n.Expired })
+		i := slices.IndexFunc(routers, func(n Node) bool { return !n.Offline && !n.Expired && !n.Pending })
 		if len(routers) < 2 || i < 0 {
 			continue
 		}
@@ -617,7 +617,7 @@ func viaRouters(w *World, who int, down, covered bool) {
 
 	for _, i := range []int{first, second} {
 		r := &nodes[i]
-		r.User, r.Tags, r.Offline, r.Expired = 0, []int{tag}, down && i == first && r.Offline && first < second, false
+		r.User, r.Tags, r.Offline, r.Expired, r.Pending = 0, []int{tag}, down && i == first && r.Offline && first < second, false, false
 		r.Announced, r.Approved = addRoutes(r.Announced, []int{0}), addRoutes(r.Approved, []int{0})
 	}
 
@@ -675,6 +675,16 @@ func settle(w World) World {
 
 	for i, n := range w.Topology.Nodes {
 		for _, r := range n.Announced {
+			// A device that registered waiting met auto-approval
+			// undecided; what an admin approved of it stays theirs.
+			if v.Approvable(n, r) && n.Pending {
+				if !slices.Contains(n.Approved, r) {
+					w.Topology.Nodes[i].Undecided = addRoutes(w.Topology.Nodes[i].Undecided, []int{r})
+				}
+
+				continue
+			}
+
 			if v.Approvable(n, r) {
 				w.Topology.Nodes[i].Approved = addRoutes(w.Topology.Nodes[i].Approved, []int{r})
 				w.Topology.Nodes[i].AutoApproved = addRoutes(w.Topology.Nodes[i].AutoApproved, []int{r})
@@ -1373,6 +1383,7 @@ func drawNode(t *rapid.T, id types.NodeID, users []User, tags []int, sw swarm, n
 
 	n.Expired = chance(t, 10, "expired")
 	n.Offline = chance(t, 8, "offline")
+	n.Pending = sw.chance(t, featPending, 8, "pending")
 
 	return n
 }
@@ -1622,6 +1633,7 @@ const (
 	editClient
 	editExpire
 	editOnline
+	editDevice
 	editAddr
 	numNodeEdits = editAddr + addrShares
 )
@@ -1720,6 +1732,8 @@ func drawNodeEditOn(t *rapid.T, w World, kind int, n Node) Edit {
 		return SetExpired{n.ID, !n.Expired}
 	case editOnline:
 		return SetOnline{n.ID, n.Offline}
+	case editDevice:
+		return SetPending{n.ID, !n.Pending}
 	}
 
 	//nolint:gosec // a few clients

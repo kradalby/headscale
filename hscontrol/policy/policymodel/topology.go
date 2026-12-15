@@ -62,9 +62,24 @@ type Node struct {
 	// holds the approved routes the policy's auto-approvers approved,
 	// which go again when the node withdraws them.
 	Announced, Approved, AutoApproved []int
+	// Undecided holds the announced routes the auto-approvers approved
+	// while the device waited for approval, until a report, a tag write
+	// or an admin's approvals take them up again: main approves them
+	// then, graph does not, and nothing documents which is right, so no
+	// judge reads them.
+	// TODO(kradalby): approval/auto-approve-waiting: decide, then drop.
+	Undecided []int
 
 	Client           Client
 	Expired, Offline bool
+	// Pending is a device that waits for an administrator's approval: it
+	// is registered but not part of the tailnet (docs/ref/registration.md,
+	// "Device approval").
+	Pending bool
+	// Device is the node whose device n is another profile of, one login
+	// of another user on the same machine; zero for a device of its own.
+	// The profiles of a device share its approval.
+	Device types.NodeID
 	// Deadline is when the node's key expires on the clock; zero is never.
 	// Expired says the sweep or a write applied it.
 	Deadline time.Time
@@ -97,8 +112,31 @@ func (c Client) String() string {
 	return [...]string{"official", "unknown-client", "tailscale-rs", "app-connector"}[c]
 }
 
+// Unheld are the prefixes some node holds undecided ([Node.Undecided]):
+// whether and where they are served, no judge says.
+func (t Topology) Unheld() map[netip.Prefix]bool {
+	out := map[netip.Prefix]bool{}
+
+	for _, n := range t.Nodes {
+		for _, r := range n.Undecided {
+			out[Prefixes[r]] = true
+		}
+	}
+
+	return out
+}
+
 // Tagged reports whether tags own n.
 func (n Node) Tagged() bool { return len(n.Tags) > 0 }
+
+// Machine is the device n runs on, named by its first profile's ID.
+func (n Node) Machine() types.NodeID {
+	if n.Device != 0 {
+		return n.Device
+	}
+
+	return n.ID
+}
 
 // Addrs is n's addresses, IPv4 first.
 func (n Node) Addrs() []netip.Addr {
@@ -332,9 +370,9 @@ func (n Node) build(users types.Users) *types.Node {
 	name := fmt.Sprintf("n%d", n.ID)
 
 	tn := &types.Node{
-		Approved:   true,
+		Approved:   !n.Pending,
 		ID:         n.ID,
-		MachineKey: key.MachinePublicFromRaw32(mem.B(rawKey(1, n.ID))),
+		MachineKey: key.MachinePublicFromRaw32(mem.B(rawKey(1, n.Machine()))),
 		NodeKey:    key.NodePublicFromRaw32(mem.B(rawKey(2, n.ID))),
 		DiscoKey:   key.DiscoPublicFromRaw32(mem.B(rawKey(3, n.ID))),
 		Hostname:   name,
@@ -474,6 +512,10 @@ func (n Node) String() string {
 		fmt.Fprintf(&b, " auto=[%s]", strings.Join(routeStrings(n.AutoApproved), " "))
 	}
 
+	if len(n.Undecided) > 0 {
+		fmt.Fprintf(&b, " undecided=[%s]", strings.Join(routeStrings(n.Undecided), " "))
+	}
+
 	if n.Client != Official {
 		b.WriteString(" " + n.Client.String())
 	}
@@ -488,6 +530,14 @@ func (n Node) String() string {
 
 	if n.Offline {
 		b.WriteString(" offline")
+	}
+
+	if n.Pending {
+		b.WriteString(" pending")
+	}
+
+	if n.Device != 0 {
+		fmt.Fprintf(&b, " device=n%d", n.Device)
 	}
 
 	return b.String()

@@ -656,7 +656,7 @@ func serve(
 ) (*served, error) {
 	users, built := w.Topology.Build()
 
-	sv := &served{w: w, ref: policymodel.RefOf(w), users: users}
+	sv := &served{w: w, ref: policymodel.RefOf(compiled(w)), users: users}
 
 	if prev == nil {
 		prev = &served{
@@ -753,6 +753,18 @@ func serve(
 	)
 
 	return sv, nil
+}
+
+// compiled is w as the policy alone reads it: every node it is given. A
+// device's approval is the world's to apply (its members cell), never
+// the compile's.
+func compiled(w policymodel.World) policymodel.World {
+	w.Topology.Nodes = slices.Clone(w.Topology.Nodes)
+	for i := range w.Topology.Nodes {
+		w.Topology.Nodes[i].Pending = false
+	}
+
+	return w
 }
 
 // render is node id as headscale renders it in capability mode, to

@@ -1676,8 +1676,10 @@ func (dw *deliveryWorld) ssh(
 	fresh *policyv2.PolicyManager,
 	rt *referenceTally,
 ) {
+	// A waiting device's SSH policy is the device judge's: the compile
+	// knows nothing of approval.
 	nv, ok := dw.p.s.Snapshot().GetNode(id)
-	if !ok {
+	if !ok || !nv.Approved() {
 		return
 	}
 
@@ -1692,7 +1694,21 @@ func (dw *deliveryWorld) ssh(
 
 	rt.ssh++
 
-	if h, w := policymodel.JSON(nm.SSHPolicy), policymodel.JSON(want); h != w {
+	waiting := map[string]bool{}
+
+	for _, n := range dw.p.s.Snapshot().ListNodes().All() {
+		if !n.Approved() {
+			for _, ip := range n.IPs() {
+				waiting[ip.String()] = true
+			}
+		}
+	}
+
+	if h, w := policymodel.JSON(
+		withoutPrincipals(nm.SSHPolicy, waiting),
+	), policymodel.JSON(
+		withoutPrincipals(want, waiting),
+	); h != w {
 		dw.failf(
 			judgeReference,
 			"%s: n%d: its client's SSH policy is %s, a compile from scratch gives %s",
@@ -2996,4 +3012,30 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 			check(phase.active, phase.keepAuth)
 		}
 	})
+}
+
+// withoutPrincipals is p less the principals at addrs, and less the rules
+// that leaves none: whether a waiting device is named in SSH rules is
+// main's yes and graph's no, and nothing documents which is right.
+// TODO(kradalby): approval/pending-in-rules: decide, then judge.
+func withoutPrincipals(p *tailcfg.SSHPolicy, addrs map[string]bool) *tailcfg.SSHPolicy {
+	if p == nil || len(addrs) == 0 {
+		return p
+	}
+
+	out := &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{}}
+
+	for _, r := range p.Rules {
+		c := *r
+		c.Principals = slices.DeleteFunc(
+			slices.Clone(r.Principals),
+			func(pr *tailcfg.SSHPrincipal) bool { return addrs[pr.NodeIP] },
+		)
+
+		if len(c.Principals) > 0 || len(r.Principals) == 0 {
+			out.Rules = append(out.Rules, &c)
+		}
+	}
+
+	return out
 }

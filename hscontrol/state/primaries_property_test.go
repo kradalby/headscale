@@ -44,6 +44,9 @@ type primariesModel struct {
 	// sees, and what the model uses in advertisersByPrefix.
 	prefixes  map[types.NodeID][]netip.Prefix
 	unhealthy map[types.NodeID]bool
+	// pending are the devices that wait for approval: no route
+	// candidates, whatever they announce (docs/ref/registration.md).
+	pending map[types.NodeID]bool
 
 	// primary[p] is the current primary for prefix p. With no router
 	// available the implementation keeps the previous primary, so the
@@ -60,6 +63,7 @@ func newPrimariesModel() *primariesModel {
 		approved:  map[types.NodeID][]netip.Prefix{},
 		prefixes:  map[types.NodeID][]netip.Prefix{},
 		unhealthy: map[types.NodeID]bool{},
+		pending:   map[types.NodeID]bool{},
 		primary:   map[netip.Prefix]types.NodeID{},
 	}
 }
@@ -114,6 +118,10 @@ func (m *primariesModel) approversByPrefix() map[netip.Prefix][]types.NodeID {
 	out := map[netip.Prefix][]types.NodeID{}
 
 	for n, prefs := range m.prefixes {
+		if m.pending[n] {
+			continue
+		}
+
 		for _, p := range prefs {
 			out[p] = append(out[p], n)
 		}
@@ -429,6 +437,8 @@ func snapshotPrimariesCopy(ns *world) map[netip.Prefix]types.NodeID {
 //   - OfflineExpiry: IsOnline=false WITHOUT clearing Unhealthy
 //     (matches the Disconnect path's actual semantics versus
 //     ConnectAdvertise's full reset)
+//   - DeviceApproval: the device approved or unapproved; one that
+//     waits serves no route
 func TestRapidPrimaryRoutes(t *testing.T) {
 	// Cheap enough to audit every run, and elections are what it checks.
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "true")
@@ -477,7 +487,7 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 
 		opCount := rapid.IntRange(5, 200).Draw(rt, "opCount")
 		for step := range opCount {
-			op := rapid.IntRange(0, 8).Draw(rt, fmt.Sprintf("op_%d", step))
+			op := rapid.IntRange(0, 9).Draw(rt, fmt.Sprintf("op_%d", step))
 
 			// connect opens a session, as State.Connect does, when the
 			// node is offline.
@@ -638,6 +648,14 @@ func TestRapidPrimaryRoutes(t *testing.T) {
 
 				delete(m.connected, id)
 				// m.unhealthy[id] is intentionally NOT cleared.
+
+			case 9: // DeviceApproval — approve or unapprove the device.
+				id := nodeGen.Draw(rt, fmt.Sprintf("device_id_%d", step))
+				ns.UpdateNode(id, func(n *types.Node) {
+					n.Approved = m.pending[id]
+				})
+
+				m.pending[id] = !m.pending[id]
 			}
 
 			m.updatePrimaries()

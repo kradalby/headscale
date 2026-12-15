@@ -340,6 +340,7 @@ func (n Node) clone() Node {
 	n.Announced = slices.Clone(n.Announced)
 	n.Approved = slices.Clone(n.Approved)
 	n.AutoApproved = slices.Clone(n.AutoApproved)
+	n.Undecided = slices.Clone(n.Undecided)
 
 	return n
 }
@@ -382,7 +383,7 @@ func canon(w *World) {
 		), nilIfEmpty(
 			n.Approved,
 		)
-		n.AutoApproved = nilIfEmpty(n.AutoApproved)
+		n.AutoApproved, n.Undecided = nilIfEmpty(n.AutoApproved), nilIfEmpty(n.Undecided)
 	}
 }
 
@@ -459,12 +460,25 @@ func autoApprove(w *World, id types.NodeID, drop bool) {
 		gone := dropRoutes(n.AutoApproved, n.Announced)
 		n.Approved = dropRoutes(n.Approved, gone)
 		n.AutoApproved = keepRoutes(n.AutoApproved, n.Announced)
+		n.Undecided = keepRoutes(n.Undecided, n.Announced)
+	}
+
+	// Approved since, the device takes what it met undecided as any
+	// route: approved where the auto-approvers approve it.
+	if !n.Pending {
+		n.Undecided = nil
 	}
 
 	v := NewView(*w)
 
 	for _, r := range n.Announced {
 		if !slices.Contains(n.Approved, r) && v.Approvable(*n, r) {
+			if n.Pending {
+				n.Undecided = addRoutes(n.Undecided, []int{r})
+
+				continue
+			}
+
 			n.Approved = addRoutes(n.Approved, []int{r})
 			n.AutoApproved = addRoutes(n.AutoApproved, []int{r})
 		}
@@ -666,12 +680,14 @@ type Approve struct {
 func (e Approve) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
 		n.Approved = addRoutes(n.Approved, e.Routes)
-		n.AutoApproved = nil
+		n.AutoApproved, n.Undecided = nil, nil
 	}
 }
 
 func (e Approve) undo(w World) (Edit, bool) {
-	return Unapprove{e.ID, dropRoutes(e.Routes, w.mustNode(e.ID).Approved)}, true
+	n := w.mustNode(e.ID)
+
+	return Unapprove{e.ID, dropRoutes(e.Routes, n.Approved)}, len(n.Undecided) == 0
 }
 
 func (e Approve) String() string {
@@ -692,12 +708,14 @@ type Unapprove struct {
 func (e Unapprove) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
 		n.Approved = dropRoutes(n.Approved, e.Routes)
-		n.AutoApproved = nil
+		n.AutoApproved, n.Undecided = nil, nil
 	}
 }
 
 func (e Unapprove) undo(w World) (Edit, bool) {
-	return Approve{e.ID, keepRoutes(e.Routes, w.mustNode(e.ID).Approved)}, true
+	n := w.mustNode(e.ID)
+
+	return Approve{e.ID, keepRoutes(e.Routes, n.Approved)}, len(n.Undecided) == 0
 }
 
 func (e Unapprove) String() string {
@@ -779,6 +797,49 @@ func (e SetOnline) String() string {
 	}
 
 	return fmt.Sprintf("n%d offline", e.ID)
+}
+
+// SetPending approves the device a node runs on, or takes its approval
+// back: every profile of the device takes the decision
+// (docs/ref/registration.md, "Device approval").
+type SetPending struct {
+	ID      types.NodeID
+	Pending bool
+}
+
+func (e SetPending) apply(w *World) {
+	n := nodeIn(w, e.ID)
+	if n == nil {
+		return
+	}
+
+	for i, m := range w.Topology.Nodes {
+		if m.Machine() == n.Machine() {
+			w.Topology.Nodes[i].Pending = e.Pending
+		}
+	}
+}
+
+func (e SetPending) undo(w World) (Edit, bool) {
+	n := w.mustNode(e.ID)
+
+	// Profiles of the device that disagree, which no write makes, would
+	// all take one decision back.
+	for _, m := range w.Topology.Nodes {
+		if m.Machine() == n.Machine() && m.Pending != n.Pending {
+			return SetPending{e.ID, n.Pending}, false
+		}
+	}
+
+	return SetPending{e.ID, n.Pending}, true
+}
+
+func (e SetPending) String() string {
+	if e.Pending {
+		return fmt.Sprintf("n%d's device unapproved", e.ID)
+	}
+
+	return fmt.Sprintf("n%d's device approved", e.ID)
 }
 
 // AddUser creates User: through /api/v1 with a name no other API user

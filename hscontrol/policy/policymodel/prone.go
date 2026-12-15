@@ -152,7 +152,7 @@ func viaInternetWorld(w *World, who int, d viaInternet) {
 
 	// Tagged nodes do not expire.
 	r := &nodes[first]
-	r.User, r.Tags, r.Offline, r.Expired = 0, []int{tag}, d.down, false
+	r.User, r.Tags, r.Offline, r.Expired, r.Pending = 0, []int{tag}, d.down, false, false
 	r.Announced = dropRoutes(r.Announced, []int{exit4, exit6})
 	r.Approved = dropRoutes(r.Approved, []int{exit4, exit6})
 	serve(r, viaInternetExits[d.family]...)

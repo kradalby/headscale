@@ -463,7 +463,17 @@ func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
 		differ("announced", a, b)
 	}
 
-	if a, b := sorted(
+	// What auto-approval met while the device waited is undecided.
+	undecided := func(ps []netip.Prefix) []netip.Prefix {
+		return slices.DeleteFunc(sorted(ps), func(p netip.Prefix) bool {
+			return slices.ContainsFunc(
+				n.Undecided,
+				func(r int) bool { return policymodel.Prefixes[r] == p },
+			)
+		})
+	}
+
+	if a, b := undecided(
 		got.ApprovedRoutes,
 	), sorted(
 		tn.ApprovedRoutes,
@@ -474,7 +484,7 @@ func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
 		differ("approved", a, b)
 	}
 
-	if a, b := sorted(
+	if a, b := undecided(
 		got.AutoApprovedRoutes,
 	), sorted(
 		tn.AutoApprovedRoutes,
@@ -505,6 +515,10 @@ func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
 
 	if got.ExpiryApplied != n.Expired {
 		differ("expired", got.ExpiryApplied, n.Expired)
+	}
+
+	if got.Approved == n.Pending {
+		differ("device approved", got.Approved, !n.Pending)
 	}
 
 	if online := !n.Offline && !n.Expired; got.Online() != online {
@@ -591,6 +605,11 @@ func rowDiff(row, n *types.Node) string {
 			fmt.Sprint([]netip.Prefix(n.AutoApprovedRoutes)),
 		},
 		{"ephemeral", strconv.FormatBool(row.Ephemeral), strconv.FormatBool(n.Ephemeral)},
+		{
+			"device approved",
+			strconv.FormatBool(row.Approved),
+			strconv.FormatBool(n.Approved),
+		},
 	}
 
 	for _, c := range cols {
@@ -616,6 +635,11 @@ func ElectionNodes(snap *state.Snapshot) ([]policymodel.RefNode, map[types.NodeI
 	)
 
 	for _, nv := range snap.ListNodes().All() {
+		// A device that waits for approval serves no route.
+		if !nv.Approved() {
+			continue
+		}
+
 		n := nv.AsStruct()
 		nodes = append(nodes, policymodel.RefNode{
 			ID:          n.ID,

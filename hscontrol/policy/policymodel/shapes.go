@@ -1298,7 +1298,7 @@ var Required = append([]Shape{
 					routers := b.routersOf(route, nil)
 					i := slices.IndexFunc(
 						routers,
-						func(n Node) bool { return !n.Offline && !n.Expired },
+						func(n Node) bool { return !n.Offline && !n.Expired && !n.Pending },
 					)
 
 					if !e.Online && len(routers) > 1 && i >= 0 && routers[i].ID == e.ID {

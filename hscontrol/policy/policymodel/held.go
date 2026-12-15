@@ -296,6 +296,9 @@ type HeldJudge struct {
 	// Entries the entries whose identity fields were (tags, owner,
 	// online, the routes a peer is primary for).
 	WireFlags, BaseCaps, Entries int
+	// Waiting counts the clients held while their device waits for
+	// approval.
+	Waiting int
 	// Steered counts the route pairs via steering decides, Unjudged the
 	// routes left unjudged, ByHistory those only the election history
 	// decides.
@@ -313,7 +316,7 @@ func (j *HeldJudge) String() string {
 	return fmt.Sprintf(
 		"reference: clients %d, filters compared %d, peer sets %d, route pairs %d (steered %d, routes left unjudged %d, "+
 			"decided by the election history %d), self primaries %d, SSH decisions %d, "+
-			"expiry flags %d, baseline caps %d, entries %d; "+
+			"expiry flags %d, baseline caps %d, entries %d, waiting devices %d; "+
 			"peers contested %v, routes contested %v; filters: %v; form: %v",
 		j.Clients,
 		j.Filters,
@@ -327,6 +330,7 @@ func (j *HeldJudge) String() string {
 		j.WireFlags,
 		j.BaseCaps,
 		j.Entries,
+		j.Waiting,
 		ContestedCounts(
 			j.ContestedPeers,
 		),
@@ -396,10 +400,63 @@ func (j *HeldJudge) At(m Moment) *Held {
 func (h *Held) Client(id types.NodeID, nm *netmap.NetworkMap, capSources bool) string {
 	h.j.Clients++
 
-	for _, judge := range []func(types.NodeID, *netmap.NetworkMap, bool) string{h.peers, h.routes, h.filter, h.stamps, h.flags, h.baseline, h.entry, h.ssh} {
+	for _, judge := range []func(types.NodeID, *netmap.NetworkMap, bool) string{h.device, h.peers, h.routes, h.filter, h.stamps, h.flags, h.baseline, h.entry, h.ssh} {
 		if d := judge(id, nm, capSources); d != "" {
 			return d
 		}
+	}
+
+	return ""
+}
+
+// device holds what a client is told of its device's approval: authorized
+// exactly when approved, and while it waits, nothing of the tailnet: no
+// peer, packet filter, SSH rule, DNS configuration or primary route
+// (docs/ref/registration.md, "Device approval").
+func (h *Held) device(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
+	self, ok := h.m.World.Topology.Node(id)
+	if !ok || !nm.SelfNode.Valid() {
+		return ""
+	}
+
+	if nm.SelfNode.MachineAuthorized() == self.Pending {
+		return fmt.Sprintf(
+			"its client holds itself authorized %t, the model's device waits %t",
+			nm.SelfNode.MachineAuthorized(),
+			self.Pending,
+		)
+	}
+
+	if !self.Pending {
+		return ""
+	}
+
+	h.j.Waiting++
+
+	switch {
+	case len(nm.Peers) > 0:
+		return fmt.Sprintf(
+			"its device waits, and its client holds %d peers",
+			len(nm.Peers),
+		)
+	case nm.PacketFilterRules.Len() > 0:
+		return fmt.Sprintf(
+			"its device waits, and its client holds the filter %v",
+			nm.PacketFilterRules.AsSlice(),
+		)
+	case nm.SSHPolicy != nil && len(nm.SSHPolicy.Rules) > 0:
+		return "its device waits, and its client holds SSH rules " + JSON(
+			nm.SSHPolicy.Rules,
+		)
+	case JSON(nm.DNS) != JSON(tailcfg.DNSConfig{}):
+		return "its device waits, and its client holds the DNS configuration " + JSON(
+			nm.DNS,
+		)
+	case nm.SelfNode.PrimaryRoutes().Len() > 0:
+		return fmt.Sprintf(
+			"its device waits, and its client is primary for %v",
+			nm.SelfNode.PrimaryRoutes().AsSlice(),
+		)
 	}
 
 	return ""
@@ -413,7 +470,17 @@ func (h *Held) peers(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 		got = append(got, types.NodeID(p.ID())) //nolint:gosec // small
 	}
 
-	for _, nv := range append([]tailcfg.NodeView{nm.SelfNode}, nm.Peers...) {
+	views := append([]tailcfg.NodeView{nm.SelfNode}, nm.Peers...)
+
+	// A waiting device's own nodeAttrs: main compiles them over every
+	// node, graph over the tailnet's members alone, and nothing documents
+	// which is right.
+	// TODO(kradalby): approval/pending-self-attrs: decide, then judge.
+	if n, ok := h.m.World.Topology.Node(id); ok && n.Pending {
+		views = views[1:]
+	}
+
+	for _, nv := range views {
 		var addrs []netip.Addr
 
 		for _, p := range nv.Addresses().All() {
@@ -757,8 +824,8 @@ func (h *Held) baseline(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 }
 
 // entry holds the wire fields of the entries the model knows that no
-// other judge reads: what a node says of itself (its authorization, the
-// routes its client reported) and what a peer is (its tags, its owner,
+// other judge reads: what a node says of itself (the routes its client
+// reported) and what a peer is (its tags, its owner,
 // its online bit). Expiry flags, addresses, served routes and caps are
 // held by flags, peers, routes, stamps and baseline.
 func (h *Held) entry(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
@@ -772,10 +839,6 @@ func (h *Held) entry(id types.NodeID, nm *netmap.NetworkMap, _ bool) string {
 	}
 
 	h.j.Entries++
-
-	if !nm.SelfNode.MachineAuthorized() {
-		return "its client holds itself unauthorized"
-	}
 
 	if have, want := nm.SelfNode.Hostinfo().
 		RoutableIPs().

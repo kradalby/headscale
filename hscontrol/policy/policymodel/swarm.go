@@ -21,6 +21,7 @@ const (
 	featApp                    // a grant grants capabilities
 	featScript                 // a world script rewrites the drawn world
 	featSSH                    // a policy has SSH rules, and they check
+	featPending                // a device waits for approval
 	numFeatures
 )
 

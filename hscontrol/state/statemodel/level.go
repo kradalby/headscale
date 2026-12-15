@@ -45,5 +45,11 @@ func (w Window) Holds(t time.Time) bool { return !t.Before(w.From) && !t.After(w
 // Moment is the moment l is at, as the reference reads it; a level adds
 // what only it knows (routes it left unheld).
 func Moment(l Level) policymodel.Moment {
-	return policymodel.Moment{World: l.Model(), Elections: l.Elections()}
+	w := l.Model()
+
+	return policymodel.Moment{
+		World:     w,
+		Elections: l.Elections(),
+		Unheld:    w.Topology.Unheld(),
+	}
 }
