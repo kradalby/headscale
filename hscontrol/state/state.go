@@ -1218,13 +1218,8 @@ func (s *State) persistNodeLocked(node types.NodeView) (types.NodeView, error) {
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
 	}
 
-	nodePtr := fresh.AsStruct()
-
-	// OfflineSince is runtime-only: an offline row keeps what peers render,
-	// so a restart reloads the disconnect time, not a later contact.
-	if since, ok := nodePtr.PeerLastSeen(); ok && !nodePtr.Online() {
-		nodePtr.LastSeen = &since
-	}
+	committed := fresh.AsStruct()
+	nodePtr := nodeRow(committed, committed)
 
 	// Explicitly select all node columns so GORM includes nil/zero-value
 	// fields (e.g. UserID=nil when converting a user-owned node to tagged).
@@ -1249,6 +1244,21 @@ func (s *State) persistNodeLocked(node types.NodeView) (types.NodeView, error) {
 	s.markDurable(fresh)
 
 	return fresh, nil
+}
+
+// nodeRow is n as its database row stores it, given was, the node as
+// committed. OfflineSince is runtime-only: an offline node's row keeps what
+// peers render, so a restart reloads the disconnect time, not a later contact.
+func nodeRow(n, was *types.Node) *types.Node {
+	since, ok := was.PeerLastSeen()
+	if !ok || n.Online() {
+		return n
+	}
+
+	row := *n
+	row.LastSeen = &since
+
+	return &row
 }
 
 // markDurable records that the row holds node's reports. The caller holds
@@ -3152,7 +3162,7 @@ func (s *State) applyAuthNodeUpdate(
 	}
 
 	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
-		result := tx.Select(updateColumns).Updates(candidate)
+		result := tx.Select(updateColumns).Updates(nodeRow(candidate, prior))
 		if result.Error != nil {
 			return nil, fmt.Errorf("saving node: %w", result.Error)
 		}
@@ -4456,7 +4466,7 @@ func (s *State) reregisterNodeWithPAK(
 		return types.NodeView{}, types.NodeView{}, authErr
 	}
 
-	siblings, err := s.persistPAKReregistration(candidate, pak, reauth)
+	siblings, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
 		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
 			"writing node to database: %w",
@@ -4487,7 +4497,7 @@ func (s *State) reregisterNodeWithPAK(
 // one transaction: the node row, its key reference when the key
 // re-authenticated it, and a single-use key's consumption.
 func (s *State) persistPAKReregistration(
-	candidate *types.Node,
+	prior, candidate *types.Node,
 	pak *types.PreAuthKey,
 	reauth bool,
 ) ([]types.NodeID, error) {
@@ -4508,7 +4518,7 @@ func (s *State) persistPAKReregistration(
 			)
 		}
 
-		result := tx.Select(reregColumns).Updates(candidate)
+		result := tx.Select(reregColumns).Updates(nodeRow(candidate, prior))
 		if result.Error != nil {
 			return nil, fmt.Errorf("saving node: %w", result.Error)
 		}
