@@ -84,10 +84,12 @@ type pbtWorld struct {
 	// reg is how each node registered; regkeys the tunnel keys its
 	// client presented; derp the home DERP region its stored hostinfo
 	// must hold; alloc the allocator's last addresses, as predicted;
-	// reports counts the client reports made.
+	// reports counts the client reports made; named the name an admin
+	// gave a node.
 	reg     map[types.NodeID]statemodel.Joined
 	regkeys map[types.NodeID]regKeys
 	derp    map[types.NodeID]tailcfg.DERPRegionID
+	named   map[types.NodeID]string
 	alloc   [2]netip.Addr
 	reports int
 	// kind is the edit being written; cur counts the node write in
@@ -154,6 +156,7 @@ func newPBTWorld(t pbtT, w policymodel.World, configure ...func(*types.Config)) 
 	p := &pbtWorld{
 		t: t, cfg: cfg, s: s, clocked: clocked, conns: map[types.NodeID][]uint64{}, ended: map[types.NodeID]statemodel.Window{}, elections: policymodel.NewElections(), made: map[string]int{},
 		reg: map[types.NodeID]statemodel.Joined{}, regkeys: map[types.NodeID]regKeys{}, derp: map[types.NodeID]tailcfg.DERPRegionID{},
+		named: map[types.NodeID]string{},
 		alloc: [2]netip.Addr{cfg.Prefixes.V4.Masked().Addr(), cfg.Prefixes.V6.Masked().Addr()},
 	}
 

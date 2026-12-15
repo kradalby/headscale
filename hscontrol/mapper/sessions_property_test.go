@@ -474,6 +474,7 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 				p.t.Fatalf("n%d renamed %s: %v", id, name, err)
 			}
 		})
+		p.named[id] = name
 
 		return "given name " + name
 	case writeExpiry:

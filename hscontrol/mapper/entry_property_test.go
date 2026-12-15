@@ -795,6 +795,7 @@ func (p *pbtWorld) leave(n policymodel.Node) {
 	delete(p.ended, id)
 	delete(p.reg, id)
 	delete(p.derp, id)
+	delete(p.named, id)
 }
 
 var errNotDeleted = errors.New("was not deleted")
@@ -840,6 +841,12 @@ func (p *pbtWorld) requireStored(after string) {
 			hi := nv.Hostinfo()
 			if !hi.Valid() || !hi.NetInfo().Valid() || hi.NetInfo().PreferredDERP() != p.derp[nv.ID()] {
 				p.t.Fatalf("after %s: n%d's stored hostinfo does not hold its home DERP %d", after, nv.ID(), p.derp[nv.ID()])
+			}
+
+			if name, ok := p.named[nv.ID()]; ok {
+				if d := statemodel.AdminNameDiff(nv, name); d != "" {
+					p.t.Fatalf("after %s: n%d: %s", after, nv.ID(), d)
+				}
 			}
 		}
 	}
