@@ -685,7 +685,8 @@ func (fd *frontDoor) world(at string, st policymodel.Step) {
 // burst writes steps the model draws one after another, n of them, with
 // no wait between the edits: their commits race the hub's routing and
 // the map sessions' coalescing, as an admin's script and busy clients
-// make them race. Only the step's end is judged.
+// make them race. Only the step's end is judged, but the election
+// history reads each edit's commit, which may move a primary and back.
 func (fd *frontDoor) burst(at string, n int) {
 	fd.run.tally.steps[stepNames[stepBurst]]++
 
@@ -696,6 +697,7 @@ func (fd *frontDoor) burst(at string, n int) {
 
 		for _, e := range policymodel.Steps(fd.w).Draw(fd.t, "edits").Edits {
 			fd.edit(at, remap(e, ids), ids)
+			fd.elect()
 			fd.run.tally.edits["(in a burst)"]++
 		}
 	}
