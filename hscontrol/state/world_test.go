@@ -3040,11 +3040,9 @@ func TestUpdateNodeDiffSharesUnchangedRoutes(t *testing.T) {
 	now := time.Now()
 	before, after, ok := w.UpdateNodeDiff(1, func(n *types.Node) { n.LastSeen = &now })
 	require.True(t, ok)
-	// Views copy the routes they hand out; the records must share them.
-	oldNode, _ := published.nodes().Get(1)
-	afterNode, _ := w.snapshot().nodes().Get(1)
-	assert.Same(t, &oldNode.AnnouncedRoutes()[0], &afterNode.AnnouncedRoutes()[0])
-	assert.Equal(t, before.AnnouncedRoutes().AsSlice(), after.AnnouncedRoutes().AsSlice())
+	// A view's MapKey is its backing array: equal keys share the routes.
+	assert.Equal(t, before.AnnouncedRoutes().MapKey(), after.AnnouncedRoutes().MapKey())
+	assert.Equal(t, old.AnnouncedRoutes().MapKey(), after.AnnouncedRoutes().MapKey())
 	assert.Equal(t, before.ApprovedRoutes().MapKey(), after.ApprovedRoutes().MapKey())
 	assert.Equal(t, lastSeen, before.LastSeen().Get())
 	assert.Equal(t, lastSeen, old.LastSeen().Get())
