@@ -990,8 +990,21 @@ func TestPolicyWriteHoldIsIndependentOfTests(t *testing.T) {
 	user := s.CreateUserForTest("waiter")
 	node := s.CreateRegisteredNodeForTest(user, "waiter-node")
 
-	// Keep the first reader until the writer queues, even on a slow policy compile.
-	s.policyMu.RLock()
+	// Keep the first reader until the writer queues, even on a slow policy
+	// compile. It reads on a goroutine of its own, so the lock witness sees
+	// it release what it took.
+	firstHolds, queued := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		s.policyMu.RLock()
+		defer s.policyMu.RUnlock()
+
+		close(firstHolds)
+		<-queued
+		s.PutNodeInStoreForTest(*node)
+	}()
+
+	<-firstHolds
 
 	written := make(chan error, 1)
 
@@ -1001,7 +1014,7 @@ func TestPolicyWriteHoldIsIndependentOfTests(t *testing.T) {
 	}()
 
 	// A writer waiting for the lock keeps new readers out.
-	if !assert.Eventually(t, func() bool {
+	writerQueued := assert.Eventually(t, func() bool {
 		if s.policyMu.TryRLock() {
 			s.policyMu.RUnlock()
 
@@ -1009,16 +1022,13 @@ func TestPolicyWriteHoldIsIndependentOfTests(t *testing.T) {
 		}
 
 		return true
-	}, 10*time.Second, time.Millisecond) {
-		s.policyMu.RUnlock()
+	}, 10*time.Second, time.Millisecond)
+
+	close(queued)
+
+	if !writerQueued {
 		return
 	}
-
-	go func() {
-		defer s.policyMu.RUnlock()
-
-		s.PutNodeInStoreForTest(*node)
-	}()
 
 	asked := time.Now()
 
