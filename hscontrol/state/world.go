@@ -518,6 +518,37 @@ func sameCaps(a, b tailcfg.NodeCapMap) bool { return reflect.DeepEqual(a, b) }
 type policyInput struct {
 	source   []byte
 	prepared *policyv2.PreparedPolicy
+	// meaning parses source once for every comparison of it, which the
+	// graph's lock would otherwise hold for a parse each.
+	meaning func() policyMeaning
+}
+
+func newPolicyInput(src []byte, prepared *policyv2.PreparedPolicy) policyInput {
+	return policyInput{
+		source:   src,
+		prepared: prepared,
+		meaning:  sync.OnceValue(func() policyMeaning { return meaningOf(src) }),
+	}
+}
+
+// sameMeaning reports whether p and q parse to the same policy, nil being
+// none kept: comments, whitespace and the order of an object's keys change
+// no policy, as on main. Texts that do not parse compare without comments
+// and whitespace.
+func (p policyInput) sameMeaning(q policyInput) bool {
+	if (p.source == nil) != (q.source == nil) {
+		return false
+	}
+
+	return sameMeanings(p.meaningOf(), q.meaningOf())
+}
+
+func (p policyInput) meaningOf() policyMeaning {
+	if p.meaning == nil {
+		return meaningOf(p.source)
+	}
+
+	return p.meaning()
 }
 
 // compiledPolicy is the policy compiled against the users and nodes of a
@@ -647,21 +678,18 @@ func newWorldMode(
 		func(s *graph.Snapshot, _ []types.User) []types.User { return s.Get(w.users) })
 	w.policySrc = g.NewInput(
 		"policy-source",
-		policyInput{source: polSrc},
+		newPolicyInput(polSrc, nil),
 		graph.Never[policyInput],
 	)
 	// A rewrite that parses to the policy in force is served as written
 	// and recompiles nothing, so it wakes no one.
 	w.policyMeaning = graph.NewDerived(g, "policy-meaning",
-		func(a, b policyInput) bool { return sameMeaning(a.source, b.source) },
+		policyInput.sameMeaning,
 		func(s *graph.Snapshot, prev policyInput) policyInput {
 			// A rewrite that means the same keeps the text compiled: the
 			// next compile, a join's say, then reuses its parse rather than
 			// make every rule new and wake every receiver.
-			if in := s.Get(
-				w.policySrc,
-			); prev.source == nil ||
-				!sameMeaning(prev.source, in.source) {
+			if in := s.Get(w.policySrc); prev.source == nil || !prev.sameMeaning(in) {
 				return in
 			}
 
@@ -2748,7 +2776,7 @@ func (w *world) SetUsers(users []types.User) error {
 // checks a candidate compiled from scratch; the policy audit compares the
 // two.
 func (w *world) SetPolicy(src []byte, check func(*Snapshot) error) (bool, error) {
-	return w.setPolicy(policyInput{source: src}, check)
+	return w.setPolicy(newPolicyInput(src, nil), check)
 }
 
 func (w *world) setPolicy(input policyInput, check func(*Snapshot) error) (bool, error) {
@@ -2790,7 +2818,7 @@ func (w *world) setPolicy(input policyInput, check func(*Snapshot) error) (bool,
 
 	// The new text is committed for what serves the document; a rewrite of
 	// comments or whitespace changes nothing anyone is served.
-	return !sameMeaning(prev.source, input.source), nil
+	return !prev.sameMeaning(input), nil
 }
 
 // SetDERPMap replaces the DERP map.
