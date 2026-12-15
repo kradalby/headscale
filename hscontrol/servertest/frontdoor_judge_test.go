@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -313,7 +314,7 @@ func (fd *frontDoor) judgeClients(at string) {
 
 	if fd.run.slice.Judges("reference") {
 		m := statemodel.Moment(fd)
-		m.Unheld = fd.unheld
+		maps.Copy(m.Unheld, fd.unheld)
 		ref = fd.run.held.At(m)
 	}
 
@@ -383,14 +384,13 @@ func (fd *frontDoor) judgeClients(at string) {
 			// every client's DNS config; a fresh session and a held one
 			// could lose them together, so they are checked against what
 			// the server was given, not against a fresh session.
-			if got, want := recordKeys(
-				nm.DNS.ExtraRecords,
-			), recordKeys(
-				fd.records,
-			); !slices.Equal(
-				got,
-				want,
-			) {
+			// A waiting device is given no DNS config at all.
+			want := recordKeys(fd.records)
+			if n.Pending {
+				want = nil
+			}
+
+			if got := recordKeys(nm.DNS.ExtraRecords); !slices.Equal(got, want) {
 				fd.t.Fatalf(
 					"%s: n%d's DNS config holds %v, the server was given %v",
 					at,

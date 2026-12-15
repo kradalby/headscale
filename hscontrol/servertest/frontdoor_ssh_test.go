@@ -331,7 +331,7 @@ func (fd *frontDoor) recheck(
 		fd.v2token = ""
 		fd.settle(at)
 	case sshRestart:
-		fd.restart(at)
+		fd.restart(at, false)
 		fd.settle(at)
 	case sshMove:
 		fd.moveOwner(at, p, dst)
