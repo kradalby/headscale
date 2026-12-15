@@ -118,6 +118,23 @@ func Stored(l Level) string {
 	return ""
 }
 
+// AdminNameDiff is how node nv's name differs from name, the one an admin
+// gave it, or "". The admin's name stands through hostname reports and
+// logins: a name follows a new hostname only when no administrator set it
+// (CHANGELOG, "A node name follows a new hostname at login").
+func AdminNameDiff(nv types.NodeView, name string) string {
+	if nv.GivenName() != name {
+		return fmt.Sprintf(
+			"named %q (hostname %q), the admin named it %q",
+			nv.GivenName(),
+			nv.Hostname(),
+			name,
+		)
+	}
+
+	return ""
+}
+
 // usersOf is users as the policy reads them and profiles show them, in
 // ID order.
 func usersOf(users []types.User) string {
