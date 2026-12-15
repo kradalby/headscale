@@ -88,6 +88,7 @@ type serverConfig struct {
 	prefixV4              netip.Prefix
 	capSources            bool
 	filterChunks          bool
+	deviceApproval        bool
 	idp                   *MockIDP
 }
 
@@ -113,6 +114,12 @@ func WithCapabilitySources() ServerOption {
 // [WithCapabilitySources] does for its option.
 func WithFilterChunks() ServerOption {
 	return func(c *serverConfig) { c.filterChunks = true }
+}
+
+// WithDeviceApproval has each new device wait for an administrator's
+// approval (node.device_approval).
+func WithDeviceApproval() ServerOption {
+	return func(c *serverConfig) { c.deviceApproval = true }
 }
 
 // WithBatchDelay sets how long a map session coalesces a burst of
@@ -252,6 +259,7 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 
 	cfg.Policy.CapabilitySources = sc.capSources
 	cfg.Policy.FilterChunks = sc.filterChunks
+	cfg.Node.DeviceApproval = sc.deviceApproval
 	cfg.Taildrop.Enabled = sc.taildropEnabled
 	cfg.LogTail.Enabled = sc.logTailEnabled
 	cfg.Tuning.BatchChangeDelay = sc.batchDelay
@@ -476,12 +484,21 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 func (s *TestServer) Restart(tb testing.TB) {
 	tb.Helper()
 
+	s.RestartWith(tb, func(*types.Config) {})
+}
+
+// RestartWith is [TestServer.Restart] with the configuration edited first,
+// as an administrator edits it before a restart.
+func (s *TestServer) RestartWith(tb testing.TB, edit func(*types.Config)) {
+	tb.Helper()
+
 	if s.realListener {
 		tb.Fatalf("servertest: Restart: a real listener's port is not kept")
 	}
 
 	cfg := *s.cfg
 	cfg.Node.Ephemeral.InactivityTimeout = s.loadedTimeout
+	edit(&cfg)
 
 	s.stop()
 

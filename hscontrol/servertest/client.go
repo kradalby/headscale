@@ -142,6 +142,13 @@ type clientConfig struct {
 	loginFlags    controlclient.LoginFlags
 	endpoints     []tailcfg.Endpoint
 	c2nHandler    http.Handler
+	machineOf     *TestClient
+}
+
+// WithMachineOf runs the client on the machine of share: another profile
+// of one device, which shares its machine key.
+func WithMachineOf(share *TestClient) ClientOption {
+	return func(c *clientConfig) { c.machineOf = share }
 }
 
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
@@ -338,6 +345,10 @@ func TryNewClient(
 		deltaUpdates:  cc.deltaUpdates,
 		noHistory:     cc.noHistory,
 		unknownClient: cc.unknownClient,
+	}
+
+	if cc.machineOf != nil {
+		tc.machineKey = cc.machineOf.machineKey
 	}
 
 	tc.logf = func(format string, args ...any) {
