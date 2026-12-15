@@ -133,11 +133,12 @@ func compiledDstPortsOf(pm *PolicyManager) int64 {
 // destinations, ACLs and grants alike, resolve on the tailnet's nodes to
 // more entries than the limit is refused for its size (CHANGELOG: each
 // address or prefix once per port range, app capability destinations with
-// their companions, autogroup:self per source). The entries are what the
+// their companions, autogroup:self per source, via per router). The entries are what the
 // compile serves; the limit is drawn around them, as the production one
-// sits far above any generated tailnet. One-sided: whether a rule whose
-// sources resolve to no node counts is open (PBT.md, Gaps). Not parallel:
-// the limit is a package var.
+// sits far above any generated tailnet. Two-sided: a write at exactly its
+// entries is accepted, so a rule counts only what it compiles to, and one
+// whose sources resolve to no node adds no port entry. Not parallel: the
+// limit is a package var.
 func TestRapidPolicyWritesHoldResolvedDstLimit(t *testing.T) {
 	prev := maxResolvedDstPorts
 
@@ -163,15 +164,21 @@ func TestRapidPolicyWritesHoldResolvedDstLimit(t *testing.T) {
 		}
 
 		entries := compiledDstPortsOf(pm)
-		if entries == 0 {
-			t.Skip("no entry to hold a limit to")
+
+		over := entries > 0 && rapid.Bool().Draw(t, "over")
+		if over {
+			maxResolvedDstPorts = rapid.Int64Range(0, entries-1).Draw(t, "limit")
+		} else {
+			maxResolvedDstPorts = entries
 		}
 
-		maxResolvedDstPorts = rapid.Int64Range(0, entries-1).Draw(t, "limit")
-
 		_, err = PreparePolicy(w.Policy.HuJSON(), users, nodes.ViewSlice())
-		if !errors.Is(err, ErrTooManyResolvedDstPorts) {
+		if over && !errors.Is(err, ErrTooManyResolvedDstPorts) {
 			t.Fatalf("%d entries over a limit of %d, the write answers %v\n%s", entries, maxResolvedDstPorts, err, w.Policy.HuJSON())
+		}
+
+		if !over && err != nil {
+			t.Fatalf("%d entries within a limit of %d, the write answers %v\n%s", entries, maxResolvedDstPorts, err, w.Policy.HuJSON())
 		}
 	})
 }
