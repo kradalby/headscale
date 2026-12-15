@@ -429,7 +429,7 @@ func (fd *frontDoor) order(
 
 			continue
 		case !ok:
-			fd.w = o.w
+			fd.setWorld(o.w)
 			fd.drop(id)
 
 			return o.name
@@ -444,7 +444,7 @@ func (fd *frontDoor) order(
 			continue
 		}
 
-		fd.w = w
+		fd.setWorld(w)
 
 		return o.name
 	}
