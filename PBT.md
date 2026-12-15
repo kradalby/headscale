@@ -186,5 +186,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - pre-approved keys not drawn | v1 key create has no `preapproved`; v0 has | front door keys through v0
 - plant: API rate limit keyed per connection (ip:port) | closed: `TestRapidAPIRateLimitPerClient` draws trusted proxies, peers, ports and proxy headers and holds 429s to one limit per client (IPv6 /64); caught in 5 of 5 seeds within 5 checks | done
 - plant: X-Real-IP read when X-Forwarded-For names no client | closed: the same property sends X-Real-IP and True-Client-IP, which the docs say are never read; caught in 5 of 5 seeds within 53 checks | done
+- plant: a refused policy check keeping its slot hung the file-reload history | closed: Sessions writes a refused policy before a policy write and holds the next check to answer, not busy; caught in 5 of 5 seeds within 1 check | done
 - plant: ACLs left out of the resolved destination limit | closed: `TestRapidPolicyWritesHoldResolvedDstLimit` lowers the limit below the compile's entries and holds the write refused; caught in 5 of 5 seeds within 4 checks | done
 - a rule whose sources resolve to no node counts its destinations toward the resolved limit, though it compiles to nothing (main too) | decision: the CHANGELOG counts resolved destination entries, silent on sourceless rules | for the user, then judge both sides of the limit
+- plant: the losing one of two concurrent deletes answering ok | no gap: the front door's deletion × deletion race catches it in 5 of 5 seeds within 686 checks | none

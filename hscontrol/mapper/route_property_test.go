@@ -3,6 +3,7 @@ package mapper
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -370,6 +371,10 @@ func (p *pbtWorld) writePolicy(next policymodel.Policy, same bool) {
 
 	held := p.approvals(rt)
 
+	if rapid.IntRange(0, 3).Draw(rt, "refused write first") == 0 {
+		p.refusedPolicy(rt, next)
+	}
+
 	path := rapid.IntRange(0, numPolicyPaths-1).Draw(rt, "policy path")
 	if path == pathReload && (p.stored == nil || !samePolicy(p.storedPol, next)) {
 		path = pathUpdate
@@ -433,6 +438,44 @@ func (p *pbtWorld) writePolicy(next policymodel.Policy, same bool) {
 		if err != nil || got.Data != string(p.stored) {
 			p.t.Fatalf("GET does not serve the text last stored (%v)", err)
 		}
+	}
+}
+
+// refusedPolicy writes a document headscale must refuse by a drawn path
+// and holds the refusal: it is invalid, the policy in force stays, and
+// the check it took is free again, so a check of next, the policy about to
+// be written, answers at once (CHANGELOG: checks run one at a time, each
+// waiting only for the one running).
+func (p *pbtWorld) refusedPolicy(rt *rapid.T, next policymodel.Policy) {
+	p.t.Helper()
+
+	bad := policymodel.InvalidPolicies().Draw(rt, "refused policy")
+	before := p.s.Snapshot()
+	path := rapid.IntRange(0, numPolicyPaths-1).Draw(rt, "refused path")
+
+	var err error
+
+	switch path {
+	case pathUpdate:
+		_, _, err = p.s.UpdatePolicy(bad.HuJSON())
+	case pathSet:
+		_, err = p.s.SetPolicy(bad.HuJSON())
+	default:
+		err = p.s.ValidatePolicy(context.Background(), bad.HuJSON())
+	}
+
+	if !errors.Is(err, state.ErrInvalidPolicy) {
+		p.t.Fatalf("a policy write (path %d) of %#v answers %v, not invalid", path, bad, err)
+	}
+
+	after := p.s.Snapshot()
+	if after.Rev() != before.Rev() || !bytes.Equal(after.PolicySource(), before.PolicySource()) {
+		p.t.Fatalf("a refused policy write (path %d) of %#v changed the world", path, bad)
+	}
+
+	err = p.s.ValidatePolicy(context.Background(), next.HuJSON())
+	if err != nil {
+		p.t.Fatalf("after a refused policy write (path %d), a check of the next policy answers %v", path, err)
 	}
 }
 
