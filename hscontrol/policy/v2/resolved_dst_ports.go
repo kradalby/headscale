@@ -93,17 +93,6 @@ func (pol *Policy) checkResolvedDstPorts(
 			}
 		}
 
-		// Sources that name no address compile to no port rule, as in
-		// [Policy.compileOtherDests]; capability rules still compile.
-		sources := srcs.get(pol, grant.Sources, users, nodes)
-		if len(sources.strings(
-			sourcesHaveWildcard(grant.Sources),
-			sourcesHaveDangerAll(grant.Sources),
-			nodes,
-		)) == 0 {
-			ports = 0
-		}
-
 		count, self, app := pol.countDestinations(
 			grant,
 			users,
