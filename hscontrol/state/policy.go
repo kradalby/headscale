@@ -251,6 +251,9 @@ type PreparedPolicy struct {
 	// textErr is what [policyv2.CheckPolicyText] says of data, which
 	// /api/v1 and /api/v2 store all the same.
 	textErr error
+	// meaning is parsed here, with no lock held: the write compares it
+	// with the policy in force under the graph's lock.
+	meaning func() policyMeaning
 }
 
 // PreparePolicy runs every check of a write of pol against the users and
@@ -309,7 +312,10 @@ func (s *State) prepare(ctx context.Context, pol []byte, text, wait bool) (*Prep
 		return nil, &InvalidPolicyError{Policy: pol, Err: err, retry: perr == nil}
 	}
 
-	return &PreparedPolicy{data: pol, p: p, textErr: textErr}, nil
+	in := newPolicyInput(pol, p)
+	in.meaning()
+
+	return &PreparedPolicy{data: pol, p: p, textErr: textErr, meaning: in.meaning}, nil
 }
 
 // takePolicyCheck takes the slot of [State.prepare], and returns its release.
@@ -470,7 +476,7 @@ func (s *State) installLocked(p *PreparedPolicy, doc *PolicyDocument) (bool, boo
 func (s *State) commitPolicyLocked(p *PreparedPolicy, check bool) (bool, bool, error) {
 	var derpChanged bool
 
-	changed, err := s.world.setPolicy(policyInput{source: p.data, prepared: p.p}, func(next *Snapshot) error {
+	changed, err := s.world.setPolicy(policyInput{source: p.data, prepared: p.p, meaning: p.meaning}, func(next *Snapshot) error {
 		derpChanged = !sameDERPMap(s.Snapshot().DERPMap(), next.DERPMap())
 
 		if !check {
@@ -528,25 +534,26 @@ func sameText(a, b []byte) bool {
 	return (a == nil) == (b == nil) && bytes.Equal(a, b)
 }
 
-// sameMeaning reports whether a and b parse to the same policy, nil being
-// none kept: comments, whitespace and the order of an object's keys change
-// no policy, as on main. Texts that do not parse compare without comments
-// and whitespace.
-func sameMeaning(a, b []byte) bool {
-	if (a == nil) != (b == nil) {
-		return false
+// policyMeaning is a text as [policyInput.sameMeaning] compares it.
+type policyMeaning struct {
+	std []byte
+	pol *policyv2.Policy
+	err error
+}
+
+func meaningOf(b []byte) policyMeaning {
+	std := standardText(b)
+	pol, err := policyv2.ParsePolicy(std)
+
+	return policyMeaning{std: std, pol: pol, err: err}
+}
+
+func sameMeanings(a, b policyMeaning) bool {
+	if a.err != nil || b.err != nil {
+		return bytes.Equal(a.std, b.std)
 	}
 
-	sa, sb := standardText(a), standardText(b)
-
-	pa, erra := policyv2.ParsePolicy(sa)
-	pb, errb := policyv2.ParsePolicy(sb)
-
-	if erra != nil || errb != nil {
-		return bytes.Equal(sa, sb)
-	}
-
-	return reflect.DeepEqual(pa, pb)
+	return reflect.DeepEqual(a.pol, b.pol)
 }
 
 // standardText is b without comments and whitespace, or b itself when it is
