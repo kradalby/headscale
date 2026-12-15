@@ -999,6 +999,7 @@ func benchMapRequestSetup(b *testing.B, n int) (*State, types.NodeID) {
 		}
 
 		node.Tags = []string{"tag:srv"}
+		node.UserID, node.User = nil, nil
 
 		if i%20 == 0 {
 			subnet := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte((i / 20) % 256), 0, 0}), 24) //nolint:gosec

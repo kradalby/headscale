@@ -2339,6 +2339,7 @@ func BenchmarkPublishRegistrationUnchangedOwner(b *testing.B) {
 				NodeKey:  key.NewNode().Public(),
 				UserID:   &owner.ID,
 				User:     owner,
+				IPv4:     new(netip.MustParseAddr("100.64.0.1")),
 				LastSeen: new(time.Now()),
 			}
 			w, err := newWorld(types.Nodes{node}, users, nil, types.DNSView{})
@@ -2381,6 +2382,7 @@ func BenchmarkPublishRegistrationChangedOwner(b *testing.B) {
 				NodeKey:  key.NewNode().Public(),
 				UserID:   &owner.ID,
 				User:     owner,
+				IPv4:     new(netip.MustParseAddr("100.64.0.1")),
 				LastSeen: new(time.Now()),
 			}
 			w, err := newWorld(types.Nodes{node}, users, nil, types.DNSView{})

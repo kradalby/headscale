@@ -5762,6 +5762,7 @@ func BenchmarkPeerRenderCIChurn(b *testing.B) {
 				node := nv.AsStruct()
 				tag := tags[i%len(tags)]
 				node.Tags = []string{tag}
+				node.UserID, node.User = nil, nil
 				s.PutNodeInStoreForTest(*node)
 
 				roles[tag] = node.ID
