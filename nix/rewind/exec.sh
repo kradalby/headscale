@@ -17,8 +17,9 @@ ln -s busybox "$root/bin/sh"
 # checkout credentials and the host environment out.
 (
     cd "$repo" || exit
+    # The soak plans: policymodel holds every property to a slot in them.
     git ls-files -z -- '*.go' go.mod go.sum .golangci.yaml CHANGELOG.md docs/ref \
-        '*/testdata/*' |
+        '*/testdata/*' 'tools/*.sh' '.github/workflows/*.yml' |
         tar --null -T - -cf - | tar -C "$root$repo" -xf -
 )
 
@@ -42,9 +43,13 @@ case "$pkg" in
         envs+=(-e HEADSCALE_TEST_REWIND=1)
         ;;
 esac
-if [[ -n ${RAPID_CHECKS:-} ]]; then
-    envs+=(-e "RAPID_CHECKS=$RAPID_CHECKS")
-fi
+# The policy modes and audit a test binary reads, when the caller pins them.
+for name in RAPID_CHECKS HEADSCALE_TEST_CAPABILITY_SOURCES HEADSCALE_TEST_FILTER_CHUNKS \
+    HEADSCALE_DEBUG_POLICY_AUDIT; do
+    if [[ -n ${!name:-} ]]; then
+        envs+=(-e "$name=${!name}")
+    fi
+done
 schedule=${REWIND_SCHEDULE:-0}
 limit=${REWIND_TIMEOUT:-1800}
 extra=${REWIND_SCHEDULES:-0}
