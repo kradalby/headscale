@@ -40,6 +40,7 @@ func TestDeviceApproval(t *testing.T) {
 		{"router", approvalRouter},
 		{"unapprove waits for a registration", approvalWaitsForRegistration},
 		{"registration rolls back", approvalRollsBack},
+		{"auto-approved router", approvalAutoApprovedRouter},
 	}
 
 	eachDatabaseWith(
@@ -539,6 +540,54 @@ func approvalRouter(t *testing.T, s *State) {
 		s.GetNodePrimaryRoutes(node.ID()),
 		"an unapproved router stops serving",
 	)
+}
+
+// approvalAutoApprovedRouter holds that the auto-approvers meet what a
+// waiting device announces when it announces it, as Tailscale's do (KB
+// 1337): approval then serves the route at once, and the client sends no
+// new report on approval. While the device waits the approval is a record
+// only; nothing is elected.
+func approvalAutoApprovedRouter(t *testing.T, s *State) {
+	t.Helper()
+
+	route := netip.MustParsePrefix("198.51.100.0/24")
+	user := approvalUser(t, s)
+	uid := types.UserID(user.ID)
+
+	_, err := s.SetPolicy(fmt.Appendf(nil, `{
+		"autoApprovers": {"routes": {%q: [%q]}},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+	}`, route, user.Name+"@"))
+	require.NoError(t, err)
+
+	node := approvalEnroll(t, s, approvalKey(t, s, hsdb.NewPreAuthKey{User: &uid}),
+		key.NewMachine().Public(), key.NewNode().Public())
+	require.False(t, node.Approved())
+
+	require.NoError(t, s.UpdateNodeFromMapRequest(node.ID(), tailcfg.MapRequest{
+		NodeKey: node.NodeKey(),
+		Hostinfo: &tailcfg.Hostinfo{
+			Hostname:    "device",
+			RoutableIPs: []netip.Prefix{route},
+		},
+	}))
+
+	waiting, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.Equal(t, []netip.Prefix{route}, waiting.ApprovedRoutes().AsSlice(),
+		"announced while waiting, approved by the auto-approvers")
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	require.Equal(t, []netip.Prefix{route}, []netip.Prefix(row.ApprovedRoutes))
+
+	require.NotZero(t, s.Connect(node.ID()))
+	require.Empty(t, s.GetNodePrimaryRoutes(node.ID()), "a waiting router is not elected")
+
+	_, err = s.SetNodeApproval(node.ID(), "", true)
+	require.NoError(t, err)
+	require.Equal(t, []netip.Prefix{route}, s.GetNodePrimaryRoutes(node.ID()),
+		"approval serves the route with no new report")
 }
 
 // approvalWaitsForRegistration holds a new profile between its row and its
