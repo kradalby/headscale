@@ -367,6 +367,7 @@ func fdSteps() int {
 // fdMaxNodes bounds the start world: every node is a real client.
 const fdMaxNodes = 10
 
+//nolint:gocyclo // one case of every step, read top to bottom
 func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	t.Helper()
 
@@ -3942,6 +3943,8 @@ func (fd *frontDoor) renewableTag(at string, u policymodel.User) (int, bool) {
 // the user owns is granted, and the node becomes, or stays, the tags',
 // its key renewed; a request any tag of which neither owns is refused
 // and changes nothing. A tagged node is expired first now and then.
+//
+//nolint:gocyclo // each refusal Tailscale answers, in its order
 func (fd *frontDoor) reauthTags(at string) bool {
 	if rapid.Bool().Draw(fd.t, "make-owner") {
 		fd.makeTagOwner(at)

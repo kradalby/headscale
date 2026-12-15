@@ -124,7 +124,11 @@ func (iv InvalidPolicy) HuJSON() []byte {
 	}
 
 	accept := func(src, dst string) map[string]any {
-		return map[string]any{"action": "accept", "src": []any{src}, "dst": []any{dst}}
+		return map[string]any{
+			keyAction: actionAccept,
+			"src":     []any{src},
+			"dst":     []any{dst},
+		}
 	}
 
 	switch iv.Defect {
@@ -172,10 +176,10 @@ func (iv InvalidPolicy) HuJSON() []byte {
 		add(
 			"ssh",
 			map[string]any{
-				"action": "accept",
-				"src":    all,
-				"dst":    []any{"autogroup:self"},
-				"users":  []any{"root"},
+				keyAction: actionAccept,
+				"src":     all,
+				"dst":     []any{"autogroup:self"},
+				"users":   []any{"root"},
 			},
 		)
 	case DefectTagStartsWithDigit:
@@ -244,11 +248,11 @@ func (iv InvalidPolicy) HuJSON() []byte {
 		case DefectCheckPeriodNegative:
 			period = "-1m"
 		case DefectCheckPeriodOnAccept:
-			action, period = "accept", "1h"
+			action, period = actionAccept, "1h"
 		}
 
 		add("ssh", map[string]any{
-			"action": action, "src": []any{"autogroup:member"}, "dst": []any{selfSel},
+			keyAction: action, "src": []any{"autogroup:member"}, "dst": []any{selfSel},
 			"users": []any{"root"}, "checkPeriod": period,
 		})
 	}

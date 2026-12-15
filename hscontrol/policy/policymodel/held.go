@@ -939,7 +939,7 @@ const (
 	sshCheck
 )
 
-func (a sshAction) String() string { return [...]string{"deny", "accept", "check"}[a] }
+func (a sshAction) String() string { return [...]string{"deny", actionAccept, "check"}[a] }
 
 // ssh holds the SSH rules nm carries to the reference (Ref.JudgeSSHRules)
 // for sources spread across the nodes. The hold URL is judged by its path:

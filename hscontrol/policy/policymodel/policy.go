@@ -8,6 +8,12 @@ import (
 	"strings"
 )
 
+// The policy's action words, as documents and SSH rules spell them.
+const (
+	keyAction    = "action"
+	actionAccept = "accept"
+)
+
 // Policy is a policy document as indices into the vocabulary. Every value
 // the generators draw is one headscale accepts; HuJSON writes it.
 type Policy struct {
@@ -582,7 +588,7 @@ func (r Rule) json(grant bool) string {
 		dsts[i] = d.Sel.String() + ":" + Ports[d.Ports]
 	}
 
-	ms := []member{{"action", quote("accept")}}
+	ms := []member{{keyAction, quote(actionAccept)}}
 	if r.Proto != 0 {
 		ms = append(ms, member{"proto", quote(Protos[r.Proto])})
 	}
@@ -604,7 +610,7 @@ func (ip IP) String() string {
 }
 
 func (r SSHRule) json() string {
-	action := "accept"
+	action := actionAccept
 	if r.Check {
 		action = "check"
 	}
@@ -615,7 +621,7 @@ func (r SSHRule) json() string {
 	}
 
 	ms := []member{
-		{"action", quote(action)},
+		{keyAction, quote(action)},
 		{"src", strs(selStrings(r.Src))},
 		{"dst", strs(selStrings(r.Dst))},
 		{"users", strs(users)},
