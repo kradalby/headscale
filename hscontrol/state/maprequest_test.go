@@ -11,6 +11,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -1730,49 +1731,90 @@ func peerHostinfoEqual(a, b tailcfg.HostinfoView) bool {
 		views.SliceEqual(a.RoutableIPs(), b.RoutableIPs())
 }
 
-// TestOfflineReportKeepsPeerLastSeenAcrossRestart holds DECISIONS.md "An
-// offline peer shows its disconnect time" across a restart: a report from
-// an offline node moves its LastSeen, as on main, while peers keep its
-// disconnect time, also once the server reloads the node from the database.
-func TestOfflineReportKeepsPeerLastSeenAcrossRestart(t *testing.T) {
-	dbPath, s, id := persistTestSetup(t)
+// TestOfflineContactKeepsPeerLastSeenAcrossRestart holds DECISIONS.md "An
+// offline peer shows its disconnect time" across a restart: contact from an
+// offline node (a report, a re-register) moves its LastSeen, as on main, while
+// peers keep its disconnect time, also once the server reloads the node from
+// the database.
+func TestOfflineContactKeepsPeerLastSeenAcrossRestart(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		contact func(t *testing.T, s *State, nv types.NodeView)
+	}{
+		{"report", func(t *testing.T, s *State, nv types.NodeView) {
+			t.Helper()
+			// A new client version persists the report.
+			require.NoError(t, s.UpdateNodeFromMapRequest(nv.ID(), tailcfg.MapRequest{
+				Version:  tailcfg.CurrentCapabilityVersion,
+				NodeKey:  nv.NodeKey(),
+				DiscoKey: nv.DiscoKey(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), IPNVersion: "1.90.0"},
+			}))
+		}},
+		{"login", func(t *testing.T, s *State, nv types.NodeView) {
+			t.Helper()
 
-	drainSessions(t, s, id, s.Connect(id))
+			authID := types.MustAuthID()
+			require.NoError(t, s.SetAuthCacheEntry(authID, types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: nv.MachineKey(),
+				NodeKey:    nv.NodeKey(),
+				DiscoKey:   nv.DiscoKey(),
+				Hostname:   nv.Hostname(),
+			})))
 
-	disconnected := mustLastSeen(t, s, id)
+			_, err := s.HandleNodeFromAuthPath(authID, types.UserID(nv.UserID().Get()), nil, util.RegisterMethodOIDC)
+			require.NoError(t, err)
+		}},
+		{"pre-auth key", func(t *testing.T, s *State, nv types.NodeView) {
+			t.Helper()
 
-	nv, ok := s.GetNodeByID(id)
-	require.True(t, ok)
+			uid := types.UserID(nv.UserID().Get())
+			pak, err := s.CreatePreAuthKey(&uid, false, false, nil, nil)
+			require.NoError(t, err)
 
-	// LastSeen is stamped with the wall clock: let it move.
-	time.Sleep(2 * time.Millisecond) //nolint:forbidigo
+			_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  nv.NodeKey(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname()},
+			}, nv.MachineKey())
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dbPath, s, id := persistTestSetup(t)
 
-	// A new client version persists the report.
-	require.NoError(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
-		Version:  tailcfg.CurrentCapabilityVersion,
-		NodeKey:  nv.NodeKey(),
-		DiscoKey: nv.DiscoKey(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), IPNVersion: "1.90.0"},
-	}))
-	requireOnline(t, s, id, false)
-	require.True(
-		t,
-		mustLastSeen(t, s, id).After(disconnected),
-		"the report moves LastSeen, as on main",
-	)
+			drainSessions(t, s, id, s.Connect(id))
 
-	require.NoError(t, s.Close())
+			disconnected := mustLastSeen(t, s, id)
 
-	reloaded, ok := persistTestReopen(t, dbPath).GetNodeByID(id)
-	require.True(t, ok)
+			nv, ok := s.GetNodeByID(id)
+			require.True(t, ok)
 
-	seen, ok := reloaded.AsStruct().PeerLastSeen()
-	require.True(t, ok)
-	assert.True(
-		t,
-		disconnected.Equal(seen),
-		"peers see %v after a restart, not the disconnect time %v",
-		seen,
-		disconnected,
-	)
+			// LastSeen is stamped with the wall clock: let it move.
+			time.Sleep(2 * time.Millisecond) //nolint:forbidigo
+
+			tt.contact(t, s, nv)
+			requireOnline(t, s, id, false)
+			require.True(
+				t,
+				mustLastSeen(t, s, id).After(disconnected),
+				"contact moves LastSeen, as on main",
+			)
+
+			require.NoError(t, s.Close())
+
+			reloaded, ok := persistTestReopen(t, dbPath).GetNodeByID(id)
+			require.True(t, ok)
+
+			seen, ok := reloaded.AsStruct().PeerLastSeen()
+			require.True(t, ok)
+			assert.True(
+				t,
+				disconnected.Equal(seen),
+				"peers see %v after a restart, not the disconnect time %v",
+				seen,
+				disconnected,
+			)
+		})
+	}
 }
