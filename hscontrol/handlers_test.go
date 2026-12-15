@@ -129,7 +129,7 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 	expired.Expiry = new(time.Now().Add(-time.Hour))
 	app.state.PutNodeInStoreForTest(*expired)
 
-	waiting := app.state.CreateNodeForTest(user, "waiting")
+	waiting := app.state.CreateRegisteredNodeForTest(user, "waiting")
 	waiting.Approved = false
 	app.state.PutNodeInStoreForTest(*waiting)
 

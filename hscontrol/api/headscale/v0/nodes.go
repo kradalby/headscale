@@ -504,9 +504,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
-		b.Change(c)
-
+		nv, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}

@@ -213,7 +213,7 @@ func registerPolicy(api huma.API, b Backend) {
 			}, nil
 		}
 
-		stored, _, err := b.State.UpdatePolicyTextIfContext(ctx, pol, match)
+		stored, _, err := b.State.UpdatePolicyTextIf(ctx, pol, match)
 		if err != nil {
 			return nil, policyInvalid(
 				err,

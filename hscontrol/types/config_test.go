@@ -606,7 +606,7 @@ func TestDNSViewWireCopies(t *testing.T) {
 }
 
 func TestDNSViewNilTemplate(t *testing.T) {
-	node := (&Node{GivenName: "laptop"}).View()
+	node := (&Node{Approved: true, GivenName: "laptop"}).View()
 
 	for _, enabled := range []bool{false, true} {
 		cfg := &Config{DNSConfig: DNSConfig{BaseDomain: "example.com", Certificates: CertificatesConfig{Enabled: enabled}}}
@@ -661,10 +661,10 @@ func TestDNSViewCapturesProviderIsolation(t *testing.T) {
 	cfg.DNSConfig.Challenge.Provider = nil
 	cfg.DNSConfig.Certificates.Enabled = false
 	cfg.DNSConfig.BaseDomain = "changed.test"
-	name, ok := (&Node{GivenName: "laptop"}).View().CertDomain(view)
+	name, ok := (&Node{Approved: true, GivenName: "laptop"}).View().CertDomain(view)
 	assert.True(t, ok)
 	assert.Equal(t, "laptop.example.com", name)
 
-	_, ok = (&Node{GivenName: "other"}).View().CertDomain(view)
+	_, ok = (&Node{Approved: true, GivenName: "other"}).View().CertDomain(view)
 	assert.False(t, ok, "replacing the builder's provider must not bypass isolation")
 }

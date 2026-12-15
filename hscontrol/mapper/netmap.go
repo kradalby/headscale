@@ -551,7 +551,7 @@ func (r *renderer) render(snap *state.Snapshot) (*netMap, error) {
 		tn.PrimaryRoutes = slices.DeleteFunc(slices.Clone(snap.PrimaryRoutesForNode(self.ID())), func(p netip.Prefix) bool {
 			return !r.cfg.ServesRoute(p)
 		})
-		tn.MachineAuthorized, tn.Expired = true, false
+		tn.MachineAuthorized, tn.Expired = self.Approved(), false
 		tn.Cap, tn.Online, tn.LastSeen = 0, nil, nil
 		tn.Hostinfo = types.SelfHostinfo(tn.Hostinfo)
 
@@ -579,6 +579,11 @@ func (r *renderer) render(snap *state.Snapshot) (*netMap, error) {
 	// a peer's stamp moving leaves it.
 	if k := (dnsKey{self: self, dns: snap.DNSRev()}); r.dns == nil || k != r.dnsKey || !r.dnsCaps.Equal(selfCaps) {
 		r.dns, r.dnsKey, r.dnsCaps = generateDNSConfig(dns, self, selfCaps), k, selfCaps
+		// A device that waits for approval learns none of the tailnet's
+		// names or resolvers.
+		if !self.Approved() {
+			r.dns = &tailcfg.DNSConfig{}
+		}
 	}
 
 	if k := deliveryKeyOf(snap.FilterChunks(), self.Hostinfo()); !r.decided || k != r.deliveryKey {

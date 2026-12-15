@@ -1035,7 +1035,7 @@ func TestNodesApproval(t *testing.T) {
 			setup: func(tb testing.TB, f *fixture) {
 				tb.Helper()
 
-				_, _, err := f.srv.State().SetNodeApproval(12, "", false)
+				_, err := f.srv.State().SetNodeApproval(12, "", false)
 				require.NoError(tb, err)
 			},
 			check: func(tb testing.TB, f *fixture, _ result) {

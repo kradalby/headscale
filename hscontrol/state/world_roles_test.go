@@ -563,6 +563,7 @@ func (c *churnRun) randomNode() *types.Node {
 	id := c.next
 
 	n := &types.Node{
+		Approved:  true,
 		ID:        id,
 		GivenName: fmt.Sprintf("n%d", id),
 		Hostname:  fmt.Sprintf("n%d", id),

@@ -916,6 +916,12 @@ func preparePolicyAgainst(
 		return nil, err
 	}
 
+	// Before the tests, which compile the policy too.
+	err = pm.pol.withNodesByTag(nodes).withResolvedGroups(users, nodes).checkResolvedDstPorts(users, nodes)
+	if err != nil {
+		return nil, &contextError{context: "resolving policy destinations", err: err, beforeTests: true}
+	}
+
 	filter := pm.expandedFilter
 	if global != nil {
 		filter = func() ([]tailcfg.FilterRule, error) { return global(pm) }

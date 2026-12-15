@@ -357,7 +357,11 @@ type world struct {
 	effectiveDERP graph.Derived[*tailcfg.DERPMap]
 	dns           graph.Input[types.DNSView]
 
-	index       graph.Derived[*nodeIndex]
+	index graph.Derived[*nodeIndex]
+	// members is the nodes the policy sees: a device that waits for
+	// approval is not part of the tailnet, so no rule, peer or route
+	// reaches it or comes from it.
+	members     graph.Derived[memberNodes]
 	policyNodes graph.Derived[policyNodes]
 	policy      graph.Derived[*compiledPolicy]
 	// nodeCaps is the policy's capability map per node, kept as a Map so
@@ -460,6 +464,45 @@ type policyNodes struct {
 	list views.Slice[types.NodeView]
 	from *nodeMap
 	gen  uint64
+}
+
+// memberNodes is the approved nodes, edited from the nodes they were
+// last taken from, so a reader's [graph.Changes] stays incremental.
+type memberNodes struct {
+	m    *nodeMap
+	from *nodeMap
+}
+
+func sameMembers(a, b memberNodes) bool { return a.m == b.m }
+
+func deriveMembers(prev memberNodes, nodes *nodeMap) memberNodes {
+	if prev.m == nil {
+		byID := make(map[types.NodeID]*types.Node, nodes.Len())
+		for id, n := range nodes.All() {
+			if n.Approved {
+				byID[id] = n
+			}
+		}
+
+		return memberNodes{m: graph.NewMap(graph.Same[*types.Node], byID), from: nodes}
+	}
+
+	changed := graph.Changes(prev.from, nodes)
+	if len(changed) == 0 {
+		return memberNodes{m: prev.m, from: nodes}
+	}
+
+	edit := prev.m.Edit()
+
+	for _, id := range changed {
+		if n, ok := nodes.Get(id); ok && n.Approved {
+			edit.Set(id, n)
+		} else if _, had := edit.Get(id); had {
+			edit.Delete(id)
+		}
+	}
+
+	return memberNodes{m: edit.Done(), from: nodes}
 }
 
 // capsMap holds each node's policy capabilities.
@@ -611,14 +654,22 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 			return updateIndex(prev, s.Get(w.nodes))
 		})
 
+	w.members = graph.NewDerived(g, "members", sameMembers,
+		func(s *graph.Snapshot, prev memberNodes) memberNodes { return deriveMembers(prev, s.Get(w.nodes)) })
+
 	w.policyNodes = graph.NewDerived(g, "policy-nodes", samePolicyNodes,
 		func(s *graph.Snapshot, prev policyNodes) policyNodes {
-			nodes := s.Get(w.nodes)
+			nodes := s.Get(w.members).m
 			if prev.from != nil && !policyFactsChanged(prev.from, nodes) {
 				return policyNodes{list: prev.list, from: nodes, gen: prev.gen}
 			}
 
-			return policyNodes{list: views.SliceOf(s.Get(w.index).all.get()), from: nodes, gen: prev.gen + 1}
+			all := s.Get(w.index).all.get()
+			if len(all) != nodes.Len() {
+				all = slices.DeleteFunc(slices.Clone(all), func(n types.NodeView) bool { return !n.Approved() })
+			}
+
+			return policyNodes{list: views.SliceOf(all), from: nodes, gen: prev.gen + 1}
 		})
 
 	w.policy = graph.NewDerived(g, "policy", graph.Same[*compiledPolicy],
@@ -700,7 +751,7 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 			return ids
 		}
 
-		return prev.Update(s.Get(w.userSets), s.Get(w.nodes), holders)
+		return prev.Update(s.Get(w.userSets), s.Get(w.members).m, holders)
 	})
 	w.postings = graph.NewDerived(g, "postings", policyv2.Postings.Same,
 		func(s *graph.Snapshot, prev policyv2.Postings) policyv2.Postings { return prev.Update(s.Get(w.roles)) })
@@ -712,12 +763,12 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 	// and a join would walk every node's routes.
 	w.approvals = graph.NewDerived(g, "subnet-approvals", policyv2.SubnetApprovals.Same,
 		func(s *graph.Snapshot, prev policyv2.SubnetApprovals) policyv2.SubnetApprovals {
-			return prev.Update(s.Get(w.nodes))
+			return prev.Update(s.Get(w.members).m)
 		})
 	// From the nodes, as roles: a write that moves no address, route, tag
 	// or user is cut off there and reaches neither classes nor via.
 	w.sides = graph.NewDerived(g, "sides", policyv2.Sides.Same, func(s *graph.Snapshot, prev policyv2.Sides) policyv2.Sides {
-		return policyv2.UpdateSides(prev, s.Get(w.templates), s.Get(w.roles), s.Get(w.postings), s.Get(w.approvals), s.Get(w.nodes))
+		return policyv2.UpdateSides(prev, s.Get(w.templates), s.Get(w.roles), s.Get(w.postings), s.Get(w.approvals), s.Get(w.members).m)
 	})
 	// Over the policy's node list, not the nodes: the addresses of members
 	// are policy facts, and an endpoint write must keep every filter
@@ -730,7 +781,7 @@ func newWorldMode(nodes types.Nodes, users []types.User, polSrc []byte, dns type
 		// its filter.
 		w.receivers = graph.NewDerived(g, "receivers", policyv2.Receivers.Same,
 			func(s *graph.Snapshot, prev policyv2.Receivers) policyv2.Receivers {
-				return prev.Update(s.Get(w.nodes), s.Get(w.nodeCaps))
+				return prev.Update(s.Get(w.members).m, s.Get(w.nodeCaps))
 			})
 		w.stamps = graph.NewDerived(g, "stamps", sameStamps, w.deriveStamps)
 		w.renderCaps = graph.NewDerived(g, "render-caps", sameRenderCaps, w.deriveRenderCaps)
@@ -939,7 +990,7 @@ func sameHolders(a, b addressHolders) bool { return a.m == b.m }
 
 // deriveHolders moves the nodes whose addresses changed.
 func (w *world) deriveHolders(s *graph.Snapshot, prev addressHolders) addressHolders {
-	nodes := s.Get(w.nodes)
+	nodes := s.Get(w.members).m
 	next := addressHolders{m: prev.m, nodes: nodes}
 
 	if next.m == nil {
@@ -1012,7 +1063,7 @@ func (w *world) auditMembership(s *graph.Snapshot, prev membershipAudit) members
 		Roles:     s.Get(w.roles),
 		Postings:  s.Get(w.postings),
 		Users:     s.Get(w.policyUsers),
-		Nodes:     s.Get(w.nodes),
+		Nodes:     s.Get(w.members).m,
 		Policy:    pm,
 		Current:   cp.err == nil,
 		// The completeness walk costs the policy's size; a node write
@@ -1185,7 +1236,7 @@ func (w *world) auditSides(s *graph.Snapshot, prev sidesAudit) sidesAudit {
 
 		_, err := policyv2.AuditSides(policyv2.SidesAudit{
 			Templates: s.Get(w.templates), Roles: s.Get(w.roles), Postings: s.Get(w.postings),
-			Approvals: s.Get(w.approvals), Nodes: s.Get(w.nodes),
+			Approvals: s.Get(w.approvals), Nodes: s.Get(w.members).m,
 			Sides: in.sides, Peers: in.peers, Via: in.via,
 			List: pn.list, Users: s.Get(w.policyUsers), Policy: pm, Current: current,
 		})
@@ -1382,7 +1433,7 @@ func updateIndex(prev *nodeIndex, nodes *nodeMap) *nodeIndex {
 
 			return []bool{true}
 		}, (*types.Node).SameRouteFacts),
-		approvers: graph.GroupBy(p.approvers, nodes, func(_ types.NodeID, n *types.Node) []netip.Prefix { return electionRoutes(n) }, (*types.Node).SameRouteFacts),
+		approvers: graph.GroupBy(p.approvers, nodes, func(_ types.NodeID, n *types.Node) []netip.Prefix { return electionRoutes(n) }, sameElectionFacts),
 		byName: graph.GroupBy(p.byName, nodes, func(_ types.NodeID, n *types.Node) []string {
 			return []string{strings.ToLower(n.GivenName)}
 		}, func(was, is *types.Node) bool { return was.GivenName == is.GivenName }),
@@ -1418,9 +1469,20 @@ func updateIndex(prev *nodeIndex, nodes *nodeMap) *nodeIndex {
 	}
 }
 
+// sameElectionFacts reports whether was and is are candidates for the same
+// prefixes.
+func sameElectionFacts(was, is *types.Node) bool {
+	return was.Approved == is.Approved && was.SameRouteFacts(is)
+}
+
 // electionRoutes are the prefixes a node is a primary-route candidate for
 // when online: its approved, announced routes, exits aside.
 func electionRoutes(n *types.Node) []netip.Prefix {
+	// A device that waits for approval serves no route, as main's election.
+	if !n.Approved {
+		return nil
+	}
+
 	return slices.DeleteFunc(n.AllApprovedRoutes(), tsaddr.IsExitRoute)
 }
 
@@ -1881,7 +1943,7 @@ func electionPrefixes(from, to *nodeMap) map[netip.Prefix]struct{} {
 		old, wasOK := from.Get(id)
 		n, isOK := to.Get(id)
 
-		if wasOK && isOK && old.Online() == n.Online() && old.Unhealthy == n.Unhealthy &&
+		if wasOK && isOK && old.Approved == n.Approved && old.Online() == n.Online() && old.Unhealthy == n.Unhealthy &&
 			old.SessionStart.Equal(n.SessionStart) &&
 			old.KeyExpiryDisabled == n.KeyExpiryDisabled &&
 			old.View().Expiry().GetOr(time.Time{}).Equal(n.View().Expiry().GetOr(time.Time{})) &&
@@ -2814,6 +2876,11 @@ func (s *Snapshot) Policy() policy.PolicyManager { return s.s.Get(s.w.policy).pm
 // Callers share one slice, across commits that cannot change it. Under the
 // policy audit, each served filter read is held to one cut afresh.
 func (s *Snapshot) FilterForNode(id types.NodeID) ([]tailcfg.FilterRule, error) {
+	// A device that waits for approval is not part of the tailnet.
+	if n, ok := s.nodes().Get(id); ok && !n.Approved {
+		return []tailcfg.FilterRule{}, nil
+	}
+
 	rules, err := s.served().ForNode(id, s.ReceiverFacts(id))
 	if err == nil && s.uncached == nil && s.w.auditing {
 		s.auditServed(id, rules)
@@ -2922,6 +2989,10 @@ func (s *Snapshot) holdersFor(viewer types.NodeID) func(nodecap.Cap) []netip.Add
 // SSHPolicy returns node's SSH policy from the compile. An uncached
 // snapshot fills none of the compile's SSH caches.
 func (s *Snapshot) SSHPolicy(baseURL string, node types.NodeView) (*tailcfg.SSHPolicy, error) {
+	if !node.Approved() {
+		return &tailcfg.SSHPolicy{}, nil
+	}
+
 	pm := s.Policy()
 	if v2, ok := pm.(*policyv2.PolicyManager); ok && s.uncached != nil {
 		return v2.SSHPolicyAfresh(baseURL, node)
@@ -3116,6 +3187,10 @@ func (s *Snapshot) ViaElection() *policyv2.ViaRoutes {
 // the peer is primary for always sees it, so HA secondaries know the
 // primary. viewer and peer are views of this snapshot.
 func (s *Snapshot) RoutesForPeer(viewer, peer types.NodeView) []netip.Prefix {
+	if !viewer.Approved() || !peer.Approved() {
+		return nil
+	}
+
 	via := s.s.Get(s.w.primaries).via.ForPeer(viewer, peer)
 	sides := s.s.Get(s.w.sides)
 	primaries := s.PrimaryRoutesForNode(peer.ID())

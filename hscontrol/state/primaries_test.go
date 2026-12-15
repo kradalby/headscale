@@ -618,7 +618,7 @@ func TestPrimaries_DeviceApprovalFailover(t *testing.T) {
 	revoked, _ := f.ns.UpdateNode(1, func(n *types.Node) { n.Approved = false })
 	f.requirePrimary(route, 2)
 	require.Equal(t, []netip.Prefix{route}, revoked.ApprovedRoutes().AsSlice())
-	require.Empty(t, f.ns.HANodes())
+	require.Empty(t, f.ns.snapshot().HANodes())
 
 	f.disconnect(2)
 	f.requirePrimary(route, 2)

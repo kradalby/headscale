@@ -265,7 +265,7 @@ func TestRoutes(t *testing.T) {
 		advertiseRoutes(t, advertiser, []netip.Prefix{route})
 		node, ok := srv.State().GetNodeByID(findNodeID(t, srv, advertiser.Name))
 		require.True(t, ok)
-		assert.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes())
+		assert.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes().AsSlice())
 		advertiser.WaitForCondition(t, "own announcement in Hostinfo", 10*time.Second, func(nm *netmap.NetworkMap) bool {
 			return nm.SelfNode.Hostinfo().Valid() && slices.Contains(nm.SelfNode.Hostinfo().RoutableIPs().AsSlice(), route)
 		})
@@ -978,7 +978,7 @@ func TestAutoClientDelayedStreamKeepsLiteUpdate(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		nv, ok := node()
-		return ok && slices.Contains(nv.AnnouncedRoutes(), route)
+		return ok && nv.AnnouncedRoutes().ContainsFunc(func(p netip.Prefix) bool { return p == route })
 	}, 10*time.Second, 10*time.Millisecond, "the client's lite update reports the route")
 	require.Greater(t, liteUpdates.Load(), before, "the route came in a lite update the client sent itself")
 
@@ -991,7 +991,7 @@ func TestAutoClientDelayedStreamKeepsLiteUpdate(t *testing.T) {
 		"the held stream delivers its map")
 
 	nv, _ := node()
-	assert.Contains(t, nv.AnnouncedRoutes(), route, "the stale stream rolled back the lite update")
+	assert.Contains(t, nv.AnnouncedRoutes().AsSlice(), route, "the stale stream rolled back the lite update")
 	assert.Zero(t, streamsWithRoutes.Load(), "test sanity: only the lite update carried the route before release")
 }
 
@@ -1121,7 +1121,7 @@ func TestStreamOnlyRouterStateConvergesOnLiteUpdate(t *testing.T) {
 			// The lite update's own write decides the election: no wait.
 			nv, ok := srv.State().GetNodeByID(r2ID)
 			require.True(t, ok)
-			assert.Equal(t, []netip.Prefix{route}, nv.AnnouncedRoutes())
+			assert.Equal(t, []netip.Prefix{route}, nv.AnnouncedRoutes().AsSlice())
 			assert.Equal(t, disco, nv.DiscoKey())
 			assert.Equal(t, []netip.AddrPort{endpoint}, nv.Endpoints().AsSlice())
 			assert.Equal(t, tc.primaryOnline, primary(r1ID), "HA keeps an online primary")

@@ -219,9 +219,8 @@ func TestDeviceApprovalLogout(t *testing.T) {
 			id := types.NodeID(self)
 
 			if approved {
-				_, c, err := srv.State().SetNodeApproval(id, "", true)
+				_, err := srv.State().SetNodeApproval(id, "", true)
 				require.NoError(t, err)
-				srv.App.Change(c)
 			}
 
 			authorized := func(nm *netmap.NetworkMap) bool {

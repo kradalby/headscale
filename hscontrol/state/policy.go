@@ -372,7 +372,7 @@ func (s *State) ReloadPolicy() ([]change.Change, error) {
 		)
 
 		if lerr == nil && data != nil {
-			prep, invalid = s.preparePolicyText(data)
+			prep, invalid = s.prepare(context.Background(), data, true, true)
 		}
 
 		_, derpChanged, err = s.reloadPolicy(data, lerr, prep, invalid)
@@ -639,36 +639,28 @@ func (s *State) UpdatePolicy(pol []byte) (*types.Policy, []change.Change, error)
 }
 
 func (s *State) UpdatePolicyContext(ctx context.Context, pol []byte) (*types.Policy, []change.Change, error) {
-	return s.UpdatePolicyIfContext(ctx, pol, nil)
+	return s.UpdatePolicyIf(ctx, pol, nil)
 }
 
 // UpdatePolicyTextIf also requires an object, as start-up and reload do.
-func (s *State) UpdatePolicyTextIf(pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
-	return s.UpdatePolicyTextIfContext(context.Background(), pol, match)
-}
-
-func (s *State) UpdatePolicyTextIfContext(ctx context.Context, pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
+func (s *State) UpdatePolicyTextIf(ctx context.Context, pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
 	err := ctx.Err()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	prep, invalid := s.preparePolicyText(pol)
+	prep, invalid := s.preparePolicyText(ctx, pol)
 
 	return s.writePolicyIf(ctx, prep, invalid, match)
 }
 
-func (s *State) UpdatePolicyIf(pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
-	return s.UpdatePolicyIfContext(context.Background(), pol, match)
-}
-
-func (s *State) UpdatePolicyIfContext(ctx context.Context, pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
+func (s *State) UpdatePolicyIf(ctx context.Context, pol []byte, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
 	err := ctx.Err()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	prep, invalid := s.PreparePolicy(pol)
+	prep, invalid := s.PreparePolicy(ctx, pol)
 
 	return s.writePolicyIf(ctx, prep, invalid, match)
 }
@@ -684,6 +676,16 @@ func (s *State) WritePolicyIfContext(ctx context.Context, p *PreparedPolicy, mat
 }
 
 func (s *State) writePolicyIf(ctx context.Context, p *PreparedPolicy, invalid error, match func(PolicyDocument) bool) (*types.Policy, []change.Change, error) {
+	// Only a policy verdict needs to yield to a stale precondition.
+	if invalid != nil && !errors.Is(invalid, ErrInvalidPolicy) {
+		return nil, nil, invalid
+	}
+
+	err := ctx.Err()
+	if err != nil {
+		return nil, nil, err
+	}
+
 	stored, changed, derpChanged, err := s.writePolicyLocked(ctx, p, invalid, match)
 
 	var changes []change.Change

@@ -288,12 +288,12 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 
 	if sc.idp != nil {
 		cfg.OIDC = types.OIDCConfig{
-			Issuer:                     types.HTTPURL(sc.idp.URL),
-			ClientID:                   "headscale",
-			ClientSecret:               types.Secret("mock-idp-secret"),
-			Scope:                      []string{"openid", "profile", "email"},
-			PKCE:                       types.PKCEConfig{Method: types.PKCEMethodS256},
-			OnlyStartIfOIDCIsAvailable: true,
+			Issuer:                   types.HTTPURL(sc.idp.URL),
+			ClientID:                 "headscale",
+			ClientSecret:             types.Secret("mock-idp-secret"),
+			Scope:                    []string{"openid", "profile", "email"},
+			PKCE:                     types.PKCEConfig{Method: types.PKCEMethodS256},
+			RequireProviderAtStartup: true,
 		}
 	}
 

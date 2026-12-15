@@ -1179,14 +1179,14 @@ func TestValidatePolicyUsesOneWorldSnapshot(t *testing.T) {
 
 	ip := node.IPv4().Get().String()
 	document := []byte(fmt.Sprintf(`{"acls":[{"action":"accept","src":["persist-user@"],"dst":["%s:*"]}],"tests":[{"src":"persist-user@","accept":["%s:22"]}]}`, ip, ip))
-	require.NoError(t, s.ValidatePolicy(document))
+	require.NoError(t, s.ValidatePolicy(t.Context(), document))
 	// A committed user row is waiting for its graph publication.
 	require.NoError(t, s.db.DB.Model(&types.User{}).Where("id = ?", node.User().ID()).Update("name", "database-only-name").Error)
 	before := s.Snapshot()
-	require.NoError(t, s.ValidatePolicy(document), "validation uses the still-authoritative graph user and node together")
+	require.NoError(t, s.ValidatePolicy(t.Context(), document), "validation uses the still-authoritative graph user and node together")
 	assert.Equal(t, before.Rev(), s.Snapshot().Rev())
 	require.NoError(t, s.refreshUsers())
-	require.ErrorIs(t, s.ValidatePolicy(document), ErrInvalidPolicy, "after publication the old user reference is no longer valid")
+	require.ErrorIs(t, s.ValidatePolicy(t.Context(), document), ErrInvalidPolicy, "after publication the old user reference is no longer valid")
 }
 
 func TestUpdatePolicyDriftRefusalIsInvalidPolicy(t *testing.T) {

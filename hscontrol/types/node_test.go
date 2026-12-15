@@ -1128,7 +1128,7 @@ func TestHasPolicyChangeFields(t *testing.T) {
 // changed ID is another node, which the node table reports on its own.
 var nodePolicyInputs = map[string]bool{
 	"IPv4": true, "IPv6": true, "UserID": true, "User": true, "Tags": true,
-	"ApprovedRoutes": true, "Hostinfo": true,
+	"ApprovedRoutes": true, "Hostinfo": true, "Approved": true,
 	"ID": false, "MachineKey": false, "NodeKey": false, "DiscoKey": false,
 	"Endpoints": false, "Hostname": false, "GivenName": false,
 	"RegisterMethod": false, "AuthKeyID": false, "AuthKey": false, "CreatedByUserID": false,

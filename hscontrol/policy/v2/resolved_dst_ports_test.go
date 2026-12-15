@@ -42,15 +42,12 @@ func TestResolvedDstPortsBounded(t *testing.T) {
 		}
 	})
 
-	t.Run("write refused keeps the policy in force", func(t *testing.T) {
-		pm, err := NewPolicyManager(nil, users, big.ViewSlice())
-		require.NoError(t, err)
-
-		before := pm.PolicyInForce()
-
-		_, err = pm.SetPolicy(member)
+	// The graph installs only a policy the write checks prepared, so a
+	// refused write has nothing to install and the policy in force stays.
+	t.Run("write refused prepares nothing", func(t *testing.T) {
+		p, err := PreparePolicy(member, users, big.ViewSlice())
 		require.ErrorIs(t, err, ErrTooManyResolvedDstPorts)
-		require.Equal(t, before, pm.PolicyInForce())
+		require.Nil(t, p)
 	})
 
 	t.Run("growth applies in full", func(t *testing.T) {
@@ -59,9 +56,9 @@ func TestResolvedDstPortsBounded(t *testing.T) {
 			require.NoError(t, err)
 
 			// A growing tailnet must not fail node writes or lose rules.
-			_, err = pm.SetNodes(big.ViewSlice())
+			grown, err := NewPolicyManagerFrom(pm, pol, users, big.ViewSlice())
 			require.NoError(t, err)
-			require.Greater(t, compiledDstPorts(pm.compiledGrants), maxResolvedDstPorts)
+			require.Greater(t, compiledDstPortsOf(grown), maxResolvedDstPorts)
 		}
 	})
 }
@@ -86,8 +83,8 @@ func TestResolvedDstPortsMatchesCompiler(t *testing.T) {
 		pm, err := NewPolicyManager([]byte(policy), users, nodes.ViewSlice())
 		require.NoError(t, err)
 
-		maxResolvedDstPorts = compiledDstPorts(pm.compiledGrants)
-		require.Positive(t, maxResolvedDstPorts)
+		maxResolvedDstPorts = compiledDstPortsOf(pm)
+		require.Positive(t, maxResolvedDstPorts, policy)
 
 		_, err = PreparePolicy([]byte(policy), users, nodes.ViewSlice())
 		require.NoError(t, err, policy)
@@ -107,4 +104,14 @@ func TestSelfDstPortsStopsOverBudget(t *testing.T) {
 	// Stop at the first owner that exceeds the budget, even on an exact boundary.
 	count := selfDstPorts(owners, []ResolvedAddresses{src}, 1, false, 0, 20)
 	require.Equal(t, int64(30), count)
+}
+
+// compiledDstPortsOf counts pm's address compile. The graph builds
+// autogroup:self rules per node as they are read, so they are built here
+// for every user, as main's compile does.
+func compiledDstPortsOf(pm *PolicyManager) int64 {
+	grants := pm.addresses().compiledGrants
+	precomputeSelfRules(grants, pm.userNodeIdx)
+
+	return compiledDstPorts(grants)
 }

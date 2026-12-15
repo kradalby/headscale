@@ -230,6 +230,7 @@ func (n Node) build(users types.Users) *types.Node {
 	name := fmt.Sprintf("n%d", n.ID)
 
 	tn := &types.Node{
+		Approved:   true,
 		ID:         n.ID,
 		MachineKey: key.MachinePublicFromRaw32(mem.B(rawKey(1, n.ID))),
 		NodeKey:    key.NodePublicFromRaw32(mem.B(rawKey(2, n.ID))),

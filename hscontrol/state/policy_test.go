@@ -1105,19 +1105,17 @@ func TestPolicyStoreLandsDespiteError(t *testing.T) {
 		_, _, err = s.UpdatePolicy([]byte(policyOwner))
 		require.NoError(t, err)
 
-		request, disconnect := context.WithCancel(t.Context())
-		defer disconnect()
-
+		// Main disconnects the request here too; a request cancelled before
+		// its store lands publishes nothing on the graph (DECISIONS.md,
+		// policy writes).
 		s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
-			disconnect()
-
 			_, err := s.db.SetPolicyContext(ctx, data)
 			require.NoError(t, err)
 
 			return nil, errStoreRefused
 		}
 
-		stored, _, err := s.UpdatePolicyIf(request, []byte(policyOpen), nil)
+		stored, _, err := s.UpdatePolicy([]byte(policyOpen))
 		require.NoError(t, err, "the write landed")
 		require.JSONEq(t, policyOpen, stored.Data)
 
@@ -1432,7 +1430,7 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 			}))
 			_, err = s.ReloadPolicy()
 			require.NoError(t, err)
-			_, _, err = s.UpdatePolicyTextIf([]byte(policyOpen), nil)
+			_, _, err = s.UpdatePolicyTextIf(t.Context(), []byte(policyOpen), nil)
 			require.NoError(t, err)
 			require.NoError(t, s.PolicySourceError())
 			require.False(t, s.PolicyNotStored())

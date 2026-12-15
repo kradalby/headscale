@@ -238,6 +238,10 @@ type State struct {
 	// policyCheck is the one slot of [State.prepare].
 	policyCheck chan struct{}
 
+	// deviceApproval is node.device_approval, held apart from cfg so a test
+	// can change it under load; see [State.SetDeviceApprovalForTesting].
+	deviceApproval atomic.Bool
+
 	// policyTagsRead, when set, runs in [State.PolicyTagsAndIndex] between
 	// its two reads; see [State.SetPolicyTagsReadHookForTesting].
 	policyTagsRead func()
@@ -264,6 +268,10 @@ type State struct {
 	// before the node enters the graph; see
 	// [State.SetNodeInsertedHookForTesting].
 	nodeInserted func()
+
+	// deleteNodeStarted, when set, runs as [State.DeleteNode] starts; see
+	// [State.SetDeleteNodeHookForTesting].
+	deleteNodeStarted func()
 
 	// authRequestClaimed, when set, runs in [State.HandleNodeFromAuthPath]
 	// right after it claimed the request; see
@@ -720,8 +728,10 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		beforeAuthWrite: func() {},
 
 		ambiguousWarned: ambiguousWarned,
+		policyCheck:     make(chan struct{}, 1),
 	}
 
+	s.deviceApproval.Store(cfg.Node.DeviceApproval)
 	s.storePolicy = db.SetPolicyContext
 	s.policyDoc.Store(s.documentOf(pol, polUpdated))
 
@@ -1273,6 +1283,10 @@ func (s *State) forgetDurable(id types.NodeID) {
 // Of concurrent deletes of one node, one that finds the row already gone
 // returns [ErrNodeNotInNodeStore].
 func (s *State) DeleteNode(node types.NodeView) error {
+	if s.deleteNodeStarted != nil {
+		s.deleteNodeStarted()
+	}
+
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
 
@@ -2908,6 +2922,8 @@ type newNodeParams struct {
 
 // authNodeUpdateParams contains parameters for updating an existing node during auth.
 type authNodeUpdateParams struct {
+	// Approve approves the device whatever the setting says.
+	Approve bool
 	// Node to update; must be valid and in memory.
 	ExistingNode types.NodeView
 	// Cached registration payload from the originating client request.
@@ -3135,7 +3151,7 @@ func (s *State) applyAuthNodeUpdate(
 		updateColumns = append(updateColumns, "AuthKeyID")
 	}
 
-	_, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.Node, error) {
+	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
 		result := tx.Select(updateColumns).Updates(candidate)
 		if result.Error != nil {
 			return nil, fmt.Errorf("saving node: %w", result.Error)
@@ -3145,13 +3161,21 @@ func (s *State) applyAuthNodeUpdate(
 			return nil, ErrNodeNotInNodeStore
 		}
 
-		return nil, nil //nolint:nilnil // side-effect only write
+		if !params.Approve {
+			return nil, nil
+		}
+
+		return s.admit(tx, candidate, true)
 	})
 	if err != nil {
+		s.publishAdmitted(siblings, err)
+
 		return types.NodeView{}, types.NodeView{}, err
 	}
 
 	updatedNodeView, before, err := s.publishRegistration(prior, candidate)
+	s.publishAdmitted(siblings, err)
+
 	if err != nil {
 		return types.NodeView{}, types.NodeView{}, err
 	}
@@ -3203,6 +3227,9 @@ func (s *State) publishRegistration(
 		n.CreatedByUserID = candidate.CreatedByUserID
 		n.Ephemeral = candidate.Ephemeral
 		n.Expiry, n.KeyExpiryDisabled = candidate.Expiry, candidate.KeyExpiryDisabled
+		// The device's decision changes only under its registration lock,
+		// which the registration holds.
+		n.Approved = candidate.Approved
 		n.IsOnline = new(n.ShouldBeOnline())
 
 		// An unchanged owner already includes concurrent user refreshes.
@@ -3415,7 +3442,15 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// New node - database first to get ID, then memory
-	savedNode, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.Node, error) {
+	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+		approve := params.Approve ||
+			(params.PreAuthKey != nil && params.PreAuthKey.Preapproved)
+
+		siblings, err := s.admit(tx, &nodeToRegister, approve)
+		if err != nil {
+			return nil, fmt.Errorf("deciding device approval: %w", err)
+		}
+
 		// Omit the AuthKey association: only auth_key_id is persisted here, the
 		// credential row is owned by the credential CRUD and must not be
 		// upserted from this node's (possibly stale) in-memory copy (#2862).
@@ -3451,13 +3486,14 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		s.nodeInserted()
 	}
 
-	node := s.world.PutNode(*savedNode)
+	node := s.world.PutNode(nodeToRegister)
+	s.publishApproval(siblings, true)
 
 	// The published index now owns the claim. Release it before name repair
 	// takes a row lock, since reauthentication takes those locks in reverse.
 	releaseClaim()
 
-	if node.GivenName() != savedNode.GivenName {
+	if node.GivenName() != nodeToRegister.GivenName {
 		err := s.persistNode(node)
 		if err != nil {
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
@@ -3677,6 +3713,9 @@ func (s *State) registerAuthRequest(
 	registrationMethod string,
 	by **types.User,
 ) (types.NodeView, error) {
+	// An administrator who registers a device by hand has reviewed it.
+	approve := registrationMethod == util.RegisterMethodCLI
+
 	delivered := false
 
 	defer func() {
@@ -4417,7 +4456,7 @@ func (s *State) reregisterNodeWithPAK(
 		return types.NodeView{}, types.NodeView{}, authErr
 	}
 
-	err := s.persistPAKReregistration(candidate, pak, reauth)
+	siblings, err := s.persistPAKReregistration(candidate, pak, reauth)
 	if err != nil {
 		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
 			"writing node to database: %w",
@@ -4426,6 +4465,8 @@ func (s *State) reregisterNodeWithPAK(
 	}
 
 	updatedNodeView, before, err := s.publishRegistration(prior, candidate)
+	s.publishAdmitted(siblings, err)
+
 	if err != nil {
 		return types.NodeView{}, types.NodeView{}, err
 	}
@@ -4449,8 +4490,8 @@ func (s *State) persistPAKReregistration(
 	candidate *types.Node,
 	pak *types.PreAuthKey,
 	reauth bool,
-) error {
-	_, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.Node, error) {
+) ([]types.NodeID, error) {
+	return hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
 		// Explicitly select all node columns so GORM includes nil/zero-value fields
 		// (see nodeUpdateColumns comment). AuthKeyID is excluded on MapRequest
 		// so a deleted key's stale reference is not persisted, but
@@ -4490,12 +4531,17 @@ func (s *State) persistPAKReregistration(
 			if candidate.AuthKey != nil {
 				candidate.AuthKey.FirstUsed = pak.FirstUsed
 			}
+
+			// As on Tailscale SaaS, a new login with a pre-approved key
+			// approves the device again. A restart with the same node key
+			// is not a login and keeps the decision.
+			if pak.Preapproved {
+				return s.admit(tx, candidate, true)
+			}
 		}
 
-		return nil, nil //nolint:nilnil // intentional: transaction success
+		return nil, nil
 	})
-
-	return err
 }
 
 // UpdatePolicyManagerUsersForTest loads the database's users into memory,
@@ -4834,7 +4880,7 @@ func (s *State) approveAnnouncedRoutes(n *types.Node) bool {
 		s.Snapshot().Policy(),
 		n.View(),
 		n.ApprovedRoutes,
-		n.AnnouncedRoutes(),
+		views.SliceOf(n.AnnouncedRoutes()),
 	)
 	if !changed {
 		return false
@@ -4967,8 +5013,8 @@ func requestedTagsErrorTakesPrecedence(tagsErr, keyErr error, reauth bool) bool 
 func registrationPreservesRouteInputs(before, node types.NodeView) bool {
 	return before.Valid() && before.NodeKey() == node.NodeKey() &&
 		slices.Equal(
-			sortedPrefixes(before.AnnouncedRoutes()),
-			sortedPrefixes(node.AnnouncedRoutes()),
+			sortedPrefixes(before.AnnouncedRoutes().AsSlice()),
+			sortedPrefixes(node.AnnouncedRoutes().AsSlice()),
 		)
 }
 
@@ -5396,6 +5442,12 @@ func (s *State) CreateLocalUser(user types.User) (*types.User, error) {
 // and before the node enters the graph; nil removes it.
 func (s *State) SetNodeInsertedHookForTesting(fn func()) {
 	s.nodeInserted = fn
+}
+
+// SetDeleteNodeHookForTesting runs fn as each [State.DeleteNode] starts,
+// before it takes a lock; set it before the State is used concurrently.
+func (s *State) SetDeleteNodeHookForTesting(fn func()) {
+	s.deleteNodeStarted = fn
 }
 
 // CatchUpPolicyUsers hands the policy manager the users again after a
