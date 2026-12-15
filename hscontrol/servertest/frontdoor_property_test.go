@@ -1888,10 +1888,9 @@ func (fd *frontDoor) registrationKeys(id types.NodeID) (key.NodePublic, key.Disc
 // login, or with that user's key). Otherwise the login would add a
 // device beside it, which the model cannot follow: left out.
 func (fd *frontDoor) untag(at string, e policymodel.Retag) {
-	nd := fd.nodes[e.ID]
 	u, _ := fd.w.Topology.User(e.User)
 
-	if nd.Method == util.RegisterMethodAuthKey && nd.KeyUser != e.User || !fd.loginUser(u) {
+	if n, _ := fd.w.Topology.Node(e.ID); !fd.claims(n, u) {
 		fd.made("Login", "left out (a login it cannot claim)")
 
 		return
@@ -3296,7 +3295,10 @@ func (fd *frontDoor) ownership(at string) {
 
 // claims reports whether a login as u takes over n's client's node rather
 // than adding a device beside it: a user's node by its user, a tagged node
-// by anyone unless a key registered it, then by the key's user.
+// by anyone unless a key registered it, then by the key's user. A device
+// holding u's own node already gives u's login that node, not the tagged
+// one (docs/ref/registration.md: each user who logs in on a device gets a
+// node of their own).
 func (fd *frontDoor) claims(n policymodel.Node, u policymodel.User) bool {
 	if !fd.loginUser(u) {
 		return false
@@ -3304,6 +3306,12 @@ func (fd *frontDoor) claims(n policymodel.Node, u policymodel.User) bool {
 
 	if !n.Tagged() {
 		return n.User == u.ID
+	}
+
+	if slices.ContainsFunc(fd.w.Topology.Nodes, func(m policymodel.Node) bool {
+		return m.Machine() == n.Machine() && !m.Tagged() && m.User == u.ID
+	}) {
+		return false
 	}
 
 	nd := fd.nodes[n.ID]

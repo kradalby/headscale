@@ -129,6 +129,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - plant: collector deletes a node made permanent (IsEphemeral rechecks dropped) | closed: a login may leave before its first poll; short-clock cases weigh ephemeral joins and ownership steps; caught in 5 of 5 seeds by 457 checks | done
 - plant c10: a re-arm keeps the earlier deadline | reach: a timer armed under a live session (the flap's old session ending) then re-armed by the end for good was rare; the end step now flaps first, short-clock cases weigh it up; caught in 5 of 5 seeds by 105 checks | done
 - found: a front-door race restored nodes the collector took during its quiet (its orders were drawn before) | observation: stored judge after the race | fixed (keepCollected)
+- found: a login on a tagged node whose device holds the login user's own node took the tagged node in the model; the server gives the user its own node (docs: a node per user per device) | oracle (harness) | fixed (`claims`)
 - restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
 - plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
