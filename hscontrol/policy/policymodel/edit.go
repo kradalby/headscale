@@ -334,7 +334,6 @@ func (n Node) clone() Node {
 	n.Announced = slices.Clone(n.Announced)
 	n.Approved = slices.Clone(n.Approved)
 	n.AutoApproved = slices.Clone(n.AutoApproved)
-	n.Undecided = slices.Clone(n.Undecided)
 
 	return n
 }
@@ -371,7 +370,7 @@ func canon(w *World) {
 	for i := range t.Nodes {
 		n := &t.Nodes[i]
 		n.Tags, n.Announced, n.Approved = nilIfEmpty(n.Tags), nilIfEmpty(n.Announced), nilIfEmpty(n.Approved)
-		n.AutoApproved, n.Undecided = nilIfEmpty(n.AutoApproved), nilIfEmpty(n.Undecided)
+		n.AutoApproved = nilIfEmpty(n.AutoApproved)
 	}
 }
 
@@ -442,25 +441,12 @@ func autoApprove(w *World, id types.NodeID, drop bool) {
 		gone := dropRoutes(n.AutoApproved, n.Announced)
 		n.Approved = dropRoutes(n.Approved, gone)
 		n.AutoApproved = keepRoutes(n.AutoApproved, n.Announced)
-		n.Undecided = keepRoutes(n.Undecided, n.Announced)
-	}
-
-	// Approved since, the device takes what it met undecided as any
-	// route: approved where the auto-approvers approve it.
-	if !n.Pending {
-		n.Undecided = nil
 	}
 
 	v := NewView(*w)
 
 	for _, r := range n.Announced {
 		if !slices.Contains(n.Approved, r) && v.Approvable(*n, r) {
-			if n.Pending {
-				n.Undecided = addRoutes(n.Undecided, []int{r})
-
-				continue
-			}
-
 			n.Approved = addRoutes(n.Approved, []int{r})
 			n.AutoApproved = addRoutes(n.AutoApproved, []int{r})
 		}
@@ -644,14 +630,14 @@ type Approve struct {
 func (e Approve) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
 		n.Approved = addRoutes(n.Approved, e.Routes)
-		n.AutoApproved, n.Undecided = nil, nil
+		n.AutoApproved = nil
 	}
 }
 
 func (e Approve) undo(w World) (Edit, bool) {
 	n := w.mustNode(e.ID)
 
-	return Unapprove{e.ID, dropRoutes(e.Routes, n.Approved)}, len(n.Undecided) == 0
+	return Unapprove{e.ID, dropRoutes(e.Routes, n.Approved)}, true
 }
 
 func (e Approve) String() string {
@@ -668,14 +654,14 @@ type Unapprove struct {
 func (e Unapprove) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
 		n.Approved = dropRoutes(n.Approved, e.Routes)
-		n.AutoApproved, n.Undecided = nil, nil
+		n.AutoApproved = nil
 	}
 }
 
 func (e Unapprove) undo(w World) (Edit, bool) {
 	n := w.mustNode(e.ID)
 
-	return Approve{e.ID, keepRoutes(e.Routes, n.Approved)}, len(n.Undecided) == 0
+	return Approve{e.ID, keepRoutes(e.Routes, n.Approved)}, true
 }
 
 func (e Unapprove) String() string {

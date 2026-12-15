@@ -1635,7 +1635,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	fd.nodes[want.ID] = nd
 
 	reg := want
-	reg.Approved, reg.AutoApproved, reg.Undecided, reg.Expired, reg.Offline = nil, nil, nil, false, true
+	reg.Approved, reg.AutoApproved, reg.Expired, reg.Offline = nil, nil, false, true
 	reg.Pending, reg.Device = waits, 0
 
 	if !full {

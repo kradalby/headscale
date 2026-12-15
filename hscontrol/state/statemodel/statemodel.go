@@ -360,18 +360,11 @@ func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
 		differ("announced", a, b)
 	}
 
-	// What auto-approval met while the device waited is undecided.
-	undecided := func(ps []netip.Prefix) []netip.Prefix {
-		return slices.DeleteFunc(sorted(ps), func(p netip.Prefix) bool {
-			return slices.ContainsFunc(n.Undecided, func(r int) bool { return policymodel.Prefixes[r] == p })
-		})
-	}
-
-	if a, b := undecided(got.ApprovedRoutes), sorted(tn.ApprovedRoutes); !slices.Equal(a, b) {
+	if a, b := sorted(got.ApprovedRoutes), sorted(tn.ApprovedRoutes); !slices.Equal(a, b) {
 		differ("approved", a, b)
 	}
 
-	if a, b := undecided(got.AutoApprovedRoutes), sorted(tn.AutoApprovedRoutes); !slices.Equal(a, b) {
+	if a, b := sorted(got.AutoApprovedRoutes), sorted(tn.AutoApprovedRoutes); !slices.Equal(a, b) {
 		differ("auto-approved", a, b)
 	}
 

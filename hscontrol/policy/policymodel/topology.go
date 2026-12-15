@@ -60,15 +60,10 @@ type Node struct {
 	// Announced and Approved hold indices into Prefixes, sorted: what the
 	// node advertises and what is approved for it, apart. AutoApproved
 	// holds the approved routes the policy's auto-approvers approved,
-	// which go again when the node withdraws them.
+	// which go again when the node withdraws them. The auto-approvers
+	// meet what a waiting device announces as it announces it (Tailscale
+	// KB 1337), so its approval serves the routes with no new report.
 	Announced, Approved, AutoApproved []int
-	// Undecided holds the announced routes the auto-approvers approved
-	// while the device waited for approval, until a report, a tag write
-	// or an admin's approvals take them up again: main approves them
-	// then, graph does not, and nothing documents which is right, so no
-	// judge reads them.
-	// TODO(kradalby): approval/auto-approve-waiting: decide, then drop.
-	Undecided []int
 
 	Client           Client
 	Expired, Offline bool
@@ -110,20 +105,6 @@ const numClients = int(AppConnector) + 1
 
 func (c Client) String() string {
 	return [...]string{"official", "unknown-client", "tailscale-rs", "app-connector"}[c]
-}
-
-// Unheld are the prefixes some node holds undecided ([Node.Undecided]):
-// whether and where they are served, no judge says.
-func (t Topology) Unheld() map[netip.Prefix]bool {
-	out := map[netip.Prefix]bool{}
-
-	for _, n := range t.Nodes {
-		for _, r := range n.Undecided {
-			out[Prefixes[r]] = true
-		}
-	}
-
-	return out
 }
 
 // Tagged reports whether tags own n.
@@ -493,10 +474,6 @@ func (n Node) String() string {
 
 	if len(n.AutoApproved) > 0 {
 		fmt.Fprintf(&b, " auto=[%s]", strings.Join(routeStrings(n.AutoApproved), " "))
-	}
-
-	if len(n.Undecided) > 0 {
-		fmt.Fprintf(&b, " undecided=[%s]", strings.Join(routeStrings(n.Undecided), " "))
 	}
 
 	if n.Client != Official {
