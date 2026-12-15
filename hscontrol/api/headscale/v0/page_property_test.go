@@ -189,7 +189,9 @@ var pagedLists = []pagedList{
 		remove: func(_ *rapid.T, c *pagingCase, k string) { c.removeAuthKey(parseID(k)) },
 	},
 	{
-		path: "/api-keys", member: "apiKeys", key: "id",
+		path:    "/api-keys",
+		member:  "apiKeys",
+		key:     "id",
 		filters: map[string]func(*pagingWorld) []string{"user": userIDs},
 		rows: func(w *pagingWorld, f url.Values) []string {
 			return ids(w.apiKeys, func(owner uint64) bool {
@@ -214,7 +216,9 @@ var pagedLists = []pagedList{
 		order: func(w *pagingWorld, a, b string) int { return cmp.Compare(w.clients[a], w.clients[b]) },
 	},
 	{
-		path: "/tags", member: "tags", key: "tag",
+		path:   "/tags",
+		member: "tags",
+		key:    "tag",
 		filters: map[string]func(*pagingWorld) []string{
 			"node": func(w *pagingWorld) []string {
 				return append(
@@ -332,181 +336,227 @@ func (w pagingWrite) base() int {
 // pagingWrites is the alphabet of writes: each draws its arguments, writes
 // through State, and records in the model what the server accepted.
 var pagingWrites = []pagingWrite{
-	{"create user", func(rt *rapid.T, c *pagingCase) {
-		// A few names recur, so a name filter keeps some users of many.
-		u := types.User{
-			Name: rapid.SampledFrom(pagingNames).Draw(rt, "name") + suffix(rt),
-		}
-		if rapid.Bool().Draw(rt, "has email") {
-			u.Email = suffix(rt) + rapid.SampledFrom(pagingEmails).Draw(rt, "email")
-		}
-
-		// Users of a provider may share a name.
-		if rapid.Bool().Draw(rt, "oidc") {
-			c.n++
-			u.Provider = util.RegisterMethodOIDC
-			u.ProviderIdentifier = sql.NullString{
-				String: "/sub" + strconv.Itoa(c.n),
-				Valid:  true,
+	{
+		name: "create user",
+		write: func(rt *rapid.T, c *pagingCase) {
+			// A few names recur, so a name filter keeps some users of many.
+			u := types.User{
+				Name: rapid.SampledFrom(pagingNames).Draw(rt, "name") + suffix(rt),
 			}
-		}
+			if rapid.Bool().Draw(rt, "has email") {
+				u.Email = suffix(rt) + rapid.SampledFrom(pagingEmails).Draw(rt, "email")
+			}
 
-		made, err := c.b.State.CreateUser(u)
-		if err == nil {
-			c.w.users[uint64(made.ID)] = pagingUser{made.Name, made.Email}
-		}
-	}},
-	{"delete user", func(rt *rapid.T, c *pagingCase) {
-		id, ok := drawKey(rt, c.w.users, "user")
-		if !ok {
-			return
-		}
+			// Users of a provider may share a name.
+			if rapid.Bool().Draw(rt, "oidc") {
+				c.n++
+				u.Provider = util.RegisterMethodOIDC
+				u.ProviderIdentifier = sql.NullString{
+					String: "/sub" + strconv.Itoa(c.n),
+					Valid:  true,
+				}
+			}
 
-		c.deleteUser(rt, id)
-	}},
-	{"create node", func(rt *rapid.T, c *pagingCase) {
-		id, ok := drawKey(rt, c.w.users, "owner")
-		if !ok {
-			return
-		}
+			made, err := c.b.State.CreateUser(u)
+			if err == nil {
+				c.w.users[uint64(made.ID)] = pagingUser{made.Name, made.Email}
+			}
+		},
+	},
+	{
+		name: "delete user",
+		write: func(rt *rapid.T, c *pagingCase) {
+			id, ok := drawKey(rt, c.w.users, "user")
+			if !ok {
+				return
+			}
 
-		u, err := c.b.State.GetUserByID(types.UserID(id))
-		if err != nil {
-			return
-		}
+			c.deleteUser(rt, id)
+		},
+	},
+	{
+		name: "create node",
+		write: func(rt *rapid.T, c *pagingCase) {
+			id, ok := drawKey(rt, c.w.users, "owner")
+			if !ok {
+				return
+			}
 
-		c.n++
-		n := c.b.State.CreateRegisteredNodeForTest(u, "node"+strconv.Itoa(c.n))
-		n.CreatedByUserID = new(u.ID)
-		c.b.State.PutNodeInStoreForTest(*n)
-		c.w.nodes[uint64(n.ID)] = pagingOwned{user: id}
-		// The node joined with a key of its owner.
-		c.w.authKeys[*n.AuthKeyID] = pagingOwned{user: id}
-	}},
-	{"tag node", func(rt *rapid.T, c *pagingCase) {
-		id, ok := drawKey(rt, c.w.nodes, "node")
-		if !ok || len(c.w.policy) == 0 {
-			return
-		}
+			u, err := c.b.State.GetUserByID(types.UserID(id))
+			if err != nil {
+				return
+			}
 
-		tags := drawSubset(rt, c.w.policy, "tags")
+			c.n++
+			n := c.b.State.CreateRegisteredNodeForTest(u, "node"+strconv.Itoa(c.n))
+			n.CreatedByUserID = new(u.ID)
+			c.b.State.PutNodeInStoreForTest(*n)
+			c.w.nodes[uint64(n.ID)] = pagingOwned{user: id}
+			// The node joined with a key of its owner.
+			c.w.authKeys[*n.AuthKeyID] = pagingOwned{user: id}
+		},
+	},
+	{
+		name: "tag node",
+		write: func(rt *rapid.T, c *pagingCase) {
+			id, ok := drawKey(rt, c.w.nodes, "node")
+			if !ok || len(c.w.policy) == 0 {
+				return
+			}
 
-		_, err := c.b.State.SetNodeTags(types.NodeID(id), tags)
-		if err == nil {
-			c.w.nodes[id] = pagingOwned{tags: tags}
-		}
-	}},
-	{"delete node", func(rt *rapid.T, c *pagingCase) {
-		id, ok := drawKey(rt, c.w.nodes, "node")
-		if !ok {
-			return
-		}
+			tags := drawSubset(rt, c.w.policy, "tags")
 
-		c.deleteNode(id)
-	}},
-	{"create auth key", func(rt *rapid.T, c *pagingCase) {
-		var (
-			o    pagingOwned
-			user *types.UserID
-		)
+			_, err := c.b.State.SetNodeTags(types.NodeID(id), tags)
+			if err == nil {
+				c.w.nodes[id] = pagingOwned{tags: tags}
+			}
+		},
+	},
+	{
+		name: "delete node",
+		write: func(rt *rapid.T, c *pagingCase) {
+			id, ok := drawKey(rt, c.w.nodes, "node")
+			if !ok {
+				return
+			}
 
-		if id, ok := drawKey(
-			rt,
-			c.w.users,
-			"owner",
-		); ok &&
-			rapid.Bool().Draw(rt, "for a user") {
-			o.user, user = id, new(types.UserID(id))
-		} else if len(
-			c.w.policy,
-		) > 0 {
-			o.tags = drawSubset(rt, c.w.policy, "tags")
-		} else {
-			return
-		}
+			c.deleteNode(id)
+		},
+	},
+	{
+		name: "create auth key",
+		write: func(rt *rapid.T, c *pagingCase) {
+			var (
+				o    pagingOwned
+				user *types.UserID
+			)
 
-		k, err := c.b.State.CreatePreAuthKey(
-			user,
-			rapid.Bool().Draw(rt, "reusable"),
-			false,
-			&inADay,
-			o.tags,
-		)
-		if err == nil {
-			c.w.authKeys[k.ID] = o
-		}
-	}},
-	{"revoke auth key", func(rt *rapid.T, c *pagingCase) {
-		// A revoked key stays listed.
-		if id, ok := drawKey(rt, c.w.authKeys, "key"); ok {
-			_ = c.b.State.RevokePreAuthKey(id)
-		}
-	}},
-	{"remove auth key", func(rt *rapid.T, c *pagingCase) {
-		if id, ok := drawKey(rt, c.w.authKeys, "key"); ok {
-			c.removeAuthKey(id)
-		}
-	}},
-	{"create API key", func(rt *rapid.T, c *pagingCase) {
-		var owner uint64
-		if id, ok := drawKey(
-			rt,
-			c.w.users,
-			"owner",
-		); ok &&
-			rapid.Bool().Draw(rt, "owned") {
-			owner = id
-		}
+			if id, ok := drawKey(
+				rt,
+				c.w.users,
+				"owner",
+			); ok &&
+				rapid.Bool().Draw(rt, "for a user") {
+				o.user, user = id, new(types.UserID(id))
+			} else if len(
+				c.w.policy,
+			) > 0 {
+				o.tags = drawSubset(rt, c.w.policy, "tags")
+			} else {
+				return
+			}
 
-		k := db.NewAPIKey{Expiration: &inADay}
-		if owner != 0 {
-			k.Owner = new(types.UserID(owner))
-		}
+			k, err := c.b.State.CreatePreAuthKey(
+				user,
+				rapid.Bool().Draw(rt, "reusable"),
+				false,
+				&inADay,
+				o.tags,
+			)
+			if err == nil {
+				c.w.authKeys[k.ID] = o
+			}
+		},
+	},
+	{
+		name: "revoke auth key",
+		write: func(rt *rapid.T, c *pagingCase) {
+			// A revoked key stays listed.
+			if id, ok := drawKey(rt, c.w.authKeys, "key"); ok {
+				_ = c.b.State.RevokePreAuthKey(id)
+			}
+		},
+	},
+	{
+		name: "remove auth key",
+		write: func(rt *rapid.T, c *pagingCase) {
+			if id, ok := drawKey(rt, c.w.authKeys, "key"); ok {
+				c.removeAuthKey(id)
+			}
+		},
+	},
+	{
+		name: "create API key",
+		write: func(rt *rapid.T, c *pagingCase) {
+			var owner uint64
+			if id, ok := drawKey(
+				rt,
+				c.w.users,
+				"owner",
+			); ok &&
+				rapid.Bool().Draw(rt, "owned") {
+				owner = id
+			}
 
-		made, _, err := c.b.State.CreateAPIKeyFrom(k)
-		if err == nil {
-			c.w.apiKeys[made.ID] = owner
-		}
-	}},
-	{"revoke API key", func(rt *rapid.T, c *pagingCase) {
-		// A revoked key stays listed; the test's own key is never drawn.
-		keys := maps.Clone(c.w.apiKeys)
-		delete(keys, slices.Min(slices.Collect(maps.Keys(keys))))
+			k := db.NewAPIKey{Expiration: &inADay}
+			if owner != 0 {
+				k.Owner = new(types.UserID(owner))
+			}
 
-		if id, ok := drawKey(rt, keys, "key"); ok {
-			_ = c.b.State.RevokeAPIKey(id)
-		}
-	}},
-	{"create OAuth client", func(rt *rapid.T, c *pagingCase) {
-		tags := drawSubset(rt, c.w.policy, "tags")
+			made, _, err := c.b.State.CreateAPIKeyFrom(k)
+			if err == nil {
+				c.w.apiKeys[made.ID] = owner
+			}
+		},
+	},
+	{
+		name: "revoke API key",
+		write: func(rt *rapid.T, c *pagingCase) {
+			// A revoked key stays listed; the test's own key is never drawn.
+			keys := maps.Clone(c.w.apiKeys)
+			delete(keys, slices.Min(slices.Collect(maps.Keys(keys))))
 
-		_, cl, err := c.b.State.CreateOAuthClient([]string{"auth_keys"}, tags, "", nil)
-		if err == nil {
-			c.w.clients[cl.ClientID] = len(c.w.clients)
-		}
-	}},
-	{"revoke OAuth client", func(rt *rapid.T, c *pagingCase) {
-		// A revoked client stays listed. Client IDs are random: drawn by rank.
-		ids := slices.SortedFunc(maps.Keys(c.w.clients), func(a, b string) int {
-			return cmp.Compare(c.w.clients[a], c.w.clients[b])
-		})
-		if len(ids) > 0 {
-			_ = c.b.State.RevokeOAuthClient(rapid.SampledFrom(ids).Draw(rt, "client"))
-		}
-	}},
-	{"write policy", func(rt *rapid.T, c *pagingCase) {
-		// An edit: some tags stay, so a walk over tags has rows that
-		// outlive the tag its page ended on.
-		tags := rapid.SliceOfNDistinct(rapid.Custom(drawTagName), 0, 12, rapid.ID).
-			Draw(rt, "tagOwners")
-		if rapid.Bool().Draw(rt, "keep some") {
-			tags = append(tags, drawSubset(rt, c.w.policy, "kept")...)
-			slices.Sort(tags)
-			tags = slices.Compact(tags)
-		}
+			if id, ok := drawKey(rt, keys, "key"); ok {
+				_ = c.b.State.RevokeAPIKey(id)
+			}
+		},
+	},
+	{
+		name: "create OAuth client",
+		write: func(rt *rapid.T, c *pagingCase) {
+			tags := drawSubset(rt, c.w.policy, "tags")
 
-		c.setPolicy(rt, tags)
-	}},
+			_, cl, err := c.b.State.CreateOAuthClient(
+				[]string{"auth_keys"},
+				tags,
+				"",
+				nil,
+			)
+			if err == nil {
+				c.w.clients[cl.ClientID] = len(c.w.clients)
+			}
+		},
+	},
+	{
+		name: "revoke OAuth client",
+		write: func(rt *rapid.T, c *pagingCase) {
+			// A revoked client stays listed. Client IDs are random: drawn by rank.
+			ids := slices.SortedFunc(maps.Keys(c.w.clients), func(a, b string) int {
+				return cmp.Compare(c.w.clients[a], c.w.clients[b])
+			})
+			if len(ids) > 0 {
+				_ = c.b.State.RevokeOAuthClient(
+					rapid.SampledFrom(ids).Draw(rt, "client"),
+				)
+			}
+		},
+	},
+	{
+		name: "write policy",
+		write: func(rt *rapid.T, c *pagingCase) {
+			// An edit: some tags stay, so a walk over tags has rows that
+			// outlive the tag its page ended on.
+			tags := rapid.SliceOfNDistinct(rapid.Custom(drawTagName), 0, 12, rapid.ID).
+				Draw(rt, "tagOwners")
+			if rapid.Bool().Draw(rt, "keep some") {
+				tags = append(tags, drawSubset(rt, c.w.policy, "kept")...)
+				slices.Sort(tags)
+				tags = slices.Compact(tags)
+			}
+
+			c.setPolicy(rt, tags)
+		},
+	},
 }
 
 func (c *pagingCase) setPolicy(rt *rapid.T, tags []string) {
