@@ -149,7 +149,7 @@ func configParser(file string) (koanf.Parser, error) {
 		// loadFile turns HuJSON into JSON.
 		return json.Parser(), nil
 	case ".yaml", ".yml":
-		return yaml.Parser(), nil
+		return yamlParser{yaml.Parser()}, nil
 	}
 
 	return nil, fmt.Errorf("unsupported config file format %q: use .json, .yaml, .yml or .hujson", filepath.Ext(file)) //nolint:err113

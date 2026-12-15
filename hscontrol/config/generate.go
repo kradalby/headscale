@@ -102,7 +102,12 @@ func exampleOf(keys []keyInfo, cfg *types.Config, opts ExampleOptions, root stri
 		enc := yaml.NewEncoder(&block)
 		enc.SetIndent(2)
 
-		err := enc.Encode(map[string]any{name: orEmpty(values[k.Path], k.Field.Type)})
+		n, err := yamlNode(map[string]any{name: orEmpty(values[k.Path], k.Field.Type)})
+		if err != nil {
+			return nil, err
+		}
+
+		err = enc.Encode(n)
 		if err != nil {
 			return nil, err
 		}
