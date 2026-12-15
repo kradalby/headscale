@@ -1806,6 +1806,12 @@ func (fd *frontDoor) answered(at string, id types.NodeID, tc *TestClient) {
 			owner,
 		)
 	}
+
+	// The login committed while the node is still online, by its old
+	// session or the reconnect grace: a route it gained then, it holds
+	// once it leaves with no router to take over. The history reads that
+	// commit, which the step's settle, past the grace, no longer sees.
+	fd.elect()
 }
 
 // without is from less rs.
