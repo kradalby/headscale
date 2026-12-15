@@ -1617,6 +1617,21 @@ func (pm *PolicyManager) NodeCanApproveRoute(node types.NodeView, route netip.Pr
 
 	// Approvers match by address, each held by one node: NewState refuses a
 	// shared or missing one.
+	autoMap, exitSet := pm.autoApproveMap, pm.exitSet
+
+	// A waiting device is outside the compile, yet the auto-approvers meet
+	// what it announces when it announces it (Tailscale KB 1337), so that
+	// its approval serves the routes with no new report.
+	if !node.Approved() {
+		var err error
+
+		autoMap, exitSet, err = resolveAutoApprovers(
+			pm.pol, pm.users, views.SliceOf([]types.NodeView{node}),
+		)
+		if err != nil {
+			return false
+		}
+	}
 
 	// If the route to-be-approved is an exit route, then we need to check
 	// if the node is in allowed to approve it. This is treated differently
@@ -1625,17 +1640,17 @@ func (pm *PolicyManager) NodeCanApproveRoute(node types.NodeView, route netip.Pr
 	// However, an auto approver might be /0, meaning that they can approve
 	// all routes available, just not exit nodes.
 	if tsaddr.IsExitRoute(route) {
-		if pm.exitSet == nil {
+		if exitSet == nil {
 			return false
 		}
 
-		return slices.ContainsFunc(node.IPs(), pm.exitSet.Contains)
+		return slices.ContainsFunc(node.IPs(), exitSet.Contains)
 	}
 
 	// The fast path is that a node requests to approve a prefix
 	// where there is an exact entry, e.g. 10.0.0.0/8, then
 	// check and return quickly
-	if approvers, ok := pm.autoApproveMap[route]; ok {
+	if approvers, ok := autoMap[route]; ok {
 		canApprove := slices.ContainsFunc(node.IPs(), approvers.Contains)
 		if canApprove {
 			return true
@@ -1646,7 +1661,7 @@ func (pm *PolicyManager) NodeCanApproveRoute(node types.NodeView, route netip.Pr
 	// 10.0.10.0/24, which is a part of 10.0.0.0/8, then we
 	// cannot just lookup in the prefix map and have to check
 	// if there is a "parent" prefix available.
-	for prefix, approveAddrs := range pm.autoApproveMap {
+	for prefix, approveAddrs := range autoMap {
 		// Check if prefix is larger (so containing) and then overlaps
 		// the route to see if the node can approve a subset of an autoapprover
 		if prefix.Bits() <= route.Bits() && prefix.Overlaps(route) {
