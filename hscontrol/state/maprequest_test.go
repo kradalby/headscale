@@ -1146,6 +1146,7 @@ func benchMapRequestSetup(b *testing.B, n int) (*State, types.NodeID) {
 		}
 
 		node.Tags = []string{"tag:srv"}
+		node.UserID, node.User = nil, nil
 
 		if i%20 == 0 {
 			//nolint:gosec
