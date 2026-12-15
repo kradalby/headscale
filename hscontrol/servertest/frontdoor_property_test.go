@@ -2504,20 +2504,7 @@ func soloRef(v *policymodel.View, u policymodel.User) int {
 func (fd *frontDoor) sshCheckStep(at string) {
 	fd.run.tally.steps[stepNames[stepSSHCheck]]++
 
-	// The destination: a live node whose client polls, its served rules
-	// what the client itself has. Mostly a tagged one, which any user's
-	// source may reach.
-	live := func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Offline && !nd.loggedOut && nd.tc.Polling() && nd.tc.Netmap() != nil
-	}
-
-	n, ok := fd.pick("ssh-dst", func(n policymodel.Node, nd *fdNode) bool {
-		return live(n, nd) && n.Tagged()
-	})
-	if !ok || uniform(fd.t, 4, "ssh-dst-any") == 0 {
-		n, ok = fd.pick("ssh-dst", live)
-	}
-
+	n, ok := fd.sshDst()
 	if !ok {
 		fd.run.tally.steps[stepNames[stepSSHCheck]+" (no node)"]++
 
@@ -2602,15 +2589,7 @@ func (fd *frontDoor) sshCheckStep(at string) {
 			return
 		}
 
-		// Mostly a source another user's login can claim, whose
-		// owner the recheck may move to that user.
-		if claimable := slices.DeleteFunc(slices.Clone(covered), func(p sshPair) bool {
-			return fd.nodes[p.src.ID].Method == util.RegisterMethodAuthKey
-		}); len(claimable) > 0 && uniform(fd.t, 4, "claimable-src") != 0 {
-			covered = claimable
-		}
-
-		p := covered[rapid.IntRange(0, len(covered)-1).Draw(fd.t, "checked")]
+		p := fd.checkedPair(covered)
 		g := fd.checkParams(at, p.src.ID, n.ID, p.login)
 
 		action := fd.sshPoll(at, p.src.ID, n.ID, p.login, "check")
@@ -2677,6 +2656,37 @@ func (fd *frontDoor) sshCheckStep(at string) {
 
 		fd.recheck(at, p, n.ID, g)
 	}
+}
+
+// sshDst draws an SSH check's destination: a live node whose client
+// polls, its served rules what the client itself has. Mostly a tagged
+// one, which any user's source may reach.
+func (fd *frontDoor) sshDst() (policymodel.Node, bool) {
+	live := func(n policymodel.Node, nd *fdNode) bool {
+		return !n.Offline && !nd.loggedOut && nd.tc.Polling() && nd.tc.Netmap() != nil
+	}
+
+	n, ok := fd.pick("ssh-dst", func(n policymodel.Node, nd *fdNode) bool {
+		return live(n, nd) && n.Tagged()
+	})
+	if !ok || uniform(fd.t, 4, "ssh-dst-any") == 0 {
+		n, ok = fd.pick("ssh-dst", live)
+	}
+
+	return n, ok
+}
+
+// checkedPair draws the pair a check drives from covered: mostly a
+// source another user's login can claim, whose owner the recheck may
+// move to that user.
+func (fd *frontDoor) checkedPair(covered []sshPair) sshPair {
+	if claimable := slices.DeleteFunc(slices.Clone(covered), func(p sshPair) bool {
+		return fd.nodes[p.src.ID].Method == util.RegisterMethodAuthKey
+	}); len(claimable) > 0 && uniform(fd.t, 4, "claimable-src") != 0 {
+		covered = claimable
+	}
+
+	return covered[rapid.IntRange(0, len(covered)-1).Draw(fd.t, "checked")]
 }
 
 // checkParams holds the check period the server resolves for src logging
