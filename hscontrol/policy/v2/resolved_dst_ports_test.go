@@ -1,11 +1,14 @@
 package v2
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/stretchr/testify/require"
+	"pgregory.net/rapid"
 )
 
 // maxDstPorts counts a destination alias as one prefix, but the compile
@@ -114,4 +117,51 @@ func compiledDstPortsOf(pm *PolicyManager) int64 {
 	precomputeSelfRules(grants, pm.userNodeIdx)
 
 	return compiledDstPorts(grants)
+}
+
+// TestRapidPolicyWritesHoldResolvedDstLimit: a policy write whose
+// destinations, ACLs and grants alike, resolve on the tailnet's nodes to
+// more entries than the limit is refused for its size (CHANGELOG: each
+// address or prefix once per port range, app capability destinations with
+// their companions, autogroup:self per source). The entries are what the
+// compile serves; the limit is drawn around them, as the production one
+// sits far above any generated tailnet. One-sided: whether a rule whose
+// sources resolve to no node counts is open (PBT.md, Gaps). Not parallel:
+// the limit is a package var.
+func TestRapidPolicyWritesHoldResolvedDstLimit(t *testing.T) {
+	prev := maxResolvedDstPorts
+
+	t.Cleanup(func() { maxResolvedDstPorts = prev })
+
+	gen := policymodel.Scenarios(propertySteps)
+
+	rapid.Check(t, func(t *rapid.T) {
+		worlds := gen.Draw(t, "scenario").Worlds()
+		w := worlds[rapid.IntRange(0, len(worlds)-1).Draw(t, "world")]
+		users, nodes := w.Topology.Build()
+
+		maxResolvedDstPorts = prev
+
+		pm, err := NewPolicyManager(w.Policy.HuJSON(), users, nodes.ViewSlice())
+		if err != nil {
+			t.Fatalf("the policy does not compile: %s", stableError(err))
+		}
+
+		// Refused whatever its size: users changed under it.
+		if tokens, _ := pm.AmbiguousUserReferences(); len(tokens) > 0 {
+			t.Skip("a token several users answer to")
+		}
+
+		entries := compiledDstPortsOf(pm)
+		if entries == 0 {
+			t.Skip("no entry to hold a limit to")
+		}
+
+		maxResolvedDstPorts = rapid.Int64Range(0, entries-1).Draw(t, "limit")
+
+		_, err = PreparePolicy(w.Policy.HuJSON(), users, nodes.ViewSlice())
+		if !errors.Is(err, ErrTooManyResolvedDstPorts) {
+			t.Fatalf("%d entries over a limit of %d, the write answers %v\n%s", entries, maxResolvedDstPorts, err, w.Policy.HuJSON())
+		}
+	})
 }
