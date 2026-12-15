@@ -1064,7 +1064,7 @@ func mayTouchAlone(w World, e Edit) []string {
 	whole := []string{"acls list", "grants list", "allow-all"}
 
 	switch e := e.(type) {
-	case AddUser, DeleteUser, RenameUser, SetEmail:
+	case AddUser, DeleteUser, RenameUser, SetEmail, SetDisplayName:
 		return []string{"users"}
 	case SetPorts:
 		return []string{e.Rule.String()}

@@ -105,7 +105,8 @@ func Stored(l Level) string {
 	return ""
 }
 
-// usersOf is users as the policy reads them, in ID order.
+// usersOf is users as the policy reads them and profiles show them, in
+// ID order.
 func usersOf(users []types.User) string {
 	users = slices.Clone(users)
 	slices.SortFunc(users, func(a, b types.User) int { return int(a.ID) - int(b.ID) }) //nolint:gosec // small
@@ -113,7 +114,7 @@ func usersOf(users []types.User) string {
 	var sb strings.Builder
 
 	for _, u := range users {
-		fmt.Fprintf(&sb, "u%d %q <%s> %s\n", u.ID, u.Name, u.Email, u.ProviderIdentifier.String)
+		fmt.Fprintf(&sb, "u%d %q <%s> %s display=%q\n", u.ID, u.Name, u.Email, u.ProviderIdentifier.String, u.DisplayName)
 	}
 
 	return sb.String()

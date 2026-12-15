@@ -277,6 +277,7 @@ func (p *pbtWorld) write(w policymodel.World) {
 	for _, u := range changed {
 		update(u.ID, func(cur *types.User) {
 			cur.Name, cur.Email, cur.Provider, cur.ProviderIdentifier = u.Name, u.Email, u.Provider, u.ProviderIdentifier
+			cur.DisplayName = u.DisplayName
 		})
 	}
 

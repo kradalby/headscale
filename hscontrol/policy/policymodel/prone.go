@@ -269,7 +269,7 @@ func approverScript(w World, who, way int) []Step {
 
 		var steps []Step
 		if !slices.Contains(n.Announced, route) {
-			steps = append(steps, Step{Edits: []Edit{Announce{n.ID, []int{route}}}})
+			steps = append(steps, Step{Edits: []Edit{Announce{ID: n.ID, Routes: []int{route}}}})
 		}
 
 		return append(steps,
@@ -323,7 +323,7 @@ func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
 
 	return []Step{
 		{Edits: []Edit{SetAutoApprovers{approving(v.World.Policy.AutoApprovers, route, by)}}, Reads: all},
-		{Edits: []Edit{Announce{n.ID, []int{route}}}},
+		{Edits: []Edit{Announce{ID: n.ID, Routes: []int{route}}}},
 		{Edits: []Edit{Retag{n.ID, []int{tag}, 0}}, Reads: all},
 	}
 }
@@ -371,7 +371,7 @@ func approverFor(v *View, n Node, way, route int) (Sel, Edit, bool) {
 
 		for _, r := range []int{0, publicPrefix, touching, publicPrefix6} {
 			if r != route && !slices.Contains(n.Announced, r) {
-				return by, Announce{n.ID, []int{r}}, true
+				return by, Announce{ID: n.ID, Routes: []int{r}}, true
 			}
 		}
 	}

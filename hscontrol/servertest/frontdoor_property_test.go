@@ -875,6 +875,8 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 		fd.updateUser(at, e.ID, func(u *types.User) { u.Email = e.Email })
 		fd.made(kind, "identity provider")
 		fd.apply(e)
+	case policymodel.SetDisplayName:
+		fd.setDisplayName(at, e)
 	default:
 		// A policy edit: the whole document, as an admin writes it.
 		fd.model()
@@ -1051,7 +1053,7 @@ func (fd *frontDoor) addUser(u policymodel.User) {
 	case u.OIDC():
 		path = "identity provider"
 
-		created, err := fd.srv.State().CreateUser(types.User{Name: want.Name, Email: want.Email, Provider: want.Provider, ProviderIdentifier: want.ProviderIdentifier})
+		created, err := fd.srv.State().CreateUser(types.User{Name: want.Name, Email: want.Email, DisplayName: want.DisplayName, Provider: want.Provider, ProviderIdentifier: want.ProviderIdentifier})
 		if err != nil {
 			fd.t.Fatalf("create user %s: %v", u, err)
 		}
@@ -1066,7 +1068,7 @@ func (fd *frontDoor) addUser(u policymodel.User) {
 			} `json:"user"`
 		}
 
-		fd.mustAPI("a user", http.MethodPost, "/api/v1/user", map[string]any{"name": u.Name, "email": u.Email}, &out)
+		fd.mustAPI("a user", http.MethodPost, "/api/v1/user", map[string]any{"name": u.Name, "email": u.Email, "displayName": u.DisplayName}, &out)
 
 		id, err := strconv.ParseUint(out.User.ID, 10, 64)
 		if err != nil {
@@ -1096,6 +1098,23 @@ func (fd *frontDoor) renameUser(at string, e policymodel.RenameUser) {
 	default:
 		fd.mustAPI(at, http.MethodPost, fmt.Sprintf("/api/v1/user/%d/rename/%s", e.ID, e.Name), nil, nil)
 		fd.made("RenameUser", "API")
+	}
+
+	fd.apply(e)
+}
+
+// setDisplayName sets an API user's display name through the API, an
+// OIDC user's as its next login with a new name claim does.
+func (fd *frontDoor) setDisplayName(at string, e policymodel.SetDisplayName) {
+	u, _ := fd.w.Topology.User(e.ID)
+
+	switch {
+	case u.OIDC():
+		fd.updateUser(at, e.ID, func(u *types.User) { u.DisplayName = e.Name })
+		fd.made("SetDisplayName", "identity provider")
+	default:
+		fd.mustAPI(at, http.MethodPatch, fmt.Sprintf("/api/headscale/v0/users/%d", e.ID), map[string]any{"displayName": e.Name}, nil)
+		fd.made("SetDisplayName", "API")
 	}
 
 	fd.apply(e)

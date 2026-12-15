@@ -562,25 +562,39 @@ func (e SetAddr) String() string {
 	return fmt.Sprintf("n%d v%d=%s", e.ID, e.Family, a)
 }
 
-// Announce adds routes a node advertises; auto-approval runs.
+// Announce adds routes a node advertises, in place of Withdrawn in the
+// same report; auto-approval runs.
 type Announce struct {
-	ID     types.NodeID
-	Routes []int
+	ID        types.NodeID
+	Routes    []int
+	Withdrawn []int
 }
 
 func (e Announce) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
-		n.Announced = addRoutes(n.Announced, e.Routes)
+		n.Announced = addRoutes(dropRoutes(n.Announced, e.Withdrawn), e.Routes)
 		autoApprove(w, e.ID, true)
 	}
 }
 
 func (e Announce) undo(w World) (Edit, bool) {
-	return Withdraw{e.ID, dropRoutes(e.Routes, w.mustNode(e.ID).Announced)}, true
+	held := w.mustNode(e.ID).Announced
+	gone := dropRoutes(e.Routes, held)
+
+	if back := keepRoutes(e.Withdrawn, held); len(back) > 0 {
+		return Announce{e.ID, back, gone}, true
+	}
+
+	return Withdraw{e.ID, gone}, true
 }
 
 func (e Announce) String() string {
-	return fmt.Sprintf("n%d announces [%s]", e.ID, strings.Join(routeStrings(e.Routes), " "))
+	s := fmt.Sprintf("n%d announces [%s]", e.ID, strings.Join(routeStrings(e.Routes), " "))
+	if len(e.Withdrawn) > 0 {
+		s += fmt.Sprintf(" in place of [%s]", strings.Join(routeStrings(e.Withdrawn), " "))
+	}
+
+	return s
 }
 
 // Withdraw removes routes a node advertises: an approval the
@@ -598,7 +612,7 @@ func (e Withdraw) apply(w *World) {
 }
 
 func (e Withdraw) undo(w World) (Edit, bool) {
-	return Announce{e.ID, keepRoutes(e.Routes, w.mustNode(e.ID).Announced)}, true
+	return Announce{e.ID, keepRoutes(e.Routes, w.mustNode(e.ID).Announced), nil}, true
 }
 
 func (e Withdraw) String() string {
@@ -790,6 +804,27 @@ func (e SetEmail) undo(w World) (Edit, bool) {
 }
 
 func (e SetEmail) String() string { return fmt.Sprintf("u%d email=%q", e.ID, e.Email) }
+
+// SetDisplayName sets a user's display name: an API user's through the
+// API, an OIDC user's at a login with a new name claim; "" is none.
+type SetDisplayName struct {
+	ID   uint
+	Name string
+}
+
+func (e SetDisplayName) apply(w *World) {
+	if u := userIn(w, e.ID); u != nil {
+		u.DisplayName = e.Name
+	}
+}
+
+func (e SetDisplayName) undo(w World) (Edit, bool) {
+	u, _ := w.Topology.User(e.ID)
+
+	return SetDisplayName{e.ID, u.DisplayName}, true
+}
+
+func (e SetDisplayName) String() string { return fmt.Sprintf("u%d display=%q", e.ID, e.Name) }
 
 // Policy edits. Each writes a document headscale's policy write accepts:
 // it parses, compiles, and holds no user token two users answer to.

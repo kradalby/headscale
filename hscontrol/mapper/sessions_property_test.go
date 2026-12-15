@@ -248,8 +248,9 @@ const (
 	// writeHomeDERP: a map request setting the node's home DERP, or
 	// clearing it.
 	writeHomeDERP
-	// writeHostname: a map request reporting another hostname.
-	writeHostname
+	// writeHost: a map request reporting its host anew: its hostname,
+	// OS, services, SSH host keys, any of them alone or together.
+	writeHost
 	// writeDiscoKey: a map request with a new disco key.
 	writeDiscoKey
 	// writeGivenName: an operator renaming the node.
@@ -277,26 +278,35 @@ const (
 )
 
 var sessionKindNames = [numSessionKinds]string{
-	"reconnect", "overlap", "home DERP", "hostname", "disco key", "given name", "expiry", "health", "extra records", "DERP map", "replay", "rewrite", "restate", "end",
+	"reconnect", "overlap", "home DERP", "host", "disco key", "given name", "expiry", "health", "extra records", "DERP map", "replay", "rewrite", "restate", "end",
 }
 
 func (k sessionKind) String() string { return sessionKindNames[k] }
 
 // sessionWrite is one such write: its kind, the node it goes to (an index
-// into the nodes it can go to) and a value it writes.
+// into the nodes it can go to), a value it writes, and for a host write
+// what of the host moves.
 type sessionWrite struct {
 	Kind       sessionKind
 	Who, Value int
+	Host       policymodel.HostMove
 }
 
-func (w sessionWrite) GoString() string { return fmt.Sprintf("%s #%d =%d", w.Kind, w.Who, w.Value) }
+func (w sessionWrite) GoString() string {
+	return fmt.Sprintf("%s #%d =%d %s", w.Kind, w.Who, w.Value, w.Host)
+}
 
 var sessionWrites = rapid.Custom(func(t *rapid.T) sessionWrite {
-	return sessionWrite{
+	sw := sessionWrite{
 		Kind:  sessionKind(rapid.IntRange(0, int(numSessionKinds)-1).Draw(t, "kind")),
 		Who:   rapid.IntRange(0, 15).Draw(t, "who"),
 		Value: rapid.IntRange(0, 2).Draw(t, "value"),
 	}
+	if sw.Kind == writeHost {
+		sw.Host = policymodel.HostMoves.Draw(t, "host")
+	}
+
+	return sw
 })
 
 // expiredAt is when a node expired: in the past, as the model writes it.
@@ -391,7 +401,7 @@ func (p *pbtWorld) count(k sessionKind) { p.made[k.String()]++ }
 // serving routes.
 func (p *pbtWorld) takes(k sessionKind, n *types.Node) bool {
 	switch k {
-	case writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey, writeEnd:
+	case writeReconnect, writeOverlap, writeHomeDERP, writeHost, writeDiscoKey, writeEnd:
 		return len(p.conns[n.ID]) > 0
 	case writeHealth:
 		return n.Online() && len(n.AllApprovedRoutes()) > 0
@@ -440,12 +450,10 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 		p.derp[id] = derp
 
 		return fmt.Sprintf("home DERP %d", derp)
-	case writeHostname:
-		name := fmt.Sprintf("h%d-%d", id, sw.Value)
+	case writeHost:
+		p.mapRequest(n, func(hi *tailcfg.Hostinfo, _ *tailcfg.MapRequest) { sw.Host.Apply(hi, id) })
 
-		p.mapRequest(n, func(hi *tailcfg.Hostinfo, _ *tailcfg.MapRequest) { hi.Hostname = name })
-
-		return "hostname " + name
+		return "host " + sw.Host.String()
 	case writeDiscoKey:
 		raw := make([]byte, 32)
 		raw[0], raw[1] = 3, byte(sw.Value+1) //nolint:gosec // small
@@ -552,7 +560,7 @@ func (p *pbtWorld) replay(sw sessionWrite) string {
 		})
 
 		did = "the DERP map and extra records restated"
-	case writeReplay, writeReconnect, writeOverlap, writeHomeDERP, writeHostname, writeDiscoKey, writeGivenName, writeExpiry, writeHealth,
+	case writeReplay, writeReconnect, writeOverlap, writeHomeDERP, writeHost, writeDiscoKey, writeGivenName, writeExpiry, writeHealth,
 		writeExtraRecords, writeDERPMap, writeEnd, numSessionKinds:
 		nodes := before.ListNodes()
 		if nodes.Len() == 0 {

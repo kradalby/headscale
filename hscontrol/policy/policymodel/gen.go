@@ -1241,6 +1241,7 @@ func drawTopology(t *rapid.T, sw swarm, named atoms) Topology {
 		as := rapid.IntRange(0, anyOf).Draw(t, "as")
 		email := chance(t, 8, "email")
 		e := pick(t, userEmails, "email")
+		u.DisplayName = drawDisplayName(t)
 
 		if same && len(users) > 0 {
 			if name := users[as%len(users)].Name; u.OIDC() || apiCreates(users, name) {
@@ -1582,7 +1583,7 @@ func drawAnnounceApprove(t *rapid.T, w World) []Edit {
 	var edits []Edit
 
 	if ann := dropRoutes(rs, n.Announced); len(ann) > 0 {
-		edits = append(edits, Announce{n.ID, ann})
+		edits = append(edits, Announce{ID: n.ID, Routes: ann})
 	}
 
 	if app := dropRoutes(rs, w.Apply(edits...).mustNode(n.ID).Approved); len(app) > 0 {
@@ -1674,8 +1675,27 @@ func drawNodeEditOn(t *rapid.T, w World, kind int, n Node) Edit {
 			return Withdraw{n.ID, drawHeld(t, n.Announced)}
 		}
 
-		if rs := dropRoutes(drawRouteChoice(t, w.Policy.namedPrefixes()), n.Announced); len(rs) > 0 {
-			return Announce{n.ID, rs}
+		// Now and then in place of routes it announced, in one report.
+		var out []int
+		if kind == editAnnounce && len(n.Announced) > 0 && chance(t, 2, "replace") {
+			out = drawHeld(t, n.Announced)
+		}
+
+		rs := dropRoutes(drawRouteChoice(t, w.Policy.namedPrefixes()), n.Announced)
+		var free []int
+
+		for r := range Prefixes {
+			if !slices.Contains(n.Announced, r) {
+				free = append(free, r)
+			}
+		}
+
+		if len(out) > 0 && len(rs) == 0 && len(free) > 0 {
+			rs = []int{pickAny(t, free, "into")}
+		}
+
+		if len(rs) > 0 {
+			return Announce{ID: n.ID, Routes: rs, Withdrawn: out}
 		}
 
 		return Withdraw{n.ID, drawHeld(t, n.Announced)}
@@ -1798,7 +1818,7 @@ func drawSetAddr(t *rapid.T, n Node) Edit {
 }
 
 func drawUserEdit(t *rapid.T, w World) Edit {
-	kind := index(t, 4, "user-edit")
+	kind := index(t, 5, "user-edit")
 	u := User{}
 
 	if users := w.Topology.Users; len(users) > 0 {
@@ -1833,6 +1853,10 @@ func drawUserEditOn(t *rapid.T, w World, kind int, u User) Edit {
 
 			return SetEmail{o.ID, pickAny(t, emails, "email")}
 		}
+	case kind == 4 && len(users) > 0:
+		names := slices.DeleteFunc(slices.Clone(displayNames), func(n string) bool { return n == u.DisplayName })
+
+		return SetDisplayName{u.ID, pickAny(t, names, "display")}
 	case kind == 3:
 		var free []uint
 
@@ -1850,7 +1874,7 @@ func drawUserEditOn(t *rapid.T, w World, kind int, u User) Edit {
 	id := w.Topology.nextUserID()
 	oidc := chance(t, 2, "oidc")
 	name, email := pick(t, userNames, "name"), pick(t, userEmails, "email")
-	nu := User{ID: id, Name: name, Email: email}
+	nu := User{ID: id, Name: name, Email: email, DisplayName: drawDisplayName(t)}
 
 	// A name /api/v1 refuses lands as an OIDC user instead.
 	if oidc || !apiCreates(users, name) {
@@ -1858,6 +1882,15 @@ func drawUserEditOn(t *rapid.T, w World, kind int, u User) Edit {
 	}
 
 	return AddUser{nu}
+}
+
+// drawDisplayName draws a new user's display name: often none.
+func drawDisplayName(t *rapid.T) string {
+	if !chance(t, 2, "display-name") {
+		return ""
+	}
+
+	return pick(t, displayNames[1:], "display")
 }
 
 // renames is what u can be renamed to: for an API user, a name no other
