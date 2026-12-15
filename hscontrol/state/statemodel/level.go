@@ -1,6 +1,7 @@
 package statemodel
 
 import (
+	"net/netip"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -50,6 +51,6 @@ func Moment(l Level) policymodel.Moment {
 	return policymodel.Moment{
 		World:     w,
 		Elections: l.Elections(),
-		Unheld:    w.Topology.Unheld(),
+		Unheld:    map[netip.Prefix]bool{},
 	}
 }

@@ -675,16 +675,6 @@ func settle(w World) World {
 
 	for i, n := range w.Topology.Nodes {
 		for _, r := range n.Announced {
-			// A device that registered waiting met auto-approval
-			// undecided; what an admin approved of it stays theirs.
-			if v.Approvable(n, r) && n.Pending {
-				if !slices.Contains(n.Approved, r) {
-					w.Topology.Nodes[i].Undecided = addRoutes(w.Topology.Nodes[i].Undecided, []int{r})
-				}
-
-				continue
-			}
-
 			if v.Approvable(n, r) {
 				w.Topology.Nodes[i].Approved = addRoutes(w.Topology.Nodes[i].Approved, []int{r})
 				w.Topology.Nodes[i].AutoApproved = addRoutes(w.Topology.Nodes[i].AutoApproved, []int{r})

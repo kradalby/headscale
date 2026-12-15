@@ -731,7 +731,6 @@ func onlyApprovalsDiffer(a, b World) bool {
 		c := w.clone()
 		for i := range c.Topology.Nodes {
 			c.Topology.Nodes[i].Approved, c.Topology.Nodes[i].AutoApproved = nil, nil
-			c.Topology.Nodes[i].Undecided = nil
 		}
 
 		return c
@@ -1227,21 +1226,20 @@ func nodeTouch(e Edit) []string {
 				"Deadline",
 				"Approved",
 				"AutoApproved",
-				"Undecided",
 			)
 		}
 
-		return node(e.ID, "Tags", "User", "Approved", "AutoApproved", "Undecided")
+		return node(e.ID, "Tags", "User", "Approved", "AutoApproved")
 	case SetAddr:
 		return node(e.ID, family(e.Family))
 	case Announce:
-		return node(e.ID, "Announced", "Approved", "AutoApproved", "Undecided")
+		return node(e.ID, "Announced", "Approved", "AutoApproved")
 	case Withdraw:
-		return node(e.ID, "Announced", "Approved", "AutoApproved", "Undecided")
+		return node(e.ID, "Announced", "Approved", "AutoApproved")
 	case Approve:
-		return node(e.ID, "Approved", "AutoApproved", "Undecided")
+		return node(e.ID, "Approved", "AutoApproved")
 	case Unapprove:
-		return node(e.ID, "Approved", "AutoApproved", "Undecided")
+		return node(e.ID, "Approved", "AutoApproved")
 	case SetClient:
 		return node(e.ID, "Client")
 	case SetExpired:
