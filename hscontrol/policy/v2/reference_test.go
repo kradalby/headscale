@@ -929,10 +929,12 @@ func rapidChecks() int {
 	return checks
 }
 
-// TestRapidServedFiltersFollowReference holds each node's address-form filter,
-// as the world serves it after each step to the sessions that read, to the
-// reference's rules for it, through the node's own client. Oracle: the
-// reference (no production code) and the client's filter.
+// TestRapidServedFiltersFollowReference holds each node's filter, as the
+// world serves it after each step to the sessions that read, to the
+// reference's rules for it, through the node's own client: in address
+// form, or in capability form with the netmap headscale renders, as the
+// case's options draw policy.capability_sources. Oracle: the reference
+// (no production code) and the client's filter.
 func TestRapidServedFiltersFollowReference(t *testing.T) {
 	t.Parallel()
 
@@ -943,17 +945,34 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
+		capForm := policymodel.DrawOptions(t).CapabilitySources
+
 		drive(t, func(step int, sv *served, reads []types.NodeID) {
 			for _, id := range reads {
 				n, _ := sv.w.Topology.Node(id)
 
-				got, err := sv.ip.ForNode(id, ReceiverFacts{})
+				filters, facts, view := sv.ip, ReceiverFacts{}, policymodel.ModelView(
+					n,
+					sv.w,
+					nil,
+					nil,
+				)
+				if capForm {
+					filters, facts, view = sv.cap, sv.recv.Of(
+						id,
+					), sv.renderedView(
+						t,
+						step,
+						n,
+					)
+				}
+
+				got, err := filters.ForNode(id, facts)
 				if err != nil {
 					t.Fatalf("after step %d n%d: %v", step, id, err)
 				}
 
-				view := policymodel.ModelView(n, sv.w, nil, nil)
-				rep := classes.CompareAt(sv.ref, id, got, view, false)
+				rep := classes.CompareAt(sv.ref, id, got, view, capForm)
 
 				counts.judged++
 				probes += rep.Probes
@@ -964,9 +983,10 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 
 				if !rep.Equivalent() {
 					t.Fatalf(
-						"after step %d n%d's address-form filter differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
+						"after step %d n%d's filter (capability form %t) differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
 						step,
 						id,
+						capForm,
 						rep,
 						sv.ref.Rules(id),
 						got,
@@ -977,7 +997,35 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 	})
 
 	t.Logf("%d probes; %v", probes, &classes)
-	requireJudged(t, "address form", counts, floorAddressForm)
+	requireJudged(t, "served filters", counts, floorAddressForm)
+}
+
+// renderedView is what node n's client knows when it filters, with the
+// netmap headscale renders it: its own capabilities and its peers'.
+func (sv *served) renderedView(
+	t *rapid.T,
+	step int,
+	n policymodel.Node,
+) policymodel.ClientView {
+	ids := sv.peersOf(n.ID)
+	peers := make([]tailcfg.NodeView, 0, len(ids))
+
+	for _, p := range ids {
+		if _, ok := sv.nm.Get(p); !ok {
+			t.Fatalf(
+				"after step %d headscale shows n%d n%d, which is not in the tailnet",
+				step,
+				n.ID,
+				p,
+			)
+		}
+
+		peers = append(peers, sv.render(p, false))
+	}
+
+	caps := policymodel.NewNetmapCaps(sv.render(n.ID, true), peers)
+
+	return policymodel.ModelView(n, sv.w, &caps, nil)
 }
 
 // TestRapidCapabilityFormFollowsReference holds each node's capability-form
@@ -1017,24 +1065,7 @@ func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 				}
 
 				n, _ := sv.w.Topology.Node(id)
-
-				var peers []tailcfg.NodeView
-
-				for _, p := range sv.peersOf(id) {
-					if _, ok := sv.nm.Get(p); !ok {
-						t.Fatalf(
-							"after step %d headscale shows n%d n%d, which is not in the tailnet",
-							step,
-							id,
-							p,
-						)
-					}
-
-					peers = append(peers, sv.render(p, false))
-				}
-
-				caps := policymodel.NewNetmapCaps(sv.render(id, true), peers)
-				view := policymodel.ModelView(n, sv.w, &caps, nil)
+				view := sv.renderedView(t, step, n)
 				rep := rendered.CompareAt(sv.ref, id, got, view, true)
 
 				counts.judged++
