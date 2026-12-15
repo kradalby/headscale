@@ -696,7 +696,14 @@ func (l *dbLevel) batch(at string) {
 
 	// Memory ahead of the database is what a restart loses; the level
 	// restarts from the database so the next writes start from one world.
-	if !reflect.DeepEqual(modelProjection(mem), modelProjection(db)) {
+	// The model sees an expiry as expired or not, so a failed memory-first
+	// write may run ahead where the projections agree (a node expired again).
+	ahead := !reflect.DeepEqual(modelProjection(mem), modelProjection(db))
+	for i, op := range ops {
+		ahead = ahead || op.memoryFirst && results[i].err != nil && results[i].faulted
+	}
+
+	if ahead {
 		l.tally.add("served ahead of the database")
 		l.restart(at, l.image(), db)
 	}
