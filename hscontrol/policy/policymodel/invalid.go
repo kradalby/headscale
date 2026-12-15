@@ -124,7 +124,7 @@ func (iv InvalidPolicy) HuJSON() []byte {
 	}
 
 	accept := func(src, dst string) map[string]any {
-		return map[string]any{"action": "accept", "src": []any{src}, "dst": []any{dst}}
+		return map[string]any{keyAction: actionAccept, "src": []any{src}, "dst": []any{dst}}
 	}
 
 	switch iv.Defect {
@@ -155,7 +155,7 @@ func (iv InvalidPolicy) HuJSON() []byte {
 		r["via"] = []any{Tags[0]}
 		add("acls", r)
 	case DefectSSHWildcardSource:
-		add("ssh", map[string]any{"action": "accept", "src": all, "dst": []any{"autogroup:self"}, "users": []any{"root"}})
+		add("ssh", map[string]any{keyAction: actionAccept, "src": all, "dst": []any{"autogroup:self"}, "users": []any{"root"}})
 	case DefectTagStartsWithDigit:
 		owners, _ := doc["tagOwners"].(map[string]any)
 		if owners == nil {
@@ -210,11 +210,11 @@ func (iv InvalidPolicy) HuJSON() []byte {
 		case DefectCheckPeriodNegative:
 			period = "-1m"
 		case DefectCheckPeriodOnAccept:
-			action, period = "accept", "1h"
+			action, period = actionAccept, "1h"
 		}
 
 		add("ssh", map[string]any{
-			"action": action, "src": []any{"autogroup:member"}, "dst": []any{selfSel},
+			keyAction: action, "src": []any{"autogroup:member"}, "dst": []any{selfSel},
 			"users": []any{"root"}, "checkPeriod": period,
 		})
 	}

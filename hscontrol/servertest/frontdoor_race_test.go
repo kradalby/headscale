@@ -237,6 +237,7 @@ func (fd *frontDoor) race(at string) {
 			a, b = b, a
 		}
 	}
+
 	shape := stepNames[stepRace] + ": " + a.name + " × " + b.name
 
 	switch {
