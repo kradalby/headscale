@@ -765,7 +765,8 @@ func nonPolicyStep(st policymodel.Step) bool {
 }
 
 // roleFactsMoved counts the nodes of next whose tags or owner differ from
-// w's, joiners included: the role sets a node-only step must compute.
+// w's, joiners and newly approved devices included: the role sets a
+// node-only step must compute. A device that waits holds no role.
 func roleFactsMoved(w, next policymodel.World, change policymodel.Change) int {
 	n := 0
 
@@ -773,7 +774,11 @@ func roleFactsMoved(w, next policymodel.World, change policymodel.Change) int {
 		is, _ := next.Topology.Node(id)
 		was, had := w.Topology.Node(id)
 
-		if !had || was.User != is.User || !slices.Equal(was.Tags, is.Tags) {
+		if is.Pending {
+			continue
+		}
+
+		if !had || was.Pending || was.User != is.User || !slices.Equal(was.Tags, is.Tags) {
 			n++
 		}
 	}

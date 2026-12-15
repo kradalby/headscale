@@ -381,6 +381,8 @@ func (p *pbtWorld) settleIn(nc newcomer, w policymodel.World) {
 
 	n, tn, id := nc.n, nc.tn, nc.n.ID
 
+	p.admission(n)
+
 	if admin := admitted(tn); len(admin) > 0 {
 		p.produce(id, "approve", func() error {
 			_, err := p.s.SetApprovedRoutes(id, admin)
@@ -537,6 +539,10 @@ func (p *pbtWorld) change(cur policymodel.World, was, n policymodel.Node, tn *ty
 		p.store("address", id, func(c *types.Node) { c.IPv4, c.IPv6 = tn.IPv4, tn.IPv6 })
 	}
 
+	// After the owner: a login that took the node back approved its
+	// device.
+	p.admission(n)
+
 	setApproved := func(routes []int) {
 		p.produce(id, "approve", func() error {
 			_, err := p.s.SetApprovedRoutes(id, prefixes(routes))
@@ -563,6 +569,21 @@ func (p *pbtWorld) change(cur policymodel.World, was, n policymodel.Node, tn *ty
 
 	p.expiry(n, tn)
 	p.online(n)
+}
+
+// admission has an admin approve n's device or take its approval back,
+// as `headscale nodes approve` and `unapprove` do, where production holds
+// another decision than the model.
+func (p *pbtWorld) admission(n policymodel.Node) {
+	nv, ok := p.s.Snapshot().GetNode(n.ID)
+	if !ok || nv.Approved() != n.Pending {
+		return
+	}
+
+	p.produce(n.ID, "device approval", func() error {
+		_, err := p.s.SetNodeApproval(n.ID, "", !n.Pending)
+		return err
+	})
 }
 
 // expiry has an admin set n's key expiry as the model built it, tn, where

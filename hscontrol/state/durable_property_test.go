@@ -456,6 +456,10 @@ func (l *dbLevel) editOp(w policymodel.World, e policymodel.Edit) *dbOp {
 
 			return nil, s.DeleteNode(nv)
 		}}
+	case policymodel.SetPending:
+		return &dbOp{name: name, apply: edit, run: func() (any, error) {
+			return s.SetNodeApproval(e.ID, "", !e.Pending)
+		}}
 	case policymodel.SetExpired:
 		if !e.Expired {
 			return nil
@@ -987,7 +991,7 @@ func usersText(users []types.User) string {
 func nodesText(nodes []*types.Node) string {
 	parts := make([]string, 0, len(nodes))
 	for _, n := range nodes {
-		parts = append(parts, fmt.Sprintf("n%d expired=%t", n.ID, n.IsExpired()))
+		parts = append(parts, fmt.Sprintf("n%d expired=%t approved=%t", n.ID, n.IsExpired(), n.Approved))
 	}
 
 	slices.Sort(parts)

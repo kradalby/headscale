@@ -616,6 +616,7 @@ func onlyApprovalsDiffer(a, b World) bool {
 		c := w.clone()
 		for i := range c.Topology.Nodes {
 			c.Topology.Nodes[i].Approved, c.Topology.Nodes[i].AutoApproved = nil, nil
+			c.Topology.Nodes[i].Undecided = nil
 		}
 
 		return c
@@ -1009,20 +1010,20 @@ func nodeTouch(e Edit) []string {
 	case Retag:
 		// A login that untags renews the key.
 		if len(e.Tags) == 0 {
-			return node(e.ID, "Tags", "User", "Expired", "Deadline", "Approved", "AutoApproved")
+			return node(e.ID, "Tags", "User", "Expired", "Deadline", "Approved", "AutoApproved", "Undecided")
 		}
 
-		return node(e.ID, "Tags", "User", "Approved", "AutoApproved")
+		return node(e.ID, "Tags", "User", "Approved", "AutoApproved", "Undecided")
 	case SetAddr:
 		return node(e.ID, family(e.Family))
 	case Announce:
-		return node(e.ID, "Announced", "Approved", "AutoApproved")
+		return node(e.ID, "Announced", "Approved", "AutoApproved", "Undecided")
 	case Withdraw:
-		return node(e.ID, "Announced", "Approved", "AutoApproved")
+		return node(e.ID, "Announced", "Approved", "AutoApproved", "Undecided")
 	case Approve:
-		return node(e.ID, "Approved", "AutoApproved")
+		return node(e.ID, "Approved", "AutoApproved", "Undecided")
 	case Unapprove:
-		return node(e.ID, "Approved", "AutoApproved")
+		return node(e.ID, "Approved", "AutoApproved", "Undecided")
 	case SetClient:
 		return node(e.ID, "Client")
 	case SetExpired:
@@ -1106,6 +1107,19 @@ func mayTouchAlone(w World, e Edit) []string {
 		return []string{"autoApprovers"}
 	case Tick, Sweep:
 		return []string{}
+	case SetPending:
+		// Every profile of the device takes the decision.
+		var out []string
+
+		n, _ := w.Topology.Node(e.ID)
+
+		for _, m := range w.Topology.Nodes {
+			if m.Machine() == n.Machine() {
+				out = append(out, fmt.Sprintf("n%d Pending", m.ID))
+			}
+		}
+
+		return out
 	}
 
 	panic(fmt.Sprintf("no rule for %T", e))

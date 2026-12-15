@@ -470,9 +470,16 @@ func RefOf(w World) *Ref {
 		panic(fmt.Sprintf("the model writes a document it cannot read: %v", err))
 	}
 
-	nodes := make([]RefNode, len(w.Topology.Nodes))
+	nodes := make([]RefNode, 0, len(w.Topology.Nodes))
 
-	for i, n := range w.Topology.Nodes {
+	for _, n := range w.Topology.Nodes {
+		// A device that waits for approval is not part of the tailnet: it
+		// has no peers, no peer sees it, and it serves no routes
+		// (docs/ref/registration.md, "Device approval").
+		if n.Pending {
+			continue
+		}
+
 		rn := RefNode{ID: n.ID, Addrs: n.Addrs(), Unavailable: n.Offline || n.Expired}
 
 		if _, ok := w.Topology.User(n.User); ok {
@@ -491,7 +498,7 @@ func RefOf(w World) *Ref {
 			rn.Approved = append(rn.Approved, Prefixes[p])
 		}
 
-		nodes[i] = rn
+		nodes = append(nodes, rn)
 	}
 
 	return NewRef(doc, w.Topology.Users, nodes)

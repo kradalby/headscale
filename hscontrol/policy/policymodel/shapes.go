@@ -777,7 +777,7 @@ var Required = append([]Shape{
 		for _, e := range edits[SetOnline](st) {
 			for route := range numRulePrefixes {
 				routers := b.routersOf(route, nil)
-				i := slices.IndexFunc(routers, func(n Node) bool { return !n.Offline && !n.Expired })
+				i := slices.IndexFunc(routers, func(n Node) bool { return !n.Offline && !n.Expired && !n.Pending })
 
 				if !e.Online && len(routers) > 1 && i >= 0 && routers[i].ID == e.ID {
 					return true

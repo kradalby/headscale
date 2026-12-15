@@ -316,7 +316,12 @@ func ShownAddrs(w World, viewer, of types.NodeID) []netip.Addr {
 
 // NotShown are the IPv4 addresses of w's nodes that no node of any of
 // shown holds: what a client holding those nodes is shown no node at,
-// disable-ipv4 having hidden them. Sorted.
+// disable-ipv4 having hidden them; and every address of a device that
+// waits for approval, which no client is shown. Sorted.
+// TODO(kradalby): approval/pending-in-rules: main compiles a waiting
+// device into the rules others are served, graph leaves it out; no packet
+// from it passes a peer's allowed IPs, so neither is judged until the
+// contract says.
 func NotShown(w World, shown ...[]tailcfg.NodeView) []netip.Addr {
 	held := map[netip.Addr]bool{}
 
@@ -331,7 +336,9 @@ func NotShown(w World, shown ...[]tailcfg.NodeView) []netip.Addr {
 	var out []netip.Addr
 
 	for _, n := range w.Topology.Nodes {
-		if n.V4.IsValid() && !held[n.V4] {
+		if n.Pending {
+			out = append(out, n.Addrs()...)
+		} else if n.V4.IsValid() && !held[n.V4] {
 			out = append(out, n.V4)
 		}
 	}
