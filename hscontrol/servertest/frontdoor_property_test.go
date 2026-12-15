@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -103,6 +104,7 @@ const (
 	stepOIDC
 	stepEnd
 	stepPass
+	stepProfile
 	numSteps
 )
 
@@ -113,7 +115,7 @@ var fdJudges = []string{"stored", "client", "reference", "restart"}
 
 var stepNames = [numSteps]string{
 	"world", "burst", "flap", "poll restart", "client restart", "endpoints", "rename", "logout", "relogin", "server restart",
-	"ownership", "identity", "race", "clock", "records", "second session", "ssh check", "oidc login", "end", "time passes",
+	"ownership", "identity", "race", "clock", "records", "second session", "ssh check", "oidc login", "end", "time passes", "another profile",
 }
 
 // fdNode is a model node's client and how it joined, which a login, a
@@ -182,6 +184,13 @@ type frontDoor struct {
 	// patient cases disconnect clients for good, which the server waits
 	// out for its reconnect grace; the others leave such edits out.
 	patient bool
+	// approval is whether the running server has each new device wait for
+	// an administrator (node.device_approval); a restart may turn it.
+	approval bool
+	// byHand is set once an administrator registered a login by hand
+	// (`headscale auth register`), which approves its device; the login's
+	// caller takes it ([frontDoor.registeredByHand]).
+	byHand bool
 	// magicDNS names nodes in the tailnet's domain, so their names and the
 	// DNS config reach every map.
 	magicDNS bool
@@ -364,6 +373,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		v2:         rapid.Bool().Draw(rt, "v2-api"),
 		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
 		magicDNS:   opts.MagicDNS,
+		approval:   rapid.Bool().Draw(rt, "device-approval"),
 		// The ephemeral inactivity clock, drawn short in a third of the
 		// cases in a bubble, whose clock waits it out for free, is what
 		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
@@ -458,7 +468,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		case stepRelogin:
 			fd.relogin(at)
 		case stepServerRestart:
-			fd.restart(at)
+			fd.restart(at, uniform(rt, 3, "turn device approval") == 0)
 		case stepOwnership:
 			fd.ownership(at)
 		case stepIdentity:
@@ -479,6 +489,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 			fd.endStep(at)
 		case stepPass:
 			fd.passStep()
+		case stepProfile:
+			fd.profileStep(at)
 		}
 
 		fd.settle(at)
@@ -515,6 +527,7 @@ var fdStepWeights = [numSteps]int{
 	stepWorld: 8, stepBurst: 3, stepFlap: 2, stepRestartPoll: 1, stepClientRestart: 1, stepEndpoints: 1,
 	stepRename: 1, stepLogout: 3, stepRelogin: 2, stepServerRestart: 3, stepOwnership: 4, stepIdentity: 3,
 	stepRace: 4, stepClock: 1, stepRecords: 1, stepSecond: 1, stepSSHCheck: 4, stepOIDC: 1, stepEnd: 2, stepPass: 1,
+	stepProfile: 3,
 }
 
 // drawStepSwarm weighs one case's steps (swarm testing): each as usual,
@@ -627,6 +640,10 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 
 	if fd.magicDNS {
 		srvOpts = append(srvOpts, WithMagicDNS("frontdoor.example"))
+	}
+
+	if fd.approval {
+		srvOpts = append(srvOpts, WithDeviceApproval())
 	}
 
 	return srvOpts
@@ -784,6 +801,10 @@ func renode(e policymodel.Edit, id func(types.NodeID) types.NodeID) policymodel.
 		e.ID = id(e.ID)
 
 		return e
+	case policymodel.SetPending:
+		e.ID = id(e.ID)
+
+		return e
 	}
 
 	return e
@@ -863,6 +884,8 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 		fd.made(kind, "the sweep")
 	case policymodel.SetOnline:
 		fd.setOnline(at, kind, e)
+	case policymodel.SetPending:
+		fd.setPending(at, e.ID, e.Pending)
 	case policymodel.SetAddr:
 		fd.made(kind, "left out (database only)")
 	case policymodel.AddUser:
@@ -1219,8 +1242,45 @@ func (fd *frontDoor) approveNow(u policymodel.User) func(authID string) error {
 			return err
 		}
 
-		return fd.api(http.MethodPost, "/api/v1/auth/register", map[string]any{"authId": authID, "user": u.Name}, nil)
+		err := fd.api(http.MethodPost, "/api/v1/auth/register", map[string]any{"authId": authID, "user": u.Name}, nil)
+		fd.byHand = fd.byHand || err == nil
+
+		return err
 	}
+}
+
+// registeredByHand approves id's device in the model when the login just
+// made was registered by an administrator, as the documented
+// `headscale auth register` does; an OIDC login leaves the decision.
+func (fd *frontDoor) registeredByHand(id types.NodeID) {
+	byHand := fd.byHand
+	fd.byHand = false
+
+	if n, ok := fd.w.Topology.Node(id); ok && byHand && n.Pending {
+		fd.made("SetPending", "a login registered by hand")
+		fd.apply(policymodel.SetPending{ID: id, Pending: false})
+	}
+}
+
+// setPending approves or denies id's device through the API, which
+// decides for every profile of the device.
+func (fd *frontDoor) setPending(at string, id types.NodeID, pending bool) {
+	var err error
+
+	if fd.v2 {
+		fd.run.tally.step("v2 write: authorized")
+		err = fd.api2("authorized", http.MethodPost, fmt.Sprintf("/api/v2/device/%d/authorized", id),
+			map[string]any{"authorized": !pending}, "", false, nil)
+	} else {
+		err = fd.api(http.MethodPut, fmt.Sprintf("/api/headscale/v0/nodes/%d/approval", id), map[string]any{"approved": !pending}, nil)
+	}
+
+	if err != nil {
+		fd.t.Fatalf("%s: n%d's device approved=%v: %v", at, id, !pending, err)
+	}
+
+	fd.made("SetPending", "API")
+	fd.apply(policymodel.SetPending{ID: id, Pending: pending})
 }
 
 // oidcStep registers a node through the identity provider's real
@@ -1532,10 +1592,17 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		opts = append(opts, WithAuthKey(nd.Key))
 	}
 
+	fd.byHand = false
+
 	tc, err := TryNewClient(fd.tb, fd.srv, fmt.Sprintf("n%d", n.ID), opts...)
 	if err != nil {
 		fd.t.Fatalf("%s: n%d does not register (%s): %v; its exchanges %s", at, n.ID, joinNames[kind], err, policymodel.JSON(tc.RegisterAttempts()))
 	}
+
+	// A new device waits when the setting is on, unless an administrator
+	// registered it by hand.
+	waits := fd.approval && !fd.byHand
+	fd.byHand = false
 
 	nd.tc = tc
 
@@ -1568,7 +1635,8 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	fd.nodes[want.ID] = nd
 
 	reg := want
-	reg.Approved, reg.AutoApproved, reg.Expired, reg.Offline = nil, nil, false, true
+	reg.Approved, reg.AutoApproved, reg.Undecided, reg.Expired, reg.Offline = nil, nil, nil, false, true
+	reg.Pending, reg.Device = waits, 0
 
 	if !full {
 		reg.Announced = nil
@@ -1582,6 +1650,10 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	fd.made("Join", joinNames[kind])
 
 	id := want.ID
+
+	if want.Pending != waits {
+		fd.setPending(at, id, want.Pending)
+	}
 
 	if kind == joinLoginTagged {
 		fd.mustAPI(at, http.MethodPost, fmt.Sprintf("/api/v1/node/%d/tags", id), map[string]any{"tags": tagNames(want.Tags)}, nil)
@@ -1858,10 +1930,14 @@ func (fd *frontDoor) login(at string, id types.NodeID, u policymodel.User, n pol
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
+	fd.byHand = false
+
 	err := nd.tc.login(ctx, nd.tc.Persist(), "", controlclient.LoginInteractive, fd.hostinfo(n, true), fd.loginApprover(u), polls)
 	if err != nil {
 		fd.t.Fatalf("%s: n%d logs in as u%d: %v", at, id, u.ID, err)
 	}
+
+	fd.registeredByHand(id)
 
 	fd.answered(at, id, nd.tc)
 
@@ -3680,6 +3756,8 @@ func (fd *frontDoor) reauthTags(at string) bool {
 		approve = fd.approver(a.u)
 	}
 
+	fd.byHand = false
+
 	err := nd.tc.Login(ctx, nd.tc.Persist(), "", controlclient.LoginInteractive, hi, approve)
 
 	if refuse {
@@ -3703,6 +3781,8 @@ func (fd *frontDoor) reauthTags(at string) bool {
 
 	fd.answered(at, n.ID, nd.tc)
 	nd.loggedOut = false
+
+	fd.registeredByHand(n.ID)
 
 	what := "a user's node tagged"
 
@@ -4109,7 +4189,7 @@ func (fd *frontDoor) nextUserID() uint {
 // restart restarts the server from its database; every client that was
 // polling reconnects, in ID order. What each held before must survive
 // but for what a restart may change (see durable).
-func (fd *frontDoor) restart(at string) {
+func (fd *frontDoor) restart(at string, turn bool) {
 	fd.run.tally.steps[stepNames[stepServerRestart]]++
 	fd.run.tally.restarts++
 
@@ -4133,7 +4213,14 @@ func (fd *frontDoor) restart(at string) {
 	// what it held before.
 	model := fd.w.Topology.GoString()
 
-	fd.srv.Restart(fd.tb)
+	// An administrator may turn device approval at the restart, which
+	// changes no device the server knows.
+	if turn {
+		fd.approval = !fd.approval
+		fd.run.tally.steps[stepNames[stepServerRestart]+": device approval turned"]++
+	}
+
+	fd.srv.RestartWith(fd.tb, func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval })
 	fd.restarted = time.Now()
 
 	// The new server remembers no sessions, no one who held a route, and
@@ -4241,6 +4328,122 @@ func (fd *frontDoor) restart(at string) {
 
 		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
 		fd.apply(policymodel.SetOnline{ID: id, Online: false})
+	}
+}
+
+// profileStep logs another user in on a known node's machine: another
+// profile of the device, which takes the device's approval, whatever the
+// setting says now.
+func (fd *frontDoor) profileStep(at string) {
+	fd.run.tally.steps[stepNames[stepProfile]]++
+
+	// On a device of user nodes alone, as a user other than its own: the
+	// server keys a user's node by machine and user, and a tagged one by
+	// machine alone.
+	others := func(n policymodel.Node) []policymodel.User {
+		var us []policymodel.User
+
+		for _, u := range fd.w.Topology.Users {
+			if !slices.ContainsFunc(fd.w.Topology.Nodes, func(m policymodel.Node) bool {
+				return m.Machine() == n.Machine() && (m.Tagged() || m.User == u.ID)
+			}) {
+				us = append(us, u)
+			}
+		}
+
+		return us
+	}
+
+	// A waiting device first, half the time: its decision is the one a
+	// new profile could lose.
+	waiting := rapid.Bool().Draw(fd.t, "profile of a waiting device")
+
+	n, ok := fd.pick("profile-of", func(n policymodel.Node, nd *fdNode) bool {
+		return !n.Tagged() && len(others(n)) > 0 && (!waiting || n.Pending)
+	})
+	if !ok && waiting {
+		n, ok = fd.pick("profile-of", func(n policymodel.Node, nd *fdNode) bool {
+			return !n.Tagged() && len(others(n)) > 0
+		})
+	}
+
+	if !ok {
+		fd.run.tally.steps[stepNames[stepProfile]+" (no device)"]++
+
+		return
+	}
+
+	us := others(n)
+	u := us[uniform(fd.t, len(us), "profile-user")]
+
+	// The device's decision must outlive the setting turned under it: a
+	// device waiting while the setting is off, or approved while it is on.
+	if n.Pending == fd.approval && rapid.Bool().Draw(fd.t, "profile after a turn") {
+		fd.restart(at, true)
+
+		if n, ok = fd.w.Topology.Node(n.ID); !ok {
+			return
+		}
+	}
+
+	nd := &fdNode{Method: util.RegisterMethodAuthKey, KeyUser: u.ID, reusable: rapid.Bool().Draw(fd.t, "reusable")}
+
+	var out struct {
+		PreAuthKey struct {
+			ID  string `json:"id"`
+			Key string `json:"key"`
+		} `json:"preAuthKey"`
+	}
+
+	fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", map[string]any{
+		"reusable": nd.reusable, "user": strconv.FormatUint(uint64(u.ID), 10),
+	}, &out)
+	nd.Key, nd.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
+
+	guess := policymodel.Node{ID: slices.MaxFunc(fd.w.Topology.Nodes, func(a, b policymodel.Node) int { return cmp.Compare(a.ID, b.ID) }).ID + 1, User: u.ID}
+
+	tc, err := TryNewClient(fd.tb, fd.srv, fmt.Sprintf("n%d", guess.ID),
+		WithMachineOf(fd.nodes[n.ID].tc), WithAuthKey(nd.Key), WithHostinfo(fd.hostinfo(guess, false)),
+		WithUnknownClient(), WithUser(&types.User{}), WithoutNetmapHistory(), WithoutPoll())
+	if err != nil {
+		fd.t.Fatalf("%s: a profile of n%d's device does not register: %v", at, n.ID, err)
+	}
+
+	nd.tc = tc
+
+	nv, ok := fd.srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	if !ok {
+		fd.t.Fatalf("%s: a profile of n%d's device registered, and the server holds no node of its key", at, n.ID)
+	}
+
+	if nv.ID() == n.ID {
+		fd.t.Fatalf("%s: u%d's login on n%d's device took n%d over", at, u.ID, n.ID, n.ID)
+	}
+
+	fd.answered(at, nv.ID(), tc)
+
+	reg := guess
+	reg.ID, reg.Offline, reg.Device, reg.Pending = nv.ID(), true, n.Machine(), n.Pending
+
+	if a := nv.IPv4(); a.Valid() {
+		reg.V4 = a.Get()
+	}
+
+	if a := nv.IPv6(); a.Valid() {
+		reg.V6 = a.Get()
+	}
+
+	fd.nodes[reg.ID] = nd
+	fd.apply(policymodel.Join{Node: reg})
+	fd.made("Join", "another profile of a device")
+
+	fd.connect(at, reg.ID)
+	fd.apply(policymodel.SetOnline{ID: reg.ID, Online: true})
+
+	// A decision written through either profile is the device's.
+	if rapid.Bool().Draw(fd.t, "decide the device") {
+		id := []types.NodeID{n.ID, reg.ID}[uniform(fd.t, 2, "decided through")]
+		fd.setPending(at, id, !n.Pending)
 	}
 }
 
