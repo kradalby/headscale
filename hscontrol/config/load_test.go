@@ -4654,7 +4654,8 @@ func TestEnvNames(t *testing.T) {
 	}
 }
 
-// FuzzLoad: no file makes Load panic, and one that loads round-trips.
+// FuzzLoad: no file makes Load panic, and one that loads round-trips,
+// written as a file or as the example.
 func FuzzLoad(f *testing.F) {
 	seeds, err := filepath.Glob(filepath.Join(compatDir, "*.yaml"))
 	require.NoError(f, err)
@@ -4696,6 +4697,14 @@ func FuzzLoad(f *testing.F) {
 			if diff := gocmp.Diff(l.Config, got, roundTripOpts); diff != "" {
 				t.Errorf("%s round trip (-written +loaded):\n%s", ext, diff)
 			}
+		}
+
+		// The example is what the server serves as its configuration.
+		out, err := GenerateExample(l.Config, ExampleOptions{Docs: true})
+		require.NoError(t, err)
+
+		if diff := gocmp.Diff(l.Config, loadGenerated(t, out), roundTripOpts); diff != "" {
+			t.Errorf("example round trip (-written +loaded):\n%s", diff)
 		}
 	})
 }
