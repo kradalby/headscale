@@ -130,6 +130,7 @@ func worldNode(id types.NodeID, user *types.User, ip string) *types.Node {
 	uid := user.ID
 
 	return &types.Node{
+		Approved:   true,
 		ID:         id,
 		GivenName:  "node",
 		Hostname:   "node",
@@ -788,6 +789,7 @@ func createTestNode(id types.NodeID, userID uint, username, hostname string) typ
 	user.ID = userID
 
 	return types.Node{
+		Approved:       true,
 		ID:             id,
 		MachineKey:     key.NewMachine().Public(),
 		NodeKey:        key.NewNode().Public(),
@@ -3809,8 +3811,11 @@ func TestUpdateNodeDiffSharesUnchangedRoutes(t *testing.T) {
 	now := time.Now()
 	before, after, ok := w.UpdateNodeDiff(1, func(n *types.Node) { n.LastSeen = &now })
 	require.True(t, ok)
-	assert.Same(t, &before.AnnouncedRoutes()[0], &after.AnnouncedRoutes()[0])
-	assert.Same(t, &old.AnnouncedRoutes()[0], &after.AnnouncedRoutes()[0])
+	// Views copy the routes they hand out; the records must share them.
+	oldNode, _ := published.nodes().Get(1)
+	afterNode, _ := w.snapshot().nodes().Get(1)
+	assert.Same(t, &oldNode.AnnouncedRoutes()[0], &afterNode.AnnouncedRoutes()[0])
+	assert.Equal(t, before.AnnouncedRoutes().AsSlice(), after.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, before.ApprovedRoutes().MapKey(), after.ApprovedRoutes().MapKey())
 	assert.Equal(t, lastSeen, before.LastSeen().Get())
 	assert.Equal(t, lastSeen, old.LastSeen().Get())
@@ -3848,14 +3853,14 @@ func TestWorldGenericMutationOwnsNestedRoutes(t *testing.T) {
 	require.True(t, ok)
 	old, ok := before.GetNode(1)
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{oldRoute}, old.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{oldRoute}, old.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{oldRoute}, old.ApprovedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{oldRoute}, old.AutoApprovedRoutes().AsSlice())
 	assert.Equal(t, tailcfg.DERPRegionID(1), old.Hostinfo().NetInfo().PreferredDERP())
 
 	after, ok := w.snapshot().GetNode(1)
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{newRoute}, after.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{newRoute}, after.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{newRoute}, after.ApprovedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{newRoute}, after.AutoApprovedRoutes().AsSlice())
 	assert.Equal(t, tailcfg.DERPRegionID(2), after.Hostinfo().NetInfo().PreferredDERP())
@@ -3919,7 +3924,7 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 
 	old, ok := before.GetNode(id)
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{oldRoute}, old.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{oldRoute}, old.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{oldRoute}, old.ApprovedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{oldRoute}, old.AutoApprovedRoutes().AsSlice())
 
@@ -3927,7 +3932,7 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 	request.Endpoints[0] = netip.MustParseAddrPort("192.0.2.2:1234")
 	after, ok := s.Snapshot().GetNode(id)
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{oldRoute, newRoute}, after.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{oldRoute, newRoute}, after.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{oldRoute, newRoute}, after.ApprovedRoutes().AsSlice())
 	assert.Equal(
 		t,
@@ -5768,6 +5773,7 @@ var nodeFieldImpact = map[string]string{
 	"Tags":               "relation",
 	"ApprovedRoutes":     "relation",
 	"Hostinfo":           "relation",
+	"Approved":           "relation",
 	"AutoApprovedRoutes": "payload",
 	"ReportGen":          "payload",
 	"CreatedByUserID":    "metadata",
@@ -5849,6 +5855,12 @@ func TestUpdateChangesReportsRelationFields(t *testing.T) {
 			mutate: func(n *types.Node) {
 				n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{pfx}}
 			},
+		},
+		{
+			name:         "unapproved",
+			mutate:       func(n *types.Node) { n.Approved = false },
+			wantRelation: true,
+			wantElection: true,
 		},
 		{
 			name:         "online",

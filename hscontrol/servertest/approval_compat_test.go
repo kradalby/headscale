@@ -53,35 +53,30 @@ var approvalDeviations = []struct {
 	why   string
 }{
 	{
-		anyStep,
-		settingsWrite,
+		anyStep, settingsWrite,
 		"Tailscale switches approval through PATCH /tailnet/-/settings. " +
 			"Headscale takes it from node.device_approval and answers 501, so " +
 			"the replay asserts the 501, applies the recorded value with the " +
 			"test hook and still compares every recorded GET.",
 	},
 	{
-		anyStep,
-		longDescription,
+		anyStep, longDescription,
 		"Tailscale truncates a key description to 50 characters. Headscale " +
 			"refuses it with 422; the replay asserts that and creates the key " +
 			"with the description Tailscale stored.",
 	},
 	{
-		"device-approval-credentials/reauth-preapproved",
-		observerSeesAtOnce,
+		"device-approval-credentials/reauth-preapproved", observerSeesAtOnce,
 		"Two pending devices log in again with a pre-approved key. Tailscale " +
 			"approves them but does not tell the connected observer until it " +
 			"reconnects, three steps later. Headscale tells it at once.",
 	},
 	{
-		"device-approval-credentials/observe-live-peers",
-		observerSeesAtOnce,
+		"device-approval-credentials/observe-live-peers", observerSeesAtOnce,
 		"The same state 45 seconds on: Tailscale's observer still lacks them.",
 	},
 	{
-		"device-approval-routes/deny-policy",
-		packetsDenied,
+		"device-approval-routes/deny-policy", packetsDenied,
 		"Not a difference: the recorded pings time out because an empty " +
 			"policy drops the packets, and the replay sends none. It asserts " +
 			"the empty packet filter in their place.",
@@ -727,7 +722,7 @@ func (r *approvalReplay) peerProbe(t *testing.T, a testcapture.Action) {
 		node, ok := r.srv.State().GetNodeByNodeKey(self.Key())
 		require.True(t, ok)
 
-		filter, err := r.srv.State().FilterForNode(node)
+		filter, err := r.srv.State().Snapshot().FilterForNode(node.ID())
 		require.NoError(t, err)
 		require.Empty(t, filter)
 	}

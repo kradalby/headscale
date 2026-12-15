@@ -366,7 +366,7 @@ func TestRoutes(t *testing.T) {
 		advertiseRoutes(t, advertiser, []netip.Prefix{route})
 		node, ok := srv.State().GetNodeByID(findNodeID(t, srv, advertiser.Name))
 		require.True(t, ok)
-		assert.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes())
+		assert.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes().AsSlice())
 		advertiser.WaitForCondition(
 			t,
 			"own announcement in Hostinfo",
@@ -1168,7 +1168,9 @@ func TestAutoClientDelayedStreamKeepsLiteUpdate(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		nv, ok := node()
-		return ok && slices.Contains(nv.AnnouncedRoutes(), route)
+		return ok &&
+			nv.AnnouncedRoutes().
+				ContainsFunc(func(p netip.Prefix) bool { return p == route })
 	}, 10*time.Second, 10*time.Millisecond, "the client's lite update reports the route")
 	require.Greater(
 		t,
@@ -1193,7 +1195,7 @@ func TestAutoClientDelayedStreamKeepsLiteUpdate(t *testing.T) {
 	nv, _ := node()
 	assert.Contains(
 		t,
-		nv.AnnouncedRoutes(),
+		nv.AnnouncedRoutes().AsSlice(),
 		route,
 		"the stale stream rolled back the lite update",
 	)
@@ -1354,7 +1356,7 @@ func TestStreamOnlyRouterStateConvergesOnLiteUpdate(t *testing.T) {
 			// The lite update's own write decides the election: no wait.
 			nv, ok := srv.State().GetNodeByID(r2ID)
 			require.True(t, ok)
-			assert.Equal(t, []netip.Prefix{route}, nv.AnnouncedRoutes())
+			assert.Equal(t, []netip.Prefix{route}, nv.AnnouncedRoutes().AsSlice())
 			assert.Equal(t, disco, nv.DiscoKey())
 			assert.Equal(t, []netip.AddrPort{endpoint}, nv.Endpoints().AsSlice())
 			assert.Equal(t, tc.primaryOnline, primary(r1ID), "HA keeps an online primary")

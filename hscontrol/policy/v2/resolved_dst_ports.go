@@ -69,15 +69,12 @@ func (pol *Policy) checkResolvedDstPorts(
 					nodes,
 					grant.Destinations,
 				)
-				total += viaDstPorts(
-					&compiledGrant{via: &viaGrantData{
-						viaTags:              grant.Via,
-						resolvedDsts:         dsts,
-						hasAutoGroupInternet: internet,
-						internetProtocols:    grant.InternetProtocols,
-					}},
-					nodes,
-				)
+				total += viaDstPorts(&compiledGrant{via: &viaGrantData{
+					viaTags:              grant.Via,
+					resolvedDsts:         dsts,
+					hasAutoGroupInternet: internet,
+					internetProtocols:    grant.InternetProtocols,
+				}}, nodes)
 			}
 
 			app, ok := grant.appPart()
@@ -200,9 +197,12 @@ func (pol *Policy) countDestinations(
 
 		seen[dst.String()] = true
 
-		count += int64(len(ips.Prefixes()))
+		// The graph writes an app grant to * as 0.0.0.0/0 and ::/0
+		// (DECISIONS.md, unreduced app grants to *).
 		if dst == Wildcard {
-			count += int64(len(approvedSubnetRoutes(nodes)))
+			count += 2
+		} else {
+			count += int64(len(ips.Prefixes()))
 		}
 	}
 

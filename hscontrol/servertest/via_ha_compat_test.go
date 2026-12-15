@@ -248,7 +248,7 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 		require.True(t, ok)
 
 		route := netip.MustParsePrefix("10.55.0.0/16")
-		require.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes())
+		require.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes().AsSlice())
 		require.Equal(t, []netip.Prefix{route}, node.ApprovedRoutes().AsSlice())
 
 		// A fresh hub rules out cached renders hiding an overwritten input.

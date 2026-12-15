@@ -1419,7 +1419,7 @@ func TestValidatePolicyUsesOneWorldSnapshot(t *testing.T) {
 			ip,
 		),
 	)
-	require.NoError(t, s.ValidatePolicy(document))
+	require.NoError(t, s.ValidatePolicy(t.Context(), document))
 	// A committed user row is waiting for its graph publication.
 	require.NoError(
 		t,
@@ -1431,14 +1431,14 @@ func TestValidatePolicyUsesOneWorldSnapshot(t *testing.T) {
 	before := s.Snapshot()
 	require.NoError(
 		t,
-		s.ValidatePolicy(document),
+		s.ValidatePolicy(t.Context(), document),
 		"validation uses the still-authoritative graph user and node together",
 	)
 	assert.Equal(t, before.Rev(), s.Snapshot().Rev())
 	require.NoError(t, s.refreshUsers())
 	require.ErrorIs(
 		t,
-		s.ValidatePolicy(document),
+		s.ValidatePolicy(t.Context(), document),
 		ErrInvalidPolicy,
 		"after publication the old user reference is no longer valid",
 	)

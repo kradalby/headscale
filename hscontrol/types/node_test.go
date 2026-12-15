@@ -1252,6 +1252,7 @@ var nodePolicyInputs = map[string]bool{
 	"Tags":               true,
 	"ApprovedRoutes":     true,
 	"Hostinfo":           true,
+	"Approved":           true,
 	"ID":                 false,
 	"MachineKey":         false,
 	"NodeKey":            false,

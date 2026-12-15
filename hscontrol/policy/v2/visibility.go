@@ -3651,7 +3651,7 @@ func auditRoutes(list views.Slice[types.NodeView]) []netip.Prefix {
 	var out []netip.Prefix
 
 	for _, n := range list.All() {
-		out = append(out, n.AnnouncedRoutes()...)
+		out = append(out, n.AnnouncedRoutes().AsSlice()...)
 		out = append(out, n.ApprovedRoutes().AsSlice()...)
 	}
 

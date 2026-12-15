@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -671,6 +672,9 @@ func TestRaceNodeWriteContention(t *testing.T) {
 						_ = n.Hostname()
 						_ = n.IPs()
 					}
+
+					// A reader with no blocking calls can starve the writer on one CPU.
+					runtime.Gosched()
 				}
 			}
 		})

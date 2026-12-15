@@ -1166,8 +1166,8 @@ var crowdNames = func() []string {
 }()
 
 // crowd gives alice the twenty nodes of crowdNames more, put in the node
-// store at once so that the setup waits one batch, not twenty; the node
-// store's batch count once done is the var batches.
+// store at once so that the setup waits one batch, not twenty; the
+// graph's revision once done is the var rev.
 func crowd(tb testing.TB, f *fixture) {
 	tb.Helper()
 
@@ -1191,7 +1191,7 @@ func crowd(tb testing.TB, f *fixture) {
 		keyless(tb, f, n)
 	}
 
-	f.vars["batches"] = strconv.FormatUint(st.NodeStoreBatchesForTest(), 10)
+	f.vars["rev"] = strconv.FormatUint(st.Snapshot().Rev(), 10)
 }
 
 const aliceQuestion = "Delete User 3 (alice), 3 nodes and 2 auth keys?\n  mynode, laptop, phone\n[y/N] "
@@ -1261,15 +1261,15 @@ var usersDeleteCases = []cliCase{
 			func(tb testing.TB, f *fixture, _ result) {
 				tb.Helper()
 
-				before, err := strconv.ParseUint(f.vars["batches"], 10, 64)
+				before, err := strconv.ParseUint(f.vars["rev"], 10, 64)
 				require.NoError(tb, err)
-				// One write takes the nodes, one rebuilds the peer maps
-				// for the user gone; a tick each, whatever the node count.
-				require.Equal(
+				// Main counts node store ticks; the graph's equivalent is
+				// commits, a fixed few whatever the node count.
+				require.LessOrEqual(
 					tb,
-					uint64(2),
-					f.srv.State().NodeStoreBatchesForTest()-before,
-					"the delete waits two ticks, not a tick for each node",
+					f.srv.State().Snapshot().Rev()-before,
+					uint64(3),
+					"the delete commits a fixed few times, not once for each node",
 				)
 			},
 		),

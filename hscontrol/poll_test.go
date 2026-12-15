@@ -515,7 +515,7 @@ func TestDelayedStreamDoesNotOverwriteReauthentication(t *testing.T) {
 	assert.Equal(t, update.Endpoints, got.Endpoints().AsSlice())
 	assert.Equal(t, update.Hostinfo, got.Hostinfo().AsStruct())
 	assert.Equal(t, update.Hostinfo.Hostname, got.Hostname())
-	assert.Equal(t, []netip.Prefix{route}, got.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{route}, got.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{route}, got.ApprovedRoutes().AsSlice())
 
 	stored, err := app.state.DB().GetNodeByID(current.ID())
@@ -609,7 +609,7 @@ func TestDelayedStreamDoesNotRollBackLiteUpdate(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, update.DiscoKey, got.DiscoKey())
 	assert.Equal(t, update.Endpoints, got.Endpoints().AsSlice())
-	assert.Equal(t, []netip.Prefix{route}, got.AnnouncedRoutes())
+	assert.Equal(t, []netip.Prefix{route}, got.AnnouncedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{route}, app.state.GetNodePrimaryRoutes(node.ID()))
 }
 

@@ -2644,18 +2644,20 @@ func TestViaRoutesForPeer(t *testing.T) {
 			})
 		}
 
+		// State compiles the policy over the approved nodes only, so a
+		// pending router is no candidate, even where the group fell back.
 		t.Run("pending router cannot win fallback", func(t *testing.T) {
-			pending := *nodes[1]
-			pending.Approved = false
-			updated := slices.Clone(nodes)
-			updated[1] = &pending
-			_, err := pm.SetNodes(updated.ViewSlice())
+			approved := slices.Delete(slices.Clone(nodes), 1, 2)
+			pm, err := NewPolicyManager([]byte(pol), users, approved.ViewSlice())
 			require.NoError(t, err)
 
-			pm.SetRouterSession(
-				func(types.NodeID) (time.Time, bool) { return time.Time{}, false },
+			elected := pm.ElectViaAfresh(
+				nil,
+				func(candidates views.Slice[types.NodeID], _ types.NodeID) (types.NodeID, bool) {
+					return candidates.At(0), true
+				},
 			)
-			result := pm.ViaRoutesForPeer(updated[0].View(), updated[2].View())
+			result := elected.ForPeer(approved[0].View(), approved[1].View())
 			require.Equal(t, []netip.Prefix{route}, result.Include)
 		})
 	})

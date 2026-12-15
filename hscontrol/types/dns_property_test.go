@@ -415,7 +415,7 @@ func TestRapidCertDomainAvoidsServiceNames(t *testing.T) {
 			},
 		}
 		view := cfg.DNSView()
-		node := (&Node{GivenName: label}).View()
+		node := (&Node{Approved: true, GivenName: label}).View()
 
 		for _, tc := range []struct {
 			record  string
@@ -463,7 +463,8 @@ func TestRapidCertDomainAvoidsServiceNames(t *testing.T) {
 		require.True(t, allowed, "a retained view keeps its eligibility")
 		require.Equal(t, name, got)
 
-		_, allowed = (&Node{GivenName: strings.ToUpper(label)}).View().CertDomain(view)
+		_, allowed = (&Node{Approved: true, GivenName: strings.ToUpper(label)}).View().
+			CertDomain(view)
 		require.False(
 			t,
 			allowed,
@@ -471,7 +472,7 @@ func TestRapidCertDomainAvoidsServiceNames(t *testing.T) {
 		)
 		_, allowed = (NodeView{}).CertDomain(view)
 		require.False(t, allowed)
-		_, allowed = (&Node{}).View().CertDomain(view)
+		_, allowed = (&Node{Approved: true}).View().CertDomain(view)
 		require.False(t, allowed)
 
 		cfg.DNSConfig.Certificates.Enabled = false

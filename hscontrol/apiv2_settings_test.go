@@ -24,6 +24,7 @@ func settingsAPIWithConfig(t *testing.T, cfg *types.Config) humatest.TestAPI {
 	app := createTestApp(t, func(startup *types.Config) {
 		startup.DNSConfig = cfg.DNSConfig
 		startup.Node.DeviceApproval = cfg.Node.DeviceApproval
+
 		if startup.DNSConfig.Certificates.Enabled {
 			startup.DNSConfig.MagicDNS = true
 			startup.DNSConfig.BaseDomain = "settings.example.com"

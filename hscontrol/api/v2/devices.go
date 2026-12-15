@@ -342,9 +342,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, c, err := b.State.SetNodeApproval(node.ID(), "", in.Body.Authorized)
-		b.Change(c)
-
+		_, err = b.State.SetNodeApproval(node.ID(), "", in.Body.Authorized)
 		if err != nil {
 			return nil, mapError("setting device authorization", err)
 		}

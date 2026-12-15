@@ -5,11 +5,9 @@ import (
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
-	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -24,40 +22,40 @@ func (s *State) SetDeviceApprovalForTesting(on bool) {
 }
 
 // SetNodeApproval approves or unapproves the device node id runs on. Every
-// profile of the device takes the decision: the row commits first, then the
-// NodeStore.
+// profile of the device takes the decision: the row commits first, then
+// memory.
 func (s *State) SetNodeApproval(
 	id types.NodeID,
 	revision string,
 	approved bool,
-) (types.NodeView, change.Change, error) {
-	node, ok := s.nodeStore.GetNode(id)
+) (types.NodeView, error) {
+	node, ok := s.GetNodeByID(id)
 	if !ok {
-		return types.NodeView{}, change.Change{}, nodeWriteRefused(id, ErrNodeNotFound)
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
 	}
 
 	// A registration on the device inherits the decision; it sees this one
 	// whole or not at all.
 	defer s.lockRegistration(node.MachineKey())()
 
-	node, ok = s.nodeStore.GetNode(id)
+	node, ok = s.GetNodeByID(id)
 	if !ok {
-		return types.NodeView{}, change.Change{}, nodeWriteRefused(id, ErrNodeNotFound)
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
 	}
 
 	if revision != "" && node.Revision() != revision {
-		return types.NodeView{}, change.Change{}, ErrNodeRevisionChanged
+		return types.NodeView{}, ErrNodeRevisionChanged
 	}
 
 	changed, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
-		return types.NodeView{}, change.Change{}, err
+		return types.NodeView{}, err
 	}
 
 	if len(changed) == 0 {
-		return node, change.Change{}, nil
+		return node, nil
 	}
 
 	s.publishApproval(changed, approved)
@@ -68,9 +66,9 @@ func (s *State) SetNodeApproval(
 		Interface(zf.NodeProfiles, changed).
 		Msg("device approval changed")
 
-	node, _ = s.nodeStore.GetNode(id)
+	node, _ = s.GetNodeByID(id)
 
-	return node, change.FullUpdate(), nil
+	return node, nil
 }
 
 // admit decides the approval of node inside its registration transaction
@@ -102,22 +100,7 @@ func (s *State) admit(
 	return nil, nil
 }
 
-// deviceWaits reports whether a profile of the device machine is
-// unapproved. A login that ends the wait changes what every peer of every
-// profile sees, which only a full update carries; a new device that is
-// approved as it joins is an ordinary new node. The caller holds the
-// registration lock of machine.
-func (s *State) deviceWaits(machine key.MachinePublic) bool {
-	for _, nv := range s.nodeStore.ListNodes().All() {
-		if nv.MachineKey() == machine && !nv.Approved() {
-			return true
-		}
-	}
-
-	return false
-}
-
-// publishApproval gives the NodeStore a committed decision.
+// publishApproval gives memory a committed decision, in one revision.
 func (s *State) publishApproval(ids []types.NodeID, approved bool) {
 	if len(ids) == 0 {
 		return
@@ -128,7 +111,7 @@ func (s *State) publishApproval(ids []types.NodeID, approved bool) {
 		updates[id] = func(n *types.Node) { n.Approved = approved }
 	}
 
-	s.nodeStore.UpdateNodes(updates)
+	s.world.UpdateNodes(updates)
 }
 
 // publishAdmitted publishes the approval a login gave the other profiles of
