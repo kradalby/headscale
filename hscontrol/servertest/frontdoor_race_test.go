@@ -403,7 +403,7 @@ func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused
 
 			continue
 		case !ok:
-			fd.w = o.w
+			fd.setWorld(o.w)
 			fd.drop(id)
 
 			return o.name
@@ -418,7 +418,7 @@ func (fd *frontDoor) order(at string, id types.NodeID, orders []fdOrder, refused
 			continue
 		}
 
-		fd.w = w
+		fd.setWorld(w)
 
 		return o.name
 	}

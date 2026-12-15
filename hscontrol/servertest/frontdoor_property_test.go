@@ -214,8 +214,9 @@ type frontDoor struct {
 	elections *policymodel.Elections
 	// ended is when each node's last session ended, as far as the front
 	// door can tell: between the settle before the step that took it
-	// offline and the settle after; live is who the model had online at
-	// the last settle, settled when.
+	// offline and the settle after; live is who the model had online
+	// since the last settle, settled when: a session a step opens and
+	// ends ends inside it.
 	ended   map[types.NodeID]statemodel.Window
 	live    map[types.NodeID]bool
 	settled time.Time
@@ -882,7 +883,7 @@ func (fd *frontDoor) edit(at string, e policymodel.Edit, ids map[types.NodeID]ty
 		}
 
 		fd.made("policy", "API")
-		fd.w = next
+		fd.setWorld(next)
 	}
 }
 
@@ -984,7 +985,18 @@ func nodeOf(e policymodel.Edit) types.NodeID {
 // apply applies e to the model.
 func (fd *frontDoor) apply(e policymodel.Edit) {
 	fd.model()
-	fd.w = fd.w.Apply(e)
+	fd.setWorld(fd.w.Apply(e))
+}
+
+// setWorld moves the model to w, noting who it has online for the ledger.
+func (fd *frontDoor) setWorld(w policymodel.World) {
+	fd.w = w
+
+	for _, n := range w.Topology.Nodes {
+		if !n.Offline {
+			fd.live[n.ID] = true
+		}
+	}
 }
 
 // model moves the model's clock to the bubble's, which a write applies a
@@ -2959,7 +2971,7 @@ func (fd *frontDoor) relogin(at string) {
 
 	fd.keyLoggedIn(at, n)
 	fd.model()
-	fd.w = fd.w.Apply(edits...)
+	fd.setWorld(fd.w.Apply(edits...))
 }
 
 // v2Renew writes the v2 key-renewal form, which the drawn edits reach
@@ -3203,7 +3215,7 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 
 	fd.keyLoggedIn(at, n)
 	fd.model()
-	fd.w = fd.w.Apply(edits...)
+	fd.setWorld(fd.w.Apply(edits...))
 
 	return true
 }
