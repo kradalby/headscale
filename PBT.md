@@ -130,7 +130,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
 - plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
-- restart shows an offline peer's last contact, not its disconnect time (OfflineSince unpersisted), base too | found: front-door restart + ledger, long cases | fix needs a column
+- restart showed an offline peer's last contact, not its disconnect time (OfflineSince unpersisted) | closed: every offline row write, re-register included, stores what peers render (`nodeRow`); front-door restart + ledger, long cases | done
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
 - outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
 - expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
