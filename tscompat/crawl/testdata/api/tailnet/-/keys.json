@@ -1,0 +1,43 @@
+{
+  "keys": [
+    {
+      "id": "kAAAAAAAA11CNTRL",
+      "keyType": "api",
+      "expirySeconds": 7776000,
+      "created": "2026-01-01T00:00:00Z",
+      "expires": "2026-04-01T00:00:00Z",
+      "scopes": ["all", "all:read"],
+      "description": "crawler",
+      "userId": "uAAAAAAAA11CNTRL"
+    },
+    {
+      "id": "kBBBBBBBB11CNTRL",
+      "keyType": "auth",
+      "expirySeconds": 3600,
+      "created": "2026-01-02T00:00:00Z",
+      "expires": "2026-01-02T01:00:00Z",
+      "revoked": "2026-01-02T00:30:00Z",
+      "invalid": true,
+      "description": "ci",
+      "userId": "uBBBBBBBB11CNTRL",
+      "capabilities": {
+        "devices": {
+          "create": {
+            "reusable": true,
+            "ephemeral": false,
+            "preauthorized": true,
+            "tags": ["tag:router"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kCCCCCCCC11CNTRL",
+      "keyType": "client",
+      "created": "2026-01-03T00:00:00Z",
+      "scopes": ["devices:core"],
+      "tags": ["tag:router"],
+      "description": "operator"
+    }
+  ]
+}
