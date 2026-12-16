@@ -577,7 +577,7 @@ var fdStepWeights = [numSteps]int{
 	stepOIDC:          1,
 	stepEnd:           2,
 	stepPass:          1,
-	stepProfile:       3,
+	stepProfile:       4,
 }
 
 // drawStepSwarm weighs one case's steps (swarm testing): each as usual,
@@ -2158,6 +2158,7 @@ func (fd *frontDoor) login(
 	fd.registeredByHand(id)
 
 	fd.answered(at, id, nd.tc)
+	fd.tallyShared(n, "an interactive login")
 
 	nd.loggedOut = false
 
@@ -3483,7 +3484,7 @@ func (fd *frontDoor) relogin(at string) {
 		owner, _ := fd.w.Topology.User(n.User)
 
 		return (n.Expired || nd.loggedOut) &&
-			(nd.Key != "" && nd.keySpeaksFor(n) || !n.Tagged() && fd.loginUser(owner))
+			(nd.Key != "" && fd.keySpeaksFor(n) || !n.Tagged() && fd.loginUser(owner))
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepRelogin]+" (no node)"]++
@@ -3498,7 +3499,7 @@ func (fd *frontDoor) relogin(at string) {
 	// A single-use key is spent by the registration: presented again, it
 	// is refused and the node stays as it was. Its user may then log in
 	// interactively, when the node is theirs to log in.
-	if nd.Key != "" && !nd.reusable && nd.keySpeaksFor(n) {
+	if nd.Key != "" && !nd.reusable && fd.keySpeaksFor(n) {
 		owner, _ := fd.w.Topology.User(n.User)
 		interactive := !n.Tagged() && fd.loginUser(owner)
 
@@ -3623,6 +3624,7 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 	nd := fd.nodes[n.ID]
 
 	fd.answered(at, n.ID, nd.tc)
+	fd.tallyShared(n, "a login with a key")
 	nd.loggedOut = false
 	prior := nd.Method
 	nd.Method = util.RegisterMethodAuthKey
@@ -3633,13 +3635,48 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 	}
 }
 
-// keySpeaksFor reports whether nd's key still speaks for n, as production
+// keySpeaksFor reports whether n's key still speaks for n, as production
 // decides it ([PreAuthKey.CanReauthenticate]): a tagged node an
 // interactive login re-registered records no key that claims it, so a
 // login with the key adds a device beside it — a shape the model does
-// not carry, which the steps that log in with a key leave alone.
-func (nd *fdNode) keySpeaksFor(n policymodel.Node) bool {
-	return !n.Tagged() || nd.Method == util.RegisterMethodAuthKey
+// not carry, which the steps that log in with a key leave alone. So does
+// a login that names no tagged node ([frontDoor.namesTagged]).
+func (fd *frontDoor) keySpeaksFor(n policymodel.Node) bool {
+	return !n.Tagged() ||
+		fd.nodes[n.ID].Method == util.RegisterMethodAuthKey && fd.namesTagged(n)
+}
+
+// namesTagged reports whether a login from tagged n's client names n among
+// its machine's tagged nodes: by the node key it presents, which a client
+// logged out no longer holds, or as the machine's only tagged node
+// (CHANGELOG: a login renews the node its client is, by its node key).
+// One that names none adds a device, which the model does not carry.
+func (fd *frontDoor) namesTagged(n policymodel.Node) bool {
+	return !fd.nodes[n.ID].loggedOut || fd.taggedOn(n.Machine()) == 1
+}
+
+// tallyShared counts a login of tagged n's client, the kind given, on a
+// machine holding further tagged nodes.
+func (fd *frontDoor) tallyShared(n policymodel.Node, kind string) {
+	if n.Tagged() && fd.taggedOn(n.Machine()) > 1 {
+		fd.run.tally.edits[fdSharedLogin+kind]++
+	}
+}
+
+// fdSharedLogin prefixes the tally of logins [frontDoor.tallyShared] counts.
+const fdSharedLogin = "a login on a device of several tagged nodes: "
+
+// taggedOn counts machine's tagged nodes.
+func (fd *frontDoor) taggedOn(machine types.NodeID) int {
+	c := 0
+
+	for _, m := range fd.w.Topology.Nodes {
+		if m.Machine() == machine && m.Tagged() {
+			c++
+		}
+	}
+
+	return c
 }
 
 // keyTagGone reports whether nd's key carries a tag the policy no longer
@@ -3727,7 +3764,8 @@ func (fd *frontDoor) ownership(at string) {
 // by anyone unless a key registered it, then by the key's user. A device
 // holding u's own node already gives u's login that node, not the tagged
 // one (docs/ref/registration.md: each user who logs in on a device gets a
-// node of their own).
+// node of their own), and only when the login names the tagged node
+// ([frontDoor.namesTagged]).
 func (fd *frontDoor) claims(n policymodel.Node, u policymodel.User) bool {
 	if !fd.loginUser(u) {
 		return false
@@ -3745,7 +3783,8 @@ func (fd *frontDoor) claims(n policymodel.Node, u policymodel.User) bool {
 
 	nd := fd.nodes[n.ID]
 
-	return nd.Method != util.RegisterMethodAuthKey || nd.KeyUser == u.ID
+	return (nd.Method != util.RegisterMethodAuthKey || nd.KeyUser == u.ID) &&
+		fd.namesTagged(n)
 }
 
 func (fd *frontDoor) claimByLogin(at string) bool {
@@ -3809,7 +3848,7 @@ func (fd *frontDoor) claimByLogin(at string) bool {
 
 func (fd *frontDoor) loginWithKey(at string) bool {
 	n, ok := fd.pick("key-login", func(n policymodel.Node, nd *fdNode) bool {
-		return nd.Key != "" && nd.reusable && nd.keySpeaksFor(n)
+		return nd.Key != "" && nd.reusable && fd.keySpeaksFor(n)
 	})
 	if !ok {
 		return false
@@ -3828,6 +3867,15 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 		n = m
 	}
 
+	fd.keyRelogin(at, n)
+
+	return true
+}
+
+// keyRelogin logs n in again with its reusable key: refused when its key
+// carries a tag the policy dropped, else renewing n as
+// [frontDoor.keyLoginEdits] has it.
+func (fd *frontDoor) keyRelogin(at string, n policymodel.Node) {
 	if fd.keyTagGone(fd.nodes[n.ID]) {
 		fd.keyRefused(at, n, fd.keyLogin(n, fd.nodes[n.ID].Key))
 
@@ -3835,7 +3883,7 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 			fd.connect(at, n.ID)
 		}
 
-		return true
+		return
 	}
 
 	edits, err := fd.keyLoginAway(n, fd.keyLoginEdits(n))
@@ -3846,8 +3894,6 @@ func (fd *frontDoor) loginWithKey(at string) bool {
 	fd.keyLoggedIn(at, n)
 	fd.model()
 	fd.setWorld(fd.w.Apply(edits...))
-
-	return true
 }
 
 // makeKeyClaim makes the shape a login with a key claims: a user's node an
@@ -4292,6 +4338,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 	}
 
 	fd.answered(at, n.ID, nd.tc)
+	fd.tallyShared(n, "a login requesting tags")
 	nd.loggedOut = false
 
 	fd.registeredByHand(n.ID)
@@ -5101,6 +5148,96 @@ func (fd *frontDoor) profileStep(at string) {
 		id := []types.NodeID{n.ID, reg.ID}[uniform(fd.t, 2, "decided through")]
 		fd.setPending(at, id, !n.Pending)
 	}
+
+	// An admin may tag the device's nodes, a shared machine turned server:
+	// one of their clients' logins then renews the tagged node whose key
+	// it presents (CHANGELOG).
+	if rapid.Bool().Draw(fd.t, "tag the device") {
+		fd.tagDevice(at, n.Machine())
+		fd.deviceLogin(at, n.Machine())
+	}
+}
+
+// deviceLogin has the client of one of machine's tagged nodes log in
+// again, with its reusable key or interactively as a user who can claim
+// the node. The kind is drawn before the node: reusable keys are few.
+func (fd *frontDoor) deviceLogin(at string, machine types.NodeID) {
+	claimers := func(n policymodel.Node) []policymodel.User {
+		var us []policymodel.User
+
+		for _, u := range fd.w.Topology.Users {
+			if fd.claims(n, u) {
+				us = append(us, u)
+			}
+		}
+
+		return us
+	}
+
+	keyed := func(n policymodel.Node, nd *fdNode) bool {
+		return n.Machine() == machine && n.Tagged() && nd.Key != "" && nd.reusable &&
+			fd.keySpeaksFor(n)
+	}
+
+	if rapid.Bool().Draw(fd.t, "device login with its key") {
+		if n, ok := fd.pick("device key login", keyed); ok {
+			fd.keyRelogin(at, n)
+
+			return
+		}
+	}
+
+	n, ok := fd.pick("device login", func(n policymodel.Node, _ *fdNode) bool {
+		return n.Machine() == machine && n.Tagged() && len(claimers(n)) > 0
+	})
+	if ok {
+		us := claimers(n)
+		fd.untag(
+			at,
+			policymodel.Retag{
+				ID:   n.ID,
+				User: us[uniform(fd.t, len(us), "device login user")].ID,
+			},
+		)
+
+		return
+	}
+
+	if n, ok := fd.pick("device key login", keyed); ok {
+		fd.keyRelogin(at, n)
+	}
+}
+
+// tagDevice has an admin tag each of machine's user nodes with a defined
+// tag.
+func (fd *frontDoor) tagDevice(at string, machine types.NodeID) {
+	var defined []int
+
+	for t := range policymodel.Tags {
+		if fd.w.Policy.DefinesTag(t) {
+			defined = append(defined, t)
+		}
+	}
+
+	if len(defined) == 0 {
+		return
+	}
+
+	var ids []types.NodeID
+
+	for _, m := range fd.w.Topology.Nodes {
+		if m.Machine() == machine && !m.Tagged() {
+			ids = append(ids, m.ID)
+		}
+	}
+
+	// Each write may move a primary, read as the world step reads it.
+	for _, id := range ids {
+		t := defined[uniform(fd.t, len(defined), "device tag")]
+		fd.edit(at, policymodel.Retag{ID: id, Tags: []int{t}}, nil)
+		fd.quiet(at)
+		fd.elect()
+	}
 }
 
 // api calls the v1 API as an admin.
@@ -5862,6 +5999,14 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	// (C35) live exactly here, so a deep run must have taken it.
 	if t.edits["a user's key takes a tagged node back"] == 0 {
 		tb.Errorf("no case claimed a tagged node back with its key")
+	}
+
+	// A login telling apart a machine's tagged nodes by the key its client
+	// presents (CHANGELOG), the shape a survivor (F30) lived in.
+	for _, kind := range []string{"an interactive login", "a login with a key"} {
+		if t.edits[fdSharedLogin+kind] == 0 {
+			tb.Errorf("no case took %s", fdSharedLogin+kind)
+		}
 	}
 
 	// The lifecycle the clock and the admin end a node by: the collector
