@@ -1,0 +1,245 @@
+{
+  "devices": [
+    {
+      "id": "1001",
+      "nodeId": "nAAAAAAAA11CNTRL",
+      "name": "router.tail1234.ts.net",
+      "hostname": "router",
+      "addresses": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+      "user": "alice@example.com",
+      "tags": ["tag:router"],
+      "machineKey": "mkey:1111111111111111111111111111111111111111111111111111111111111111",
+      "nodeKey": "nodekey:2222222222222222222222222222222222222222222222222222222222222222",
+      "created": "2026-01-02T03:04:05Z",
+      "expires": "2026-07-01T03:04:05Z",
+      "keyExpiryDisabled": false,
+      "authorized": true,
+      "isExternal": false,
+      "isEphemeral": false,
+      "blocksIncomingConnections": false,
+      "advertisedRoutes": ["10.0.0.0/24", "10.1.0.0/24"],
+      "enabledRoutes": ["10.0.0.0/24"],
+      "tailnetLockKey": "nlpub:3333333333333333333333333333333333333333333333333333333333333333",
+      "tailnetLockError": "",
+      "os": "linux",
+      "clientVersion": "1.80.0-tabcdef",
+      "sshEnabled": true,
+      "postureAttributes": {
+        "custom:owner": "alice",
+        "ip:publicAddress": {
+          "type": "IpAddr",
+          "value": "192.0.2.1"
+        },
+        "node:os": "linux",
+        "node:tsAutoUpdate": false
+      }
+    },
+    {
+      "id": "1002",
+      "nodeId": "nBBBBBBBB11CNTRL",
+      "name": "laptop.tail1234.ts.net",
+      "hostname": "laptop",
+      "addresses": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+      "user": "bob@example.org",
+      "tags": null,
+      "machineKey": "mkey:4444444444444444444444444444444444444444444444444444444444444444",
+      "nodeKey": "nodekey:5555555555555555555555555555555555555555555555555555555555555555",
+      "created": "2026-01-04T03:04:05Z",
+      "expires": "2026-07-03T03:04:05Z",
+      "keyExpiryDisabled": true,
+      "authorized": true,
+      "isExternal": false,
+      "isEphemeral": true,
+      "blocksIncomingConnections": true,
+      "advertisedRoutes": [],
+      "enabledRoutes": [],
+      "tailnetLockKey": "nlpub:6666666666666666666666666666666666666666666666666666666666666666",
+      "tailnetLockError": "",
+      "os": "macOS",
+      "clientVersion": "1.80.0",
+      "sshEnabled": false,
+      "postureAttributes": {
+        "node:os": "macOS"
+      }
+    },
+    {
+      "id": "1003",
+      "nodeId": "nCCCCCCCC11CNTRL",
+      "name": "shared.tail9999.ts.net",
+      "hostname": "shared",
+      "addresses": ["100.64.0.3"],
+      "user": "carol@example.net",
+      "tags": null,
+      "machineKey": "",
+      "nodeKey": "nodekey:7777777777777777777777777777777777777777777777777777777777777777",
+      "created": "",
+      "expires": "0001-01-01T00:00:00Z",
+      "keyExpiryDisabled": false,
+      "authorized": true,
+      "isExternal": true,
+      "isEphemeral": false,
+      "blocksIncomingConnections": false,
+      "advertisedRoutes": null,
+      "enabledRoutes": null,
+      "tailnetLockKey": "",
+      "tailnetLockError": "",
+      "os": "linux",
+      "clientVersion": "",
+      "sshEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "id": "uAAAAAAAA11CNTRL",
+      "loginName": "alice@example.com",
+      "displayName": "Alice",
+      "profilePicUrl": "https://example.com/alice.png",
+      "type": "member",
+      "role": "owner",
+      "status": "active"
+    },
+    {
+      "id": "uBBBBBBBB11CNTRL",
+      "loginName": "bob@example.org",
+      "displayName": "Bob",
+      "profilePicUrl": "",
+      "type": "member",
+      "role": "network-admin",
+      "status": "idle"
+    },
+    {
+      "id": "uCCCCCCCC11CNTRL",
+      "loginName": "carol@example.net",
+      "displayName": "Carol",
+      "profilePicUrl": "",
+      "type": "shared",
+      "role": "member",
+      "status": "active"
+    }
+  ],
+  "keys": [
+    {
+      "id": "kAAAAAAAA11CNTRL",
+      "keyType": "api",
+      "description": "crawler",
+      "userId": "uAAAAAAAA11CNTRL",
+      "scopes": ["all", "all:read"],
+      "tags": null,
+      "invalid": false
+    },
+    {
+      "id": "kBBBBBBBB11CNTRL",
+      "keyType": "auth",
+      "description": "ci",
+      "userId": "uBBBBBBBB11CNTRL",
+      "scopes": null,
+      "tags": null,
+      "invalid": true,
+      "capabilities": {
+        "devices": {
+          "create": {
+            "reusable": true,
+            "ephemeral": false,
+            "preauthorized": true,
+            "tags": ["tag:router"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kCCCCCCCC11CNTRL",
+      "keyType": "client",
+      "description": "operator",
+      "userId": "",
+      "scopes": ["devices:core"],
+      "tags": ["tag:router"],
+      "invalid": false
+    }
+  ],
+  "policy": "// Anonymised policy: comments and trailing commas are the point.\n{\n\t\"groups\": {\"group:admins\": [\"alice@example.com\"]},\n\t\"tagOwners\": {\"tag:router\": [\"group:admins\"]},\n\t\"grants\": [\n\t\t{\"src\": [\"*\"], \"dst\": [\"*\"], \"ip\": [\"*\"]},\n\t],\n\t\"ssh\": [\n\t\t{\"action\": \"check\", \"src\": [\"autogroup:member\"], \"dst\": [\"tag:router\"], \"users\": [\"root\"]},\n\t],\n}\n",
+  "dns": {
+    "nameservers": ["192.0.2.53", "2001:db8::53"],
+    "searchPaths": ["corp.example.com"],
+    "splitDns": {
+      "corp.example.com": ["192.0.2.54"],
+      "empty.example.com": null
+    },
+    "magicDNS": true,
+    "configuration": {
+      "nameservers": [
+        {
+          "address": "192.0.2.53",
+          "useWithExitNode": true
+        }
+      ],
+      "preferences": {
+        "magicDNS": true,
+        "overrideLocalDNS": true
+      },
+      "searchPaths": ["corp.example.com"],
+      "splitDNS": {
+        "corp.example.com": [
+          {
+            "address": "192.0.2.54"
+          }
+        ]
+      }
+    }
+  },
+  "settings": {
+    "aclsExternallyManagedOn": false,
+    "devicesApprovalOn": true,
+    "devicesAutoUpdatesOn": null,
+    "devicesKeyDurationDays": 180,
+    "httpsEnabled": true,
+    "networkFlowLoggingOn": null,
+    "postureIdentityCollectionOn": false,
+    "regionalRoutingOn": false,
+    "routeSelection": "active-passive-failover",
+    "usersApprovalOn": false,
+    "usersRoleAllowedToJoinExternalTailnets": "admin"
+  },
+  "contacts": {
+    "account": {
+      "email": "alice@example.com",
+      "needsVerification": false
+    },
+    "support": {
+      "email": "support@example.com",
+      "fallbackEmail": "alice@example.com",
+      "needsVerification": true
+    },
+    "security": {
+      "email": "alice@example.com",
+      "needsVerification": false
+    }
+  },
+  "webhooks": [
+    {
+      "endpointId": "wAAAAAAAA11CNTRL",
+      "endpointUrl": "https://hooks.example.com/ts",
+      "providerType": "slack",
+      "creatorLoginName": "alice@example.com",
+      "created": "2026-01-01T00:00:00Z",
+      "lastModified": "2026-01-02T00:00:00Z",
+      "subscriptions": ["nodeCreated", "nodeDeleted"]
+    }
+  ],
+  "logStreams": {
+    "configuration": {
+      "logType": "configuration",
+      "destinationType": "s3",
+      "url": "",
+      "uploadPeriodMinutes": 5,
+      "compressionFormat": "zstd",
+      "s3Bucket": "example-logs",
+      "s3Region": "eu-west-1"
+    }
+  },
+  "unread": [
+    {
+      "path": "/tailnet/-/logging/network/stream",
+      "status": 404
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "account": { "email": "alice@example.com", "needsVerification": false },
+  "support": { "email": "support@example.com", "fallbackEmail": "alice@example.com", "needsVerification": true },
+  "security": { "email": "alice@example.com", "needsVerification": false }
+}

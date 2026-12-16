@@ -1,0 +1,9 @@
+{
+  "attributes": {
+    "custom:owner": "alice",
+    "node:os": "linux",
+    "node:tsAutoUpdate": false,
+    "ip:publicAddress": { "type": "IpAddr", "value": "192.0.2.1" }
+  },
+  "expiries": { "custom:owner": "2027-01-01T00:00:00Z" }
+}
