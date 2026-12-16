@@ -7,9 +7,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -360,8 +362,9 @@ func (fd *frontDoor) race(at string) {
 
 	fd.run.tally.steps[shape+", "+won]++
 
-	// A login that lands before the expiry elects its node for a moment;
-	// the expiry then leaves it holding routes the history never saw it take.
+	// A login that lands before the expiry, or an expiry of an expired
+	// router still polling (unexpired at the write's instant), elects its
+	// node for a moment; it then holds routes the history never saw it take.
 	fd.strand()
 }
 
@@ -605,4 +608,29 @@ func (fd *frontDoor) judgeRead(at string, r fdRead, seen []policymodel.World) {
 	}
 
 	fd.t.Fatalf("%s: %s showed %v, which no order of the race passed through: %s", at, r.kind.name, r.nodes, strings.Join(slices.Compact(want), " "))
+}
+
+// A race left 10.0.0.0/24's routers expired or waiting for approval: the
+// admin's expiry of an expired router with a live session made it, at the
+// write's instant, the oldest available one, and its deletion then handed
+// the route to the lowest healthy router. The history saw neither commit,
+// so the route is the history's to say; a waiting device serves none.
+func TestStrandWaitingDeviceServesNoRoute(t *testing.T) {
+	r := slices.Index(policymodel.Prefixes, netip.MustParsePrefix("10.0.0.0/24"))
+	router := func(id types.NodeID) policymodel.Node {
+		return policymodel.Node{ID: id, Announced: []int{r}, Approved: []int{r}}
+	}
+
+	expired, waiting := router(2), router(4)
+	expired.Expired, expired.Offline = true, true
+	waiting.Pending = true
+
+	fd := &frontDoor{unheld: map[netip.Prefix]bool{}}
+	fd.w.Topology.Nodes = []policymodel.Node{expired, waiting}
+
+	fd.strand()
+
+	if !fd.unheld[policymodel.Prefixes[r]] {
+		t.Fatalf("10.0.0.0/24 judged with no router able to take it: %v", fd.unheld)
+	}
 }
