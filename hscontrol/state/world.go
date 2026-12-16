@@ -2833,8 +2833,30 @@ func (s *Snapshot) GetNodesByMachineKeyAllUsers(machineKey key.MachinePublic) ma
 			owner = 0
 		}
 
+		// Of several tagged nodes, the slot holds the lowest ID.
+		if prev, ok := out[owner]; ok && owner == 0 && prev.ID() < nv.ID() {
+			continue
+		}
+
 		out[owner] = nv
 	}
+
+	return out
+}
+
+// GetTaggedNodesByMachineKey returns every tagged node of machineKey, by ID.
+func (s *Snapshot) GetTaggedNodesByMachineKey(machineKey key.MachinePublic) []types.NodeView {
+	ids, _ := s.index().byMachineKey.Groups.Get(machineKey)
+
+	var out []types.NodeView
+
+	for _, nv := range s.gather(ids) {
+		if nv.IsTagged() {
+			out = append(out, nv)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b types.NodeView) int { return cmp.Compare(a.ID(), b.ID()) })
 
 	return out
 }

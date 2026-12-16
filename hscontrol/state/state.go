@@ -3780,10 +3780,14 @@ func (s *State) registerAuthRequest(
 
 	*by = user
 
-	all := s.Snapshot().GetNodesByMachineKeyAllUsers(machineKey)
+	snap := s.Snapshot()
+	all := snap.GetNodesByMachineKeyAllUsers(machineKey)
 
 	// Named conditions - describe WHAT we found, not HOW we check it.
-	existingNode, nodeExists := loginNode(all, types.UserID(user.ID))
+	existingNode, nodeExists := loginNode(
+		all, snap.GetTaggedNodesByMachineKey(machineKey), types.UserID(user.ID),
+		regData.NodeKey, regData.OldNodeKey,
+	)
 
 	var existingNodeOtherUser types.NodeView
 
@@ -3939,9 +3943,11 @@ func (s *State) createNewNodeFromAuth(
 func (s *State) findExistingNodeForPAK(
 	machineKey key.MachinePublic,
 	pak *types.PreAuthKey,
-	nodeKey key.NodePublic,
+	nodeKey, oldNodeKey key.NodePublic,
 ) (types.NodeView, bool, error) {
-	all := s.Snapshot().GetNodesByMachineKeyAllUsers(machineKey)
+	snap := s.Snapshot()
+	all := snap.GetNodesByMachineKeyAllUsers(machineKey)
+	tagged, hasTagged := machineTaggedNode(snap.GetTaggedNodesByMachineKey(machineKey), nodeKey, oldNodeKey)
 
 	// A tagged key, whether or not it records its creator, re-registers the
 	// same machine regardless of how it is currently owned. An existing tagged node is a plain re-registration. A
@@ -3950,8 +3956,8 @@ func (s *State) findExistingNodeForPAK(
 	// which to convert - so reject rather than convert an arbitrary one and
 	// orphan the rest.
 	if pak.IsTagged() {
-		if node, ok := all[0]; ok && node.IsTagged() {
-			return node, true, nil
+		if hasTagged {
+			return tagged, true, nil
 		}
 
 		var userOwned types.NodeView
@@ -3981,8 +3987,7 @@ func (s *State) findExistingNodeForPAK(
 			// The machine's tagged node, when the key speaks for it. Any other
 			// key under its own node key is the device restarting (#3312);
 			// pakReregister lets that key only wake it.
-			node, ok = all[0]
-			ok = ok && canReuseTaggedNodeWithKey(node, pak, nodeKey)
+			node, ok = tagged, hasTagged && canReuseTaggedNodeWithKey(tagged, pak, nodeKey)
 		}
 
 		return node, ok, nil
@@ -3999,14 +4004,36 @@ func (s *State) findExistingNodeForPAK(
 // tagged machine adds a device for that user beside it, as on Tailscale SaaS.
 func loginNode(
 	all map[types.UserID]types.NodeView,
+	tagged []types.NodeView,
 	userID types.UserID,
+	presented ...key.NodePublic,
 ) (types.NodeView, bool) {
 	if node, ok := all[userID]; ok {
 		return node, true
 	}
 
-	if node, ok := all[0]; ok && canClaimTaggedNode(node, userID) {
+	if node, ok := machineTaggedNode(tagged, presented...); ok && canClaimTaggedNode(node, userID) {
 		return node, true
+	}
+
+	return types.NodeView{}, false
+}
+
+// machineTaggedNode picks, from a machine's tagged nodes, the one a client
+// is: the node holding a key it presents, as node keys identify a node, or
+// the machine's only tagged node. Several, none of them presented, name no
+// node.
+func machineTaggedNode(tagged []types.NodeView, presented ...key.NodePublic) (types.NodeView, bool) {
+	for _, n := range tagged {
+		for _, k := range presented {
+			if !k.IsZero() && n.NodeKey() == k {
+				return n, true
+			}
+		}
+	}
+
+	if len(tagged) == 1 {
+		return tagged[0], true
 	}
 
 	return types.NodeView{}, false
@@ -4096,6 +4123,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 		machineKey,
 		pak,
 		regReq.NodeKey,
+		regReq.OldNodeKey,
 	)
 	if err != nil {
 		return types.NodeView{}, err
@@ -5101,10 +5129,16 @@ func (s *State) WarnNodesHoldingExtraRecords() []types.NodeID {
 
 // LoginNode returns the device a user login reauthenticates on this machine.
 func (s *State) LoginNode(
-	machineKey key.MachinePublic,
+	regData *types.RegistrationData,
 	userID types.UserID,
 ) (types.NodeView, bool) {
-	return loginNode(s.Snapshot().GetNodesByMachineKeyAllUsers(machineKey), userID)
+	snap := s.Snapshot()
+
+	return loginNode(
+		snap.GetNodesByMachineKeyAllUsers(regData.MachineKey),
+		snap.GetTaggedNodesByMachineKey(regData.MachineKey),
+		userID, regData.NodeKey, regData.OldNodeKey,
+	)
 }
 
 // AuthenticateAPIKeyContext is [State.AuthenticateAPIKey] for a request: it

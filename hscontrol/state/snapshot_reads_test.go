@@ -175,6 +175,11 @@ var snapshotReads = map[string]func(p readPair) string{
 			return deepDiffers(ids(p.inc.GetNodesByMachineKeyAllUsers(vs.MachineKey())), ids(p.scr.GetNodesByMachineKeyAllUsers(vs.MachineKey())))
 		})
 	},
+	"GetTaggedNodesByMachineKey": func(p readPair) string {
+		return eachPeer(p, func(id types.NodeID, vi, vs types.NodeView) string {
+			return deepDiffers(viewIDs(slices.All(p.inc.GetTaggedNodesByMachineKey(vs.MachineKey()))), viewIDs(slices.All(p.scr.GetTaggedNodesByMachineKey(vs.MachineKey()))))
+		})
+	},
 	"ListNodesByUser": func(p readPair) string {
 		for _, u := range p.scr.Users() {
 			uid := types.UserID(u.ID)
