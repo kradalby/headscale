@@ -109,6 +109,9 @@ components:
         owner:
           $ref: "#/components/schemas/UserOrTags"
           description: The user, or the tags, that a node joining with the key gets; for a tagged key user is null.
+        preapproved:
+          description: A device that joins with the key is approved without review.
+          type: boolean
         prefix:
           description: The part of the key that is not secret.
           type: string
@@ -144,6 +147,7 @@ components:
         - used
         - firstUsed
         - reusable
+        - preapproved
         - ephemeral
         - expiry
         - created
@@ -260,6 +264,9 @@ components:
           description: When the key stops working, in the future. Required; there is no upper limit.
           format: date-time
           type: string
+        preapproved:
+          description: A device that joins with the key is approved without review.
+          type: boolean
         reusable:
           description: More than one node may join with the key.
           type: boolean
@@ -440,6 +447,9 @@ components:
         owner:
           $ref: "#/components/schemas/UserOrTags"
           description: The user, or the tags, that a node joining with the key gets; for a tagged key user is null.
+        preapproved:
+          description: A device that joins with the key is approved without review.
+          type: boolean
         prefix:
           description: The part of the key that is not secret.
           type: string
@@ -476,6 +486,7 @@ components:
         - used
         - firstUsed
         - reusable
+        - preapproved
         - ephemeral
         - expiry
         - created
@@ -728,6 +739,7 @@ components:
         - auth_requests_full
         - credential_check_busy
         - database_unreachable
+        - policy_check_busy
         - node_expiry_invalid
         - node_name_invalid
         - policy_not_stored
@@ -772,6 +784,9 @@ components:
           items:
             type: string
           type: array
+        approved:
+          description: Whether the device may join the tailnet. A node that is not approved waits for an administrator and reaches no peer.
+          type: boolean
         attributes:
           additionalProperties:
             type: string
@@ -852,7 +867,7 @@ components:
           description: How the node registered; "" for a node that does not record it, as os and clientVersion are "" when unknown. A client must accept a value it does not know.
           x-go-type: NodeRegisterMethod
         revision:
-          description: Changes when the owner, the tags, the enabled routes, the name or the expiry change. Send it back in If-Match.
+          description: Changes when the owner, the tags, the enabled routes, the name, the expiry or device approval changes. Send it back in If-Match.
           type: string
         servingRoutes:
           description: "Routes the node serves to others now: approved, offered, and with this node chosen to serve them; exit routes too."
@@ -881,6 +896,7 @@ components:
         - advertisedRoutes
         - servingRoutes
         - ephemeral
+        - approved
         - registerMethod
         - authKeyId
         - createdBy
@@ -1225,6 +1241,7 @@ components:
         - policy_read_only
         - policy_source_changing
         - precondition_failed
+        - rate_limited
         - registration_refused
         - request_timeout
         - scope_requires_tags
@@ -1311,6 +1328,15 @@ components:
         - users
         - users:read
       type: string
+    SetNodeApprovalBody:
+      additionalProperties: false
+      properties:
+        approved:
+          description: Applies to every node registered from the same device.
+          type: boolean
+      required:
+        - approved
+      type: object
     SetNodeRoutesBody:
       additionalProperties: false
       properties:
@@ -1563,12 +1589,12 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
             type: string
         - description: Only the keys owned by the user with this ID; an ID no user has matches no key.
           explode: false
@@ -1642,6 +1668,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -1685,6 +1727,7 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
     post:
@@ -1829,6 +1872,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -1874,6 +1933,7 @@ paths:
         - internal
         - invalid_field
         - invalid_request
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -1970,6 +2030,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2013,6 +2089,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
     get:
@@ -2107,6 +2184,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2150,6 +2243,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/auth-keys:
@@ -2168,12 +2262,12 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
             type: string
         - description: Only the keys owned by the user with this ID; tagged keys never match, and an ID no user has matches no key. With tag, a key must match both.
           explode: false
@@ -2254,6 +2348,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2297,6 +2407,7 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
     post:
@@ -2441,6 +2552,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2487,6 +2614,7 @@ paths:
         - invalid_field
         - invalid_request
         - owner_conflict
+        - rate_limited
         - request_timeout
         - tags_not_permitted
         - tags_required
@@ -2586,6 +2714,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2629,6 +2773,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
     get:
@@ -2723,6 +2868,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2766,6 +2927,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/auth-requests/{id}:
@@ -2861,6 +3023,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -2904,6 +3082,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/auth-requests/{id}/approve:
@@ -3011,6 +3190,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3055,6 +3250,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
       x-token-rules:
@@ -3247,6 +3443,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3292,6 +3504,7 @@ paths:
         - invalid_field
         - invalid_request
         - not_found
+        - rate_limited
         - registration_refused
         - request_timeout
         - tags_not_permitted
@@ -3390,6 +3603,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3433,6 +3662,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/config:
@@ -3511,6 +3741,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3553,6 +3799,7 @@ paths:
         - forbidden
         - internal
         - invalid_field
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/debug/nodes:
@@ -3694,6 +3941,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3737,6 +4000,7 @@ paths:
         - internal
         - invalid_field
         - invalid_request
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -3794,6 +4058,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3834,6 +4114,7 @@ paths:
       x-problem-codes:
         - internal
         - invalid_field
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/me:
@@ -3888,6 +4169,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -3928,6 +4225,7 @@ paths:
       x-problem-codes:
         - internal
         - invalid_field
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/nodes:
@@ -3946,12 +4244,19 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
+            type: string
+        - description: Only the nodes with this approval, true or false.
+          explode: false
+          in: query
+          name: approved
+          schema:
+            description: Only the nodes with this approval, true or false.
             type: string
         - description: Only the nodes of the user with this ID; tagged nodes never match.
           explode: false
@@ -4032,6 +4337,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -4075,6 +4396,7 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/nodes/{id}:
@@ -4188,6 +4510,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -4232,6 +4570,7 @@ paths:
         - invalid_field
         - not_found
         - precondition_failed
+        - rate_limited
         - unauthorized
         - unhealthy
     get:
@@ -4331,6 +4670,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -4374,6 +4729,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
     patch:
@@ -4584,6 +4940,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -4632,6 +5004,263 @@ paths:
         - name_taken
         - not_found
         - precondition_failed
+        - rate_limited
+        - request_timeout
+        - too_large
+        - unauthorized
+        - unhealthy
+        - unsupported_media_type
+  /api/headscale/v0/nodes/{id}/approval:
+    put:
+      operationId: setNodeApproval
+      parameters:
+        - description: "The revision of the node, as its ETag: \"<revision>\". The write is refused with precondition_failed when the node changed; leave it out to write whatever it holds."
+          in: header
+          name: If-Match
+          schema:
+            description: "The revision of the node, as its ETag: \"<revision>\". The write is refused with precondition_failed when the node changed; leave it out to write whatever it holds."
+            type: string
+        - description: The ID of the node.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The ID of the node.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetNodeApprovalBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+          description: OK
+          headers:
+            ETag:
+              required: true
+              schema:
+                description: The revision of the node, quoted.
+                type: string
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Bad Request: invalid_request"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unauthorized: unauthorized"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Forbidden: forbidden"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not Found: not_found"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Timeout: request_timeout"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "412":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Precondition Failed: precondition_failed"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Entity Too Large: too_large"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "415":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unsupported Media Type: unsupported_media_type"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unprocessable Entity: invalid_field"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Internal Server Error: internal"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Service Unavailable: unhealthy"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+      security:
+        - bearer:
+            - devices:core
+      summary: Approve or unapprove a node's device
+      tags:
+        - Nodes
+      x-problem-codes:
+        - forbidden
+        - internal
+        - invalid_field
+        - invalid_request
+        - not_found
+        - precondition_failed
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -4757,6 +5386,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -4801,6 +5446,7 @@ paths:
         - invalid_field
         - not_found
         - precondition_failed
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/nodes/{id}/routes:
@@ -4993,6 +5639,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5039,6 +5701,7 @@ paths:
         - invalid_request
         - not_found
         - precondition_failed
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -5234,6 +5897,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5279,6 +5958,7 @@ paths:
         - invalid_request
         - not_found
         - precondition_failed
+        - rate_limited
         - request_timeout
         - tags_not_permitted
         - tags_required
@@ -5402,6 +6082,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5445,6 +6141,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
         - update_refused
@@ -5464,12 +6161,12 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
             type: string
       responses:
         "200":
@@ -5536,6 +6233,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5579,6 +6292,7 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
     post:
@@ -5723,6 +6437,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5767,6 +6497,7 @@ paths:
         - invalid_field
         - invalid_request
         - invalid_scope
+        - rate_limited
         - request_timeout
         - scope_requires_tags
         - tags_not_permitted
@@ -5866,6 +6597,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -5909,6 +6656,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
     get:
@@ -6003,6 +6751,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6046,6 +6810,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/policy:
@@ -6122,6 +6887,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6164,6 +6945,7 @@ paths:
         - forbidden
         - internal
         - invalid_field
+        - rate_limited
         - unauthorized
         - unhealthy
     put:
@@ -6357,6 +7139,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6403,6 +7201,7 @@ paths:
         - policy_invalid
         - policy_read_only
         - precondition_failed
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -6501,6 +7300,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6545,6 +7360,7 @@ paths:
         - invalid_field
         - policy_invalid
         - policy_source_changing
+        - rate_limited
         - unauthorized
         - unhealthy
       x-problem-details:
@@ -6566,12 +7382,12 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
             type: string
         - description: Only the tags of the node with this ID; the counts still cover every node.
           explode: false
@@ -6645,6 +7461,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6688,10 +7520,12 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
   /api/headscale/v0/users:
     get:
+      description: In ID order.
       operationId: listUsers
       parameters:
         - description: Rows on one page.
@@ -6705,12 +7539,12 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
-        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+        - description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
           explode: false
           in: query
           name: pageToken
           schema:
-            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page.
+            description: nextPageToken of the page before, unchanged, with the same filters. Leave it out for the first page. A row there for the whole walk comes on exactly one page, in the order of the list; a row made or removed meanwhile may come or not.
             type: string
         - description: Only users with exactly this name. More than one user can have a name.
           explode: false
@@ -6791,6 +7625,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -6834,6 +7684,7 @@ paths:
         - internal
         - invalid_field
         - invalid_page_token
+        - rate_limited
         - unauthorized
         - unhealthy
     post:
@@ -6994,6 +7845,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -7039,6 +7906,7 @@ paths:
         - invalid_field
         - invalid_request
         - name_taken
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -7175,6 +8043,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -7221,6 +8105,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
         - user_changed
@@ -7316,6 +8201,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -7359,6 +8260,7 @@ paths:
         - internal
         - invalid_field
         - not_found
+        - rate_limited
         - unauthorized
         - unhealthy
     patch:
@@ -7542,6 +8444,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -7589,6 +8507,7 @@ paths:
         - invalid_request
         - name_taken
         - not_found
+        - rate_limited
         - request_timeout
         - too_large
         - unauthorized
@@ -7633,6 +8552,22 @@ paths:
               required: true
               schema:
                 type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
         "500":
           content:
             application/problem+json:
@@ -7655,3 +8590,4 @@ paths:
       x-problem-codes:
         - internal
         - invalid_field
+        - rate_limited
