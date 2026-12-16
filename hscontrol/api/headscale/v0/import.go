@@ -1,0 +1,358 @@
+package apiv0
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/netip"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/juanfont/headscale/hscontrol/scope"
+	"github.com/juanfont/headscale/hscontrol/state"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"tailscale.com/types/key"
+)
+
+// ImportBody is the body of POST /import: a tailnet as another control
+// server holds it.
+type ImportBody struct {
+	Users  []ImportUserBody `doc:"Users to create. A user of the same name that exists is reused as it is."                                          json:"users"           nullable:"false"`
+	Policy Optional[string] `doc:"The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only." json:"policy,omitzero"`
+	Nodes  []ImportNodeBody `doc:"Nodes to create, each with its keys and addresses."                                                                json:"nodes"           nullable:"false"`
+}
+
+// ImportUserBody is a user of an import.
+type ImportUserBody struct {
+	Name          string `doc:"The username."                                 json:"name"          maxLength:"254"`
+	DisplayName   string `doc:"\"\" for none."                                json:"displayName"   maxLength:"128"`
+	Email         string `doc:"\"\" for none."                                json:"email"         maxLength:"254"`
+	ProfilePicURL string `doc:"An absolute http or https URL; \"\" for none." json:"profilePicUrl" maxLength:"2048"`
+}
+
+// ImportNodeBody is a node of an import.
+type ImportNodeBody struct {
+	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                json:"machineKey"      maxLength:"80"`
+	NodeKey           string              `doc:"nodekey:…"                                                                               json:"nodeKey"         maxLength:"80"`
+	Name              string              `doc:"The name, a DNS label."                                                                  json:"name"            maxLength:"63"`
+	Hostname          string              `doc:"What the node reports. A name made from it follows it when the client reports another."  json:"hostname"        maxLength:"255"`
+	IPv4              string              `doc:"\"\" for none; one of ipv4 and ipv6 is needed."                                          json:"ipv4"            maxLength:"15"`
+	IPv6              string              `doc:"\"\" for none."                                                                          json:"ipv6"            maxLength:"39"`
+	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                              json:"user"            maxLength:"254"`
+	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns." json:"tags"            maxItems:"64"   nullable:"false"`
+	ApprovedRoutes    []string            `doc:"IP prefixes; one exit prefix approves both."                                             json:"approvedRoutes"  maxItems:"4096" nullable:"false"`
+	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                            json:"expiry,omitzero"`
+	KeyExpiryDisabled bool                `json:"keyExpiryDisabled"`
+	Created           time.Time           `json:"created"`
+	Approved          bool                `doc:"Whether the device may join the tailnet, as device approval decides."                    json:"approved"`
+}
+
+// ImportResult is what an import made, or in a dry run would make.
+type ImportResult struct {
+	DryRun    bool            `doc:"Nothing was written."                                                    json:"dryRun"`
+	Users     []ImportedUser  `doc:"Each user of the request, in its order."                                 json:"users"     nullable:"false"`
+	PolicySet bool            `doc:"The policy was replaced, or in a dry run would be."                      json:"policySet"`
+	Nodes     []NodeReference `doc:"Each node of the request, in its order; in a dry run each with id \"\"." json:"nodes"     nullable:"false"`
+}
+
+// ImportedUser is a user of an import.
+type ImportedUser struct {
+	ID      string `doc:"\"\" for a user a dry run would create."       json:"id"`
+	Name    string `json:"name"`
+	Created bool   `doc:"false for a user that existed and was reused." json:"created"`
+}
+
+// ImportRefusal is one field of an import that the server refuses, in
+// details.refusals of import_refused.
+type ImportRefusal struct {
+	Location string         `doc:"The field, such as body.nodes[2].ipv4."                                    json:"location"`
+	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken" json:"reason"`
+	Holder   *ProblemObject `doc:"The node or user that holds what the field asks for; null when none does." json:"holder"`
+}
+
+// ImportRefusedDetails is details of import_refused.
+type ImportRefusedDetails struct {
+	Refusals []ImportRefusal `json:"refusals" nullable:"false"`
+}
+
+// maxImportBody is the ceiling of every v0 body.
+//
+// shortcut: a whole tailnet in one body of 1 MiB, some thousands of nodes;
+// split the import into pages when a tailnet outgrows it.
+const maxImportBody = maxBodyCeiling
+
+type importInput struct {
+	DryRun bool `doc:"Run every check, answer what the import would make, and write nothing." query:"dryRun"`
+	Body   ImportBody
+}
+
+func registerImport(api huma.API, b Backend) {
+	op := huma.Operation{
+		OperationID: "importTailnet",
+		Method:      http.MethodPost,
+		Path:        Prefix + "/import",
+		Summary:     "Create users, a policy and nodes as another control server holds them",
+		Description: "Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. " +
+			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
+		Tags:         []string{"Import"},
+		MaxBodyBytes: maxImportBody,
+	}
+
+	register(api, op, needs(scope.All), []answer{
+		{code: CodeImportRefused},
+		{code: CodePolicyInvalid},
+		{code: CodePolicyReadOnly},
+	}, func(ctx context.Context, in *importInput) (*struct{ Body ImportResult }, error) {
+		res, changes, err := b.State.ImportTailnet(ctx, in.Body.toImport(), in.DryRun)
+		b.Change(changes...)
+
+		refused, isRefused := errors.AsType[*state.ImportRefusedError](err)
+
+		switch {
+		case errors.Is(err, state.ErrPolicyReadOnly):
+			p := newProblem(
+				CodePolicyReadOnly,
+				"The policy is read from a file; import without one and put it in that file.",
+			)
+			p.Details["path"] = b.State.Policy().Path
+
+			return nil, p
+		case isRefused:
+			return nil, b.importRefused(refused)
+		case err != nil:
+			return nil, policyInvalid(
+				err,
+				"The policy is not valid against the tailnet the import leaves. Nothing was written.",
+			)
+		}
+
+		return &struct{ Body ImportResult }{Body: importAnswer(in, res)}, nil
+	})
+
+	problemDetails(api, op.Path, op.Method)
+
+	details, _ := api.OpenAPI().Paths[op.Path].Post.Extensions["x-problem-details"].(map[string]any)
+	details[string(CodeImportRefused)] = api.OpenAPI().Components.Schemas.Schema(
+		reflect.TypeFor[ImportRefusedDetails](),
+		true,
+		"",
+	)
+}
+
+// toImport is the import the body asks for, checked by its fieldErrors.
+func (b *ImportBody) toImport() state.Import {
+	imp := state.Import{
+		Users: make([]state.ImportUser, len(b.Users)),
+		Nodes: make([]state.ImportNode, len(b.Nodes)),
+	}
+
+	if b.Policy.Set {
+		imp.Policy = &b.Policy.Value
+	}
+
+	for i, u := range b.Users {
+		imp.Users[i] = state.ImportUser{
+			Name:          u.Name,
+			DisplayName:   u.DisplayName,
+			Email:         u.Email,
+			ProfilePicURL: u.ProfilePicURL,
+		}
+	}
+
+	for i, n := range b.Nodes {
+		node := state.ImportNode{
+			Name:              n.Name,
+			Hostname:          n.Hostname,
+			User:              n.User,
+			Tags:              n.Tags,
+			ApprovedRoutes:    approvedRoutes(n.ApprovedRoutes),
+			Expiry:            n.Expiry.Value,
+			KeyExpiryDisabled: n.KeyExpiryDisabled,
+			Created:           n.Created,
+			Approved:          n.Approved,
+		}
+		_ = node.MachineKey.UnmarshalText([]byte(n.MachineKey))
+		_ = node.NodeKey.UnmarshalText([]byte(n.NodeKey))
+		node.IPv4, _ = netip.ParseAddr(n.IPv4)
+		node.IPv6, _ = netip.ParseAddr(n.IPv6)
+		imp.Nodes[i] = node
+	}
+
+	return imp
+}
+
+func (b *ImportBody) fieldErrors() []FieldError {
+	var errs []FieldError
+
+	add := func(loc, msg string) {
+		errs = append(errs, FieldError{Location: loc, Message: msg})
+	}
+
+	// By name without regard to case, as user names clash; an owner is
+	// named exactly.
+	users := map[string]string{}
+	names := map[string]bool{}
+
+	for i, u := range b.Users {
+		at := "body.users[" + strconv.Itoa(i) + "]."
+
+		for _, f := range []struct{ name, text string }{
+			{"name", u.Name},
+			{"displayName", u.DisplayName},
+			{"email", u.Email},
+			{"profilePicUrl", u.ProfilePicURL},
+		} {
+			c := userFieldChecks[f.name]
+
+			switch {
+			case types.ValidateUserText(f.text) != nil:
+				add(at+f.name, hasControlCharacter)
+			case f.text == "" && f.name != "name":
+			case c.check(f.text) != nil:
+				add(at+f.name, c.message)
+			}
+		}
+
+		if j, ok := users[strings.ToLower(u.Name)]; ok {
+			add(at+"name", "is also the name of "+j)
+		}
+
+		users[strings.ToLower(u.Name)] = "users[" + strconv.Itoa(i) + "]"
+		names[u.Name] = true
+	}
+
+	// Each node holds its keys, addresses and name alone.
+	held := map[string]string{}
+	hold := func(at, field, value string) {
+		if value == "" {
+			return
+		}
+
+		if j, ok := held[field+" "+value]; ok {
+			add(at+field, "is also "+j)
+		}
+
+		held[field+" "+value] = strings.TrimPrefix(at, "body.") + field
+	}
+
+	for i, n := range b.Nodes {
+		at := "body.nodes[" + strconv.Itoa(i) + "]."
+
+		var mk key.MachinePublic
+		if mk.UnmarshalText([]byte(n.MachineKey)) != nil || mk.IsZero() {
+			add(
+				at+"machineKey",
+				"is not a machine key, mkey: and 64 hex digits, that is not zero",
+			)
+		}
+
+		var nk key.NodePublic
+		if nk.UnmarshalText([]byte(n.NodeKey)) != nil || nk.IsZero() {
+			add(
+				at+"nodeKey",
+				"is not a node key, nodekey: and 64 hex digits, that is not zero",
+			)
+		}
+
+		if msg := nodeNameProblem(n.Name); msg != "" {
+			add(at+"name", msg)
+		}
+
+		if types.ValidateUserText(n.Hostname) != nil {
+			add(at+"hostname", hasControlCharacter)
+		}
+
+		for _, a := range []struct {
+			field, text, family string
+			is4                 bool
+		}{{"ipv4", n.IPv4, "IPv4", true}, {"ipv6", n.IPv6, "IPv6", false}} {
+			ip, err := netip.ParseAddr(a.text)
+			if a.text != "" && (err != nil || ip.Is4() != a.is4 || ip.Zone() != "") {
+				add(at+a.field, "is not an "+a.family+" address")
+			}
+		}
+
+		if n.IPv4 == "" && n.IPv6 == "" {
+			add(at+"ipv4", "is empty, and so is ipv6; a node needs an address")
+		}
+
+		switch {
+		case (n.User == "") == (len(n.Tags) == 0):
+			add(
+				at+"user",
+				"is set with tags, or neither is; a node is owned by one user or by tags",
+			)
+		case n.User != "" && !names[n.User]:
+			add(at+"user", "names no user of users")
+		}
+
+		for j, t := range n.Tags {
+			if !strings.HasPrefix(t, "tag:") {
+				add(at+"tags["+strconv.Itoa(j)+"]", "is not a tag, tag: and a name")
+			}
+		}
+
+		errs = append(errs, routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...)
+
+		hold(at, "machineKey", n.MachineKey)
+		hold(at, "nodeKey", n.NodeKey)
+		hold(at, "ipv4", n.IPv4)
+		hold(at, "ipv6", n.IPv6)
+		hold(at, "name", n.Name)
+	}
+
+	return errs
+}
+
+// importRefused is the import_refused problem of e.
+func (b Backend) importRefused(e *state.ImportRefusedError) *Problem {
+	p := newProblem(
+		CodeImportRefused,
+		"The import collides with the server; details.refusals names each field.",
+	)
+
+	refusals := make([]ImportRefusal, len(e.Refusals))
+	for i, r := range e.Refusals {
+		refusals[i] = ImportRefusal{Location: "body." + r.Path, Reason: string(r.Reason)}
+
+		switch {
+		case r.Node.Valid():
+			refusals[i].Holder = new(nodeObject(r.Node.ID(), b.State))
+		case r.User.Valid():
+			refusals[i].Holder = new(userObject(types.UserID(r.User.ID()), r.User))
+		}
+	}
+
+	p.Details["refusals"] = refusals
+
+	return p
+}
+
+// importAnswer is res, the result of in, with the names in.
+func importAnswer(in *importInput, res *state.ImportResult) ImportResult {
+	out := ImportResult{
+		DryRun:    in.DryRun,
+		Users:     make([]ImportedUser, len(res.Users)),
+		PolicySet: res.PolicySet,
+		Nodes:     make([]NodeReference, len(in.Body.Nodes)),
+	}
+
+	for i, u := range res.Users {
+		out.Users[i] = ImportedUser{Name: in.Body.Users[i].Name, Created: u.Created}
+		if u.ID != 0 {
+			out.Users[i].ID = strconv.FormatUint(uint64(u.ID), 10)
+		}
+	}
+
+	for i, n := range in.Body.Nodes {
+		out.Nodes[i] = NodeReference{Name: n.Name}
+		if i < len(res.Nodes) && res.Nodes[i].Valid() {
+			out.Nodes[i].ID = strconv.FormatUint(uint64(res.Nodes[i].ID()), 10)
+		}
+	}
+
+	return out
+}

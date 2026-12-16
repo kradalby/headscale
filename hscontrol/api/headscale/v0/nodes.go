@@ -114,28 +114,8 @@ func (b *UpdateNodeBody) fieldErrors() []FieldError {
 	var errs []FieldError
 
 	if n := b.Name.Value; b.Name.Set && n != "" {
-		switch {
-		case types.ValidateUserText(n) != nil:
-			errs = append(
-				errs,
-				FieldError{Location: "body.name", Message: hasControlCharacter},
-			)
-		case n != strings.ToLower(n):
-			errs = append(
-				errs,
-				FieldError{
-					Location: "body.name",
-					Message:  "has a capital letter; a name is lower case",
-				},
-			)
-		case dnsname.ValidLabel(n) != nil:
-			errs = append(
-				errs,
-				FieldError{
-					Location: "body.name",
-					Message:  "is not a DNS label: letters, digits and '-', not at either end, at most 63",
-				},
-			)
+		if msg := nodeNameProblem(n); msg != "" {
+			errs = append(errs, FieldError{Location: "body.name", Message: msg})
 		}
 	}
 
@@ -159,10 +139,30 @@ func (b *UpdateNodeBody) fieldErrors() []FieldError {
 	return errs
 }
 
+// nodeNameProblem is what is wrong with n as the name of a node, or "".
+func nodeNameProblem(n string) string {
+	switch {
+	case types.ValidateUserText(n) != nil:
+		return hasControlCharacter
+	case n != strings.ToLower(n):
+		return "has a capital letter; a name is lower case"
+	case dnsname.ValidLabel(n) != nil:
+		return "is not a DNS label: letters, digits and '-', not at either end, at most 63"
+	}
+
+	return ""
+}
+
 func (b *SetNodeRoutesBody) fieldErrors() []FieldError {
+	return routeErrors("body.routes", b.Routes)
+}
+
+// routeErrors is an error for each of routes, at loc, that is not an IP
+// prefix with no host bits.
+func routeErrors(loc string, routes []string) []FieldError {
 	var errs []FieldError
 
-	for i, r := range b.Routes {
+	for i, r := range routes {
 		p, err := netip.ParsePrefix(r)
 		if err == nil {
 			err = util.CheckRouteMasked(p)
@@ -172,7 +172,7 @@ func (b *SetNodeRoutesBody) fieldErrors() []FieldError {
 			errs = append(
 				errs,
 				FieldError{
-					Location: "body.routes[" + strconv.Itoa(i) + "]",
+					Location: loc + "[" + strconv.Itoa(i) + "]",
 					Message:  "is not an IP prefix with no host bits",
 				},
 			)
@@ -180,6 +180,25 @@ func (b *SetNodeRoutesBody) fieldErrors() []FieldError {
 	}
 
 	return errs
+}
+
+// approvedRoutes is routes, checked by [routeErrors], as a node approves
+// them: sorted, once each, and one exit prefix approving both.
+func approvedRoutes(routes []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(routes))
+
+	for _, r := range routes {
+		p := netip.MustParsePrefix(r)
+		if tsaddr.IsExitRoute(p) {
+			out = append(out, tsaddr.AllIPv4(), tsaddr.AllIPv6())
+		} else {
+			out = append(out, p)
+		}
+	}
+
+	slices.SortFunc(out, netip.Prefix.Compare)
+
+	return slices.Compact(out)
 }
 
 // tokenMustOwnTags keeps a token from putting a tag on a node, or taking
@@ -659,19 +678,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		Tags:         tags,
 		MaxBodyBytes: maxNodeBody,
 	}, needs(scope.DevicesRoutes, scope.DevicesCoreRead), append([]answer{nodeChanged}, nodeNotFound...), func(ctx context.Context, in *setRoutesInput) (*nodeOutput, error) {
-		routes := make([]netip.Prefix, 0, len(in.Body.Routes))
-
-		for _, r := range in.Body.Routes {
-			p := netip.MustParsePrefix(r) // checked in fieldErrors
-			if tsaddr.IsExitRoute(p) {
-				routes = append(routes, tsaddr.AllIPv4(), tsaddr.AllIPv6())
-			} else {
-				routes = append(routes, p)
-			}
-		}
-
-		slices.SortFunc(routes, netip.Prefix.Compare)
-		routes = slices.Compact(routes)
+		routes := approvedRoutes(in.Body.Routes)
 
 		id, rev, err := b.nodeWrite(in.ID, in.IfMatch)
 		if err != nil {

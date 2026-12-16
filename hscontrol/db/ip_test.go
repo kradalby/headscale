@@ -726,3 +726,54 @@ func TestIPAllocatorNextReleasesIPv4WhenIPv6Fails(t *testing.T) {
 		})
 	}
 }
+
+func TestIPAllocatorReserve(t *testing.T) {
+	alloc, err := NewIPAllocator(
+		nil,
+		mpp("100.64.0.0/10"),
+		mpp("fd7a:115c:a1e0::/48"),
+		types.IPAllocationStrategySequential,
+	)
+	require.NoError(t, err)
+
+	taken, _, err := alloc.Next()
+	require.NoError(t, err)
+
+	tests := []struct {
+		ip   netip.Addr
+		want error
+	}{
+		{na("100.64.0.9"), nil},
+		{na("fd7a:115c:a1e0::9"), nil},
+		{*taken, ErrIPInUse},
+		{na("100.64.0.0"), ErrIPInUse},
+		{na("10.0.0.1"), ErrIPOutsidePrefixes},
+		{na("fd00::1"), ErrIPOutsidePrefixes},
+		{tsaddr.TailscaleServiceIP(), ErrIPReserved},
+		{na("100.115.92.1"), ErrIPReserved},
+		{tsaddr.TailscaleViaRange().Addr().Next(), ErrIPReserved},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.ip.String(), func(t *testing.T) {
+			require.ErrorIs(t, alloc.Check(tt.ip), tt.want)
+		})
+	}
+
+	// One address refused reserves none.
+	err = alloc.Reserve([]netip.Addr{na("100.64.0.9"), *taken})
+	require.ErrorIs(t, err, ErrIPInUse)
+	require.False(t, alloc.InUseForTesting(na("100.64.0.9")))
+
+	require.NoError(
+		t,
+		alloc.Reserve([]netip.Addr{na("100.64.0.2"), na("fd7a:115c:a1e0::2")}),
+	)
+	require.True(t, alloc.InUseForTesting(na("100.64.0.2")))
+
+	// The sequential walk passes over what was reserved.
+	next, next6, err := alloc.Next()
+	require.NoError(t, err)
+	require.Equal(t, na("100.64.0.3"), *next)
+	require.Equal(t, na("fd7a:115c:a1e0::3"), *next6)
+}

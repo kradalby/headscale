@@ -76,6 +76,16 @@ func CheckLocalUserTexts(tx *gorm.DB, id types.UserID, name, email string) error
 		return err
 	}
 
+	return CheckUserTexts(users, id, name, email)
+}
+
+// CheckUserTexts is [CheckLocalUserTexts] against users, for a caller that
+// checks several users against one read.
+func CheckUserTexts(users []types.User, id types.UserID, name, email string) error {
+	if name == "" && email == "" {
+		return nil
+	}
+
 	for _, field := range []struct {
 		text string
 		err  error

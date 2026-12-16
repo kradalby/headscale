@@ -1,0 +1,373 @@
+package apiv0
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+)
+
+const importPolicy = `{
+	"tagOwners": {"tag:server": ["alice@"]},
+	"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+}`
+
+// importBody is a body that imports alice with a laptop and a tagged
+// server; change edits it before it is sent.
+func importBody(t *testing.T, change func(body map[string]any)) string {
+	t.Helper()
+
+	node := func(name string, n int) map[string]any {
+		return map[string]any{
+			"machineKey":        key.NewMachine().Public().String(),
+			"nodeKey":           key.NewNode().Public().String(),
+			"name":              name,
+			"hostname":          name,
+			"ipv4":              "100.64.0." + strconv.Itoa(n),
+			"ipv6":              "fd7a:115c:a1e0::" + strconv.Itoa(n),
+			"user":              "alice",
+			"tags":              []string{},
+			"approvedRoutes":    []string{},
+			"keyExpiryDisabled": false,
+			"created":           "2024-01-02T03:04:05Z",
+			"approved":          true,
+		}
+	}
+
+	server := node("server", 2)
+	server["user"] = ""
+	server["tags"] = []string{"tag:server"}
+	server["approvedRoutes"] = []string{"0.0.0.0/0"}
+
+	body := map[string]any{
+		"users": []map[string]any{{
+			"name":          "alice",
+			"displayName":   "Alice",
+			"email":         "alice@example.com",
+			"profilePicUrl": "",
+		}},
+		"policy": importPolicy,
+		"nodes": []map[string]any{
+			node("laptop", 1),
+			server,
+		},
+	}
+
+	if change != nil {
+		change(body)
+	}
+
+	b, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	return string(b)
+}
+
+func nodeOf(body map[string]any, i int) map[string]any {
+	nodes, _ := body["nodes"].([]map[string]any)
+
+	return nodes[i]
+}
+
+func decodeImport(t *testing.T, code int, raw []byte) ImportResult {
+	t.Helper()
+
+	require.Equal(t, http.StatusOK, code, string(raw))
+
+	var res ImportResult
+	require.NoError(t, json.Unmarshal(raw, &res))
+
+	return res
+}
+
+func TestImportTailnet(t *testing.T) {
+	b, api, auth := policyAPI(t)
+	body := importBody(t, nil)
+
+	rec := postJSON(api, Prefix+"/import?dryRun=true", auth, body)
+	require.Equal(
+		t,
+		ImportResult{
+			DryRun:    true,
+			Users:     []ImportedUser{{Name: "alice", Created: true}},
+			PolicySet: true,
+			Nodes:     []NodeReference{{Name: "laptop"}, {Name: "server"}},
+		},
+		decodeImport(t, rec.Code, rec.Body.Bytes()),
+	)
+	require.Zero(t, b.State.ListNodes().Len(), "a dry run writes nothing")
+
+	rec = postJSON(api, Prefix+"/import", auth, body)
+	res := decodeImport(t, rec.Code, rec.Body.Bytes())
+	require.False(t, res.DryRun)
+	require.True(t, res.PolicySet)
+	require.True(t, res.Users[0].Created)
+	require.NotEmpty(t, res.Users[0].ID)
+
+	rec = api.Get(Prefix+"/nodes/"+res.Nodes[1].ID, auth)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var server Node
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &server))
+	require.Equal(t, "server", server.Name)
+	require.Equal(t, []string{"100.64.0.2", "fd7a:115c:a1e0::2"}, server.Addresses)
+	require.Equal(t, []string{"tag:server"}, server.Owner.Tags)
+	require.Equal(t, []string{"0.0.0.0/0", "::/0"}, server.EnabledRoutes)
+}
+
+func TestImportTailnetFieldErrors(t *testing.T) {
+	_, api, auth := policyAPI(t)
+
+	tests := []struct {
+		name   string
+		change func(body map[string]any)
+		want   []FieldError
+	}{
+		{
+			name: "keys",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["machineKey"] = "mkey:00"
+				nodeOf(body, 1)["nodeKey"] = key.NodePublic{}.String()
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].machineKey",
+					Message:  "is not a machine key, mkey: and 64 hex digits, that is not zero",
+				},
+				{
+					Location: "body.nodes[1].nodeKey",
+					Message:  "is not a node key, nodekey: and 64 hex digits, that is not zero",
+				},
+			},
+		},
+		{
+			name: "addresses",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["ipv4"] = "100.64.0.300"
+				nodeOf(body, 1)["ipv4"], nodeOf(body, 1)["ipv6"] = "", ""
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].ipv4",
+					Message:  "is not an IPv4 address",
+				},
+				{
+					Location: "body.nodes[1].ipv4",
+					Message:  "is empty, and so is ipv6; a node needs an address",
+				},
+			},
+		},
+		{
+			name: "owner",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["user"] = "Alice"
+				nodeOf(body, 1)["user"] = "alice"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].user",
+					Message:  "names no user of users",
+				},
+				{
+					Location: "body.nodes[1].user",
+					Message:  "is set with tags, or neither is; a node is owned by one user or by tags",
+				},
+			},
+		},
+		{
+			name: "held twice",
+			change: func(body map[string]any) {
+				nodeOf(body, 1)["machineKey"] = nodeOf(body, 0)["machineKey"]
+				nodeOf(body, 1)["name"] = "laptop"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[1].machineKey",
+					Message:  "is also nodes[0].machineKey",
+				},
+				{
+					Location: "body.nodes[1].name",
+					Message:  "is also nodes[0].name",
+				},
+			},
+		},
+		{
+			name: "name, tag and route",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["name"] = "Laptop"
+				nodeOf(body, 1)["tags"] = []string{"server"}
+				nodeOf(body, 1)["approvedRoutes"] = []string{"10.0.0.1/24"}
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].name",
+					Message:  "has a capital letter; a name is lower case",
+				},
+				{
+					Location: "body.nodes[1].tags[0]",
+					Message:  "is not a tag, tag: and a name",
+				},
+				{
+					Location: "body.nodes[1].approvedRoutes[0]",
+					Message:  "is not an IP prefix with no host bits",
+				},
+			},
+		},
+		{
+			name: "users",
+			change: func(body map[string]any) {
+				body["users"] = []map[string]any{
+					{
+						"name":          "alice",
+						"displayName":   "",
+						"email":         "nope",
+						"profilePicUrl": "",
+					},
+					{
+						"name":          "ALICE",
+						"displayName":   "",
+						"email":         "",
+						"profilePicUrl": "ftp://x",
+					},
+				}
+			},
+			want: []FieldError{
+				{
+					Location: "body.users[0].email",
+					Message:  "is not one email address",
+				},
+				{
+					Location: "body.users[1].profilePicUrl",
+					Message:  "is not an absolute http or https URL with a host and no user info",
+				},
+				{
+					Location: "body.users[1].name",
+					Message:  "is also the name of users[0]",
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := postJSON(api, Prefix+"/import", auth, importBody(t, tt.change))
+			p := decodeProblem(t, rec, CodeInvalidField)
+
+			if diff := cmp.Diff(tt.want, p.Errors); diff != "" {
+				t.Errorf("errors (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestImportTailnetRefused(t *testing.T) {
+	b, api, auth := policyAPI(t)
+
+	bob, _, err := b.State.CreateLocalUser(types.User{Name: "bob"})
+	require.NoError(t, err)
+
+	pak, err := b.State.CreatePreAuthKey(bob.TypedID(), false, false, nil, nil)
+	require.NoError(t, err)
+
+	held, _, err := b.State.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "laptop"},
+		},
+		key.NewMachine().Public(),
+	)
+	require.NoError(t, err)
+
+	// The laptop sits at the addresses bob's laptop took first.
+	body := importBody(t, func(body map[string]any) {
+		nodeOf(body, 1)["tags"] = []string{"tag:nope"}
+	})
+
+	for _, query := range []string{"?dryRun=true", ""} {
+		rec := postJSON(api, Prefix+"/import"+query, auth, body)
+		p := decodeProblem(t, rec, CodeImportRefused)
+
+		holder := map[string]any{
+			"kind": "node",
+			"id":   strconv.FormatUint(held.ID().Uint64(), 10),
+			"name": "laptop",
+		}
+		require.Equal(
+			t,
+			[]any{
+				map[string]any{
+					"location": "body.nodes[0].ipv4",
+					"reason":   "addressInUse",
+					"holder":   holder,
+				},
+				map[string]any{
+					"location": "body.nodes[0].ipv6",
+					"reason":   "addressInUse",
+					"holder":   holder,
+				},
+				map[string]any{
+					"location": "body.nodes[0].name",
+					"reason":   "nameTaken",
+					"holder":   holder,
+				},
+				map[string]any{
+					"location": "body.nodes[1].tags[0]",
+					"reason":   "tagNotInPolicy",
+					"holder":   nil,
+				},
+			},
+			p.Details["refusals"],
+		)
+	}
+
+	users, err := b.State.ListAllUsers()
+	require.NoError(t, err)
+	require.Len(t, users, 1, "alice was not created")
+}
+
+func TestImportTailnetPolicyProblems(t *testing.T) {
+	t.Run("invalid", func(t *testing.T) {
+		_, api, auth := policyAPI(t)
+
+		rec := postJSON(
+			api,
+			Prefix+"/import",
+			auth,
+			importBody(t, func(body map[string]any) {
+				body["policy"] = `{"acls": [`
+			}),
+		)
+		p := decodeProblem(t, rec, CodePolicyInvalid)
+		require.NotEmpty(t, p.Details["policyErrors"])
+	})
+
+	t.Run("file mode", func(t *testing.T) {
+		_, api, auth := policyAPI(t, func(cfg *types.Config) {
+			cfg.Policy = types.PolicyConfig{Mode: types.PolicyModeFile}
+		})
+
+		rec := postJSON(api, Prefix+"/import?dryRun=true", auth, importBody(t, nil))
+		p := decodeProblem(t, rec, CodePolicyReadOnly)
+		require.Empty(t, p.Details["path"])
+
+		// Without the policy the import goes through; the tag then needs a
+		// policy that names it, which file mode has none of here.
+		rec = postJSON(
+			api,
+			Prefix+"/import?dryRun=true",
+			auth,
+			importBody(t, func(body map[string]any) {
+				delete(body, "policy")
+			}),
+		)
+		p = decodeProblem(t, rec, CodeImportRefused)
+		require.Len(t, p.Details["refusals"], 1)
+	})
+}

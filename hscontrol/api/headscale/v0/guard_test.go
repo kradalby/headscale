@@ -767,6 +767,7 @@ var scopes002 = map[string]string{
 	"setUserProviderId":   "users",
 	"reloadPolicy":        "policy_file",
 	"getConfig":           "all",
+	"importTailnet":       "all",
 }
 
 func TestScopesAre002s(t *testing.T) {
