@@ -9,6 +9,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
+	"tailscale.com/tailcfg"
 )
 
 // maxDstPorts counts a destination alias as one prefix, but the compile
@@ -121,12 +122,40 @@ func TestSelfDstPortsStopsOverBudget(t *testing.T) {
 
 // compiledDstPortsOf counts pm's address compile. The graph builds
 // autogroup:self rules per node as they are read, so they are built here
-// for every user, as main's compile does.
+// for every user, as main's compile does. Via rules are counted from what
+// each router is served, not from the estimate under test.
 func compiledDstPortsOf(pm *PolicyManager) int64 {
 	grants := pm.addresses().compiledGrants
 	precomputeSelfRules(grants, pm.userNodeIdx)
 
-	return compiledDstPorts(grants, pm.nodes)
+	var n int64
+
+	count := func(rules []tailcfg.FilterRule) {
+		for _, r := range rules {
+			n += int64(len(r.DstPorts))
+			for _, c := range r.CapGrant {
+				n += int64(len(c.Dsts))
+			}
+		}
+	}
+
+	for i, g := range grants {
+		count(g.rules)
+
+		if g.via != nil {
+			for _, node := range pm.nodes.All() {
+				count(pm.grantRulesFor(i, node))
+			}
+		}
+
+		if g.self != nil {
+			for _, kr := range g.self.byUser {
+				count(kr.rules)
+			}
+		}
+	}
+
+	return n
 }
 
 // TestRapidPolicyWritesHoldResolvedDstLimit: a policy write whose
@@ -167,7 +196,10 @@ func TestRapidPolicyWritesHoldResolvedDstLimit(t *testing.T) {
 
 		over := entries > 0 && rapid.Bool().Draw(t, "over")
 		if over {
-			maxResolvedDstPorts = rapid.Int64Range(0, entries-1).Draw(t, "limit")
+			// One under is the edge: an estimate short by any rule's
+			// entries is accepted there.
+			maxResolvedDstPorts = rapid.OneOf(rapid.Just(entries-1), rapid.Int64Range(0, entries-1)).
+				Draw(t, "limit")
 		} else {
 			maxResolvedDstPorts = entries
 		}
