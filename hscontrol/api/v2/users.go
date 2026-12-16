@@ -166,9 +166,9 @@ func lookupUser(b Backend, rawID string) (types.UserView, error) {
 }
 
 // matchesMember reports whether an optional type/role filter selects Headscale's
-// only user kind. An empty value means "no filter".
+// only user kind. An empty value and Tailscale's "all" mean "no filter".
 func matchesMember(filter string) bool {
-	return filter == "" || filter == userTypeMember
+	return filter == "" || filter == "all" || filter == userTypeMember
 }
 
 // userFromView maps a Headscale user onto the Tailscale User through the
