@@ -1,0 +1,195 @@
+# Property-based testing on graph
+
+Goal: one generic simulation of headscale that runs for a long time and
+tries to break the system. It is built from reusable generators and
+oracles: real-world inputs, real-world expectations. Each bug, from any
+source, widens it, so a long soak finds bugs nobody anticipated.
+
+## Rules
+
+- **P1 Generic.** A generator draws from the whole domain: users, nodes,
+  policies, edits, time, sessions, restarts, failures, interleavings. Reach
+  comes from exploring the state space, never from a branch that steers
+  toward one bug.
+- **P2 No cheats.** Forbidden: `if` paths, nudges, weights or scripts named
+  after a bug; fixed phase scripts; widened tolerances; exemptions that skip
+  a case the contract covers. A property shaped around one bug is a unit
+  test.
+- **P3 Contract oracles.** Expectations come from documented behaviour:
+  `DECISIONS.md`, `docs/`, and SaaS captures (`hscontrol/types/testcapture`,
+  `hscontrol/policy/v2/testdata/*_results`, `hscontrol/testdata/tailscale_api`).
+  Never from the code under test. No documented rule means a decision is
+  missing: record it first.
+- **P4 Shared, by default.** Generators live in `policymodel`. Oracles are
+  registered by the test constructors in `statemodel`, `state`, `mapper`
+  and `servertest`: audit, valid domain, served vs from-scratch, ledger.
+  A new property inherits all of them without opting in.
+- **P5 Captures are tests.** A SaaS behaviour becomes a capture, then a
+  rule in the reference model the generators are judged against.
+
+## Every bug
+
+Applies to bugs found by review, users, CI, soak, a capture or a rebase.
+
+1. Reproduce it with a unit test, or a SaaS capture where SaaS defines the
+   behaviour. It fails before the fix.
+2. Ask which generic property should have caught it, and why it did not:
+   reach (never generated), observation (not judged), or oracle (judged
+   wrongly).
+3. Widen generators or oracles under P1–P3 until an existing end-to-end
+   property fails on the pre-fix commit **without hints**. Record the
+   command, seed and number of checks.
+4. Fix the cause. Both the unit test and the property pass.
+5. Commit in this order: the widened generator or oracle, then the failing
+   test, then the fix. Keep the unit test as a pinned seed.
+6. Main has the bug too: upstream first (`REBASE.md`).
+
+A bug the property cannot reach yet is listed under **Gaps**, with the
+missing generator or oracle.
+
+## Planted bugs
+
+The reverse check. It runs on each quiet soak, and before a new property or
+oracle lands.
+
+1. Plant one plausible fault in a scratch worktree: a dropped write, a
+   swapped order, a clock read, a skipped wake, an off-by-one, a missing
+   lock, a wrong status code.
+2. Predict which test should fail, and why.
+3. Run the unit tests and the properties at normal budget.
+4. If the fault survives: classify it as reach, observation or oracle.
+   Widen under P1–P3 until the predicted property fails, then discard the
+   fault. If the fault does not change the contract, it is no bug: note why.
+5. Record the fault, the result and the fix of the gap under **Gaps**.
+
+`/pbt-explorer` drives long soaks and planted bugs.
+
+## Rebase
+
+Each `main` commit that fixes a bug with a test:
+
+1. Before porting, run its test on graph. It goes red, or graph shows it
+   never had the bug.
+2. Run the properties on the same pre-port tree. They go red too, or the
+   bug goes through **Every bug** steps 2–3 before the port lands.
+3. Port. Both go green.
+
+## Hygiene
+
+- Properties are named `TestRapid*`, and nothing else is. Heavy slots are
+  named in `tools/pbt-soak.sh` in the same change.
+- A deleted test first moves its checks into a shared oracle.
+- A new draw moves every fixed seed. Run the shrink tests without `-race`:
+  they skip under it.
+- Concurrency is driven by a deterministic scheduler, not by sleeps. A
+  wall-clock oracle is no oracle.
+- State the PR and soak cost of each change.
+
+## Replay a soak failure
+
+- Replay the failing check's seed, the `(or -rapid.seed=N)` of rapid's
+  report, with `-rapid.checks=1`. The run's base seed (`ran:`) replays its
+  first check, not the failing one.
+- "flaky test, can not reproduce a failure" is rapid's verdict on its
+  shrink, not on the bug: the yield scheduler's draws follow which
+  goroutines reach a point, so the failfile's bitstream overruns. The
+  check's seed still builds the case, and may fail on every run.
+- rapid replays every `testdata/rapid/<Test>/*.fail` before it generates.
+  Delete that directory between native replays, or every seed reruns the
+  last failure.
+- Seeds that pass natively go to Rewind (`nix/rewind/README.md`). The
+  `server` suite skips `TestRapid*`, so name the package:
+
+  ```sh
+  rewind test --schedules 100 -run '^TestRapidX$' ./hscontrol/servertest \
+      -rapid.checks=1 -rapid.seed=N
+  ```
+
+  A failing schedule leaves `failure.rwd`, which `rewind debug` replays
+  identically; `rewind cat RUN STEP FILE` reads the guest's database as it
+  was at any step.
+
+- Leave `GOMAXPROCS` unset under Rewind. Set above the guest's cores, a
+  case of seconds ran for many minutes: Go's spinning threads keep the CPU
+  without moving the VM's clock.
+- A recording holds the binary it ran, so the fix cannot replay it. Red to
+  green is the failing schedule recorded before the fix and the same seed
+  passing every schedule after.
+
+## Gaps
+
+One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
+
+- missing lock (GC without ownersMu survives every property) | the witness sees order, not absence; no level interleaves the GC with a user delete or tag write | GC and tag writes in the DB level
+- network I/O under the graph lock or a leaf lock | the witness hooks database statements only | hook the HTTP clients
+- witness unjudged in db, graph, api, cli test binaries | `RunAudited` lives in state, which db and graph cannot import | a judge in lockorder
+- inactivity timeout counts from session end; docs say offline, grace later; base too | collector oracle bounds from session end | decision
+- collector armed at half the timeout on session end survives a deep run | reach: an ephemeral node left sessionless before a pass is rare | weight lifecycle draws
+- collector that never deletes survives | closed: `mustCollect` fails a sessionless ephemeral node stored past its last arm (session end, stream, register exchange, restart) plus grace and timeout | done
+- plant: collector deletes a node made permanent (IsEphemeral rechecks dropped) | closed: a login may leave before its first poll; short-clock cases weigh ephemeral joins and ownership steps; caught in 5 of 5 seeds by 457 checks | done
+- plant c10: a re-arm keeps the earlier deadline | reach: a timer armed under a live session (the flap's old session ending) then re-armed by the end for good was rare; the end step now flaps first, short-clock cases weigh it up; caught in 5 of 5 seeds by 105 checks | done
+- found: a front-door race restored nodes the collector took during its quiet (its orders were drawn before) | observation: stored judge after the race | fixed (keepCollected)
+- found: a login on a tagged node whose device holds the login user's own node took the tagged node in the model; the server gives the user its own node (docs: a node per user per device) | oracle (harness) | fixed (`claims`)
+- found: a burst moved a primary off a router and the router back unseen (expired, then renewed), so the model failed back | observation: the burst read the election history at its end only | fixed (elect after each burst edit)
+- restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
+- plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
+- OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
+- restart showed an offline peer's last contact, not its disconnect time (OfflineSince unpersisted) | closed: every offline row write, re-register included, stores what peers render (`nodeRow`); front-door restart + ledger, long cases | done
+- relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
+- outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle
+- expire-now and a login in one clock tick keep the expiring key | the instant is unexpired (strictly after) | decision
+- `generate config --running` not driven | the property reads v0 `/config`, which the CLI prints as sent | CLI against the socket in the config property
+- config: one key's value is often missed at the PR budget (the `extra_records_path` bite needs soak depth) | reach: keys drawn uniformly over all leaves | sections or swarm weights per case
+- config: no runtime move but the records watcher; nameserver URLs with credentials and provider literals not drawn | reach | DERP, policy and user writes beside the reads; credentials in every URL-like leaf
+- planted: served copy dropping an explicit empty list (plainFields' clearable case) survives 1000 checks | no bug: the loader never makes a nil list, from file or environment; TestRoundTrip holds Go-built configs | none
+- audit not drawn per case | `HEADSCALE_DEBUG_POLICY_AUDIT` is process-wide, and off it judges nothing | decision: keep it on wherever the soak runs
+- options drawn per case at the world (matches scratch) and the front door only | route, hub and delivery pin modes as subtests with per-mode floors; primaries, durable and HA pin theirs | per-mode floors through `Floor`, then `DrawOptions`
+- one user-name pool with no `apiCreates` filter | levels do not judge refusals | WP8
+- planted: tie on `SessionStart` broken by the highest ID survives every property (unit tests catch it) | the route property ties starts in its bubble but judges no election; delivery judges elections on the wall clock, where starts never tie | delivery in a `ClockCase` with the clock alphabet
+- planted: via order forgetting its incumbent survives | no bug: the via election ignores the incumbent (session ordering is a fixed preference) | none
+- mapper floors (`requireAlone`, delivery's) are budget-gated counts, not rates | no rate to hold a binomial floor to | rates from deep runs, then `Floor`
+- planted: `SameRender` ignoring the applied expiry survives the route property at 1000 checks and the front door (`TestSameRender*` catches it) | reach: a sweep applying an offline node's due key while a session holds the node is rare | lean deadlines toward nodes sessions read
+- clock in hub and delivery properties | they draw `Scenarios` on the wall clock | `ClockCase` + `ClockScenarios`, as the route property
+- front-door weather and the ephemeral clock step skip nodes with a deadline | a key expiring mid-step asks the client to log in again, which the steps do not model | model the re-auth answer, then drop the filter
+- front door: a key expiry's value unjudged, presence only | a client renewing its expired key moves it | model the renewal
+- DB level: one backend | SQLite only; PostgreSQL (postgrestest) is real TCP, no crash copy | draw it outside the bubble
+- DB level: no sessions or clock | a crash with a key due or a session live never happens | sessions and deadlines in its alphabet
+- DB level: refusals unjudged | a refused write must change nothing, not be the right refusal | refusal oracle, WP8
+- planted: no `userUpdateMu` in `writeUser` survives 1000 checks | reach: a user write's refresh must fail after its commit while a contending delete commits in between; per-op faults and `policymodel.Contending` reach each part, rarely all | open
+- contention drawn by the DB level only | `policymodel.Contending` is in no other level's alphabet | draw it where a level judges what each write answered
+- Go 1.27.4 throws in `Schedule.idle`'s `runtime.Stack(all)` (`tracebackHexdump`), seen in DB-level runs | the crash kills the process, so no seed | reproduce; report to Go
+- torn v1/v2 list (C2#11), main too | readers judge ids and expiry, not routes; no racer fails a route over | port juanfont/headscale#3829 by rebase, then routes in the read projection
+- policy stored before install, read through GET | no policy write races a reader | policy writes among the racers
+- reads outside races | weather and stream steps read nothing | reads in every scheduled step
+- request perturbation (If-Match, invalid bodies, scopes), per-version precedence | not drawn | precedence table from `DECISIONS.md`
+- `apiCreates` narrowing in `Steps` (4268e4390) | the front door's identity step sends refused names; `Steps` levels never do | refused edits apply as no-ops, levels judge the refusal
+- stale replay is logout only | map request, register, SetDNS from an old persist not drawn | more stale racers
+- v2 500 on a delete mid-write (main only) | the front door does not run on main | overlay
+- planted: `LogoutNode` without its node-key check survives 1000 front-door checks (unit tests catch it) | reach: a stale logout × key login pair whose lookup lands before the login is rare | weight races by pairs, not shapes; deeper steps in the soak
+- planted: v1 expire answering 2xx for a node gone survives | a race cannot tell it from the order where the expiry ran first | an expiry after a delete outside races
+- P01 Disconnect clears Unhealthy when 2->1 sessions | reach: HA property never has the prober mark a new session unhealthy (two cycles on one epoch) while the old session waits out its reconnect grace | HA prober under the yield scheduler with patient session ends
+- front-door election history (`fd.elect`) misses commits inside `quiet()`: timer-driven grace ends and session ends, collector passes | observation: elect reads after each edit and step and before each sweep, so a primary a commit inside the quiet moves and moves back is never seen | an election hook on every commit (the world's commit callback feeding `fd.elect`)
+- planted: a check rule without checkPeriod resolving to 0, not 12h, survived the front door | observation: nothing read `SSHCheckParams` | closed: `TestRapidSSHFollowsReference` holds it to `Ref.SSH`
+- SSH check period judged at the policy level only | observation | closed: `statemodel.Stored` holds `State.SSHCheckParams` to `Ref.SSH`; the front door's ssh step holds the callback to it (approved inside the period, held after; the bubble waits out periods up to a minute, which a check rule the ssh step writes mostly draws)
+- `Held.ssh` took groups, members, `*` and localpart as possible only (planted localpart-any-domain survived the deep levels) | oracle | closed: `Held.ssh` judges through `Ref.SSH`
+- SSH approvals across steps unjudged | oracle | closed: the front door models approvals (`frontdoor_ssh_test.go`): kept over an unchanged policy and inside the period; dropped on a changed policy, a write that expires the source, an owner change, deletion and restart; a recheck draws a wait, a restart, the source's owner moving to another user still checked, or its expiry and renewal before it, and a later step polls an earlier approval again
+- SSH approval lifetimes the docs leave open (main and graph agree on each) | decision | for the user: any changed policy clears every approval, not only a change to the rule granting it; a write that leaves the source expired clears its approvals, but a key that lapses by its deadline only holds them while expired, and a renewal brings them back; an admin's expiry at the instant of the write counts only once the clock moves past it (`IsExpiredAt` is strict), so it clears nothing; an approval made while its source was expired stands once the source is renewed; an owner change and back revives an approval; a rejected later check leaves the approval standing
+- numeric e-mail local parts not drawn; production skips them for localpart, the reference says nothing | reach, decision: a numeric login is a UID | decision, then a numeric e-mail in `userEmails`
+- malformed checkPeriod (`abc`) refusal not drawn | reach: its error is `time`'s, no sentinel | sentinel, then a defect
+- plant: render ignoring an OS-only hostinfo change | closed: session host writes move hostname, OS, OS version, services and SSH keys alone or together (`policymodel.HostMoves`); Sessions catches it in 3 of 5 seeds within 1000 checks | an OS-only move is one host write in about fifteen
+- plant: routes compared by count | closed: an announce may replace announced routes in one report (`Announce.Withdrawn`); Sessions catches it in 5 of 5 seeds within 1000 checks | done
+- plant: profile equality ignoring DisplayName | closed: users are created with display names and change them (`SetDisplayName`); `Stored` and the DB level read them; Sessions catches it in 5 of 5 seeds within 100 checks | done
+- `TestRapidServedFiltersFollowReference` judged address form only, so never reached `ruleForm` | closed: it draws the source mode per case and judges capability form through the rendered netmap; plant 01 (GRE as a capability protocol) fails it in 5 of 5 seeds | done
+- plant: a hostname report overwriting an admin-set name | closed: the Sessions and Delivery level holds an admin's rename through later writes (`statemodel.AdminNameDiff`, CHANGELOG "A node name follows a new hostname at login, unless an administrator set the name"); Sessions catches it in 5 of 5 seeds within 1000 checks | the front door's v2 rename not held yet
+- admin name equal to the hostname-derived label, and a hostname report outside a login | decision: production (main too) follows the hostname whenever the name looks derived, and on map requests as well as logins; the CHANGELOG names logins only | for the user
+- planted: CLI default page size above v0's largest, or 0, survived every CLI property | reach: each set a page size | fixed: `drawPageSize` draws the CLI's own a tenth of the time; the collection, workflow and transfer properties still pin 1 to cross pages
+- device approval (main) not drawn | closed: the generator draws waiting devices and approve/deny edits; `Ref` drops them; a held `device` judge holds a waiting client to no peers, filter, SSH, DNS or primary routes; the front door draws `node.device_approval` per case, turns it at restarts, joins by the documented admission (by-hand registration approves, keys and OIDC wait), writes decisions through v0 and v2, and logs other users in on a known machine; batch-12 plants 02, 04, 08, 09, 10 caught in 5 of 5 seeds | plant 03 (`RoutesForPeer` gate) unobservable: a waiting device is never a peer nor has one, so the mapper never asks
+- what a waiting device is to the policy (main and graph differ, docs silent) | decision: main compiles it into every selector (approved nodes' filters and SSH principals name its addresses, its own nodeAttrs apply); graph leaves it out of the compile until approved. Judges are neutral (`TODO(kradalby): approval/pending-in-rules`, `approval/pending-self-attrs`) | for the user
+- found: a waiting device's announced routes met no auto-approver, nor did its approval, so they waited for its next report; main approves them | closed: decided as Tailscale (KB 1337: auto-approvers apply at advertisement; KB 1099: approval works at once, and the client sends nothing on it); `autoApprove` approves for a waiting device, `Stored` holds the record, `Ref` still serves nothing of it; plant (graph's old `NodeCanApproveRoute`) caught in 5 of 5 seeds by 66 checks (Sessions) and 26 (front door) | done
+- pre-approved keys not drawn | v1 key create has no `preapproved`; v0 has | front door keys through v0
+- plant: API rate limit keyed per connection (ip:port) | closed: `TestRapidAPIRateLimitPerClient` draws trusted proxies, peers, ports and proxy headers and holds 429s to one limit per client (IPv6 /64); caught in 5 of 5 seeds within 5 checks | done
+- plant: X-Real-IP read when X-Forwarded-For names no client | closed: the same property sends X-Real-IP and True-Client-IP, which the docs say are never read; caught in 5 of 5 seeds within 53 checks | done
+- plant: a refused policy check keeping its slot hung the file-reload history | closed: Sessions writes a refused policy before a policy write and holds the next check to answer, not busy; caught in 5 of 5 seeds within 1 check | done
+- plant: ACLs left out of the resolved destination limit | closed: `TestRapidPolicyWritesHoldResolvedDstLimit` lowers the limit below the compile's entries and holds the write refused; caught in 5 of 5 seeds within 4 checks | done
+- plant: the resolved destination limit counting rules whose sources resolve to no node, or via grants as plain rules | closed: `TestRapidPolicyWritesHoldResolvedDstLimit` is two-sided, a write at exactly the compile's entries accepted; the old counting, either half alone, caught in 5 of 5 seeds within 12 checks | done
+- plant: the losing one of two concurrent deletes answering ok | no gap: the front door's deletion × deletion race catches it in 5 of 5 seeds within 686 checks | none

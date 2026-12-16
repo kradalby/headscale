@@ -3,6 +3,7 @@ package apiv2
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -14,7 +15,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
 )
@@ -163,9 +163,12 @@ type (
 		DeviceID string `doc:"Device id (the decimal node id)." path:"id"`
 	}
 	listDevicesInput struct {
-		Tailnet string `doc:"Tailnet; must be \"-\"." path:"tailnet"`
-		Fields  string `query:"fields"`
+		Tailnet    string `doc:"Tailnet; must be \"-\"." path:"tailnet"`
+		Fields     string `query:"fields"`
+		Authorized string `enum:"true,false"             query:"authorized"`
 	}
+	// nullOutput is the JSON null Tailscale answers a write with.
+	nullOutput         struct{ Body json.RawMessage }
 	setAuthorizedInput struct {
 		DeviceID string `path:"id"`
 		Body     setAuthorizedRequest
@@ -202,6 +205,12 @@ type (
 
 	deviceUpdateStatusOutput struct{ Body DeviceUpdateStatus }
 )
+
+// matchesAuthorized applies the authorized filter of a device list; ""
+// matches every device.
+func matchesAuthorized(filter string, node types.NodeView) bool {
+	return filter == "" || filter == strconv.FormatBool(node.Approved())
+}
 
 func registerDevices(api huma.API, b Backend) {
 	deviceTags := []string{"Devices", "Tailscale compat"}
@@ -261,6 +270,10 @@ func registerDevices(api huma.API, b Backend) {
 		out.Body.Devices = make([]Device, 0, nodes.Len())
 
 		for _, node := range nodes.All() {
+			if !matchesAuthorized(in.Authorized, node) {
+				continue
+			}
+
 			out.Body.Devices = append(out.Body.Devices, deviceFromView(node, allFields, b.Cfg.DNSConfig.BaseDomain))
 		}
 
@@ -282,19 +295,7 @@ func registerDevices(api huma.API, b Backend) {
 		DefaultStatus: http.StatusOK,
 		Errors:        []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, scope.DevicesCore), func(ctx context.Context, in *deviceByIDInput) (*emptyOutput, error) {
-		node, err := lookupNode(b, in.DeviceID)
-		if err != nil {
-			return nil, err
-		}
-
-		changes, err := b.State.DeleteNode(node)
-		b.Change(changes...)
-
-		if err != nil {
-			return nil, mapError("deleting device", err)
-		}
-
-		return &emptyOutput{}, nil
+		return deleteDevice(b, in.DeviceID)
 	})
 
 	huma.Register(api, requireScope(huma.Operation{
@@ -307,22 +308,18 @@ func registerDevices(api huma.API, b Backend) {
 		DefaultStatus: http.StatusOK,
 		MaxBodyBytes:  maxBodyBytes,
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, scope.DevicesCore), func(ctx context.Context, in *setAuthorizedInput) (*emptyOutput, error) {
-		_, err := lookupNode(b, in.DeviceID)
+	}, scope.DevicesCore), func(_ context.Context, in *setAuthorizedInput) (*nullOutput, error) {
+		node, err := lookupNode(b, in.DeviceID)
 		if err != nil {
 			return nil, err
 		}
 
-		// Headscale nodes are authorized the moment they register; there is no
-		// de-authorize state. Accept authorized=true as a no-op; reject false so
-		// callers are not misled into thinking the device is fenced off.
-		if !in.Body.Authorized {
-			return nil, huma.Error400BadRequest(
-				"Headscale does not support de-authorizing a device; delete or expire it instead",
-			)
+		_, err = b.State.SetNodeApproval(node.ID(), "", in.Body.Authorized)
+		if err != nil {
+			return nil, mapError("setting device authorization", err)
 		}
 
-		return &emptyOutput{}, nil
+		return &nullOutput{Body: json.RawMessage("null")}, nil
 	})
 
 	huma.Register(api, requireScope(huma.Operation{
@@ -341,9 +338,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.RenameNode(node.ID(), in.Body.Name)
-		b.Change(nodeChange)
-
+		_, err = b.State.RenameNode(node.ID(), in.Body.Name)
 		if err != nil {
 			return nil, mapError("renaming device", err)
 		}
@@ -397,10 +392,10 @@ func registerDevices(api huma.API, b Backend) {
 		// refusal to the caller, as v0 does.
 		var refused error
 
-		write := func() (change.Change, error) {
+		write := func() error {
 			refused = nil
 
-			_, c, err := b.State.SetNodeTagsIf(node.ID(), in.Body.Tags, func(pol state.TagPolicy) (string, error) {
+			_, err := b.State.SetNodeTagsIf(node.ID(), in.Body.Tags, func(pol state.TagPolicy) (string, error) {
 				tokenTags, isOAuth := principalTags(ctx)
 				if !isOAuth {
 					return "", nil
@@ -421,13 +416,11 @@ func registerDevices(api huma.API, b Backend) {
 				return now.Revision(), refused
 			})
 
-			return c, err
+			return err
 		}
 
-		var nodeChange change.Change
-
 		for range tagWriteAttempts {
-			nodeChange, err = write()
+			err = write()
 			if !errors.Is(err, state.ErrNodeRevisionChanged) {
 				break
 			}
@@ -436,8 +429,6 @@ func registerDevices(api huma.API, b Backend) {
 		if refused != nil {
 			return nil, refused
 		}
-
-		b.Change(nodeChange)
 
 		if err != nil {
 			return nil, mapError("setting device tags", err)
@@ -463,9 +454,7 @@ func registerDevices(api huma.API, b Backend) {
 
 		now := time.Now()
 
-		_, nodeChange, err := b.State.SetNodeExpiry(node.ID(), &now)
-		b.Change(nodeChange)
-
+		_, err = b.State.SetNodeExpiry(node.ID(), &now)
 		if err != nil {
 			return nil, mapError("expiring device", err)
 		}
@@ -489,9 +478,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
-		b.Change(nodeChange)
-
+		_, err = b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
 		if err != nil {
 			return nil, mapError("setting device key expiry", err)
 		}
@@ -520,9 +507,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		updated, nodeChange, err := b.State.SetApprovedRoutes(node.ID(), approved)
-		b.Change(nodeChange)
-
+		updated, err := b.State.SetApprovedRoutes(node.ID(), approved)
 		if err != nil {
 			return nil, mapError("setting device routes", err)
 		}
@@ -570,7 +555,7 @@ func registerDeviceUpdates(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, node.ID(), b.Connected(node.ID()), b.Change)
+		err = b.State.RequestClientUpdate(ctx, node.ID(), b.Connected(node.ID()), b.Ping)
 
 		refused, isRefused := errors.AsType[*state.ClientUpdateRefusedError](err)
 
@@ -618,6 +603,26 @@ func registerDeviceUpdates(api huma.API, b Backend) {
 
 		return &deviceUpdateStatusOutput{Body: DeviceUpdateStatus{Status: status}}, nil
 	})
+}
+
+func deleteDevice(b Backend, id string) (*emptyOutput, error) {
+	node, err := lookupNode(b, id)
+	if err != nil {
+		return nil, err
+	}
+
+	err = b.State.DeleteNode(node)
+
+	// Another delete removed it after the lookup.
+	if errors.Is(err, state.ErrNodeNotInNodeStore) {
+		return nil, huma.Error404NotFound("no manageable device matching this ID found")
+	}
+
+	if err != nil {
+		return nil, mapError("deleting device", err)
+	}
+
+	return &emptyOutput{}, nil
 }
 
 // lookupNode resolves a device id to its NodeView, mapping a malformed or
@@ -681,7 +686,7 @@ func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Devi
 		Name:               name,
 		ID:                 id,
 		NodeID:             id,
-		Authorized:         true, // Headscale has no post-registration de-auth state.
+		Authorized:         view.Approved(),
 		User:               deviceUser(view),
 		Tags:               emptyIfNil(view.Tags().AsSlice()),
 		KeyExpiryDisabled:  view.KeyExpiryDisabled(),
@@ -719,8 +724,8 @@ func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Devi
 	d.BlocksIncomingConnections = hi.Valid() && hi.ShieldsUp()
 
 	if allFields {
-		d.AdvertisedRoutes = emptyIfNil(util.PrefixesToString(view.AnnouncedRoutes()))
-		d.EnabledRoutes = emptyIfNil(util.PrefixesToString(view.ApprovedRoutes().AsSlice()))
+		d.AdvertisedRoutes = emptyIfNil(util.PrefixViewToString(view.AnnouncedRoutes()))
+		d.EnabledRoutes = emptyIfNil(util.PrefixViewToString(view.ApprovedRoutes()))
 
 		sshEnabled := hi.Valid() && hi.TailscaleSSHEnabled()
 		d.SSHEnabled = &sshEnabled
@@ -765,8 +770,8 @@ func devicePostureAttributesFromView(view types.NodeView) DevicePostureAttribute
 
 func routesFromView(view types.NodeView) DeviceRoutes {
 	return DeviceRoutes{
-		Advertised: emptyIfNil(util.PrefixesToString(view.AnnouncedRoutes())),
-		Enabled:    emptyIfNil(util.PrefixesToString(view.ApprovedRoutes().AsSlice())),
+		Advertised: emptyIfNil(util.PrefixViewToString(view.AnnouncedRoutes())),
+		Enabled:    emptyIfNil(util.PrefixViewToString(view.ApprovedRoutes())),
 	}
 }
 

@@ -1,10 +1,15 @@
 package v2
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
@@ -19,9 +24,6 @@ import (
 // global-filter path stopped evaluating every matcher for every pair. It is
 // kept as the reference the indexed build must reproduce exactly.
 func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) map[types.NodeID][]types.NodeID {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	type nodeRoutes struct {
 		subnet []netipx.IPRange
 		isExit bool
@@ -36,7 +38,7 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 
 	ret := make(map[types.NodeID][]types.NodeID, nodes.Len())
 
-	if !pm.needsPerNodeFilter {
+	if !pm.addresses().needsPerNodeFilter {
 		for i := range nodes.Len() {
 			for j := i + 1; j < nodes.Len(); j++ {
 				if nodes.At(i).ID() == nodes.At(j).ID() {
@@ -45,8 +47,8 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 
 				ri, rj := routeInfo[nodes.At(i).ID()], routeInfo[nodes.At(j).ID()]
 
-				linked := nodes.At(i).CanAccessWithRoutes(pm.matchers, nodes.At(j), ri.subnet, rj.subnet, rj.isExit) ||
-					nodes.At(j).CanAccessWithRoutes(pm.matchers, nodes.At(i), rj.subnet, ri.subnet, ri.isExit)
+				linked := nodes.At(i).CanAccessWithRoutes(pm.addresses().matchers, nodes.At(j), ri.subnet, rj.subnet, rj.isExit) ||
+					nodes.At(j).CanAccessWithRoutes(pm.addresses().matchers, nodes.At(i), rj.subnet, ri.subnet, ri.isExit)
 				if linked || sameUser(nodes.At(i), nodes.At(j)) {
 					ret[nodes.At(i).ID()] = append(ret[nodes.At(i).ID()], nodes.At(j).ID())
 					ret[nodes.At(j).ID()] = append(ret[nodes.At(j).ID()], nodes.At(i).ID())
@@ -57,9 +59,17 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 		return ret
 	}
 
+	siblings := pm.siblingSelfSources(nodes)
+
+	// A node's rules as a via router link it with the grant's sources only:
+	// they are left out where the node is the source.
 	nodeMatchers := make(map[types.NodeID][]matcher.Match, nodes.Len())
+	ownMatchers := make(map[types.NodeID][]matcher.Match, nodes.Len())
+
 	for _, node := range nodes.All() {
-		nodeMatchers[node.ID()] = matcher.MatchesFromFilterRules(pm.peerRulesForNodeLocked(node))
+		ms := pm.nodeMatchers(node, viaPeerRule)
+		nodeMatchers[node.ID()] = ms
+		ownMatchers[node.ID()] = slices.DeleteFunc(slices.Clone(ms), func(m matcher.Match) bool { return m.IsViaRouter() })
 	}
 
 	for i := range nodes.Len() {
@@ -72,14 +82,12 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 			matchersJ, hasFilterJ := nodeMatchers[nodeJ.ID()]
 			riJ := routeInfo[nodeJ.ID()]
 
-			canIAccessJ := hasFilterI && nodeI.CanAccessWithRoutes(matchersI, nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
-			canJAccessI := hasFilterJ && nodeJ.CanAccessWithRoutes(matchersJ, nodeI, riJ.subnet, riI.subnet, riI.isExit)
+			canIAccessJ := hasFilterI && nodeI.CanAccessWithRoutes(ownMatchers[nodeI.ID()], nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
+			canJAccessI := hasFilterJ && nodeJ.CanAccessWithRoutes(ownMatchers[nodeJ.ID()], nodeI, riJ.subnet, riI.subnet, riI.isExit)
 			canJReachI := hasFilterI && nodeJ.CanAccessWithRoutes(matchersI, nodeI, riJ.subnet, riI.subnet, riI.isExit)
 			canIReachJ := hasFilterJ && nodeI.CanAccessWithRoutes(matchersJ, nodeJ, riI.subnet, riJ.subnet, riJ.isExit)
 
-			linked := canIAccessJ || canJAccessI || canJReachI || canIReachJ ||
-				isViaSource(viaSources(pm.compiledGrants, nodeI), nodeJ, riJ.subnet) ||
-				isViaSource(viaSources(pm.compiledGrants, nodeJ), nodeI, riI.subnet)
+			linked := canIAccessJ || canJAccessI || canJReachI || canIReachJ
 			if linked || sameUser(nodeI, nodeJ) {
 				ret[nodeI.ID()] = append(ret[nodeI.ID()], nodeJ.ID())
 				ret[nodeJ.ID()] = append(ret[nodeJ.ID()], nodeI.ID())
@@ -87,28 +95,29 @@ func buildPeerMapPairScan(pm *PolicyManager, nodes views.Slice[types.NodeView]) 
 				continue
 			}
 
-			if listsOnlyReference(pm, nodes, nodeI, nodeJ) {
-				ret[nodeI.ID()] = append(ret[nodeI.ID()], nodeJ.ID())
-			}
-
-			if listsOnlyReference(pm, nodes, nodeJ, nodeI) {
-				ret[nodeJ.ID()] = append(ret[nodeJ.ID()], nodeI.ID())
-			}
+			appendListedOnly(ret, pm, siblings, nodeI, nodeJ)
 		}
 	}
 
 	return ret
 }
 
-// listsOnlyReference reports whether viewer lists peer without being listed
-// back, in a policy with autogroup:self or via grants.
-func listsOnlyReference(
-	pm *PolicyManager,
-	nodes views.Slice[types.NodeView],
-	viewer, peer types.NodeView,
-) bool {
-	return selfSourceOfSibling(siblingSelfSources(pm.compiledGrants, nodes, pm.userNodeIdx, pm.ownerIdx), viewer, peer) ||
-		loneExitSource(viaSources(pm.compiledGrants, viewer), loneExitRanges(peer))
+// appendListedOnly lists a on b or b on a where one lists the other without
+// being listed back: a sibling's self source, a lone exit route over a
+// source of a via grant the viewer routes for.
+func appendListedOnly(ret map[types.NodeID][]types.NodeID, pm *PolicyManager, siblings map[uint]map[types.NodeID]bool, a, b types.NodeView) {
+	lists := func(viewer, peer types.NodeView) bool {
+		return selfSourceOfSibling(siblings, viewer, peer) ||
+			loneExitSource(pm.nodeMatchers(viewer, viaPeerRule), viewer, loneExitRanges(peer))
+	}
+
+	if lists(a, b) {
+		ret[a.ID()] = append(ret[a.ID()], b.ID())
+	}
+
+	if lists(b, a) {
+		ret[b.ID()] = append(ret[b.ID()], a.ID())
+	}
 }
 
 var (
@@ -196,6 +205,283 @@ func scanRandomNodes(r *rand.Rand, n int) types.Nodes {
 	return nodes
 }
 
+// scanEmailUsers returns four users with e-mails on one of two domains, for
+// SSH localpart users to match or not.
+func scanEmailUsers(r *rand.Rand) []types.User {
+	domains := []string{"example.com", "other.org"}
+	users := make([]types.User, 4)
+
+	for i := range users {
+		users[i] = types.User{ID: uint(i + 1), Name: fmt.Sprintf("u%d", i+1), Email: fmt.Sprintf("u%d@%s", i+1, domains[r.IntN(2)])} //nolint:gosec // bounded fixture
+	}
+
+	return users
+}
+
+// scanRandomSSHPolicy is [scanRandomPolicy] with SSH rules over every kind
+// of source and destination SSH accepts, localpart users among them, and
+// groups drawn anew, until the document parses.
+func scanRandomSSHPolicy(r *rand.Rand) []byte {
+	pick := func(pool ...string) string { return pool[r.IntN(len(pool))] }
+	tagged := []string{"tag:srv", "tag:db", "tag:router", "autogroup:tagged"}
+
+	for {
+		var pol map[string]any
+		if err := json.Unmarshal(scanRandomPolicy(r), &pol); err != nil { //nolint:noinlineerr
+			panic(err)
+		}
+
+		pol["groups"] = map[string][]string{"group:a": {pick("u1@", "u2@", "u3@")}, "group:b": {pick("u3@", "u4@")}}
+
+		n := 1 + r.IntN(4)
+		rules := make([]any, 0, n)
+
+		for range n {
+			srcs := []string{pick("u1@", "u2@", "u3@", "group:a", "group:b", "autogroup:member", "tag:srv", "tag:db", "autogroup:tagged")}
+			if r.IntN(3) == 0 {
+				srcs = append(srcs, pick("u4@", "tag:router", "group:b"))
+			}
+
+			dsts := []string{pick("tag:srv", "tag:db", "autogroup:self", "u1@", "u2@", "autogroup:member", "autogroup:tagged")}
+			if r.IntN(3) == 0 {
+				dsts = append(dsts, pick("tag:exit", "autogroup:self", "u3@"))
+			}
+
+			users := []string{pick("root", "autogroup:nonroot", "ubuntu", "localpart:*@example.com", "localpart:*@other.org")}
+			if r.IntN(3) == 0 {
+				users = append(users, pick("root", "localpart:*@example.com"))
+			}
+
+			action := pick("accept", "check")
+			// check refuses tagged sources.
+			if slices.ContainsFunc(srcs, func(s string) bool { return slices.Contains(tagged, s) }) {
+				action = "accept"
+			}
+
+			rule := map[string]any{"action": action, "src": srcs, "dst": dsts, "users": users}
+			if r.IntN(3) == 0 {
+				rule["acceptEnv"] = []string{"FOO_*"}
+			}
+
+			rules = append(rules, rule)
+		}
+
+		pol["ssh"] = rules
+
+		b := must(json.Marshal(pol))
+		if _, err := unmarshalPolicy(b); err == nil { //nolint:noinlineerr
+			return b
+		}
+	}
+}
+
+// TestSSHCarryAndChangeSetMatchFresh holds the SSH half of the compile, the
+// carried SSH policies and SSHChangedNodes, which carrying and waking both
+// rest on, across random writes: SSH rules with localpart users, tag,
+// autogroup:tagged, group, user and member sources, user, self, member and
+// tagged destinations, check mode and acceptEnv; joins, leaves, retags,
+// untags to a user, user reassignment, e-mail edits, address moves, route
+// unapprovals and document changes. Every node's SSH policy, carried or
+// prepared again, must equal a compile from scratch, and a node
+// SSHChangedNodes leaves out against any of the last three compiles, as
+// routing compares across coalesced commits, must keep its SSH policy.
+func TestSSHCarryAndChangeSetMatchFresh(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 77)) //nolint:gosec // reproducible test input
+
+	var checked, carried, history, unnamed, localpart, moved int
+
+	for it := range 200 {
+		users := scanEmailUsers(r)
+		nodes := scanRandomNodes(r, 2+r.IntN(25))
+
+		for _, n := range nodes {
+			if n.User != nil {
+				n.User = &users[n.User.ID-1]
+			}
+		}
+
+		pol := scanRandomSSHPolicy(r)
+		nextID, nextAddr := len(nodes)+1, 200
+
+		var (
+			chain      []*PolicyManager
+			chainFresh []*PolicyManager
+		)
+
+		for step := range 10 {
+			fresh, err := NewPolicyManager(pol, users, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			var prev *PolicyManager
+			if len(chain) > 0 {
+				prev = chain[len(chain)-1]
+			}
+
+			inc, err := NewPolicyManagerFrom(prev, pol, users, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			msg := fmt.Sprintf("iteration %d step %d, policy %s", it, step, pol)
+			carried += inc.sshPolicyMap.Size()
+
+			if bytes.Contains(pol, []byte("localpart:")) {
+				localpart++
+			}
+
+			for _, n := range nodes {
+				want, err := fresh.SSHPolicy(scanServerURL, n.View())
+				require.NoError(t, err)
+
+				got, err := inc.SSHPolicy(scanServerURL, n.View())
+				require.NoError(t, err)
+				require.Equal(t, want, got, "%s, node %d", msg, n.ID)
+
+				checked++
+			}
+
+			for k, old := range chain {
+				changed, all := inc.SSHChangedNodes(old)
+				if all {
+					continue
+				}
+
+				history++
+
+				for _, n := range nodes {
+					was, ok := old.nodesByID[n.ID]
+					if !ok || slices.Contains(changed, n.ID) || was.HasPolicyChange(n.View()) {
+						continue
+					}
+
+					a, err := chainFresh[k].SSHPolicy(scanServerURL, was)
+					require.NoError(t, err)
+
+					b, err := fresh.SSHPolicy(scanServerURL, n.View())
+					require.NoError(t, err)
+					require.Equal(t, a, b, "%s: node %d left out against compile %d back", msg, n.ID, len(chain)-k)
+
+					unnamed++
+				}
+			}
+
+			chain, chainFresh = append(chain, inc), append(chainFresh, fresh)
+			if len(chain) > 3 {
+				chain, chainFresh = chain[1:], chainFresh[1:]
+			}
+
+			switch r.IntN(9) {
+			case 0:
+				pol = scanRandomSSHPolicy(r)
+			case 1:
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				c.Tags = []string{scanTags[r.IntN(len(scanTags))]}
+				c.User, c.UserID = nil, nil
+				nodes[i] = c
+			case 2:
+				joined := scanRandomNodes(r, nextID)[nextID-1]
+				if joined.User != nil {
+					joined.User = &users[joined.User.ID-1]
+				}
+
+				nodes = append(slices.Clone(nodes), joined)
+				nextID++
+			case 3:
+				if len(nodes) > 2 {
+					i := r.IntN(len(nodes))
+					nodes = slices.Delete(slices.Clone(nodes), i, i+1)
+				}
+			case 4:
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				a := netip.AddrFrom4([4]byte{100, 64, 1, byte(nextAddr)}) //nolint:gosec // bounded fixture
+				c.IPv4 = &a
+				nodes[i] = c
+				nextAddr++
+				moved++
+			case 5:
+				// An untag to a user, or a node moved to another user.
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				u := users[r.IntN(len(users))]
+				c.Tags = nil
+				c.User, c.UserID = &u, &u.ID
+				nodes[i] = c
+			case 6:
+				users = slices.Clone(users)
+				j := r.IntN(len(users))
+				users[j].Email = fmt.Sprintf("u%d@%s", j+1, []string{"example.com", "other.org"}[r.IntN(2)])
+
+				for k, n := range nodes {
+					if n.User != nil && n.User.ID == users[j].ID {
+						c := n.Clone()
+						c.User = &users[j]
+						nodes[k] = c
+					}
+				}
+			case 7:
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				c.ApprovedRoutes = nil
+				nodes[i] = c
+			default:
+				i := r.IntN(len(nodes))
+				if nodes[i].IsTagged() {
+					c := nodes[i].Clone()
+					c.Tags = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(c.Tags), scanTags[r.IntN(len(scanTags))]))))
+					nodes[i] = c
+				}
+			}
+		}
+	}
+
+	t.Logf("checked %d, carried %d, change sets %d, nodes left out %d, localpart compiles %d, address moves %d",
+		checked, carried, history, unnamed, localpart, moved)
+	require.Greater(t, carried, 1000, "SSH policies carried")
+	require.Greater(t, unnamed, 1000, "nodes left out of a change set")
+	require.Greater(t, localpart, 100, "compiles with localpart users")
+	require.Greater(t, moved, 50, "address moves")
+}
+
+// scanRandomServedPolicy is [scanRandomPolicy] with what the compile still
+// serves: SSH rules, node attributes and auto-approvers.
+func scanRandomServedPolicy(r *rand.Rand) []byte {
+	var pol map[string]any
+	if err := json.Unmarshal(scanRandomPolicy(r), &pol); err != nil { //nolint:noinlineerr
+		panic(err)
+	}
+
+	pick := func(pool ...string) string { return pool[r.IntN(len(pool))] }
+
+	n := r.IntN(3)
+	ssh := make([]any, 0, n)
+
+	for range n {
+		ssh = append(ssh, map[string]any{
+			"action": pick("accept", "check"),
+			"src":    []string{pick("u1@", "u2@", "group:a", "group:b", "autogroup:member")},
+			"dst":    []string{pick("tag:srv", "tag:db", "autogroup:self")},
+			"users":  []string{pick("root", "autogroup:nonroot", "ubuntu")},
+		})
+	}
+
+	if n > 0 {
+		pol["ssh"] = ssh
+	}
+
+	if r.IntN(2) == 0 {
+		pol["nodeAttrs"] = []any{map[string]any{"target": []string{scanAliases[r.IntN(len(scanAliases))]}, "attr": []string{"custom:x"}}}
+	}
+
+	if r.IntN(2) == 0 {
+		pol["autoApprovers"] = map[string]any{
+			"routes":   map[string][]string{"10.1.0.0/16": {pick("u1@", "group:a", "tag:router")}},
+			"exitNode": []string{pick("u2@", "tag:exit")},
+		}
+	}
+
+	return must(json.Marshal(pol))
+}
+
 // scanRandomPolicy returns a policy of ACLs and grants over [scanAliases].
 // Some of them the policy manager rejects; the caller skips those.
 func scanRandomPolicy(r *rand.Rand) []byte {
@@ -256,6 +542,9 @@ func scanRandomPolicy(r *rand.Rand) []byte {
 		g := map[string]any{"src": src, "dst": dst, "ip": [][]string{{"*"}, {"tcp:443"}, {"icmp:*"}, {"udp:53", "tcp:22"}}[r.IntN(4)]}
 		if r.IntN(8) == 0 {
 			g["via"] = []string{[]string{"tag:router", "tag:exit"}[r.IntN(2)]}
+			// A via grant takes only prefixes outside the Tailscale ranges,
+			// and autogroup:internet.
+			g["dst"] = pick([]string{"lan", "10.1.0.0/24", "10.2.0.0/16", "192.168.5.0/24", "fd00:1::/64", "autogroup:internet"}, 1+r.IntN(2))
 
 			// Capability only: via changes nothing, unlike a via grant with ports.
 			if r.IntN(2) == 0 {
@@ -338,7 +627,7 @@ func TestBuildPeerMapMatchesPairScan(t *testing.T) {
 				"slice + map: iteration %d, policy %s", it, polB)
 		}
 
-		if pm.needsPerNodeFilter {
+		if pm.addresses().needsPerNodeFilter {
 			perNode++
 			continue
 		}
@@ -363,8 +652,8 @@ func TestBuildPeerMapMatchesPairScan(t *testing.T) {
 
 		// Count the inputs that reach the branches beyond plain node IPs.
 		for _, n := range nodes {
-			for i := range pm.matchers {
-				m := &pm.matchers[i]
+			for i := range pm.addresses().matchers {
+				m := &pm.addresses().matchers[i]
 				if sr := n.SubnetRoutes(); len(sr) > 0 {
 					if !m.SrcsContainsIPs(n.IPs()...) && m.SrcsOverlapsPrefixes(sr...) {
 						routeSrc++
@@ -478,7 +767,7 @@ func TestBuildPeerMapIdentities(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			pm, err := NewPolicyManager([]byte(tt.policy), nil, tt.nodes.ViewSlice())
 			require.NoError(t, err)
-			require.False(t, pm.needsPerNodeFilter)
+			require.False(t, pm.addresses().needsPerNodeFilter)
 
 			got := pm.BuildPeerMap(tt.nodes.ViewSlice())
 			require.Equal(t, buildPeerMapPairScan(pm, tt.nodes.ViewSlice()), got)
@@ -488,7 +777,7 @@ func TestBuildPeerMapIdentities(t *testing.T) {
 			if tt.want != nil {
 				require.Equal(t, tt.want, got)
 			} else {
-				require.Greater(t, len(pm.matchers), 64)
+				require.Greater(t, len(pm.addresses().matchers), 64)
 				require.NotEmpty(t, got)
 			}
 		})
@@ -551,14 +840,9 @@ func buildPeerMapSortedSlice(
 		return nil
 	}
 
-	pm.mu.RLock()
-
-	if pm.needsPerNodeFilter {
-		pm.mu.RUnlock()
-
+	if pm.addresses().needsPerNodeFilter {
 		return pm.BuildPeerMap(nodes)
 	}
-	defer pm.mu.RUnlock()
 
 	type nodeRoutes struct {
 		subnet []netip.Prefix
@@ -584,8 +868,8 @@ func buildPeerMapSortedSlice(
 		ips, ri := n.IPs(), routeInfo[n.ID()]
 		routed := len(ri.subnet) > 0
 
-		for k := range pm.matchers {
-			m := &pm.matchers[k]
+		for k := range pm.addresses().matchers {
+			m := &pm.addresses().matchers[k]
 
 			if m.SrcsContainsIPs(ips...) ||
 				(routed && m.SrcsOverlapsPrefixes(ri.subnet...)) {
@@ -643,14 +927,9 @@ func buildPeerMapSliceMap(
 		return nil
 	}
 
-	pm.mu.RLock()
-
-	if pm.needsPerNodeFilter {
-		pm.mu.RUnlock()
-
+	if pm.addresses().needsPerNodeFilter {
 		return pm.BuildPeerMap(nodes)
 	}
-	defer pm.mu.RUnlock()
 
 	type nodeRoutes struct {
 		subnet []netip.Prefix
@@ -676,8 +955,8 @@ func buildPeerMapSliceMap(
 		ips, ri := n.IPs(), routeInfo[n.ID()]
 		routed := len(ri.subnet) > 0
 
-		for k := range pm.matchers {
-			m := &pm.matchers[k]
+		for k := range pm.addresses().matchers {
+			m := &pm.addresses().matchers[k]
 
 			if m.SrcsContainsIPs(ips...) ||
 				(routed && m.SrcsOverlapsPrefixes(ri.subnet...)) {
@@ -772,8 +1051,8 @@ func TestBuildPeerMapDenseRules(t *testing.T) {
 				[]byte(scanDenseRulesPolicy(70, tt.shape)), nil, nodes.ViewSlice(),
 			)
 			require.NoError(t, err)
-			require.False(t, pm.needsPerNodeFilter)
-			require.Len(t, pm.matchers, 70)
+			require.False(t, pm.addresses().needsPerNodeFilter)
+			require.Len(t, pm.addresses().matchers, 70)
 
 			want := buildPeerMapPairScan(pm, nodes.ViewSlice())
 			require.Equal(t, want, pm.BuildPeerMap(nodes.ViewSlice()))
@@ -783,7 +1062,7 @@ func TestBuildPeerMapDenseRules(t *testing.T) {
 			for _, node := range nodes {
 				sources, destinations, firstShared := 0, 0, -1
 
-				for k, m := range pm.matchers {
+				for k, m := range pm.addresses().matchers {
 					src := m.SrcsContainsIPs(node.IPs()...)
 					dst := m.DestsContainsIP(node.IPs()...)
 
@@ -822,13 +1101,13 @@ func BenchmarkBuildPeerMapManyRules(b *testing.B) {
 			nodes.ViewSlice(),
 		)
 		require.NoError(b, err)
-		require.False(b, pm.needsPerNodeFilter)
+		require.False(b, pm.addresses().needsPerNodeFilter)
 
 		name := fmt.Sprintf(
 			"n=%d/leases=%d/matchers=%d",
 			c.nodes,
 			c.leases,
-			len(pm.matchers),
+			len(pm.addresses().matchers),
 		)
 
 		b.Run(name, func(b *testing.B) {
@@ -846,8 +1125,8 @@ func BenchmarkBuildPeerMapDenseRules(b *testing.B) {
 				[]byte(scanDenseRulesPolicy(c.matchers, shape)), nil, nodes.ViewSlice(),
 			)
 			require.NoError(b, err)
-			require.False(b, pm.needsPerNodeFilter)
-			require.Len(b, pm.matchers, c.matchers)
+			require.False(b, pm.addresses().needsPerNodeFilter)
+			require.Len(b, pm.addresses().matchers, c.matchers)
 
 			name := fmt.Sprintf("%s/n=%d/matchers=%d", shape, c.nodes, c.matchers)
 			b.Run(name, func(b *testing.B) {
@@ -884,13 +1163,13 @@ func benchmarkPeerMapBuilders(b *testing.B, pm *PolicyManager, nodes types.Nodes
 }
 
 // peerRulesForNode returns the rules that decide a node's peers: its
-// unreduced filter rules without the via rules, which [viaSources] stands for.
+// unreduced filter rules, with [viaPeerRule] in place of each via rule.
 func peerRulesForNode(
 	grants []compiledGrant,
 	node types.NodeView,
 	userIdx userNodeIndex,
 ) []tailcfg.FilterRule {
-	return rulesForNode(grants, node, userIdx, ownSelfRules, noViaRules)
+	return rulesForNode(grants, node, userIdx, ownSelfRules, viaPeerRule)
 }
 
 // peerRulesForNodeLocked returns the rules that decide a node's peers, see
@@ -898,5 +1177,578 @@ func peerRulesForNode(
 func (pm *PolicyManager) peerRulesForNodeLocked(
 	node types.NodeView,
 ) []tailcfg.FilterRule {
-	return peerRulesForNode(pm.compiledGrants, node, pm.userNodeIdx)
+	return peerRulesForNode(pm.addresses().compiledGrants, node, pm.userNodeIdx)
+}
+
+func nilIfEmpty[T any](s []T) []T {
+	if len(s) == 0 {
+		return nil
+	}
+
+	return s
+}
+
+func diversePeerPolicy(n int, shape string) (types.Nodes, []types.User, []byte) {
+	nodes := scanManyRulesNodes(n)
+
+	var (
+		users  []types.User
+		grants []string
+		owners []string
+	)
+
+	switch shape {
+	case "pairs", "tag-pairs", "app-pairs", "overlapping-pairs", "cliques", "dense":
+		for i := 0; i < n; i += 2 {
+			src, dst := nodes[i].IPv4.String(), nodes[i+1].IPv4.String()
+			if shape == "tag-pairs" {
+				src, dst = nodes[i].Tags[0], nodes[i+1].Tags[0]
+				owners = append(owners, fmt.Sprintf(`%q:[],%q:[]`, src, dst))
+			}
+
+			if shape == "dense" {
+				dst = "*"
+			}
+
+			if shape == "cliques" {
+				src = netip.PrefixFrom(*nodes[i].IPv4, 31).String()
+				dst = src
+			}
+
+			access := `"ip":["*"]`
+			if shape == "app-pairs" {
+				access = `"app":{"example.com/cap/read":[{}]}`
+			}
+
+			grants = append(grants, fmt.Sprintf(`{"src":[%q],"dst":[%q],%s}`, src, dst, access))
+			if shape == "overlapping-pairs" {
+				grants = append(grants, fmt.Sprintf(`{"src":[%q],"dst":[%q],%s}`, nodes[i].IPv6.String(), nodes[i+1].IPv6.String(), access))
+			}
+		}
+	case "self":
+		users = make([]types.User, n/2)
+		for i := range users {
+			users[i] = types.User{ID: uint(i + 1), Name: fmt.Sprintf("u%d", i)} //nolint:gosec // bounded fixture
+		}
+
+		for i, node := range nodes {
+			node.Tags = nil
+			node.User = &users[i/2]
+			node.UserID = &users[i/2].ID
+		}
+
+		grants = append(grants, `{"src":["autogroup:member"],"dst":["autogroup:self"],"ip":["*"]}`)
+	case "allow-all":
+		return nodes, nil, nil
+	}
+
+	return nodes, users, []byte(`{"tagOwners":{` + strings.Join(owners, ",") + `},"grants":[` + strings.Join(grants, ",") + `]}`)
+}
+
+// TestNewPolicyManagerFromMatchesFresh holds what the compile serves, compiled
+// incrementally across random node and document changes, to a compile from
+// scratch: tag owners, auto-approvers, node attributes and every node's SSH
+// policy, carried or prepared again.
+func TestNewPolicyManagerFromMatchesFresh(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 10)) //nolint:gosec // reproducible test input
+
+	reused, narrowed, narrowedDoc := 0, 0, 0
+
+	for it := range 300 {
+		nodes := scanRandomNodes(r, 2+r.IntN(30))
+		polB := scanRandomServedPolicy(r)
+		nextID := len(nodes) + 1
+
+		var prev *PolicyManager
+
+		for step := range 8 {
+			fresh, err := NewPolicyManager(polB, scanUsers, nodes.ViewSlice())
+			if err != nil {
+				break
+			}
+
+			inc, err := NewPolicyManagerFrom(prev, polB, scanUsers, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			msg := fmt.Sprintf("iteration %d step %d, policy %s", it, step, polB)
+			require.Equal(t, fresh.tagOwnerMap, inc.tagOwnerMap, msg)
+			require.Equal(t, fresh.autoApproveMap, inc.autoApproveMap, msg)
+			require.Equal(t, fresh.exitSet, inc.exitSet, msg)
+			require.Equal(t, fresh.nodeAttrsMap, inc.nodeAttrsMap, msg)
+
+			for _, n := range nodes {
+				wantSSH, err := fresh.SSHPolicy(scanServerURL, n.View())
+				require.NoError(t, err)
+
+				gotSSH, err := inc.SSHPolicy(scanServerURL, n.View())
+				require.NoError(t, err)
+				require.Equal(t, wantSSH, gotSSH, "%s, node %d SSH", msg, n.ID)
+			}
+
+			// Outside SSHChangedNodes, a node that did not change keeps
+			// its SSH policy.
+			if changed, all := inc.SSHChangedNodes(prev); prev != nil && !all && inc.HasSSH() {
+				narrowed++
+
+				if !bytes.Equal(prev.src, inc.src) {
+					narrowedDoc++
+				}
+
+				for _, n := range nodes {
+					old, ok := prev.nodesByID[n.ID]
+					if !ok || old != n.View() || slices.Contains(changed, n.ID) {
+						continue
+					}
+
+					wasSSH, err := prev.SSHPolicy(scanServerURL, old)
+					require.NoError(t, err)
+
+					isSSH, err := inc.SSHPolicy(scanServerURL, n.View())
+					require.NoError(t, err)
+					require.Equal(t, wasSSH, isSSH, "%s, unchanged node %d SSH", msg, n.ID)
+				}
+			}
+
+			if prev != nil {
+				for k, r := range inc.aliases {
+					if was, ok := prev.aliases[k]; ok && reflect.DeepEqual(was, r) {
+						reused++
+					}
+				}
+			}
+
+			prev = inc
+
+			// Now and then the document changes instead of a node.
+			if r.IntN(5) == 0 {
+				polB = scanRandomServedPolicy(r)
+
+				continue
+			}
+
+			switch r.IntN(4) {
+			case 0:
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				c.Tags = []string{scanTags[r.IntN(len(scanTags))]}
+				c.User, c.UserID = nil, nil
+				nodes[i] = c
+			case 1:
+				extra := scanRandomNodes(r, nextID)
+				nodes = append(slices.Clone(nodes), extra[nextID-1])
+				nextID++
+			case 2:
+				if len(nodes) > 2 {
+					i := r.IntN(len(nodes))
+					nodes = slices.Delete(slices.Clone(nodes), i, i+1)
+				}
+			default:
+				i := r.IntN(len(nodes))
+				c := nodes[i].Clone()
+				c.ApprovedRoutes = nil
+				nodes[i] = c
+			}
+		}
+	}
+
+	// The comparison is only worth something if resolutions were carried
+	// and SSH recompiles narrowed.
+	t.Logf("aliases reused %d, SSH narrowed %d (document changes %d)", reused, narrowed, narrowedDoc)
+	require.Greater(t, reused, 100, "aliases reused")
+	require.Greater(t, narrowed, 100, "SSH recompiles narrowed")
+	require.Greater(t, narrowedDoc, 20, "document changes narrowed")
+}
+
+// TestInheritSSHNodeIdentity: a recompile carries a node's SSH policies
+// over, for every server URL, while neither the node nor its rules moved;
+// carried policies are the old ones, which stay as they were.
+func TestInheritSSHNodeIdentity(t *testing.T) {
+	pol := []byte(`{"tagOwners":{"tag:srv":["u1@"]},"acls":[{"action":"accept","src":["u2@"],"dst":["tag:srv:443"]}],
+		"ssh":[{"action":"check","src":["u2@"],"dst":["tag:srv"],"users":["root"]}]}`)
+
+	for _, change := range []string{"identical", "equal clone", "changed rules"} {
+		t.Run(change, func(t *testing.T) {
+			nodes := types.Nodes{ownRulesNode(1, nil, []string{"tag:srv"}), ownRulesNode(2, &scanUsers[1], nil), ownRulesNode(3, &scanUsers[2], nil)}
+			prev, err := NewPolicyManager(pol, scanUsers, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			urls := []string{scanServerURL, "https://other.example.com"}
+
+			oldSSH := make([]*tailcfg.SSHPolicy, len(urls))
+			for i, url := range urls {
+				var err error
+
+				oldSSH[i], err = prev.SSHPolicy(url, nodes[0].View())
+				require.NoError(t, err)
+				require.NotEmpty(t, oldSSH[i].Rules)
+			}
+
+			frozenSSH, err := json.Marshal(oldSSH)
+			require.NoError(t, err)
+
+			after, source := slices.Clone(nodes), pol
+
+			switch change {
+			case "equal clone":
+				after[0] = nodes[0].Clone()
+			case "changed rules":
+				source = bytes.ReplaceAll(pol, []byte("u2@"), []byte("u3@"))
+			}
+
+			next, err := NewPolicyManagerFrom(prev, source, scanUsers, after.ViewSlice())
+			require.NoError(t, err)
+
+			for i, url := range urls {
+				ssh, ok := next.sshPolicyMap.Load(sshKey{url, nodes[0].ID})
+				require.Equal(t, change != "changed rules", ok)
+
+				if ok {
+					require.Same(t, oldSSH[i], ssh)
+				}
+			}
+
+			require.NoError(t, next.Audit(source, scanUsers, after.ViewSlice()))
+			require.NoError(t, prev.Audit(pol, scanUsers, nodes.ViewSlice()))
+
+			stillSSH, err := json.Marshal(oldSSH)
+			require.NoError(t, err)
+			require.Equal(t, frozenSSH, stillSSH, "old SSH policies are immutable")
+		})
+	}
+}
+
+func ownRulesNode(id int, user *types.User, tags []string, routes ...string) *types.Node {
+	v4 := netip.AddrFrom4([4]byte{100, 64, 0, byte(id)})                               //nolint:gosec
+	v6 := netip.AddrFrom16([16]byte{0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 15: byte(id)}) //nolint:gosec
+
+	n := &types.Node{ID: types.NodeID(id), Hostname: fmt.Sprintf("n%d", id), IPv4: &v4, IPv6: &v6, Tags: tags} //nolint:gosec
+	if user != nil {
+		n.User, n.UserID = user, &user.ID
+	}
+
+	for _, r := range routes {
+		n.ApprovedRoutes = append(n.ApprovedRoutes, netip.MustParsePrefix(r))
+	}
+
+	n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: n.ApprovedRoutes}
+
+	return n
+}
+
+func TestSideIndexMissingAddresses(t *testing.T) {
+	n := ownRulesNode(1, nil, []string{"tag:exit"}, "0.0.0.0/0", "::/0")
+	n.IPv4, n.IPv6 = nil, nil
+
+	pm := &PolicyManager{nodes: views.SliceOf([]types.NodeView{{}, n.View()})}
+	idx := pm.sideIndex()
+	require.Empty(t, idx.byIP)
+}
+
+func BenchmarkSideIndex(b *testing.B) {
+	for _, n := range []int{100, 1000, 5000, 10000} {
+		b.Run(fmt.Sprintf("nodes=%d", n), func(b *testing.B) {
+			in := scanManyRulesNodes(n).ViewSlice()
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				newSideIndex(in)
+			}
+		})
+	}
+}
+
+func TestNewPolicyManagerFromTransitions(t *testing.T) {
+	u1, u2 := scanUsers[0], scanUsers[1]
+
+	policies := map[string]string{
+		"users":  `{"acls":[{"action":"accept","src":["u1@"],"dst":["u1@:*"]},{"action":"accept","src":["u2@"],"dst":["u2@:22"]}]}`,
+		"groups": `{"groups":{"group:a":["u1@"]},"acls":[{"action":"accept","src":["group:a"],"dst":["*:*"]}]}`,
+		"member": `{"tagOwners":{"tag:srv":["u1@"]},"acls":[{"action":"accept","src":["autogroup:member"],"dst":["tag:srv:*"]}]}`,
+		"self":   `{"acls":[{"action":"accept","src":["autogroup:member"],"dst":["autogroup:self:*"]}]}`,
+		"tagged": `{"tagOwners":{"tag:srv":["u1@"]},"acls":[{"action":"accept","src":["autogroup:tagged"],"dst":["u1@:*"]}]}`,
+		"attrs": `{"tagOwners":{"tag:srv":["u1@"]},"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],
+			"nodeAttrs":[{"target":["u1@"],"attr":["custom:u1"]},{"target":["autogroup:member"],"attr":["custom:m"]}]}`,
+		"ssh": `{"tagOwners":{"tag:srv":["u1@"]},"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],
+			"ssh":[{"action":"accept","src":["autogroup:member"],"dst":["tag:srv"],"users":["root"]},
+			       {"action":"accept","src":["u1@"],"dst":["autogroup:self"],"users":["root"]}]}`,
+		"subnet": `{"acls":[{"action":"accept","src":["u2@"],"dst":["10.1.0.0/24:*"]}]}`,
+		"via": `{"tagOwners":{"tag:srv":["u1@"]},"grants":[{"src":["*"],"dst":["*"],"ip":["*"]},
+			{"src":["u1@"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:srv"]}]}`,
+	}
+
+	owned := func(id int, u *types.User) *types.Node {
+		n := ownRulesNode(id, nil, nil)
+		uu := *u
+		n.User, n.UserID = &uu, &uu.ID
+
+		return n
+	}
+
+	transitions := map[string]func(n *types.Node){
+		"owner reassigned": func(n *types.Node) {
+			uu := u2
+			n.User, n.UserID = &uu, &uu.ID
+		},
+		"address replaced": func(n *types.Node) {
+			v4 := netip.MustParseAddr("100.64.0.99")
+			n.IPv4 = &v4
+		},
+		"untagged": func(n *types.Node) {
+			n.Tags = nil
+			uu := u1
+			n.User, n.UserID = &uu, &uu.ID
+		},
+		"retagged": func(n *types.Node) {
+			n.Tags = []string{"tag:srv"}
+		},
+		"retagged without its User loaded": func(n *types.Node) {
+			n.User = nil
+			n.Tags = []string{"tag:srv"}
+		},
+		"user lost": func(n *types.Node) {
+			n.User, n.UserID = nil, nil
+		},
+		// No matcher changes, only which ones the node is a side of.
+		"route approved": func(n *types.Node) {
+			n.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24")}
+			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: n.ApprovedRoutes}
+		},
+	}
+
+	for pname, pol := range policies {
+		for tname, change := range transitions {
+			t.Run(pname+"/"+tname, func(t *testing.T) {
+				before := types.Nodes{
+					owned(1, &u1), owned(2, &u1), owned(3, &u2),
+					ownRulesNode(4, nil, []string{"tag:srv"}, "10.1.0.0/24"),
+				}
+
+				// The untagging case starts from the tagged node.
+				target := 0
+				if tname == "untagged" {
+					target = 3
+				}
+
+				// A node whose User is not loaded: only UserID is set.
+				if tname == "retagged without its User loaded" {
+					before[target].User = nil
+				}
+
+				prev, err := NewPolicyManager([]byte(pol), scanUsers, before.ViewSlice())
+				require.NoError(t, err)
+
+				if pname == "via" {
+					require.NotEmpty(t, prev.ViaRoutesForPeer(before[1].View(), before[3].View()).Include,
+						"test sanity: the router serves u1 the via route")
+				}
+
+				// Prepare SSH policies, as live sessions do, so carried
+				// ones are exercised.
+				for _, n := range before {
+					_, err := prev.SSHPolicy(scanServerURL, n.View())
+					require.NoError(t, err)
+				}
+
+				after := slices.Clone(before)
+				c := before[target].Clone()
+				change(c)
+				after[target] = c
+
+				inc, err := NewPolicyManagerFrom(prev, []byte(pol), scanUsers, after.ViewSlice())
+				require.NoError(t, err)
+				require.NoError(t, inc.Audit([]byte(pol), scanUsers, after.ViewSlice()))
+			})
+		}
+	}
+}
+
+const scanServerURL = "https://headscale.example.com"
+
+// TestUserAliasIncrementalIdentities keeps stale embedded user records on nodes:
+// token and domain membership must follow the current users, including collisions.
+func TestUserAliasIncrementalIdentities(t *testing.T) {
+	users := types.Users{
+		{ID: 1, Name: "alice", Email: "alice@allowed.example"},
+		{ID: 2, Name: "bob", Email: "bob@other.example", ProviderIdentifier: sql.NullString{String: "https://idp.example/bob", Valid: true}},
+		{ID: 3, Name: "alice@allowed.example"},
+		{ID: 4, Name: "duplicate"},
+		{ID: 5, Name: "duplicate"},
+		{ID: 6, Name: "https://idp.example/bob", Email: "duplicate-email@example.com"},
+		{ID: 7, Name: "seventh", Email: "duplicate-email@example.com"},
+		{ID: 8, Name: "folded", Email: "folded@ALLOWED.EXAMPLE"},
+	}
+
+	aliases := []string{"alice@", "alice@allowed.example", "bob@", "https://idp.example/bob@", "duplicate@", "duplicate-email@example.com", "missing@", "@", "user:*@allowed.example", "user:*@ALLOWED.EXAMPLE", "user:*@other.example", "group:a", "group:b", "group:overlap"}
+	policy := func(reverse bool) []byte {
+		grants := make([]string, 0, len(aliases))
+		for i, alias := range aliases {
+			grants = append(grants, fmt.Sprintf(`{"src":[%q],"dst":[%q],"ip":["tcp:%d"]}`, alias, alias, 443+i))
+		}
+
+		if reverse {
+			slices.Reverse(grants)
+		}
+
+		return []byte(`{"groups":{"group:a":["alice@","missing@"],"group:b":["bob@"],"group:overlap":["alice@","bob@"]},"grants":[` + strings.Join(grants, ",") + `],"ssh":[{"action":"accept","src":["group:a"],"dst":["autogroup:self"],"users":["root"]},{"action":"accept","src":["bob@"],"dst":["autogroup:self"],"users":["root"]}]}`)
+	}
+
+	for _, transition := range []string{"join", "leave", "address", "owner", "tag", "untag", "association-only", "association-lost", "rename", "delete-user", "recreate-user", "email-domain", "reorder-grants", "fresh-policy"} {
+		t.Run(transition, func(t *testing.T) {
+			before := make(types.Nodes, len(users))
+			for i, user := range users {
+				stale := user
+				stale.Name, stale.Email = "stale-name", "stale@invalid.example"
+				before[i] = ownRulesNode(i+1, &stale, nil)
+			}
+
+			if transition == "association-only" {
+				before[0].UserID = nil
+			}
+
+			if transition == "untag" {
+				before[0].Tags = []string{"tag:retained-creator"}
+			}
+
+			pol := policy(false)
+			prev, err := NewPolicyManagerFrom(nil, pol, users, before.ViewSlice())
+			require.NoError(t, err)
+
+			for _, n := range before {
+				_, err := prev.SSHPolicy(scanServerURL, n.View())
+				require.NoError(t, err)
+			}
+
+			after, nextUsers := slices.Clone(before), slices.Clone(users)
+			after[0] = before[0].Clone()
+
+			switch transition {
+			case "join":
+				joined := before[0].Clone()
+				joined.ID, joined.IPv4 = 99, ap("100.64.0.99")
+				after = append(after, joined)
+			case "leave":
+				after = after[1:]
+			case "address", "association-only":
+				after[0].IPv4 = ap("100.64.0.99")
+			case "owner":
+				after[0].User, after[0].UserID = &nextUsers[1], &nextUsers[1].ID
+			case "tag":
+				after[0].Tags = []string{"tag:retained-creator"}
+			case "untag":
+				after[0].Tags = nil
+			case "association-lost":
+				after[0].User = nil
+			case "rename":
+				nextUsers[0].Name = "renamed"
+			case "delete-user":
+				nextUsers = nextUsers[1:]
+			case "recreate-user":
+				nextUsers[0].ID = 99
+				after[0].User, after[0].UserID = &nextUsers[0], &nextUsers[0].ID
+			case "email-domain":
+				nextUsers[0].Email = "alice@removed.example"
+			case "reorder-grants":
+				pol = policy(true)
+			case "fresh-policy":
+				pol = bytes.ReplaceAll(pol, []byte("tcp:443"), []byte("tcp:8443"))
+			}
+
+			inc, err := NewPolicyManagerFrom(prev, pol, nextUsers, after.ViewSlice())
+			require.NoError(t, err)
+			require.NoError(t, inc.Audit(pol, nextUsers, after.ViewSlice()))
+			require.NoError(t, prev.Audit(policy(false), users, before.ViewSlice()))
+		})
+	}
+}
+
+// TestPeerClassesMixedSelfVia compares the served peer classes with the
+// per-node reference, including user-owned routers with source-specific
+// reachability.
+func TestPeerClassesMixedSelfVia(t *testing.T) {
+	for _, source := range []string{"autogroup:member", "u1@", "group:a"} {
+		for _, appOnly := range []bool{false, true} {
+			for _, reverse := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/app=%t/reverse=%t", source, appOnly, reverse), func(t *testing.T) {
+					traffic := `"ip":["tcp:443"]`
+					if appOnly {
+						traffic = `"app":{"example.com/via":[{}]}`
+					}
+
+					grants := []string{
+						fmt.Sprintf(`{"src":[%q],"dst":["autogroup:self"],"ip":["tcp:443"]}`, source),
+						`{"src":["u2@"],"dst":["autogroup:self"],"app":{"example.com/self":[{}]}}`,
+						fmt.Sprintf(`{"src":["u1@"],"dst":["10.2.0.0/24","fd00:2::/64"],"via":["tag:router"],%s}`, traffic),
+						`{"src":["100.64.0.2"],"dst":["10.2.0.0/25"],"via":["tag:router"],"ip":["tcp:80"]}`,
+					}
+					if reverse {
+						slices.Reverse(grants)
+					}
+
+					pol := []byte(`{"groups":{"group:a":["u1@"]},"tagOwners":{"tag:router":[],"tag:source":[],"tag:exit":[]},"grants":[` + strings.Join(grants, ",") + `]}`)
+					u1, u2 := &scanUsers[0], &scanUsers[1]
+					nodes := types.Nodes{
+						ownRulesNode(1, u1, nil, "100.64.0.3/32", "fd7a:115c:a1e0::3/128"),
+						ownRulesNode(2, u1, nil, "10.1.0.0/24"),
+						ownRulesNode(3, u2, nil),
+						ownRulesNode(4, u2, nil),
+						ownRulesNode(5, u1, []string{"tag:router"}, "10.2.0.0/24", "fd00:2::/64"),
+						ownRulesNode(6, u1, []string{"tag:router"}, "10.2.0.0/24", "fd00:2::/64"),
+						ownRulesNode(7, u2, []string{"tag:source"}, "100.64.0.2/32", "fd7a:115c:a1e0::2/128"),
+						ownRulesNode(8, u1, []string{"tag:exit"}, "0.0.0.0/0", "::/0"),
+						ownRulesNode(9, u1, nil),
+					}
+					nodes[8].User = nil // A creator ID alone does not carry self rules.
+
+					var previous *PolicyManager
+
+					for step := range 7 {
+						pm, err := NewPolicyManagerFrom(previous, pol, scanUsers, nodes.ViewSlice())
+						require.NoError(t, err)
+
+						m := newSideModel(t, pm, scanUsers, nodes)
+
+						want := buildPeerMapPairScan(pm, nodes.ViewSlice())
+						for _, node := range nodes {
+							require.Equalf(t, nilIfEmpty(slices.Sorted(slices.Values(want[node.ID]))), nilIfEmpty(m.peers.Peers(node.ID)), "step %d node %d", step, node.ID)
+						}
+
+						if step == 0 {
+							require.Contains(t, m.peers.Peers(1), types.NodeID(3), "the source router reaches u2")
+							require.Contains(t, m.peers.Peers(2), types.NodeID(3), "its sibling lists the self source the router serves")
+							require.NotContains(t, m.peers.Peers(3), types.NodeID(2), "which does not list the sibling")
+							require.True(t, sameSlice(m.peers.View(3), m.peers.View(4)), "u2 devices share one peer view")
+						}
+
+						require.NoError(t, pm.Audit(pol, scanUsers, nodes.ViewSlice()))
+
+						_, err = m.audit()
+						require.NoError(t, err)
+
+						previous = pm
+						nodes = slices.Clone(nodes)
+
+						switch step {
+						case 0:
+							nodes = append(nodes, ownRulesNode(10, u1, nil))
+						case 1:
+							nodes = slices.Delete(nodes, 1, 2)
+						case 2:
+							nodes[3] = nodes[3].Clone()
+							nodes[3].Hostinfo = &tailcfg.Hostinfo{}
+						case 3:
+							nodes[0] = nodes[0].Clone()
+							nodes[0].Hostinfo = &tailcfg.Hostinfo{}
+						case 4:
+							nodes[0] = nodes[0].Clone()
+							nodes[0].Tags = []string{"tag:router"}
+						case 5:
+							nodes[1] = nodes[1].Clone()
+							nodes[1].User, nodes[1].UserID = u1, &u1.ID
+						}
+					}
+				})
+			}
+		}
+	}
 }

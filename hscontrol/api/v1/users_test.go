@@ -3,36 +3,20 @@
 package apiv1
 
 import (
-	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/config"
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
-
-type failSetUsers struct {
-	policy.PolicyManager
-
-	fail atomic.Int32
-}
-
-func (f *failSetUsers) SetUsers(users []types.User) (bool, bool, error) {
-	if f.fail.Add(-1) >= 0 {
-		return false, false, errors.New("injected SetUsers failure") //nolint:err113
-	}
-
-	return f.PolicyManager.SetUsers(users)
-}
 
 // TestRenameUserRefreshFails: /api/v1 answers a rename whose refresh of the
 // policy failed after the commit with 500, as it always has, while /api/v0
@@ -52,17 +36,15 @@ func TestRenameUserRefreshFails(t *testing.T) {
 	require.NoError(t, err)
 
 	router := chi.NewMux()
-	NewAPI(router, Backend{State: st, Change: func(...change.Change) {}, Cfg: &cfg})
+	NewAPI(router, Backend{State: st, Cfg: &cfg})
 
 	alice := st.CreateUserForTest("alice")
 
-	f := &failSetUsers{}
-	f.fail.Store(1)
-	st.WrapPolicyManagerForTest(func(pm policy.PolicyManager) policy.PolicyManager {
-		f.PolicyManager = pm
-
-		return f
-	})
+	require.NoError(t, st.DB().DB.Callback().Query().Before("gorm:query").Register("test:fail-user-refresh", func(tx *gorm.DB) {
+		if _, users := tx.Statement.Dest.(*[]types.User); users {
+			_ = tx.AddError(io.ErrUnexpectedEOF)
+		}
+	}))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/user/"+strconv.FormatUint(uint64(alice.ID), 10)+"/rename/alicia", nil)
 	req.Header.Set("Authorization", "Bearer "+key)

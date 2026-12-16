@@ -123,6 +123,6 @@ func ExecuteCommand(
 
 		return stdout.String(), stderr.String(), nil
 	case <-time.After(execConfig.timeout):
-		return stdout.String(), stderr.String(), Redactf(ErrDockertestCommandTimeout, "command failed, stderr: %s: %v", stderr.String(), ErrDockertestCommandTimeout)
+		return stdout.String(), stderr.String(), Redactf(ErrDockertestCommandTimeout, "command failed after %s, stderr: %s: %v", execConfig.timeout, stderr.String(), ErrDockertestCommandTimeout)
 	}
 }

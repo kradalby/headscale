@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,11 +21,11 @@ import (
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog/log"
 	"github.com/sasha-s/go-deadlock"
 	"tailscale.com/envknob"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -86,9 +85,10 @@ type Headscale struct {
 	challenges *dns.Challenges
 
 	// Things that generate changes
-	extraRecordMan *dns.ExtraRecordsMan
-	authProvider   AuthProvider
-	mapBatcher     *mapper.Batcher
+	extraRecordMan   *dns.ExtraRecordsMan
+	authProvider     AuthProvider
+	mapHub           *mapper.Hub
+	beforeMapRequest atomic.Pointer[func(types.NodeID, tailcfg.MapRequest)]
 
 	// One per long-poll session, held through its Disconnect cleanup, so
 	// shutdown can close state after waiting on it.
@@ -127,7 +127,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	// Unreadable is a config error, not an unavailable provider: it stops
 	// startup, before anything is written, whatever
-	// only_start_if_oidc_is_available says.
+	// require_provider_at_startup says.
 	var oidcClientSecret string
 	if cfg.OIDC.Issuer != "" {
 		oidcClientSecret, err = types.ResolveSecret("oidc.client_secret", string(cfg.OIDC.ClientSecret))
@@ -172,6 +172,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		cfg:             cfg,
 		noisePrivateKey: noisePrivateKey,
 		state:           s,
+		mapHub:          mapper.NewHub(),
 	}
 	// A later failure must not leave the database or the OIDC cache open.
 	defer func() {
@@ -205,48 +206,23 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	// Initialize ephemeral garbage collector
 	ephemeralGC := db.NewEphemeralGarbageCollector(func(ni types.NodeID) {
-		node, ok := app.state.GetNodeByID(ni)
-		if !ok {
-			// A delete that raced this timer already did its job.
-			log.Debug().Caller().Uint64("node.id", ni.Uint64()).Msg("ephemeral node already deleted, skipping garbage collection")
-
-			return
-		}
-
 		// Schedule and Cancel run outside the session transition, so a
 		// disconnecting session can arm a timer after a reconnect already
-		// cancelled it. The session count is authoritative; a stale timer
-		// is dropped and the next disconnect arms a fresh one. Not Online():
-		// an expired node keeps polling while offline.
-		// ponytail: a Connect between this check and DeleteNode still loses
-		// the node; only reachable after a full inactivity timeout. Needs a
-		// delete-if-idle in State if that edge matters.
-		if node.ActiveSessions() > 0 {
-			log.Debug().Caller().EmbedObject(node).Msg("ephemeral node has a live session, skipping garbage collection")
-
-			return
-		}
-
-		// A user claiming a tagged node can clear its ephemeral flag after
-		// the timer is armed.
-		if !node.IsEphemeral() {
-			log.Debug().Caller().EmbedObject(node).
-				Msg("node is no longer ephemeral, skipping garbage collection")
-
-			return
-		}
-
-		changes, err := app.state.DeleteNode(node)
-		app.Change(changes...)
-
+		// cancelled it. State rechecks lifetime and sessions against deletion.
+		deleted, err := app.state.DeleteEphemeralNode(ni)
 		if err != nil {
-			log.Error().Err(err).EmbedObject(node).Msg("ephemeral node deletion failed")
+			log.Error().Err(err).Uint64("node.id", ni.Uint64()).Msg("ephemeral node deletion failed")
 			return
 		}
 
-		log.Debug().Caller().EmbedObject(node).Msg("ephemeral node deleted because garbage collection timeout reached")
+		if deleted {
+			log.Debug().Caller().Uint64("node.id", ni.Uint64()).Msg("ephemeral node deleted because garbage collection timeout reached")
+		}
 	})
 	app.ephemeralGC = ephemeralGC
+
+	// A deleted node's inactivity timer has nothing left to collect.
+	app.state.OnNodeDeleted(ephemeralGC.Cancel)
 
 	app.authProvider, err = app.newAuthProvider(ctx, oidcClientSecret)
 	if err != nil {
@@ -319,21 +295,6 @@ func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {
 	return machineKey, err
 }
 
-// Change is used to send changes to nodes.
-// All change should be enqueued here and empty will be automatically
-// ignored.
-func (h *Headscale) Change(cs ...change.Change) {
-	// Every delete path publishes its removal here; a deleted node's
-	// inactivity timer has nothing left to collect.
-	for _, c := range cs {
-		for _, id := range c.DeletedNodes {
-			h.ephemeralGC.Cancel(id)
-		}
-	}
-
-	h.mapBatcher.AddWork(slices.Concat(cs, h.state.DrainSelfRefreshes())...)
-}
-
 // NoisePublicKey returns the server's Noise protocol public key.
 func (h *Headscale) NoisePublicKey() key.MachinePublic {
 	return h.noisePrivateKey.Public()
@@ -345,15 +306,9 @@ func (h *Headscale) GetState() *state.State {
 	return h.state
 }
 
-// MapBatcher returns the map response batcher (for test use).
-func (h *Headscale) MapBatcher() *mapper.Batcher {
-	return h.mapBatcher
-}
-
-// isConnected reads mapBatcher on each call: tests build the HTTP handler
-// before they start the batcher.
-func (h *Headscale) isConnected(id types.NodeID) bool {
-	return h.mapBatcher.IsConnected(id)
+// MapHub returns the registry of live map sessions (for test use).
+func (h *Headscale) MapHub() *mapper.Hub {
+	return h.mapHub
 }
 
 // derpVerify is the verify handler of the newest server; the default
@@ -382,7 +337,7 @@ func registerDERPVerify(handle func(*http.Request, io.Writer) error) {
 
 // newAuthProvider is OIDC when oidc.issuer is set and the provider answers,
 // web login otherwise. A stop during discovery, or an unavailable provider
-// with oidc.only_start_if_oidc_is_available, is an error.
+// with oidc.require_provider_at_startup, is an error.
 func (h *Headscale) newAuthProvider(ctx context.Context, oidcClientSecret string) (AuthProvider, error) {
 	cfg := h.cfg
 
@@ -406,7 +361,7 @@ func (h *Headscale) newAuthProvider(ctx context.Context, oidcClientSecret string
 				return nil, fmt.Errorf("discovering OIDC provider: %w", ctx.Err())
 			}
 
-			if cfg.OIDC.OnlyStartIfOIDCIsAvailable {
+			if cfg.OIDC.RequireProviderAtStartup {
 				return nil, err
 			} else {
 				log.Warn().Err(err).Msg("failed to set up OIDC provider, falling back to CLI based authentication")

@@ -39,6 +39,8 @@ headscale
 |   |\-\- get <node>                  Show one node
 |   |\-\- set <node>                  Change the name or expiry of a node
 |   |\-\- expire <node>               Log a node out
+|   |\-\- approve <node>              Approve a device
+|   |\-\- unapprove <node>            Take back the approval of a device
 |   |\-\- delete <node>               Delete a node (alias: rm)
 |   |\-\- update\-client <node>        Ask a node to update its Tailscale client
 |   |\-\- routes                      Manage the routes of a node
@@ -150,7 +152,7 @@ defaults and the environment are the configuration, and the log says so.
 .PP
 The log goes to stderr, or to stdout as JSON with log.format: json. At startup,
 serve checks GitHub for a newer release in the background and logs one line when
-there is one; disable_check_updates turns this off.
+there is one; check_updates: false turns this off.
 .PP
 serve exits 78 (EX_CONFIG) when the configuration file it loaded is wrong, which
 a restart cannot fix, and 1 for every other failure. The systemd units of
@@ -180,8 +182,7 @@ Print the version of headscale, and check GitHub for a newer release.
 .PP
 The hint about a newer release goes to stderr. The check has a short timeout;
 when it fails, no hint is printed and the command still succeeds. The config key
-disable_check_updates turns the check off. A build that is not a release does
-not check.
+check_updates turns the check off. A build that is not a release does not check.
 .PP
 With \-o json the command prints the version with the keys Version, Commit,
 BuildTime, Go and Dirty.
@@ -542,8 +543,9 @@ List every node, with its owner, addresses, client and times.
 .PP
 OWNER is the user that owns the node, or its tags: a node is owned by one or the
 other. \-\-filter owner=alice finds the nodes of a user, named as users get
-names one; \-\-filter owner=tag:ci the nodes with that tag. PROBLEMS names the
-health checks a node fails, which debug health counts.
+names one; \-\-filter owner=tag:ci the nodes with that tag. \-\-filter
+approved=false finds the nodes that wait for approval. PROBLEMS names the health
+checks a node fails, which debug health counts.
 .PP
 With \-o json the command prints an array of the nodes as the API gives them;
 \-\-filter and \-\-sort apply to it as to the table.
@@ -608,6 +610,10 @@ Tailscale client version. Field clientVersion, kind version, shown by default.
 .TP
 .B online
 Whether the node is connected. Field connectedToControl, kind bool, shown by
+default.
+.TP
+.B approved
+Whether the device may join the tailnet. Field approved, kind bool, shown by
 default.
 .TP
 .B last\-seen
@@ -704,9 +710,10 @@ Change the name of a node, the expiry of its key, or both.
 .PP
 A flag you do not pass leaves the field alone, and at least one is needed.
 \-\-name "" gives the node the name made from its hostname again. \-\-expiry
-takes a time (2999\-08\-27T10:00:00Z), a date (midnight UTC), a duration from
-now (90d), now, which expires the node like nodes expire, or never. A time in
-the past is an error. Both fields change in one call, or neither does.
+takes a time (2999\-08\-27T10:00:00Z), a date (midnight in your time zone), a
+duration from now (90d), now, which expires the node like nodes expire, or
+never. A time in the past is an error. Both fields change in one call, or
+neither does.
 .PP
 With \-o json the command prints the node after the change.
 .PP
@@ -776,6 +783,72 @@ Output format: json (the API object)
 .TP
 \fB\-c\fR, \fB\-\-config\fR \fIstring\fR
 Config file
+.SS "headscale nodes approve"
+Let the device of a node join the tailnet. A device that waits for approval is
+registered but reaches no peer. Every node registered from the same device, one
+for each user that logged in on it, is approved with it. nodes list \-\-filter
+approved=false shows the nodes that wait.
+.PP
+With \-o json the command prints the node after the change.
+.PP
+.B Usage
+.RS 4
+.nf
+headscale nodes approve <node> [flags]
+.fi
+.RE
+.PP
+<node> is an ID, a tailnet IP, a name or a hostname.
+.PP
+.B Examples
+.RS 4
+.nf
+headscale nodes approve 12
+.fi
+.RE
+.PP
+.B Flags
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIstring\fR
+Output format: json (the API object)
+.TP
+\fB\-c\fR, \fB\-\-config\fR \fIstring\fR
+Config file
+.SS "headscale nodes unapprove"
+Take the device of a node off the tailnet until it is approved again. The node
+keeps its record and its key, but reaches no peer. Every node registered from
+the same device loses its approval with it. The command asks first; \-\-force
+does not ask.
+.PP
+With \-o json the command prints the node after the change.
+.PP
+.B Usage
+.RS 4
+.nf
+headscale nodes unapprove <node> [flags]
+.fi
+.RE
+.PP
+<node> is an ID, a tailnet IP, a name or a hostname.
+.PP
+.B Examples
+.RS 4
+.nf
+headscale nodes unapprove 12
+headscale nodes unapprove mynode \-\-force
+.fi
+.RE
+.PP
+.B Flags
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIstring\fR
+Output format: json (the API object)
+.TP
+\fB\-c\fR, \fB\-\-config\fR \fIstring\fR
+Config file
+.TP
+\fB\-\-force\fR
+Do not ask
 .SS "headscale nodes delete"
 Delete a node and its record. It cannot be undone: the node must be registered
 again. The command asks first; \-\-force does not ask.
@@ -913,6 +986,10 @@ Tailscale client version. Field clientVersion, kind version, hidden by default.
 .TP
 .B online
 Whether the node is connected. Field connectedToControl, kind bool, hidden by
+default.
+.TP
+.B approved
+Whether the device may join the tailnet. Field approved, kind bool, hidden by
 default.
 .TP
 .B last\-seen
@@ -1618,6 +1695,10 @@ shown by default.
 Whether a node that joins is removed some time after it disconnects. Field
 ephemeral, kind bool, shown by default.
 .TP
+.B preapproved
+Whether a device that joins is approved without review. Field preapproved, kind
+bool, shown by default.
+.TP
 .B expiry
 When the key stops working. Field expiry, kind time, shown by default.
 .TP
@@ -1665,8 +1746,13 @@ owned by the owner of the key: a user, or tags, never both. A tag must be in
 tagOwners of the policy.
 .PP
 \-\-expiry says when the key expires, its default under Flags: a time
-(2999\-08\-27T10:00:00Z), a date (midnight UTC) or a duration from now (90d). A
-key must expire; there is no upper limit. A time in the past is an error.
+(2999\-08\-27T10:00:00Z), a date (midnight in your time zone) or a duration from
+now (90d). A key must expire; there is no upper limit. A time in the past is an
+error.
+.PP
+\-\-preapproved makes a key whose devices need no approval: a device that joins
+with it is approved at once. While device approval (node.device_approval) is
+off, a new device is approved with any key.
 .PP
 The key is printed on stdout, alone, so a script can capture it:
 .PP
@@ -1704,6 +1790,9 @@ headscale auth keys create tag:ci \-o json | jq \-r .key
 .RE
 .PP
 .B Flags
+.TP
+\fB\-\-preapproved\fR
+Let a device that joins with the key skip device approval
 .TP
 \fB\-\-reusable\fR
 Let more than one node join with the key
@@ -1923,8 +2012,9 @@ deleted with its user, and the Tailscale API (/api/v2) makes the auth keys that
 this key asks for owned by that user.
 .PP
 \-\-expiry says when the key expires, its default under Flags: a time
-(2999\-08\-27T10:00:00Z), a date (midnight UTC) or a duration from now (30d). A
-key must expire; there is no upper limit. A time in the past is an error.
+(2999\-08\-27T10:00:00Z), a date (midnight in your time zone) or a duration from
+now (30d). A key must expire; there is no upper limit. A time in the past is an
+error.
 .PP
 The key is printed on stdout, alone, so a script can capture it:
 .PP

@@ -67,7 +67,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 				MachineKey: machine, NodeKey: key.NewNode().Public(), Hostname: "moved",
 			})))
 
-			_, _, err := app.state.HandleNodeFromAuthPath(authID, types.UserID(user.ID), nil, util.RegisterMethodCLI)
+			_, err := app.state.HandleNodeFromAuthPath(authID, types.UserID(user.ID), nil, util.RegisterMethodCLI)
 			require.NoError(t, err)
 		}
 	})
@@ -112,13 +112,13 @@ func TestAuthIDNotLogged(t *testing.T) {
 		provider.beginConfirmation(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), types.MustAuthID(), true, owner, nil)
 
 		tagged := nodes[0].Clone()
-		tagged.Tags = []string{"tag:changed"}
+		tagged.Tags, tagged.UserID = []string{"tag:changed"}, nil
 		b.app.state.PutNodeInStoreForTest(*tagged)
 
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)
 
-		_, err = b.app.state.DeleteNode(nodes[0].View())
+		err = b.app.state.DeleteNode(nodes[0].View())
 		require.NoError(t, err)
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)

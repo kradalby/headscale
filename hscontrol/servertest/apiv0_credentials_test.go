@@ -333,7 +333,7 @@ func TestAPIv0OAuthClients(t *testing.T) { //nolint:tparallel // the steps build
 	})
 
 	t.Run("a client whose maker is deleted stays, made by no one", func(t *testing.T) {
-		_, err := srv.State().DeleteUser(types.UserID(bob.ID))
+		err := srv.State().DeleteUser(types.UserID(bob.ID))
 		require.NoError(t, err)
 
 		got, err := c.GetOAuthClientWithResponse(ctx, ops.Id)

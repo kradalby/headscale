@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -553,4 +554,50 @@ func fatalf(rt rapid.TB, format string, args ...any) {
 	rt.Helper()
 	rt.Logf(format, args...)
 	rt.Fatal(format)
+}
+
+// serverMaxPage is v0's largest pageSize (docs/ref/api/headscale-v0.yaml).
+const serverMaxPage = 1000
+
+// drawPageSize draws the page size of a walk: a tenth the CLI's own
+// (cliPages), which operators always walk with, a tenth at v0's largest,
+// the rest from 1 to rows, so walks still cross pages.
+func drawPageSize(rt *rapid.T, rows int) int {
+	small := rapid.IntRange(1, rows)
+	largest := rapid.SampledFrom([]int{serverMaxPage - 1, serverMaxPage})
+
+	return rapid.OneOf(
+		rapid.Just(cliPages),
+		small, small, small, small, small, small, small, small,
+		largest,
+	).Draw(rt, "page size")
+}
+
+// walkedPageSize is the pageSize every request of r to path sent: size,
+// or for cliPages any one size v0 takes.
+func walkedPageSize(rt *rapid.T, r result, path string, size int) int {
+	rt.Helper()
+
+	walked := 0
+
+	for _, req := range r.asked {
+		u, err := url.ParseRequestURI(strings.TrimPrefix(req, "GET "))
+		if err != nil || u.Path != path {
+			continue
+		}
+
+		n, err := strconv.Atoi(u.Query().Get("pageSize"))
+		if err != nil || n < 1 || n > serverMaxPage ||
+			walked != 0 && n != walked || size != cliPages && n != size {
+			fatalf(rt, "%s: want page size %d (-1 is the CLI's own)", req, size)
+		}
+
+		walked = n
+	}
+
+	if walked == 0 {
+		fatalf(rt, "no page of %s asked: %q", path, r.asked)
+	}
+
+	return walked
 }

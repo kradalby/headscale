@@ -257,6 +257,7 @@ func (v NodeView) AuthKey() CredentialView { return v.ж.AuthKey.View() }
 // again with another key keeps it, as Tailscale does; a user claiming a
 // tagged node clears it.
 func (v NodeView) Ephemeral() bool                       { return v.ж.Ephemeral }
+func (v NodeView) Approved() bool                        { return v.ж.Approved }
 func (v NodeView) Expiry() views.ValuePointer[time.Time] { return views.ValuePointerOf(v.ж.Expiry) }
 
 // KeyExpiryDisabled keeps the node from expiring while it is set; Expiry
@@ -320,6 +321,25 @@ func (v NodeView) SessionEpoch() uint64 { return v.ж.SessionEpoch }
 // oldest. Runtime-only.
 func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
 
+// OfflineSince is the LastSeen peers render while the node is offline:
+// its LastSeen as it went offline, or as its last session ended after
+// its key expired; zero for none. Contact while offline, a re-register
+// or a map request before the stream reopens, moves LastSeen alone, so
+// peers learn it only with the next of those. Main patches peers the
+// same way but renders the current LastSeen in full maps; see
+// DECISIONS.md. Nil until the world writes the node offline: a node
+// loaded offline renders LastSeen. Runtime-only.
+func (v NodeView) OfflineSince() views.ValuePointer[time.Time] {
+	return views.ValuePointerOf(v.ж.OfflineSince)
+}
+
+// ExpiryApplied is the key's expiry as the node's last write or the
+// expiry sweep found it, which maps render: renders never read the
+// clock, so a snapshot renders the same whenever it is read, and a key
+// that expires with nothing written reaches viewers with the sweep's
+// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+func (v NodeView) ExpiryApplied() bool { return v.ж.ExpiryApplied }
+
 // CapVer is the capability version from the node's latest MapRequest,
 // sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 // features on it (e.g. hybrid WireGuard handshakes), so peers must see
@@ -327,7 +347,12 @@ func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
 // MapRequest, which clients read as "nothing new supported".
 // Runtime-only.
 func (v NodeView) CapVer() tailcfg.CapabilityVersion { return v.ж.CapVer }
-func (v NodeView) String() string                    { return v.ж.String() }
+
+// ReportGen orders the map reports applied to the node: each report
+// worth persisting takes a new, increasing value, published with it, so
+// a row write can say which reports it made durable. Memory only.
+func (v NodeView) ReportGen() uint64 { return v.ж.ReportGen }
+func (v NodeView) String() string    { return v.ж.String() }
 
 // A compilation failure here means this code must be regenerated, with the command at the top of this file.
 var _NodeViewNeedsRegeneration = Node(struct {
@@ -350,6 +375,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	AuthKeyID          *uint64
 	AuthKey            *Credential
 	Ephemeral          bool
+	Approved           bool
 	Expiry             *time.Time
 	KeyExpiryDisabled  bool
 	LastSeen           *time.Time
@@ -363,7 +389,10 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	ActiveSessions     int
 	SessionEpoch       uint64
 	SessionStart       time.Time
+	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
+	ReportGen          uint64
 }{})
 
 // View returns a read-only view of PreAuthKey.
@@ -451,6 +480,7 @@ func (v PreAuthKeyView) User() UserView { return v.ж.User.View() }
 func (v PreAuthKeyView) Description() string { return v.ж.Description }
 func (v PreAuthKeyView) Reusable() bool      { return v.ж.Reusable }
 func (v PreAuthKeyView) Ephemeral() bool     { return v.ж.Ephemeral }
+func (v PreAuthKeyView) Preapproved() bool   { return v.ж.Preapproved }
 func (v PreAuthKeyView) Used() bool          { return v.ж.Used }
 
 // Tags to assign to nodes registered with this key.
@@ -498,6 +528,7 @@ var _PreAuthKeyViewNeedsRegeneration = PreAuthKey(struct {
 	Description     string
 	Reusable        bool
 	Ephemeral       bool
+	Preapproved     bool
 	Used            bool
 	Tags            []string
 	CreatedByToken  bool
@@ -590,6 +621,7 @@ func (v CredentialView) Scopes() views.Slice[string] { return views.SliceOf(v.ж
 func (v CredentialView) Tags() views.Slice[string]   { return views.SliceOf(v.ж.Tags) }
 func (v CredentialView) Reusable() bool              { return v.ж.Reusable }
 func (v CredentialView) Ephemeral() bool             { return v.ж.Ephemeral }
+func (v CredentialView) Preapproved() bool           { return v.ж.Preapproved }
 func (v CredentialView) Used() bool                  { return v.ж.Used }
 func (v CredentialView) LastSeen() views.ValuePointer[time.Time] {
 	return views.ValuePointerOf(v.ж.LastSeen)
@@ -641,6 +673,7 @@ var _CredentialViewNeedsRegeneration = Credential(struct {
 	Tags            []string
 	Reusable        bool
 	Ephemeral       bool
+	Preapproved     bool
 	Used            bool
 	LastSeen        *time.Time
 	ClientID        string

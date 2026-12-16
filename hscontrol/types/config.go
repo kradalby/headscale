@@ -128,6 +128,11 @@ type CredentialsConfig struct {
 
 // NodeConfig contains configuration for node lifecycle and expiry.
 type NodeConfig struct {
+	// DeviceApproval makes each new device wait for an administrator's
+	// approval before it joins the tailnet. Devices registered by hand or
+	// with a pre-approved auth key are approved at once.
+	DeviceApproval bool `koanf:"device_approval"`
+
 	// Expiry is the key expiry given to a node that registers without one,
 	// whatever the method (auth key, CLI, web, OIDC). An expiry the client
 	// asks for, `oidc.use_expiry_from_token` and an admin's `headscale nodes
@@ -149,6 +154,15 @@ type NodeConfig struct {
 // Config is the Headscale configuration, nested like the configuration
 // file; koanf tags name the keys. A duration needs a unit (30s, 3h, 90d),
 // except 0.
+//
+// Naming, held by TestConfigKeyNaming:
+//   - A feature switch is `<section>.enabled`.
+//   - Any other boolean is a positive verb phrase: require_x, use_x,
+//     check_x, add_x. No enable_, disable_, no_, skip_ or ignore_
+//     prefix, no _enabled suffix.
+//   - A name Tailscale or a wrapped library uses stays as it is.
+//   - A repeating timer is a duration named *_interval; 0 turns it off.
+//   - A listen address ends in listen_addr.
 type Config struct { //nolint:recvcheck // MarshalJSON reads a value, so a Config value is redacted too
 	// ServerURL is the URL clients connect to, with its `http://` or
 	// `https://` scheme, e.g. `https://headscale.example.com:443`. A trailing
@@ -176,15 +190,15 @@ type Config struct { //nolint:recvcheck // MarshalJSON reads a value, so a Confi
 	// octal (`"0770"`): unquoted, YAML reads `0770` as the number 504.
 	UnixSocketPermission FileMode `example:"\"0660\"" koanf:"unix_socket_permission"`
 
-	// TrustedProxies are the CIDRs of reverse proxies whose `True-Client-IP`,
-	// `X-Real-IP` and `X-Forwarded-For` headers are honoured. Empty ignores
-	// those headers. Set without a proxy in front, clients can spoof their
+	// TrustedProxies are the CIDRs of reverse proxies whose `X-Forwarded-For`
+	// header is honoured, read from the right past these CIDRs. Empty
+	// ignores it. Set without a proxy in front, clients can spoof their
 	// source IP in logs and the `ip:publicAddress` posture attribute.
 	TrustedProxies []netip.Prefix `example:"[\"192.0.2.10/32\",\"2001:db8::10/128\"]" koanf:"trusted_proxies"`
 
-	// DisableUpdateCheck skips the check for a newer headscale release
-	// that commands make at start.
-	DisableUpdateCheck bool `koanf:"disable_check_updates"`
+	// CheckUpdates checks for a newer headscale release when `serve`
+	// and `version` start.
+	CheckUpdates bool `koanf:"check_updates"`
 
 	// Noise is the Noise protocol (TS2021) clients connect over.
 	Noise NoiseConfig `koanf:"noise"`
@@ -685,10 +699,10 @@ type ACMEConfig struct {
 	// `tls.acme.hostname`.
 	ChallengeType ACMEChallenge `example:"\"TLS-ALPN-01\"" koanf:"challenge_type"`
 
-	// HTTPListen is the host:port serving HTTP-01 challenges; the port
+	// HTTPListenAddr is the host:port serving HTTP-01 challenges; the port
 	// may be a name, as in `:http` for port 80. Other requests to it are
 	// redirected to `server_url`.
-	HTTPListen ListenAddr `example:"\"0.0.0.0:80\"" koanf:"http_listen"`
+	HTTPListenAddr ListenAddr `example:"\"0.0.0.0:80\"" koanf:"http_listen_addr"`
 
 	// URL is the CA's ACME directory. Empty uses Let's Encrypt.
 	URL HTTPURL `example:"\"https://acme-staging-v02.api.letsencrypt.org/directory\"" koanf:"url"`
@@ -714,9 +728,10 @@ type PKCEConfig struct {
 
 // OIDCConfig configures login through an OpenID Connect provider.
 type OIDCConfig struct {
-	// OnlyStartIfOIDCIsAvailable stops startup when the provider cannot be
-	// reached. False starts without OIDC, with CLI-based registration.
-	OnlyStartIfOIDCIsAvailable bool `koanf:"only_start_if_oidc_is_available"`
+	// RequireProviderAtStartup stops startup when the provider cannot be
+	// reached. False starts without OIDC, with CLI-based registration,
+	// until the next restart.
+	RequireProviderAtStartup bool `koanf:"require_provider_at_startup"`
 
 	// Issuer is the provider's issuer URL. Setting it turns OIDC on.
 	Issuer HTTPURL `example:"\"https://idp.example.com/realms/headscale\"" koanf:"issuer"`
@@ -742,20 +757,20 @@ type OIDCConfig struct {
 	// Empty admits any domain.
 	AllowedDomains []string `example:"[\"example.com\"]" koanf:"allowed_domains"`
 
-	// AllowedUsers admits only users whose email address is listed. Empty
+	// AllowedEmails admits only users whose email address is listed. Empty
 	// admits any user.
-	AllowedUsers []string `example:"[\"alice@example.com\"]" koanf:"allowed_users"`
+	AllowedEmails []string `example:"[\"alice@example.com\"]" koanf:"allowed_emails"`
 
 	// AllowedGroups admits only members of at least one listed group,
 	// from the provider's `groups` claim: UserInfo first, the ID token as
 	// fallback. Empty admits any group.
 	AllowedGroups []string `example:"[\"headscale-users\"]" koanf:"allowed_groups"`
 
-	// EmailVerifiedRequired trusts an email only when the provider marks
+	// RequireVerifiedEmail trusts an email only when the provider marks
 	// it verified: an unverified one fails `oidc.allowed_domains` and
-	// `oidc.allowed_users` and is not copied to the user. Turn it off for a
+	// `oidc.allowed_emails` and is not copied to the user. Turn it off for a
 	// provider that does not send `email_verified`.
-	EmailVerifiedRequired bool `koanf:"email_verified_required"`
+	RequireVerifiedEmail bool `koanf:"require_verified_email"`
 
 	// UseExpiryFromToken expires an OIDC-registered node with its token,
 	// instead of `node.expiry`. Tokens are often short-lived, forcing
@@ -788,13 +803,9 @@ type DERPConfig struct {
 	// comments and trailing commas.
 	Paths []string `example:"[\"/etc/headscale/derp.yaml\"]" koanf:"paths" nix:"path"`
 
-	// AutoUpdate reloads `derp.urls` and `derp.paths` every
-	// `derp.update_frequency`.
-	AutoUpdate bool `koanf:"auto_update_enabled"`
-
-	// UpdateFrequency is how often `derp.auto_update_enabled` reloads the
-	// DERP map. Zero disables reloading.
-	UpdateFrequency time.Duration `example:"\"24h\"" koanf:"update_frequency"`
+	// RefreshInterval is how often `derp.urls` and `derp.paths` are
+	// reloaded. Zero disables reloading.
+	RefreshInterval time.Duration `example:"\"24h\"" koanf:"refresh_interval"`
 
 	// DERPMap is a DERP map set from Go, by an embedder or a test; it
 	// cannot be set from a file.
@@ -833,18 +844,19 @@ type DERPServerConfig struct {
 	// key. It must differ from `noise.private_key_path`.
 	PrivateKeyPath string `example:"\"/var/lib/headscale/derp_server_private.key\"" koanf:"private_key_path" nix:"external"`
 
-	// IPv4 is the server's public IPv4 address, published in the DERP map
-	// so clients reach it without DNS. Empty publishes none.
+	// IPv4 is the server's public IPv4 address. Clients connect to it
+	// instead of resolving the `server_url` hostname. Empty leaves them to
+	// DNS.
 	IPv4 string `example:"\"198.51.100.1\"" koanf:"ipv4"`
 
-	// IPv6 is the server's public IPv6 address, published in the DERP map
-	// so clients reach it without DNS. Empty publishes none.
+	// IPv6 is the server's public IPv6 address, used like
+	// `derp.server.ipv4`.
 	IPv6 string `example:"\"2001:db8::1\"" koanf:"ipv6"`
 
-	// AutomaticallyAddEmbeddedDerpRegion adds the embedded server's region
+	// AddRegionToMap adds the embedded server's region
 	// to the DERP map. When it is false and `derp.server.enabled` is true,
 	// `derp.paths` is required: write the region there yourself.
-	AutomaticallyAddEmbeddedDerpRegion bool `koanf:"automatically_add_embedded_derp_region"`
+	AddRegionToMap bool `koanf:"add_region_to_map"`
 }
 
 // LogTailConfig controls client logging to Tailscale.
@@ -883,14 +895,14 @@ type AutoUpdateConfig struct {
 	// later change reaches only new clients.
 	Enabled bool `koanf:"enabled"`
 
-	// CheckVersions reads the newest stable Tailscale client from
+	// CheckClientVersions reads the newest stable Tailscale client from
 	// https://pkgs.tailscale.com/stable/?mode=json at start and every six
 	// hours, for the `updateAvailable` of a node in the API. Set it to false
 	// for a server that must not call out, or that cannot reach the
 	// internet; `updateAvailable` is then always false.
-	// `disable_check_updates` is about Headscale's own version and does not
+	// `check_updates` is about Headscale's own version and does not
 	// change it.
-	CheckVersions bool `koanf:"check_versions"`
+	CheckClientVersions bool `koanf:"check_client_versions"`
 }
 
 // CLIConfig is how the headscale CLI reaches the server: the local
@@ -915,6 +927,25 @@ type CLIConfig struct {
 type APIConfig struct {
 	// CORS is which web pages in a browser may call the API.
 	CORS CORSConfig `koanf:"cors"`
+
+	// RateLimit shares one limit across /api/headscale/v0, /api/v2 and /api/v1
+	// per client address (IPv6 /64). The unix socket is exempt.
+	RateLimit APIRateLimit `koanf:"rate_limit"`
+}
+
+// APIRateLimit bounds the requests one client address sends to
+// `/api/headscale/v0`, `/api/v2` and `/api/v1` over TCP; the unix socket is
+// not limited. The address is the one `trusted_proxies` resolves, and IPv6
+// addresses count per /64. A request over the limit is answered 429 with
+// `Retry-After`.
+type APIRateLimit struct {
+	// Requests is the target number of requests per `window`.
+	// 0 turns the limit off.
+	Requests int `example:"300" koanf:"requests"`
+
+	// Window is at least 1s. The server estimates the sliding count from
+	// the current window and a weighted share of the previous one.
+	Window time.Duration `example:"\"1m\"" koanf:"window"`
 }
 
 // CORSConfig lets a web UI on another origin call the API from a browser.
@@ -937,6 +968,34 @@ type PolicyConfig struct {
 	// Mode is where the policy is kept: in the file `policy.path`, or in
 	// the database, edited through the CLI or API.
 	Mode PolicyMode `example:"\"database\"" koanf:"mode"`
+
+	// CapabilitySources sends a rule's users, groups, tags and autogroups
+	// as node capabilities their members are stamped with: a member
+	// joining or leaving changes the capabilities its peers are sent with
+	// it, not the packet filter nodes in capability form are sent. Every
+	// peer then sees the selectors a node is in, group names included.
+	// Sources the client cannot match this way, and nodes that cannot be
+	// sent them (nodes announcing routes, approved or not, app connectors,
+	// service hosts, clients other than Tailscale's), stay as addresses. Off sends every source as
+	// addresses and stamps nothing. Read at startup only. In either mode a
+	// policy naming a capability under `https://headscale.net/cap/src/` is
+	// refused, a stored one at startup.
+	CapabilitySources bool `koanf:"capability_sources"`
+
+	// FilterChunks sends each node's packet filter as named chunks, so a
+	// change sends what changed instead of the whole filter: a chunk per
+	// rule, but one chunk for every app capability rule, sent whole again
+	// when any of them changes, since their order is what an application
+	// reads. Only Tailscale's own client is sent chunks; any other,
+	// tailscale-rs among them, is sent the whole filter. Off sends every
+	// client the whole filter. Independent of `policy.capability_sources`.
+	// Read at startup only. Every map session starts by clearing what the
+	// client held, so this can be turned on and off between restarts.
+	// Tailscale's client holds chunks per map session, so even a rollback
+	// to a headscale release that sends no such clear leaves none behind;
+	// only a client reporting itself as Tailscale's while keeping chunks
+	// across sessions could hold stale ones.
+	FilterChunks bool `koanf:"filter_chunks"`
 }
 
 func (p *PolicyConfig) IsEmpty() bool {
@@ -962,14 +1021,6 @@ type Tuning struct {
 	// as one update; must be positive.
 	BatchChangeDelay time.Duration `example:"\"500ms\"" koanf:"batch_change_delay"`
 
-	// NodeMapSessionBufferedChanSize is how many map updates are queued
-	// per connected client.
-	NodeMapSessionBufferedChanSize int `example:"60" koanf:"node_mapsession_buffered_chan_size"`
-
-	// BatcherWorkers is the number of workers building map updates for
-	// connected clients. Zero picks the number from the CPU count.
-	BatcherWorkers int `defaulttext:"three quarters of the CPU cores, at least one" example:"8" koanf:"batcher_workers"`
-
 	// RegisterCacheExpiration is how long a pending registration waits
 	// to be completed. Zero uses the default.
 	RegisterCacheExpiration time.Duration `example:"\"30m\"" koanf:"register_cache_expiration"`
@@ -980,26 +1031,17 @@ type Tuning struct {
 	// [Pending authentication limits](https://headscale.net/stable/ref/registration/#pending-authentication-limits).
 	RegisterCacheMaxEntries int `example:"4096" koanf:"register_cache_max_entries"`
 
-	// NodeStoreBatchSize is how many node changes are batched before the
-	// in-memory node state, peer relationships included, is rebuilt; must
-	// be positive. Higher values save CPU on bulk changes but delay each
-	// change until its batch is full or `tuning.node_store_batch_timeout`
-	// passes.
+	// NodeStoreBatchSize is the maximum number of writes a graph commit
+	// waits to collect during an HA route outage; must be positive.
+	// Outside an outage, commits do not wait for a batch. Writes arriving
+	// during a commit can share the next one, with affected graph inputs
+	// and derived values updated together.
 	NodeStoreBatchSize int `example:"200" koanf:"node_store_batch_size"`
 
-	// NodeStoreBatchTimeout is the longest a partial batch of node changes
-	// waits before the rebuild; must be positive. Lower values answer
-	// single changes faster at the cost of more rebuilds.
+	// NodeStoreBatchTimeout is the longest a graph commit waits to collect
+	// writes during an HA route outage; must be positive. Outside an
+	// outage, commits do not wait for this timeout.
 	NodeStoreBatchTimeout time.Duration `example:"\"1s\"" koanf:"node_store_batch_timeout"`
-}
-
-// BatcherWorkerCount is BatcherWorkers, or [DefaultBatcherWorkers] when unset.
-func (t Tuning) BatcherWorkerCount() int {
-	if t.BatcherWorkers > 0 {
-		return t.BatcherWorkers
-	}
-
-	return DefaultBatcherWorkers()
 }
 
 // DERPShuffleSeed seeds the DERP node order: dns.base_domain, or the

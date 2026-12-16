@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -38,10 +39,18 @@ func TestDiscardInput(t *testing.T) {
 		//nolint:gosec // a file descriptor fits an int32
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 
-		_, err := unix.Poll(fds, wait)
-		require.NoError(t, err)
+		// poll is never restarted after a signal, and the Go runtime
+		// sends them (SIGURG, SIGCHLD) at any time.
+		for {
+			_, err := unix.Poll(fds, wait)
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
 
-		return fds[0].Revents&unix.POLLIN != 0
+			require.NoError(t, err)
+
+			return fds[0].Revents&unix.POLLIN != 0
+		}
 	}
 
 	_, err = ptmx.WriteString("y\n")

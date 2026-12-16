@@ -17,6 +17,150 @@ import (
 	"tailscale.com/tailcfg"
 )
 
+// A dry run checks policy tests against the tailnet in either storage mode,
+// through the running server or through the offline database bypass.
+func TestPolicyCheckCommand(t *testing.T) {
+	IntegrationSkip(t)
+
+	type fixture struct {
+		name   string
+		policy policyv2.Policy
+	}
+
+	const (
+		user1 = "user1@"
+		user2 = "user2@"
+	)
+
+	aclOnly := policyv2.Policy{
+		ACLs: []policyv2.ACL{
+			{
+				Action:   policyv2.ActionAccept,
+				Protocol: "tcp", //nolint:goconst // protocol literal, used inline once
+				Sources:  []policyv2.Alias{usernamep(user1)},
+				Destinations: []policyv2.AliasWithPorts{
+					aliasWithPorts(usernamep(user2), tailcfg.PortRange{First: 22, Last: 22}),
+				},
+			},
+		},
+	}
+
+	aclPlusPassingTests := aclOnly
+	aclPlusPassingTests.Tests = []policyv2.PolicyTest{
+		{
+			Src:    user1,
+			Accept: []string{user2 + ":22"},
+		},
+	}
+
+	aclPlusFailingTests := aclOnly
+	aclPlusFailingTests.Tests = []policyv2.PolicyTest{
+		{
+			// Reverse direction is not allowed by the ACL; the test
+			// asserts ALLOWED, so it must fail.
+			Src:    user2,
+			Accept: []string{user1 + ":22"},
+		},
+	}
+
+	fixtures := []fixture{
+		{name: "acl-only", policy: aclOnly},
+		{name: "acl-plus-passing-tests", policy: aclPlusPassingTests},
+		{name: "acl-plus-failing-tests", policy: aclPlusFailingTests},
+	}
+
+	// Use a live policy distinct from every check fixture so an accidental
+	// policy update is observable, including for the ACL-only fixture.
+	livePolicy := policyv2.Policy{
+		ACLs: []policyv2.ACL{
+			{
+				Action:  policyv2.ActionAccept,
+				Sources: []policyv2.Alias{wildcard()},
+				Destinations: []policyv2.AliasWithPorts{
+					aliasWithPorts(wildcard(), tailcfg.PortRangeAny),
+				},
+			},
+		},
+	}
+	livePolicyBytes, err := json.Marshal(livePolicy)
+	require.NoError(t, err)
+
+	for _, mode := range []types.PolicyMode{types.PolicyModeFile, types.PolicyModeDB} {
+		t.Run(string(mode), func(t *testing.T) {
+			spec := ScenarioSpec{
+				NodesPerUser: 1,
+				Users:        []string{"user1", "user2"}, //nolint:goconst // matches usernamep("user1@")/("user2@") above
+			}
+
+			scenario, err := NewScenario(spec)
+			require.NoError(t, err)
+
+			t.Cleanup(func() { scenario.ShutdownAssertNoPanics(t) })
+
+			err = scenario.CreateHeadscaleEnv(
+				[]tsic.Option{},
+				hsic.WithTestName("cli-policycheck"),
+				hsic.WithPolicyMode(mode),
+				hsic.WithACLPolicy(&livePolicy),
+			)
+			require.NoError(t, err)
+
+			headscale, err := scenario.Headscale()
+			require.NoError(t, err)
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				stdout, err := headscale.Execute([]string{"headscale", "policy", "get"})
+				assert.NoError(c, err)
+				assert.JSONEq(c, string(livePolicyBytes), stdout)
+			}, integrationutil.StatusReadyTimeout, integrationutil.FastPoll, "live policy should be loaded before checks")
+
+			for _, transport := range []string{"online", "offline"} {
+				t.Run(transport, func(t *testing.T) {
+					var flags []string
+
+					if transport == "offline" {
+						hs, ok := headscale.(*hsic.HeadscaleInContainer)
+						require.True(t, ok)
+						require.NoError(t, hs.SendInterrupt())
+						require.EventuallyWithT(t, func(c *assert.CollectT) {
+							_, err := hs.PID()
+							assert.ErrorIs(c, err, os.ErrNotExist)
+						}, integrationutil.StatusReadyTimeout, integrationutil.FastPoll, "waiting for serve to stop")
+						t.Cleanup(func() { require.NoError(t, hs.Restart()) })
+
+						flags = []string{"--bypass-server-and-access-database-directly", "--force"}
+					}
+
+					for _, f := range fixtures {
+						t.Run(f.name, func(t *testing.T) {
+							data, err := json.Marshal(f.policy)
+							require.NoError(t, err)
+
+							path := "/etc/headscale/check-" + f.name + ".json"
+							require.NoError(t, headscale.WriteFile(path, data))
+
+							out, err := headscale.Execute(append([]string{"headscale", "policy", "set", path, "--dry-run"}, flags...))
+							if f.name == "acl-plus-failing-tests" {
+								require.ErrorContains(t, err, "expected accept, got deny")
+							} else {
+								require.NoError(t, err)
+								require.Contains(t, out, "Nothing was changed.")
+							}
+
+							require.EventuallyWithT(t, func(c *assert.CollectT) {
+								out, err := headscale.Execute(append([]string{"headscale", "policy", "get"}, flags...))
+								if assert.NoError(c, err) {
+									assert.JSONEq(c, string(livePolicyBytes), out)
+								}
+							}, integrationutil.StatusReadyTimeout, integrationutil.FastPoll, "dry run preserves the live policy")
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestSSHTestsRejectFailingPolicy asserts `headscale policy set` rejects
 // a policy whose sshTests fail, names the failed test, and leaves the
 // stored policy unchanged. The tests name user1's

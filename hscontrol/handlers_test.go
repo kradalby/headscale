@@ -107,8 +107,8 @@ func TestVerifyHandler_SuccessSetsJSONContentType(t *testing.T) {
 // TestHandleVerifyRequest_AdmitsByNodeKey pins DERP admission to NodeKey
 // membership. The oracle is the full-list scan the handler used to run, so
 // the indexed lookup must agree with it on every row: expiry, tags and
-// ephemerality never gate admission, and a rotated-away or deleted key is
-// refused.
+// ephemerality never gate admission, and a rotated-away or deleted key, or
+// one of a device that waits for approval, is refused.
 func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 	t.Parallel()
 
@@ -117,17 +117,21 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 
 	owned := putTestNodeInStore(t, app, user, "owned")
 
-	tagged := app.state.CreateNodeForTest(user, "tagged")
-	tagged.Tags = []string{"tag:derp"}
+	tagged := app.state.CreateRegisteredNodeForTest(user, "tagged")
+	tagged.Tags, tagged.UserID = []string{"tag:derp"}, nil
 	app.state.PutNodeInStoreForTest(*tagged)
 
-	ephemeral := app.state.CreateNodeForTest(user, "ephemeral")
+	ephemeral := app.state.CreateRegisteredNodeForTest(user, "ephemeral")
 	ephemeral.Ephemeral = true
 	app.state.PutNodeInStoreForTest(*ephemeral)
 
-	expired := app.state.CreateNodeForTest(user, "expired")
+	expired := app.state.CreateRegisteredNodeForTest(user, "expired")
 	expired.Expiry = new(time.Now().Add(-time.Hour))
 	app.state.PutNodeInStoreForTest(*expired)
+
+	waiting := app.state.CreateRegisteredNodeForTest(user, "waiting")
+	waiting.Approved = false
+	app.state.PutNodeInStoreForTest(*waiting)
 
 	rotated := putTestNodeInStore(t, app, user, "rotated")
 	rotatedFrom := rotated.NodeKey
@@ -138,7 +142,7 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 	deletedView, ok := app.state.GetNodeByID(deleted.ID)
 	require.True(t, ok)
 
-	_, err := app.state.DeleteNode(deletedView)
+	err := app.state.DeleteNode(deletedView)
 	require.NoError(t, err)
 
 	nv, ok := app.state.GetNodeByID(tagged.ID)
@@ -162,6 +166,7 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 		{name: "rotated/old", key: rotatedFrom, want: false},
 		{name: "rotated/new", key: rotated.NodeKey, want: true},
 		{name: "expired", key: expired.NodeKey, want: true},
+		{name: "waiting for approval", key: waiting.NodeKey, want: false},
 		{name: "deleted", key: deleted.NodeKey, want: false},
 		{name: "unknown", key: key.NewNode().Public(), want: false},
 		{name: "zero", key: key.NodePublic{}, want: false},
@@ -188,7 +193,7 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 			require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
 
 			oracle := app.state.ListNodes().ContainsFunc(func(n types.NodeView) bool {
-				return n.NodeKey() == tt.key
+				return n.NodeKey() == tt.key && n.Approved()
 			})
 
 			assert.Equal(t, tt.want, resp.Allow)

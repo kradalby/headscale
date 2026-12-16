@@ -1,6 +1,7 @@
 package apiv0
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"slices"
 	"strings"
@@ -22,9 +23,11 @@ func TestCutPage(t *testing.T) {
 		pg, err := openPage[uint64](q, "things", "a")
 		require.NoError(t, err)
 
-		// All rows, as a list in memory passes them: cutPage skips the
-		// rows before the page.
-		rows, next := cutPage(pg, []uint64{1, 2, 3, 5, 8}, id)
+		// The rows after the page's start, as a query reads them.
+		all := []uint64{1, 2, 3, 5, 8}
+		rows, next := cutPage(pg, slices.DeleteFunc(all, func(n uint64) bool {
+			return pg.started && n <= pg.after
+		}), id)
 		walked = append(walked, rows...)
 		pages++
 
@@ -53,21 +56,20 @@ func TestCutPage(t *testing.T) {
 // TestCutPageByName walks a list keyed by a name, as tags are, byte by
 // byte.
 func TestCutPageByName(t *testing.T) {
-	name := func(s string) string { return s }
 	all := []string{"tag:a", "tag:b", "tag:c"}
 	q := PageQuery{PageSize: 2}
 
 	pg, err := openPage[string](q, "tags")
 	require.NoError(t, err)
 
-	rows, next := cutPage(pg, all, name)
+	rows, next := cutPageByName(pg, all)
 	require.Equal(t, []string{"tag:a", "tag:b"}, rows)
 
 	q.PageToken = next
 	pg, err = openPage[string](q, "tags")
 	require.NoError(t, err)
 
-	rows, next = cutPage(pg, all, name)
+	rows, next = cutPageByName(pg, all)
 	require.Equal(t, []string{"tag:c"}, rows)
 	require.Empty(t, next)
 
@@ -76,19 +78,21 @@ func TestCutPageByName(t *testing.T) {
 }
 
 // TestCutPageByLongName: names of any length, some sharing a long start, walk
-// one a page with tokens the decoder takes; a token whose long name is gone
-// while others share its start is refused.
+// one a page with tokens the decoder takes; a walk resumes after the name
+// its page ended on although it is gone, and every name there throughout
+// comes once.
 func TestCutPageByLongName(t *testing.T) {
 	long := "m" + strings.Repeat("\x01", 400)
 	all := []string{
 		"tag:a",
+		"tag:" + long,
 		"tag:" + long + "a",
 		"tag:" + long + "b",
 		"tag:" + long + "c",
 		"tag:z",
 	}
 
-	walk := func(t *testing.T, rows []string, drop string) ([]string, error) {
+	walk := func(t *testing.T, rows []string, drop string) []string {
 		t.Helper()
 
 		var (
@@ -100,39 +104,40 @@ func TestCutPageByLongName(t *testing.T) {
 			pg, err := openPage[string](q, "tags")
 			require.NoError(t, err, "the token is read: %d bytes", len(q.PageToken))
 
-			rest, err := resumeByName(pg, rows)
-			if err != nil {
-				return seen, err
-			}
-
-			got, next := cutPage(pg, rest, func(s string) string { return s })
+			got, next := cutPageByName(pg, rows)
 			seen = append(seen, got...)
 
 			if next == "" {
-				return seen, nil
+				return seen
 			}
-
-			require.LessOrEqual(t, len(next), maxPageToken)
 
 			q.PageToken = next
 
 			if slices.Contains(got, drop) {
-				rows = slices.DeleteFunc(rows, func(s string) bool { return s == drop })
+				rows = slices.DeleteFunc(
+					slices.Clone(rows),
+					func(s string) bool { return s == drop },
+				)
 			}
 		}
 	}
 
-	seen, err := walk(t, slices.Clone(all), "")
-	require.NoError(t, err)
-	require.Equal(t, all, seen)
+	require.Equal(t, all, walk(t, all, ""))
 
-	_, err = walk(t, slices.Clone(all), "tag:"+long+"a")
-	require.Error(t, err, "where the gone name stood is unknown")
+	for _, drop := range all {
+		want := slices.DeleteFunc(
+			slices.Clone(all),
+			func(s string) bool { return s == drop },
+		)
+		seen := slices.DeleteFunc(
+			walk(t, all, drop),
+			func(s string) bool { return s == drop },
+		)
+		require.Equal(t, want, seen, "after %q is gone", drop)
+	}
 
 	short := []string{"tag:a", "tag:b", "tag:c"}
-	seen, err = walk(t, slices.Clone(short), "")
-	require.NoError(t, err)
-	require.Equal(t, short, seen, "control: short names")
+	require.Equal(t, short, walk(t, short, ""), "control: short names")
 }
 
 // TestPageTokenRefused: every token the server did not make for this list
@@ -160,6 +165,20 @@ func TestPageTokenRefused(t *testing.T) {
 	forged := strings.Replace(string(raw), `"a":"3"`, `"a":"1"`, 1)
 	require.NotEqual(t, string(raw), forged)
 
+	// The last character of a segment carries bits no byte holds when the
+	// segment's length is not a multiple of three; flipping one gives a
+	// token the server never made that decodes to the same bytes.
+	require.NotZero(t, len(raw)%3)
+	require.NotZero(t, sha256.Size%3)
+
+	unused := func(seg string) string {
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+		last := strings.IndexByte(alphabet, seg[len(seg)-1])
+
+		return seg[:len(seg)-1] + string(alphabet[last^1])
+	}
+
 	for _, tt := range []struct {
 		name    string
 		token   string
@@ -171,8 +190,9 @@ func TestPageTokenRefused(t *testing.T) {
 		{"filters moved between fields", good, "users", []string{"", "alice"}},
 		{"changed payload, old signature", base64.RawURLEncoding.EncodeToString([]byte(forged)) + "." + sig, "users", []string{"alice", ""}},
 		{"no signature", payload, "users", []string{"alice", ""}},
+		{"payload with an unused bit set", unused(payload) + "." + sig, "users", []string{"alice", ""}},
+		{"signature with an unused bit set", payload + "." + unused(sig), "users", []string{"alice", ""}},
 		{"not base64", "!!!.???", "users", []string{"alice", ""}},
-		{"too long", strings.Repeat("a", maxPageToken+1), "users", []string{"alice", ""}},
 		{"other format version", signed(strings.Replace(string(raw), `"v":1`, `"v":2`, 1)), "users", []string{"alice", ""}},
 		{"unknown member", signed(strings.Replace(string(raw), `{`, `{"x":1,`, 1)), "users", []string{"alice", ""}},
 		{"after of the wrong type", signed(strings.Replace(string(raw), `"a":"3"`, `"a":3`, 1)), "users", []string{"alice", ""}},

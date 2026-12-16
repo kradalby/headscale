@@ -253,8 +253,8 @@ func TestConfigSource(t *testing.T) {
 		},
 		{
 			name: "mapping under a plain setting",
-			file: "tuning:\n  batcher_workers:\n    bogus: 1\nserver_url:\n  bogus: x\n",
-			errs: []string{"unknown configuration key tuning.batcher_workers.bogus", "unknown configuration key server_url.bogus"},
+			file: "tuning:\n  node_store_batch_size:\n    bogus: 1\nserver_url:\n  bogus: x\n",
+			errs: []string{"unknown configuration key tuning.node_store_batch_size.bogus", "unknown configuration key server_url.bogus"},
 		},
 		{
 			name: "non-string yaml keys are normalised",
@@ -1903,7 +1903,7 @@ tls:
   acme:
     hostname: %q
     challenge_type: %q
-    http_listen: %q
+    http_listen_addr: %q
 noise:
   private_key_path: noise_private.key
 prefixes:
@@ -2955,12 +2955,66 @@ dns:
 			wantProvider: "*hetzner.Provider",
 		},
 		{
+			name: "ovh without keys",
+			yaml: base + `  challenge:
+    provider:
+      name: ovh
+      endpoint: ovh-eu
+`,
+			env:     map[string]string{"OVH_APPLICATION_KEY": "", "OVH_APPLICATION_SECRET": "", "OVH_CONSUMER_KEY": ""},
+			wantErr: "ovh: missing application_key, application_secret, consumer_key",
+		},
+		{
+			// The provider's client reads its settings from these variables when they are unset.
+			name: "ovh settings from its own variables",
+			yaml: base + `  challenge:
+    provider:
+      name: ovh
+`,
+			env: map[string]string{
+				"OVH_ENDPOINT":           "ovh-eu",
+				"OVH_APPLICATION_KEY":    "marker-key",
+				"OVH_APPLICATION_SECRET": "marker-secret",
+				"OVH_CONSUMER_KEY":       "marker-consumer",
+			},
+			wantZone:     "ts.example.com",
+			wantProvider: "*ovh.Provider",
+		},
+		{
+			name: "digitalocean without auth_token",
+			yaml: base + `  challenge:
+    provider:
+      name: digitalocean
+`,
+			wantErr: "digitalocean: missing auth_token",
+		},
+		{
 			name: "gigahost without api_key",
 			yaml: base + `  challenge:
     provider:
       name: gigahost
 `,
 			wantErr: "gigahost: missing api_key",
+		},
+		{
+			name: "porkbun without api_secret_key",
+			yaml: base + `  challenge:
+    provider:
+      name: porkbun
+      api_key: marker-key
+`,
+			wantErr: "porkbun: missing api_secret_key",
+		},
+		{
+			name: "porkbun secret from env",
+			yaml: base + `  challenge:
+    provider:
+      name: porkbun
+      api_key: marker-key
+`,
+			env:          map[string]string{"HEADSCALE_DNS_CHALLENGE_PROVIDER_API_SECRET_KEY": "marker-secret"},
+			wantZone:     "ts.example.com",
+			wantProvider: "*porkbun.Provider",
 		},
 		{
 			name: "env overrides yaml",
@@ -3268,9 +3322,9 @@ dns:
 			name: "defaults",
 			yaml: base,
 			want: types.TLSConfig{ACME: types.ACMEConfig{
-				ChallengeType: types.HTTP01ChallengeType,
-				HTTPListen:    ":http",
-				CacheDir:      "/var/lib/headscale/cache",
+				ChallengeType:  types.HTTP01ChallengeType,
+				HTTPListenAddr: ":http",
+				CacheDir:       "/var/lib/headscale/cache",
 			}},
 		},
 		{
@@ -3319,9 +3373,9 @@ tls_letsencrypt_cache_dir: /var/lib/headscale/.cache
 				CertPath: "/env/cert.pem",
 				KeyPath:  "/env/key.pem",
 				ACME: types.ACMEConfig{
-					ChallengeType: types.HTTP01ChallengeType,
-					HTTPListen:    ":http",
-					CacheDir:      "/var/lib/headscale/cache",
+					ChallengeType:  types.HTTP01ChallengeType,
+					HTTPListenAddr: ":http",
+					CacheDir:       "/var/lib/headscale/cache",
 				},
 			},
 		},
@@ -3384,7 +3438,7 @@ func TestBoolConfigValidation(t *testing.T) {
 			}
 
 			t.Run(source+"/"+tt.value, func(t *testing.T) {
-				t.Setenv("HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED", "")
+				t.Setenv("HEADSCALE_OIDC_REQUIRE_VERIFIED_EMAIL", "")
 
 				config := `server_url: https://headscale.example.com
 noise:
@@ -3398,11 +3452,11 @@ dns:
   override_local_dns: false
 `
 				if source == "file" && tt.value != "" {
-					config += "oidc:\n  email_verified_required: " + tt.value + "\n"
+					config += "oidc:\n  require_verified_email: " + tt.value + "\n"
 				}
 
 				if source == "env" {
-					t.Setenv("HEADSCALE_OIDC_EMAIL_VERIFIED_REQUIRED", tt.value)
+					t.Setenv("HEADSCALE_OIDC_REQUIRE_VERIFIED_EMAIL", tt.value)
 				}
 
 				path := filepath.Join(t.TempDir(), "config.yaml")
@@ -3411,21 +3465,21 @@ dns:
 				loaded, err := loadServer(path, true)
 				if tt.invalid {
 					require.Error(t, err)
-					assert.Contains(t, err.Error(), "oidc.email_verified_required")
+					assert.Contains(t, err.Error(), "oidc.require_verified_email")
 
 					return
 				}
 
 				require.NoError(t, err)
-				assert.Equal(t, tt.want, loaded.OIDC.EmailVerifiedRequired)
+				assert.Equal(t, tt.want, loaded.OIDC.RequireVerifiedEmail)
 			})
 		}
 	}
 }
 
-// TestServerConfigDisableUpdateCheck: the server config carries the setting
+// TestServerConfigCheckUpdates: the server config carries the setting
 // as the CLI config does, for Marshal and embedders.
-func TestServerConfigDisableUpdateCheck(t *testing.T) {
+func TestServerConfigCheckUpdates(t *testing.T) {
 	for _, want := range []bool{true, false} {
 		path := writeConfig(t, fmt.Sprintf(`server_url: https://headscale.example.com
 noise:
@@ -3437,16 +3491,16 @@ database:
 dns:
   magic_dns: false
   override_local_dns: false
-disable_check_updates: %t
+check_updates: %t
 `, want))
 		cfg, err := loadServer(path, true)
 		require.NoError(t, err)
-		assert.Equal(t, want, cfg.DisableUpdateCheck)
+		assert.Equal(t, want, cfg.CheckUpdates)
 	}
 }
 
 func TestLoadRejectsNonBoolean(t *testing.T) {
-	for _, key := range []string{"cli.insecure", "disable_check_updates"} {
+	for _, key := range []string{"cli.insecure", "check_updates"} {
 		t.Run(key, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			require.NoError(t, os.WriteFile(path, nil, 0o600))
@@ -3557,7 +3611,8 @@ func unsetHeadscaleEnv(t *testing.T) {
 // hsic-* mirror integration/hsic's
 // MinimumConfigYAML and DefaultConfigEnv. <name>-strict is the same source
 // as updated for the strict loader, <name>-pruned without the keys removed
-// for having no effect. hsic-default-derp-urls is hsic-default-strict with
+// for having no effect, <name>-renamed (-renamed-cli for a -cli) with the keys
+// renamed for the naming rules of [types.Config]. hsic-default-derp-urls is hsic-default-strict with
 // HEADSCALE_DERP_URLS=[], as hsic writes it to clear the default map.
 // server-url-only and env-server-url-only set only server_url, in the file
 // and in a variable.
@@ -3775,13 +3830,11 @@ type compatPolicyConfig struct {
 }
 
 type compatTuning struct {
-	BatchChangeDelay               time.Duration
-	NodeMapSessionBufferedChanSize int
-	BatcherWorkers                 int
-	RegisterCacheExpiration        time.Duration
-	RegisterCacheMaxEntries        int
-	NodeStoreBatchSize             int
-	NodeStoreBatchTimeout          time.Duration
+	BatchChangeDelay        time.Duration
+	RegisterCacheExpiration time.Duration
+	RegisterCacheMaxEntries int
+	NodeStoreBatchSize      int
+	NodeStoreBatchTimeout   time.Duration
 }
 
 // compatView renders cfg in the golden shape, deriving the values the
@@ -3807,7 +3860,6 @@ func compatView(cfg *types.Config) compatConfig {
 	}
 
 	tuning := compatTuning(cfg.Tuning)
-	tuning.BatcherWorkers = cfg.Tuning.BatcherWorkerCount()
 
 	// Today's loader read an empty list as nil and an unset map as empty.
 	trusted := cfg.TrustedProxies
@@ -3840,7 +3892,7 @@ func compatView(cfg *types.Config) compatConfig {
 			Format: string(cfg.Log.Format),
 			Level:  cfg.Log.Level.Zerolog(),
 		},
-		DisableUpdateCheck: cfg.DisableUpdateCheck,
+		DisableUpdateCheck: !cfg.CheckUpdates,
 		Database: compatDatabaseConfig{
 			Type:  string(dbType),
 			Debug: cfg.Database.Debug,
@@ -3868,7 +3920,7 @@ func compatView(cfg *types.Config) compatConfig {
 		},
 		DERP: compatDERPConfig{
 			ServerEnabled:                      derp.Enabled,
-			AutomaticallyAddEmbeddedDerpRegion: derp.AutomaticallyAddEmbeddedDerpRegion,
+			AutomaticallyAddEmbeddedDerpRegion: derp.AddRegionToMap,
 			ServerRegionID:                     derp.RegionID,
 			ServerRegionCode:                   derp.RegionCode,
 			ServerRegionName:                   derp.RegionName,
@@ -3878,8 +3930,8 @@ func compatView(cfg *types.Config) compatConfig {
 			URLs:                               derpURLs,
 			Paths:                              cfg.DERP.Paths,
 			DERPMap:                            cfg.DERP.DERPMap,
-			AutoUpdate:                         cfg.DERP.AutoUpdate,
-			UpdateFrequency:                    cfg.DERP.UpdateFrequency,
+			AutoUpdate:                         cfg.DERP.RefreshInterval != 0,
+			UpdateFrequency:                    cfg.DERP.RefreshInterval,
 			IPv4:                               derp.IPv4,
 			IPv6:                               derp.IPv6,
 		},
@@ -3889,7 +3941,7 @@ func compatView(cfg *types.Config) compatConfig {
 			ACME: compatACMEConfig{
 				Hostname:      acme.Hostname,
 				ChallengeType: string(acme.ChallengeType),
-				HTTPListen:    string(acme.HTTPListen),
+				HTTPListen:    string(acme.HTTPListenAddr),
 				URL:           string(acme.URL),
 				Email:         acme.Email,
 				CacheDir:      cfg.AbsPath(acme.CacheDir),
@@ -3917,15 +3969,15 @@ func compatView(cfg *types.Config) compatConfig {
 		UnixSocket:           cfg.UnixSocket,
 		UnixSocketPermission: fs.FileMode(cfg.UnixSocketPermission),
 		OIDC: compatOIDCConfig{
-			OnlyStartIfOIDCIsAvailable: oidc.OnlyStartIfOIDCIsAvailable,
+			OnlyStartIfOIDCIsAvailable: oidc.RequireProviderAtStartup,
 			Issuer:                     string(oidc.Issuer),
 			ClientID:                   oidc.ClientID,
 			Scope:                      oidc.Scope,
 			ExtraParams:                extraParams,
 			AllowedDomains:             oidc.AllowedDomains,
-			AllowedUsers:               oidc.AllowedUsers,
+			AllowedUsers:               oidc.AllowedEmails,
 			AllowedGroups:              oidc.AllowedGroups,
-			EmailVerifiedRequired:      oidc.EmailVerifiedRequired,
+			EmailVerifiedRequired:      oidc.RequireVerifiedEmail,
 			UseExpiryFromToken:         oidc.UseExpiryFromToken,
 			PKCE:                       compatPKCEConfig{Enabled: oidc.PKCE.Enabled, Method: string(oidc.PKCE.Method)},
 		},
@@ -3991,10 +4043,6 @@ func loadCompat(t *testing.T, file, envFile string, cli bool) compatRecord {
 				UnixSocket:         view.UnixSocket,
 				CLI:                view.CLI,
 			}
-		}
-
-		if view.Tuning.BatcherWorkers == types.DefaultBatcherWorkers() {
-			view.Tuning.BatcherWorkers = 0 // depends on runtime.NumCPU
 		}
 
 		raw, err := json.Marshal(view)
@@ -4310,6 +4358,14 @@ tailsql:
   state_dir: ""
 `
 
+	const derpServer = `derp:
+  server:
+    enabled: true
+    region_id: 999
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /var/lib/headscale/derp.key
+`
+
 	tests := []struct {
 		name string
 		file string
@@ -4331,6 +4387,40 @@ tailsql:
 			name: "tailsql on postgres",
 			file: strings.Replace(valid, "type: sqlite", "type: postgres", 1) + "tailsql:\n  enabled: true\n",
 			want: []string{"tailsql.enabled needs database.type sqlite"},
+		},
+		{
+			// Clients read a non-address as "skip this family, no DNS".
+			// https://github.com/juanfont/headscale/issues/3769
+			name: "embedded derp published by a hostname in ipv4",
+			file: valid + derpServer + "    ipv4: derp.example.com\n",
+			want: []string{"derp.server.ipv4 is not an IPv4 address"},
+		},
+		{
+			name: "embedded derp with the address families swapped",
+			file: valid + derpServer + "    ipv4: 2001:db8::1\n    ipv6: 198.51.100.1\n",
+			want: []string{
+				"derp.server.ipv4 is not an IPv4 address",
+				"derp.server.ipv6 is not an IPv6 address",
+			},
+		},
+		{
+			name: "embedded derp with both addresses",
+			file: valid + derpServer + "    ipv4: 198.51.100.1\n    ipv6: 2001:db8::1\n",
+		},
+		{name: "embedded derp left to DNS", file: valid + derpServer},
+		{
+			name: "rate limit with a negative count",
+			file: valid + "api:\n  rate_limit:\n    requests: -1\n",
+			want: []string{"api.rate_limit.requests is negative"},
+		},
+		{
+			name: "rate limit with a window under a second",
+			file: valid + "api:\n  rate_limit:\n    window: 100ms\n",
+			want: []string{"api.rate_limit.window is below the minimum"},
+		},
+		{
+			name: "rate limit off needs no window",
+			file: valid + "api:\n  rate_limit:\n    requests: 0\n    window: 0s\n",
 		},
 		{
 			name: "every rule, in order",
@@ -4553,6 +4643,7 @@ func TestEnvNames(t *testing.T) {
 
 			l, err := Load(path, true, []string{configEnvName(k.Path) + "=" + val})
 			require.NoError(t, err)
+
 			assert.Empty(t, l.Warnings)
 
 			for j, f := range types.ConfigFields(l.Config) {
@@ -4563,7 +4654,8 @@ func TestEnvNames(t *testing.T) {
 	}
 }
 
-// FuzzLoad: no file makes Load panic, and one that loads round-trips.
+// FuzzLoad: no file makes Load panic, and one that loads round-trips,
+// written as a file or as the example.
 func FuzzLoad(f *testing.F) {
 	seeds, err := filepath.Glob(filepath.Join(compatDir, "*.yaml"))
 	require.NoError(f, err)
@@ -4605,6 +4697,14 @@ func FuzzLoad(f *testing.F) {
 			if diff := gocmp.Diff(l.Config, got, roundTripOpts); diff != "" {
 				t.Errorf("%s round trip (-written +loaded):\n%s", ext, diff)
 			}
+		}
+
+		// The example is what the server serves as its configuration.
+		out, err := GenerateExample(l.Config, ExampleOptions{Docs: true})
+		require.NoError(t, err)
+
+		if diff := gocmp.Diff(l.Config, loadGenerated(t, out), roundTripOpts); diff != "" {
+			t.Errorf("example round trip (-written +loaded):\n%s", diff)
 		}
 	})
 }
@@ -4755,4 +4855,53 @@ func TestTextFieldTakesOneValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, l.Config.TrustedProxies)
 	require.Equal(t, Default().Prefixes.V4, l.Config.Prefixes.V4)
+}
+
+// TestRemovedTuningKeys rejects obsolete file settings and preserves the
+// shared-prefix environment contract: warn about removed variables and ignore them.
+func TestRemovedTuningKeys(t *testing.T) {
+	base := writeConfig(t, "server_url: https://example.com\n")
+	loaded, err := Load(base, true, nil)
+	require.NoError(t, err)
+	require.NoError(t, Validate(loaded.Config))
+	assert.Empty(t, loaded.Warnings)
+
+	for _, key := range []string{"tuning.batcher_workers", "tuning.node_mapsession_buffered_chan_size", "tuning.notifier_send_timeout"} {
+		t.Run(key, func(t *testing.T) {
+			for _, value := range []string{"4", "{bogus: marker-unused-value}"} {
+				path := writeConfig(t, "server_url: https://example.com\n"+key+": "+value+"\n")
+				loaded, err := Load(path, true, nil)
+				require.ErrorContains(t, err, key+" was removed in 0.30")
+				require.ErrorContains(t, err, "remove it")
+				require.ErrorContains(t, err, path)
+				requireHidden(t, err, "marker-unused-value")
+				assert.Nil(t, loaded.Config)
+			}
+
+			// Null means unset before strict key checks, as for all removed keys.
+			unset := writeConfig(t, "server_url: https://example.com\n"+key+": null\n")
+			loaded, err := Load(unset, true, nil)
+			require.NoError(t, err)
+			assert.Empty(t, loaded.Warnings)
+			assert.Equal(t, Default().Tuning, loaded.Config.Tuning)
+
+			envName := configEnvName(key)
+			env := []string{envName + "=marker-unused-value"}
+			loaded, err = Load(base, true, env)
+			require.NoError(t, err)
+			require.NoError(t, Validate(loaded.Config))
+			assert.Equal(t, Default().Tuning, loaded.Config.Tuning, "a removed variable must not affect supported tuning")
+			require.Len(t, loaded.Warnings, 1)
+			assert.Contains(t, loaded.Warnings[0], envName+" was removed in 0.30")
+			assert.Contains(t, loaded.Warnings[0], "remove it")
+			assert.NotContains(t, loaded.Warnings[0], "marker-unused-value")
+
+			path := writeConfig(t, "server_url: https://example.com\n"+key+": 4\n")
+			loaded, err = Load(path, true, env)
+			require.ErrorContains(t, err, key+" was removed")
+			assert.Nil(t, loaded.Config, "an environment variable cannot rescue a removed file key")
+			require.Len(t, loaded.Warnings, 1, "removed-variable guidance survives the file error")
+			assert.Contains(t, loaded.Warnings[0], envName)
+		})
+	}
 }

@@ -123,7 +123,7 @@ func apiv2DevicesGoClient(t *testing.T, srv *servertest.TestServer, baseURL, api
 	require.NoError(t, err)
 	assert.Contains(t, routes.Enabled, "10.0.0.0/24")
 	assert.Contains(t, approvedRoutesOf(srvNodeView(t, srv, id)), "10.0.0.0/24")
-	assert.Empty(t, srvNodeView(t, srv, id).AnnouncedRoutes(), "route enabled without being announced")
+	assert.Empty(t, srvNodeView(t, srv, id).AnnouncedRoutes().AsSlice(), "route enabled without being announced")
 
 	require.NoError(t, dr.SetSubnetRoutes(ctx, deviceID, []string{"10.0.0.0/24", "192.168.0.0/24"}))
 	approved := approvedRoutesOf(srvNodeView(t, srv, id))
@@ -138,7 +138,7 @@ func apiv2DevicesGoClient(t *testing.T, srv *servertest.TestServer, baseURL, api
 
 	// SetKey — seed a real expiry first so disabling it is a state transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err = srv.State().SetNodeExpiry(id, &future)
+	_, err = srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 	require.True(t, srvNodeView(t, srv, id).Expiry().Valid())
 
@@ -176,8 +176,10 @@ func apiv2DevicesGoClient(t *testing.T, srv *servertest.TestServer, baseURL, api
 	require.NoError(t, err)
 	assert.True(t, dev.Authorized)
 
-	require.Error(t, dr.SetAuthorized(ctx, deviceID, false), "de-authorization is unsupported")
-	assert.True(t, srvNodeView(t, srv, id).Valid(), "rejected de-auth left the node present")
+	require.NoError(t, dr.SetAuthorized(ctx, deviceID, false))
+	assert.False(t, srvNodeView(t, srv, id).Approved())
+	require.NoError(t, dr.SetAuthorized(ctx, deviceID, true))
+	assert.True(t, srvNodeView(t, srv, id).Approved())
 
 	// Delete — gone from the tool and the server.
 	require.NoError(t, dr.Delete(ctx, deviceID))
@@ -309,7 +311,7 @@ func apiv2DevicesTSCLI(t *testing.T, srv *servertest.TestServer, baseURL, apiKey
 
 	// Key — seed a real expiry first so disabling it is a transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err := srv.State().SetNodeExpiry(id, &future)
+	_, err := srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 
 	run("set", "device", "key", "--device", deviceID, "--disable-expiry")

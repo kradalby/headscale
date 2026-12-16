@@ -26,9 +26,9 @@ type haPropClient struct {
 	id    types.NodeID
 	name  string
 	route netip.Prefix
-	// connected mirrors the prober's view (mapBatcher.IsConnected).
-	// Tracked alongside the runtime read so the invariants can reason
-	// about the candidate set the prober actually evaluates.
+	// connected mirrors the prober's view (Hub.IsConnected).
+	// Tracked alongside the runtime read so anti-flap invariants can
+	// reason about the candidate set the prober actually evaluates.
 	connected bool
 	// freshSinceReconnect is true between a successful Reconnect and
 	// the prober's second observation of the new SessionEpoch — the
@@ -98,9 +98,36 @@ func haReadvertise(
 
 	_ = c.tc.Direct().SendUpdate(ctx)
 
-	_, ch, err := srv.State().SetApprovedRoutes(c.id, []netip.Prefix{c.route})
+	_, err := srv.State().SetApprovedRoutes(c.id, []netip.Prefix{c.route})
 	require.NoError(tb, err)
-	srv.App.Change(ch)
+}
+
+// haReconnect starts a new poll session for c through restart and waits
+// until the server has admitted it. The hub can still hold the ended
+// session, so only a new SessionEpoch says the new one began.
+func haReconnect(srv *servertest.TestServer, c *haPropClient, restart func() error) error {
+	before, _ := srv.State().GetNodeByID(c.id)
+
+	err := restart()
+	if err != nil {
+		return err
+	}
+
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		nv, ok := srv.State().GetNodeByID(c.id)
+		if ok && nv.SessionEpoch() > before.SessionEpoch() &&
+			srv.App.MapHub().IsConnected(c.id) {
+			return nil
+		}
+
+		<-tick.C
+	}
+
+	return fmt.Errorf("reconnect: server admitted no new session for %s", c.name) //nolint:err113
 }
 
 // readPrimaries builds the prefix→owner map by inverting
@@ -160,10 +187,10 @@ func checkHAInvariants(
 		prefixSet[c.route] = struct{}{}
 	}
 
-	// Build the candidate set per prefix from the NodeStore: a node is a
+	// Build the candidate set per prefix from state: a node is a
 	// candidate when it is IsOnline=true and AllApprovedRoutes contains
 	// the prefix. This is exactly the input to electPrimaryRoutes; the
-	// prober's mapBatcher.IsConnected view is a separate gate the
+	// prober's Hub.IsConnected view is a separate gate the
 	// prober consults before dispatching a probe, not part of the
 	// election input.
 	// approversByPrefix also holds the offline routers, which keep a
@@ -325,15 +352,15 @@ func snapshotPrimaries(
 // asserts that the live PrimaryRoutes() snapshot honours every HA
 // invariant after each step.
 //
-// Coverage versus the unit-level NodeStore property test:
+// Coverage versus the unit-level primaries property test:
 //
-//   - This test exercises the FULL seam: real prober → real PingNode
+//   - This test exercises the FULL seam: real prober → real Hub.Ping
 //     dispatch → real responseCh handling → State.BatchSetNodeHealth
-//     → NodeStore election → mapper batcher updates. The unit test
+//     → graph election → map stream updates. The unit test
 //     bypasses the prober entirely.
 //
 //   - Disconnect/Reconnect goes through the real poll-session
-//     lifecycle: mapBatcher.RemoveNode flips IsConnected, the 15s
+//     lifecycle: Hub.Leave flips IsConnected, the 15s
 //     grace period defers state.Disconnect, and state.Connect bumps
 //     SessionEpoch on rejoin. The prober defers fresh-session probes
 //     so a reconnect mid-cycle does not install a stale Unhealthy.
@@ -348,19 +375,15 @@ func snapshotPrimaries(
 //     while it still approves it, and the fallback never moves it
 //     to a router the prober declared unreachable.
 //
-// Caveat: TestClient is a real controlclient.Direct that responds to
-// PingRequest over Noise, so the timeout path of the prober rarely
-// fires. The session-stability guard is asserted
-// (freshSinceReconnect tracking + healthy assertion after the first
-// probe of a new session) but the tight race —
-// probe-against-old-session-while-reconnecting — needs a dedicated
-// reconnect test to trigger deterministically.
+// A ProberTick draws lost pings and a reconnect at one of the prober's
+// connectivity checks, so a session can begin anywhere in the cycle: a
+// session the cycle never judged must come out of it healthy.
 //
 // Ops drawn by rapid:
 //
 //   - ClientDisconnect(i)     — cancel poll session, flips IsConnected
 //   - ClientReconnect(i)      — re-register and start new poll session
-//   - ProberTick()            — invoke prober.ProbeOnce synchronously
+//   - ProberTick(lost, at, i) — invoke prober.ProbeOnce synchronously
 //   - WaitForSnapshot()       — re-check invariants without a new op
 //
 // Initial connect happens once during setup so the fleet always has
@@ -429,14 +452,19 @@ func TestRapidHAProber(t *testing.T) {
 		}
 
 		// Prober uses a short timeout so each ProberTick op drains
-		// the cycle in well under a second. TestClient is backed by a
-		// real controlclient.Direct that DOES respond to PingRequest
-		// over Noise (see TestPingNode), so most probes record a
-		// successful response. The probe-timeout path still fires for
-		// nodes whose poll session is mid-bounce — exactly the seam
-		// the session-stability guard was built for — but timing it
-		// reliably from outside the prober is hard; the property test
-		// focuses on the steady-state election invariants instead.
+		// the cycle in well under a second. TestClient answers pings
+		// over Noise (see TestPingNode); lost pings are drawn.
+		// A probe cycle is drawn with lost pings and a reconnect at one of
+		// the prober's connectivity checks, so a session can start at any
+		// point of the cycle.
+		var (
+			hookMu      sync.Mutex
+			lostPing    map[types.NodeID]bool
+			checks      int
+			reconnectAt = -1
+			reconnectFn func()
+		)
+
 		prober := state.NewHAHealthProber(
 			srv.State(),
 			types.HARouteConfig{
@@ -444,7 +472,36 @@ func TestRapidHAProber(t *testing.T) {
 				ProbeTimeout:  50 * time.Millisecond,
 			},
 			srv.URL,
-			srv.App.MapBatcher().IsConnected,
+			func(id types.NodeID) bool {
+				var fn func()
+
+				hookMu.Lock()
+
+				if checks == reconnectAt {
+					fn = reconnectFn
+				}
+
+				checks++
+
+				hookMu.Unlock()
+
+				if fn != nil {
+					fn()
+				}
+
+				return srv.App.MapHub().IsConnected(id)
+			},
+			func(id types.NodeID, pr *tailcfg.PingRequest) bool {
+				hookMu.Lock()
+				lost := lostPing[id]
+				hookMu.Unlock()
+
+				if lost {
+					return true
+				}
+
+				return srv.App.MapHub().Ping(id, pr)
+			},
 		)
 
 		// Sanity: every client should now be an advertiser of route,
@@ -503,24 +560,11 @@ func TestRapidHAProber(t *testing.T) {
 				c := clients[idx]
 
 				if !c.connected {
-					c.tc.Reconnect(tb)
+					require.NoError(tb, haReconnect(srv, c, func() error {
+						c.tc.Reconnect(tb)
 
-					// Wait for the new poll session to register with
-					// the batcher so the prober's IsConnected gate
-					// reflects the reconnect on the next ProberTick.
-					// WaitForUpdate adds ~1s per call; polling
-					// IsConnected directly converges in <100ms.
-					require.Eventually(
-						tb,
-						func() bool {
-							return srv.App.MapBatcher().
-								IsConnected(c.id)
-						},
-						10*time.Second,
-						5*time.Millisecond,
-						"reconnect: batcher should see %s online",
-						c.name,
-					)
+						return nil
+					}))
 
 					c.connected = true
 					c.freshSinceReconnect = true
@@ -542,29 +586,63 @@ func TestRapidHAProber(t *testing.T) {
 					freshThisCycle[c.id] = c.freshSinceReconnect
 				}
 
+				lost := make(map[types.NodeID]bool, len(clients))
+				for _, c := range clients {
+					lost[c.id] = rapid.Bool().Draw(rt, fmt.Sprintf("lost_%d_%d", c.id, step))
+				}
+
+				// Two checks per node: before its ping, and when its
+				// probe times out.
+				at := rapid.IntRange(-1, 2*numClients-1).Draw(rt, fmt.Sprintf("reconnect_at_%d", step))
+
+				var (
+					reconnected *haPropClient
+					reconnErr   error
+				)
+
+				if at >= 0 {
+					reconnected = clients[idxGen.Draw(rt, fmt.Sprintf("reconnect_idx_%d", step))]
+				}
+
+				hookMu.Lock()
+				lostPing, checks, reconnectAt = lost, 0, at
+				reconnectFn = func() {
+					// Runs on a prober goroutine: no tb here.
+					reconnErr = haReconnect(srv, reconnected, func() error {
+						return reconnected.tc.RestartPoll(context.Background())
+					})
+				}
+				hookMu.Unlock()
+
 				ctx, cancel := context.WithTimeout(
 					context.Background(),
 					5*time.Second,
 				)
 
-				// Use App.Change as the dispatcher — the prober batches
-				// its results through BatchSetNodeHealth and emits a
-				// single PolicyChange. The real wiring is what we want
-				// to test.
-				prober.ProbeOnce(ctx, srv.App.Change)
+				// The prober applies the cycle's results in one
+				// BatchSetNodeHealth write, so the election sees a
+				// single transition.
+				prober.ProbeOnce(ctx)
 				cancel()
+
+				hookMu.Lock()
+				ran := checks > reconnectAt && reconnectAt >= 0
+				lostPing, reconnectAt, reconnectFn = nil, -1, nil
+				hookMu.Unlock()
+
+				// A session that started during the cycle was never
+				// judged by it.
+				if ran {
+					require.NoError(tb, reconnErr)
+
+					reconnected.connected = true
+					freshThisCycle[reconnected.id] = true
+				}
 
 				// Session-stability rule: the first probe against a
 				// freshly-reconnected node must defer instead of
-				// installing an Unhealthy bit. In this servertest the
-				// TestClient is backed by a real controlclient.Direct
-				// that DOES respond to PingRequests over Noise, so
-				// the tight timing window — probe dispatched against
-				// an old session whose ping never returns — rarely
-				// opens. The rule still runs as a sanity gate: if it
-				// ever does fire, the freshly-reconnected node will
-				// surface as unhealthy after a single probe, and the
-				// test catches it.
+				// installing an Unhealthy bit, and a verdict on an
+				// ended session must not reach the one after it.
 				for _, c := range clients {
 					if !freshThisCycle[c.id] || !c.connected {
 						continue
@@ -581,6 +659,10 @@ func TestRapidHAProber(t *testing.T) {
 					}
 
 					c.freshSinceReconnect = false
+				}
+
+				if ran {
+					haReadvertise(tb, srv, reconnected)
 				}
 
 			case 3: // WaitForSnapshot — re-check invariants without

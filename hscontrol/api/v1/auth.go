@@ -84,7 +84,7 @@ func registerAuth(api huma.API, b Backend) {
 			return nil, mapError("looking up user", err)
 		}
 
-		node, _, nodeChange, err := b.State.HandleNodeFromAuthPathBy(
+		node, _, err := b.State.HandleNodeFromAuthPathBy(
 			ctx,
 			registrationID,
 			nil,
@@ -92,8 +92,6 @@ func registerAuth(api huma.API, b Backend) {
 			nil,
 			util.RegisterMethodCLI,
 		)
-		b.Change(nodeChange)
-
 		if err != nil {
 			return nil, mapError("registering node", err)
 		}

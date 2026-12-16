@@ -68,20 +68,20 @@ in
     type = lib.types.listOf t.prefix;
     default = [ ];
     description = ''
-      The CIDRs of reverse proxies whose `True-Client-IP`, `X-Real-IP` and `X-Forwarded-For` headers are honoured. Empty ignores those headers. Set without a proxy in front, clients can spoof their source IP in logs and the `ip:publicAddress` posture attribute.
+      The CIDRs of reverse proxies whose `X-Forwarded-For` header is honoured, read from the right past these CIDRs. Empty ignores it. Set without a proxy in front, clients can spoof their source IP in logs and the `ip:publicAddress` posture attribute.
     '';
     example = [
       "192.0.2.10/32"
       "2001:db8::10/128"
     ];
   };
-  disable_check_updates = lib.mkOption {
+  check_updates = lib.mkOption {
     type = lib.types.bool;
-    default = false;
+    default = true;
     description = ''
-      Skips the check for a newer headscale release that commands make at start.
+      Checks for a newer headscale release when `serve` and `version` start.
     '';
-    example = true;
+    example = false;
   };
   noise = {
     private_key_path = lib.mkOption {
@@ -158,6 +158,22 @@ in
       '';
       example = "database";
     };
+    capability_sources = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Sends a rule's users, groups, tags and autogroups as node capabilities their members are stamped with: a member joining or leaving changes the capabilities its peers are sent with it, not the packet filter nodes in capability form are sent. Every peer then sees the selectors a node is in, group names included. Sources the client cannot match this way, and nodes that cannot be sent them (nodes announcing routes, approved or not, app connectors, service hosts, clients other than Tailscale's), stay as addresses. Off sends every source as addresses and stamps nothing. Read at startup only. In either mode a policy naming a capability under `https://headscale.net/cap/src/` is refused, a stored one at startup.
+      '';
+      example = false;
+    };
+    filter_chunks = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Sends each node's packet filter as named chunks, so a change sends what changed instead of the whole filter: a chunk per rule, but one chunk for every app capability rule, sent whole again when any of them changes, since their order is what an application reads. Only Tailscale's own client is sent chunks; any other, tailscale-rs among them, is sent the whole filter. Off sends every client the whole filter. Independent of `policy.capability_sources`. Read at startup only. Every map session starts by clearing what the client held, so this can be turned on and off between restarts. Tailscale's client holds chunks per map session, so even a rollback to a headscale release that sends no such clear leaves none behind; only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
+      '';
+      example = false;
+    };
   };
   log = {
     level = lib.mkOption {
@@ -208,6 +224,14 @@ in
     };
   };
   node = {
+    device_approval = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Makes each new device wait for an administrator's approval before it joins the tailnet. Devices registered by hand or with a pre-approved auth key are approved at once.
+      '';
+      example = true;
+    };
     expiry = lib.mkOption {
       type = t.duration;
       default = "0s";
@@ -321,7 +345,7 @@ in
         type = lib.types.str;
         default = "";
         description = ''
-          The server's public IPv4 address, published in the DERP map so clients reach it without DNS. Empty publishes none.
+          The server's public IPv4 address. Clients connect to it instead of resolving the `server_url` hostname. Empty leaves them to DNS.
         '';
         example = "198.51.100.1";
       };
@@ -329,11 +353,11 @@ in
         type = lib.types.str;
         default = "";
         description = ''
-          The server's public IPv6 address, published in the DERP map so clients reach it without DNS. Empty publishes none.
+          The server's public IPv6 address, used like `derp.server.ipv4`.
         '';
         example = "2001:db8::1";
       };
-      automatically_add_embedded_derp_region = lib.mkOption {
+      add_region_to_map = lib.mkOption {
         type = lib.types.bool;
         default = true;
         description = ''
@@ -366,19 +390,11 @@ in
         "/etc/headscale/derp.yaml"
       ];
     };
-    auto_update_enabled = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Reloads `derp.urls` and `derp.paths` every `derp.update_frequency`.
-      '';
-      example = false;
-    };
-    update_frequency = lib.mkOption {
+    refresh_interval = lib.mkOption {
       type = t.duration;
       default = "3h";
       description = ''
-        How often `derp.auto_update_enabled` reloads the DERP map. Zero disables reloading.
+        How often `derp.urls` and `derp.paths` are reloaded. Zero disables reloading.
       '';
       example = "24h";
     };
@@ -769,13 +785,13 @@ in
 
           One of:
 
-          - `HTTP-01`: Has the CA fetch a token over HTTP on port 80, answered on `tls.acme.http_listen`. TLS-ALPN-01 on `listen_addr` stays enabled too.
+          - `HTTP-01`: Has the CA fetch a token over HTTP on port 80, answered on `tls.acme.http_listen_addr`. TLS-ALPN-01 on `listen_addr` stays enabled too.
           - `TLS-ALPN-01`: Has the CA check a special certificate on port 443, answered on `listen_addr`, which must be reachable there.
           - `DNS-01`: Has the CA look up a TXT record, which headscale writes through `dns.challenge.provider`. It needs no open port.
         '';
         example = "TLS-ALPN-01";
       };
-      http_listen = lib.mkOption {
+      http_listen_addr = lib.mkOption {
         type = t.listenAddr;
         default = ":http";
         description = ''
@@ -812,11 +828,11 @@ in
     };
   };
   oidc = {
-    only_start_if_oidc_is_available = lib.mkOption {
+    require_provider_at_startup = lib.mkOption {
       type = lib.types.bool;
       default = true;
       description = ''
-        Stops startup when the provider cannot be reached. False starts without OIDC, with CLI-based registration.
+        Stops startup when the provider cannot be reached. False starts without OIDC, with CLI-based registration, until the next restart.
       '';
       example = false;
     };
@@ -884,7 +900,7 @@ in
         "example.com"
       ];
     };
-    allowed_users = lib.mkOption {
+    allowed_emails = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = ''
@@ -904,11 +920,11 @@ in
         "headscale-users"
       ];
     };
-    email_verified_required = lib.mkOption {
+    require_verified_email = lib.mkOption {
       type = lib.types.bool;
       default = true;
       description = ''
-        Trusts an email only when the provider marks it verified: an unverified one fails `oidc.allowed_domains` and `oidc.allowed_users` and is not copied to the user. Turn it off for a provider that does not send `email_verified`.
+        Trusts an email only when the provider marks it verified: an unverified one fails `oidc.allowed_domains` and `oidc.allowed_emails` and is not copied to the user. Turn it off for a provider that does not send `email_verified`.
       '';
       example = false;
     };
@@ -977,11 +993,11 @@ in
       '';
       example = true;
     };
-    check_versions = lib.mkOption {
+    check_client_versions = lib.mkOption {
       type = lib.types.bool;
       default = true;
       description = ''
-        Reads the newest stable Tailscale client from https://pkgs.tailscale.com/stable/?mode=json at start and every six hours, for the `updateAvailable` of a node in the API. Set it to false for a server that must not call out, or that cannot reach the internet; `updateAvailable` is then always false. `disable_check_updates` is about Headscale's own version and does not change it.
+        Reads the newest stable Tailscale client from https://pkgs.tailscale.com/stable/?mode=json at start and every six hours, for the `updateAvailable` of a node in the API. Set it to false for a server that must not call out, or that cannot reach the internet; `updateAvailable` is then always false. `check_updates` is about Headscale's own version and does not change it.
       '';
       example = false;
     };
@@ -1017,6 +1033,24 @@ in
         ];
       };
     };
+    rate_limit = {
+      requests = lib.mkOption {
+        type = lib.types.int;
+        default = 100;
+        description = ''
+          The target number of requests per `window`. 0 turns the limit off.
+        '';
+        example = 300;
+      };
+      window = lib.mkOption {
+        type = t.duration;
+        default = "10s";
+        description = ''
+          At least 1s. The server estimates the sliding count from the current window and a weighted share of the previous one.
+        '';
+        example = "1m";
+      };
+    };
   };
   tuning = {
     batch_change_delay = lib.mkOption {
@@ -1026,23 +1060,6 @@ in
         How often queued changes are sent to clients as one update; must be positive.
       '';
       example = "500ms";
-    };
-    node_mapsession_buffered_chan_size = lib.mkOption {
-      type = lib.types.int;
-      default = 30;
-      description = ''
-        How many map updates are queued per connected client.
-      '';
-      example = 60;
-    };
-    batcher_workers = lib.mkOption {
-      type = lib.types.int;
-      default = 0;
-      defaultText = lib.literalMD "three quarters of the CPU cores, at least one";
-      description = ''
-        The number of workers building map updates for connected clients. Zero picks the number from the CPU count.
-      '';
-      example = 8;
     };
     register_cache_expiration = lib.mkOption {
       type = t.duration;
@@ -1064,7 +1081,7 @@ in
       type = lib.types.int;
       default = 100;
       description = ''
-        How many node changes are batched before the in-memory node state, peer relationships included, is rebuilt; must be positive. Higher values save CPU on bulk changes but delay each change until its batch is full or `tuning.node_store_batch_timeout` passes.
+        The maximum number of writes a graph commit waits to collect during an HA route outage; must be positive. Outside an outage, commits do not wait for a batch. Writes arriving during a commit can share the next one, with affected graph inputs and derived values updated together.
       '';
       example = 200;
     };
@@ -1072,7 +1089,7 @@ in
       type = t.duration;
       default = "500ms";
       description = ''
-        The longest a partial batch of node changes waits before the rebuild; must be positive. Lower values answer single changes faster at the cost of more rebuilds.
+        The longest a graph commit waits to collect writes during an HA route outage; must be positive. Outside an outage, commits do not wait for this timeout.
       '';
       example = "1s";
     };

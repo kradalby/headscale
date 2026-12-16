@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog/log"
@@ -122,7 +123,11 @@ func embeddedNodeRegistered(st *state.State, stateStore ipn.StateStore, tag stri
 func mintEmbeddedKey(st *state.State, tag string) (string, error) {
 	exp := time.Now().Add(embeddedKeyTTL)
 
-	pak, err := st.CreatePreAuthKey(nil, false, false, &exp, []string{tag})
+	// Headscale's own node must not wait for an administrator.
+	_, pak, err := st.CreateAuthKeyIf(
+		db.NewPreAuthKey{Tags: []string{tag}, Expiration: &exp, Preapproved: true},
+		func(state.TagPolicy) error { return nil },
+	)
 	if err != nil {
 		return "", fmt.Errorf("minting key for %s: %w", tag, err)
 	}
@@ -186,17 +191,22 @@ func watchEmbeddedNode(ctx context.Context, lc *local.Client, bo *backoff.Backof
 			return err
 		}
 
-		if n.State == nil {
+		// Control answers a node it forgot with a login URL. A node started
+		// from a cached netmap stays Running then, so the URL is the only
+		// sign, and nobody can open it for an embedded node.
+		forgotten := n.BrowseToURL != nil
+
+		if n.State == nil && !forgotten {
 			continue
 		}
 
-		if *n.State == ipn.Running {
+		if !forgotten && *n.State == ipn.Running {
 			bo.BackOff(ctx, nil)
 
 			continue
 		}
 
-		if *n.State == ipn.NeedsLogin {
+		if forgotten || *n.State == ipn.NeedsLogin {
 			// Space attempts out: a rejected key leads straight back here.
 			bo.BackOff(ctx, errEmbeddedNeedsLogin)
 

@@ -1,0 +1,120 @@
+package statemodel
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/juanfont/headscale/hscontrol/state"
+	"gorm.io/gorm"
+)
+
+// Points makes the database s writes through a source of points: at is
+// called, on the goroutine that runs it, before every statement takes a
+// connection ("query users"), before every transaction commits ("commit")
+// and once it has ("committed"), the one moment between a write's
+// transaction and what it then does in memory with the connection free.
+// An error at returns before a statement or a commit fails it, as the
+// database would; after a commit nothing can.
+func Points(s *state.State, at func(point string) error) error {
+	gdb := s.DB().DB
+
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return err
+	}
+
+	pool := &pointPool{db: sqlDB, at: at}
+	gdb.ConnPool = pool
+	gdb.Statement.ConnPool = pool
+
+	before := func(kind string) func(*gorm.DB) {
+		return func(tx *gorm.DB) {
+			err := at(kind + " " + tx.Statement.Table)
+			if err != nil {
+				_ = tx.AddError(err)
+			}
+		}
+	}
+
+	cb := gdb.Callback()
+
+	return errors.Join(
+		cb.Create().
+			Before("gorm:begin_transaction").
+			Register("points:create", before("create")),
+		cb.Update().
+			Before("gorm:begin_transaction").
+			Register("points:update", before("update")),
+		cb.Delete().
+			Before("gorm:begin_transaction").
+			Register("points:delete", before("delete")),
+		cb.Query().Before("gorm:query").Register("points:query", before("query")),
+		cb.Row().Before("gorm:row").Register("points:row", before("row")),
+		cb.Raw().Before("gorm:raw").Register("points:raw", before("raw")),
+	)
+}
+
+// pointPool hands gorm transactions whose commit is a point.
+type pointPool struct {
+	db *sql.DB
+	at func(string) error
+}
+
+func (p *pointPool) PrepareContext(ctx context.Context, q string) (*sql.Stmt, error) {
+	return p.db.PrepareContext(ctx, q)
+}
+
+func (p *pointPool) ExecContext(
+	ctx context.Context,
+	q string,
+	a ...any,
+) (sql.Result, error) {
+	return p.db.ExecContext(ctx, q, a...)
+}
+
+func (p *pointPool) QueryContext(
+	ctx context.Context,
+	q string,
+	a ...any,
+) (*sql.Rows, error) {
+	return p.db.QueryContext(ctx, q, a...)
+}
+
+func (p *pointPool) QueryRowContext(ctx context.Context, q string, a ...any) *sql.Row {
+	return p.db.QueryRowContext(ctx, q, a...)
+}
+
+func (p *pointPool) GetDBConn() (*sql.DB, error) { return p.db, nil }
+
+func (p *pointPool) BeginTx(
+	ctx context.Context,
+	opts *sql.TxOptions,
+) (gorm.ConnPool, error) {
+	tx, err := p.db.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pointTx{Tx: tx, at: p.at}, nil
+}
+
+type pointTx struct {
+	*sql.Tx
+
+	at func(string) error
+}
+
+func (t *pointTx) Commit() error {
+	err := t.at("commit")
+	if err != nil {
+		return errors.Join(err, t.Rollback())
+	}
+
+	err = t.Tx.Commit()
+	if err == nil {
+		_ = t.at("committed")
+	}
+
+	return err
+}

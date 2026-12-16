@@ -67,8 +67,7 @@ func TestPolicySequenceCompat(t *testing.T) {
 func runPolicySequenceCompat(t *testing.T, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
-	require.NoError(t, err)
+	c := readCapture(t, filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
 	require.NotEmpty(t, c.Steps, "%s: not a step capture", id)
 
 	users := setupGrantsCompatUsers()
@@ -77,6 +76,7 @@ func runPolicySequenceCompat(t *testing.T, id string) {
 	ids := map[string]types.NodeID{}
 
 	var (
+		err    error
 		pm     *PolicyManager
 		policy []byte
 	)
@@ -102,12 +102,12 @@ func runPolicySequenceCompat(t *testing.T, id string) {
 			pm, err = NewPolicyManager(policy, users, nodes.ViewSlice())
 			require.NoError(t, err, "%s: policy", step.Name)
 		} else {
-			_, err = pm.SetNodes(nodes.ViewSlice())
+			_, err = replaceNodes(&pm, nodes.ViewSlice())
 			require.NoError(t, err, "%s: nodes", step.Name)
 
 			if pushed != nil {
 				policy = pushed
-				_, err = pm.SetPolicy(policy)
+				_, err = replacePolicy(&pm, policy)
 				require.NoError(t, err, "%s: policy", step.Name)
 			}
 		}

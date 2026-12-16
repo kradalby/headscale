@@ -90,7 +90,7 @@ func requestsAt(tb testing.TB, f *fixture, reg, ssh types.AuthID) {
 		)
 		require.NoError(tb, err)
 
-		n, _, err := st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
+		n, err := st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
 			NodeKey:  key.NewNode().Public(),
 			Hostinfo: &tailcfg.Hostinfo{Hostname: name},
@@ -248,6 +248,22 @@ const (
 )
 
 var authRegisterCases = []cliCase{
+	{
+		name: "the administrator's registration approves the device",
+		args: "auth register " + exampleID + " alice",
+		setup: func(tb testing.TB, f *fixture) {
+			tb.Helper()
+			f.srv.State().SetDeviceApprovalForTesting(true)
+		},
+		stdout: "Node 3 (newlaptop) registered to User 1 (alice).\n",
+		check: func(tb testing.TB, f *fixture, _ result) {
+			tb.Helper()
+
+			n, ok := f.srv.State().GetNodeByID(3)
+			require.True(tb, ok)
+			require.True(tb, n.Approved())
+		},
+	},
 	{
 		name:   "the example: a node for alice",
 		args:   `auth register "$id" alice`,

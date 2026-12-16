@@ -114,6 +114,7 @@ func registerACL(api huma.API, b Backend) {
 			http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusPreconditionFailed, http.StatusInternalServerError,
 		},
+		Responses: map[string]*huma.Response{"503": errorResponse(api, "Policy check busy")},
 	}, scope.PolicyFile), func(ctx context.Context, in *setACLInput) (*huma.StreamResponse, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
@@ -124,13 +125,6 @@ func registerACL(api huma.API, b Backend) {
 			return nil, huma.Error400BadRequest(
 				types.ErrPolicyUpdateIsDisabled.Error(), types.ErrPolicyUpdateIsDisabled,
 			)
-		}
-
-		// Checked first, tests included, so an invalid policy is refused
-		// before a stale ETag, as this API always answered.
-		prep, err := b.State.PreparePolicy(in.RawBody)
-		if err != nil {
-			return nil, mapError("setting policy", err)
 		}
 
 		// Compared under the policy lock, so two writers holding the same
@@ -158,8 +152,9 @@ func registerACL(api huma.API, b Backend) {
 			}
 		}
 
-		updated, cs, err := b.State.WritePolicyIf(prep, match) //nolint:contextcheck // the policy store has a deadline of its own, under the policy lock
-		b.Change(cs...)
+		// A stale ETag is refused before the policy is found invalid, as
+		// SaaS answers.
+		updated, _, err := b.State.UpdatePolicyIf(ctx, in.RawBody, match)
 
 		if loadErr != nil {
 			return nil, mapError("setting policy", fmt.Errorf("loading policy: %w", loadErr))
@@ -197,6 +192,7 @@ func registerValidateACL(api huma.API, b Backend, aclTags []string) {
 			http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusInternalServerError,
 		},
+		Responses: map[string]*huma.Response{"503": errorResponse(api, "Policy check busy")},
 	}, scope.PolicyFileRead), func(ctx context.Context, in *validateACLInput) (*validateACLOutput, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
@@ -210,7 +206,7 @@ func registerValidateACL(api huma.API, b Backend, aclTags []string) {
 
 		out := &validateACLOutput{}
 
-		err = b.State.ValidatePolicy(in.RawBody)
+		err = b.State.ValidatePolicy(ctx, in.RawBody)
 		if errors.Is(err, state.ErrInvalidPolicy) {
 			out.Body.Message, out.Body.Data = policyRefusal(err)
 
@@ -218,7 +214,7 @@ func registerValidateACL(api huma.API, b Backend, aclTags []string) {
 		}
 
 		if err != nil {
-			return nil, huma.Error500InternalServerError("validating policy", err)
+			return nil, mapError("validating policy", err)
 		}
 
 		return out, nil

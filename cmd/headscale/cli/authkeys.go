@@ -67,6 +67,12 @@ var authKeyColumns = table.Columns[clientv0.AuthKey]{
 		Default: true,
 		Help:    "Whether a node that joins is removed some time after it disconnects",
 	},
+	{
+		Name:    "preapproved",
+		Field:   "preapproved",
+		Default: true,
+		Help:    "Whether a device that joins is approved without review",
+	},
 	//nolint:goconst // a column is named as its field
 	{
 		Name:    "expiry",
@@ -155,6 +161,7 @@ it (createdBy), when it was revoked and when its record is removed.`,
 })
 
 type authKeysCreateIn struct {
+	Preapproved bool                            `flag:"preapproved" help:"Let a device that joins with the key skip device approval"`
 	Owner       command.Owner                   `arg:"owner"        help:"<owner> is a user (an ID, an email, a username or a provider identifier), or tags, comma separated, each named in tagOwners of the policy."`
 	Reusable    bool                            `flag:"reusable"    help:"Let more than one node join with the key"`
 	Ephemeral   bool                            `flag:"ephemeral"   help:"Remove a node that joined with the key some time after it disconnects"`
@@ -171,9 +178,13 @@ is owned by the owner of the key: a user, or tags, never both. A tag must
 be in tagOwners of the policy.
 
 --expiry says when the key expires, its default under Flags: a time
-(2999-08-27T10:00:00Z), a date (midnight UTC) or a duration from now (90d).
+(2999-08-27T10:00:00Z), a date (midnight in your time zone) or a duration from now (90d).
 A key must expire; there is no upper limit. A time in the past is an
 error.
+
+--preapproved makes a key whose devices need no approval: a device that
+joins with it is approved at once. While device approval
+(node.device_approval) is off, a new device is approved with any key.
 
 The key is printed on stdout, alone, so a script can capture it:
 
@@ -211,6 +222,10 @@ secret in the field key.`,
 				body.Ephemeral = &in.Ephemeral
 			}
 
+			if in.Preapproved {
+				body.Preapproved = &in.Preapproved
+			}
+
 			return clientv0.Got(c.API.CreateAuthKeyWithResponse(c, body))
 		},
 		Secret: func(out clientv0.CreatedAuthKey) string { return out.Key },
@@ -227,7 +242,7 @@ secret in the field key.`,
 
 			t, err := out.Expiry.Get()
 			if err == nil {
-				what = append(what, "expires "+table.Ago(t, now))
+				what = append(what, "expires "+table.When(t, now))
 			}
 
 			owner, _ := command.OwnerName(out.Owner)

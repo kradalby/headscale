@@ -111,9 +111,9 @@ database:
 derp:
   urls: []
   paths: [`+derp+`]
-disable_check_updates: true
+check_updates: false
 auto_update:
-  check_versions: false
+  check_client_versions: false
 cli:
   api_key: file:/run/secrets/headscale_api_key
 `), 0o600))
@@ -153,12 +153,12 @@ func serveTestConfig(t *testing.T, stunAddr string) *types.Config {
 	cfg.UnixSocket = filepath.Join(dir, "hs.sock")
 	cfg.DERP.URLs = nil
 	cfg.DERP.Server = types.DERPServerConfig{
-		Enabled:                            true,
-		AutomaticallyAddEmbeddedDerpRegion: true,
-		PrivateKeyPath:                     filepath.Join(dir, "derp.key"),
-		RegionID:                           999,
-		RegionCode:                         "test",
-		STUNAddr:                           types.ListenAddr(stunAddr),
+		Enabled:        true,
+		AddRegionToMap: true,
+		PrivateKeyPath: filepath.Join(dir, "derp.key"),
+		RegionID:       999,
+		RegionCode:     "test",
+		STUNAddr:       types.ListenAddr(stunAddr),
 	}
 
 	return &cfg
@@ -284,7 +284,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 }
 
 // TestServeWaitsForScheduledTasks: shutdown lets a scheduled task in flight
-// end before it closes the batcher or the state, and Serve returns after it.
+// end before it closes the map hub or the state, and Serve returns after it.
 // A log hook holds the task, in its own goroutine, as it stops.
 func TestServeWaitsForScheduledTasks(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
@@ -347,22 +347,22 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 		t.Fatal("the scheduled tasks never saw the cancel")
 	}
 
-	batcher := app.MapBatcher()
+	hub := app.MapHub()
 
 	// Judge only once shutdown is parked waiting for the task, or has closed
-	// the batcher without waiting.
+	// the map hub without waiting.
 	require.Eventually(t, func() bool {
 		select {
-		case <-batcher.Done():
+		case <-hub.Done():
 			return true
 		default:
 			return serveParkedInWait()
 		}
-	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the batcher")
+	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the map hub")
 
 	select {
-	case <-batcher.Done():
-		t.Fatal("the batcher closed while a scheduled task was running")
+	case <-hub.Done():
+		t.Fatal("the map hub closed while a scheduled task was running")
 	default:
 	}
 
@@ -381,7 +381,7 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 // serveParkedInWait reports whether a goroutine of [Headscale.Serve] is
 // blocked in a [sync.WaitGroup.Wait] it calls itself. It matches by frame
 // name: moving tasks.Wait out of startTasks's stop needs a new prefix here,
-// or the test passes only because the batcher closed.
+// or the test passes only because the map hub closed.
 func serveParkedInWait() bool {
 	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]
@@ -433,8 +433,7 @@ func TestServeStopsAHeldDERPRefresh(t *testing.T) {
 
 	cfg := serveTestConfig(t, "127.0.0.1:0")
 	cfg.DERP.URLs = []types.HTTPURL{types.HTTPURL(first.URL), types.HTTPURL(second.URL)}
-	cfg.DERP.AutoUpdate = true
-	cfg.DERP.UpdateFrequency = time.Millisecond
+	cfg.DERP.RefreshInterval = time.Millisecond
 
 	app, err := NewHeadscale(t.Context(), cfg)
 	require.NoError(t, err)
@@ -490,8 +489,7 @@ func TestServeRefusesADERPPipe(t *testing.T) {
 
 	cfg := serveTestConfig(t, "127.0.0.1:0")
 	cfg.DERP.Paths = []string{fifo}
-	cfg.DERP.AutoUpdate = true
-	cfg.DERP.UpdateFrequency = time.Millisecond
+	cfg.DERP.RefreshInterval = time.Millisecond
 
 	app, err := NewHeadscale(t.Context(), cfg)
 	require.NoError(t, err)
@@ -521,7 +519,7 @@ func TestServeRefusesADERPPipe(t *testing.T) {
 	}
 }
 
-// startServe runs Serve on cfg until the unix socket answers /health. The
+// startServe runs Serve on cfg until all listeners are ready. The
 // returned stop cancels Serve and returns its error.
 func startServe(t *testing.T, cfg *types.Config) (*Headscale, func() error) {
 	t.Helper()
@@ -542,7 +540,7 @@ func startServe(t *testing.T, cfg *types.Config) (*Headscale, func() error) {
 		},
 	}}
 
-	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/api/v1/health", nil)
 		require.NoError(c, err)
 
@@ -552,6 +550,7 @@ func startServe(t *testing.T, cfg *types.Config) (*Headscale, func() error) {
 		defer res.Body.Close()
 
 		assert.Equal(c, http.StatusOK, res.StatusCode)
+		assert.True(c, app.ready.Load(), "the Unix socket can answer before TCP binds")
 	}, 10*time.Second, 50*time.Millisecond)
 
 	return app, func() error {

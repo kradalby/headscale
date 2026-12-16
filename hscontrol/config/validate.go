@@ -239,6 +239,7 @@ func Validate(c *types.Config) error {
 	validatePrefixes(c, v)
 	validateDNSProvider(c, v)
 	validateCORS(c, v)
+	validateRateLimit(c, v)
 
 	// BaseDomain cannot be the same as the server URL.
 	// This is because Tailscale takes over the domain in BaseDomain,
@@ -404,6 +405,28 @@ func validateValue(v *configValidator, key string, val reflect.Value) {
 	}
 
 	v.Add(&ce)
+}
+
+// validateRateLimit refuses a limit that would refuse every request or
+// none: a negative count, or a window too short to count over.
+func validateRateLimit(c *types.Config, v *configValidator) {
+	rl := c.API.RateLimit
+	if rl.Requests < 0 {
+		v.Add(&types.ConfigError{
+			Reason:  "api.rate_limit.requests is negative",
+			Current: []types.KV{{Key: "api.rate_limit.requests", Value: strconv.Itoa(rl.Requests)}},
+			Hint:    "set a positive count, or 0 to turn the limit off",
+		})
+	}
+
+	if rl.Requests > 0 && rl.Window < time.Second {
+		v.Add(&types.ConfigError{
+			Reason:  "api.rate_limit.window is below the minimum",
+			Current: []types.KV{{Key: "api.rate_limit.window", Value: rl.Window.String()}},
+			Minimum: "1s",
+			Hint:    "raise the value to at least the minimum",
+		})
+	}
 }
 
 // validateCORS records each allowed origin that a browser would never send
@@ -592,6 +615,30 @@ func validateDERP(c *types.Config, v *configValidator) {
 		})
 	}
 
+	// Clients read anything but an address of the family as "skip this
+	// family", and do not fall back to resolving the hostname.
+	for _, a := range []struct {
+		key, value, family string
+		is                 func(netip.Addr) bool
+	}{
+		{"derp.server.ipv4", server.IPv4, "IPv4", netip.Addr.Is4},
+		{"derp.server.ipv6", server.IPv6, "IPv6", netip.Addr.Is6},
+	} {
+		if a.value == "" {
+			continue
+		}
+
+		addr, err := netip.ParseAddr(a.value)
+		if err != nil || !a.is(addr) {
+			v.Add(&types.ConfigError{
+				Reason:  a.key + " is not an " + a.family + " address",
+				Current: []types.KV{{Key: a.key, Value: a.value}},
+				Hint:    "set " + a.key + " to the server's public " + a.family + " address, or leave it empty: clients then resolve the server_url hostname",
+				See:     "https://headscale.net/stable/ref/derp/",
+			})
+		}
+	}
+
 	derpKey, noiseKey := server.PrivateKeyPath, c.Noise.PrivateKeyPath
 	switch {
 	case derpKey == "":
@@ -618,14 +665,14 @@ func validateDERP(c *types.Config, v *configValidator) {
 		})
 	}
 
-	if !server.AutomaticallyAddEmbeddedDerpRegion && len(c.DERP.Paths) == 0 {
+	if !server.AddRegionToMap && len(c.DERP.Paths) == 0 {
 		v.Add(&types.ConfigError{
-			Reason: "derp.paths is required when derp.server.automatically_add_embedded_derp_region is false",
+			Reason: "derp.paths is required when derp.server.add_region_to_map is false",
 			Current: []types.KV{
-				{Key: "derp.server.automatically_add_embedded_derp_region", Value: false},
+				{Key: "derp.server.add_region_to_map", Value: false},
 				{Key: "derp.paths", Value: "[]"},
 			},
-			Hint: "list at least one DERP map file (.yaml, .yml, .json or .hujson) in derp.paths, or set automatically_add_embedded_derp_region: true",
+			Hint: "list at least one DERP map file (.yaml, .yml, .json or .hujson) in derp.paths, or set add_region_to_map: true",
 		})
 	}
 }
@@ -662,11 +709,11 @@ func validateTLS(c *types.Config, v *configValidator) {
 		return
 	}
 
-	if acme.ChallengeType == types.HTTP01ChallengeType && acme.HTTPListen == "" {
+	if acme.ChallengeType == types.HTTP01ChallengeType && acme.HTTPListenAddr == "" {
 		v.Add(&types.ConfigError{
-			Reason:  "tls.acme.http_listen is required when tls.acme.challenge_type is HTTP-01",
-			Current: []types.KV{{Key: "tls.acme.challenge_type", Value: string(acme.ChallengeType)}, {Key: "tls.acme.http_listen", Value: ""}},
-			Hint:    `set tls.acme.http_listen, e.g. ":http", or remove it for that default`,
+			Reason:  "tls.acme.http_listen_addr is required when tls.acme.challenge_type is HTTP-01",
+			Current: []types.KV{{Key: "tls.acme.challenge_type", Value: string(acme.ChallengeType)}, {Key: "tls.acme.http_listen_addr", Value: ""}},
+			Hint:    `set tls.acme.http_listen_addr, e.g. ":http", or remove it for that default`,
 			See:     see,
 		})
 	}
@@ -1070,13 +1117,13 @@ func validateListenerCollisions(c *types.Config, v *configValidator) {
 
 	listenAddr := string(c.Addr)
 	metricsAddr := string(c.MetricsAddr)
-	acmeAddr := string(c.TLS.ACME.HTTPListen)
+	acmeAddr := string(c.TLS.ACME.HTTPListenAddr)
 
 	listeners := []spec{
 		{key: "listen_addr", addr: listenAddr, active: listenAddr != ""},
 		{key: "metrics_listen_addr", addr: metricsAddr, active: metricsAddr != ""},
 		{
-			key:  "tls.acme.http_listen",
+			key:  "tls.acme.http_listen_addr",
 			addr: acmeAddr,
 			active: acmeAddr != "" &&
 				c.TLS.ACME.Hostname != "" &&

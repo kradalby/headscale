@@ -1,7 +1,6 @@
 package types
 
 import (
-	"net/netip"
 	"time"
 
 	"tailscale.com/tailcfg"
@@ -36,22 +35,21 @@ type RegistrationData struct {
 	// Required.
 	NodeKey key.NodePublic
 
+	// OldNodeKey is the node key the client held before this registration,
+	// zero for a new client. It names which of a machine's nodes the
+	// client is.
+	OldNodeKey key.NodePublic
+
 	// DiscoKey is the disco public key for peer-to-peer connections.
 	DiscoKey key.DiscoPublic
 
-	// Hostname is the resolved hostname for the registering node.
-	// Already validated/normalised by EnsureHostname at producer time.
+	// Hostname is the raw hostname reported by the registering node.
 	Hostname string
 
 	// Hostinfo carries hostname and requested tags for auth, and OS for the
 	// confirmation page. Other fields arrive in the first MapRequest.
 	// It may be nil when the registration did not include Hostinfo.
 	Hostinfo *tailcfg.Hostinfo
-
-	// Endpoints is the initial set of WireGuard endpoints the node
-	// reported. The first [tailcfg.MapRequest] after registration overwrites
-	// this with the live set.
-	Endpoints []netip.AddrPort
 
 	// Expiry is the optional client-requested expiry for this node.
 	// May be nil if the client did not request a specific expiry.

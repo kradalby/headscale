@@ -1,0 +1,3 @@
+{
+  "error": "Fatal config error: configuration key tuning.batcher_workers was removed in 0.30 ($DIR/config.yaml:124:3)\n  hint: remove it: graph map streams do not use worker counts\n\nFatal config error: configuration key tuning.node_mapsession_buffered_chan_size was removed in 0.30 ($DIR/config.yaml:125:3)\n  hint: remove it: graph map streams do not use this queue size\n"
+}

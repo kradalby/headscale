@@ -7,6 +7,7 @@ import (
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/integration/hsic"
 	"github.com/ory/dockertest/v3"
@@ -46,9 +47,9 @@ type ControlServer interface {
 	GetHostname() string
 	GetIPInNetwork(network *dockertest.Network) string
 	SetPolicy(pol *policyv2.Policy) error
-	GetAllMapReponses() (map[types.NodeID][]tailcfg.MapResponse, error)
 	PrimaryRoutes() (*types.DebugRoutes, error)
 	DebugBatcher() (*hscontrol.DebugBatcherInfo, error)
 	DebugNodeStore() (map[types.NodeID]types.Node, error)
 	DebugFilter() ([]tailcfg.FilterRule, error)
+	DebugCapabilitySources() (*state.DebugCapabilitySourcesInfo, error)
 }

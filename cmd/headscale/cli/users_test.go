@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +67,7 @@ func people(tb testing.TB, f *fixture) {
 			ProviderIdentifier: sql.NullString{String: "https://idp.example.com/d", Valid: true},
 		},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 
@@ -640,7 +641,7 @@ Created:          100d ago ({aliceCreated})
 func escapes(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.DisplayName = "Alice\x1b[2J\u202e\\x1b\u0085"
 
 		return nil
@@ -654,7 +655,7 @@ func marked(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint64]string{3: "Ω", 4: "\u0301x"} {
-		_, _, err := f.srv.State().
+		_, err := f.srv.State().
 			UpdateUser(types.UserID(id), func(u *types.User) error {
 				u.DisplayName = name
 
@@ -675,7 +676,7 @@ func forged(tb testing.TB, f *fixture) {
 		// or an old row can hold one.
 		{ID: 24, Name: "y\nfake line"},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 }
@@ -685,7 +686,7 @@ func forged(tb testing.TB, f *fixture) {
 func namedLikeProviderID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().
+	_, err := f.srv.State().
 		CreateUser(types.User{ID: 12, Name: "https://idp.example.com/d"})
 	require.NoError(tb, err)
 }
@@ -702,7 +703,7 @@ func namedLikeID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint]string{10: "3", 11: "33"} {
-		_, _, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
+		_, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
 		require.NoError(tb, err)
 	}
 }
@@ -794,7 +795,7 @@ var usersCreateCases = []cliCase{
 		args: "users create 'bad name' --email x --picture-url javascript:alert(1)",
 		stderr: "Error: the server refused a value:\n" +
 			"  --email: is not one email address\n" +
-			"  <name>: is not a valid username: at least 2 characters, starting with a letter, of letters, digits, '-', '.', '_' and at most one '@'\n" +
+			"  <name>: is not a valid username: at least 2 characters, starting with a letter or a digit 0-9, of letters, digits, '-', '.', '_' and at most one '@'\n" +
 			"  --picture-url: is not an absolute http or https URL with a host and no user info\n",
 		code: 1,
 		check: func(tb testing.TB, f *fixture, _ result) {
@@ -931,7 +932,7 @@ var usersSetCases = []cliCase{
 		name: "a user needs a name",
 		args: "users set alice --name '' --email a@b.c",
 		stderr: "Error: the server refused a value:\n" +
-			"  --name: is not a valid username: at least 2 characters, starting with a letter, of letters, digits, '-', '.', '_' and at most one '@'\n",
+			"  --name: is not a valid username: at least 2 characters, starting with a letter or a digit 0-9, of letters, digits, '-', '.', '_' and at most one '@'\n",
 		code: 1,
 		check: func(tb testing.TB, f *fixture, _ result) {
 			tb.Helper()
@@ -969,7 +970,7 @@ func usersToken(tb testing.TB, f *fixture) {
 func picture(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.ProfilePicURL = "https://example.com/a.png"
 
 		return nil
@@ -1165,8 +1166,8 @@ var crowdNames = func() []string {
 }()
 
 // crowd gives alice the twenty nodes of crowdNames more, put in the node
-// store at once so that the setup waits one batch, not twenty; the time
-// it is done is the var since.
+// store at once so that the setup waits one batch, not twenty; the
+// graph's revision once done is the var rev.
 func crowd(tb testing.TB, f *fixture) {
 	tb.Helper()
 
@@ -1190,7 +1191,7 @@ func crowd(tb testing.TB, f *fixture) {
 		keyless(tb, f, n)
 	}
 
-	f.vars["since"] = time.Now().Format(time.RFC3339Nano)
+	f.vars["rev"] = strconv.FormatUint(st.Snapshot().Rev(), 10)
 }
 
 const aliceQuestion = "Delete User 3 (alice), 3 nodes and 2 auth keys?\n  mynode, laptop, phone\n[y/N] "
@@ -1260,13 +1261,15 @@ var usersDeleteCases = []cliCase{
 			func(tb testing.TB, f *fixture, _ result) {
 				tb.Helper()
 
-				since, err := time.Parse(time.RFC3339Nano, f.vars["since"])
+				before, err := strconv.ParseUint(f.vars["rev"], 10, 64)
 				require.NoError(tb, err)
-				require.Less(
+				// Main counts node store ticks; the graph's equivalent is
+				// commits, a fixed few whatever the node count.
+				require.LessOrEqual(
 					tb,
-					time.Since(since),
-					3*time.Second,
-					"the delete waits a tick, not a tick for each node",
+					f.srv.State().Snapshot().Rev()-before,
+					uint64(3),
+					"the delete commits a fixed few times, not once for each node",
 				)
 			},
 		),

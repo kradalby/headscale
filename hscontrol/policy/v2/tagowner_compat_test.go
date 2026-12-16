@@ -49,8 +49,7 @@ func TestTagOwnerChainCompat(t *testing.T) {
 
 	const id = "tag-owner-chain"
 
-	c, err := testcapture.Read(filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
-	require.NoError(t, err)
+	c := readCapture(t, filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"))
 	require.NotEmpty(t, c.Steps, "%s: not a step capture", id)
 
 	users := setupGrantsCompatUsers()
@@ -247,8 +246,7 @@ func allTags(tags []string, ok func(string) bool) bool {
 func TestTagOwnerWildcardCompat(t *testing.T) {
 	t.Parallel()
 
-	c, err := testcapture.Read(filepath.Join("..", "..", "servertest", "testdata", "steps", "tag-wildcard.hujson"))
-	require.NoError(t, err)
+	c := readCapture(t, filepath.Join("..", "..", "servertest", "testdata", "steps", "tag-wildcard.hujson"))
 
 	refused := 0
 

@@ -14,7 +14,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/util"
 	"gorm.io/gorm"
 )
 
@@ -159,6 +158,14 @@ func routingError(b Backend, routing, status int, code int32) http.HandlerFunc {
 	}
 }
 
+// RateLimited answers a request over `api.rate_limit`, in front of v1, as
+// gRPC's ResourceExhausted Status.
+func RateLimited(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = fmt.Fprintf(w, `{"code":%d,"message":%q,"details":[]}`, codeResourceExhaust, http.StatusText(http.StatusTooManyRequests))
+}
+
 // writeUnauthorized is the 401 of 0.29's HTTP auth middleware, which ran
 // before the gateway: plain text, not a Status. headscale-admin matches it.
 func writeUnauthorized(ctx huma.Context) {
@@ -210,6 +217,12 @@ func mapError(msg string, err error) error {
 		errors.Is(err, state.ErrAuthCacheClosed):
 		return huma.Error503ServiceUnavailable(msg, err)
 
+	case errors.Is(err, state.ErrPolicyCheckBusy):
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(msg, err),
+			http.Header{"Retry-After": {"10"}},
+		)
+
 	case errors.Is(err, gorm.ErrRecordNotFound),
 		errors.Is(err, state.ErrNodeNotFound),
 		errors.Is(err, state.ErrNodeNotInNodeStore),
@@ -228,10 +241,10 @@ func mapError(msg string, err error) error {
 		errors.Is(err, types.ErrHostinfoTooLarge),
 		errors.Is(err, db.ErrUserStillHasNodes),
 		errors.Is(err, db.ErrCannotChangeOIDCUser),
-		errors.Is(err, util.ErrUsernameTooShort),
-		errors.Is(err, util.ErrUsernameMustStartLetter),
-		errors.Is(err, util.ErrUsernameTooManyAt),
-		errors.Is(err, util.ErrUsernameInvalidChar),
+		errors.Is(err, types.ErrUsernameTooShort),
+		errors.Is(err, types.ErrUsernameMustStartLetterOrDigit),
+		errors.Is(err, types.ErrUsernameTooManyAt),
+		errors.Is(err, types.ErrUsernameInvalidChar),
 		errors.Is(err, db.ErrPreAuthKeyNotTaggedOrOwned),
 		errors.Is(err, db.ErrSingleUseAuthKeyHasBeenUsed),
 		errors.Is(err, state.ErrInvalidPolicy),
@@ -240,7 +253,8 @@ func mapError(msg string, err error) error {
 
 	// A unique index refused the write, e.g. a racing create or a rename to a
 	// taken user name.
-	case errors.Is(err, gorm.ErrDuplicatedKey),
+	case errors.Is(err, db.ErrUserExists),
+		errors.Is(err, gorm.ErrDuplicatedKey),
 		errors.Is(err, state.ErrNodeKeyInUse),
 		errors.Is(err, state.ErrAmbiguousNodeOwnership),
 		errors.Is(err, state.ErrAuthCacheEntryExists):

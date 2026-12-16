@@ -84,6 +84,9 @@ func (src *Node) Clone() *Node {
 	if dst.IsOnline != nil {
 		dst.IsOnline = new(*src.IsOnline)
 	}
+	if dst.OfflineSince != nil {
+		dst.OfflineSince = new(*src.OfflineSince)
+	}
 	return dst
 }
 
@@ -108,6 +111,7 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	AuthKeyID          *uint64
 	AuthKey            *Credential
 	Ephemeral          bool
+	Approved           bool
 	Expiry             *time.Time
 	KeyExpiryDisabled  bool
 	LastSeen           *time.Time
@@ -121,7 +125,10 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	ActiveSessions     int
 	SessionEpoch       uint64
 	SessionStart       time.Time
+	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
+	ReportGen          uint64
 }{})
 
 // Clone makes a deep copy of PreAuthKey.
@@ -168,6 +175,7 @@ var _PreAuthKeyCloneNeedsRegeneration = PreAuthKey(struct {
 	Description     string
 	Reusable        bool
 	Ephemeral       bool
+	Preapproved     bool
 	Used            bool
 	Tags            []string
 	CreatedByToken  bool
@@ -229,6 +237,7 @@ var _CredentialCloneNeedsRegeneration = Credential(struct {
 	Tags            []string
 	Reusable        bool
 	Ephemeral       bool
+	Preapproved     bool
 	Used            bool
 	LastSeen        *time.Time
 	ClientID        string

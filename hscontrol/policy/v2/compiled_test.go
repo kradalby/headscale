@@ -8,12 +8,15 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/views"
@@ -63,7 +66,6 @@ func (pol *Policy) compileOtherDestsReference(
 		)
 
 		for i, dst := range otherDests {
-			// Tailscale writes a destination the document repeats once.
 			if slices.ContainsFunc(otherDests[:i], func(o Alias) bool { return o.String() == dst.String() }) {
 				continue
 			}
@@ -73,13 +75,13 @@ func (pol *Policy) compileOtherDestsReference(
 				continue
 			}
 
-			prefixes := ips.Prefixes()
+			capDsts := ips.Prefixes()
 			if _, wildcard := dst.(Asterix); wildcard {
-				prefixes = append(prefixes, approvedSubnetPrefixes(nodes)...)
+				capDsts = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
 			}
 
 			capGrants = append(capGrants, tailcfg.CapGrant{
-				Dsts:   prefixes,
+				Dsts:   capDsts,
 				CapMap: grant.App,
 			})
 
@@ -559,4 +561,112 @@ func BenchmarkCompileOtherDests(b *testing.B) {
 			}
 		})
 	}
+}
+
+// TestCompileGrantsDoesNotWriteIntoPolicy holds compileGrants to reading the
+// policy only: callers share one [Policy] and compile it concurrently.
+func TestCompileGrantsDoesNotWriteIntoPolicy(t *testing.T) {
+	// encoding/json returns cap == len, which hides the aliasing; other
+	// decoders leave spare capacity.
+	grants := make([]Grant, 1, 4)
+	grants[0] = Grant{
+		Sources:           Aliases{up("user1@")},
+		Destinations:      Aliases{tp("tag:server")},
+		InternetProtocols: []ProtocolPort{{Ports: []tailcfg.PortRange{tailcfg.PortRangeAny}}},
+	}
+
+	pol := &Policy{
+		Grants: grants,
+		ACLs: []ACL{{
+			Action:  "accept",
+			Sources: []Alias{agp("autogroup:member")},
+			Destinations: []AliasWithPorts{
+				aliasWithPorts(tp("tag:database"), tailcfg.PortRangeAny),
+			},
+		}},
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			pol.compileGrants(nil, views.Slice[types.NodeView]{})
+		})
+	}
+
+	wg.Wait()
+
+	spare := pol.Grants[len(pol.Grants):cap(pol.Grants)]
+	require.Equal(t, make([]Grant, len(spare)), spare)
+}
+
+func TestMixedViaGrantKeepsAppFilterOrder(t *testing.T) {
+	pm, err := NewPolicyManager([]byte(`{
+		"tagOwners":{"tag:via":[]},
+		"grants":[
+			{"src":["*"],"dst":["10.0.0.0/24"],"ip":["*"],"via":["tag:via"],"app":{"example.com/cap/test":[{}]}},
+			{"src":["*"],"dst":["10.1.0.0/24"],"ip":["tcp:80"]}
+		]
+	}`), nil, types.Nodes{}.ViewSlice())
+	require.NoError(t, err)
+
+	filter, _ := pm.Filter()
+	require.Len(t, filter, 2)
+	require.NotEmpty(t, filter[0].CapGrant, "the first grant's app part precedes the next grant")
+	require.Empty(t, filter[0].DstPorts)
+	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}, filter[0].CapGrant[0].Dsts)
+	require.Empty(t, filter[1].CapGrant)
+	require.Equal(t, []tailcfg.NetPortRange{{IP: "10.1.0.0/24", Ports: tailcfg.PortRange{First: 80, Last: 80}}}, filter[1].DstPorts)
+}
+
+// TestOracleRouterSelfRulesCostFollowsCover holds the address compile to
+// what a router's routes cover: its matchers and filter look the covered
+// users up instead of walking every user's devices, so they cost about
+// the same in a tailnet fifty times the size. A walk scales with it.
+func TestOracleRouterSelfRulesCostFollowsCover(t *testing.T) {
+	const self = `{"acls": [
+		{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}]}`
+
+	matchers, filters := map[int]float64{}, map[int]float64{}
+
+	for _, n := range []int{100, 5000} {
+		users, nodes := benchNodes(n)
+		id := types.NodeID(n + 1) //nolint:gosec // small
+		routes := []string{"10.250.0.0/24", "100.64.0.0/30"}
+		router := sideNode(id, &users[0], "100.127.0.1", "", nil, routes...)
+		nodes = append(nodes, router)
+
+		pm, err := NewPolicyManager([]byte(self), users, nodes.ViewSlice())
+		require.NoError(t, err)
+
+		rv := router.View()
+		rules, err := pm.FilterForNode(rv)
+		require.NoError(t, err)
+		require.True(t, reachesIP(rules, "100.64.0.1"),
+			"the router must carry u2's self rule for the device it covers")
+
+		a := pm.addresses()
+		matchers[n] = float64(testing.Benchmark(func(b *testing.B) {
+			b.Helper()
+
+			for b.Loop() {
+				a.matchersForNodeMap.Clear()
+
+				_, _ = pm.MatchersForNode(rv)
+			}
+		}).NsPerOp())
+		filters[n] = float64(testing.Benchmark(func(b *testing.B) {
+			b.Helper()
+
+			for b.Loop() {
+				pm.unreducedRules(rv)
+			}
+		}).NsPerOp())
+	}
+
+	t.Logf("ns of a router's matchers: %v, filter: %v", matchers, filters)
+	// Far above noise, far below the fiftyfold a walk costs.
+	assert.Less(t, matchers[5000], 10*matchers[100],
+		"a router's matchers cost the tailnet's size")
+	assert.Less(t, filters[5000], 10*filters[100],
+		"a router's filter costs the tailnet's size")
 }

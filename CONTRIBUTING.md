@@ -25,6 +25,14 @@ All features have to be end-to-end tested (integration tests) and have good unit
 
 The contributor should help to maintain the feature over time. In case the feature is not maintained probably, the maintainers reserve themselves the right to remove features they redeem as unmaintainable. This should help to improve the quality of the software and keep it in a maintainable state.
 
+## Licence of contributions
+
+Headscale is licensed under the [European Union Public Licence v. 1.2](./LICENSE) (`EUPL-1.2`).
+
+By submitting a contribution you agree that it is licensed under the `EUPL-1.2`, and you confirm that you have the right to give it under that licence: it is your own work, or whoever holds the rights to it, such as your employer, has agreed.
+
+We cannot accept a contribution that does not meet this. The pull request template asks you to confirm it.
+
 ## Bug fixes
 
 Headscale is open to code contributions for bug fixes without discussion.

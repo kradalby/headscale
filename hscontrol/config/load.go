@@ -149,7 +149,7 @@ func configParser(file string) (koanf.Parser, error) {
 		// loadFile turns HuJSON into JSON.
 		return json.Parser(), nil
 	case ".yaml", ".yml":
-		return yaml.Parser(), nil
+		return yamlParser{yaml.Parser()}, nil
 	}
 
 	return nil, fmt.Errorf("unsupported config file format %q: use .json, .yaml, .yml or .hujson", filepath.Ext(file)) //nolint:err113
@@ -320,7 +320,8 @@ func schemaKeys() []schemaKey {
 	return keys
 }
 
-func openMapKeys() []string {
+// openMapKeys is static, and the loader asks it of every key it reads.
+var openMapKeys = sync.OnceValue(func() []string {
 	var open []string
 
 	for _, k := range schemaKeys() {
@@ -330,7 +331,7 @@ func openMapKeys() []string {
 	}
 
 	return open
-}
+})
 
 func isOpenMapPath(path string) bool { return openMapRoot(path) != "" }
 

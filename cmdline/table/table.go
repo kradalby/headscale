@@ -513,13 +513,34 @@ func Ago(t, now time.Time) string {
 	return n + " ago"
 }
 
-// When is a time as a sheet shows it: relative, and the moment in UTC.
+// When is a time as a sheet or a message shows it: relative, and the
+// moment in the zone of now, the reader's clock, so no one converts from
+// UTC in their head.
 func When(t, now time.Time) string {
 	if t.IsZero() {
 		return "never"
 	}
 
-	return Ago(t, now) + " (" + t.UTC().Format("2006-01-02 15:04 UTC") + ")"
+	return Ago(
+		t,
+		now,
+	) + " (" + t.In(now.Location()).
+		Format("2006-01-02 15:04 MST") +
+		")"
+}
+
+// Day reports whether s is a date as ReadTime reads it: a calendar day,
+// not a moment, which starts where the reader is (Midnight).
+func Day(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+
+	return err == nil
+}
+
+// Midnight is the start of the day of t, a date ReadTime read, in the zone
+// of now, the reader's clock: 2026-12-10 means that day where they are.
+func Midnight(t, now time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, now.Location())
 }
 
 // field reads the value at the JSON path of v. ok is false for a null on

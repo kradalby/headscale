@@ -12,7 +12,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/derp"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/tailcfg"
@@ -60,9 +59,7 @@ func (h *Headscale) startPolicyWatch(ctx context.Context) (func(), error) {
 
 // reloadPolicyFile installs the policy file after it changed.
 func (h *Headscale) reloadPolicyFile() {
-	changes, err := h.state.ReloadPolicy()
-	h.Change(changes...)
-
+	_, err := h.state.ReloadPolicy()
 	if err != nil {
 		log.Error().Err(err).Msg("the policy file changed and is refused; the last valid policy stays in force")
 
@@ -81,13 +78,13 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 	var refreshes sync.WaitGroup
 	defer refreshes.Wait()
 
-	if h.cfg.DERP.AutoUpdate && h.cfg.DERP.UpdateFrequency != 0 {
+	if h.cfg.DERP.RefreshInterval != 0 {
 		// A refresh retries for minutes when a source is unreachable; the
 		// tasks below must not wait for it.
 		refreshes.Go(func() { h.refreshDERPMap(ctx) })
 	}
 
-	if h.cfg.AutoUpdate.CheckVersions {
+	if h.cfg.AutoUpdate.CheckClientVersions {
 		refreshes.Go(func() { h.refreshClientVersions(ctx) })
 	}
 
@@ -105,7 +102,8 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 			h.state,
 			h.cfg.Node.Routes.HA,
 			h.cfg.ServerURL,
-			h.mapBatcher.IsConnected,
+			h.mapHub.IsConnected,
+			h.mapHub.Ping,
 		)
 
 		haTicker := time.NewTicker(h.cfg.Node.Routes.HA.ProbeInterval)
@@ -158,38 +156,19 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 			}
 
 		case <-expireTicker.C:
-			var (
-				expiredNodeChanges []change.Change
-				changed            bool
-			)
-
-			lastExpiryCheck, expiredNodeChanges, changed = h.state.ExpireExpiredNodes(lastExpiryCheck)
-
-			if c := h.state.CatchUpPolicyUsers(); !c.IsEmpty() {
-				h.Change(c)
-			}
-
-			if changed {
-				log.Trace().Interface("changes", expiredNodeChanges).Msgf("expiring nodes")
-
-				// Send the changes directly since they're already in the new format
-				for _, nodeChange := range expiredNodeChanges {
-					h.Change(nodeChange)
-				}
-			}
+			lastExpiryCheck, _ = h.state.ExpireExpiredNodes(lastExpiryCheck)
+			h.state.CatchUpPolicyUsers()
 
 		case records, ok := <-extraRecordsUpdate:
 			if !ok {
 				continue
 			}
 
-			h.cfg.SetExtraRecords(records)
+			h.state.SetExtraRecords(records)
 			h.state.WarnNodesHoldingExtraRecords()
 
-			h.Change(change.ExtraRecords())
-
 		case <-haHealthChan:
-			haProber.ProbeOnce(ctx, h.Change)
+			haProber.ProbeOnce(ctx)
 		}
 	}
 }
@@ -222,10 +201,10 @@ func (h *Headscale) refreshClientVersions(ctx context.Context) {
 	}
 }
 
-// refreshDERPMap reloads the DERP map every derp.update_frequency until
+// refreshDERPMap reloads the DERP map every derp.refresh_interval until
 // ctx ends.
 func (h *Headscale) refreshDERPMap(ctx context.Context) {
-	ticker := time.NewTicker(h.cfg.DERP.UpdateFrequency)
+	ticker := time.NewTicker(h.cfg.DERP.RefreshInterval)
 	defer ticker.Stop()
 
 	for {
@@ -262,8 +241,6 @@ func (h *Headscale) refreshDERPMap(ctx context.Context) {
 		}
 
 		h.state.SetDERPMap(derpMap)
-
-		h.Change(change.DERPMap())
 	}
 }
 
@@ -293,7 +270,7 @@ func (h *Headscale) loadInitialDERPMap(ctx context.Context) error {
 // addEmbeddedRegion adds the embedded DERP server's region to derpMap when
 // the config asks for it.
 func (h *Headscale) addEmbeddedRegion(derpMap *tailcfg.DERPMap) error {
-	if !h.cfg.DERP.Server.Enabled || !h.cfg.DERP.Server.AutomaticallyAddEmbeddedDerpRegion {
+	if !h.cfg.DERP.Server.Enabled || !h.cfg.DERP.Server.AddRegionToMap {
 		return nil
 	}
 

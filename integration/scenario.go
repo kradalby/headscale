@@ -385,6 +385,9 @@ func (s *Scenario) ShutdownAssertNoPanics(t *testing.T) {
 			stderr, err := os.ReadFile(stderrPath)
 			require.NoError(t, err)
 			assert.NotContains(t, string(stderr), "panic")
+			// An incremental policy compile that differed from one from
+			// scratch; see HEADSCALE_DEBUG_POLICY_AUDIT.
+			assert.NotContains(t, string(stderr), "policy audit")
 		}
 
 		return true
@@ -1734,9 +1737,9 @@ func (s *Scenario) runMockOIDC(accessTTL time.Duration, users []mockoidc.MockUse
 			"http://%s/oidc",
 			hostEndpoint,
 		)),
-		ClientID:                   "superclient",
-		ClientSecret:               "supersecret",
-		OnlyStartIfOIDCIsAvailable: true,
+		ClientID:                 "superclient",
+		ClientSecret:             "supersecret",
+		RequireProviderAtStartup: true,
 	}
 
 	log.Printf("headscale mock oidc is ready for tests at %s", hostEndpoint)

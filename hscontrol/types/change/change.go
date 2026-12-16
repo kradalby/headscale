@@ -635,7 +635,7 @@ func NodeKeyRotated(node types.NodeView) Change {
 
 	// Peers get an expired node without its endpoints.
 	var endpoints []netip.AddrPort
-	if !node.IsExpired() {
+	if !node.ExpiryApplied() {
 		endpoints = node.Endpoints().AsSlice()
 	}
 

@@ -170,6 +170,11 @@
             ./docs/ref/headscale.1
             # The heading MigrationGuide links to (TestMigrationGuideAnchor).
             ./CHANGELOG.md
+            # MIN_PROPERTIES, held to the tree's count (TestSoakFindsEveryProperty).
+            ./.github/workflows/soak.yml
+            # The slots that name a test gated on the budget or CI.
+            ./tools/pbt-soak.sh
+            ./tools/soak-guard.sh
           ];
         };
         # TestKitScripts checks the completion script of each shell it finds
@@ -198,23 +203,64 @@
               ];
               goSkip = [ "TestPostgres" ];
               testEnv = "export CGO_ENABLED=0\n" + kitShellsNote;
+              # The mapper suite nears go test's default 10m per-package
+              # timeout on a loaded builder.
+              testFlags = [ "-timeout=30m" ];
+            }
+          );
+
+          # The packages whose tests read the policy options, with both
+          # switches off: the opt-out (`capability_sources: false`,
+          # `filter_chunks: false`), which every other check, running the
+          # defaults, leaves to the tests that pin it.
+          gotest-address = kn.goTest (
+            common
+            // {
+              name = "headscale-gotest-address";
+              testPackages = "./hscontrol/policy/... ./hscontrol/state/... ./hscontrol/mapper/...";
+              goSkip = [ "TestPostgres" ];
+              testEnv = "export CGO_ENABLED=0 HEADSCALE_TEST_CAPABILITY_SOURCES=false HEADSCALE_TEST_FILTER_CHUNKS=false";
+              testFlags = [ "-timeout=30m" ];
             }
           );
 
           # -race needs cgo; release build and dev shell stay CGO-free.
-          # Test hscontrol, cmdline (the parser, the command library, the table,
-          # the durations), the v0 client and the CLI recursively; servertest
-          # runs in its own workflow, without -race.
+          # Test hscontrol but the mapper (gorace-mapper), cmdline (the parser,
+          # the command library, the table, the durations), the v0 client and
+          # the CLI recursively; servertest runs in its own workflow, without
+          # -race.
           gorace = kn.goTest (
             common
             // {
               name = "headscale-gorace";
               goRace = true;
               testEnv = "export CGO_ENABLED=1\n" + kitShellsNote;
-              testFlags = [ "-p=2" ];
+              # -race slows the policy suites past go test's default 10m
+              # per-package timeout on a loaded builder.
+              testFlags = [
+                "-p=2"
+                "-timeout=60m"
+              ];
               goSkip = [ "TestPostgres" ];
               testPackages = "./hscontrol/... ./cmdline/... ./client/... ./cmd/headscale/cli/...";
-              testExclude = [ "/hscontrol/servertest" ];
+              testExclude = [
+                "/hscontrol/servertest"
+                "/hscontrol/mapper"
+              ];
+            }
+          );
+
+          # The mapper suite alone runs about as long under -race as the rest
+          # of gorace together; its own check keeps both under the job limit.
+          gorace-mapper = kn.goTest (
+            common
+            // {
+              name = "headscale-gorace-mapper";
+              goRace = true;
+              testEnv = "export CGO_ENABLED=1";
+              testFlags = [ "-timeout=60m" ];
+              goSkip = [ "TestPostgres" ];
+              testPackages = "./hscontrol/mapper/...";
             }
           );
 
@@ -388,17 +434,25 @@
       {
         # `nix develop`
         devShells.default = pkgs.mkShell {
-          buildInputs = devDeps ++ [
-            (pkgs.writeShellScriptBin "nix-vendor-sri" ''
-              set -eu
-              exec go run ./cmd/vendorhash update "$@"
-            '')
+          # Keep VM and debugger downloads out of ordinary development shells.
+          buildInputs =
+            devDeps
+            ++ pkgs.lib.optional (system == "x86_64-linux") (
+              pkgs.writeShellScriptBin "rewind" ''
+                exec nix run "$(git rev-parse --show-toplevel)#rewind" -- "$@"
+              ''
+            )
+            ++ [
+              (pkgs.writeShellScriptBin "nix-vendor-sri" ''
+                set -eu
+                exec go run ./cmd/vendorhash update "$@"
+              '')
 
-            (pkgs.writeShellScriptBin "go-mod-update-all" ''
-              cat go.mod | ${pkgs.ripgrep}/bin/rg "\t" | ${pkgs.ripgrep}/bin/rg -v '^\s*//' | ${pkgs.ripgrep}/bin/rg -v indirect | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.findutils}/bin/xargs go get -u
-              go mod tidy
-            '')
-          ];
+              (pkgs.writeShellScriptBin "go-mod-update-all" ''
+                cat go.mod | ${pkgs.ripgrep}/bin/rg "\t" | ${pkgs.ripgrep}/bin/rg -v '^\s*//' | ${pkgs.ripgrep}/bin/rg -v indirect | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.findutils}/bin/xargs go get -u
+                go mod tidy
+              '')
+            ];
 
           shellHook = ''
             export PATH="$PWD/result/bin:$PATH"
@@ -436,7 +490,14 @@
           inherit headscale;
           inherit headscale-docker;
           default = headscale;
-        };
+        }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") (
+          import ./nix/rewind {
+            inherit pkgs;
+            inherit (inputs) rewind;
+            inherit (devTools) go;
+          }
+        );
 
         # `nix run`
         apps.headscale = flake-utils.lib.mkApp {

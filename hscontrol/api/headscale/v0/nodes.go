@@ -17,6 +17,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/types/views"
 	"tailscale.com/util/dnsname"
 )
 
@@ -41,6 +42,7 @@ type Node struct {
 	AdvertisedRoutes   []string          `doc:"Routes the node offers."                                                                                                                                                                                                                              json:"advertisedRoutes"   nullable:"false"`
 	ServingRoutes      []string          `doc:"Routes the node serves to others now: approved, offered, and with this node chosen to serve them; exit routes too."                                                                                                                                   json:"servingRoutes"      nullable:"false"`
 	Ephemeral          bool              `doc:"The node is removed some time after it disconnects."                                                                                                                                                                                                  json:"ephemeral"`
+	Approved           bool              `doc:"Whether the device may join the tailnet. A node that is not approved waits for an administrator and reaches no peer."                                                                                                                                 json:"approved"`
 	RegisterMethod     RegisterMethod    `json:"registerMethod"`
 	AuthKeyID          *string           `doc:"The ID of the auth key the node joined with."                                                                                                                                                                                                         json:"authKeyId"`
 	CreatedBy          *UserReference    `doc:"The user whose key or login last registered the node in place: for a tagged node the maker of its key, for a node a user took back that user. null for a key an OAuth client made, or when the server does not know. Not the owner of a tagged node." json:"createdBy"`
@@ -48,7 +50,7 @@ type Node struct {
 	NodeKey            string            `json:"nodeKey"`
 	DiscoKey           string            `json:"discoKey"`
 	Attributes         map[string]string `doc:"Node attributes, by name."                                                                                                                                                                                                                            json:"attributes"         nullable:"false"`
-	Revision           string            `doc:"Changes when the owner, the tags, the enabled routes, the name or the expiry change. Send it back in If-Match."                                                                                                                                       json:"revision"`
+	Revision           string            `doc:"Changes when the owner, the tags, the enabled routes, the name, the expiry or device approval changes. Send it back in If-Match."                                                                                                                     json:"revision"`
 	Problems           []string          `doc:"The codes of the health checks the node fails, as in the warnings of GET /health; [] for a good node."                                                                                                                                                json:"problems"           nullable:"false"`
 }
 
@@ -90,6 +92,11 @@ func (b *SetNodeTagsBody) problem() *Problem {
 	}
 
 	return nil
+}
+
+// SetNodeApprovalBody is the body of PUT /nodes/{id}/approval.
+type SetNodeApprovalBody struct {
+	Approved bool `doc:"Applies to every node registered from the same device." json:"approved"`
 }
 
 // SetNodeRoutesBody is the body of PUT /nodes/{id}/routes.
@@ -189,6 +196,8 @@ type (
 	listNodesInput struct {
 		PageQuery
 
+		Approved string `doc:"Only the nodes with this approval, true or false." query:"approved"`
+
 		User string `doc:"Only the nodes of the user with this ID; tagged nodes never match." query:"user"`
 		Tag  string `doc:"Only the nodes with this tag."                                      query:"tag"`
 	}
@@ -222,6 +231,13 @@ type (
 		ID string `doc:"The ID of the node." path:"id"`
 
 		Body SetNodeTagsBody
+	}
+
+	setApprovalInput struct {
+		IfMatchHeader
+
+		ID   string `doc:"The ID of the node." path:"id"`
+		Body SetNodeApprovalBody
 	}
 
 	setRoutesInput struct {
@@ -275,7 +291,16 @@ func registerNodes(api huma.API, b Backend) {
 			user = id
 		}
 
-		pg, err := openPage[uint64](in.PageQuery, "nodes", in.User, in.Tag)
+		if in.Approved != "" && in.Approved != "true" && in.Approved != "false" {
+			p := newProblem(CodeInvalidField, "A query parameter is not valid.")
+			p.Errors = []FieldError{
+				{Location: "query.approved", Message: "must be true or false"},
+			}
+
+			return nil, p
+		}
+
+		pg, err := openPage[uint64](in.PageQuery, "nodes", in.User, in.Tag, in.Approved)
 		if err != nil {
 			return nil, err
 		}
@@ -298,6 +323,10 @@ func registerNodes(api huma.API, b Backend) {
 		for _, nv := range from {
 			if len(rows) == pg.limit() {
 				break
+			}
+
+			if in.Approved != "" && in.Approved != strconv.FormatBool(nv.Approved()) {
+				continue
 			}
 
 			if user == 0 || (!nv.IsTagged() && nv.TypedUserID() == user) {
@@ -391,8 +420,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.PatchNode(id, rev, patch)
-		b.Change(c)
+		nv, err := b.State.PatchNode(id, rev, patch)
 
 		switch {
 		case errors.Is(err, state.ErrNodeNameNotUnique):
@@ -430,9 +458,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 
 		obj := nodeObject(id, b.State)
 
-		cs, err := b.State.DeleteNodeIf(id, rev)
-		b.Change(cs...)
-
+		err = b.State.DeleteNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, obj)
 		}
@@ -453,9 +479,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.ExpireNodeIf(id, rev)
-		b.Change(c)
-
+		nv, err := b.State.ExpireNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -465,8 +489,29 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 }
 
 // registerNodeActions registers the actions on a node and the writes of its
-// tags and routes.
+// approval, tags and routes.
 func registerNodeActions(api huma.API, b Backend, tags []string) {
+	register(api, huma.Operation{
+		OperationID:  "setNodeApproval",
+		Method:       http.MethodPut,
+		Path:         Prefix + "/nodes/{id}/approval",
+		Summary:      "Approve or unapprove a node's device",
+		Tags:         tags,
+		MaxBodyBytes: maxNodeBody,
+	}, needs(scope.DevicesCore), append([]answer{nodeChanged}, nodeNotFound...), func(ctx context.Context, in *setApprovalInput) (*nodeOutput, error) {
+		id, rev, err := b.nodeWrite(in.ID, in.IfMatch)
+		if err != nil {
+			return nil, err
+		}
+
+		nv, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
+		if err != nil {
+			return nil, about(err, nodeObject(id, b.State))
+		}
+
+		return b.nodeOutput(ctx, id, nv)
+	})
+
 	register(api, huma.Operation{
 		OperationID: "updateNodeClient",
 		Method:      http.MethodPost,
@@ -480,7 +525,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Change)
+		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Ping)
 		if refused, ok := errors.AsType[*state.ClientUpdateRefusedError](err); ok {
 			p := newProblem(
 				CodeUpdateRefused,
@@ -562,7 +607,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		// The check's errors are answered as it made them.
 		var refused error
 
-		nv, c, err := b.State.SetNodeTagsIf(
+		nv, err := b.State.SetNodeTagsIf(
 			id,
 			want,
 			func(pol state.TagPolicy) (string, error) {
@@ -572,7 +617,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return rev, err
 			},
 		)
-		b.Change(c)
 
 		switch {
 		case refused != nil:
@@ -622,9 +666,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetApprovedRoutesIf(id, routes, rev)
-		b.Change(c)
-
+		nv, err := b.State.SetApprovedRoutesIf(id, routes, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -1018,18 +1060,23 @@ func nodeFromView(
 		ConnectedToControl: nv.ActiveSessions() > 0,
 		Expired:            nv.IsExpiredAt(now),
 		Created:            micro(nv.CreatedAt()),
-		EnabledRoutes:      prefixes(nv.ApprovedRoutes().AsSlice()),
+		EnabledRoutes:      prefixes(nv.ApprovedRoutes()),
 		AdvertisedRoutes:   prefixes(nv.AnnouncedRoutes()),
-		ServingRoutes: prefixes(
+		ServingRoutes:      []string{},
+		Ephemeral:          nv.IsEphemeral(),
+		Approved:           nv.Approved(),
+		RegisterMethod:     registerMethod(nv.RegisterMethod()),
+		MachineKey:         nv.MachineKey().String(),
+		NodeKey:            nv.NodeKey().String(),
+		DiscoKey:           nv.DiscoKey().String(),
+		Attributes:         map[string]string{},
+		Revision:           nv.Revision(),
+	}
+
+	if nv.Approved() {
+		n.ServingRoutes = prefixes(views.SliceOf(
 			append(slices.Clone(primaries), nv.ExitRoutes()...),
-		),
-		Ephemeral:      nv.IsEphemeral(),
-		RegisterMethod: registerMethod(nv.RegisterMethod()),
-		MachineKey:     nv.MachineKey().String(),
-		NodeKey:        nv.NodeKey().String(),
-		DiscoKey:       nv.DiscoKey().String(),
-		Attributes:     map[string]string{},
-		Revision:       nv.Revision(),
+		))
 	}
 
 	// Config takes base_domain with a trailing dot, and an old row can hold
@@ -1090,8 +1137,8 @@ func registerMethod(m string) RegisterMethod {
 	}
 }
 
-func prefixes(ps []netip.Prefix) []string {
-	ps = slices.Clone(ps)
+func prefixes(v views.Slice[netip.Prefix]) []string {
+	ps := v.AsSlice()
 	slices.SortFunc(ps, netip.Prefix.Compare)
 	ps = slices.Compact(ps)
 

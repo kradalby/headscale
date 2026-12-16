@@ -108,7 +108,7 @@ func TestAPIv0Policy(t *testing.T) { //nolint:tparallel // the steps build on ea
 		require.Equal(t, open, row.Data, "the stored row, which a restart installs")
 	}
 
-	other, _, err := srv.State().CreateUser(types.User{
+	other, err := srv.State().CreateUser(types.User{
 		Name: "alice", Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{String: "https://idp.example.com/alice", Valid: true},
 	})
@@ -344,7 +344,7 @@ func TestAPIv0PolicyFile(t *testing.T) { //nolint:tparallel // the steps build o
 	})
 
 	t.Run("refused for the users, in force once they change", func(t *testing.T) {
-		other, _, err := srv.State().CreateUser(types.User{
+		other, err := srv.State().CreateUser(types.User{
 			Name: "bob", Provider: util.RegisterMethodOIDC,
 			ProviderIdentifier: sql.NullString{String: "https://idp.example.com/bob", Valid: true},
 		})
@@ -356,9 +356,8 @@ func TestAPIv0PolicyFile(t *testing.T) { //nolint:tparallel // the steps build o
 		warnings(t, "policy_file_invalid", "policy_user_ambiguous")
 		inForce(t, bobOnly)
 
-		changes, err := srv.State().DeleteUser(types.UserID(other.ID))
+		err = srv.State().DeleteUser(types.UserID(other.ID))
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 
 		inForce(t, saved)
 		warnings(t)

@@ -90,6 +90,7 @@ func (h *Headscale) createRouter(legacyAPI, tailscaleAPI, headscaleAPI http.Hand
 	r.Get("/apple", h.AppleConfigMessage)
 	r.Get("/apple/{platform}", h.ApplePlatformConfig)
 	r.Get("/windows", h.WindowsConfigMessage)
+	r.Get("/admin", h.DeviceApprovalMessage)
 
 	r.Post("/verify", h.VerifyHandler)
 
@@ -106,14 +107,17 @@ func (h *Headscale) createRouter(legacyAPI, tailscaleAPI, headscaleAPI http.Hand
 	// and without CORS; v2 is the Tailscale API; headscale/v0 is Headscale's
 	// own.
 	corsMW := cors(h.cfg.API.CORS.AllowedOrigins)
+	limit := apiRateLimit(h.cfg.API.RateLimit)
 
 	r.Route("/api", func(r chi.Router) {
 		// TODO(0.33): remove with /api/v1.
-		r.Handle("/v1/*", serveHumaMux(legacyAPI))
-		r.With(corsMW).Handle("/v2/*", serveHumaMux(tailscaleAPI))
+		r.With(limit(apiv1.RateLimited)).Handle("/v1/*", serveHumaMux(legacyAPI))
+		// After CORS, so a browser can read a 429 and a preflight costs
+		// nothing.
+		r.With(corsMW, limit(apiv2.RateLimited)).Handle("/v2/*", serveHumaMux(tailscaleAPI))
 		// The bare path is v0's too, so it answers a v0 problem. The version
 		// headers go first: a preflight carries them.
-		v0 := r.With(apiv0.VersionHeaders, corsMW)
+		v0 := r.With(apiv0.VersionHeaders, corsMW, limit(apiv0.RateLimited))
 		v0.Handle("/headscale/v0", serveHumaMux(headscaleAPI))
 		v0.Handle("/headscale/v0/*", serveHumaMux(headscaleAPI))
 	})
@@ -147,23 +151,25 @@ func (h *Headscale) apiHandlers() (http.Handler, http.Handler, http.Handler) {
 	h.apisOnce.Do(func() {
 		// TODO(0.33): remove with /api/v1.
 		h.legacyAPI, _ = apiv1.Handler(apiv1.Backend{
-			State:  h.state,
-			Change: h.Change,
-			Cfg:    h.cfg,
+			State: h.state,
+
+			Cfg: h.cfg,
 		})
 
 		h.tailscaleAPI, _ = apiv2.Handler(apiv2.Backend{
-			State:     h.state,
-			Change:    h.Change,
+			State: h.state,
+
 			Cfg:       h.cfg,
-			Connected: h.isConnected,
+			Connected: h.mapHub.IsConnected,
+			Ping:      h.mapHub.Ping,
 		})
 
 		h.headscaleAPI = apiv0.Handler(apiv0.Backend{
-			State:         h.state,
-			Change:        h.Change,
+			State: h.state,
+
 			Cfg:           h.cfg,
-			Connected:     h.isConnected,
+			Connected:     h.mapHub.IsConnected,
+			Ping:          h.mapHub.Ping,
 			ConnectedSeen: h.connectedSeen,
 		})
 	})

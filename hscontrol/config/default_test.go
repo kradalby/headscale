@@ -38,7 +38,6 @@ func TestDefaultHoldsDefaults(t *testing.T) {
 	assert.Equal(t, 1024, d.Tuning.RegisterCacheMaxEntries)
 	assert.Equal(t, 100, d.Tuning.NodeStoreBatchSize)
 	assert.Equal(t, 500*time.Millisecond, d.Tuning.NodeStoreBatchTimeout)
-	assert.Zero(t, d.Tuning.BatcherWorkers, "auto: its count depends on the host")
 	require.Equal(t, []string{"9.9.9.9:53", "149.112.112.112:53"}, d.DNSConfig.Challenge.Resolvers)
 
 	assert.Equal(t, types.ListenAddr("0.0.0.0:8080"), d.Addr)
@@ -51,8 +50,7 @@ func TestDefaultHoldsDefaults(t *testing.T) {
 	assert.Equal(t, types.DatabaseSqliteShort, d.Database.Type)
 	assert.Equal(t, "/var/lib/headscale/db.sqlite", d.Database.Sqlite.Path)
 	assert.Equal(t, []types.HTTPURL{"https://controlplane.tailscale.com/derpmap/default"}, d.DERP.URLs)
-	assert.True(t, d.DERP.AutoUpdate)
-	assert.Equal(t, 3*time.Hour, d.DERP.UpdateFrequency)
+	assert.Equal(t, 3*time.Hour, d.DERP.RefreshInterval)
 	assert.Equal(t, 30*time.Minute, d.Node.Ephemeral.InactivityTimeout)
 	assert.Equal(t, "tailnet.internal", d.DNSConfig.BaseDomain)
 	assert.Empty(t, d.DNSConfig.Nameservers.Global, "no third-party resolver unless the operator lists one")
@@ -80,7 +78,7 @@ func TestValidateHintsNameDefaults(t *testing.T) {
 	cfg.Addr = ""
 	cfg.UnixSocket = ""
 	cfg.TLS.ACME.Hostname = "headscale.example.com"
-	cfg.TLS.ACME.HTTPListen = ""
+	cfg.TLS.ACME.HTTPListenAddr = ""
 	cfg.TLS.ACME.CacheDir = ""
 
 	err := Validate(&cfg)
@@ -88,7 +86,7 @@ func TestValidateHintsNameDefaults(t *testing.T) {
 	require.ErrorContains(t, err, fmt.Sprintf("(default: %d)", d.Tuning.NodeStoreBatchSize))
 	require.ErrorContains(t, err, fmt.Sprintf("(default: %s)", d.Tuning.NodeStoreBatchTimeout))
 
-	for _, def := range []string{string(d.Addr), d.UnixSocket, string(d.TLS.ACME.HTTPListen), d.TLS.ACME.CacheDir} {
+	for _, def := range []string{string(d.Addr), d.UnixSocket, string(d.TLS.ACME.HTTPListenAddr), d.TLS.ACME.CacheDir} {
 		require.ErrorContains(t, err, fmt.Sprintf("%q, or remove it for that default", def))
 	}
 }
@@ -195,16 +193,16 @@ func TestValidateGoData(t *testing.T) {
 			name: "acme http-01 without listener",
 			set: func(c *types.Config) {
 				c.TLS.ACME.Hostname = "headscale.example.com"
-				c.TLS.ACME.HTTPListen = ""
+				c.TLS.ACME.HTTPListenAddr = ""
 			},
-			wantErr: "tls.acme.http_listen is required when tls.acme.challenge_type is HTTP-01",
+			wantErr: "tls.acme.http_listen_addr is required when tls.acme.challenge_type is HTTP-01",
 		},
 		{
 			name: "acme tls-alpn-01 without http listener",
 			set: func(c *types.Config) {
 				c.TLS.ACME.Hostname = "headscale.example.com"
 				c.TLS.ACME.ChallengeType = types.TLSALPN01ChallengeType
-				c.TLS.ACME.HTTPListen = ""
+				c.TLS.ACME.HTTPListenAddr = ""
 			},
 		},
 		{
@@ -218,7 +216,7 @@ func TestValidateGoData(t *testing.T) {
 		{
 			name: "acme off without its settings",
 			set: func(c *types.Config) {
-				c.TLS.ACME.HTTPListen = ""
+				c.TLS.ACME.HTTPListenAddr = ""
 				c.TLS.ACME.CacheDir = ""
 			},
 		},
@@ -247,8 +245,8 @@ func TestValidateGoData(t *testing.T) {
 		{
 			// Would admit a user whose provider sends no email.
 			name:    "empty allowed user",
-			set:     func(c *types.Config) { c.OIDC.AllowedUsers = []string{""} },
-			wantErr: "oidc.allowed_users[0] is empty",
+			set:     func(c *types.Config) { c.OIDC.AllowedEmails = []string{""} },
+			wantErr: "oidc.allowed_emails[0] is empty",
 		},
 		{
 			name: "derp region unset",

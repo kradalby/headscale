@@ -56,9 +56,10 @@ type PreAuthKey struct {
 	// the v1 API or CLI.
 	Description string
 
-	Reusable  bool
-	Ephemeral bool `gorm:"default:false"`
-	Used      bool `gorm:"default:false"`
+	Reusable    bool
+	Ephemeral   bool `gorm:"default:false"`
+	Preapproved bool `gorm:"not null;default:false"`
+	Used        bool `gorm:"default:false"`
 
 	// Tags to assign to nodes registered with this key.
 	// Tags are copied to the node during registration.
@@ -87,14 +88,15 @@ type PreAuthKey struct {
 
 // PreAuthKeyNew is returned once when the key is created.
 type PreAuthKeyNew struct {
-	ID         uint64 `gorm:"primary_key"`
-	Key        string
-	Reusable   bool
-	Ephemeral  bool
-	Tags       []string
-	Expiration *time.Time
-	CreatedAt  *time.Time
-	User       *User // Can be nil for system-created tagged keys
+	ID          uint64 `gorm:"primary_key"`
+	Key         string
+	Reusable    bool
+	Ephemeral   bool
+	Preapproved bool
+	Tags        []string
+	Expiration  *time.Time
+	CreatedAt   *time.Time
+	User        *User // Can be nil for system-created tagged keys
 	// CreatedBy is the user the key records as its maker, as the write read
 	// it; nil when it records none.
 	CreatedBy *User
@@ -122,7 +124,7 @@ func (pak *PreAuthKey) Validate() error {
 func ExpiredAt(expiry, now time.Time) bool { return expiry.Before(now) }
 
 // ValidAt is [PreAuthKey.Validate] at a caller-chosen instant, without
-// logging, so a NodeStore writer can decide at its own clock.
+// logging, so a node writer can decide at its own clock.
 func (pak *PreAuthKey) ValidAt(now time.Time) error {
 	if pak == nil {
 		return PAKError("invalid authkey")

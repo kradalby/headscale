@@ -11,6 +11,13 @@ nodes](https://tailscale.com/docs/features/exit-nodes) for a tailnet.
   node. Use it to securely access the Internet on an untrusted Wi-Fi or to access online services that expect traffic
   from a specific IP address.
 
+!!! note "Nodes that announce routes are sent addresses"
+
+    A node that announces subnet or exit routes, approved or not, gets its whole packet filter with every source as
+    addresses, even with [capability sources](policy.md#capability-sources) on. When a node starts announcing routes, it
+    accepts ICMP more widely than its policy allows until it installs that filter, normally for one map request round
+    trip. See [ICMP window](policy.md#icmp-window-when-a-node-starts-announcing-routes).
+
 ## Subnet router
 
 The setup of a subnet router requires double opt-in, once from a subnet router and once on the control server to allow
@@ -353,7 +360,24 @@ This feature is enabled by default when at least two nodes advertise the same pr
 
 Of the routers that are online, healthy and not expired, the one connected to Headscale the longest serves a route. A
 router that reconnects becomes a standby, while a router that stays connected takes its routes back once it is approved,
-healthy or unexpired again. When none is available, the route stays with the router that served it last.
+healthy or unexpired again. When none is available, the route stays with the router that served it last while that router
+still approves it; otherwise a healthy approving router with the lowest node ID holds it until one becomes available.
+
+Health is judged per connection. A router that reconnects starts healthy: neither a probe its previous connection missed
+nor the first probe of the new connection marks it unhealthy.
+
+For a grant with `via`, subnet failover uses the same session ordering among routers carrying one of that grant's tags and
+advertising an approved route overlapping the grant's destination. When none is available, a `via` grant uses its lowest-ID
+approving router, independently of the previous winner. When several `via` grants steer a client to the same route, they
+elect together, as one grant with the union of their tags, so the client is served the route by one router. An
+overlapping grant without `via` uses the ordinary tailnet-wide election instead.
+
+Elections follow the route and the `via` tags, not the grant's position, so adding, removing or reordering other grants
+preserves their session ordering. A source can match through its Tailscale addresses or an advertised-and-approved
+source subnet. This route selection does not widen the grant's destination or port access.
+
+Exit-node grants use per-node steering, not subnet-primary elections. An approved exit node carrying a matching `via` tag
+remains an exit candidate independently of subnet failover; the client selects its exit node.
 
 ## Troubleshooting
 

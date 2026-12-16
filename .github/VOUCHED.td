@@ -56,6 +56,7 @@ griffer
 grigoriymikhalkin
 gymnae
 huskyii
+idefixcert
 igorbernstein
 igrikus
 impostorkeanu
@@ -103,6 +104,7 @@ oplik0
 orhideous
 pallabpain
 pauloluna
+pedrompcaetano
 philippderdiedas
 polsaker
 powershellscripter

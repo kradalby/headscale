@@ -28,9 +28,8 @@ func reloadPolicy(t *testing.T, srv *servertest.TestServer, pol string) {
 		return
 	}
 
-	changes, err := srv.State().ReloadPolicy()
+	_, err = srv.State().ReloadPolicy()
 	require.NoError(t, err)
-	srv.App.Change(changes...)
 }
 
 // hasCap reports whether the given netmap's self CapMap contains want.
@@ -367,9 +366,8 @@ func TestNodeAttrsSuggestExitNodeOnPeerCapMap(t *testing.T) {
 	// Approve the routes on the control plane and fan the resulting
 	// change out so peers re-render.
 	exitID := findNodeID(t, srv, "see-exit")
-	_, ch, err := srv.State().SetApprovedRoutes(exitID, exitRoutes)
+	_, err := srv.State().SetApprovedRoutes(exitID, exitRoutes)
 	require.NoError(t, err)
-	srv.App.Change(ch)
 
 	// Stamp suggest-exit-node on every node — the peer-cap rule then
 	// gates the actual peer-view emission on whether the peer is an
@@ -477,9 +475,8 @@ func TestSuggestExitNodeDefaultOnPeerCapMap(t *testing.T) {
 	}
 
 	exitID := findNodeID(t, srv, "sed-exit")
-	_, ch, err := srv.State().SetApprovedRoutes(exitID, exitRoutes)
+	_, err := srv.State().SetApprovedRoutes(exitID, exitRoutes)
 	require.NoError(t, err)
-	srv.App.Change(ch)
 
 	viewer.WaitForCondition(t, "peer suggest-exit-node without nodeAttrs",
 		10*time.Second, peerHasCap(true))
@@ -488,12 +485,90 @@ func TestSuggestExitNodeDefaultOnPeerCapMap(t *testing.T) {
 	require.False(t, hasCap(exit.Netmap(), nodecap.SuggestExitNode),
 		"suggest-exit-node must not appear on SelfNode by default")
 
-	_, ch, err = srv.State().SetApprovedRoutes(exitID, nil)
+	_, err = srv.State().SetApprovedRoutes(exitID, nil)
 	require.NoError(t, err)
-	srv.App.Change(ch)
 
 	viewer.WaitForCondition(t, "peer suggest-exit-node gone after unapprove",
 		10*time.Second, peerHasCap(false))
+}
+
+// TestSuggestExitNodeNotLimitedByNodeAttrs pins the SaaS behaviour that
+// nodeAttrs cannot narrow the default: an approved exit node the policy
+// does not name stays suggested (issue #3733, capture
+// nodeattrs-attr-c15-suggest-exit-node-subset).
+func TestSuggestExitNodeNotLimitedByNodeAttrs(t *testing.T) {
+	t.Parallel()
+
+	srv := servertest.NewServer(t)
+	alice := srv.CreateUser(t, "alice")
+	bob := srv.CreateUser(t, "bob")
+
+	wanted := servertest.NewClient(t, srv, "sel-wanted", servertest.WithUser(alice))
+	other := servertest.NewClient(t, srv, "sel-other", servertest.WithUser(bob))
+	viewer := servertest.NewClient(t, srv, "sel-viewer", servertest.WithUser(bob))
+
+	exitRoutes := []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/0"),
+		netip.MustParsePrefix("::/0"),
+	}
+
+	peerHasCap := func(name string, want bool) func(*netmap.NetworkMap) bool {
+		return func(nm *netmap.NetworkMap) bool {
+			if nm == nil {
+				return false
+			}
+
+			for _, peer := range nm.Peers {
+				if peer.ComputedName() == name {
+					return peer.CapMap().Contains(nodecap.SuggestExitNode) == want
+				}
+			}
+
+			return false
+		}
+	}
+
+	acl := `"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]`
+	reloadPolicy(t, srv, `{`+acl+`}`)
+
+	for _, c := range []*servertest.TestClient{wanted, other} {
+		c.Direct().SetHostinfo(&tailcfg.Hostinfo{
+			BackendLogID: "servertest-" + c.Name,
+			Hostname:     c.Name,
+			RoutableIPs:  exitRoutes,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		require.NoError(t, c.Direct().SendUpdate(ctx))
+		cancel()
+
+		_, err := srv.State().SetApprovedRoutes(findNodeID(t, srv, c.Name), exitRoutes)
+		require.NoError(t, err)
+	}
+
+	viewer.WaitForCondition(t, "default suggest on sel-wanted",
+		10*time.Second, peerHasCap("sel-wanted", true))
+	viewer.WaitForCondition(t, "default suggest on sel-other",
+		10*time.Second, peerHasCap("sel-other", true))
+
+	reloadPolicy(t, srv, `{`+acl+`,
+		"nodeAttrs": [{
+			"target": ["alice@"],
+			"attr":   ["suggest-exit-node"]
+		}]
+	}`)
+
+	// The grant lands on the target's own view; wait for it so the
+	// peer views below are read after the new policy took effect.
+	wanted.WaitForCondition(t, "target holds the grant",
+		10*time.Second, func(nm *netmap.NetworkMap) bool {
+			return hasCap(nm, nodecap.SuggestExitNode)
+		})
+
+	viewer.WaitForCondition(t, "target exit node keeps suggest",
+		10*time.Second, peerHasCap("sel-wanted", true))
+	viewer.WaitForCondition(t, "non-target exit node keeps suggest",
+		10*time.Second, peerHasCap("sel-other", true))
 }
 
 // firstResolver returns the address of the first DNS resolver in nm.
@@ -560,9 +635,8 @@ func TestNodeAttrsNextDNS(t *testing.T) {
 			"nodeAttrs": [{"target": ["tag:dns"], "attr": ["nextdns:tagprof"]}]
 		}`)
 
-		_, tagChange, err := srv.State().SetNodeTags(findNodeID(t, srv, "nd-node"), []string{"tag:dns"})
+		_, err := srv.State().SetNodeTags(findNodeID(t, srv, "nd-node"), []string{"tag:dns"})
 		require.NoError(t, err)
-		srv.App.Change(tagChange)
 
 		waitResolver(t, c, "https://dns.nextdns.io/tagprof?")
 	})

@@ -125,8 +125,7 @@ func derpServerScenario(
 		// DERP clients expect the server on the standard HTTPS port.
 		hsic.WithPort(443),
 		hsic.WithConfigEnv(map[string]string{
-			"HEADSCALE_DERP_AUTO_UPDATE_ENABLED":   "true",
-			"HEADSCALE_DERP_UPDATE_FREQUENCY":      "10s",
+			"HEADSCALE_DERP_REFRESH_INTERVAL":      "10s",
 			"HEADSCALE_LISTEN_ADDR":                "0.0.0.0:443",
 			"HEADSCALE_DERP_SERVER_VERIFY_CLIENTS": "true",
 		}),
@@ -144,8 +143,10 @@ func derpServerScenario(
 
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(ct, err, "Failed to get status for client %s", client.Hostname())
+			status := assertClientStatus(ct, client)
+			if status == nil {
+				return
+			}
 
 			for _, health := range status.Health {
 				assert.NotContains(ct, health, "could not connect to any relay server",
@@ -165,8 +166,10 @@ func derpServerScenario(
 
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(ct, err, "Failed to get status for client %s", client.Hostname())
+			status := assertClientStatus(ct, client)
+			if status == nil {
+				return
+			}
 
 			for _, health := range status.Health {
 				assert.NotContains(ct, health, "could not connect to any relay server",
@@ -191,8 +194,10 @@ func derpServerScenario(
 
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(ct, err, "Failed to get status for client %s", client.Hostname())
+			status := assertClientStatus(ct, client)
+			if status == nil {
+				return
+			}
 
 			for _, health := range status.Health {
 				assert.NotContains(ct, health, "could not connect to any relay server",
