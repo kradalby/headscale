@@ -131,6 +131,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - found: a front-door race restored nodes the collector took during its quiet (its orders were drawn before) | observation: stored judge after the race | fixed (keepCollected)
 - found: a login on a tagged node whose device holds the login user's own node took the tagged node in the model; the server gives the user its own node (docs: a node per user per device) | oracle (harness) | fixed (`claims`)
 - found: a burst moved a primary off a router and the router back unseen (expired, then renewed), so the model failed back | observation: the burst read the election history at its end only | fixed (elect after each burst edit)
+- found: an admin's expiry of an expired router still polling elected it at the write's instant, its deletion then gave the route to the lowest healthy router; the race left it judged, as a waiting device counted as a router that could take it | oracle (harness): `served` took a waiting device for a router | fixed (`served` skips waiting devices)
 - restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
 - plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
 - OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet

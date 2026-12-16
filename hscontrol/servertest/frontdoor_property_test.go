@@ -721,11 +721,12 @@ func (fd *frontDoor) strand() {
 	}
 }
 
-// served reports whether some router can take subnet route q.
+// served reports whether some router can take subnet route q. A device
+// waiting for approval serves no route.
 func (fd *frontDoor) served(q netip.Prefix) bool {
 	for _, n := range fd.w.Topology.Nodes {
 		r := slices.Index(policymodel.Prefixes, q)
-		if slices.Contains(n.Announced, r) && slices.Contains(n.Approved, r) && !n.Offline && !n.Expired {
+		if slices.Contains(n.Announced, r) && slices.Contains(n.Approved, r) && !n.Offline && !n.Expired && !n.Pending {
 			return true
 		}
 	}
