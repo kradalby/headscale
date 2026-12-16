@@ -54,6 +54,7 @@ const (
 	CodePolicyInvalid        Code = "policy_invalid"
 	CodePolicyReadOnly       Code = "policy_read_only"
 	CodePolicySourceChanging Code = "policy_source_changing"
+	CodeImportRefused        Code = "import_refused"
 	CodePreconditionFailed   Code = "precondition_failed"
 	CodeUnhealthy            Code = "unhealthy"
 	CodeRateLimited          Code = "rate_limited"
@@ -260,7 +261,7 @@ var codes = map[Code]codeInfo{
 	CodePolicyReadOnly: {
 		http.StatusConflict,
 		"The policy is a file",
-		"`PUT /policy` while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run still checks the policy.",
+		"`PUT /policy`, or `POST /import` with a policy, while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run of `PUT /policy` still checks the policy.",
 		[]string{"`path`: the policy file"},
 	},
 	CodePolicySourceChanging: {
@@ -268,6 +269,14 @@ var codes = map[Code]codeInfo{
 		"The policy changed while it was read",
 		"`POST /policy/reload` when the policy file, or the stored policy, changed between two reads that both worked, and the reload ran out of tries, as while something writes it. Nothing changed; the policy in force stays. Reload again.",
 		nil,
+	},
+	CodeImportRefused: {
+		http.StatusConflict,
+		"The import collides with the server",
+		"`POST /import` with fields the server cannot take as they are: a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name or the email of a user that another user holds. Nothing is written, unless a write raced the import between its check and its nodes: then its users and its policy may be in, and the import sent again reuses those users.",
+		[]string{
+			"`refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken` or `userEmailTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`",
+		},
 	},
 	CodePreconditionFailed: {
 		http.StatusPreconditionFailed,

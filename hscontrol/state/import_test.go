@@ -1,0 +1,536 @@
+package state
+
+import (
+	"errors"
+	"net/netip"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+)
+
+const importPolicy = `{
+	"tagOwners": {"tag:server": ["alice@"]},
+	"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+}`
+
+// importNode is a user-owned node of alice at the first addresses the
+// sequential allocator would hand out, so a node made after it shows
+// whether the allocator learnt them.
+func importNode(name string, n int) ImportNode {
+	return ImportNode{
+		MachineKey: key.NewMachine().Public(),
+		NodeKey:    key.NewNode().Public(),
+		Name:       name,
+		Hostname:   name,
+		IPv4:       netip.MustParseAddr("100.64.0." + strconv.Itoa(n)),
+		IPv6:       netip.MustParseAddr("fd7a:115c:a1e0::" + strconv.Itoa(n)),
+		User:       "alice",
+		Created:    time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+		Expiry:     time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+		Approved:   true,
+	}
+}
+
+func tailnetImport() Import {
+	server := importNode("server", 2)
+	server.User, server.Tags, server.KeyExpiryDisabled = "", []string{"tag:server"}, true
+	server.Expiry = time.Time{}
+	server.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+
+	return Import{
+		Users: []ImportUser{
+			{Name: "alice", DisplayName: "Alice", Email: "alice@example.com"},
+		},
+		Policy: new(importPolicy),
+		Nodes:  []ImportNode{importNode("laptop", 1), server},
+	}
+}
+
+// registerAt registers a node of user on machine through an auth key, as a
+// client does.
+func registerAt(
+	t *testing.T,
+	s *State,
+	user *types.User,
+	machine key.MachinePublic,
+	nodeKey key.NodePublic,
+	name string,
+) types.NodeView {
+	t.Helper()
+
+	pak, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+	require.NoError(t, err)
+
+	nv, _, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey,
+			Hostinfo: &tailcfg.Hostinfo{Hostname: name},
+		},
+		machine,
+	)
+	require.NoError(t, err)
+
+	return nv
+}
+
+// importTrace is what an import leaves in the database, the NodeStore and
+// the allocator.
+type importTrace struct {
+	Users, Nodes, Stored int
+	Policy               string
+	Held                 []bool
+}
+
+func traceOf(t *testing.T, s *State, in Import) importTrace {
+	t.Helper()
+
+	users, err := s.ListAllUsers()
+	require.NoError(t, err)
+
+	nodes, err := s.db.ListNodes()
+	require.NoError(t, err)
+
+	tr := importTrace{
+		Users:  len(users),
+		Nodes:  s.ListNodes().Len(),
+		Stored: len(nodes),
+		Policy: s.Policy().Data,
+	}
+
+	for _, n := range in.Nodes {
+		tr.Held = append(tr.Held, s.ipAlloc.InUseForTesting(n.IPv4))
+	}
+
+	return tr
+}
+
+func TestImportTailnet(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+
+		res, changes, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.NotEmpty(t, changes)
+		require.True(t, res.PolicySet)
+		require.Len(t, res.Users, 1)
+		require.True(t, res.Users[0].Created)
+		require.Len(t, res.Nodes, 2)
+
+		alice, err := s.GetUserByID(res.Users[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, "alice@example.com", alice.Email)
+
+		type got struct {
+			Name, Hostname      string
+			Machine, NodeKey    string
+			IPs                 []netip.Addr
+			Owner               uint
+			Tags                []string
+			Routes              []netip.Prefix
+			KeyExpiryDisabled   bool
+			Created             time.Time
+			Approved, HasExpiry bool
+		}
+
+		of := func(n types.NodeView) got {
+			var owner uint
+			if n.UserID().Valid() {
+				owner = n.UserID().Get()
+			}
+
+			return got{
+				Name:              n.GivenName(),
+				Hostname:          n.Hostname(),
+				Machine:           n.MachineKey().String(),
+				NodeKey:           n.NodeKey().String(),
+				IPs:               n.IPs(),
+				Owner:             owner,
+				Tags:              n.Tags().AsSlice(),
+				Routes:            n.ApprovedRoutes().AsSlice(),
+				KeyExpiryDisabled: n.KeyExpiryDisabled(),
+				Created:           n.CreatedAt().UTC(),
+				Approved:          n.Approved(),
+				HasExpiry:         n.Expiry().Valid(),
+			}
+		}
+
+		for i, want := range in.Nodes {
+			wantOwner := alice.ID
+			if want.User == "" {
+				wantOwner = 0
+			}
+
+			w := got{
+				Name:              want.Name,
+				Hostname:          want.Hostname,
+				Machine:           want.MachineKey.String(),
+				NodeKey:           want.NodeKey.String(),
+				IPs:               []netip.Addr{want.IPv4, want.IPv6},
+				Owner:             wantOwner,
+				Tags:              want.Tags,
+				Routes:            want.ApprovedRoutes,
+				KeyExpiryDisabled: want.KeyExpiryDisabled,
+				Created:           want.Created,
+				Approved:          want.Approved,
+				HasExpiry:         !want.Expiry.IsZero(),
+			}
+
+			live, ok := s.GetNodeByID(res.Nodes[i].ID())
+			require.True(t, ok)
+
+			stored, err := s.db.GetNodeByID(res.Nodes[i].ID())
+			require.NoError(t, err)
+
+			if diff := cmp.Diff(
+				w,
+				of(live),
+				cmpopts.EquateComparable(netip.Addr{}, netip.Prefix{}),
+			); diff != "" {
+				t.Errorf("NodeStore %s (-want +got):\n%s", want.Name, diff)
+			}
+
+			if diff := cmp.Diff(
+				w,
+				of(stored.View()),
+				cmpopts.EquateComparable(netip.Addr{}, netip.Prefix{}),
+			); diff != "" {
+				t.Errorf("database %s (-want +got):\n%s", want.Name, diff)
+			}
+
+			require.True(t, s.ipAlloc.InUseForTesting(want.IPv4))
+			require.True(t, s.ipAlloc.InUseForTesting(want.IPv6))
+		}
+
+		require.True(t, s.polMan.TagExists("tag:server"))
+
+		// The next node gets addresses of its own, not the imported ones.
+		fresh := registerAt(
+			t,
+			s,
+			alice,
+			key.NewMachine().Public(),
+			key.NewNode().Public(),
+			"fresh",
+		)
+		for _, n := range in.Nodes {
+			require.NotContains(t, fresh.IPs(), n.IPv4)
+			require.NotContains(t, fresh.IPs(), n.IPv6)
+		}
+
+		// Sent again, the import reuses alice and refuses every node.
+		_, _, err = s.ImportTailnet(t.Context(), in, false)
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Contains(t, refused.Refusals, ImportRefusal{
+			Path:   "nodes[0].machineKey",
+			Reason: ImportMachineKeyInUse,
+			Node:   res.Nodes[0],
+		})
+
+		again := in
+		again.Nodes = nil
+		res, _, err = s.ImportTailnet(t.Context(), again, false)
+		require.NoError(t, err)
+		require.Equal(t, []ImportedUser{{ID: types.UserID(alice.ID)}}, res.Users)
+	})
+}
+
+func TestImportTailnetRefused(t *testing.T) {
+	type holder struct{ node, user bool }
+
+	tests := []struct {
+		name string
+		// change makes in collide with what the server holds: bob, his
+		// node and the policy of importPolicy.
+		change func(in *Import, held types.NodeView)
+		want   []ImportRefusal
+		holder []holder
+	}{
+		{
+			name: "machine key",
+			change: func(in *Import, held types.NodeView) {
+				in.Nodes[0].MachineKey = held.MachineKey()
+			},
+			want: []ImportRefusal{
+				{Path: "nodes[0].machineKey", Reason: ImportMachineKeyInUse},
+			},
+			holder: []holder{{node: true}},
+		},
+		{
+			name: "node key",
+			change: func(in *Import, held types.NodeView) {
+				in.Nodes[0].NodeKey = held.NodeKey()
+			},
+			want: []ImportRefusal{
+				{Path: "nodes[0].nodeKey", Reason: ImportNodeKeyInUse},
+			},
+			holder: []holder{{node: true}},
+		},
+		{
+			name: "address of a node",
+			change: func(in *Import, held types.NodeView) {
+				in.Nodes[0].IPv4 = held.IPs()[0]
+			},
+			want:   []ImportRefusal{{Path: "nodes[0].ipv4", Reason: ImportAddressInUse}},
+			holder: []holder{{node: true}},
+		},
+		{
+			name: "address outside the prefixes",
+			change: func(in *Import, _ types.NodeView) {
+				in.Nodes[0].IPv4 = netip.MustParseAddr("10.1.2.3")
+				in.Nodes[1].IPv6 = netip.MustParseAddr("fd00::1")
+			},
+			want: []ImportRefusal{
+				{Path: "nodes[0].ipv4", Reason: ImportAddressOutsidePrefixes},
+				{Path: "nodes[1].ipv6", Reason: ImportAddressOutsidePrefixes},
+			},
+			holder: []holder{{}, {}},
+		},
+		{
+			name: "reserved address",
+			change: func(in *Import, _ types.NodeView) {
+				in.Nodes[0].IPv4 = netip.MustParseAddr("100.100.100.100")
+			},
+			want: []ImportRefusal{
+				{Path: "nodes[0].ipv4", Reason: ImportAddressReserved},
+			},
+			holder: []holder{{}},
+		},
+		{
+			name: "name, without regard to case",
+			change: func(in *Import, held types.NodeView) {
+				in.Nodes[0].Name = strings.ToUpper(held.GivenName())
+			},
+			want:   []ImportRefusal{{Path: "nodes[0].name", Reason: ImportNameTaken}},
+			holder: []holder{{node: true}},
+		},
+		{
+			name: "name not a DNS label",
+			change: func(in *Import, _ types.NodeView) {
+				in.Nodes[0].Name = "not a label"
+			},
+			want:   []ImportRefusal{{Path: "nodes[0].name", Reason: ImportNameInvalid}},
+			holder: []holder{{}},
+		},
+		{
+			name: "tag the policy does not name",
+			change: func(in *Import, _ types.NodeView) {
+				in.Nodes[1].Tags = []string{"tag:server", "tag:nope"}
+			},
+			want: []ImportRefusal{
+				{Path: "nodes[1].tags[1]", Reason: ImportTagNotInPolicy},
+			},
+			holder: []holder{{}},
+		},
+		{
+			name: "user name is another user's email",
+			change: func(in *Import, _ types.NodeView) {
+				in.Users[0].Name = "bob@example.com"
+				in.Nodes[0].User = "bob@example.com"
+			},
+			want:   []ImportRefusal{{Path: "users[0].name", Reason: ImportUserNameTaken}},
+			holder: []holder{{user: true}},
+		},
+		{
+			name: "user email is another user's",
+			change: func(in *Import, _ types.NodeView) {
+				in.Users[0].Email = "bob@example.com"
+			},
+			want: []ImportRefusal{
+				{Path: "users[0].email", Reason: ImportUserEmailTaken},
+			},
+			holder: []holder{{user: true}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eachDatabase(t, func(t *testing.T, s *State) {
+				t.Helper()
+
+				bob, _, err := s.CreateLocalUser(
+					types.User{Name: "bob", Email: "bob@example.com"},
+				)
+				require.NoError(t, err)
+
+				held := registerAt(
+					t,
+					s,
+					bob,
+					key.NewMachine().Public(),
+					key.NewNode().Public(),
+					"desktop",
+				)
+
+				in := tailnetImport()
+				// Clear of the addresses bob's node took.
+				in.Nodes[0].IPv4 = netip.MustParseAddr("100.64.1.1")
+				in.Nodes[1].IPv4 = netip.MustParseAddr("100.64.1.2")
+				in.Nodes[0].IPv6 = netip.MustParseAddr("fd7a:115c:a1e0::1:1")
+				in.Nodes[1].IPv6 = netip.MustParseAddr("fd7a:115c:a1e0::1:2")
+				tt.change(&in, held)
+
+				before := traceOf(t, s, in)
+
+				for _, dryRun := range []bool{true, false} {
+					_, changes, err := s.ImportTailnet(t.Context(), in, dryRun)
+					require.Empty(t, changes)
+
+					refused, ok := errors.AsType[*ImportRefusedError](err)
+					require.True(t, ok, "%v", err)
+
+					want := make([]ImportRefusal, len(tt.want))
+					for i, r := range tt.want {
+						want[i] = r
+						if tt.holder[i].node {
+							want[i].Node = held
+						}
+
+						if tt.holder[i].user {
+							want[i].User = bob.View()
+						}
+					}
+
+					require.Len(t, refused.Refusals, len(want))
+
+					for i := range want {
+						require.Equal(
+							t,
+							want[i].Path,
+							refused.Refusals[i].Path,
+						)
+						require.Equal(
+							t,
+							want[i].Reason,
+							refused.Refusals[i].Reason,
+						)
+						require.Equal(
+							t,
+							want[i].Node.Valid(),
+							refused.Refusals[i].Node.Valid(),
+						)
+
+						if want[i].Node.Valid() {
+							require.Equal(t, held.ID(), refused.Refusals[i].Node.ID())
+						}
+
+						require.Equal(
+							t,
+							want[i].User.Valid(),
+							refused.Refusals[i].User.Valid(),
+						)
+					}
+
+					require.Equal(t, before, traceOf(t, s, in), "nothing was written")
+				}
+			})
+		})
+	}
+}
+
+func TestImportTailnetDryRun(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		before := traceOf(t, s, in)
+		batches := s.NodeStoreBatchesForTest()
+
+		res, changes, err := s.ImportTailnet(t.Context(), in, true)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+		require.Equal(
+			t,
+			&ImportResult{
+				Users:     []ImportedUser{{Created: true}},
+				PolicySet: true,
+			},
+			res,
+		)
+
+		require.Equal(t, before, traceOf(t, s, in))
+		require.Equal(t, batches, s.NodeStoreBatchesForTest(), "no NodeStore write")
+		require.False(t, s.polMan.TagExists("tag:server"))
+	})
+}
+
+func TestImportTailnetPolicy(t *testing.T) {
+	t.Run("invalid", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			in := tailnetImport()
+			in.Policy = new(
+				`{"acls": [{"action": "accept", "src": ["nobody@"], "dst": ["*:*"]}],` +
+					` "tests": [{"src": "alice@", "accept": ["laptop:22"]}]}`,
+			)
+			before := traceOf(t, s, in)
+
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.ErrorIs(t, err, ErrInvalidPolicy)
+			require.Equal(t, before, traceOf(t, s, in))
+		})
+	})
+
+	t.Run("checked against the imported tailnet", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			in := tailnetImport()
+			// The test holds only with alice and her laptop in.
+			in.Policy = new(`{
+				"tagOwners": {"tag:server": ["alice@"]},
+				"acls": [{"action": "accept", "src": ["alice@"], "dst": ["tag:server:22"]}],
+				"tests": [{"src": "alice@", "accept": ["tag:server:22"]}]
+			}`)
+
+			_, _, err := s.ImportTailnet(t.Context(), in, true)
+			require.NoError(t, err)
+		})
+	})
+
+	t.Run("file mode", func(t *testing.T) {
+		eachDatabaseWith(t, func(cfg *types.Config) {
+			cfg.Policy = types.PolicyConfig{Mode: types.PolicyModeFile}
+		}, func(t *testing.T, s *State) {
+			t.Helper()
+
+			_, _, err := s.ImportTailnet(t.Context(), tailnetImport(), true)
+			require.ErrorIs(t, err, ErrPolicyReadOnly)
+		})
+	})
+}
+
+// TestImportTailnetBatchesPuts holds that the nodes of an import enter the
+// NodeStore in shared batches, not one snapshot rebuild each.
+func TestImportTailnetBatchesPuts(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		in.Policy = nil
+		in.Nodes = nil
+
+		for i := range 40 {
+			in.Nodes = append(in.Nodes, importNode("n"+strconv.Itoa(i), i+1))
+		}
+
+		batches := s.NodeStoreBatchesForTest()
+
+		_, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.Less(t, s.NodeStoreBatchesForTest()-batches, uint64(len(in.Nodes)))
+		require.Equal(t, len(in.Nodes), s.ListNodes().Len())
+	})
+}

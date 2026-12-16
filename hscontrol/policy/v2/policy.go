@@ -994,6 +994,18 @@ func PreparePolicy(
 	return &PreparedPolicy{pol: pm.pol}, nil
 }
 
+// TagExists reports whether p declares tag in tagOwners, as
+// [PolicyManager.TagExists] does once p is in force.
+func (p *PreparedPolicy) TagExists(tag string) bool {
+	if p == nil || p.pol == nil {
+		return false
+	}
+
+	_, exists := p.pol.TagOwners[Tag(tag)]
+
+	return exists
+}
+
 // PolicyInForce is the policy in force, for [PolicyManager.RestorePolicy];
 // nil inside is no policy.
 func (pm *PolicyManager) PolicyInForce() *PreparedPolicy {

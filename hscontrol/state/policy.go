@@ -15,6 +15,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"tailscale.com/types/views"
 )
 
 // ErrInvalidPolicy is returned by [State.UpdatePolicy],
@@ -269,6 +270,29 @@ func (s *State) prepare(
 	pol []byte,
 	text, wait bool,
 ) (*PreparedPolicy, error) {
+	return s.prepareAgainst(ctx, pol, text, wait, s.usersAndNodes)
+}
+
+// usersAndNodes is the tailnet of now, which a policy write is checked
+// against.
+func (s *State) usersAndNodes() ([]types.User, views.Slice[types.NodeView], error) {
+	users, err := s.ListAllUsers()
+	if err != nil {
+		return nil, views.Slice[types.NodeView]{}, fmt.Errorf("loading users: %w", err)
+	}
+
+	return users, s.ListNodes(), nil
+}
+
+// prepareAgainst is [State.prepare] against the users and nodes tailnet
+// returns once the check holds its slot, such as those an import would
+// leave.
+func (s *State) prepareAgainst(
+	ctx context.Context,
+	pol []byte,
+	text, wait bool,
+	tailnet func() ([]types.User, views.Slice[types.NodeView], error),
+) (*PreparedPolicy, error) {
 	release, err := s.takePolicyCheck(ctx, wait)
 	if err != nil {
 		return nil, err
@@ -293,12 +317,12 @@ func (s *State) prepare(
 		return nil, &InvalidPolicyError{Policy: pol, Err: textErr}
 	}
 
-	users, err := s.ListAllUsers()
+	users, nodes, err := tailnet()
 	if err != nil {
-		return nil, fmt.Errorf("loading users: %w", err)
+		return nil, err
 	}
 
-	p, err := policy.PreparePolicy(pol, users, s.ListNodes())
+	p, err := policy.PreparePolicy(pol, users, nodes)
 	if err != nil {
 		_, perr := policyv2.ParsePolicy(pol)
 
