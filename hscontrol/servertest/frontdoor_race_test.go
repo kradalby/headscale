@@ -150,7 +150,7 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 		serial: logout(true),
 	})
 
-	if nd.Key != "" && nd.reusable && nd.keySpeaksFor(n) {
+	if nd.Key != "" && nd.reusable && fd.keySpeaksFor(n) {
 		edits := fd.keyLoginEdits(n)
 		tagGone := fd.keyTagGone(nd)
 
