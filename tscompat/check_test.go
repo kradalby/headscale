@@ -1,0 +1,74 @@
+package tscompat
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPolicyCheck(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy string
+		want   []Use
+	}{
+		{
+			name: "no policy read",
+		},
+		{
+			name:   "loads",
+			policy: `{"grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"]}]}`,
+		},
+		{
+			name:   "refused, placed",
+			policy: "{\n  \"grants\": [{\"src\": [\"tag:nope\"], \"dst\": [\"*\"], \"ip\": [\"*\"]}]\n}",
+			want:   []Use{{Where: "policy line 2:23", What: `unknown tag "tag:nope"`}},
+		},
+		{
+			name:   "not HuJSON",
+			policy: `{"grants": [`,
+			want: []Use{
+				{Where: "policy line 1:13", What: "the text ends before the policy does"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := policyCheck(&Snapshot{Policy: tt.policy})
+			if tt.want == nil {
+				require.Empty(t, fs)
+
+				return
+			}
+
+			require.Len(t, fs, 1)
+			require.Equal(t, Blocks, fs[0].Import)
+			require.Equal(t, tt.want, fs[0].Uses)
+		})
+	}
+}
+
+// TestUnknownKeys: a key Headscale's parser reads or a row names is known,
+// in any case; any other blocks in the policy and is only reported in the
+// settings.
+func TestUnknownKeys(t *testing.T) {
+	s := Snapshot{
+		Policy: `{"#meta": 1, "DerpMap": {}, "Postures": {}, "attrConfig": {}}`,
+		Settings: map[string]any{
+			"usersApprovalOn": false,
+			"futureSetting":   true,
+		},
+	}
+
+	fs := unknownKeys(&s)
+	require.Len(t, fs, 2)
+
+	require.Equal(t, "policy.unknown", fs[0].ID)
+	require.Equal(t, Blocks, fs[0].Import)
+	require.Equal(t, []Use{{Where: "policy: attrConfig"}}, fs[0].Uses)
+
+	require.Equal(t, "settings.unknown", fs[1].ID)
+	require.Equal(t, Lost, fs[1].Import)
+	require.Equal(t, []Use{{Where: "settings: futureSetting", What: "true"}}, fs[1].Uses)
+}

@@ -1,0 +1,162 @@
+package tscompat
+
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+// devices is what the devices of a tailnet carry.
+var devices = []Feature{
+	{
+		ID:        "device.tags",
+		Name:      "Tagged devices",
+		Tailscale: "device tags",
+		Headscale: "node tags",
+		Status:    Supported,
+		Import:    Carried,
+		Note:      "A tagged device that logs in again interactively loses its tags; enrol it with a tagged auth key.",
+		Uses:      device(func(d Device) bool { return len(d.Tags) > 0 }),
+	},
+	{
+		ID:        "device.keyExpiryDisabled",
+		Name:      "Key expiry disabled",
+		Tailscale: "device keyExpiryDisabled",
+		Headscale: "node key expiry disabled",
+		Status:    Supported,
+		Import:    Carried,
+		Uses:      device(func(d Device) bool { return d.KeyExpiryDisabled }),
+	},
+	{
+		ID:        "device.unauthorized",
+		Name:      "Devices waiting for approval",
+		Tailscale: "device authorized",
+		Headscale: "node approval (node.device_approval)",
+		Status:    Supported,
+		Import:    Carried,
+		Uses:      device(func(d Device) bool { return !d.Authorized }),
+	},
+	{
+		ID:        "device.ephemeral",
+		Name:      "Ephemeral devices",
+		Tailscale: "device isEphemeral",
+		Headscale: "ephemeral nodes",
+		Status:    Supported,
+		Import:    Lost,
+		Note:      "Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.",
+		Uses:      device(func(d Device) bool { return d.IsEphemeral }),
+	},
+	{
+		ID:        "device.subnet-routes",
+		Name:      "Subnet routes",
+		Tailscale: "device enabledRoutes",
+		Headscale: "node approved routes",
+		Status:    Supported,
+		Import:    Carried,
+		Uses: device(
+			func(d Device) bool { return slices.ContainsFunc(d.EnabledRoutes, isSubnet) },
+		),
+	},
+	{
+		ID:        "device.exit-node",
+		Name:      "Exit nodes",
+		Tailscale: "device enabledRoutes 0.0.0.0/0, ::/0",
+		Headscale: "node approved routes 0.0.0.0/0, ::/0",
+		Status:    Supported,
+		Import:    Carried,
+		Uses: device(
+			func(d Device) bool { return slices.ContainsFunc(d.EnabledRoutes, isExit) },
+		),
+	},
+	{
+		ID:        "device.ha-routes",
+		Name:      "Highly available subnet routers",
+		Tailscale: "one route enabled on several devices",
+		Headscale: "route failover",
+		Status:    Partial,
+		Import:    Carried,
+		Note:      "Headscale fails over between the routers; it does not route by region.",
+		Uses:      sharedRoutes,
+	},
+	{
+		ID:        "device.ssh",
+		Name:      "Tailscale SSH server",
+		Tailscale: "device sshEnabled",
+		Headscale: "ssh policy",
+		Status:    Supported,
+		Import:    Carried,
+		Uses:      device(func(d Device) bool { return d.SSHEnabled }),
+	},
+	{
+		ID:        "device.posture-attributes",
+		Name:      "Custom posture attributes",
+		Tailscale: "device posture attributes other than node:* and ip:*",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note:      "Headscale stores no posture attributes.",
+		Uses: device(func(d Device) bool {
+			return slices.ContainsFunc(
+				slices.Collect(maps.Keys(d.PostureAttributes)),
+				isCustomAttr,
+			)
+		}),
+	},
+	{
+		ID:        "device.external",
+		Name:      "Devices shared in from other tailnets",
+		Tailscale: "device isExternal",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note:      "Headscale has one tailnet and no sharing: the device stays in its own tailnet.",
+		Uses:      device(func(d Device) bool { return d.IsExternal }),
+	},
+	{
+		ID:        "device.sharing",
+		Name:      "Sharing devices out to other tailnets",
+		Tailscale: "/device/{id}/device-invites",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note:      "Headscale has no sharing. The snapshot does not list device invites.",
+	},
+	{
+		ID:        "device.tailnet-lock",
+		Name:      "Tailnet Lock",
+		Tailscale: "tailnet lock",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "Disable Tailnet Lock before moving. The snapshot cannot tell whether it is on: " +
+			"every device has a lock key.",
+	},
+}
+
+func isExit(p string) bool { return p == "0.0.0.0/0" || p == "::/0" }
+
+func isSubnet(p string) bool { return !isExit(p) }
+
+func isCustomAttr(k string) bool {
+	return !strings.HasPrefix(k, "node:") && !strings.HasPrefix(k, "ip:")
+}
+
+// sharedRoutes finds the subnet routes enabled on more than one device. It
+// is the one device detector that compares devices.
+func sharedRoutes(s *Snapshot) []Use {
+	by := make(map[string][]string)
+
+	for _, d := range s.Devices {
+		for _, p := range d.EnabledRoutes {
+			if isSubnet(p) {
+				by[p] = append(by[p], deviceName(d))
+			}
+		}
+	}
+
+	var uses []Use
+
+	for _, p := range slices.Sorted(maps.Keys(by)) {
+		if len(by[p]) > 1 {
+			uses = append(uses, Use{Where: "route " + p, What: strings.Join(by[p], ", ")})
+		}
+	}
+
+	return uses
+}

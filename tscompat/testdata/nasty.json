@@ -1,0 +1,95 @@
+{
+  "devices": [
+    {
+      "id": "2001",
+      "name": "web.tail0000.ts.net",
+      "hostname": "web",
+      "user": "alice@example.com",
+      "tags": ["tag:web"],
+      "authorized": true,
+      "enabledRoutes": ["0.0.0.0/0", "::/0"],
+      "sshEnabled": true,
+      "postureAttributes": {
+        "node:os": "linux",
+        "custom:tier": "prod"
+      }
+    },
+    {
+      "id": "2002",
+      "name": "laptop.other.ts.net",
+      "hostname": "laptop",
+      "user": "carol@other.example",
+      "isExternal": true,
+      "authorized": true
+    }
+  ],
+  "users": [
+    {
+      "id": "u1",
+      "loginName": "alice@example.com",
+      "type": "member",
+      "role": "it-admin",
+      "status": "active"
+    },
+    {
+      "id": "u2",
+      "loginName": "bob@example.com",
+      "type": "member",
+      "role": "member",
+      "status": "suspended"
+    },
+    {
+      "id": "u3",
+      "loginName": "carol@other.example",
+      "type": "shared",
+      "role": "member",
+      "status": "active"
+    }
+  ],
+  "keys": [
+    {
+      "id": "k1",
+      "keyType": "client",
+      "scopes": ["devices:core", "dns"],
+      "tags": ["tag:web"]
+    },
+    {
+      "id": "k2",
+      "keyType": "federated",
+      "scopes": ["devices:core"]
+    }
+  ],
+  "policy": "// A tailnet that uses what Headscale lacks.\n{\n\t\"groups\": {\"group:eng\": [\"alice@example.com\", \"bob@example.com\"]},\n\t\"tagOwners\": {\n\t\t\"tag:web\": [\"autogroup:admin\"],\n\t\t\"tag:rec\": [\"alice@example.com\"],\n\t},\n\t\"ipsets\": {\"ipset:office\": [\"192.0.2.0/24\"]},\n\t\"postures\": {\"posture:latest\": [\"node:tsVersion >= '1.80'\"]},\n\t\"grants\": [\n\t\t{\"src\": [\"group:eng\"], \"dst\": [\"tag:web\"], \"ip\": [\"*\"], \"srcPosture\": [\"posture:latest\"]},\n\t\t{\"src\": [\"ipset:office\"], \"dst\": [\"svc:wiki\"], \"ip\": [\"tcp:443\"]},\n\t\t{\"src\": [\"autogroup:member\"], \"dst\": [\"autogroup:internet\"], \"ip\": [\"*\"]},\n\t],\n\t\"ssh\": [\n\t\t{\n\t\t\t\"action\": \"check\", \"src\": [\"group:eng\"], \"dst\": [\"tag:web\"], \"users\": [\"root\"],\n\t\t\t\"recorder\": [\"tag:rec\"],\n\t\t},\n\t],\n\t\"nodeAttrs\": [\n\t\t{\"target\": [\"autogroup:member\"], \"attr\": [\"funnel\", \"mullvad\"]},\n\t],\n\t\"futureFeature\": {\"#note\": \"a key no Headscale knows\"},\n}\n",
+  "dns": {
+    "nameservers": ["9.9.9.9"],
+    "magicDNS": true,
+    "splitDns": {
+      "corp.example.com": ["10.0.0.53"]
+    },
+    "configuration": {
+      "nameservers": [
+        {
+          "address": "9.9.9.9",
+          "useWithExitNode": true
+        }
+      ]
+    }
+  },
+  "settings": {
+    "usersApprovalOn": true,
+    "networkFlowLoggingOn": true,
+    "devicesKeyDurationDays": 90,
+    "routeSelection": "active-passive-failover",
+    "futureSetting": true
+  },
+  "webhooks": [
+    {
+      "endpointUrl": "https://hooks.example.com/x"
+    }
+  ],
+  "postureIntegrations": [
+    {
+      "provider": "intune"
+    }
+  ]
+}
