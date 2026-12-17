@@ -1909,7 +1909,9 @@ headscale policy reload
 
 ### headscale tailscale verify
 
-Read a whole tailnet through the Tailscale API and report every feature it uses: whether this Headscale supports it, and what an import does with it: carried, by-hand (Headscale has it and the admin sets it), lost, or blocks (import refuses to run). The policy is checked as the server checks a policy write, against the users and nodes an import makes. Nothing is written, and no Headscale server is needed.
+Read a whole tailnet through the Tailscale API and print a checklist, in Markdown, of every feature it uses: what to fix in Tailscale before an import runs (blocks), what to set in Headscale by hand, with the configuration and the commands for it (by-hand), what is lost, and what is carried. Each item has the ID of its row in the compatibility reference, what to do, and every place the tailnet uses it; run verify again after a change and the item is gone. The policy is checked as the server checks a policy write, against the users and nodes an import makes.
+
+Nothing is written, and no Headscale server is needed: settings are compared with a Headscale at its defaults. tailscale import `--dry-run` compares them with the server.
 
 The API key is read from `TAILSCALE_API_KEY`, never from the command line; `file:<path>` reads it from a file. It needs to read devices, users and the policy file; whatever else it cannot read is listed, and was not checked.
 
@@ -1940,7 +1942,7 @@ headscale tailscale verify --tailnet example.com -o json
 
 Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the ID, the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node, even one that switches without a restart.
 
-What is not carried over, by-hand or lost, is printed as warnings on stderr. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
+What is not carried over, by-hand or lost, is printed as warnings on stderr; a setting is one only when this server holds another value than the tailnet. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
 
 The API key is read from `TAILSCALE_API_KEY`, as for verify. The import is one request, under cli.timeout; a large tailnet may need a longer one.
 
