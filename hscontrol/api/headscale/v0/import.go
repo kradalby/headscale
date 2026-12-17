@@ -186,7 +186,9 @@ func (b *ImportBody) toImport() state.Import {
 	return imp
 }
 
-func (b *ImportBody) fieldErrors() []FieldError {
+// userFieldErrors is what is wrong with the users, and the names an owner
+// can be named by.
+func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 	var errs []FieldError
 
 	add := func(loc, msg string) {
@@ -224,6 +226,16 @@ func (b *ImportBody) fieldErrors() []FieldError {
 
 		users[strings.ToLower(u.Name)] = "users[" + strconv.Itoa(i) + "]"
 		names[u.Name] = true
+	}
+
+	return errs, names
+}
+
+func (b *ImportBody) fieldErrors() []FieldError {
+	errs, names := b.userFieldErrors()
+
+	add := func(loc, msg string) {
+		errs = append(errs, FieldError{Location: loc, Message: msg})
 	}
 
 	// Each node holds its keys, addresses and name alone.
