@@ -7,8 +7,10 @@ their row IDs (`probe-U U5k`) in the comments that explain why Headscale
 answers as it does.
 
 Each file states its own time and setup in its first lines. Secrets are cut to
-`…-REDACTED`, the public IP to `REDACTED-IP`, and the tailnet owner's login to
-`REDACTED-USER`. Keep every file as it is; a new recording is a new file.
+`…-REDACTED`, the public IP to `REDACTED-IP`, the tailnet owner's login to
+`REDACTED-USER`, and a second user's login to `REDACTED-USER2`. Keep every file
+as it is; a new recording is a new file, and a header that says more than its
+rows is corrected below, not in the file.
 
 | File      | What it records                                                  |
 | --------- | ---------------------------------------------------------------- |
@@ -25,3 +27,11 @@ Each file states its own time and setup in its first lines. Secrets are cut to
 | `probe-W` | keys in use, joins with ended keys, description characters       |
 | `probe-X` | a second login on one machine key; tagged node key rotation      |
 | `probe-Y` | two users on one machine key: which user's node a tagged one is  |
+
+Where a header and its rows disagree, the rows hold:
+
+- `probe-X`: the header says one machine key, two nodes; every case records
+  one `nodeId`. The second profile's login took the first profile's node
+  over, so no case holds two nodes of one machine.
+- `probe-Y`: the header says every key was single-use; Y-G's `g-thor-reuse`
+  is reusable.
