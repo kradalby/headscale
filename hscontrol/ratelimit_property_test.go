@@ -53,12 +53,9 @@ type limitRequest struct {
 // client is the TCP peer, unless the peer is a trusted proxy: then it is
 // the rightmost X-Forwarded-For entry outside trusted_proxies, or the
 // proxy itself when there is none. True-Client-IP and X-Real-IP are never
-// read (docs/ref/integration/reverse-proxy.md).
+// read (docs/ref/integration/reverse-proxy.md). A limited request is
+// refused: it never reaches the API, so a limited write applies nothing.
 func TestRapidAPIRateLimitPerClient(t *testing.T) {
-	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
 	rapid.Check(t, func(rt *rapid.T) {
 		addr := rapid.SampledFrom(limitAddrs)
 		trusted := rapid.SliceOfN(rapid.Custom(func(t *rapid.T) netip.Prefix {
@@ -105,18 +102,24 @@ func TestRapidAPIRateLimitPerClient(t *testing.T) {
 		}), 1, 40).Draw(rt, "requests")
 
 		policymodel.ClockCase(t, func() {
-			checkRateLimit(rt, ok, trusted, cfg, reqs)
+			checkRateLimit(rt, trusted, cfg, reqs)
 		})
 	})
 }
 
 func checkRateLimit(
 	t *rapid.T,
-	ok http.Handler,
 	trusted []netip.Prefix,
 	cfg types.APIRateLimit,
 	reqs []limitRequest,
 ) {
+	reached := false
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+
+		w.WriteHeader(http.StatusOK)
+	})
+
 	noise := key.NewMachine()
 	app := &Headscale{
 		cfg:             &types.Config{API: types.APIConfig{RateLimit: cfg}},
@@ -175,6 +178,7 @@ func checkRateLimit(
 		}
 
 		rec := httptest.NewRecorder()
+		reached = false
 		h.ServeHTTP(rec, req)
 
 		client := wantClient(trusted, r)
@@ -205,6 +209,8 @@ func checkRateLimit(
 			t.Fatalf("%s: answered %d, not 429", what, rec.Code)
 		case limited && rec.Header().Get("Retry-After") == "":
 			t.Fatalf("%s: a 429 without Retry-After", what)
+		case limited && reached:
+			t.Fatalf("%s: answered 429, and the API served it", what)
 		case !limited && rec.Code != http.StatusOK:
 			t.Fatalf("%s: answered %d, not 200", what, rec.Code)
 		}
