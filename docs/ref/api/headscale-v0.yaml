@@ -771,7 +771,7 @@ components:
           description: The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only.
           type: string
         users:
-          description: Users to create. A user of the same name that exists is reused as it is.
+          description: Users to create. A user of the same name that exists is reused as it is, when the email and providerId given are its own.
           items:
             $ref: "#/components/schemas/ImportUserBody"
           type: array
@@ -782,6 +782,12 @@ components:
     ImportNodeBody:
       additionalProperties: false
       properties:
+        announcedRoutes:
+          description: "IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. Left out: judged as announcing its approved routes."
+          items:
+            type: string
+          maxItems: 4096
+          type: array
         approved:
           description: Whether the device may join the tailnet, as device approval decides.
           type: boolean
@@ -871,6 +877,7 @@ components:
           description: Why. A client must accept a reason it does not know.
           enum:
             - idInUse
+            - idRetired
             - stableIdInUse
             - machineKeyInUse
             - nodeKeyInUse
@@ -943,7 +950,7 @@ components:
           maxLength: 2048
           type: string
         providerId:
-          description: "The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused keeps what it has."
+          description: "The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused must have it."
           maxLength: 2048
           type: string
       required:
@@ -4343,7 +4350,7 @@ paths:
         - unhealthy
   /api/headscale/v0/import:
     post:
-      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
+      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except an internal failure whose detail says it was written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
       operationId: importTailnet
       parameters:
         - description: Run every check, answer what the import would make, and write nothing.
