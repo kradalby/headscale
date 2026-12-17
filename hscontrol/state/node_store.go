@@ -165,12 +165,14 @@ type NodeStore struct {
 	// retired holds the ID of every node deleted since the start. Sessions,
 	// SSH checks and stale views know a node by ID alone, so a deleted ID is
 	// never given to another node while they may hold it; see
-	// [NodeStore.Retired].
+	// [NodeStore.Retired]. retiredStable holds their stable IDs, which
+	// clients keep as an exit node choice and API users as a reference.
 	//
 	// shortcut: one entry per node deleted while the server runs; bound it
 	// if ephemeral nodes churn through millions between restarts.
-	retiredMu sync.Mutex
-	retired   map[types.NodeID]struct{}
+	retiredMu     sync.Mutex
+	retired       map[types.NodeID]struct{}
+	retiredStable map[tailcfg.StableNodeID]struct{}
 }
 
 func NewNodeStore(
@@ -184,13 +186,14 @@ func NewNodeStore(
 	snap := snapshotFromNodes(nodes, peersFunc, nil, false, false)
 
 	store := &NodeStore{
-		peersFunc:    peersFunc,
-		batchSize:    batchSize,
-		batchTimeout: batchTimeout,
-		stopped:      make(chan struct{}),
-		deleting:     map[types.NodeID]struct{}{},
-		reserved:     map[string]struct{}{},
-		retired:      map[types.NodeID]struct{}{},
+		peersFunc:     peersFunc,
+		batchSize:     batchSize,
+		batchTimeout:  batchTimeout,
+		stopped:       make(chan struct{}),
+		deleting:      map[types.NodeID]struct{}{},
+		reserved:      map[string]struct{}{},
+		retired:       map[types.NodeID]struct{}{},
+		retiredStable: map[tailcfg.StableNodeID]struct{}{},
 	}
 	store.data.Store(snap)
 
@@ -762,10 +765,27 @@ func (s *NodeStore) reserveNames(
 	return taken
 }
 
-func (s *NodeStore) retire(id types.NodeID) {
+// retire records id, and the stable ID of n, its node, if it has one.
+func (s *NodeStore) retire(id types.NodeID, n types.Node) {
 	s.retiredMu.Lock()
 	s.retired[id] = struct{}{}
+
+	if n.ID == id {
+		s.retiredStable[n.StableID()] = struct{}{}
+	}
+
 	s.retiredMu.Unlock()
+}
+
+// RetiredStableID reports whether a node of stable ID id was deleted since
+// the start.
+func (s *NodeStore) RetiredStableID(id tailcfg.StableNodeID) bool {
+	s.retiredMu.Lock()
+	defer s.retiredMu.Unlock()
+
+	_, ok := s.retiredStable[id]
+
+	return ok
 }
 
 // Retired reports whether a node of id was deleted since the start.
@@ -974,9 +994,9 @@ func (s *NodeStore) applyBatch(batch []work) {
 			s.applyUpdates(w, nodes, &relationChanged, &electionChanged)
 		case delMulti:
 			for _, id := range w.nodeIDs {
+				s.retire(id, nodes[id])
 				delete(nodes, id)
 				delete(s.deleting, id)
-				s.retire(id)
 
 				w.delPeers[id] = slices.Clone(prev.peersByNode[id])
 			}
@@ -986,9 +1006,9 @@ func (s *NodeStore) applyBatch(batch []work) {
 
 			s.applyUpdates(w, nodes, &relationChanged, &electionChanged)
 		case del:
+			s.retire(w.nodeID, nodes[w.nodeID])
 			delete(nodes, w.nodeID)
 			delete(s.deleting, w.nodeID)
-			s.retire(w.nodeID)
 
 			if w.peers != nil {
 				*w.peers = slices.Clone(prev.peersByNode[w.nodeID])
