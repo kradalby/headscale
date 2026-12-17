@@ -335,6 +335,10 @@ func TestRefused(t *testing.T) {
 			{LoginName: "carol@example.net", Type: "shared"},
 			// Past the schema, which the server checks first.
 			{LoginName: "long@example.com", DisplayName: strings.Repeat("a", 129)},
+			// A valid name past the schema's length.
+			{LoginName: strings.Repeat("a", 255)},
+			// user.login-name-clash blocks it and says why.
+			{LoginName: "two words"},
 		},
 		Devices: keyed([]Device{
 			{
@@ -366,6 +370,10 @@ func TestRefused(t *testing.T) {
 				Addresses: []string{"100.64.0.3"},
 				Created:   "yesterday",
 			},
+			{
+				Name:      "nobodys",
+				Addresses: []string{"100.64.0.5"},
+			},
 			// Shared in, left out: nothing of it is refused.
 			{
 				Name:       "ext",
@@ -391,6 +399,10 @@ func TestRefused(t *testing.T) {
 				What:  "displayName expected length <= 128",
 			},
 			{
+				Where: "user " + strings.Repeat("a", 255),
+				What:  "name expected length <= 254",
+			},
+			{
 				Where: "user alice@example.com",
 				What:  "profilePicUrl is not an absolute http or https URL with a host and no user info",
 			},
@@ -408,11 +420,17 @@ func TestRefused(t *testing.T) {
 		[]string{
 			"device carols: user",
 			"device plus: user",
+			"device nobodys: it",
 			"device huge: created",
 			"device ok: machineKey",
 			"device noaddr: ipv4",
 			"device huge: id",
 		},
 		where,
+	)
+	require.Contains(
+		t,
+		byID["device.refused"],
+		Use{Where: "device nobodys", What: "it has neither user nor tags"},
 	)
 }

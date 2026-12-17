@@ -366,6 +366,12 @@ func refused(users bool) Detector {
 		us, ds := importedUsers(s), importedDevices(s)
 		owners := ownerNames(s)
 
+		// A name user.login-name-clash already blocks, with why.
+		clashed := map[string]bool{}
+		for _, u := range renamed(true)(s) {
+			clashed[u.Where] = true
+		}
+
 		var uses []Use
 
 		// The server's error names a user of the body; this one, the login.
@@ -375,10 +381,12 @@ func refused(users bool) Detector {
 			if _, ok := owners[d.User]; !users && !ok && len(d.Tags) == 0 {
 				unowned[i] = true
 
-				uses = append(uses, Use{
-					Where: "device " + deviceName(d),
-					What:  "user " + d.User + " is no user the import makes",
-				})
+				what := "user " + d.User + " is no user the import makes"
+				if d.User == "" {
+					what = "it has neither user nor tags"
+				}
+
+				uses = append(uses, Use{Where: "device " + deviceName(d), What: what})
 			}
 		}
 
@@ -419,8 +427,11 @@ func refused(users bool) Detector {
 			what := m[3] + " " + e.Message
 
 			switch {
-			case users && m[1] == "users" && m[3] != "name" && i < len(us):
-				uses = append(uses, Use{Where: "user " + us[i].LoginName, What: what})
+			case users && m[1] == "users" && i < len(us):
+				where := "user " + us[i].LoginName
+				if m[3] != "name" || !clashed[where] {
+					uses = append(uses, Use{Where: where, What: what})
+				}
 			case !users && m[1] == "nodes" && i < len(ds) && (!unowned[i] || m[3] != "user"):
 				uses = append(uses, Use{Where: "device " + deviceName(ds[i]), What: what})
 			}
