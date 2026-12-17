@@ -61,9 +61,9 @@ registration.
 
 - **Status:** 409
 - **Title:** The import collides with the server
-- **When:** `POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name or the email of a user that another user holds. Nothing is written, unless a write raced the import between its check and its nodes: then its users and its policy may be in, and the import sent again reuses those users.
+- **When:** `POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name, the email or the provider identifier of a user that another user holds. Nothing is written, unless a write raced the import between its check and its nodes: then its users and its policy may be in, and the import sent again reuses those users.
 - **`details`:**
-    - `refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken` or `userEmailTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`
+    - `refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken`, `userEmailTaken` or `userProviderIdTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`
 
 ## internal { #internal }
 

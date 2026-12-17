@@ -248,6 +248,7 @@ const (
 	ImportRefusalReasonTagNotInPolicy         ImportRefusalReason = "tagNotInPolicy"
 	ImportRefusalReasonUserEmailTaken         ImportRefusalReason = "userEmailTaken"
 	ImportRefusalReasonUserNameTaken          ImportRefusalReason = "userNameTaken"
+	ImportRefusalReasonUserProviderIdTaken    ImportRefusalReason = "userProviderIdTaken"
 )
 
 // Valid indicates whether the value is a known member of the ImportRefusalReason enum.
@@ -276,6 +277,8 @@ func (e ImportRefusalReason) Valid() bool {
 	case ImportRefusalReasonUserEmailTaken:
 		return true
 	case ImportRefusalReasonUserNameTaken:
+		return true
+	case ImportRefusalReasonUserProviderIdTaken:
 		return true
 	default:
 		return false
@@ -1119,6 +1122,9 @@ type ImportUserBody struct {
 
 	// ProfilePicUrl An absolute http or https URL; "" for none.
 	ProfilePicUrl string `json:"profilePicUrl"`
+
+	// ProviderId The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused keeps what it has.
+	ProviderId *string `json:"providerId,omitempty"`
 }
 
 // ImportedUser defines model for ImportedUser.
