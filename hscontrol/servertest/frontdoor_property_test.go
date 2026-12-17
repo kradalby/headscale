@@ -153,6 +153,9 @@ type fdNode struct {
 	// with it under a new node key is refused. keyID is the key's ID.
 	reusable bool
 	keyID    string
+	// keyEphemeral: its key makes ephemeral nodes, whatever the node is
+	// now (a claim makes it permanent).
+	keyEphemeral bool
 	// keyTags are the tags its key carries.
 	keyTags []int
 	// loggedOut is set once its client logged out: it holds no node key.
@@ -289,6 +292,8 @@ type frontDoor struct {
 	// the level's own inputs, recorded at each registration and never
 	// read back from the server.
 	keys map[types.NodeID]fdKeys
+	// firstUsed is each key's first use as first read, by its secret.
+	firstUsed map[string]time.Time
 
 	// stacks is reused by every quiet wait.
 	stacks []byte
@@ -415,6 +420,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		live:      map[types.NodeID]bool{},
 		unheld:    map[netip.Prefix]bool{},
 		keys:      map[types.NodeID]fdKeys{},
+		firstUsed: map[string]time.Time{},
 		stacks:    make([]byte, 1<<20),
 	}
 
@@ -1749,7 +1755,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		}
 
 		fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", body, &out)
-		nd.Key, nd.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
+		nd.Key, nd.keyID, nd.keyEphemeral = out.PreAuthKey.Key, out.PreAuthKey.ID, nd.Ephemeral
 		opts = append(opts, WithAuthKey(nd.Key))
 	}
 
@@ -1806,6 +1812,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	want := n
 	want.ID, want.V4, want.V6 = nv.ID(), v4, v6
 	fd.nodes[want.ID] = nd
+	fd.keyFirstUsed(at, want.ID)
 
 	reg := want
 	reg.Approved, reg.AutoApproved, reg.Expired, reg.Offline = nil, nil, false, true
@@ -3635,6 +3642,52 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 		nd.Ephemeral = false
 		fd.run.tally.edits["a user's key takes a tagged node back"]++
 	}
+
+	fd.keyFirstUsed(at, n.ID)
+}
+
+// keyFirstUsed holds the first use the server reports of id's key to the
+// one it first reported: when a node first joined with the key (v0
+// AuthKey.firstUsed), which no later login with it moves.
+func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
+	nd := fd.nodes[id]
+	if nd.Key == "" || nd.keyID == "" {
+		return
+	}
+
+	var k struct {
+		FirstUsed *time.Time `json:"firstUsed"`
+	}
+
+	fd.mustAPI(at, http.MethodGet, "/api/headscale/v0/auth-keys/"+nd.keyID, nil, &k)
+
+	first, seen := fd.firstUsed[nd.Key]
+
+	switch {
+	case k.FirstUsed == nil && seen:
+		fd.t.Fatalf(
+			"%s: n%d's key %s was first used at %v, and now reports no first use",
+			at,
+			id,
+			nd.keyID,
+			first,
+		)
+	case k.FirstUsed == nil:
+	case seen && !first.Equal(*k.FirstUsed):
+		fd.t.Fatalf(
+			"%s: n%d's key %s was first used at %v, and now reports %v",
+			at,
+			id,
+			nd.keyID,
+			first,
+			*k.FirstUsed,
+		)
+	case seen:
+		fd.made("Key first use", "held")
+	default:
+		fd.firstUsed[nd.Key] = *k.FirstUsed
+		fd.made("Key first use", "recorded")
+	}
 }
 
 // keySpeaksFor reports whether n's key still speaks for n, as production
@@ -3949,6 +4002,7 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 
 	nd := fd.nodes[m.ID]
 	nd.Key, nd.keyID, nd.reusable, nd.KeyUser, nd.Tagged, nd.keyTags = out.PreAuthKey.Key, out.PreAuthKey.ID, true, m.User, false, nil
+	nd.keyEphemeral = false
 
 	n, _ := fd.w.Topology.Node(m.ID)
 
@@ -4456,12 +4510,51 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	}
 
 	nd := fd.nodes[n.ID]
-	dead := nd.Key
+	dead, id := nd.Key, nd.keyID
 
-	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+nd.keyID, nil, nil)
+	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
 	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
 
-	err := fd.keyLogin(n, dead)
+	// CHANGELOG: deleting an ephemeral key a node refers to revokes it,
+	// and the record stays; any other key is removed. A node refers to
+	// its key while its last registration was with it.
+	var k struct {
+		Revoked *time.Time `json:"revoked"`
+	}
+
+	err := fd.api(http.MethodGet, "/api/headscale/v0/auth-keys/"+id, nil, &k)
+
+	switch {
+	case nd.keyEphemeral && nd.Method == util.RegisterMethodAuthKey:
+		if err != nil || k.Revoked == nil {
+			fd.t.Fatalf(
+				"%s: n%d's ephemeral key %s is deleted while n%d refers to it: want it revoked and kept, got %v (revoked %v)",
+				at,
+				n.ID,
+				id,
+				n.ID,
+				err,
+				k.Revoked,
+			)
+		}
+
+		fd.made("Key deleted", "ephemeral, revoked")
+	case !nd.keyEphemeral:
+		if !refused(err) {
+			fd.t.Fatalf(
+				"%s: n%d's key %s is deleted: want it gone, got %v (revoked %v)",
+				at,
+				n.ID,
+				id,
+				err,
+				k.Revoked,
+			)
+		}
+
+		fd.made("Key deleted", "removed")
+	}
+
+	err = fd.keyLogin(n, dead)
 	if err == nil {
 		fd.t.Fatalf("%s: n%d logs in with its key, deleted", at, n.ID)
 	}
