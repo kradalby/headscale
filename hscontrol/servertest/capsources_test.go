@@ -152,8 +152,18 @@ func TestCapabilitySourcesThroughClient(t *testing.T) {
 		servertest.WithUser(ops),
 		servertest.WithTags("tag:web"),
 	)
-	a := servertest.NewClient(t, srv, "alice-laptop", servertest.WithUser(alice))
-	b := servertest.NewClient(t, srv, "bob-laptop", servertest.WithUser(bob))
+	a := servertest.NewClient(
+		t,
+		srv,
+		"alice-laptop",
+		servertest.WithUser(alice),
+	)
+	b := servertest.NewClient(
+		t,
+		srv,
+		"bob-laptop",
+		servertest.WithUser(bob),
+	)
 	dev := servertest.NewClient(
 		t,
 		srv,
@@ -346,7 +356,12 @@ func TestCapabilitySourcesUnknownClient(t *testing.T) {
 		servertest.WithTags("tag:web"),
 		servertest.WithUnknownClient(),
 	)
-	a := servertest.NewClient(t, srv, "alice-laptop", servertest.WithUser(alice))
+	a := servertest.NewClient(
+		t,
+		srv,
+		"alice-laptop",
+		servertest.WithUser(alice),
+	)
 
 	aIP := ipv4Of(t, a)
 
@@ -468,9 +483,24 @@ func testCapabilitySourcesThroughLocalBackend(t *testing.T, chunks bool) {
 	webIP, _ := web.TailscaleIPs()
 	webID := findNodeID(t, srv, "web")
 
-	a := servertest.NewClient(t, srv, "alice-laptop", servertest.WithUser(alice))
-	b := servertest.NewClient(t, srv, "bob-laptop", servertest.WithUser(bob))
-	c := servertest.NewClient(t, srv, "carol-laptop", servertest.WithUser(carol))
+	a := servertest.NewClient(
+		t,
+		srv,
+		"alice-laptop",
+		servertest.WithUser(alice),
+	)
+	b := servertest.NewClient(
+		t,
+		srv,
+		"bob-laptop",
+		servertest.WithUser(bob),
+	)
+	c := servertest.NewClient(
+		t,
+		srv,
+		"carol-laptop",
+		servertest.WithUser(carol),
+	)
 	dev := servertest.NewClient(
 		t,
 		srv,
@@ -879,7 +909,12 @@ func TestCanaryClientChunkMerge(t *testing.T) {
 			require.NoError(t, err)
 
 			got := nm.PacketFilterRules.AsSlice()
-			require.Equal(t, tt.want, got, "the client")
+			require.Equal(
+				t,
+				tt.want,
+				got,
+				"the client",
+			)
 			require.Equal(
 				t,
 				got,
@@ -912,7 +947,10 @@ func TestFilterDeliveryThroughClient(t *testing.T) {
 						state.TestCapabilitySourcesEnv,
 						strconv.FormatBool(capSources),
 					)
-					t.Setenv(state.TestFilterChunksEnv, strconv.FormatBool(chunks))
+					t.Setenv(
+						state.TestFilterChunksEnv,
+						strconv.FormatBool(chunks),
+					)
 					testFilterDeliveryThroughClient(t, capSources, chunks)
 				},
 			)
@@ -979,9 +1017,24 @@ func testFilterDeliveryThroughClient(t *testing.T, capSources, chunks bool) {
 		servertest.WithTags("tag:web"),
 		servertest.WithDeltaUpdates(),
 	)
-	a := servertest.NewClient(t, srv, "alice-laptop", servertest.WithUser(alice))
-	a2 := servertest.NewClient(t, srv, "alice-phone", servertest.WithUser(alice))
-	b := servertest.NewClient(t, srv, "bob-laptop", servertest.WithUser(bob))
+	a := servertest.NewClient(
+		t,
+		srv,
+		"alice-laptop",
+		servertest.WithUser(alice),
+	)
+	a2 := servertest.NewClient(
+		t,
+		srv,
+		"alice-phone",
+		servertest.WithUser(alice),
+	)
+	b := servertest.NewClient(
+		t,
+		srv,
+		"bob-laptop",
+		servertest.WithUser(bob),
+	)
 	clients := []*servertest.TestClient{web, delta, a, a2, b}
 
 	holdFresh := func(step string) {
@@ -1007,10 +1060,26 @@ func testFilterDeliveryThroughClient(t *testing.T, capSources, chunks bool) {
 		`{"src":["group:ops"],"dst":["tag:web"],"ip":["tcp:22"]},`+"\n\t\t\t",
 		"",
 	)
-	edit("port edited", `"tcp:443"`, `"tcp:8443"`)
-	edit("protocol edited", `"udp:53"`, `"tcp:53"`)
-	edit("capability value edited", `{"v":1}`, `{"v":3}`)
-	edit("a capability's second value edited", `{"v":"second"}`, `{"v":"2nd"}`)
+	edit(
+		"port edited",
+		`"tcp:443"`,
+		`"tcp:8443"`,
+	)
+	edit(
+		"protocol edited",
+		`"udp:53"`,
+		`"tcp:53"`,
+	)
+	edit(
+		"capability value edited",
+		`{"v":1}`,
+		`{"v":3}`,
+	)
+	edit(
+		"a capability's second value edited",
+		`{"v":"second"}`,
+		`{"v":"2nd"}`,
+	)
 	// alice's applications on web read example.com/cap/x's values in
 	// policy order, which reordering the grants changes.
 	edit(
@@ -1020,11 +1089,13 @@ func testFilterDeliveryThroughClient(t *testing.T, capSources, chunks bool) {
 		`{"src":["autogroup:member"],"dst":["tag:web"],"app":{"example.com/cap/x":[{"v":"m"}]}},
 			{"src":["group:eng"],"dst":["tag:web"],"app":{"example.com/cap/x":[{"v":3},{"v":"2nd"}]}},`,
 	)
-	edit("rules reordered",
+	edit(
+		"rules reordered",
 		`{"src":["group:eng"],"dst":["tag:web"],"ip":["tcp:8443","tcp:53"]},
 			{"src":["autogroup:member"],"dst":["autogroup:self"],"ip":["tcp:8080"]},`,
 		`{"src":["autogroup:member"],"dst":["autogroup:self"],"ip":["tcp:8080"]},
-			{"src":["group:eng"],"dst":["tag:web"],"ip":["tcp:8443","tcp:53"]},`)
+			{"src":["group:eng"],"dst":["tag:web"],"ip":["tcp:8443","tcp:53"]},`,
+	)
 
 	// web announces a route: everything it is sent goes as addresses, and
 	// a member leaving group:eng moves only the rules that name it.

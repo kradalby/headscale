@@ -125,7 +125,10 @@ func newClientPolicy(tb testing.TB, rules, members int) *clientPolicy {
 	}
 
 	for g := range rules {
-		p.ipRules = append(p.ipRules, tailcfg.FilterRule{SrcIPs: srcs[g], DstPorts: dsts})
+		p.ipRules = append(
+			p.ipRules,
+			tailcfg.FilterRule{SrcIPs: srcs[g], DstPorts: dsts},
+		)
 		p.capRules = append(
 			p.capRules,
 			tailcfg.FilterRule{

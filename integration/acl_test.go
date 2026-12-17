@@ -127,7 +127,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns2 + ns1
 			},
@@ -154,7 +155,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 1,
 				"user2@test.no": 1,
 			},
@@ -207,7 +209,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 3,
 				"user2@test.no": 3,
 			},
@@ -242,7 +245,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns1 + ns2 (return path)
 			},
@@ -282,7 +286,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						),
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns1 + ns2 (return path)
 			},
@@ -300,7 +305,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 						},
 					},
 				},
-			}, want: map[string]int{
+			},
+			want: map[string]int{
 				"user1@test.no": 3, // ns1 + ns2
 				"user2@test.no": 3, // ns2 + ns1
 			},
@@ -356,7 +362,8 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 func TestACLAllowUser80Dst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(t,
+	scenario := aclScenario(
+		t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -421,7 +428,8 @@ func TestACLAllowUser80Dst(t *testing.T) {
 func TestACLDenyAllPort80(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(t,
+	scenario := aclScenario(
+		t,
 		&policyv2.Policy{
 			Groups: policyv2.Groups{
 				policyv2.Group("group:integration-acl-test"): []policyv2.Username{
@@ -477,7 +485,8 @@ func TestACLDenyAllPort80(t *testing.T) {
 func TestACLAllowUserDst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(t,
+	scenario := aclScenario(
+		t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -541,7 +550,8 @@ func TestACLAllowUserDst(t *testing.T) {
 func TestACLAllowStarDst(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(t,
+	scenario := aclScenario(
+		t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -797,11 +807,7 @@ func TestACLNamedHostsCanReach(t *testing.T) {
 
 	for name, testCase := range tests {
 		t.Run(name, func(t *testing.T) {
-			scenario := aclScenario(t,
-				&testCase.policy,
-				"acl-namedreach",
-				2,
-			)
+			scenario := aclScenario(t, &testCase.policy, "acl-namedreach", 2)
 			defer scenario.ShutdownAssertNoPanics(t)
 
 			// Since user/users don't matter here, we basically expect that
@@ -1207,7 +1213,8 @@ func TestPolicyUpdateWhileRunningWithCLIInDatabase(t *testing.T) {
 func TestACLAutogroupMember(t *testing.T) {
 	IntegrationSkip(t)
 
-	scenario := aclScenario(t,
+	scenario := aclScenario(
+		t,
 		&policyv2.Policy{
 			ACLs: []policyv2.ACL{
 				{
@@ -2315,7 +2322,11 @@ func TestACLPolicyPropagationOverTime(t *testing.T) {
 		networks := scenario.Networks()
 		require.NotEmpty(t, networks, "scenario should have at least one network")
 
-		newClient := scenario.MustAddAndLoginClient(t, "user1", "all", headscale,
+		newClient := scenario.MustAddAndLoginClient(
+			t,
+			"user1",
+			"all",
+			headscale,
 			tsic.WithNetfilter("off"),
 			tsic.WithPackages("curl"),
 			tsic.WithWebserver(80),
@@ -3395,7 +3406,10 @@ func TestACLTagPropagationPortSpecific(t *testing.T) {
 
 	// Create user1's node WITH tag:webserver
 	taggedKey, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["user1"].Id), false, false, []string{"tag:webserver"},
+		mustParseID(userMap["user1"].Id),
+		false,
+		false,
+		[]string{"tag:webserver"},
 	)
 	require.NoError(t, err)
 
@@ -4190,7 +4204,9 @@ func TestACLDynamicUnknownUserAddition(t *testing.T) {
 		)
 	}, integrationutil.HAConvergeTimeout, integrationutil.SlowPoll, "user2 -> user1 after unknown user added")
 
-	t.Log("Step 3: PASSED - connectivity maintained after adding unknown user")
+	t.Log(
+		"Step 3: PASSED - connectivity maintained after adding unknown user",
+	)
 	t.Log(
 		"Test PASSED: v0.28.0-beta.1 scenario - unknown user added dynamically, valid users still work",
 	)

@@ -49,13 +49,22 @@ func TestAPIv0Users(t *testing.T) {
 			clientv0.CreateUserBody{Name: name, Email: new(name + "@example.com")},
 		)
 		require.NoError(t, err)
-		require.Equal(t, http.StatusCreated, resp.StatusCode(), string(resp.Body))
+		require.Equal(
+			t,
+			http.StatusCreated,
+			resp.StatusCode(),
+			string(resp.Body),
+		)
 		require.Equal(
 			t,
 			"/api/headscale/v0/users/"+resp.JSON201.Id,
 			resp.HTTPResponse.Header.Get("Location"),
 		)
-		require.Equal(t, name+"@example.com", resp.JSON201.LoginName)
+		require.Equal(
+			t,
+			name+"@example.com",
+			resp.JSON201.LoginName,
+		)
 
 		created = append(created, resp.JSON201.Id)
 	}
@@ -223,7 +232,11 @@ func TestAPIv0Users(t *testing.T) {
 			clientv0.ProblemCodeEmailTaken,
 			resp.ApplicationproblemJSON409.Code,
 		)
-		require.Equal(t, created[3], resp.ApplicationproblemJSON409.Object.MustGet().Id)
+		require.Equal(
+			t,
+			created[3],
+			resp.ApplicationproblemJSON409.Object.MustGet().Id,
+		)
 	})
 }
 
@@ -273,7 +286,12 @@ func TestAPIv0DeleteUser(t *testing.T) {
 	}
 
 	refused := del(t, clientv0.DeleteUserParams{DryRun: new(true)})
-	require.Equal(t, http.StatusConflict, refused.StatusCode(), string(refused.Body))
+	require.Equal(
+		t,
+		http.StatusConflict,
+		refused.StatusCode(),
+		string(refused.Body),
+	)
 	require.Equal(
 		t,
 		clientv0.ProblemCodeUserHasNodes,
@@ -296,7 +314,12 @@ func TestAPIv0DeleteUser(t *testing.T) {
 	require.NoError(t, err)
 
 	noCore := del(t, clientv0.DeleteUserParams{WithNodes: new(true)}, bearer(token))
-	require.Equal(t, http.StatusForbidden, noCore.StatusCode(), string(noCore.Body))
+	require.Equal(
+		t,
+		http.StatusForbidden,
+		noCore.StatusCode(),
+		string(noCore.Body),
+	)
 	require.Equal(
 		t,
 		[]any{"devices:core"},
@@ -316,7 +339,12 @@ func TestAPIv0DeleteUser(t *testing.T) {
 			t,
 			clientv0.DeleteUserParams{WithNodes: new(true), Expect: &dry.JSON200.Expect},
 		)
-		require.Equal(t, http.StatusConflict, stale.StatusCode(), string(stale.Body))
+		require.Equal(
+			t,
+			http.StatusConflict,
+			stale.StatusCode(),
+			string(stale.Body),
+		)
 		require.Equal(
 			t,
 			clientv0.ProblemCodeUserChanged,
@@ -392,7 +420,15 @@ func TestAPIv0UserRenameCollision(t *testing.T) {
 			clientv0.ProblemCodeNameTaken,
 			res.ApplicationproblemJSON409.Code,
 		)
-		require.Equal(t, before, get(local))
-		require.Equal(t, originalHolder, get(holder))
+		require.Equal(
+			t,
+			before,
+			get(local),
+		)
+		require.Equal(
+			t,
+			originalHolder,
+			get(holder),
+		)
 	}
 }

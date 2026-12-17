@@ -404,12 +404,15 @@ func (r *apiReplay) join(
 		hi.RoutableIPs = append(hi.RoutableIPs, netip.MustParsePrefix(route))
 	}
 
-	node, err := r.app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: hi,
-		Expiry:   time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+	node, err := r.app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: hi,
+			Expiry:   time.Now().Add(24 * time.Hour),
+		},
+		key.NewMachine().Public(),
+	)
 
 	got := "accepted"
 	if err != nil {
@@ -489,7 +492,8 @@ func (r *apiReplay) token(t *testing.T, a testcapture.Action) []apiCheck {
 	case a.Status == http.StatusOK && status == http.StatusOK:
 		r.tokens[a.Principal] = got.AccessToken
 
-		checks = append(checks,
+		checks = append(
+			checks,
 			apiCheck{"scope", want.Scope, got.Scope},
 			apiCheck{"tags", want.Tags, got.Tags},
 			apiCheck{
@@ -842,7 +846,8 @@ func (r *apiReplay) keyChecks(want, got apiBody) []apiCheck {
 	}
 
 	if want.KeyType == "client" {
-		return append(checks,
+		return append(
+			checks,
 			apiCheck{"scopes", sortedStrings(want.Scopes), sortedStrings(got.Scopes)},
 			apiCheck{"tags", sortedStrings(want.Tags), sortedStrings(got.Tags)},
 		)
@@ -855,8 +860,13 @@ func (r *apiReplay) keyChecks(want, got apiBody) []apiCheck {
 
 		c := b.Capabilities.Devices.Create
 
-		return fmt.Sprintf("reusable %t ephemeral %t preauthorized %t tags %s",
-			c.Reusable, c.Ephemeral, c.Preauthorized, sortedStrings(c.Tags))
+		return fmt.Sprintf(
+			"reusable %t ephemeral %t preauthorized %t tags %s",
+			c.Reusable,
+			c.Ephemeral,
+			c.Preauthorized,
+			sortedStrings(c.Tags),
+		)
 	}
 
 	return append(
@@ -976,16 +986,29 @@ func (r *apiReplay) deviceChecks(
 		optional(want.OAuthClientID),
 		r.credentialLabel(got.OAuthClientID),
 	)
-	r.observe(shape+"device-user", label, r.userName(want.User), got.User)
+	r.observe(
+		shape+"device-user",
+		label,
+		r.userName(want.User),
+		got.User,
+	)
 
 	checks := []apiCheck{
-		{prefix + "tags", sortedStrings(want.Tags), sortedStrings(got.Tags)},
+		{
+			prefix + "tags",
+			sortedStrings(want.Tags),
+			sortedStrings(got.Tags),
+		},
 		{
 			prefix + "owner",
 			deviceOwner(want.Tags, r.userName(want.User)),
 			deviceOwner(got.Tags, got.User),
 		},
-		{prefix + "fields", deviceFields(want), deviceFields(got)},
+		{
+			prefix + "fields",
+			deviceFields(want),
+			deviceFields(got),
+		},
 	}
 
 	if all {
@@ -1136,9 +1159,12 @@ func (r *apiReplay) aggregateChecks(t *testing.T) {
 			r.evaluated[key] = true
 
 			t.Run(name, func(t *testing.T) {
-				apiCompatCheck(t, key,
+				apiCompatCheck(
+					t,
+					key,
 					strings.Join(slices.Sorted(maps.Keys(seen[0])), "|"),
-					strings.Join(slices.Sorted(maps.Keys(seen[1])), "|"))
+					strings.Join(slices.Sorted(maps.Keys(seen[1])), "|"),
+				)
 			})
 		}
 	}

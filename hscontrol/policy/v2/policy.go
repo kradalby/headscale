@@ -1748,7 +1748,9 @@ func (pm *PolicyManager) NodeCanApproveRoute(
 		var err error
 
 		autoMap, exitSet, err = resolveAutoApprovers(
-			pm.pol, pm.users, views.SliceOf([]types.NodeView{node}),
+			pm.pol,
+			pm.users,
+			views.SliceOf([]types.NodeView{node}),
 		)
 		if err != nil {
 			return false
@@ -2843,8 +2845,12 @@ func resolveTagOwners(
 				// validate refuses this; a policy built in code can still
 				// name one.
 				if _, ok := p.TagOwners[*o]; !ok {
-					return nil, fmt.Errorf("tagOwners[%q]: %q: %w",
-						string(tag), string(*o), ErrUndefinedTagReference)
+					return nil, fmt.Errorf(
+						"tagOwners[%q]: %q: %w",
+						string(tag),
+						string(*o),
+						ErrUndefinedTagReference,
+					)
 				}
 			case Alias:
 				// If it does not resolve, that means the tag is not associated with any IP addresses.

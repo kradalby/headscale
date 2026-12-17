@@ -809,7 +809,10 @@ func (x *Expansion) Filter() []tailcfg.FilterRule {
 					IPProto:  ipr.proto,
 				},
 			)
-			keys = append(keys, ge.keys[i])
+			keys = append(
+				keys,
+				ge.keys[i],
+			)
 		}
 
 		if !ge.capGrant {

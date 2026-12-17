@@ -203,7 +203,8 @@ func appendLastSeen(
 }
 
 func needsMagicsockRefresh(firstMutationOnly bool, before, after *tailcfg.Node) bool {
-	return firstMutationOnly && before.HomeDERP != after.HomeDERP && after.HomeDERP != 0 &&
+	return firstMutationOnly && before.HomeDERP != after.HomeDERP &&
+		after.HomeDERP != 0 &&
 		len(after.Endpoints) > 0 &&
 		!slices.Equal(before.Endpoints, after.Endpoints) &&
 		!needsPeerListRefresh(before, after)

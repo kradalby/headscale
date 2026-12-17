@@ -158,14 +158,19 @@ func TestRapidServedConfigReloads(t *testing.T) {
 }
 
 func configRecords() *rapid.Generator[[]tailcfg.DNSRecord] {
-	return rapid.SliceOfN(rapid.Custom(func(t *rapid.T) tailcfg.DNSRecord {
-		return tailcfg.DNSRecord{
-			Name: rapid.SampledFrom([]string{"a.example.com", "b.example.com"}).
-				Draw(t, "name"),
-			Type:  "A",
-			Value: rapid.SampledFrom([]string{"192.0.2.1", "192.0.2.2"}).Draw(t, "value"),
-		}
-	}), 0, 3)
+	return rapid.SliceOfN(
+		rapid.Custom(func(t *rapid.T) tailcfg.DNSRecord {
+			return tailcfg.DNSRecord{
+				Name: rapid.SampledFrom([]string{"a.example.com", "b.example.com"}).
+					Draw(t, "name"),
+				Type: "A",
+				Value: rapid.SampledFrom([]string{"192.0.2.1", "192.0.2.2"}).
+					Draw(t, "value"),
+			}
+		}),
+		0,
+		3,
+	)
 }
 
 func serveConfig(t *rapid.T, h http.Handler, path, host string) []byte {

@@ -222,6 +222,9 @@ func TestAPIv2SettingsNonDefaultTailnet404(t *testing.T) {
 		http.StatusNotFound,
 		api.Get("/api/v2/tailnet/example.com/settings").Code,
 	)
-	assert.Equal(t, http.StatusNotFound,
-		api.Patch("/api/v2/tailnet/example.com/settings", map[string]any{}).Code)
+	assert.Equal(
+		t,
+		http.StatusNotFound,
+		api.Patch("/api/v2/tailnet/example.com/settings", map[string]any{}).Code,
+	)
 }

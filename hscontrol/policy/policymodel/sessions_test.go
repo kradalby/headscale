@@ -116,9 +116,13 @@ func TestSessionScriptsReach(t *testing.T) {
 			r, v := nodes[0].ID, nodes[1].ID
 			n := len(ws)
 			moved := !equalAny(RefOf(ws[n-6]).Routes(v, r), RefOf(ws[n-5]).Routes(v, r))
-			count("cover", true, moved,
+			count(
+				"cover",
+				true,
+				moved,
 				same(ws[n-6:n-5], ws[n-5:n-4], func(r *Ref) any { return r.Peers(v) }),
-				same(ws[n-6:n-5], ws[n-5:n-4], func(r *Ref) any { return r.Rules(v) }))
+				same(ws[n-6:n-5], ws[n-5:n-4], func(r *Ref) any { return r.Rules(v) }),
+			)
 		} else {
 			count("cover", false)
 		}
@@ -128,9 +132,13 @@ func TestSessionScriptsReach(t *testing.T) {
 			r, v := nodes[0].ID, nodes[1].ID
 			n := len(ws)
 			moved := !equalAny(RefOf(ws[n-4]).Routes(v, r), RefOf(ws[n-3]).Routes(v, r))
-			count("route view", true, moved,
+			count(
+				"route view",
+				true,
+				moved,
 				same(ws[n-4:n-3], ws[n-3:n-2], func(r *Ref) any { return r.Peers(v) }),
-				same(ws[n-4:n-3], ws[n-3:n-2], func(r *Ref) any { return r.Rules(v) }))
+				same(ws[n-4:n-3], ws[n-3:n-2], func(r *Ref) any { return r.Rules(v) }),
+			)
 		} else {
 			count("route view", false)
 		}

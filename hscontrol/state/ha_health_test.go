@@ -77,9 +77,15 @@ func TestProbeVerdictDroppedWhenSessionMovesBeforeWrite(t *testing.T) {
 		prober.ProbeOnce(t.Context())
 
 		require.False(t, armed.Load(), "the first node reconnected during the probe")
-		assert.False(t, s.IsNodeHealthy(types.NodeID(late.Load())),
-			"a stable session that missed its probe is unhealthy")
-		assert.True(t, s.IsNodeHealthy(types.NodeID(victim.Load())),
-			"a verdict on the replaced session must not mark the new one unhealthy")
+		assert.False(
+			t,
+			s.IsNodeHealthy(types.NodeID(late.Load())),
+			"a stable session that missed its probe is unhealthy",
+		)
+		assert.True(
+			t,
+			s.IsNodeHealthy(types.NodeID(victim.Load())),
+			"a verdict on the replaced session must not mark the new one unhealthy",
+		)
 	})
 }

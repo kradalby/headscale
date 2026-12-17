@@ -79,19 +79,51 @@ func goldenFilterSources() []goldenFilterSource {
 	}
 
 	return []goldenFilterSource{
-		{dir: "acl_results", glob: "acl-*.hujson", build: buildACLUsersAndNodes},
-		{dir: "grant_results", glob: "*-*.hujson", build: grants},
-		{dir: "routes_results", glob: "routes-*.hujson", build: routes},
-		{dir: "ssh_results", glob: "ssh-*.hujson", build: ssh},
+		{
+			dir:   "acl_results",
+			glob:  "acl-*.hujson",
+			build: buildACLUsersAndNodes,
+		},
+		{
+			dir:   "grant_results",
+			glob:  "*-*.hujson",
+			build: grants,
+		},
+		{
+			dir:   "routes_results",
+			glob:  "routes-*.hujson",
+			build: routes,
+		},
+		{
+			dir:   "ssh_results",
+			glob:  "ssh-*.hujson",
+			build: ssh,
+		},
 		{
 			dir:   filepath.Join("ssh_results", "forwarding"),
 			glob:  "ssh-*.hujson",
 			build: ssh,
 		},
-		{dir: "nodeattrs_results", glob: "*.hujson", build: nodeAttrs},
-		{dir: "users_results", glob: "*.hujson", build: userTokens},
-		{dir: "dns_results", glob: "*.hujson", build: grants},
-		{dir: "sshtest_results", glob: "*.hujson", build: grants},
+		{
+			dir:   "nodeattrs_results",
+			glob:  "*.hujson",
+			build: nodeAttrs,
+		},
+		{
+			dir:   "users_results",
+			glob:  "*.hujson",
+			build: userTokens,
+		},
+		{
+			dir:   "dns_results",
+			glob:  "*.hujson",
+			build: grants,
+		},
+		{
+			dir:   "sshtest_results",
+			glob:  "*.hujson",
+			build: grants,
+		},
 	}
 }
 
@@ -926,8 +958,12 @@ func goldenMergeOrder(
 		} else {
 			g.mergeDiffers = append(
 				g.mergeDiffers,
-				fmt.Sprintf("%s, enforced as SaaS's: %t (-today +per-node):\n%s",
-					key, alike, cmp.Diff(today, perNode, inOrderOpts...)),
+				fmt.Sprintf(
+					"%s, enforced as SaaS's: %t (-today +per-node):\n%s",
+					key,
+					alike,
+					cmp.Diff(today, perNode, inOrderOpts...),
+				),
 			)
 		}
 

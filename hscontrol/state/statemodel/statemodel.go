@@ -564,21 +564,61 @@ func rowDiff(row, n *types.Node) string {
 		name       string
 		have, want string
 	}{
-		{"machine key", row.MachineKey.String(), n.MachineKey.String()},
-		{"node key", row.NodeKey.String(), n.NodeKey.String()},
-		{"disco key", row.DiscoKey.String(), n.DiscoKey.String()},
-		{"endpoints", fmt.Sprint(row.Endpoints), fmt.Sprint(n.Endpoints)},
+		{
+			"machine key",
+			row.MachineKey.String(),
+			n.MachineKey.String(),
+		},
+		{
+			"node key",
+			row.NodeKey.String(),
+			n.NodeKey.String(),
+		},
+		{
+			"disco key",
+			row.DiscoKey.String(),
+			n.DiscoKey.String(),
+		},
+		{
+			"endpoints",
+			fmt.Sprint(row.Endpoints),
+			fmt.Sprint(n.Endpoints),
+		},
 		{
 			"addresses",
 			str(row.IPv4) + " " + str(row.IPv6),
 			str(n.IPv4) + " " + str(n.IPv6),
 		},
-		{"hostname", row.Hostname, n.Hostname},
-		{"given name", row.GivenName, n.GivenName},
-		{"user", user(row.UserID), user(n.UserID)},
-		{"register method", row.RegisterMethod, n.RegisterMethod},
-		{"tags", fmt.Sprint([]string(row.Tags)), fmt.Sprint([]string(n.Tags))},
-		{"expiry", at(row.Expiry), at(n.Expiry)},
+		{
+			"hostname",
+			row.Hostname,
+			n.Hostname,
+		},
+		{
+			"given name",
+			row.GivenName,
+			n.GivenName,
+		},
+		{
+			"user",
+			user(row.UserID),
+			user(n.UserID),
+		},
+		{
+			"register method",
+			row.RegisterMethod,
+			n.RegisterMethod,
+		},
+		{
+			"tags",
+			fmt.Sprint([]string(row.Tags)),
+			fmt.Sprint([]string(n.Tags)),
+		},
+		{
+			"expiry",
+			at(row.Expiry),
+			at(n.Expiry),
+		},
 		{
 			"key expiry disabled",
 			strconv.FormatBool(row.KeyExpiryDisabled),
@@ -594,7 +634,11 @@ func rowDiff(row, n *types.Node) string {
 			fmt.Sprint([]netip.Prefix(row.AutoApprovedRoutes)),
 			fmt.Sprint([]netip.Prefix(n.AutoApprovedRoutes)),
 		},
-		{"ephemeral", strconv.FormatBool(row.Ephemeral), strconv.FormatBool(n.Ephemeral)},
+		{
+			"ephemeral",
+			strconv.FormatBool(row.Ephemeral),
+			strconv.FormatBool(n.Ephemeral),
+		},
 		{
 			"device approved",
 			strconv.FormatBool(row.Approved),

@@ -92,16 +92,15 @@ func (r AuthID) MarshalText() ([]byte, error) { return []byte(r.Hidden()), nil }
 
 func (r AuthID) Validate() error {
 	if !strings.HasPrefix(string(r), authIDPrefix) {
-		return fmt.Errorf(
-			"%w: expected prefix %q",
-			ErrInvalidAuthIDPrefix, authIDPrefix,
-		)
+		return fmt.Errorf("%w: expected prefix %q", ErrInvalidAuthIDPrefix, authIDPrefix)
 	}
 
 	if len(r) != AuthIDLength {
 		return fmt.Errorf(
 			"%w: expected %d, got %d",
-			ErrInvalidAuthIDLength, AuthIDLength, len(r),
+			ErrInvalidAuthIDLength,
+			AuthIDLength,
+			len(r),
 		)
 	}
 

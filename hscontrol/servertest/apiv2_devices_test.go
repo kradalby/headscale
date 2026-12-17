@@ -342,7 +342,11 @@ func apiv2DevicesTSCLI(
 		run("list", "routes", "--device", deviceID, "-o", "json"),
 		"10.0.0.0/24",
 	)
-	assert.Contains(t, approvedRoutesOf(srvNodeView(t, srv, id)), "10.0.0.0/24")
+	assert.Contains(
+		t,
+		approvedRoutesOf(srvNodeView(t, srv, id)),
+		"10.0.0.0/24",
+	)
 
 	run(
 		"set",
@@ -605,7 +609,12 @@ func TestNoChangePolicyWrite(t *testing.T) {
 
 	post(policy)
 
-	desk := servertest.NewClient(t, srv, "desk", servertest.WithUser(odin))
+	desk := servertest.NewClient(
+		t,
+		srv,
+		"desk",
+		servertest.WithUser(odin),
+	)
 	server := servertest.NewClient(
 		t,
 		srv,

@@ -219,12 +219,15 @@ func TestSSHCheckAuthExpiresWithSource(t *testing.T) {
 	userID := types.UserID(node.UserID().Get())
 	pak, err := s.CreatePreAuthKey(&userID, true, false, nil, nil)
 	require.NoError(t, err)
-	reauthenticated, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
-		Expiry:   time.Now().Add(24 * time.Hour),
-	}, node.MachineKey())
+	reauthenticated, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
+			Expiry:   time.Now().Add(24 * time.Hour),
+		},
+		node.MachineKey(),
+	)
 	require.NoError(t, err)
 	require.Equal(t, src, reauthenticated.ID())
 	require.False(t, reauthenticated.IsExpired())
@@ -323,12 +326,15 @@ func TestSSHCheckAuthExpiresWithinBatch(t *testing.T) {
 	t.Cleanup(func() { _ = s.db.DB.Callback().Update().Remove("observe_ssh_renewal") })
 
 	go func() {
-		_, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			NodeKey:  renewalKey,
-			Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
-			Expiry:   time.Now().Add(24 * time.Hour),
-		}, node.MachineKey())
+		_, err := s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  renewalKey,
+				Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
+				Expiry:   time.Now().Add(24 * time.Hour),
+			},
+			node.MachineKey(),
+		)
 		regDone <- err
 	}()
 

@@ -579,7 +579,10 @@ func memberOf(t reflect.Type, name string) (string, reflect.Type, bool) {
 					Tag:  f.Tag,
 				},
 			)
-			of = append(of, i)
+			of = append(
+				of,
+				i,
+			)
 		}
 	}
 

@@ -178,7 +178,11 @@ func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string)
 	form := url.Values{"headscale_register_confirm": {csrf}}
 
 	confirm, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, srv.URL+csrfURL.Path, strings.NewReader(form.Encode()))
+		ctx,
+		http.MethodPost,
+		srv.URL+csrfURL.Path,
+		strings.NewReader(form.Encode()),
+	)
 	if err != nil {
 		return err
 	}

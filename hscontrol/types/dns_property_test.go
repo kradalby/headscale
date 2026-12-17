@@ -113,7 +113,12 @@ func TestRapidDNSViewRevisionsFollowTheirRecords(t *testing.T) {
 				view.Equal(next),
 				"a revision's equality is its records'",
 			)
-			require.Equal(t, view.Equal(next), next.Equal(view), "equality is symmetric")
+			require.Equal(
+				t,
+				view.Equal(next),
+				next.Equal(view),
+				"equality is symmetric",
+			)
 
 			history, wants = append(history, view), append(wants, want)
 			view, want = next, nextWant
@@ -379,7 +384,11 @@ func TestRapidDNSViewOwnsItsSettings(t *testing.T) {
 			copied.ExtraRecords[0].Value = "192.0.2.3"
 		}
 
-		require.Equal(t, "example.com", view.BaseDomain())
+		require.Equal(
+			t,
+			"example.com",
+			view.BaseDomain(),
+		)
 		require.Equal(
 			t,
 			wantDebug,

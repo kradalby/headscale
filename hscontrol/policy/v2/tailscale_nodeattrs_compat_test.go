@@ -229,7 +229,10 @@ func testNodeAttrsError(t *testing.T, policyJSON []byte, tf *testcapture.Capture
 	t.Errorf(
 		"%s: expected error (api_code=%d capture_error=%t msg=%q) "+
 			"but policy parsed and validated successfully",
-		tf.TestID, tf.Input.APIResponseCode, tf.Error, wantMsg,
+		tf.TestID,
+		tf.Input.APIResponseCode,
+		tf.Error,
+		wantMsg,
 	)
 }
 
@@ -267,10 +270,16 @@ func testNodeAttrsSuccess(
 
 		t.Run(nodeName, func(t *testing.T) {
 			node := findNodeByGivenName(nodes, nodeName)
-			require.NotNilf(t, node,
-				"node %q from capture not found in test setup", nodeName)
+			require.NotNilf(
+				t,
+				node,
+				"node %q from capture not found in test setup",
+				nodeName,
+			)
 
-			gotSelf := stripUnmodelledTailnetStateCaps(selfCapMap(t, node))
+			gotSelf := stripUnmodelledTailnetStateCaps(
+				selfCapMap(t, node),
+			)
 			wantSelf := stripUnmodelledTailnetStateCaps(
 				capMapFromView(capture.Netmap.SelfNode.CapMap()),
 			)
@@ -278,7 +287,9 @@ func testNodeAttrsSuccess(
 			if diff := cmp.Diff(wantSelf, gotSelf, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf(
 					"%s/%s: SelfNode.CapMap mismatch (-tailscale +headscale):\n%s",
-					tf.TestID, nodeName, diff,
+					tf.TestID,
+					nodeName,
+					diff,
 				)
 			}
 
@@ -291,8 +302,12 @@ func testNodeAttrsSuccess(
 					// constructed topology is almost always topology
 					// drift — fail loud so the gap is visible instead
 					// of silently dropping the comparison.
-					t.Errorf("%s/%s: capture peer %q not found in topology",
-						tf.TestID, nodeName, peerName)
+					t.Errorf(
+						"%s/%s: capture peer %q not found in topology",
+						tf.TestID,
+						nodeName,
+						peerName,
+					)
 
 					continue
 				}

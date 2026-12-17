@@ -65,7 +65,10 @@ func TestDebugRegistrationCache(t *testing.T) {
 		authCacheMaxEntries: defaultRegisterCacheMaxEntries,
 		authCacheExpiration: time.Minute,
 		authCache: expirable.NewLRU[types.AuthID, *types.AuthRequest](
-			defaultRegisterCacheMaxEntries, nil, time.Minute),
+			defaultRegisterCacheMaxEntries,
+			nil,
+			time.Minute,
+		),
 	}
 	t.Cleanup(s.authCache.Close)
 	require.NoError(t, s.SetAuthCacheEntry(types.MustAuthID(), types.NewAuthRequest()))
@@ -182,13 +185,21 @@ func TestDebugConfigDNSOwnsStartupSettings(t *testing.T) {
 		assert.Equal(t, "headscale.test", out.DNSConfig.BaseDomain)
 		assert.Equal(t, "headscale.test", out.DNSConfig.BaseDomain)
 		assert.True(t, out.DNSConfig.Certificates.Enabled)
-		assert.Equal(t, []string{"1.1.1.1"}, out.DNSConfig.Nameservers.Global)
+		assert.Equal(
+			t,
+			[]string{"1.1.1.1"},
+			out.DNSConfig.Nameservers.Global,
+		)
 		assert.Equal(
 			t,
 			[]string{"1.0.0.1"},
 			out.DNSConfig.Nameservers.Split["split.test"],
 		)
-		assert.Equal(t, []string{"search.test"}, out.DNSConfig.SearchDomains)
+		assert.Equal(
+			t,
+			[]string{"search.test"},
+			out.DNSConfig.SearchDomains,
+		)
 		assert.Equal(
 			t,
 			[]string{"headscale.test", "search.test"},

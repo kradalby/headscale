@@ -83,11 +83,14 @@ func registerEphemeralNode(t *testing.T, s *State, hostname string) types.NodeVi
 	pak, err := s.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
 	require.NoError(t, err)
 
-	node, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
-	}, key.NewMachine().Public())
+	node, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 	require.True(t, node.IsEphemeral(), "precondition: node is ephemeral")
 
@@ -105,11 +108,14 @@ func registerPersistedNode(t *testing.T, s *State, hostname string) types.NodeVi
 	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 	require.NoError(t, err)
 
-	node, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
-	}, key.NewMachine().Public())
+	node, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	return node
@@ -817,8 +823,12 @@ func TestDisconnectVanishedRowIsNotAnErrorLog(t *testing.T) {
 
 	require.NoError(t, s.Disconnect(id, 1))
 
-	assert.NotContains(t, output.String(), "failed to update last seen",
-		"the expected race must not read as a database fault")
+	assert.NotContains(
+		t,
+		output.String(),
+		"failed to update last seen",
+		"the expected race must not read as a database fault",
+	)
 	assert.Contains(t, output.String(), "node vanished before last seen persist")
 }
 
@@ -1023,13 +1033,21 @@ func TestDeleteOutcomeNeverReportsDroppedRowWithAnError(t *testing.T) {
 
 	outcome, _, err := s.deleteNodeRow(view)
 	require.Error(t, err)
-	assert.NotEqual(t, deleteDroppedRow, outcome,
-		"a failed row write must not claim the teardown")
+	assert.NotEqual(
+		t,
+		deleteDroppedRow,
+		outcome,
+		"a failed row write must not claim the teardown",
+	)
 
 	outcome, _, err = s.deleteEphemeralRow(view)
 	require.Error(t, err)
-	assert.NotEqual(t, deleteDroppedRow, outcome,
-		"a failed row write must not claim the teardown")
+	assert.NotEqual(
+		t,
+		deleteDroppedRow,
+		outcome,
+		"a failed row write must not claim the teardown",
+	)
 
 	// The failed deletes leave the node alive on both paths, in memory and
 	// in its row: a write that errored must not have dropped the row

@@ -1218,7 +1218,9 @@ func (ve *AliasWithPorts) UnmarshalJSON(b []byte) error {
 			if err != nil {
 				return fmt.Errorf(
 					"dst=%q: port range %q: %w",
-					originalDst, portsPart, err,
+					originalDst,
+					portsPart,
+					err,
 				)
 			}
 
@@ -3154,7 +3156,8 @@ func (p *Policy) validate() error {
 				if prefix.Bits() == 0 {
 					errs = append(errs, fmt.Errorf(
 						"dst %q: %w",
-						prefix.String(), ErrGrantDefaultRouteCIDR,
+						prefix.String(),
+						ErrGrantDefaultRouteCIDR,
 					))
 
 					break
@@ -3271,7 +3274,10 @@ func (p *Policy) validate() error {
 
 	if dstPorts > maxDstPorts {
 		errs = append(errs, fmt.Errorf(
-			"%w: %d, limit %d", ErrTooManyDstPorts, dstPorts, maxDstPorts,
+			"%w: %d, limit %d",
+			ErrTooManyDstPorts,
+			dstPorts,
+			maxDstPorts,
 		))
 	}
 
@@ -3369,13 +3375,21 @@ func (p *Policy) validate() error {
 				}
 			case *Tag:
 				if _, ok := p.TagOwners[*tagOwner]; !ok {
-					errs = append(errs, fmt.Errorf("tagOwners[%q]: %q: %w",
-						string(tag), string(*tagOwner), ErrUndefinedTagReference))
+					errs = append(errs, fmt.Errorf(
+						"tagOwners[%q]: %q: %w",
+						string(tag),
+						string(*tagOwner),
+						ErrUndefinedTagReference,
+					))
 				}
 			case *Username:
 				if strings.HasPrefix(string(*tagOwner), "user:*@") {
-					errs = append(errs, fmt.Errorf("tagOwners[%q]: %q: %w",
-						string(tag), string(*tagOwner), ErrTagOwnerUserWildcard))
+					errs = append(errs, fmt.Errorf(
+						"tagOwners[%q]: %q: %w",
+						string(tag),
+						string(*tagOwner),
+						ErrTagOwnerUserWildcard,
+					))
 				}
 			}
 		}
@@ -4097,8 +4111,12 @@ func validateSSHTests(pol *Policy, tests []SSHPolicyTest) error {
 			errs = append(errs, testEntryErr("sshTests", i, "", ErrSSHTestEmptySrc))
 		} else if isAddressRange(pol, t.Src) {
 			// Tailscale SaaS refuses a range: a test speaks for one source.
-			errs = append(errs, testEntryErr("sshTests", i, "",
-				fmt.Errorf("%w %q", ErrSSHTestSrcDisallowedElement, t.Src.String())))
+			errs = append(errs, testEntryErr(
+				"sshTests",
+				i,
+				"",
+				fmt.Errorf("%w %q", ErrSSHTestSrcDisallowedElement, t.Src.String()),
+			))
 		}
 
 		if len(t.Dst) == 0 {

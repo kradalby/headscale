@@ -30,7 +30,11 @@ func TestAddConnectionWithLimit_StopsOldest(t *testing.T) {
 			retained,
 			"newest streams are retained in deterministic admission order",
 		)
-		require.Equal(t, i < 3, sess.left)
+		require.Equal(
+			t,
+			i < 3,
+			sess.left,
+		)
 
 		if retained {
 			require.Len(t, sess.wakes, 1, "every surviving stream receives updates")

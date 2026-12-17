@@ -88,11 +88,14 @@ var (
 		Help:      "Node writes in completed batches, including no-op batches. Panicking batches are excluded; successful individual retries are observed separately.",
 		Buckets:   []float64{1, 2, 5, 10, 20, 50, 100, 200},
 	})
-	policyCompiles = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: prometheusNamespace,
-		Name:      "policy_compiles_total",
-		Help:      "Policy compilations in the graph by result: at boot and on each change to the document, the users, or a node field the policy reads, published or refused; one write compiles up to three times when users or nodes move during its tests. A document refused before it reaches the graph, a write's own test candidate and the audit's compile are not counted.",
-	}, []string{"result"})
+	policyCompiles = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: prometheusNamespace,
+			Name:      "policy_compiles_total",
+			Help:      "Policy compilations in the graph by result: at boot and on each change to the document, the users, or a node field the policy reads, published or refused; one write compiles up to three times when users or nodes move during its tests. A document refused before it reaches the graph, a write's own test candidate and the audit's compile are not counted.",
+		},
+		[]string{"result"},
+	)
 
 	// policyAudit compiles every policy from scratch as well and reports
 	// where the incremental compile differs.
@@ -873,14 +876,24 @@ func newWorldMode(
 			func(s *graph.Snapshot, prev policyv2.Receivers) policyv2.Receivers {
 				return prev.Update(s.Get(w.members).m, s.Get(w.nodeCaps))
 			})
-		w.stamps = graph.NewDerived(g, "stamps", sameStamps, w.deriveStamps)
+		w.stamps = graph.NewDerived(
+			g,
+			"stamps",
+			sameStamps,
+			w.deriveStamps,
+		)
 		w.renderCaps = graph.NewDerived(
 			g,
 			"render-caps",
 			sameRenderCaps,
 			w.deriveRenderCaps,
 		)
-		w.holders = graph.NewDerived(g, "address-holders", sameHolders, w.deriveHolders)
+		w.holders = graph.NewDerived(
+			g,
+			"address-holders",
+			sameHolders,
+			w.deriveHolders,
+		)
 	}
 
 	// Not from the receivers: a node's facts choose which of its two forms
@@ -3379,8 +3392,12 @@ func (s *Snapshot) globalFilterFor(
 	users := policyv2.NewUserSets(s.s.Get(s.w.userSets), sel, s.s.Get(s.w.policyUsers))
 	roles := s.s.Get(s.w.roles).Update(users, s.nodes(), holders)
 
-	return policyv2.NewFilters(policyv2.BuildTemplates(s.s.Get(s.w.templates), sel), s.s.Get(s.w.postings).Update(roles),
-		s.s.Get(s.w.approvals), s.s.Get(s.w.policyNodes).list).
+	return policyv2.NewFilters(
+		policyv2.BuildTemplates(s.s.Get(s.w.templates), sel),
+		s.s.Get(s.w.postings).Update(roles),
+		s.s.Get(s.w.approvals),
+		s.s.Get(s.w.policyNodes).list,
+	).
 		Global()
 }
 

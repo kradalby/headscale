@@ -341,7 +341,11 @@ var productionShapes = []productionShape{
 		"a policy-only step moving a router's cover (Sides.RoutersMovedSince)",
 		0.025,
 	},
-	{"one-way-peers", "a node seeing another that does not see it (RolePeers)", 0.0175},
+	{
+		"one-way-peers",
+		"a node seeing another that does not see it (RolePeers)",
+		0.0175,
+	},
 }
 
 // productionSamples is how many generated scenarios TestProductionShapesReached

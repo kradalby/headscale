@@ -455,9 +455,13 @@ func TestNoOpMapRequestSkipsPersist(t *testing.T) {
 	err = s.UpdateNodeFromMapRequest(nodeID, req2)
 	require.NoError(t, err)
 
-	require.Equalf(t, int64(0), nodeUpdateCount.Load(),
+	require.Equalf(
+		t,
+		int64(0),
+		nodeUpdateCount.Load(),
 		"no-op MapRequest should not issue any nodes-table UPDATE, got %d",
-		nodeUpdateCount.Load())
+		nodeUpdateCount.Load(),
+	)
 }
 
 // TestNoOpMapRequestOnlyStampsLastSeen ensures an identical, no-op MapRequest
@@ -522,8 +526,11 @@ func TestNoOpMapRequestOnlyStampsLastSeen(t *testing.T) {
 		"no-op request must not move primaries",
 	)
 
-	require.True(t, mustLastSeen(t, s, nodeID).After(beforeSeen),
-		"no-op request must still stamp LastSeen in memory")
+	require.True(
+		t,
+		mustLastSeen(t, s, nodeID).After(beforeSeen),
+		"no-op request must still stamp LastSeen in memory",
+	)
 
 	// Peers read the version as Cap, so a client upgrade resends the node.
 	upgraded := req()
@@ -585,13 +592,21 @@ func TestFirstEndpointsReachPeersEvenWhenSTUNOnly(t *testing.T) {
 
 	after, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)
-	require.Equal(t, []netip.AddrPort{stun}, after.Endpoints().AsSlice(),
-		"a node's first endpoints must be stored")
+	require.Equal(
+		t,
+		[]netip.AddrPort{stun},
+		after.Endpoints().AsSlice(),
+		"a node's first endpoints must be stored",
+	)
 
 	row, err := s.DB().GetNodeByID(nodeID)
 	require.NoError(t, err)
-	require.Equal(t, []netip.AddrPort{stun}, row.Endpoints.List(),
-		"a node's first endpoints must be persisted")
+	require.Equal(
+		t,
+		[]netip.AddrPort{stun},
+		row.Endpoints.List(),
+		"a node's first endpoints must be persisted",
+	)
 }
 
 // TestMapRequestDERPLatencyJitterIsNoChange pins the wiring between
@@ -639,8 +654,12 @@ func TestMapRequestDERPLatencyJitterIsNoChange(t *testing.T) {
 
 	after, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)
-	require.Equal(t, 1, int(after.Hostinfo().NetInfo().PreferredDERP()),
-		"the DERP region must survive a latency-only request")
+	require.Equal(
+		t,
+		1,
+		int(after.Hostinfo().NetInfo().PreferredDERP()),
+		"the DERP region must survive a latency-only request",
+	)
 
 	latency, _ := after.Hostinfo().NetInfo().DERPLatency().GetOk("1-v4")
 	require.InDelta(
@@ -712,15 +731,30 @@ func TestMapRequestOmittedNetInfoIsNoChange(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.Equalf(t, int64(0), nodeUpdateCount.Load(),
-		"omitted NetInfo must not persist, got %d updates", nodeUpdateCount.Load())
+	require.Equalf(
+		t,
+		int64(0),
+		nodeUpdateCount.Load(),
+		"omitted NetInfo must not persist, got %d updates",
+		nodeUpdateCount.Load(),
+	)
 
 	after, ok := s.GetNodeByID(nodeID)
-	require.True(t, ok)
-	require.True(t, before.Hostinfo().Equal(after.Hostinfo()),
-		"omitted NetInfo must not replace the stored Hostinfo")
-	require.Equal(t, tailcfg.DERPRegionID(1), hostinfoDERP(after.AsStruct().Hostinfo),
-		"stored NetInfo must survive a request that omits it")
+	require.True(
+		t,
+		ok,
+	)
+	require.True(
+		t,
+		before.Hostinfo().Equal(after.Hostinfo()),
+		"omitted NetInfo must not replace the stored Hostinfo",
+	)
+	require.Equal(
+		t,
+		tailcfg.DERPRegionID(1),
+		hostinfoDERP(after.AsStruct().Hostinfo),
+		"stored NetInfo must survive a request that omits it",
+	)
 }
 
 // TestMapRequestDERPClearToZeroIsStoredAndPersisted pins that a node reporting
@@ -775,8 +809,12 @@ func TestMapRequestDERPClearToZeroIsStoredAndPersisted(t *testing.T) {
 
 	after, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)
-	require.Equal(t, tailcfg.DERPRegionID(0), hostinfoDERP(after.AsStruct().Hostinfo),
-		"clearing PreferredDERP must be stored")
+	require.Equal(
+		t,
+		tailcfg.DERPRegionID(0),
+		hostinfoDERP(after.AsStruct().Hostinfo),
+		"clearing PreferredDERP must be stored",
+	)
 	require.Positive(
 		t,
 		nodeUpdateCount.Load(),
@@ -910,13 +948,21 @@ func TestConcurrentMapRequestDERPUsesPersistedState(t *testing.T) {
 
 				stored, ok := s.GetNodeByID(nodeID)
 				require.True(t, ok)
-				require.Equal(t, tt.lastDERP, stored.Hostinfo().NetInfo().PreferredDERP(),
-					"memory must not restore a superseded DERP region")
+				require.Equal(
+					t,
+					tt.lastDERP,
+					stored.Hostinfo().NetInfo().PreferredDERP(),
+					"memory must not restore a superseded DERP region",
+				)
 
 				persisted, err := s.DB().GetNodeByID(nodeID)
 				require.NoError(t, err)
-				require.Equal(t, tt.lastDERP, persisted.Hostinfo.NetInfo.PreferredDERP,
-					"the database must not restore a superseded DERP region")
+				require.Equal(
+					t,
+					tt.lastDERP,
+					persisted.Hostinfo.NetInfo.PreferredDERP,
+					"the database must not restore a superseded DERP region",
+				)
 
 				// A resend is still a no-op; correct state cannot depend
 				// on a future identical request repairing it.
@@ -1033,8 +1079,11 @@ func TestHostinfoEqual(t *testing.T) {
 				DERPLatency:   map[string]float64{"1-v4": 0.025}, // jitter
 			},
 		}
-		require.True(t, hostinfoEqual(a, b),
-			"DERPLatency jitter must not count as a change")
+		require.True(
+			t,
+			hostinfoEqual(a, b),
+			"DERPLatency jitter must not count as a change",
+		)
 	})
 
 	t.Run("PreferredDERP change is not a change here", func(t *testing.T) {
@@ -1046,8 +1095,7 @@ func TestHostinfoEqual(t *testing.T) {
 			Hostname: "node1",
 			NetInfo:  &tailcfg.NetInfo{PreferredDERP: 2},
 		}
-		require.True(t, hostinfoEqual(a, b),
-			"PreferredDERP change is tracked separately")
+		require.True(t, hostinfoEqual(a, b), "PreferredDERP change is tracked separately")
 	})
 
 	t.Run("hostname change", func(t *testing.T) {
@@ -1094,8 +1142,16 @@ func TestNetInfoEqualIgnoringDERP(t *testing.T) {
 }
 
 func TestHostinfoDERP(t *testing.T) {
-	require.Equal(t, tailcfg.DERPRegionID(0), hostinfoDERP(nil))
-	require.Equal(t, tailcfg.DERPRegionID(0), hostinfoDERP(&tailcfg.Hostinfo{}))
+	require.Equal(
+		t,
+		tailcfg.DERPRegionID(0),
+		hostinfoDERP(nil),
+	)
+	require.Equal(
+		t,
+		tailcfg.DERPRegionID(0),
+		hostinfoDERP(&tailcfg.Hostinfo{}),
+	)
 	require.Equal(
 		t,
 		tailcfg.DERPRegionID(0),
@@ -1339,14 +1395,24 @@ func TestMapRequestAutoApprovalIsOneWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	after := s.Snapshot()
-	assert.Equal(t, before.Rev()+1, after.Rev(), "commits for one map request")
+	assert.Equal(
+		t,
+		before.Rev()+1,
+		after.Rev(),
+		"commits for one map request",
+	)
 	assert.Equal(
 		t,
 		after.Rev(),
 		after.PolicyRev(),
 		"the approved route must recompile the policy",
 	)
-	assert.Equal(t, int64(1), rowUpdates.Load(), "node row updates for one map request")
+	assert.Equal(
+		t,
+		int64(1),
+		rowUpdates.Load(),
+		"node row updates for one map request",
+	)
 
 	row, err := s.DB().GetNodeByID(ids[0])
 	require.NoError(t, err)
@@ -1548,7 +1614,11 @@ func TestPeerHostinfoEqual(t *testing.T) {
 		mutate func(*tailcfg.Hostinfo)
 		want   bool
 	}{
-		{name: "no change", mutate: func(*tailcfg.Hostinfo) {}, want: true},
+		{
+			name:   "no change",
+			mutate: func(*tailcfg.Hostinfo) {},
+			want:   true,
+		},
 		{
 			name:   "device model",
 			mutate: func(hi *tailcfg.Hostinfo) { hi.DeviceModel = "desktop" },
@@ -1741,44 +1811,56 @@ func TestOfflineContactKeepsPeerLastSeenAcrossRestart(t *testing.T) {
 		name    string
 		contact func(t *testing.T, s *State, nv types.NodeView)
 	}{
-		{"report", func(t *testing.T, s *State, nv types.NodeView) {
-			t.Helper()
-			// A new client version persists the report.
-			require.NoError(t, s.UpdateNodeFromMapRequest(nv.ID(), tailcfg.MapRequest{
-				Version:  tailcfg.CurrentCapabilityVersion,
-				NodeKey:  nv.NodeKey(),
-				DiscoKey: nv.DiscoKey(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), IPNVersion: "1.90.0"},
-			}))
-		}},
-		{"login", func(t *testing.T, s *State, nv types.NodeView) {
-			t.Helper()
+		{
+			"report",
+			func(t *testing.T, s *State, nv types.NodeView) {
+				t.Helper()
+				// A new client version persists the report.
+				require.NoError(t, s.UpdateNodeFromMapRequest(nv.ID(), tailcfg.MapRequest{
+					Version:  tailcfg.CurrentCapabilityVersion,
+					NodeKey:  nv.NodeKey(),
+					DiscoKey: nv.DiscoKey(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), IPNVersion: "1.90.0"},
+				}))
+			},
+		},
+		{
+			"login",
+			func(t *testing.T, s *State, nv types.NodeView) {
+				t.Helper()
 
-			authID := types.MustAuthID()
-			require.NoError(t, s.SetAuthCacheEntry(authID, types.NewRegisterAuthRequest(&types.RegistrationData{
-				MachineKey: nv.MachineKey(),
-				NodeKey:    nv.NodeKey(),
-				DiscoKey:   nv.DiscoKey(),
-				Hostname:   nv.Hostname(),
-			})))
+				authID := types.MustAuthID()
+				require.NoError(t, s.SetAuthCacheEntry(authID, types.NewRegisterAuthRequest(&types.RegistrationData{
+					MachineKey: nv.MachineKey(),
+					NodeKey:    nv.NodeKey(),
+					DiscoKey:   nv.DiscoKey(),
+					Hostname:   nv.Hostname(),
+				})))
 
-			_, err := s.HandleNodeFromAuthPath(authID, types.UserID(nv.UserID().Get()), nil, util.RegisterMethodOIDC)
-			require.NoError(t, err)
-		}},
-		{"pre-auth key", func(t *testing.T, s *State, nv types.NodeView) {
-			t.Helper()
+				_, err := s.HandleNodeFromAuthPath(authID, types.UserID(nv.UserID().Get()), nil, util.RegisterMethodOIDC)
+				require.NoError(t, err)
+			},
+		},
+		{
+			"pre-auth key",
+			func(t *testing.T, s *State, nv types.NodeView) {
+				t.Helper()
 
-			uid := types.UserID(nv.UserID().Get())
-			pak, err := s.CreatePreAuthKey(&uid, false, false, nil, nil)
-			require.NoError(t, err)
+				uid := types.UserID(nv.UserID().Get())
+				pak, err := s.CreatePreAuthKey(&uid, false, false, nil, nil)
+				require.NoError(t, err)
 
-			_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey:  nv.NodeKey(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname()},
-			}, nv.MachineKey())
-			require.NoError(t, err)
-		}},
+				_, err = s.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  nv.NodeKey(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname()},
+					},
+					nv.MachineKey(),
+				)
+				require.NoError(t, err)
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dbPath, s, id := persistTestSetup(t)

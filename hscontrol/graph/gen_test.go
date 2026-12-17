@@ -387,7 +387,7 @@ const (
 	commitCellPanic                   // derived cell Cell panics, if it computes
 	// derived cell Cell reads Ahead cells past itself, if it computes
 	commitReadAhead
-	commitRefused                     // UpdateChecked, refused
+	commitRefused // UpdateChecked, refused
 )
 
 func (k commitKind) String() string {
@@ -1222,11 +1222,11 @@ func (p groupingPlan) same(eq eqKind) func(a, b int) bool {
 type groupStepKind uint8
 
 const (
-	stepNext    groupStepKind = iota // from the latest result
+	stepNext groupStepKind = iota // from the latest result
 	// not at all: the next step catches up over several edits
 	stepSkip
-	stepOlder                        // from the result Back before the latest: a branch
-	stepScratch                      // from nothing
+	stepOlder   // from the result Back before the latest: a branch
+	stepScratch // from nothing
 )
 
 type groupStep struct {

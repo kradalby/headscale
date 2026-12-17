@@ -949,9 +949,11 @@ func (p *sidePlan) sameRoutes(o *sidePlan) bool {
 		return false
 	}
 
-	return reflect.DeepEqual(p.grants, o.grants) && reflect.DeepEqual(p.selfPort, o.selfPort) &&
+	return reflect.DeepEqual(p.grants, o.grants) &&
+		reflect.DeepEqual(p.selfPort, o.selfPort) &&
 		reflect.DeepEqual(p.selfApp, o.selfApp) &&
-		slices.Equal(p.vias, o.vias) && p.hasVia == o.hasVia &&
+		slices.Equal(p.vias, o.vias) &&
+		p.hasVia == o.hasVia &&
 		reflect.DeepEqual(p.steer, o.steer) &&
 		slices.Equal(p.viaReads, o.viaReads) &&
 		reflect.DeepEqual(p.lit, o.lit) &&

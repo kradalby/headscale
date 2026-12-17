@@ -89,8 +89,12 @@ func TestRapidSuperScope(t *testing.T) {
 
 		// all:read grants exactly the read scopes.
 		if Grants([]Scope{AllRead}, want) != want.IsRead() {
-			rt.Fatalf("all:read grant of %q = %v, want IsRead = %v",
-				want, Grants([]Scope{AllRead}, want), want.IsRead())
+			rt.Fatalf(
+				"all:read grant of %q = %v, want IsRead = %v",
+				want,
+				Grants([]Scope{AllRead}, want),
+				want.IsRead(),
+			)
 		}
 	})
 }

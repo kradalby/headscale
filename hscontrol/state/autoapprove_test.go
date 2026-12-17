@@ -111,15 +111,31 @@ func TestAutoApproveSurvivesVanishedRow(t *testing.T) {
 
 	live, ok = s.GetNodeByID(survivor.ID())
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{routeB}, live.ApprovedRoutes().AsSlice(),
-		"the surviving node's approval must publish")
-	assert.Equal(t, []netip.Prefix{routeB}, live.AutoApprovedRoutes().AsSlice())
+	assert.Equal(
+		t,
+		[]netip.Prefix{routeB},
+		live.ApprovedRoutes().AsSlice(),
+		"the surviving node's approval must publish",
+	)
+	assert.Equal(
+		t,
+		[]netip.Prefix{routeB},
+		live.AutoApprovedRoutes().AsSlice(),
+	)
 
 	durable, err := s.db.GetNodeByID(survivor.ID())
 	require.NoError(t, err)
-	assert.Equal(t, []netip.Prefix{routeB}, []netip.Prefix(durable.ApprovedRoutes),
-		"the surviving node's approval must reach its row")
-	assert.Equal(t, []netip.Prefix{routeB}, []netip.Prefix(durable.AutoApprovedRoutes))
+	assert.Equal(
+		t,
+		[]netip.Prefix{routeB},
+		[]netip.Prefix(durable.ApprovedRoutes),
+		"the surviving node's approval must reach its row",
+	)
+	assert.Equal(
+		t,
+		[]netip.Prefix{routeB},
+		[]netip.Prefix(durable.AutoApprovedRoutes),
+	)
 
 	_, err = s.db.GetNodeByID(nodeID)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the deleted row must stay deleted")
@@ -179,8 +195,12 @@ func TestRouteApprovalWaitsForAnnouncement(t *testing.T) {
 	assert.Empty(t, approved(), "a report that keeps the routes approves nothing")
 
 	report("router-renamed", route, added)
-	assert.ElementsMatch(t, []netip.Prefix{route, added}, approved(),
-		"a new announcement runs approvers over every announced route")
+	assert.ElementsMatch(
+		t,
+		[]netip.Prefix{route, added},
+		approved(),
+		"a new announcement runs approvers over every announced route",
+	)
 }
 
 func TestAutoApproveKeepsCurrentManualRoutes(t *testing.T) {
@@ -368,7 +388,10 @@ func TestWithdrawnRouteKeepsOnlyAdminApprovals(t *testing.T) {
 		// approved after the withdrawal
 		want []netip.Prefix
 	}{
-		{name: "auto only", want: nil},
+		{
+			name: "auto only",
+			want: nil,
+		},
 		{
 			name: "admin overlap",
 			setup: func(t *testing.T, s *State, id types.NodeID) {

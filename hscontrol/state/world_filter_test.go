@@ -108,12 +108,17 @@ func TestWorldFilterCostFollowsChange(t *testing.T) {
 	router := worldNode(5, alice, "100.64.0.5")
 	router.Tags, router.UserID, router.User = []string{"tag:r"}, nil, nil
 
-	w, err := newWorld(types.Nodes{
-		worldNode(1, alice, "100.64.0.1"),
-		worldNode(2, alice, "100.64.0.2"),
-		worldNode(3, carol, "100.64.0.3"),
-		web, router,
-	}, users, []byte(filterCostPolicy), types.DNSView{})
+	w, err := newWorld(
+		types.Nodes{
+			worldNode(1, alice, "100.64.0.1"),
+			worldNode(2, alice, "100.64.0.2"),
+			worldNode(3, carol, "100.64.0.3"),
+			web, router,
+		},
+		users,
+		[]byte(filterCostPolicy),
+		types.DNSView{},
+	)
 	require.NoError(t, err)
 
 	start := w.snapshot()
@@ -129,79 +134,115 @@ func TestWorldFilterCostFollowsChange(t *testing.T) {
 		write func()
 		want  moves
 	}{
-		{"endpoint", func() {
-			w.UpdateNode(
-				1,
-				func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
-			)
-		}, moves{}},
+		{
+			"endpoint",
+			func() {
+				w.UpdateNode(
+					1,
+					func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
+				)
+			},
+			moves{},
+		},
 		{
 			"health",
 			func() { w.UpdateNode(5, func(n *types.Node) { n.Unhealthy = true }) },
 			moves{},
 		},
-		{"announce without approval", func() {
-			w.UpdateNode(
-				5,
-				func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}} },
-			)
-		}, moves{}},
+		{
+			"announce without approval",
+			func() {
+				w.UpdateNode(
+					5,
+					func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}} },
+				)
+			},
+			moves{},
+		},
 		{
 			"approve",
 			func() { w.UpdateNode(5, func(n *types.Node) { n.ApprovedRoutes = []netip.Prefix{route} }) },
 			moves{approvals: true, audited: true},
 		},
-		{"withdraw, still approved", func() {
-			w.UpdateNode(5, func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{} })
-		}, moves{audited: true}},
+		{
+			"withdraw, still approved",
+			func() {
+				w.UpdateNode(5, func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{} })
+			},
+			moves{audited: true},
+		},
 		// An exit route counts only announced as well.
-		{"approve exit routes", func() {
-			w.UpdateNode(5, func(n *types.Node) {
-				n.ApprovedRoutes = append(
-					n.ApprovedRoutes,
-					netip.MustParsePrefix("0.0.0.0/0"),
-					netip.MustParsePrefix("::/0"),
-				)
-			})
-		}, moves{}},
-		{"announce exit routes", func() {
-			w.UpdateNode(5, func(n *types.Node) {
-				n.Hostinfo = &tailcfg.Hostinfo{
-					RoutableIPs: []netip.Prefix{
+		{
+			"approve exit routes",
+			func() {
+				w.UpdateNode(5, func(n *types.Node) {
+					n.ApprovedRoutes = append(
+						n.ApprovedRoutes,
 						netip.MustParsePrefix("0.0.0.0/0"),
 						netip.MustParsePrefix("::/0"),
-					},
-				}
-			})
-		}, moves{audited: true}},
+					)
+				})
+			},
+			moves{},
+		},
+		{
+			"announce exit routes",
+			func() {
+				w.UpdateNode(5, func(n *types.Node) {
+					n.Hostinfo = &tailcfg.Hostinfo{
+						RoutableIPs: []netip.Prefix{
+							netip.MustParsePrefix("0.0.0.0/0"),
+							netip.MustParsePrefix("::/0"),
+						},
+					}
+				})
+			},
+			moves{audited: true},
+		},
 		{
 			"join",
 			func() { w.PutNode(*worldNode(6, carol, "100.64.0.6")) },
 			moves{postings: true, audited: true},
 		},
-		{"leave", func() { w.DeleteNode(6) }, moves{postings: true, audited: true}},
+		{
+			"leave",
+			func() { w.DeleteNode(6) },
+			moves{postings: true, audited: true},
+		},
 		{
 			"address",
 			func() { w.UpdateNode(2, func(n *types.Node) { n.IPv4 = new(netip.MustParseAddr("100.64.0.92")) }) },
 			moves{audited: true},
 		},
-		{"tag", func() {
-			w.UpdateNode(
-				3,
-				func(n *types.Node) { n.Tags, n.UserID, n.User = []string{"tag:db"}, nil, nil },
-			)
-		}, moves{postings: true, audited: true}},
-		{"display name", func() {
-			users[0].DisplayName = "Alice"
-			require.NoError(t, w.SetUsers(users))
-		}, moves{}},
-		{"port edit", func() {
-			_, err := w.SetPolicy(
-				[]byte(replaceOnce(filterCostPolicy, "tag:web:443", "tag:web:8443")),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, moves{templates: true, audited: true}},
+		{
+			"tag",
+			func() {
+				w.UpdateNode(
+					3,
+					func(n *types.Node) { n.Tags, n.UserID, n.User = []string{"tag:db"}, nil, nil },
+				)
+			},
+			moves{postings: true, audited: true},
+		},
+		{
+			"display name",
+			func() {
+				users[0].DisplayName = "Alice"
+				require.NoError(t, w.SetUsers(users))
+			},
+			moves{},
+		},
+		{
+			"port edit",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(replaceOnce(filterCostPolicy, "tag:web:443", "tag:web:8443")),
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			moves{templates: true, audited: true},
+		},
 	}
 
 	for _, step := range steps {
@@ -1069,7 +1110,15 @@ func TestWorldFilterShapes(t *testing.T) {
 				{"action": "accept", "src": ["*"], "dst": ["*:*"]},
 				{"action": "accept", "src": ["alice@"], "dst": ["tag:b:22"]}]}`,
 			nodes: types.Nodes{
-				shapeNode(1, alice, "100.64.0.1", "", nil, nil, nil),
+				shapeNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"",
+					nil,
+					nil,
+					nil,
+				),
 				shapeNode(
 					2,
 					nil,
@@ -1088,7 +1137,15 @@ func TestWorldFilterShapes(t *testing.T) {
 			policy: `{` + owners + `, "grants": [
 				{"src": ["alice@"], "dst": ["10.0.0.0/24"], "ip": ["*"], "via": ["tag:b"]}]}`,
 			nodes: types.Nodes{
-				shapeNode(1, alice, "100.64.0.1", "", nil, nil, nil),
+				shapeNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"",
+					nil,
+					nil,
+					nil,
+				),
 				shapeNode(
 					2,
 					nil,
@@ -1106,8 +1163,24 @@ func TestWorldFilterShapes(t *testing.T) {
 			name:   "wildcard-with-identity",
 			policy: `{` + owners + `, "acls": [{"action": "accept", "src": ["*", "alice@"], "dst": ["tag:a:22"]}]}`,
 			nodes: types.Nodes{
-				shapeNode(1, alice, "100.64.0.1", "", nil, nil, nil),
-				shapeNode(2, nil, "100.64.0.10", "", []string{"tag:a"}, nil, nil),
+				shapeNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"",
+					nil,
+					nil,
+					nil,
+				),
+				shapeNode(
+					2,
+					nil,
+					"100.64.0.10",
+					"",
+					[]string{"tag:a"},
+					nil,
+					nil,
+				),
 				shapeNode(
 					3,
 					nil,
@@ -1134,7 +1207,15 @@ func TestWorldFilterShapes(t *testing.T) {
 				{"src": ["*"], "dst": ["*"], "ip": ["*"]},
 				{"src": ["bob@"], "dst": ["tag:b"], "ip": ["tcp:22"]}]}`,
 			nodes: types.Nodes{
-				shapeNode(1, bob, "", "fd7a:115c:a1e0::2", nil, nil, nil),
+				shapeNode(
+					1,
+					bob,
+					"",
+					"fd7a:115c:a1e0::2",
+					nil,
+					nil,
+					nil,
+				),
 				shapeNode(
 					2,
 					nil,
@@ -1190,11 +1271,16 @@ func TestPolicyAuditLeavesServedFiltersAlone(t *testing.T) {
 	}
 	alice, carol := &users[0], &users[2]
 
-	w, err := newWorld(types.Nodes{
-		worldNode(1, alice, "100.64.0.1"),
-		worldNode(2, alice, "100.64.0.2"),
-		worldNode(3, carol, "100.64.0.3"),
-	}, users, []byte(filterCostPolicy), types.DNSView{})
+	w, err := newWorld(
+		types.Nodes{
+			worldNode(1, alice, "100.64.0.1"),
+			worldNode(2, alice, "100.64.0.2"),
+			worldNode(3, carol, "100.64.0.3"),
+		},
+		users,
+		[]byte(filterCostPolicy),
+		types.DNSView{},
+	)
 	require.NoError(t, err)
 
 	for _, id := range []types.NodeID{1, 2, 3} {
@@ -1364,18 +1450,33 @@ func TestServedAuditHoldsWideLocalNetsToAddresses(t *testing.T) {
 	connector := capWorldNode(3, nil, "100.64.0.11", "tag:web")
 	connector.Hostinfo.AppConnector.Set(true)
 
-	w, err := newWorldMode(types.Nodes{
-		router,
-		capWorldNode(2, &users[0], "100.64.0.1"),
-		connector,
-		capWorldNode(
-			4,
-			nil,
-			"100.64.0.12",
-			"tag:svc",
-		),
-		capWorldNode(5, nil, "100.64.0.13", "tag:web"),
-	}, users, []byte(pol), types.DNSView{}, pinSources(true))
+	w, err := newWorldMode(
+		types.Nodes{
+			router,
+			capWorldNode(
+				2,
+				&users[0],
+				"100.64.0.1",
+			),
+			connector,
+			capWorldNode(
+				4,
+				nil,
+				"100.64.0.12",
+				"tag:svc",
+			),
+			capWorldNode(
+				5,
+				nil,
+				"100.64.0.13",
+				"tag:web",
+			),
+		},
+		users,
+		[]byte(pol),
+		types.DNSView{},
+		pinSources(true),
+	)
 	require.NoError(t, err)
 
 	s := w.snapshot()
@@ -1387,7 +1488,10 @@ func TestServedAuditHoldsWideLocalNetsToAddresses(t *testing.T) {
 		require.ErrorIs(t, s.auditLocalNetsForm(id, sent), errServedForm, "node %d", id)
 
 		served, err := s.FilterForNode(id)
-		require.NoError(t, err)
+		require.NoError(
+			t,
+			err,
+		)
 		require.NoError(
 			t,
 			s.auditLocalNetsForm(id, served),
@@ -1608,11 +1712,17 @@ func TestWorldStampsFollowRetag(t *testing.T) {
 
 	users := []types.User{{ID: 1, Name: "alice"}}
 
-	w, err := newWorldMode(types.Nodes{
-		capWorldNode(1, nil, "100.64.0.10", "tag:web"),
-		capWorldNode(2, &users[0], "100.64.0.1"),
-		capWorldNode(3, nil, "100.64.0.3", "tag:dev"),
-	}, users, []byte(pol), types.DNSView{}, pinSources(true))
+	w, err := newWorldMode(
+		types.Nodes{
+			capWorldNode(1, nil, "100.64.0.10", "tag:web"),
+			capWorldNode(2, &users[0], "100.64.0.1"),
+			capWorldNode(3, nil, "100.64.0.3", "tag:dev"),
+		},
+		users,
+		[]byte(pol),
+		types.DNSView{},
+		pinSources(true),
+	)
 	require.NoError(t, err)
 
 	require.Equal(t, policyv2.Stamps{dev}, w.snapshot().Stamps(3))
@@ -1946,11 +2056,17 @@ func TestWorldNarrowRoutingFollowsEachFallback(t *testing.T) {
 						src = policy("", "")
 					}
 
-					w, err := newWorldMode(types.Nodes{
-						capWorldNode(receiver, nil, "100.64.0.10", "tag:web"),
-						capWorldNode(2, &users[0], "100.64.0.1"),
-						capWorldNode(5, &users[1], "100.64.0.5"),
-					}, users, []byte(src), types.DNSView{}, pinSources(capSources))
+					w, err := newWorldMode(
+						types.Nodes{
+							capWorldNode(receiver, nil, "100.64.0.10", "tag:web"),
+							capWorldNode(2, &users[0], "100.64.0.1"),
+							capWorldNode(5, &users[1], "100.64.0.5"),
+						},
+						users,
+						[]byte(src),
+						types.DNSView{},
+						pinSources(capSources),
+					)
 					require.NoError(t, err)
 
 					// Every node read, as its session would, so filters are

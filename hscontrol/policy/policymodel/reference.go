@@ -382,7 +382,8 @@ var (
 			),
 			netip.MustParsePrefix("100.64.0.0/10"),
 			netip.MustParsePrefix("169.254.0.0/16"),
-		))
+		),
+	)
 )
 
 // Ref is a policy read against a topology.

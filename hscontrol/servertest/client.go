@@ -21,8 +21,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"tailscale.com/control/controlclient"
-	// registers the c2n answer hook used by [WithC2NHandler]
-	_ "tailscale.com/feature/c2n"
+	_ "tailscale.com/feature/c2n" // registers the c2n answer hook used by [WithC2NHandler]
 	"tailscale.com/health"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsdial"

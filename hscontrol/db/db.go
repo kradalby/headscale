@@ -864,12 +864,15 @@ AND expiry IS NOT NULL;
 						return fmt.Errorf("adding ephemeral to nodes: %w", err)
 					}
 
-					err = tx.Exec(`
+					err = tx.Exec(
+						`
 UPDATE nodes SET ephemeral = true
 WHERE auth_key_id IN (
 SELECT id FROM credentials WHERE kind = ? AND ephemeral = true
 );
-						`, types.CredentialPreAuthKey).Error
+						`,
+						types.CredentialPreAuthKey,
+					).Error
 					if err != nil {
 						return fmt.Errorf("backfilling ephemeral on nodes: %w", err)
 					}

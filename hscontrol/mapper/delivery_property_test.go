@@ -2769,12 +2769,19 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 		protocol, err := proto.MarshalText()
 		require.NoError(t, err)
 
-		exact := fmt.Sprintf("%s:%d", protocol, port)
-		allow := fmt.Sprintf(`{
+		exact := fmt.Sprintf(
+			"%s:%d",
+			protocol,
+			port,
+		)
+		allow := fmt.Sprintf(
+			`{
 			"grants":[{"src":["u2@"],"dst":["u1@"],"ip":[%q]}],
 			"ssh":[{"action":"check","src":["u1@"],"dst":["autogroup:self"],"users":["alice"]}],
 			"autoApprovers":{"routes":{"10.28.0.0/24":["u2@"]}}
-		}`, exact)
+		}`,
+			exact,
+		)
 
 		const (
 			deny    = `{"grants":[]}`

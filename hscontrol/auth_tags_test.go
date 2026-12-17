@@ -601,8 +601,13 @@ func TestUntaggedPreAuthKeyPreservesKeyExpiry(t *testing.T) {
 	assert.False(t, node.IsTagged(), "Node should not be tagged")
 	assert.True(t, node.Expiry().Valid(), "User-owned node should have expiry set")
 	// Allow some tolerance for test execution time
-	assert.WithinDuration(t, clientRequestedExpiry, node.Expiry().Get(), 5*time.Second,
-		"User-owned node should have the client's requested expiry")
+	assert.WithinDuration(
+		t,
+		clientRequestedExpiry,
+		node.Expiry().Get(),
+		5*time.Second,
+		"User-owned node should have the client's requested expiry",
+	)
 }
 
 // TestTaggedNodeReauthPreservesDisabledExpiry tests that when a tagged node
@@ -638,8 +643,14 @@ func TestTaggedNodeReauthPreservesDisabledExpiry(t *testing.T) {
 
 	// Verify initial registration has expiry disabled
 	node, found := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(t, found)
-	require.True(t, node.IsTagged())
+	require.True(
+		t,
+		found,
+	)
+	require.True(
+		t,
+		node.IsTagged(),
+	)
 	require.True(
 		t,
 		node.KeyExpiryDisabled(),
@@ -668,9 +679,16 @@ func TestTaggedNodeReauthPreservesDisabledExpiry(t *testing.T) {
 	require.True(t, found)
 
 	// Critical assertion: Tagged node should preserve disabled expiry on re-auth
-	assert.True(t, nodeAfterReauth.IsTagged(), "Node should still be tagged")
-	assert.True(t, nodeAfterReauth.KeyExpiryDisabled(),
-		"Tagged node should keep key expiry off after re-auth")
+	assert.True(
+		t,
+		nodeAfterReauth.IsTagged(),
+		"Node should still be tagged",
+	)
+	assert.True(
+		t,
+		nodeAfterReauth.KeyExpiryDisabled(),
+		"Tagged node should keep key expiry off after re-auth",
+	)
 }
 
 // TestTaggedNodeRestartPreservesNilExpiry tests that a tagged node whose
@@ -736,12 +754,22 @@ func TestTaggedNodeRestartPreservesNilExpiry(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	require.True(t, restartResp.MachineAuthorized,
-		"restart should not require re-authorization")
-	require.False(t, restartResp.NodeKeyExpired,
-		"restart should not mark node key as expired")
-	require.Equal(t, types.TaggedDevices.View().TailscaleUser(), restartResp.User,
-		"response should identify node as tagged device")
+	require.True(
+		t,
+		restartResp.MachineAuthorized,
+		"restart should not require re-authorization",
+	)
+	require.False(
+		t,
+		restartResp.NodeKeyExpired,
+		"restart should not mark node key as expired",
+	)
+	require.Equal(
+		t,
+		types.TaggedDevices.View().TailscaleUser(),
+		restartResp.User,
+		"response should identify node as tagged device",
+	)
 
 	nodeAfterRestart, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
@@ -752,14 +780,22 @@ func TestTaggedNodeRestartPreservesNilExpiry(t *testing.T) {
 		nodeAfterRestart.IsExpired(),
 		"node should not be expired after restart",
 	)
-	assert.False(t, nodeAfterRestart.Expiry().Valid(),
-		"tagged node expiry must remain nil (not zero-time) after restart")
+	assert.False(
+		t,
+		nodeAfterRestart.Expiry().Valid(),
+		"tagged node expiry must remain nil (not zero-time) after restart",
+	)
 
 	var dbNode types.Node
-	require.NoError(t,
-		app.state.DB().DB.First(&dbNode, nodeAfterRestart.ID().Uint64()).Error)
-	assert.Nil(t, dbNode.Expiry,
-		"database expiry column must be NULL after restart, not a pointer to zero-time")
+	require.NoError(
+		t,
+		app.state.DB().DB.First(&dbNode, nodeAfterRestart.ID().Uint64()).Error,
+	)
+	assert.Nil(
+		t,
+		dbNode.Expiry,
+		"database expiry column must be NULL after restart, not a pointer to zero-time",
+	)
 }
 
 // TestUntaggedNodeRestartPreservesNilExpiry tests that an untagged node
@@ -795,10 +831,20 @@ func TestUntaggedNodeRestartPreservesNilExpiry(t *testing.T) {
 
 	node, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
-	require.False(t, node.IsTagged(), "node should be user-owned, not tagged")
-	require.False(t, node.Expiry().Valid(),
-		"untagged node with no default expiry should have nil expiry after registration")
-	require.False(t, node.IsExpired())
+	require.False(
+		t,
+		node.IsTagged(),
+		"node should be user-owned, not tagged",
+	)
+	require.False(
+		t,
+		node.Expiry().Valid(),
+		"untagged node with no default expiry should have nil expiry after registration",
+	)
+	require.False(
+		t,
+		node.IsExpired(),
+	)
 
 	restartReq := tailcfg.RegisterRequest{
 		Auth:    nil,
@@ -813,29 +859,47 @@ func TestUntaggedNodeRestartPreservesNilExpiry(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	require.True(t, restartResp.MachineAuthorized,
-		"restart should not require re-authorization")
-	require.False(t, restartResp.NodeKeyExpired,
-		"restart should not mark node key as expired")
+	require.True(
+		t,
+		restartResp.MachineAuthorized,
+		"restart should not require re-authorization",
+	)
+	require.False(
+		t,
+		restartResp.NodeKeyExpired,
+		"restart should not mark node key as expired",
+	)
 
 	nodeAfterRestart, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
 
-	assert.False(t, nodeAfterRestart.IsTagged(), "node should still be user-owned")
+	assert.False(
+		t,
+		nodeAfterRestart.IsTagged(),
+		"node should still be user-owned",
+	)
 	assert.False(
 		t,
 		nodeAfterRestart.IsExpired(),
 		"node should not be expired after restart",
 	)
-	assert.False(t, nodeAfterRestart.Expiry().Valid(),
-		"untagged node expiry must remain nil (not zero-time) after restart")
+	assert.False(
+		t,
+		nodeAfterRestart.Expiry().Valid(),
+		"untagged node expiry must remain nil (not zero-time) after restart",
+	)
 
 	var dbNode types.Node
-	require.NoError(t,
-		app.state.DB().DB.First(&dbNode, nodeAfterRestart.ID().Uint64()).Error)
-	assert.Nil(t, dbNode.Expiry,
+	require.NoError(
+		t,
+		app.state.DB().DB.First(&dbNode, nodeAfterRestart.ID().Uint64()).Error,
+	)
+	assert.Nil(
+		t,
+		dbNode.Expiry,
 		"database expiry column must be NULL after restart, not a pointer to zero-time "+
-			"(this is what `sqlite3 ... 'select expiry from nodes'` sees)")
+			"(this is what `sqlite3 ... 'select expiry from nodes'` sees)",
+	)
 }
 
 // TestExpiryDuringPersonalToTaggedConversion tests that when a personal node
@@ -878,7 +942,10 @@ func TestExpiryDuringPersonalToTaggedConversion(t *testing.T) {
 	require.NoError(t, app.state.SetAuthCacheEntry(registrationID1, regEntry1))
 
 	node, err := app.state.HandleNodeFromAuthPath(
-		registrationID1, types.UserID(user.ID), nil, "webauth",
+		registrationID1,
+		types.UserID(user.ID),
+		nil,
+		"webauth",
 	)
 	require.NoError(t, err)
 	require.False(t, node.IsTagged(), "Node should be user-owned initially")
@@ -900,14 +967,20 @@ func TestExpiryDuringPersonalToTaggedConversion(t *testing.T) {
 	require.NoError(t, app.state.SetAuthCacheEntry(registrationID2, regEntry2))
 
 	nodeAfter, err := app.state.HandleNodeFromAuthPath(
-		registrationID2, types.UserID(user.ID), nil, "webauth",
+		registrationID2,
+		types.UserID(user.ID),
+		nil,
+		"webauth",
 	)
 	require.NoError(t, err)
 	require.True(t, nodeAfter.IsTagged(), "Node should be tagged after conversion")
 
 	// CRITICAL ASSERTION: Tagged nodes should NOT have expiry
-	assert.True(t, nodeAfter.KeyExpiryDisabled(),
-		"Tagged node should have key expiry off")
+	assert.True(
+		t,
+		nodeAfter.KeyExpiryDisabled(),
+		"Tagged node should have key expiry off",
+	)
 }
 
 // TestExpiryDuringTaggedToPersonalConversion tests that when a tagged node
@@ -949,7 +1022,10 @@ func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 	require.NoError(t, app.state.SetAuthCacheEntry(registrationID1, regEntry1))
 
 	node, err := app.state.HandleNodeFromAuthPath(
-		registrationID1, types.UserID(user.ID), nil, "webauth",
+		registrationID1,
+		types.UserID(user.ID),
+		nil,
+		"webauth",
 	)
 	require.NoError(t, err)
 	require.True(t, node.IsTagged(), "Node should be tagged initially")
@@ -972,16 +1048,23 @@ func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 	require.NoError(t, app.state.SetAuthCacheEntry(registrationID2, regEntry2))
 
 	nodeAfter, err := app.state.HandleNodeFromAuthPath(
-		registrationID2, types.UserID(user.ID), nil, "webauth",
+		registrationID2,
+		types.UserID(user.ID),
+		nil,
+		"webauth",
 	)
 	require.NoError(t, err)
 	require.False(t, nodeAfter.IsTagged(), "Node should be user-owned after conversion")
 
 	// CRITICAL ASSERTION: User-owned nodes should have expiry from client
-	assert.True(t, nodeAfter.Expiry().Valid(),
-		"User-owned node should have expiry set")
-	assert.WithinDuration(t, clientExpiry, nodeAfter.Expiry().Get(), 5*time.Second,
-		"Expiry should match client request")
+	assert.True(t, nodeAfter.Expiry().Valid(), "User-owned node should have expiry set")
+	assert.WithinDuration(
+		t,
+		clientExpiry,
+		nodeAfter.Expiry().Get(),
+		5*time.Second,
+		"Expiry should match client request",
+	)
 }
 
 // TestReAuthWithDifferentMachineKey tests the edge case where a node attempts
@@ -1043,16 +1126,23 @@ func TestReAuthWithDifferentMachineKey(t *testing.T) {
 	// never reuse a NodeKey across machine keys, so no legitimate flow is
 	// affected.
 	_, err = app.handleRegisterWithAuthKey(regReq2, machineKey2.Public())
-	require.Error(t, err,
-		"a different machine claiming an existing NodeKey must be rejected")
+	require.Error(
+		t,
+		err,
+		"a different machine claiming an existing NodeKey must be rejected",
+	)
 
 	// The original node is unaffected: still present, tagged, same identity.
 	node2, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
 	assert.True(t, node2.IsTagged())
 	assert.ElementsMatch(t, tags, node2.Tags().AsSlice())
-	assert.Equal(t, node1.ID(), node2.ID(),
-		"original node must survive; the hijacking registration was rejected")
+	assert.Equal(
+		t,
+		node1.ID(),
+		node2.ID(),
+		"original node must survive; the hijacking registration was rejected",
+	)
 }
 
 // TestUntaggedAuthKeyZeroExpiryGetsDefault tests that when node.expiry is configured
@@ -1101,8 +1191,13 @@ func TestUntaggedAuthKeyZeroExpiryGetsDefault(t *testing.T) {
 	assert.False(t, node.IsExpired(), "node should not be expired yet")
 
 	expectedExpiry := time.Now().Add(nodeExpiry)
-	assert.WithinDuration(t, expectedExpiry, node.Expiry().Get(), 10*time.Second,
-		"node expiry should be ~180 days from now")
+	assert.WithinDuration(
+		t,
+		expectedExpiry,
+		node.Expiry().Get(),
+		10*time.Second,
+		"node expiry should be ~180 days from now",
+	)
 }
 
 // TestTaggedAuthKeyIgnoresNodeExpiry tests that tagged nodes still get nil
@@ -1140,9 +1235,15 @@ func TestTaggedAuthKeyIgnoresNodeExpiry(t *testing.T) {
 	node, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
 
-	assert.True(t, node.IsTagged())
-	assert.True(t, node.KeyExpiryDisabled(),
-		"tagged node should have key expiry off even with node.expiry configured")
+	assert.True(
+		t,
+		node.IsTagged(),
+	)
+	assert.True(
+		t,
+		node.KeyExpiryDisabled(),
+		"tagged node should have key expiry off even with node.expiry configured",
+	)
 }
 
 // TestNodeExpiryZeroDisablesDefault tests that setting node.expiry to 0
@@ -1186,8 +1287,11 @@ func TestNodeExpiryZeroDisablesDefault(t *testing.T) {
 	// With node.expiry=0 and zero client expiry, the node gets a zero expiry
 	// which [types.Node.IsExpired] treats as "never expires" — backwards compatible.
 	if node.Expiry().Valid() {
-		assert.True(t, node.Expiry().Get().IsZero(),
-			"with node.expiry=0 and zero client expiry, expiry should be zero time")
+		assert.True(
+			t,
+			node.Expiry().Get().IsZero(),
+			"with node.expiry=0 and zero client expiry, expiry should be zero time",
+		)
 	}
 }
 
@@ -1229,8 +1333,13 @@ func TestClientNonZeroExpiryTakesPrecedence(t *testing.T) {
 	require.True(t, found)
 
 	assert.True(t, node.Expiry().Valid(), "node should have expiry set")
-	assert.WithinDuration(t, clientExpiry, node.Expiry().Get(), 5*time.Second,
-		"client-requested expiry should take precedence over node.expiry default")
+	assert.WithinDuration(
+		t,
+		clientExpiry,
+		node.Expiry().Get(),
+		5*time.Second,
+		"client-requested expiry should take precedence over node.expiry default",
+	)
 }
 
 // TestReregistrationAppliesDefaultExpiry tests that when a node re-registers
@@ -1303,10 +1412,18 @@ func TestReregistrationAppliesDefaultExpiry(t *testing.T) {
 
 	// The expiry should be refreshed (new 90d from now), not the old one
 	expectedExpiry := time.Now().Add(nodeExpiry)
-	assert.WithinDuration(t, expectedExpiry, node2.Expiry().Get(), 10*time.Second,
-		"re-registration should refresh the default expiry")
-	assert.True(t, node2.Expiry().Get().After(firstExpiry),
-		"re-registration expiry should be later than initial registration expiry")
+	assert.WithinDuration(
+		t,
+		expectedExpiry,
+		node2.Expiry().Get(),
+		10*time.Second,
+		"re-registration should refresh the default expiry",
+	)
+	assert.True(
+		t,
+		node2.Expiry().Get().After(firstExpiry),
+		"re-registration expiry should be later than initial registration expiry",
+	)
 }
 
 // TestReregistrationZeroExpiryStaysNil tests that when a user-owned node
@@ -1352,8 +1469,11 @@ func TestReregistrationZeroExpiryStaysNil(t *testing.T) {
 
 	node, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
-	assert.False(t, node.Expiry().Valid(),
-		"initial registration with zero expiry and no default should leave expiry nil")
+	assert.False(
+		t,
+		node.Expiry().Valid(),
+		"initial registration with zero expiry and no default should leave expiry nil",
+	)
 
 	// Re-register with a new node key but same machine key + user
 	nodeKey2 := key.NewNode()
@@ -1486,17 +1606,26 @@ func TestIssue3371_TaggedNodeLogoutReloginSingleUseKey(t *testing.T) {
 	require.NotNil(t, reloginResp)
 
 	// The whole point: the node comes back online, not stuck expired.
-	assert.False(t, reloginResp.NodeKeyExpired,
-		"issue #3371: relogin response must not report the node key as expired")
+	assert.False(
+		t,
+		reloginResp.NodeKeyExpired,
+		"issue #3371: relogin response must not report the node key as expired",
+	)
 	assert.True(t, reloginResp.MachineAuthorized)
 
 	relogged, found := app.state.GetNodeByNodeKey(nodeKey2.Public())
 	require.True(t, found)
 	assert.True(t, relogged.IsTagged(), "node stays tagged after relogin")
-	assert.False(t, relogged.IsExpired(),
-		"issue #3371: tagged node must be online (not expired) after relogin")
-	assert.False(t, relogged.Expiry().Valid(),
-		"issue #3371: tagged node must have key-expiry disabled after relogin")
+	assert.False(
+		t,
+		relogged.IsExpired(),
+		"issue #3371: tagged node must be online (not expired) after relogin",
+	)
+	assert.False(
+		t,
+		relogged.Expiry().Valid(),
+		"issue #3371: tagged node must have key-expiry disabled after relogin",
+	)
 	assert.Equal(t, node.ID(), relogged.ID(), "must re-use the same node, not duplicate")
 	assert.Equal(t, 1, app.state.ListNodes().Len(), "machine maps to exactly one node")
 }
@@ -1558,8 +1687,11 @@ func TestIssue3371_TaggedNodeLogoutReloginReusableKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, reloginResp)
 
-	assert.False(t, reloginResp.NodeKeyExpired,
-		"issue #3371: reusable-key relogin must not report node key expired")
+	assert.False(
+		t,
+		reloginResp.NodeKeyExpired,
+		"issue #3371: reusable-key relogin must not report node key expired",
+	)
 
 	relogged, found := app.state.GetNodeByNodeKey(nodeKey2.Public())
 	require.True(t, found)
@@ -1612,8 +1744,10 @@ func TestTaggedNodeLogoutExpiresIt(t *testing.T) {
 	assert.True(t, nodeAfterLogout.IsExpired(), "logout expires a tagged node")
 
 	var dbNode types.Node
-	require.NoError(t,
-		app.state.DB().DB.First(&dbNode, nodeAfterLogout.ID().Uint64()).Error)
+	require.NoError(
+		t,
+		app.state.DB().DB.First(&dbNode, nodeAfterLogout.ID().Uint64()).Error,
+	)
 	require.NotNil(t, dbNode.Expiry)
 	assert.True(t, dbNode.IsExpired(), "the logout expiry is stored")
 }
@@ -1629,18 +1763,26 @@ func TestClientBringsExpiryForward(t *testing.T) {
 	machineKey := key.NewMachine()
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "set-expire"},
-	}, machineKey.Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "set-expire"},
+		},
+		machineKey.Public(),
+	)
 	require.NoError(t, err)
 
 	soon := time.Now().Add(time.Hour).Truncate(time.Second)
-	resp, err := app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		NodeKey: nodeKey.Public(),
-		Expiry:  soon,
-	}, machineKey.Public())
+	resp, err := app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			NodeKey: nodeKey.Public(),
+			Expiry:  soon,
+		},
+		machineKey.Public(),
+	)
 	require.NoError(t, err)
 	assert.False(t, resp.NodeKeyExpired)
 
@@ -1649,10 +1791,14 @@ func TestClientBringsExpiryForward(t *testing.T) {
 	require.True(t, node.Expiry().Valid(), "the earlier expiry turns expiry on")
 	assert.True(t, soon.Equal(node.Expiry().Get()))
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		NodeKey: nodeKey.Public(),
-		Expiry:  soon.Add(time.Hour),
-	}, machineKey.Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			NodeKey: nodeKey.Public(),
+			Expiry:  soon.Add(time.Hour),
+		},
+		machineKey.Public(),
+	)
 	require.ErrorContains(t, err, "extending key is not allowed")
 }
 
@@ -1699,10 +1845,16 @@ func TestIssue3371_UserOwnedNodeLogoutStillExpires(t *testing.T) {
 
 	nodeAfterLogout, found := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, found)
-	assert.True(t, nodeAfterLogout.IsExpired(),
-		"user-owned node must still be expired by logout (fix must not regress this)")
-	assert.True(t, logoutResp.NodeKeyExpired,
-		"logout response for a user-owned node must report the key expired")
+	assert.True(
+		t,
+		nodeAfterLogout.IsExpired(),
+		"user-owned node must still be expired by logout (fix must not regress this)",
+	)
+	assert.True(
+		t,
+		logoutResp.NodeKeyExpired,
+		"logout response for a user-owned node must report the key expired",
+	)
 }
 
 // TestIssue3371_TaggedNodeFutureExpirySurvivesRelogin is the discriminator
@@ -1767,8 +1919,13 @@ func TestIssue3371_TaggedNodeFutureExpirySurvivesRelogin(t *testing.T) {
 		after.Expiry().Valid(),
 		"deliberate future expiry must survive re-registration (not cleared by #3371 fix)",
 	)
-	assert.WithinDuration(t, future, after.Expiry().Get(), 5*time.Second,
-		"the surviving expiry must be the admin-set future value, unchanged")
+	assert.WithinDuration(
+		t,
+		future,
+		after.Expiry().Get(),
+		5*time.Second,
+		"the surviving expiry must be the admin-set future value, unchanged",
+	)
 }
 
 // TestIssue3371_EphemeralTaggedNodeLogoutDeletes is a regression guard for the
@@ -1815,7 +1972,10 @@ func TestIssue3371_EphemeralTaggedNodeLogoutDeletes(t *testing.T) {
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, stillThere := app.state.GetNodeByNodeKey(nodeKey.Public())
-		assert.False(c, stillThere,
-			"ephemeral tagged node must be deleted on logout, not expired")
+		assert.False(
+			c,
+			stillThere,
+			"ephemeral tagged node must be deleted on logout, not expired",
+		)
 	}, 2*time.Second, 50*time.Millisecond, "waiting for ephemeral node deletion")
 }

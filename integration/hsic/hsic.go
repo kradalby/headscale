@@ -225,11 +225,13 @@ func WithHostname(hostname string) Option {
 // WithFileInContainer adds a file to the container at the given path.
 func WithFileInContainer(path string, contents []byte) Option {
 	return func(hsic *HeadscaleInContainer) {
-		hsic.filesInContainer = append(hsic.filesInContainer,
+		hsic.filesInContainer = append(
+			hsic.filesInContainer,
 			fileInContainer{
 				path:     path,
 				contents: contents,
-			})
+			},
+		)
 	}
 }
 
@@ -285,11 +287,13 @@ func WithDERPConfig(derpMap tailcfg.DERPMap) Option {
 		}
 
 		hsic.env["HEADSCALE_DERP_PATHS"] = "/etc/headscale/derp.yml"
-		hsic.filesInContainer = append(hsic.filesInContainer,
+		hsic.filesInContainer = append(
+			hsic.filesInContainer,
 			fileInContainer{
 				path:     "/etc/headscale/derp.yml",
 				contents: contents,
-			})
+			},
+		)
 
 		// Disable global DERP server and embedded DERP server
 		hsic.env["HEADSCALE_DERP_URLS"] = "[]"
@@ -339,8 +343,10 @@ func (hsic *HeadscaleInContainer) buildEntrypoint() []string {
 
 	// If CA certs are configured, wait for them to be written
 	if len(hsic.caCerts) > 0 {
-		commands = append(commands,
-			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot))
+		commands = append(
+			commands,
+			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot),
+		)
 	}
 
 	// Update CA certificates

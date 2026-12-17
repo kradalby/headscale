@@ -149,8 +149,13 @@ func derpServerScenario(
 			}
 
 			for _, health := range status.Health {
-				assert.NotContains(ct, health, "could not connect to any relay server",
-					"Client %s should be connected to DERP relay", client.Hostname())
+				assert.NotContains(
+					ct,
+					health,
+					"could not connect to any relay server",
+					"Client %s should be connected to DERP relay",
+					client.Hostname(),
+				)
 				assert.NotContains(
 					ct,
 					health,

@@ -45,7 +45,11 @@ func TestAPIV1AuthMiddleware(t *testing.T) {
 		authHeader string
 		wantStatus int
 	}{
-		{name: "missing bearer", authHeader: "", wantStatus: http.StatusUnauthorized},
+		{
+			name:       "missing bearer",
+			authHeader: "",
+			wantStatus: http.StatusUnauthorized,
+		},
 		{
 			name:       "no bearer prefix",
 			authHeader: "tskey-invalid",
@@ -56,13 +60,20 @@ func TestAPIV1AuthMiddleware(t *testing.T) {
 			authHeader: "Bearer tskey-invalid",
 			wantStatus: http.StatusUnauthorized,
 		},
-		{name: "valid api key", authHeader: "Bearer " + valid, wantStatus: http.StatusOK},
+		{
+			name:       "valid api key",
+			authHeader: "Bearer " + valid,
+			wantStatus: http.StatusOK,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(
-				context.Background(), http.MethodGet, "/api/v1/node", nil,
+				context.Background(),
+				http.MethodGet,
+				"/api/v1/node",
+				nil,
 			)
 			if tt.authHeader != "" {
 				req.Header.Set("Authorization", tt.authHeader)
@@ -141,7 +152,10 @@ func TestAPIV1DocsArePublic(t *testing.T) {
 		t.Run(tt.path, func(t *testing.T) {
 			// No Authorization header: these must be public.
 			req := httptest.NewRequestWithContext(
-				context.Background(), http.MethodGet, tt.path, nil,
+				context.Background(),
+				http.MethodGet,
+				tt.path,
+				nil,
 			)
 
 			rec := httptest.NewRecorder()
@@ -169,7 +183,10 @@ func TestAPIV1Unauthorized401(t *testing.T) {
 	handler := app.HTTPHandler()
 
 	req := httptest.NewRequestWithContext(
-		context.Background(), http.MethodGet, "/api/v1/node", nil,
+		context.Background(),
+		http.MethodGet,
+		"/api/v1/node",
+		nil,
 	)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -466,7 +483,12 @@ func TestAPIV1QueryAsGateway(t *testing.T) {
 			http.StatusBadRequest,
 		},
 		// A string parses from "", so the gateway took it as given.
-		{"list users name empty", http.MethodGet, "/api/v1/user?name=", http.StatusOK},
+		{
+			"list users name empty",
+			http.MethodGet,
+			"/api/v1/user?name=",
+			http.StatusOK,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1627,14 +1649,24 @@ func TestAPIV1BodyMediaType(t *testing.T) {
 			http.StatusOK,
 			"Editor",
 		},
-		{"", `{"name":"ed","display_name":"Editor"}`, http.StatusOK, "Editor"},
+		{
+			"",
+			`{"name":"ed","display_name":"Editor"}`,
+			http.StatusOK,
+			"Editor",
+		},
 		{
 			"application/vnd.example+json",
 			`{"name":"ed","displayName":"A","display_name":"B"}`,
 			http.StatusBadRequest,
 			"",
 		},
-		{"application/vnd.example+json", `{"name":"ed"]`, http.StatusBadRequest, ""},
+		{
+			"application/vnd.example+json",
+			`{"name":"ed"]`,
+			http.StatusBadRequest,
+			"",
+		},
 		{
 			"text/plain",
 			`{"name":"ed","display_name":"Editor"}`,

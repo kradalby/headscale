@@ -215,7 +215,9 @@ func TestGrantsCompatPeerCapMap(t *testing.T) {
 			nodes := buildGrantsNodesFromCapture(users, tf)
 
 			pm, err := NewPolicyManager(
-				convertPolicyUserEmails(tf.Input.FullPolicy), users, nodes.ViewSlice(),
+				convertPolicyUserEmails(tf.Input.FullPolicy),
+				users,
+				nodes.ViewSlice(),
 			)
 			require.NoError(t, err, "%s: failed to create policy manager", tf.TestID)
 
@@ -285,8 +287,7 @@ func testGrantSuccess(
 	for nodeName, capture := range tf.Captures {
 		t.Run(nodeName, func(t *testing.T) {
 			node := findGrantsNode(nodes, nodeName)
-			require.NotNilf(t, node,
-				"golden node %s not found in test setup", nodeName)
+			require.NotNilf(t, node, "golden node %s not found in test setup", nodeName)
 
 			wantRules := capture.PacketFilterRules
 

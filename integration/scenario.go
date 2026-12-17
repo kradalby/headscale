@@ -1183,8 +1183,14 @@ func (j *debugJar) Dump(w io.Writer) {
 
 			for _, c := range byName {
 				fmt.Fprintf(
-					w, "    %s=%s; Expires=%v; Secure=%v; HttpOnly=%v; SameSite=%v\n",
-					c.Name, c.Value, c.Expires, c.Secure, c.HttpOnly, c.SameSite,
+					w,
+					"    %s=%s; Expires=%v; Secure=%v; HttpOnly=%v; SameSite=%v\n",
+					c.Name,
+					c.Value,
+					c.Expires,
+					c.Secure,
+					c.HttpOnly,
+					c.SameSite,
 				)
 			}
 		}
@@ -1572,12 +1578,20 @@ func (t LoggingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	// The URL and a cookie's path can hold the auth ID. The source check
 	// cannot follow what net/http hands a RoundTripper, so this masks it all.
 	//nolint:gosec // G706: integration-only log of trusted scenario state
-	log.Print(dockertestutil.Redact(fmt.Sprintf(`
+	log.Print(dockertestutil.Redact(fmt.Sprintf(
+		`
 ---
 %s - method: %s | url: %s
 %s - status: %d | cookies: %+v
 ---
-`, t.Hostname, req.Method, req.URL.String(), t.Hostname, resp.StatusCode, resp.Cookies())))
+`,
+		t.Hostname,
+		req.Method,
+		req.URL.String(),
+		t.Hostname,
+		resp.StatusCode,
+		resp.Cookies(),
+	)))
 
 	return resp, nil
 }

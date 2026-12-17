@@ -394,14 +394,17 @@ func TestRegistrationHoldsThePolicy(t *testing.T) {
 			pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 			require.NoError(t, err)
 
-			_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey: key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{
-					Hostname:    "key-node",
-					RequestTags: []string{"tag:ci"},
+			_, err = s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey: key.NewNode().Public(),
+					Hostinfo: &tailcfg.Hostinfo{
+						Hostname:    "key-node",
+						RequestTags: []string{"tag:ci"},
+					},
 				},
-			}, key.NewMachine().Public())
+				key.NewMachine().Public(),
+			)
 
 			return err
 		},
@@ -692,7 +695,11 @@ func TestPolicyStoreFailsChangesNothing(t *testing.T) {
 		require.NotErrorIs(t, err, ErrInvalidPolicy)
 		undo()
 
-		require.Equal(t, PolicyDocument{Mode: types.PolicyModeDB}, s.Policy())
+		require.Equal(
+			t,
+			PolicyDocument{Mode: types.PolicyModeDB},
+			s.Policy(),
+		)
 		require.Equal(
 			t,
 			filterOf(t, s, nil),
@@ -724,7 +731,11 @@ func TestPolicyStoreFailsChangesNothing(t *testing.T) {
 		require.ErrorContains(t, err, "storing policy")
 		undo()
 
-		require.Equal(t, before, s.Policy())
+		require.Equal(
+			t,
+			before,
+			s.Policy(),
+		)
 		require.Equal(
 			t,
 			filterOf(t, s, []byte(policyOwner)),
@@ -1476,17 +1487,20 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 				require.Equal(t, filterOf(t, s, nil), mustFilter(s))
 			},
 		},
-		{"not stored, then a reload of the row", func(t *testing.T, s *State) {
-			t.Helper()
+		{
+			"not stored, then a reload of the row",
+			func(t *testing.T, s *State) {
+				t.Helper()
 
-			_, _, err := s.UpdatePolicy([]byte(policyOwner))
-			require.NoError(t, err)
-			unreadable(t, s)
+				_, _, err := s.UpdatePolicy([]byte(policyOwner))
+				require.NoError(t, err)
+				unreadable(t, s)
 
-			_, err = s.ReloadPolicy()
-			require.NoError(t, err)
-			require.False(t, s.PolicyNotStored())
-		}},
+				_, err = s.ReloadPolicy()
+				require.NoError(t, err)
+				require.False(t, s.PolicyNotStored())
+			},
+		},
 		{
 			"not stored, then a failed store whose row is the policy in force",
 			func(t *testing.T, s *State) {
@@ -1626,7 +1640,10 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 
 				s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
 					_, err := s.db.SetPolicyContext(ctx, data)
-					require.NoError(t, err)
+					require.NoError(
+						t,
+						err,
+					)
 					require.NoError(
 						t,
 						s.db.DB.Exec(
@@ -1659,29 +1676,35 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 				require.False(t, s.PolicyNotStored())
 			},
 		},
-		{"a reload of no row while a policy is in force", func(t *testing.T, s *State) {
-			t.Helper()
+		{
+			"a reload of no row while a policy is in force",
+			func(t *testing.T, s *State) {
+				t.Helper()
 
-			_, _, err := s.UpdatePolicy([]byte(policyOwner))
-			require.NoError(t, err)
-			require.NoError(t, s.db.DB.Exec("DELETE FROM policies").Error)
+				_, _, err := s.UpdatePolicy([]byte(policyOwner))
+				require.NoError(t, err)
+				require.NoError(t, s.db.DB.Exec("DELETE FROM policies").Error)
 
-			_, err = s.ReloadPolicy()
-			require.NoError(t, err)
-			require.True(t, s.PolicyNotStored(), "a restart would install none")
-			require.JSONEq(t, policyOwner, s.Policy().Data)
+				_, err = s.ReloadPolicy()
+				require.NoError(t, err)
+				require.True(t, s.PolicyNotStored(), "a restart would install none")
+				require.JSONEq(t, policyOwner, s.Policy().Data)
 
-			_, _, err = s.UpdatePolicy([]byte(policyOwner))
-			require.NoError(t, err)
-			require.False(t, s.PolicyNotStored())
-		}},
+				_, _, err = s.UpdatePolicy([]byte(policyOwner))
+				require.NoError(t, err)
+				require.False(t, s.PolicyNotStored())
+			},
+		},
 		{
 			"the graph supplies users while database user queries fail",
 			func(t *testing.T, s *State) {
 				t.Helper()
 
 				_, _, err := s.UpdatePolicy([]byte(policyOwner))
-				require.NoError(t, err)
+				require.NoError(
+					t,
+					err,
+				)
 				require.NoError(
 					t,
 					s.db.DB.Callback().
@@ -1707,7 +1730,10 @@ func TestPolicyWarningsEndWithWhatTheyWarnOf(t *testing.T) {
 				t.Helper()
 
 				_, _, err := s.UpdatePolicy([]byte(policyOwner))
-				require.NoError(t, err)
+				require.NoError(
+					t,
+					err,
+				)
 				require.NoError(
 					t,
 					s.db.DB.Exec("ALTER TABLE policies RENAME TO policies_gone").Error,
@@ -1868,7 +1894,10 @@ func TestStoredPolicyHasADeadline(t *testing.T) {
 
 		// Another writer holds the table against readers too.
 		hold := s.db.DB.Begin()
-		require.NoError(t, hold.Error)
+		require.NoError(
+			t,
+			hold.Error,
+		)
 		require.NoError(
 			t,
 			hold.Exec("LOCK TABLE policies IN ACCESS EXCLUSIVE MODE").Error,
@@ -1969,7 +1998,11 @@ func TestPolicyPutBackRebuildsPeers(t *testing.T) {
 		s.ListPeers(node.ID).Len(),
 		"a peer of the open policy, which is not in force",
 	)
-	require.Equal(t, 0, s.ListPeers(ownerNode).Len())
+	require.Equal(
+		t,
+		0,
+		s.ListPeers(ownerNode).Len(),
+	)
 }
 
 // TestPolicyTextTheSameEveryWay: a reload, the watch and a write of API v0
@@ -1985,14 +2018,24 @@ func TestPolicyTextTheSameEveryWay(t *testing.T) {
 		// stops is what start-up fails with, "" when it starts.
 		stops string
 	}{
-		{"empty", "", policyv2.ErrPolicyEmpty, ""},
+		{
+			"empty",
+			"",
+			policyv2.ErrPolicyEmpty,
+			"",
+		},
 		{
 			"white space",
 			" \n\t\n",
 			policyv2.ErrPolicyEmpty,
 			`policy is empty, use "{}" to allow all`,
 		},
-		{"null", "null", policyv2.ErrPolicyNotObject, ""},
+		{
+			"null",
+			"null",
+			policyv2.ErrPolicyNotObject,
+			"",
+		},
 		{
 			"list",
 			"[]",
@@ -2227,11 +2270,14 @@ func TestPolicyWriteWaitsForLogins(t *testing.T) {
 			pak, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
 			require.NoError(t, err)
 
-			_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey:  key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: name},
-			}, key.NewMachine().Public())
+			_, err = s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey:  key.NewNode().Public(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: name},
+				},
+				key.NewMachine().Public(),
+			)
 
 			return err
 		},
@@ -2425,119 +2471,176 @@ func TestPolicyWarningsWalk(t *testing.T) {
 			name string
 			do   func()
 		}{
-			{"write A", func() {
-				_, _, err := s.UpdatePolicy([]byte(textA))
-				require.NoError(t, err)
-
-				kept, refused, inForce, unknown = []byte(textA), nil, []byte(textA), false
-			}},
-			{"write B, which lands despite an error", func() {
-				s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
-					_, err := s.db.SetPolicyContext(ctx, textB)
+			{
+				"write A",
+				func() {
+					_, _, err := s.UpdatePolicy([]byte(textA))
 					require.NoError(t, err)
 
-					return nil, errStoreRefused
-				}
-				_, _, err := s.UpdatePolicy([]byte(textB))
-				s.storePolicy = s.db.SetPolicyContext
+					kept, refused, inForce, unknown = []byte(
+						textA,
+					), nil, []byte(
+						textA,
+					), false
+				},
+			},
+			{
+				"write B, which lands despite an error",
+				func() {
+					s.storePolicy = func(ctx context.Context, data string) (*types.Policy, error) {
+						_, err := s.db.SetPolicyContext(ctx, textB)
+						require.NoError(t, err)
 
-				require.NoError(t, err)
+						return nil, errStoreRefused
+					}
+					_, _, err := s.UpdatePolicy([]byte(textB))
+					s.storePolicy = s.db.SetPolicyContext
 
-				kept, refused, inForce, unknown = []byte(textB), nil, []byte(textB), false
-			}},
-			{"a write that fails, the row read back", func() {
-				failing(func(context.Context, string) {})
-				readBack(row())
-			}},
-			{"a write that fails, A found in its place", func() {
-				failing(func(ctx context.Context, _ string) {
-					_, err := s.db.SetPolicyContext(ctx, textA)
 					require.NoError(t, err)
-				})
-				readBack([]byte(textA))
-			}},
-			{"a write that fails, B found in its place", func() {
-				failing(func(ctx context.Context, _ string) {
-					_, err := s.db.SetPolicyContext(ctx, textB)
-					require.NoError(t, err)
-				})
-				readBack([]byte(textB))
-			}},
-			{"a write that lands, its answer and the read-back lost", func() {
-				failing(func(ctx context.Context, data string) {
-					_, err := s.db.SetPolicyContext(ctx, data)
-					require.NoError(t, err)
+
+					kept, refused, inForce, unknown = []byte(
+						textB,
+					), nil, []byte(
+						textB,
+					), false
+				},
+			},
+			{
+				"a write that fails, the row read back",
+				func() {
+					failing(func(context.Context, string) {})
+					readBack(row())
+				},
+			},
+			{
+				"a write that fails, A found in its place",
+				func() {
+					failing(func(ctx context.Context, _ string) {
+						_, err := s.db.SetPolicyContext(ctx, textA)
+						require.NoError(t, err)
+					})
+					readBack([]byte(textA))
+				},
+			},
+			{
+				"a write that fails, B found in its place",
+				func() {
+					failing(func(ctx context.Context, _ string) {
+						_, err := s.db.SetPolicyContext(ctx, textB)
+						require.NoError(t, err)
+					})
+					readBack([]byte(textB))
+				},
+			},
+			{
+				"a write that lands, its answer and the read-back lost",
+				func() {
+					failing(func(ctx context.Context, data string) {
+						_, err := s.db.SetPolicyContext(ctx, data)
+						require.NoError(
+							t,
+							err,
+						)
+						require.NoError(
+							t,
+							s.db.DB.Exec(
+								"ALTER TABLE policies RENAME TO policies_gone",
+							).Error,
+						)
+					})
 					require.NoError(
 						t,
 						s.db.DB.Exec(
-							"ALTER TABLE policies RENAME TO policies_gone",
+							"ALTER TABLE policies_gone RENAME TO policies",
 						).Error,
 					)
-				})
-				require.NoError(
-					t,
-					s.db.DB.Exec("ALTER TABLE policies_gone RENAME TO policies").Error,
-				)
 
-				unknown = true
-			}},
-			{"a write that fails, the row unreadable", func() {
-				failing(func(context.Context, string) {
+					unknown = true
+				},
+			},
+			{
+				"a write that fails, the row unreadable",
+				func() {
+					failing(func(context.Context, string) {
+						require.NoError(
+							t,
+							s.db.DB.Exec(
+								"ALTER TABLE policies RENAME TO policies_gone",
+							).Error,
+						)
+					})
 					require.NoError(
 						t,
 						s.db.DB.Exec(
-							"ALTER TABLE policies RENAME TO policies_gone",
+							"ALTER TABLE policies_gone RENAME TO policies",
 						).Error,
 					)
-				})
-				require.NoError(
-					t,
-					s.db.DB.Exec("ALTER TABLE policies_gone RENAME TO policies").Error,
-				)
 
-				unknown = true
-			}},
-			{"X stored from outside", func() {
-				_, err := s.db.SetPolicy(textX)
-				require.NoError(t, err)
-			}},
-			{"X stored from outside and reloaded", func() {
-				_, err := s.db.SetPolicy(textX)
-				require.NoError(t, err)
-				_, err = s.ReloadPolicy()
-				require.ErrorIs(t, err, ErrInvalidPolicy)
-
-				kept, refused, unknown = []byte(textX), []byte(textX), false
-			}},
-			{"B stored from outside", func() {
-				_, err := s.db.SetPolicy(textB)
-				require.NoError(t, err)
-			}},
-			{"A stored from outside", func() {
-				_, err := s.db.SetPolicy(textA)
-				require.NoError(t, err)
-			}},
-			{"the row removed from outside", func() {
-				require.NoError(t, s.db.DB.Exec("DELETE FROM policies").Error)
-			}},
-			{"a reload", func() {
-				_, _ = s.ReloadPolicy()
-
-				reloaded(row())
-			}},
-			{"a reload whose users cannot be read", func() {
-				usersFail = true
-				_, err := s.ReloadPolicy()
-				usersFail = false
-
-				if w := row(); string(w) == textX {
+					unknown = true
+				},
+			},
+			{
+				"X stored from outside",
+				func() {
+					_, err := s.db.SetPolicy(textX)
+					require.NoError(t, err)
+				},
+			},
+			{
+				"X stored from outside and reloaded",
+				func() {
+					_, err := s.db.SetPolicy(textX)
+					require.NoError(t, err)
+					_, err = s.ReloadPolicy()
 					require.ErrorIs(t, err, ErrInvalidPolicy)
-				} else {
-					require.NoError(t, err)
-				}
 
-				reloaded(row())
-			}},
+					kept, refused, unknown = []byte(textX), []byte(textX), false
+				},
+			},
+			{
+				"B stored from outside",
+				func() {
+					_, err := s.db.SetPolicy(textB)
+					require.NoError(t, err)
+				},
+			},
+			{
+				"A stored from outside",
+				func() {
+					_, err := s.db.SetPolicy(textA)
+					require.NoError(t, err)
+				},
+			},
+			{
+				"the row removed from outside",
+				func() {
+					require.NoError(t, s.db.DB.Exec("DELETE FROM policies").Error)
+				},
+			},
+			{
+				"a reload",
+				func() {
+					_, _ = s.ReloadPolicy()
+
+					reloaded(row())
+				},
+			},
+			{
+				"a reload whose users cannot be read",
+				func() {
+					usersFail = true
+					_, err := s.ReloadPolicy()
+					usersFail = false
+
+					if w := row(); string(w) == textX {
+						require.ErrorIs(t, err, ErrInvalidPolicy)
+					} else {
+						require.NoError(t, err)
+					}
+
+					reloaded(row())
+				},
+			},
 		}
 
 		// A de Bruijn sequence of order 3: every three events in a row, from

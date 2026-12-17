@@ -235,9 +235,7 @@ func WithBuildTag(tag string) Option {
 			panic(errInvalidClientConfig)
 		}
 
-		tsic.buildConfig.tags = append(
-			tsic.buildConfig.tags, tag,
-		)
+		tsic.buildConfig.tags = append(tsic.buildConfig.tags, tag)
 	}
 }
 
@@ -302,8 +300,10 @@ func (t *TailscaleInContainer) buildEntrypoint() []string {
 	// If CA certs are configured, wait for them to be written by the Go code
 	// (certs are written after container start via [TailscaleInContainer.WriteFile])
 	if len(t.caCerts) > 0 {
-		commands = append(commands,
-			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot))
+		commands = append(
+			commands,
+			fmt.Sprintf("while [ ! -f %s/user-0.crt ]; do sleep 0.1; done", caCertRoot),
+		)
 	}
 
 	// Install packages if requested (requires internet access)
@@ -325,8 +325,10 @@ func (t *TailscaleInContainer) buildEntrypoint() []string {
 	// Start webserver in background if requested
 	// Use subshell to avoid & interfering with command joining
 	if t.withWebserverPort > 0 {
-		commands = append(commands,
-			fmt.Sprintf("(python3 -m http.server --bind :: %d &)", t.withWebserverPort))
+		commands = append(
+			commands,
+			fmt.Sprintf("(python3 -m http.server --bind :: %d &)", t.withWebserverPort),
+		)
 	}
 
 	// Start tailscaled (must be last as it's the foreground process)
@@ -417,8 +419,10 @@ func New(
 		}
 	}
 
-	tailscaleOptions.ExtraHosts = append(tailscaleOptions.ExtraHosts,
-		"host.docker.internal:host-gateway")
+	tailscaleOptions.ExtraHosts = append(
+		tailscaleOptions.ExtraHosts,
+		"host.docker.internal:host-gateway",
+	)
 
 	if tsic.workdir != "" {
 		tailscaleOptions.WorkingDir = tsic.workdir
@@ -733,11 +737,7 @@ func (t *TailscaleInContainer) Execute(
 
 // Logs retrieves the container logs.
 func (t *TailscaleInContainer) Logs(stdout, stderr io.Writer) error {
-	return dockertestutil.WriteLog(
-		t.pool,
-		t.container,
-		stdout, stderr,
-	)
+	return dockertestutil.WriteLog(t.pool, t.container, stdout, stderr)
 }
 
 func (t *TailscaleInContainer) buildLoginCommand(
@@ -791,7 +791,8 @@ func (t *TailscaleInContainer) Login(
 		dockertestutil.ExecuteCommandTimeout(dockerExecuteTimeout),
 	); err != nil {
 		// The command carries the auth key.
-		return dockertestutil.Redactf(err,
+		return dockertestutil.Redactf(
+			err,
 			"%s failed to join tailscale client (%s): %v",
 			t.hostname,
 			strings.Join(command, " "),
@@ -1603,7 +1604,8 @@ func (t *TailscaleInContainer) Ping(hostnameOrIP string, opts ...PingOption) err
 	command := make([]string, 0, 7)
 	command = append(
 		command,
-		tailscaleBin, "ping",
+		tailscaleBin,
+		"ping",
 		fmt.Sprintf("--timeout=%s", args.timeout),
 		fmt.Sprintf("--c=%d", args.count),
 	)
@@ -1623,7 +1625,10 @@ func (t *TailscaleInContainer) Ping(hostnameOrIP string, opts ...PingOption) err
 		),
 	)
 	if err != nil {
-		log.Printf("command: %v", command)
+		log.Printf(
+			"command: %v",
+			command,
+		)
 		log.Printf(
 			"running ping command from %s to %s, err: %s",
 			t.Hostname(),
@@ -1772,10 +1777,12 @@ func (t *TailscaleInContainer) Curl(url string, opts ...CurlOption) (string, err
 // to quickly detect blocked connections without waiting for multiple retries.
 func (t *TailscaleInContainer) CurlFailFast(url string) (string, error) {
 	// Use aggressive timeouts for fast failure detection
-	return t.Curl(url,
+	return t.Curl(
+		url,
 		WithCurlConnectionTimeout(1*time.Second),
 		WithCurlMaxTime(2*time.Second),
-		WithCurlRetry(1))
+		WithCurlRetry(1),
+	)
 }
 
 func (t *TailscaleInContainer) Traceroute(ip netip.Addr) (util.Traceroute, error) {

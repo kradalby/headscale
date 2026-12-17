@@ -160,8 +160,12 @@ func mintToken(
 		form.Set("client_secret", secret)
 	}
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		baseURL+"/api/v2/oauth/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		baseURL+"/api/v2/oauth/token",
+		strings.NewReader(form.Encode()),
+	)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -284,8 +288,12 @@ func TestAPIv2OAuth_TokenEndpoint(t *testing.T) {
 	// The token response carries a bearer credential and must not be cached
 	// (RFC 6749 §5.1). mintToken consumes the body, so probe the header raw.
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {secret}}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		baseURL+"/api/v2/oauth/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		baseURL+"/api/v2/oauth/token",
+		strings.NewReader(form.Encode()),
+	)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := http.DefaultClient.Do(req)
@@ -306,8 +314,13 @@ func TestAPIv2OAuth_RequestBodiesBounded(t *testing.T) {
 	assert.Equal(t, "invalid_request", m["error"])
 
 	tok := mintScopedToken(t, baseURL, admin, scope.AuthKeys)
-	status, _ = apiReq(t, http.MethodPost, baseURL+"/api/v2/tailnet/-/keys", tok,
-		map[string]any{"tags": make([]int, 40000)})
+	status, _ = apiReq(
+		t,
+		http.MethodPost,
+		baseURL+"/api/v2/tailnet/-/keys",
+		tok,
+		map[string]any{"tags": make([]int, 40000)},
+	)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, status)
 }
 
@@ -399,11 +412,14 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, string(body), `"userId":"`+owner.StringID()+`"`)
 
-	node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
-		NodeKey:  tskey.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "made-by-odin"},
-	}, tskey.NewMachine().Public())
+	node, err := app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
+			NodeKey:  tskey.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "made-by-odin"},
+		},
+		tskey.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 	assert.True(t, node.IsTagged())
 	assert.Equal(t, []string{"tag:ci"}, node.Tags().AsSlice())
@@ -460,11 +476,14 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		var key apiv2.Key
 		require.NoError(t, json.Unmarshal(body, &key))
 
-		node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
-			NodeKey:  tskey.NewNode().Public(),
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "tagged"},
-		}, tskey.NewMachine().Public())
+		node, err := app.state.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
+				NodeKey:  tskey.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "tagged"},
+			},
+			tskey.NewMachine().Public(),
+		)
 		require.NoError(t, err)
 		require.True(t, node.IsTagged())
 
@@ -633,8 +652,11 @@ func TestAPIv2OAuth_UnknownPropertiesIgnored(t *testing.T) {
 			"deviceDescription": "x",
 			"capabilities": map[string]any{"devices": map[string]any{
 				"create": map[string]any{
-					"reusable": true, "ephemeral": false, "preauthorized": true,
-					"tags": []string{"tag:ci"}, "unknown": true,
+					"reusable":      true,
+					"ephemeral":     false,
+					"preauthorized": true,
+					"tags":          []string{"tag:ci"},
+					"unknown":       true,
 				},
 			}},
 		},
@@ -660,8 +682,13 @@ func TestAPIv2OAuth_GeneratedClientNilTags(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, app.state.SetAPIKeyUser(apiKey.ID, *owner.TypedID()))
 
-	status, body := apiReq(t, http.MethodPost, baseURL+"/api/v2/tailnet/-/keys", ownerKey,
-		clientv2.CreateKeyRequest{Capabilities: &clientv2.KeyCapabilities{}})
+	status, body := apiReq(
+		t,
+		http.MethodPost,
+		baseURL+"/api/v2/tailnet/-/keys",
+		ownerKey,
+		clientv2.CreateKeyRequest{Capabilities: &clientv2.KeyCapabilities{}},
+	)
 	require.Equalf(t, http.StatusOK, status, "body: %s", body)
 }
 
@@ -835,9 +862,12 @@ func TestAPIv2OAuth_TaggedAllClientStaysInTags(t *testing.T) {
 	)
 
 	tok := tokenFor(t, baseURL, secret)
-	assert.Equal(t, http.StatusBadRequest,
+	assert.Equal(
+		t,
+		http.StatusBadRequest,
 		createTaggedKey(t, baseURL, tok, []string{"tag:b"}),
-		"the token is held to its tags")
+		"the token is held to its tags",
+	)
 
 	// A tagged child stays inside its tags.
 	_, childSecret := createClient(t, baseURL, tok, []string{"all"}, []string{"tag:a"})
@@ -890,8 +920,12 @@ func TestAPIv2OAuth_TagOwnedBy(t *testing.T) {
 	)
 
 	// Owned-by tag: allowed (tag:k8s is owned by tag:k8s-operator).
-	assert.Equal(t, http.StatusOK, createTaggedKey(t, baseURL, tok, []string{"tag:k8s"}),
-		"a token may use a tag owned by its tag")
+	assert.Equal(
+		t,
+		http.StatusOK,
+		createTaggedKey(t, baseURL, tok, []string{"tag:k8s"}),
+		"a token may use a tag owned by its tag",
+	)
 
 	// Unrelated tag: denied.
 	assert.Equal(
@@ -1139,8 +1173,13 @@ func TestAPIv2OAuth_DenialBranches(t *testing.T) {
 		"hskey-client-deadbeefdead-" + stringOf("0", 64),
 		"totally-bogus",
 	} {
-		assert.Equalf(t, http.StatusUnauthorized, apiGet(t, keysURL, bearer),
-			"bearer %q must be unauthorized", bearer)
+		assert.Equalf(
+			t,
+			http.StatusUnauthorized,
+			apiGet(t, keysURL, bearer),
+			"bearer %q must be unauthorized",
+			bearer,
+		)
 	}
 }
 

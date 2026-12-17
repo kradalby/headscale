@@ -66,11 +66,14 @@ func TestNodeNameCannotShadowExtraRecord(t *testing.T) {
 	register := func(hostname string) types.NodeView {
 		t.Helper()
 
-		node, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			NodeKey:  key.NewNode().Public(),
-			Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
-		}, key.NewMachine().Public())
+		node, err := s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
+			},
+			key.NewMachine().Public(),
+		)
 		require.NoError(t, err)
 
 		return node
@@ -81,8 +84,16 @@ func TestNodeNameCannotShadowExtraRecord(t *testing.T) {
 	existing := register("existing")
 
 	s.SetExtraRecords([]tailcfg.DNSRecord{
-		{Name: "SVC." + cfg.DNSConfig.BaseDomain + ".", Type: "A", Value: "100.64.0.101"},
-		{Name: "existing." + cfg.DNSConfig.BaseDomain, Type: "A", Value: "100.64.0.102"},
+		{
+			Name:  "SVC." + cfg.DNSConfig.BaseDomain + ".",
+			Type:  "A",
+			Value: "100.64.0.101",
+		},
+		{
+			Name:  "existing." + cfg.DNSConfig.BaseDomain,
+			Type:  "A",
+			Value: "100.64.0.102",
+		},
 		{
 			Name:  "child.parent." + cfg.DNSConfig.BaseDomain,
 			Type:  "A",
@@ -97,7 +108,11 @@ func TestNodeNameCannotShadowExtraRecord(t *testing.T) {
 		fresh.GivenName(),
 		"a records reload keeps existing holders",
 	)
-	assert.Equal(t, []types.NodeID{existing.ID()}, s.WarnNodesHoldingExtraRecords())
+	assert.Equal(
+		t,
+		[]types.NodeID{existing.ID()},
+		s.WarnNodesHoldingExtraRecords(),
+	)
 
 	dynamic := register("svc")
 	assert.Equal(t, "svc-1", dynamic.GivenName())

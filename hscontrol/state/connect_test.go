@@ -345,7 +345,11 @@ func TestConnectForMapRequestRejectsRotatedKey(t *testing.T) {
 
 	current, ok = s.GetNodeByID(id)
 	require.True(t, ok)
-	assert.Equal(t, original.ActiveSessions()+1, current.ActiveSessions())
+	assert.Equal(
+		t,
+		original.ActiveSessions()+1,
+		current.ActiveSessions(),
+	)
 	assert.Equal(
 		t,
 		tailcfg.CurrentCapabilityVersion,

@@ -99,8 +99,11 @@ func TestPolicyChanges(t *testing.T) {
 
 		// The netmap should have packet filter rules from the
 		// allow-all policy.
-		assert.NotNil(t, nm.PacketFilter,
-			"PacketFilter should be populated with allow-all rules")
+		assert.NotNil(
+			t,
+			nm.PacketFilter,
+			"PacketFilter should be populated with allow-all rules",
+		)
 	})
 
 	t.Run("policy_change_triggers_update_on_all_nodes", func(t *testing.T) {
@@ -159,11 +162,15 @@ func TestPolicyChanges(t *testing.T) {
 		for round, dst := range []string{"*:*", "*:22"} {
 			countBefore := h.Client(0).UpdateCount()
 
-			h.ChangePolicy(t, fmt.Appendf(nil, `{
+			h.ChangePolicy(t, fmt.Appendf(
+				nil,
+				`{
 				"acls": [
 					{"action": "accept", "src": ["*"], "dst": [%q]}
 				]
-			}`, dst))
+			}`,
+				dst,
+			))
 
 			h.Client(0).WaitForCondition(t, "update after policy change",
 				10*time.Second,
@@ -212,7 +219,9 @@ func TestPolicyChanges(t *testing.T) {
 		// Only the ACL destination differs, so the second policy reaches
 		// the client as a packet-filter change without an SSHPolicy.
 		withSSH := func(dst string) []byte {
-			return fmt.Appendf(nil, `{
+			return fmt.Appendf(
+				nil,
+				`{
 				"acls": [{"action": "accept", "src": ["*"], "dst": [%q]}],
 				"ssh": [{
 					"action": "accept",
@@ -220,7 +229,9 @@ func TestPolicyChanges(t *testing.T) {
 					"dst":    ["autogroup:self"],
 					"users":  ["root"]
 				}]
-			}`, dst)
+			}`,
+				dst,
+			)
 		}
 
 		h.ChangePolicy(t, withSSH("*:*"))
@@ -257,8 +268,7 @@ func TestPolicyChanges(t *testing.T) {
 		c2.WaitForPeers(t, 2, 15*time.Second)
 		c3.WaitForPeers(t, 2, 15*time.Second)
 
-		servertest.AssertMeshComplete(t,
-			[]*servertest.TestClient{c1, c2, c3})
+		servertest.AssertMeshComplete(t, []*servertest.TestClient{c1, c2, c3})
 	})
 }
 
@@ -287,7 +297,12 @@ func TestUserEmailDomainChangeRevokesLiveAccess(t *testing.T) {
 	}`))
 			require.NoError(t, err)
 
-			source := servertest.NewClient(t, srv, "source", servertest.WithUser(user))
+			source := servertest.NewClient(
+				t,
+				srv,
+				"source",
+				servertest.WithUser(user),
+			)
 			target := servertest.NewClient(
 				t,
 				srv,
@@ -418,10 +433,8 @@ func TestIPv6OnlyPrefixACL(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	c1 := servertest.NewClient(t, srv, "test1",
-		servertest.WithUser(user))
-	c2 := servertest.NewClient(t, srv, "test2",
-		servertest.WithUser(user))
+	c1 := servertest.NewClient(t, srv, "test1", servertest.WithUser(user))
+	c2 := servertest.NewClient(t, srv, "test2", servertest.WithUser(user))
 
 	c1.WaitForPeers(t, 1, 10*time.Second)
 	c2.WaitForPeers(t, 1, 10*time.Second)
@@ -429,9 +442,15 @@ func TestIPv6OnlyPrefixACL(t *testing.T) {
 	// [netmap.NetworkMap.PacketFilter] is an INBOUND filter: test2 (the destination) should
 	// have the rule allowing traffic FROM test1's IPv6.
 	nm2 := c2.Netmap()
-	require.NotNil(t, nm2)
-	require.NotNil(t, nm2.PacketFilter,
-		"c2 PacketFilter should not be nil with IPv6-only policy")
+	require.NotNil(
+		t,
+		nm2,
+	)
+	require.NotNil(
+		t,
+		nm2.PacketFilter,
+		"c2 PacketFilter should not be nil with IPv6-only policy",
+	)
 
 	// Verify that IPv6 destination is present in the filter rules on test2.
 	var foundIPv6Dst bool
@@ -547,16 +566,32 @@ func TestRejectedPolicyLeavesLivePolicyCompat(t *testing.T) {
 					"headscale refuses this policy; delete rejectedPolicySkipReasons[%q]",
 					key,
 				)
-				require.Equalf(t, http.StatusOK, rec.Code,
-					"listed as accepted; headscale answered %d: %s", rec.Code, rec.Body)
+				require.Equalf(
+					t,
+					http.StatusOK,
+					rec.Code,
+					"listed as accepted; headscale answered %d: %s",
+					rec.Code,
+					rec.Body,
+				)
 				t.Skip(reason)
 			}
 
-			require.Equalf(t, http.StatusBadRequest, rec.Code,
-				"SaaS refused this policy; headscale answered %d: %s", rec.Code, rec.Body)
+			require.Equalf(
+				t,
+				http.StatusBadRequest,
+				rec.Code,
+				"SaaS refused this policy; headscale answered %d: %s",
+				rec.Code,
+				rec.Body,
+			)
 
-			assert.Equal(t, before, livePolicy(t, srv, handler, apiKey),
-				"a refused policy must leave the live policy as it was")
+			assert.Equal(
+				t,
+				before,
+				livePolicy(t, srv, handler, apiKey),
+				"a refused policy must leave the live policy as it was",
+			)
 		})
 	}
 }
@@ -693,9 +728,24 @@ func TestServingBuildsNoAddressCompile(t *testing.T) {
 		"nodeAttrs": [{"target": ["tag:web"], "attr": ["custom:x"]}]
 	}`)
 
-	a1 := servertest.NewClient(t, srv, "alice-1", servertest.WithUser(alice))
-	a2 := servertest.NewClient(t, srv, "alice-2", servertest.WithUser(alice))
-	b := servertest.NewClient(t, srv, "bob-1", servertest.WithUser(bob))
+	a1 := servertest.NewClient(
+		t,
+		srv,
+		"alice-1",
+		servertest.WithUser(alice),
+	)
+	a2 := servertest.NewClient(
+		t,
+		srv,
+		"alice-2",
+		servertest.WithUser(alice),
+	)
+	b := servertest.NewClient(
+		t,
+		srv,
+		"bob-1",
+		servertest.WithUser(bob),
+	)
 	web := servertest.NewClient(
 		t,
 		srv,

@@ -56,8 +56,12 @@ func TestHandleVerifyRequest_OversizedBodyRejected(t *testing.T) {
 		t.Fatalf("error must be an HTTPError, got: %T (%v)", err, err)
 	}
 
-	assert.Equal(t, http.StatusRequestEntityTooLarge, httpErr.Code,
-		"oversized body must surface 413")
+	assert.Equal(
+		t,
+		http.StatusRequestEntityTooLarge,
+		httpErr.Code,
+		"oversized body must surface 413",
+	)
 }
 
 // TestVerifyHandler_SuccessSetsJSONContentType verifies that a successful
@@ -99,9 +103,17 @@ func TestVerifyHandler_SuccessSetsJSONContentType(t *testing.T) {
 
 	defer resp.Body.Close()
 
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "application/json", resp.Header.Get("Content-Type"),
-		"successful /verify response must advertise application/json")
+	assert.Equal(
+		t,
+		http.StatusOK,
+		resp.StatusCode,
+	)
+	assert.Equal(
+		t,
+		"application/json",
+		resp.Header.Get("Content-Type"),
+		"successful /verify response must advertise application/json",
+	)
 }
 
 // TestHandleVerifyRequest_AdmitsByNodeKey pins DERP admission to NodeKey
@@ -196,9 +208,17 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 				return n.NodeKey() == tt.key && n.Approved()
 			})
 
-			assert.Equal(t, tt.want, resp.Allow)
-			assert.Equal(t, oracle, resp.Allow,
-				"indexed admission must match the full-list membership scan")
+			assert.Equal(
+				t,
+				tt.want,
+				resp.Allow,
+			)
+			assert.Equal(
+				t,
+				oracle,
+				resp.Allow,
+				"indexed admission must match the full-list membership scan",
+			)
 		})
 	}
 }
@@ -228,10 +248,18 @@ func TestKeyHandler_UnsupportedCapVerDoesNotLeakKey(t *testing.T) {
 
 	h.KeyHandler(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, rec.Code,
-		"a client below the supported floor must be rejected")
-	assert.NotContains(t, rec.Body.String(), noise.Public().String(),
-		"must not disclose Noise public key to a client below the supported floor")
+	assert.Equal(
+		t,
+		http.StatusBadRequest,
+		rec.Code,
+		"a client below the supported floor must be rejected",
+	)
+	assert.NotContains(
+		t,
+		rec.Body.String(),
+		noise.Public().String(),
+		"must not disclose Noise public key to a client below the supported floor",
+	)
 
 	// A supported client still receives the key.
 	recOK := httptest.NewRecorder()
@@ -245,8 +273,12 @@ func TestKeyHandler_UnsupportedCapVerDoesNotLeakKey(t *testing.T) {
 	h.KeyHandler(recOK, reqOK)
 
 	assert.Equal(t, http.StatusOK, recOK.Code)
-	assert.Contains(t, recOK.Body.String(), noise.Public().String(),
-		"a supported client must receive the Noise public key")
+	assert.Contains(
+		t,
+		recOK.Body.String(),
+		noise.Public().String(),
+		"a supported client must receive the Noise public key",
+	)
 }
 
 // errorAsHTTPError is a small local helper that unwraps an [HTTPError]
@@ -423,9 +455,16 @@ func requireClipped(t *testing.T, original, logged string) {
 	t.Helper()
 
 	require.LessOrEqual(t, len(logged), logTextLimit+len("..."))
-	require.True(t, strings.HasSuffix(logged, "..."), "clipped text must say so")
-	require.True(t, strings.HasPrefix(original, strings.TrimSuffix(logged, "...")),
-		"clipped text must be a prefix of the original")
+	require.True(
+		t,
+		strings.HasSuffix(logged, "..."),
+		"clipped text must say so",
+	)
+	require.True(
+		t,
+		strings.HasPrefix(original, strings.TrimSuffix(logged, "...")),
+		"clipped text must be a prefix of the original",
+	)
 }
 
 // TestClientTextIsClippedInLogs pins that text a client chooses is cut before
@@ -438,7 +477,10 @@ func TestClientTextIsClippedInLogs(t *testing.T) {
 
 		version := strings.Repeat("x", 4000)
 		req := httptest.NewRequestWithContext(
-			context.Background(), http.MethodGet, "/key?v="+version, nil,
+			context.Background(),
+			http.MethodGet,
+			"/key?v="+version,
+			nil,
 		)
 		rec := httptest.NewRecorder()
 
@@ -461,7 +503,10 @@ func TestClientTextIsClippedInLogs(t *testing.T) {
 
 		nodeID := strings.Repeat("x", 4000)
 		req := httptest.NewRequestWithContext(
-			context.Background(), http.MethodGet, "/machine/ssh/action/x/to/1", nil,
+			context.Background(),
+			http.MethodGet,
+			"/machine/ssh/action/x/to/1",
+			nil,
 		)
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("src_node_id", nodeID)
@@ -507,9 +552,7 @@ func TestRequestLoggerClipsClientText(t *testing.T) {
 	t.Parallel()
 
 	path := "/" + strings.Repeat("p", 4096)
-	req := httptest.NewRequestWithContext(
-		context.Background(), http.MethodGet, path, nil,
-	)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
 	req.Method = strings.Repeat("M", 4096)
 
 	entry, ok := (&zerologRequestLogger{}).NewLogEntry(req).(*zerologLogEntry)
@@ -527,7 +570,11 @@ func TestClipForLog(t *testing.T) {
 		in   string
 		want string
 	}{
-		{name: "short", in: "short", want: "short"},
+		{
+			name: "short",
+			in:   "short",
+			want: "short",
+		},
 		{
 			name: "at limit",
 			in:   strings.Repeat("a", logTextLimit),
@@ -577,7 +624,11 @@ func TestWebAuthPagesCarryTheID(t *testing.T) {
 		"https://headscale.example/register/"+id.Raw(),
 		provider.RegisterURL(id),
 	)
-	require.Equal(t, "https://headscale.example/auth/"+id.Raw(), provider.AuthURL(id))
+	require.Equal(
+		t,
+		"https://headscale.example/auth/"+id.Raw(),
+		provider.AuthURL(id),
+	)
 
 	for path, handler := range map[string]http.HandlerFunc{
 		"headscale auth register " + id.Raw() + " USERNAME": provider.RegisterHandler,

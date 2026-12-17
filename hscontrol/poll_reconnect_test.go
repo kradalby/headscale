@@ -24,12 +24,16 @@ func registerReconnectNode(
 	require.NoError(t, err)
 
 	nk := key.NewNode()
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nk.Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: name},
-		Expiry:   time.Now().Add(time.Hour),
-	}, key.NewMachine().Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nk.Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: name},
+			Expiry:   time.Now().Add(time.Hour),
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	nv, ok := app.state.GetNodeByNodeKey(nk.Public())

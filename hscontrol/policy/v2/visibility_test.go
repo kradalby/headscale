@@ -138,10 +138,34 @@ func TestSidesSmoke(t *testing.T) {
 	alice, bob, carol := &sideUsers[0], &sideUsers[1], &sideUsers[2]
 
 	nodes := types.Nodes{
-		sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
-		sideNode(2, alice, "100.64.0.2", "", nil),
-		sideNode(3, bob, "100.64.0.3", "fd7a:115c:a1e0::3", nil),
-		sideNode(4, nil, "100.64.0.4", "fd7a:115c:a1e0::4", []string{"tag:a"}),
+		sideNode(
+			1,
+			alice,
+			"100.64.0.1",
+			"fd7a:115c:a1e0::1",
+			nil,
+		),
+		sideNode(
+			2,
+			alice,
+			"100.64.0.2",
+			"",
+			nil,
+		),
+		sideNode(
+			3,
+			bob,
+			"100.64.0.3",
+			"fd7a:115c:a1e0::3",
+			nil,
+		),
+		sideNode(
+			4,
+			nil,
+			"100.64.0.4",
+			"fd7a:115c:a1e0::4",
+			[]string{"tag:a"},
+		),
 		sideNode(
 			5,
 			nil,
@@ -160,9 +184,29 @@ func TestSidesSmoke(t *testing.T) {
 			"0.0.0.0/0",
 			"::/0",
 		),
-		sideNode(7, carol, "100.64.0.7", "fd7a:115c:a1e0::7", nil, "+10.1.0.0/24"),
-		sideNode(8, carol, "100.64.0.8", "", nil, "10.0.0.0/24"),
-		sideNode(9, bob, "100.64.0.9", "", nil),
+		sideNode(
+			7,
+			carol,
+			"100.64.0.7",
+			"fd7a:115c:a1e0::7",
+			nil,
+			"+10.1.0.0/24",
+		),
+		sideNode(
+			8,
+			carol,
+			"100.64.0.8",
+			"",
+			nil,
+			"10.0.0.0/24",
+		),
+		sideNode(
+			9,
+			bob,
+			"100.64.0.9",
+			"",
+			nil,
+		),
 	}
 
 	for i, pol := range sidePolicies {
@@ -289,7 +333,11 @@ func TestSidesQuirks(t *testing.T) {
 					routes: []string{"100.64.0.0/31"},
 					want:   []string{"100.64.0.0/31"},
 				},
-				{viewer: 1, peer: 5, routes: []string{"100.64.0.0/31"}},
+				{
+					viewer: 1,
+					peer:   5,
+					routes: []string{"100.64.0.0/31"},
+				},
 			},
 		},
 		{
@@ -367,7 +415,13 @@ func TestSidesQuirks(t *testing.T) {
 			policy: `{"tagOwners": {"tag:e": [], "tag:o": [], "tag:s": []}, "grants": [
 				{"src": ["alice@"], "dst": ["autogroup:internet"], "ip": ["*"], "via": ["tag:e"]}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
 				sideNode(
 					2,
 					nil,
@@ -391,7 +445,13 @@ func TestSidesQuirks(t *testing.T) {
 					[]string{"tag:o"},
 					"0.0.0.0/0",
 				),
-				sideNode(5, nil, "100.64.0.5", "fd7a:115c:a1e0::5", []string{"tag:s"}),
+				sideNode(
+					5,
+					nil,
+					"100.64.0.5",
+					"fd7a:115c:a1e0::5",
+					[]string{"tag:s"},
+				),
 			},
 			peers: map[types.NodeID][]types.NodeID{
 				1: {2, 3},
@@ -411,7 +471,13 @@ func TestSidesQuirks(t *testing.T) {
 			policy: `{"tagOwners": {"tag:e": []}, "grants": [
 				{"src": ["alice@"], "dst": ["8.8.8.0/24"], "ip": ["*"], "via": ["tag:e"]}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
 				sideNode(
 					2,
 					nil,
@@ -448,7 +514,13 @@ func TestSidesQuirks(t *testing.T) {
 			policy: `{"tagOwners": {"tag:e": []}, "grants": [
 				{"src": ["alice@"], "dst": ["2001:4860::/32"], "ip": ["*"], "via": ["tag:e"]}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
 				sideNode(
 					2,
 					nil,
@@ -488,8 +560,20 @@ func TestSidesQuirks(t *testing.T) {
 			policy: `{"tagOwners": {"tag:e": [], "tag:s": []}, "acls": [
 				{"action": "accept", "src": ["alice@"], "dst": ["tag:s:22"]}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
-				sideNode(2, nil, "100.64.0.2", "fd7a:115c:a1e0::2", []string{"tag:s"}),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
+				sideNode(
+					2,
+					nil,
+					"100.64.0.2",
+					"fd7a:115c:a1e0::2",
+					[]string{"tag:s"},
+				),
 				sideNode(
 					3,
 					nil,
@@ -506,7 +590,13 @@ func TestSidesQuirks(t *testing.T) {
 					[]string{"tag:e"},
 					"::/0",
 				),
-				sideNode(5, bob, "100.64.0.5", "fd7a:115c:a1e0::5", nil),
+				sideNode(
+					5,
+					bob,
+					"100.64.0.5",
+					"fd7a:115c:a1e0::5",
+					nil,
+				),
 			},
 			peers: map[types.NodeID][]types.NodeID{
 				1: {2},
@@ -522,9 +612,27 @@ func TestSidesQuirks(t *testing.T) {
 				{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]},
 				{"action": "accept", "src": ["bob@"], "dst": ["tag:s:22"]}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
-				sideNode(2, alice, "100.64.0.2", "fd7a:115c:a1e0::2", nil),
-				sideNode(3, bob, "100.64.0.3", "fd7a:115c:a1e0::3", nil),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
+				sideNode(
+					2,
+					alice,
+					"100.64.0.2",
+					"fd7a:115c:a1e0::2",
+					nil,
+				),
+				sideNode(
+					3,
+					bob,
+					"100.64.0.3",
+					"fd7a:115c:a1e0::3",
+					nil,
+				),
 				sideNode(
 					4,
 					nil,
@@ -533,8 +641,21 @@ func TestSidesQuirks(t *testing.T) {
 					[]string{"tag:e"},
 					"0.0.0.0/0",
 				),
-				sideNode(5, alice, "100.64.0.5", "fd7a:115c:a1e0::5", nil, "0.0.0.0/0"),
-				sideNode(6, nil, "100.64.0.6", "fd7a:115c:a1e0::6", []string{"tag:s"}),
+				sideNode(
+					5,
+					alice,
+					"100.64.0.5",
+					"fd7a:115c:a1e0::5",
+					nil,
+					"0.0.0.0/0",
+				),
+				sideNode(
+					6,
+					nil,
+					"100.64.0.6",
+					"fd7a:115c:a1e0::6",
+					[]string{"tag:s"},
+				),
 			},
 			peers: map[types.NodeID][]types.NodeID{
 				1: {2, 5},
@@ -551,9 +672,27 @@ func TestSidesQuirks(t *testing.T) {
 				{"src": ["alice@"], "dst": ["tag:s"], "app": {"example.com/cap/x": [{}]}},
 				{"src": ["bob@"], "dst": ["tag:s"], "app": {"tailscale.com/cap/drive": [{"shares": ["*"], "access": "rw"}]}}]}`,
 			nodes: types.Nodes{
-				sideNode(1, alice, "100.64.0.1", "fd7a:115c:a1e0::1", nil),
-				sideNode(2, nil, "100.64.0.2", "fd7a:115c:a1e0::2", []string{"tag:s"}),
-				sideNode(3, bob, "100.64.0.3", "fd7a:115c:a1e0::3", nil),
+				sideNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"fd7a:115c:a1e0::1",
+					nil,
+				),
+				sideNode(
+					2,
+					nil,
+					"100.64.0.2",
+					"fd7a:115c:a1e0::2",
+					[]string{"tag:s"},
+				),
+				sideNode(
+					3,
+					bob,
+					"100.64.0.3",
+					"fd7a:115c:a1e0::3",
+					nil,
+				),
 				sideNode(
 					4,
 					nil,
@@ -642,9 +781,22 @@ func TestSidesQuirks(t *testing.T) {
 					routes: []string{"10.0.0.0/24"},
 					want:   []string{"10.0.0.0/24"},
 				},
-				{viewer: 3, peer: 9, routes: exit, want: exit},
-				{viewer: 1, peer: 9, routes: exit},
-				{viewer: 3, peer: 5, routes: []string{"10.0.0.0/24"}},
+				{
+					viewer: 3,
+					peer:   9,
+					routes: exit,
+					want:   exit,
+				},
+				{
+					viewer: 1,
+					peer:   9,
+					routes: exit,
+				},
+				{
+					viewer: 3,
+					peer:   5,
+					routes: []string{"10.0.0.0/24"},
+				},
 			},
 		},
 	}
@@ -852,7 +1004,12 @@ func TestRolePeersJoinCostFollowsChange(t *testing.T) {
 		m.step(t, NewUserSets(nil, m.t.sel, users), nodes)
 
 		after, _ := m.peers.ViewsComputed()
-		assert.Equal(t, 1, m.sides.computed, "side sets computed by the join")
+		assert.Equal(
+			t,
+			1,
+			m.sides.computed,
+			"side sets computed by the join",
+		)
 		assert.Equal(
 			t,
 			3,
@@ -1262,8 +1419,9 @@ func newJoinBench(tb testing.TB, n int, wide bool) *joinBench {
 
 	member := func(i int) *types.Node {
 		return sideNode(
+			//nolint:gosec // bounded
 			types.NodeID(i+1),
-			&users[i%10], //nolint:gosec // bounded
+			&users[i%10],
 			//nolint:gosec // bounded
 			netip.AddrFrom4([4]byte{100, 64, byte((i + 2) >> 8), byte(i + 2)}).
 				String(),
@@ -1440,7 +1598,10 @@ func BenchmarkSidesJoin(b *testing.B) {
 						}
 
 						_, after := w.sides.Computed()
-						b.ReportMetric(float64(after-sets)/float64(b.N), "sets/op")
+						b.ReportMetric(
+							float64(after-sets)/float64(b.N),
+							"sets/op",
+						)
 						b.ReportMetric(
 							float64(w.via.Builds-builds)/float64(b.N),
 							"plans/op",
@@ -1475,9 +1636,15 @@ func TestGrantSet(t *testing.T) {
 // and elect over together: the per-peer cost of every via render.
 func BenchmarkViaSteer(b *testing.B) {
 	for _, tt := range []struct{ name, grants string }{
-		{name: "one-grant", grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]}`},
-		{name: "union", grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]},
-			{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:b"]}`},
+		{
+			name:   "one-grant",
+			grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]}`,
+		},
+		{
+			name: "union",
+			grants: `{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:a"]},
+			{"src":["autogroup:member"],"dst":["10.1.0.0/24"],"ip":["*"],"via":["tag:b"]}`,
+		},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			const viewers, routers = 64, 8
@@ -1744,28 +1911,39 @@ func (g sideGen) policy() []byte {
 		// over two protocols: that owner's self rule over its protocol
 		// merges at its key, which comes and goes with tag:e's nodes and
 		// moves with the source's members.
-		grants = append([]string{
-			fmt.Sprintf(
-				`{"src": [%q], "dst": ["tag:e"], "ip": ["tcp:22"]}`,
-				g.pick("alice@", "bob@", "group:g"),
-			),
-			`{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["udp:80"]}`,
-			`{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:443"]}`,
-		}, grants...)
+		grants = append(
+			[]string{
+				fmt.Sprintf(
+					`{"src": [%q], "dst": ["tag:e"], "ip": ["tcp:22"]}`,
+					g.pick("alice@", "bob@", "group:g"),
+				),
+				`{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["udp:80"]}`,
+				`{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:443"]}`,
+			},
+			grants...,
+		)
 	}
 
 	// Service hosts add their service IPs to their local nets, so they are
 	// sent addresses in capability mode.
 	attrs := ""
 	if g.r.IntN(4) == 0 {
-		attrs = fmt.Sprintf(`, "nodeAttrs": [{"target": %s, "attr": ["service-host"]}]`,
-			quoted(g.some(2, "tag:a", "tag:e", "alice@", "bob@", "autogroup:member")))
+		attrs = fmt.Sprintf(
+			`, "nodeAttrs": [{"target": %s, "attr": ["service-host"]}]`,
+			quoted(g.some(2, "tag:a", "tag:e", "alice@", "bob@", "autogroup:member")),
+		)
 	}
 
-	return fmt.Appendf(nil, `{"groups": {"group:g": ["alice@", "carol@example.com"]},
+	return fmt.Appendf(
+		nil,
+		`{"groups": {"group:g": ["alice@", "carol@example.com"]},
 	"tagOwners": {"tag:a": [], "tag:r": ["alice@"], "tag:e": []},
 	"hosts": {"hnet": "10.0.0.0/24", "hpub": "8.8.8.0/24"},
-	"acls": [%s], "grants": [%s]%s}`, strings.Join(rules, ",\n\t\t"), strings.Join(grants, ",\n\t\t"), attrs)
+	"acls": [%s], "grants": [%s]%s}`,
+		strings.Join(rules, ",\n\t\t"),
+		strings.Join(grants, ",\n\t\t"),
+		attrs,
+	)
 }
 
 // addrs are the addresses nodes draw from: few, so routes cover them.
@@ -1965,8 +2143,16 @@ func describeNodes(nodes types.Nodes) string {
 			owner = strconv.FormatUint(uint64(*n.UserID), 10)
 		}
 
-		fmt.Fprintf(&b, "  %d user=%s tags=%v ips=%v approved=%v announced=%v\n",
-			n.ID, owner, n.Tags, n.IPs(), n.ApprovedRoutes, n.AnnouncedRoutes())
+		fmt.Fprintf(
+			&b,
+			"  %d user=%s tags=%v ips=%v approved=%v announced=%v\n",
+			n.ID,
+			owner,
+			n.Tags,
+			n.IPs(),
+			n.ApprovedRoutes,
+			n.AnnouncedRoutes(),
+		)
 	}
 
 	return b.String()

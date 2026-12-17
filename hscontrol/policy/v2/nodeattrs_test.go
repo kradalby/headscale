@@ -293,7 +293,10 @@ func TestNodeAttrsIPPoolValidator(t *testing.T) {
 		prefix  string
 		wantErr error
 	}{
-		{name: "in cgnat", prefix: "100.81.0.0/16"},
+		{
+			name:   "in cgnat",
+			prefix: "100.81.0.0/16",
+		},
 		{
 			name:    "outside cgnat",
 			prefix:  "10.0.0.0/8",
@@ -359,8 +362,12 @@ func TestNodesWithChangedCapMap(t *testing.T) {
 	previous := pm
 
 	slices.Sort(initial)
-	assert.Equal(t, []types.NodeID{3}, initial,
-		"first build reports every node with a non-empty CapMap")
+	assert.Equal(
+		t,
+		[]types.NodeID{3},
+		initial,
+		"first build reports every node with a non-empty CapMap",
+	)
 
 	// Swap targets: server loses the attr, client and prod gain it.
 	policyB := `{
@@ -386,16 +393,22 @@ func TestNodesWithChangedCapMap(t *testing.T) {
 		"server lost the cap, client and prod gained it -- diff is the symmetric difference",
 	)
 
-	assert.Empty(t, capMapChanges(previous, pm),
-		"NodesWithChangedCapMap drains its buffer on read")
+	assert.Empty(
+		t,
+		capMapChanges(previous, pm),
+		"NodesWithChangedCapMap drains its buffer on read",
+	)
 
 	// Reload the same bytes. updateLocked still runs, but no node's
 	// CapMap hash should change.
 	_, err = replacePolicy(&pm, []byte(policyB))
 	require.NoError(t, err)
 
-	assert.Empty(t, capMapChanges(previous, pm),
-		"reloading the same policy must not produce CapMap diffs")
+	assert.Empty(
+		t,
+		capMapChanges(previous, pm),
+		"reloading the same policy must not produce CapMap diffs",
+	)
 }
 
 // TestMalformedNextDNSAttrWarnsOnceAtLoad pins that a nextdns: attr whose

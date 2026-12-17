@@ -72,9 +72,27 @@ func exampleNodes() []*tailcfg.Node {
 			capMember,
 			capAlice,
 		),
-		node(2, "bob-laptop", "100.64.0.2", "fd7a:115c:a1e0::2", capGroupEng, capMember),
-		node(3, "web1", "100.64.0.10", "fd7a:115c:a1e0::a", capTagWeb),
-		node(4, "db1", "100.64.0.20", "fd7a:115c:a1e0::14"),
+		node(
+			2,
+			"bob-laptop",
+			"100.64.0.2",
+			"fd7a:115c:a1e0::2",
+			capGroupEng,
+			capMember,
+		),
+		node(
+			3,
+			"web1",
+			"100.64.0.10",
+			"fd7a:115c:a1e0::a",
+			capTagWeb,
+		),
+		node(
+			4,
+			"db1",
+			"100.64.0.20",
+			"fd7a:115c:a1e0::14",
+		),
 		r1,
 	}
 }

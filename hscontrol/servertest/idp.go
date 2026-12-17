@@ -223,9 +223,12 @@ func (idp *MockIDP) jwks(w http.ResponseWriter, _ *http.Request) {
 
 	writeJSON(w, map[string]any{
 		"keys": []key{{
-			Kty: "RSA", Use: "sig", Alg: "RS256", Kid: "mock-1",
-			N: base64.RawURLEncoding.EncodeToString(idp.key.N.Bytes()),
-			E: base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
+			Kty: "RSA",
+			Use: "sig",
+			Alg: "RS256",
+			Kid: "mock-1",
+			N:   base64.RawURLEncoding.EncodeToString(idp.key.N.Bytes()),
+			E:   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
 		}},
 	})
 }

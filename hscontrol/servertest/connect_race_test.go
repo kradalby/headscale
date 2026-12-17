@@ -142,8 +142,10 @@ func TestConnectDisconnectRace(t *testing.T) {
 		)
 
 		if t.Failed() {
-			t.Logf("primaryRoutes state at failure:\n%s",
-				srv.State().PrimaryRoutesString())
+			t.Logf(
+				"primaryRoutes state at failure:\n%s",
+				srv.State().PrimaryRoutesString(),
+			)
 
 			return
 		}

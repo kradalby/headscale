@@ -284,8 +284,14 @@ func TestGoldenExpander(t *testing.T) {
 			tally.nodes,
 			tally.rules,
 		)
-		t.Logf("grant kinds expanded: %v", tally.kinds)
-		t.Logf("shapes cut from scratch: %+v", tally.shapes)
+		t.Logf(
+			"grant kinds expanded: %v",
+			tally.kinds,
+		)
+		t.Logf(
+			"shapes cut from scratch: %+v",
+			tally.shapes,
+		)
 		slices.Sort(tally.anchoredIn)
 		t.Logf(
 			"policy loads with a rule merged at a rule that does not reach the receiver: %v",

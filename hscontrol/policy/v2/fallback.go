@@ -181,8 +181,10 @@ var reasonDocs = [numReasons]reasonDoc{
 		scope: "the source goes as a capability",
 	},
 	reasonAddressMode: {
-		label: "address-mode", kind: kindPermanent, scope: "every source of every node",
-		lift: "never: policy.capability_sources is the opt-out",
+		label: "address-mode",
+		kind:  kindPermanent,
+		scope: "every source of every node",
+		lift:  "never: policy.capability_sources is the opt-out",
 	},
 	reasonClient: {
 		label:  "client",
@@ -1476,7 +1478,9 @@ func AgreesWithAddressForm(
 	got := ruleMultiset(
 		expandFilter(capFilter{rules: capForm}, holders, reasonAddressMode),
 	)
-	want := ruleMultiset(ipForm)
+	want := ruleMultiset(
+		ipForm,
+	)
 
 	if !slices.Equal(got, want) {
 		return fmt.Errorf(

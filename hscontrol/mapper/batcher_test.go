@@ -481,17 +481,24 @@ func TestSSHPolicySentOnlyWhenChanged(t *testing.T) {
 	policy := func(sshUser, port string) string {
 		ssh := ""
 		if sshUser != "" {
-			ssh = fmt.Sprintf(`, "ssh": [{
+			ssh = fmt.Sprintf(
+				`, "ssh": [{
 				"action": "accept",
 				"src":    ["autogroup:member"],
 				"dst":    ["autogroup:self"],
 				"users":  [%q]
-			}]`, sshUser)
+			}]`,
+				sshUser,
+			)
 		}
 
-		return fmt.Sprintf(`{
+		return fmt.Sprintf(
+			`{
 			"acls": [{"action": "accept", "src": ["*"], "dst": ["*:%s"]}]%s
-		}`, port, ssh)
+		}`,
+			port,
+			ssh,
+		)
 	}
 
 	cfg, s, ids := streamTestState(t, policy("root", "*"))
@@ -632,20 +639,29 @@ func TestInvisiblePeerChangeSendsNoFrame(t *testing.T) {
 		write   func()
 		carries func(*tailcfg.MapResponse) bool
 	}{
-		{"changed", func() {
-			_, err := s.RenameNode(sender, "sender-renamed")
-			require.NoError(t, err)
-		}, func(r *tailcfg.MapResponse) bool {
-			return len(r.PeersChanged) == 1 && r.PeersChanged[0].ID == sender.NodeID() &&
-				len(r.PeersChangedPatch) == 0
-		}},
-		{"patched", func() {
-			require.NotZero(t, s.Connect(sender))
-		}, func(r *tailcfg.MapResponse) bool {
-			return len(r.PeersChangedPatch) == 1 &&
-				r.PeersChangedPatch[0].NodeID == sender.NodeID() &&
-				len(r.PeersChanged) == 0
-		}},
+		{
+			"changed",
+			func() {
+				_, err := s.RenameNode(sender, "sender-renamed")
+				require.NoError(t, err)
+			},
+			func(r *tailcfg.MapResponse) bool {
+				return len(r.PeersChanged) == 1 &&
+					r.PeersChanged[0].ID == sender.NodeID() &&
+					len(r.PeersChangedPatch) == 0
+			},
+		},
+		{
+			"patched",
+			func() {
+				require.NotZero(t, s.Connect(sender))
+			},
+			func(r *tailcfg.MapResponse) bool {
+				return len(r.PeersChangedPatch) == 1 &&
+					r.PeersChangedPatch[0].NodeID == sender.NodeID() &&
+					len(r.PeersChanged) == 0
+			},
+		},
 	}
 
 	for _, tt := range peerChanges {

@@ -39,14 +39,14 @@ func identitySources(ident, mixed bool, ids, general []Sel) []Sel {
 const (
 	// announces a route, approved only if the auto-approvers approve it
 	tourAnnounce     = iota
-	tourApproved            // announces a route and an admin approves it
-	tourAppConnector        // runs as an app connector
-	tourServiceHost         // nodeAttrs make it a service host
-	tourUnknown             // its client reports no versions
-	tourRS                  // its client is tailscale-rs
-	tourCapGrant            // the rule it reads grants app capabilities too
-	tourPortless            // the rule it reads goes over a protocol without ports
-	tourValues              // app capability values that differ past the first
+	tourApproved     // announces a route and an admin approves it
+	tourAppConnector // runs as an app connector
+	tourServiceHost  // nodeAttrs make it a service host
+	tourUnknown      // its client reports no versions
+	tourRS           // its client is tailscale-rs
+	tourCapGrant     // the rule it reads grants app capabilities too
+	tourPortless     // the rule it reads goes over a protocol without ports
+	tourValues       // app capability values that differ past the first
 	// nodeAttrs give it disable-ipv4: its client is shown no IPv4 address
 	tourNoIPv4
 	numTour

@@ -249,8 +249,13 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 			continue
 		}
 
-		require.Contains(t, []string{"observed", "expected-refusal"}, step.Result,
-			"%s: the replay follows every step", step.Name)
+		require.Contains(
+			t,
+			[]string{"observed", "expected-refusal"},
+			step.Result,
+			"%s: the replay follows every step",
+			step.Name,
+		)
 
 		run.step(t, step)
 	}
@@ -1397,6 +1402,8 @@ func (r *stepReplay) storeLegacyHash(t *testing.T, label string) {
 	require.NoError(t, err)
 
 	require.NoError(t, r.srv.State().DB().DB.Exec(
-		"UPDATE credentials SET hash = ? WHERE id = ?", hash, r.keyIDs[label],
+		"UPDATE credentials SET hash = ? WHERE id = ?",
+		hash,
+		r.keyIDs[label],
 	).Error)
 }

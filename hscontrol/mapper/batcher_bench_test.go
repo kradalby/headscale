@@ -302,10 +302,26 @@ func TestSTUNReportFastDrainWork(t *testing.T) {
 							run.report(t, i)
 						}
 
-						require.Equal(t, reports*(visible+1), run.woken)
-						require.Equal(t, run.woken, run.updates)
-						require.Equal(t, run.woken, run.frames)
-						require.Equal(t, reports*visible, run.rendered)
+						require.Equal(
+							t,
+							reports*(visible+1),
+							run.woken,
+						)
+						require.Equal(
+							t,
+							run.woken,
+							run.updates,
+						)
+						require.Equal(
+							t,
+							run.woken,
+							run.frames,
+						)
+						require.Equal(
+							t,
+							reports*visible,
+							run.rendered,
+						)
 						require.Equal(
 							t,
 							reports*2,
@@ -351,8 +367,14 @@ func BenchmarkSTUNEndpointReports(b *testing.B) {
 						}
 
 						run.requireSettled(b, "endpoint")
-						b.ReportMetric(float64(run.woken)/float64(reports), "woken/op")
-						b.ReportMetric(float64(run.frames)/float64(reports), "frames/op")
+						b.ReportMetric(
+							float64(run.woken)/float64(reports),
+							"woken/op",
+						)
+						b.ReportMetric(
+							float64(run.frames)/float64(reports),
+							"frames/op",
+						)
 						b.ReportMetric(
 							float64(run.encodes)/float64(reports),
 							"encodes/op",
@@ -361,8 +383,14 @@ func BenchmarkSTUNEndpointReports(b *testing.B) {
 							float64(run.rendered)/float64(reports),
 							"peer-renders/op",
 						)
-						b.ReportMetric(float64(run.wire)/float64(reports), "wire-B/op")
-						b.ReportMetric(0, "legacy-eager-frames/op")
+						b.ReportMetric(
+							float64(run.wire)/float64(reports),
+							"wire-B/op",
+						)
+						b.ReportMetric(
+							0,
+							"legacy-eager-frames/op",
+						)
 					},
 				)
 			}

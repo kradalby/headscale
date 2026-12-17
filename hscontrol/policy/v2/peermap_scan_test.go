@@ -655,7 +655,10 @@ func scanRandomPolicy(r *rand.Rand) []byte {
 	}
 
 	pol := map[string]any{
-		"groups": map[string][]string{"group:a": {"u1@", "u2@"}, "group:b": {"u3@"}},
+		"groups": map[string][]string{
+			"group:a": {"u1@", "u2@"},
+			"group:b": {"u3@"},
+		},
 		"tagOwners": map[string][]string{
 			"tag:srv":    {"u1@"},
 			"tag:db":     {"u1@"},
@@ -809,11 +812,30 @@ func TestBuildPeerMapMatchesPairScan(t *testing.T) {
 		for _, in := range []views.Slice[types.NodeView]{nodes.ViewSlice(), subset.ViewSlice()} {
 			want := buildPeerMapPairScan(pm, in)
 			got := pm.BuildPeerMap(in)
-			require.Equalf(t, want, got, "iteration %d, policy %s", it, polB)
-			require.Equalf(t, want, buildPeerMapSortedSlice(pm, in),
-				"sorted slice: iteration %d, policy %s", it, polB)
-			require.Equalf(t, want, buildPeerMapSliceMap(pm, in),
-				"slice + map: iteration %d, policy %s", it, polB)
+			require.Equalf(
+				t,
+				want,
+				got,
+				"iteration %d, policy %s",
+				it,
+				polB,
+			)
+			require.Equalf(
+				t,
+				want,
+				buildPeerMapSortedSlice(pm, in),
+				"sorted slice: iteration %d, policy %s",
+				it,
+				polB,
+			)
+			require.Equalf(
+				t,
+				want,
+				buildPeerMapSliceMap(pm, in),
+				"slice + map: iteration %d, policy %s",
+				it,
+				polB,
+			)
 		}
 
 		if pm.addresses().needsPerNodeFilter {
@@ -1273,7 +1295,9 @@ func TestBuildPeerMapDenseRules(t *testing.T) {
 	} {
 		t.Run(tt.shape, func(t *testing.T) {
 			pm, err := NewPolicyManager(
-				[]byte(scanDenseRulesPolicy(70, tt.shape)), nil, nodes.ViewSlice(),
+				[]byte(scanDenseRulesPolicy(70, tt.shape)),
+				nil,
+				nodes.ViewSlice(),
 			)
 			require.NoError(t, err)
 			require.False(t, pm.addresses().needsPerNodeFilter)
@@ -1347,7 +1371,9 @@ func BenchmarkBuildPeerMapDenseRules(b *testing.B) {
 
 		for _, shape := range []string{"early-overlap", "late-overlap", "disjoint"} {
 			pm, err := NewPolicyManager(
-				[]byte(scanDenseRulesPolicy(c.matchers, shape)), nil, nodes.ViewSlice(),
+				[]byte(scanDenseRulesPolicy(c.matchers, shape)),
+				nil,
+				nodes.ViewSlice(),
 			)
 			require.NoError(b, err)
 			require.False(b, pm.addresses().needsPerNodeFilter)
@@ -1855,7 +1881,11 @@ const scanServerURL = "https://headscale.example.com"
 // token and domain membership must follow the current users, including collisions.
 func TestUserAliasIncrementalIdentities(t *testing.T) {
 	users := types.Users{
-		{ID: 1, Name: "alice", Email: "alice@allowed.example"},
+		{
+			ID:    1,
+			Name:  "alice",
+			Email: "alice@allowed.example",
+		},
 		{
 			ID:    2,
 			Name:  "bob",
@@ -1865,12 +1895,33 @@ func TestUserAliasIncrementalIdentities(t *testing.T) {
 				Valid:  true,
 			},
 		},
-		{ID: 3, Name: "alice@allowed.example"},
-		{ID: 4, Name: "duplicate"},
-		{ID: 5, Name: "duplicate"},
-		{ID: 6, Name: "https://idp.example/bob", Email: "duplicate-email@example.com"},
-		{ID: 7, Name: "seventh", Email: "duplicate-email@example.com"},
-		{ID: 8, Name: "folded", Email: "folded@ALLOWED.EXAMPLE"},
+		{
+			ID:   3,
+			Name: "alice@allowed.example",
+		},
+		{
+			ID:   4,
+			Name: "duplicate",
+		},
+		{
+			ID:   5,
+			Name: "duplicate",
+		},
+		{
+			ID:    6,
+			Name:  "https://idp.example/bob",
+			Email: "duplicate-email@example.com",
+		},
+		{
+			ID:    7,
+			Name:  "seventh",
+			Email: "duplicate-email@example.com",
+		},
+		{
+			ID:    8,
+			Name:  "folded",
+			Email: "folded@ALLOWED.EXAMPLE",
+		},
 	}
 
 	aliases := []string{
@@ -2030,9 +2081,22 @@ func TestPeerClassesMixedSelfVia(t *testing.T) {
 								"100.64.0.3/32",
 								"fd7a:115c:a1e0::3/128",
 							),
-							ownRulesNode(2, u1, nil, "10.1.0.0/24"),
-							ownRulesNode(3, u2, nil),
-							ownRulesNode(4, u2, nil),
+							ownRulesNode(
+								2,
+								u1,
+								nil,
+								"10.1.0.0/24",
+							),
+							ownRulesNode(
+								3,
+								u2,
+								nil,
+							),
+							ownRulesNode(
+								4,
+								u2,
+								nil,
+							),
 							ownRulesNode(
 								5,
 								u1,
@@ -2061,7 +2125,11 @@ func TestPeerClassesMixedSelfVia(t *testing.T) {
 								"0.0.0.0/0",
 								"::/0",
 							),
-							ownRulesNode(9, u1, nil),
+							ownRulesNode(
+								9,
+								u1,
+								nil,
+							),
 						}
 						nodes[8].User = nil // A creator ID alone does not carry self rules.
 

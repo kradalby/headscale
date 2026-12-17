@@ -48,13 +48,23 @@ func TestAPIV1CreateUser(t *testing.T) {
 	})
 
 	t.Run("parity", func(t *testing.T) {
-		assertParityIsolated(t, nil, http.MethodPost, "/api/v1/user",
-			[]byte(`{"name":"test","displayName":"Test","email":"t@example.com"}`))
+		assertParityIsolated(
+			t,
+			nil,
+			http.MethodPost,
+			"/api/v1/user",
+			[]byte(`{"name":"test","displayName":"Test","email":"t@example.com"}`),
+		)
 	})
 
 	t.Run("duplicate name parity", func(t *testing.T) {
-		res := assertParityIsolated(t, seedUsers("dup"), http.MethodPost, "/api/v1/user",
-			[]byte(`{"name":"dup"}`))
+		res := assertParityIsolated(
+			t,
+			seedUsers("dup"),
+			http.MethodPost,
+			"/api/v1/user",
+			[]byte(`{"name":"dup"}`),
+		)
 		assertStatus(t, res, http.StatusConflict)
 	})
 
@@ -105,8 +115,13 @@ func TestAPIV1RenameUser(t *testing.T) {
 	})
 
 	t.Run("parity", func(t *testing.T) {
-		assertParityIsolated(t, seedUsers("alice"), http.MethodPost,
-			"/api/v1/user/1/rename/bob", nil)
+		assertParityIsolated(
+			t,
+			seedUsers("alice"),
+			http.MethodPost,
+			"/api/v1/user/1/rename/bob",
+			nil,
+		)
 	})
 
 	t.Run("nonexistent parity", func(t *testing.T) {

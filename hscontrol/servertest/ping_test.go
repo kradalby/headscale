@@ -35,10 +35,14 @@ func TestPingNode(t *testing.T) {
 	defer st.CancelPing(pingID)
 
 	callbackURL := h.Server.URL + "/machine/ping-response?id=" + pingID
-	require.True(t, h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
-		URL: callbackURL,
-		Log: true,
-	}), "a connected node's session must take the ping")
+	require.True(
+		t,
+		h.Server.App.MapHub().Ping(nodeID, &tailcfg.PingRequest{
+			URL: callbackURL,
+			Log: true,
+		}),
+		"a connected node's session must take the ping",
+	)
 
 	select {
 	case latency := <-responseCh:

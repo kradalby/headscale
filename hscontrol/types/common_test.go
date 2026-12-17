@@ -269,9 +269,11 @@ func TestAuthRequestPrepareForCacheRouteAndServiceMetadata(t *testing.T) {
 		},
 	}
 	for i := range 128 {
-		data.Hostinfo.RoutableIPs = append(data.Hostinfo.RoutableIPs,
+		data.Hostinfo.RoutableIPs = append(
+			data.Hostinfo.RoutableIPs,
 			netip.MustParsePrefix(fmt.Sprintf("10.42.%d.0/24", i)),
-			netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i)))
+			netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i)),
+		)
 	}
 
 	for port := uint16(8000); port < 8064; port++ {
@@ -295,10 +297,16 @@ func TestAuthRequestPrepareForCacheInvalidPayload(t *testing.T) {
 		name string
 		data *RegistrationData
 	}{
-		{name: "invalid expiry", data: &RegistrationData{Expiry: &invalidExpiry}},
-		{name: "invalid latency", data: &RegistrationData{Hostinfo: &tailcfg.Hostinfo{
-			NetInfo: &tailcfg.NetInfo{DERPLatency: map[string]float64{"1-v4": math.NaN()}},
-		}}},
+		{
+			name: "invalid expiry",
+			data: &RegistrationData{Expiry: &invalidExpiry},
+		},
+		{
+			name: "invalid latency",
+			data: &RegistrationData{Hostinfo: &tailcfg.Hostinfo{
+				NetInfo: &tailcfg.NetInfo{DERPLatency: map[string]float64{"1-v4": math.NaN()}},
+			}},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := NewRegisterAuthRequest(test.data)
@@ -357,8 +365,11 @@ func TestNewAuthRequestEmptyPayload(t *testing.T) {
 func TestPendingRegistrationConfirmation(t *testing.T) {
 	req := NewRegisterAuthRequest(&RegistrationData{Hostname: "phish-test"})
 
-	require.Nil(t, req.PendingConfirmation(),
-		"new AuthRequest must have no pending confirmation")
+	require.Nil(
+		t,
+		req.PendingConfirmation(),
+		"new AuthRequest must have no pending confirmation",
+	)
 
 	pending := &PendingRegistrationConfirmation{
 		UserID: 42,

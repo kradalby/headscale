@@ -75,7 +75,12 @@ func TestViaGrantHACompat(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(
-				"..", "policy", "v2", "testdata", "grant_results", tc.id+".hujson",
+				"..",
+				"policy",
+				"v2",
+				"testdata",
+				"grant_results",
+				tc.id+".hujson",
 			)
 
 			c, err := testcapture.Read(path)
@@ -189,8 +194,12 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 		})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		require.NoError(t, cl.Direct().SendUpdate(ctx),
-			"route advertisement for %s should succeed", name)
+		require.NoError(
+			t,
+			cl.Direct().SendUpdate(ctx),
+			"route advertisement for %s should succeed",
+			name,
+		)
 
 		cancel()
 
@@ -550,20 +559,38 @@ func compareCaptureNetmap(
 	for name, wantPeer := range wantPeers {
 		gotPeer, visible := gotPeers[name]
 		if !visible {
-			t.Errorf("peer %s: visible in SaaS, missing in headscale (routes=%v)",
-				name, wantPeer.RoutePrefixes)
+			t.Errorf(
+				"peer %s: visible in SaaS, missing in headscale (routes=%v)",
+				name,
+				wantPeer.RoutePrefixes,
+			)
 
 			continue
 		}
 
-		assert.Equalf(t, wantPeer.RoutePrefixes, gotPeer.RoutePrefixes,
-			"peer %s: route prefixes in AllowedIPs mismatch", name)
+		assert.Equalf(
+			t,
+			wantPeer.RoutePrefixes,
+			gotPeer.RoutePrefixes,
+			"peer %s: route prefixes in AllowedIPs mismatch",
+			name,
+		)
 
-		assert.Lenf(t, gotPeer.TailscaleIPs, len(wantPeer.TailscaleIPs),
-			"peer %s: Tailscale IP count mismatch", name)
+		assert.Lenf(
+			t,
+			gotPeer.TailscaleIPs,
+			len(wantPeer.TailscaleIPs),
+			"peer %s: Tailscale IP count mismatch",
+			name,
+		)
 
-		assert.ElementsMatchf(t, wantPeer.PrimaryRoutes, gotPeer.PrimaryRoutes,
-			"peer %s: PrimaryRoutes mismatch", name)
+		assert.ElementsMatchf(
+			t,
+			wantPeer.PrimaryRoutes,
+			gotPeer.PrimaryRoutes,
+			"peer %s: PrimaryRoutes mismatch",
+			name,
+		)
 	}
 
 	// Check for extra peers.
@@ -576,9 +603,13 @@ func compareCaptureNetmap(
 	// The triples below drop multiplicity; the count keeps it.
 	if len(want.PacketFilterRules) > 0 {
 		gotLen := nm.PacketFilterRules.Len()
-		assert.Equalf(t, len(want.PacketFilterRules), gotLen,
+		assert.Equalf(
+			t,
+			len(want.PacketFilterRules),
+			gotLen,
 			"PacketFilter rule count mismatch (SaaS=%d, headscale=%d)",
-			len(want.PacketFilterRules), gotLen,
+			len(want.PacketFilterRules),
+			gotLen,
 		)
 	}
 
@@ -752,8 +783,12 @@ func requireSkipCaptures(t *testing.T, skips map[string]string, ids ...string) {
 
 	for k := range skips {
 		id, rest, _ := strings.Cut(k, "/")
-		assert.True(t, slices.Contains(ids, id) && strings.Contains(rest, "/"),
-			"skip entry %q names no replayed capture and step", k)
+		assert.True(
+			t,
+			slices.Contains(ids, id) && strings.Contains(rest, "/"),
+			"skip entry %q names no replayed capture and step",
+			k,
+		)
 	}
 }
 

@@ -489,9 +489,18 @@ func requireAllClientsOnlineWithSingleTimeout(
 					"Node state validation report changed at %s:",
 					time.Now().Format(TimestampFormat),
 				)
-				t.Logf("Previous report:\n%s", prevReport)
-				t.Logf("Current report:\n%s", failureReport.String())
-				t.Logf("Report diff:\n%s", diff)
+				t.Logf(
+					"Previous report:\n%s",
+					prevReport,
+				)
+				t.Logf(
+					"Current report:\n%s",
+					failureReport.String(),
+				)
+				t.Logf(
+					"Report diff:\n%s",
+					diff,
+				)
 
 				prevReport = failureReport.String()
 			}
@@ -847,6 +856,7 @@ func requireAllClientsNetInfoAndDERP(
 					node.Hostname,
 					time.Now().Format(TimestampFormat),
 				)
+
 				continue
 			}
 
@@ -866,6 +876,7 @@ func requireAllClientsNetInfoAndDERP(
 					node.Hostname,
 					time.Now().Format(TimestampFormat),
 				)
+
 				continue
 			}
 
@@ -1088,8 +1099,13 @@ func assertTailscaleNodesLogout(t assert.TestingT, clients []TailscaleClient) {
 			continue
 		}
 
-		assert.Equal(t, "NeedsLogin", status.BackendState,
-			"client %s should be logged out", client.Hostname())
+		assert.Equal(
+			t,
+			"NeedsLogin",
+			status.BackendState,
+			"client %s should be logged out",
+			client.Hostname(),
+		)
 	}
 }
 

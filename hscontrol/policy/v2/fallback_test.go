@@ -310,10 +310,14 @@ func TestCapFormWorkedExamples(t *testing.T) {
 			name:     "autogroup:self by the owner's capability",
 			policy:   examplePolicy,
 			receiver: "alice-laptop",
-			want: []tailcfg.FilterRule{capRule([]tailcfg.NetPortRange{
-				{IP: "100.64.0.1", Ports: tailcfg.PortRangeAny},
-				{IP: "fd7a:115c:a1e0::1", Ports: tailcfg.PortRangeAny},
-			}, nil, src(capOwner1))},
+			want: []tailcfg.FilterRule{capRule(
+				[]tailcfg.NetPortRange{
+					{IP: "100.64.0.1", Ports: tailcfg.PortRangeAny},
+					{IP: "fd7a:115c:a1e0::1", Ports: tailcfg.PortRangeAny},
+				},
+				nil,
+				src(capOwner1),
+			)},
 		},
 		{
 			name:     "a router announcing routes is sent addresses",
@@ -335,15 +339,18 @@ func TestCapFormWorkedExamples(t *testing.T) {
 			receiver: "web1",
 			want: []tailcfg.FilterRule{
 				capRule(tcp(443), []int{6}, src(capMember)),
-				{SrcIPs: engSrcIPs, CapGrant: []tailcfg.CapGrant{
-					{
-						Dsts: []netip.Prefix{
-							netip.MustParsePrefix("100.64.0.10/32"),
-							netip.MustParsePrefix("fd7a:115c:a1e0::a/128"),
+				{
+					SrcIPs: engSrcIPs,
+					CapGrant: []tailcfg.CapGrant{
+						{
+							Dsts: []netip.Prefix{
+								netip.MustParsePrefix("100.64.0.10/32"),
+								netip.MustParsePrefix("fd7a:115c:a1e0::a/128"),
+							},
+							CapMap: tailcfg.PeerCapMap{capAppAdmin: {`{"role":"ops"}`}},
 						},
-						CapMap: tailcfg.PeerCapMap{capAppAdmin: {`{"role":"ops"}`}},
 					},
-				}},
+				},
 			},
 		},
 		{
@@ -602,7 +609,10 @@ func TestGoldenCapForm(t *testing.T) {
 			tally.deduplicated,
 			tally.chunkProbes,
 		)
-		t.Logf("filters by form: %v", tally.forms)
+		t.Logf(
+			"filters by form: %v",
+			tally.forms,
+		)
 		t.Logf(
 			"rules sent addresses in otherwise capability-form filters, by reason: %v",
 			tally.reasons,
@@ -1062,8 +1072,13 @@ func TestFallbackReasonsComplete(t *testing.T) {
 			require.Emptyf(t, todos[d.label], "permanent %s carries no TODO", d.label)
 		case kindClient:
 			require.NotEmptyf(t, d.canary, "%s names its canary", d.label)
-			require.Equalf(t, []string{d.lift + "|" + d.canary}, todos[d.label],
-				"%s carries one TODO, with its row's lift condition and canary", d.label)
+			require.Equalf(
+				t,
+				[]string{d.lift + "|" + d.canary},
+				todos[d.label],
+				"%s carries one TODO, with its row's lift condition and canary",
+				d.label,
+			)
 
 			require.Truef(
 				t,
@@ -1505,9 +1520,23 @@ func TestFallbackCensus(t *testing.T) {
 	require.NoError(t, err)
 
 	receivers, rules := c.Labelled()
-	require.Equal(t, 1, receivers["local-nets"], "r1 announces a route")
-	require.Equal(t, 4, receivers["capability"])
-	require.Equal(t, 1, rules["literal"], "office is a host")
+	require.Equal(
+		t,
+		1,
+		receivers["local-nets"],
+		"r1 announces a route",
+	)
+	require.Equal(
+		t,
+		4,
+		receivers["capability"],
+	)
+	require.Equal(
+		t,
+		1,
+		rules["literal"],
+		"office is a host",
+	)
 	require.Equal(
 		t,
 		3+2,
@@ -1771,7 +1800,11 @@ func TestReceiverFormFollowsFacts(t *testing.T) {
 				"facts %+v",
 				facts,
 			)
-			require.Equal(t, reasonAddressMode, receiverForm(AddressSources, facts))
+			require.Equal(
+				t,
+				reasonAddressMode,
+				receiverForm(AddressSources, facts),
+			)
 		})
 	}
 }
@@ -1787,8 +1820,18 @@ func TestAssumedOfficialOnlyWithoutVersion(t *testing.T) {
 		hi      *tailcfg.Hostinfo
 		off, on bool
 	}{
-		{"no report", nil, false, true},
-		{"empty report", &tailcfg.Hostinfo{}, false, true},
+		{
+			"no report",
+			nil,
+			false,
+			true,
+		},
+		{
+			"empty report",
+			&tailcfg.Hostinfo{},
+			false,
+			true,
+		},
 		{
 			"load generator",
 			&tailcfg.Hostinfo{Hostname: "load-1", BackendLogID: "x", FrontendLogID: "x"},
@@ -1807,8 +1850,18 @@ func TestAssumedOfficialOnlyWithoutVersion(t *testing.T) {
 			false,
 			false,
 		},
-		{"tailscale-rs", &tailcfg.Hostinfo{App: "tailscale-rs"}, false, false},
-		{"not built with Go", &tailcfg.Hostinfo{IPNVersion: floor}, false, false},
+		{
+			"tailscale-rs",
+			&tailcfg.Hostinfo{App: "tailscale-rs"},
+			false,
+			false,
+		},
+		{
+			"not built with Go",
+			&tailcfg.Hostinfo{IPNVersion: floor},
+			false,
+			false,
+		},
 	}
 
 	for _, on := range []bool{false, true} {

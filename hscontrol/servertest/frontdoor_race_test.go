@@ -508,9 +508,25 @@ var fdReads = []fdReadKind{
 		list:   "nodes",
 		expiry: "expiry",
 	},
-	{name: "v0 node", path: "/api/headscale/v0/nodes/%d", one: true, expiry: "expiry"},
-	{name: "v1 list", path: "/api/v1/node", list: "nodes", expiry: "expiry"},
-	{name: "v1 node", path: "/api/v1/node/%d", one: true, list: "node", expiry: "expiry"},
+	{
+		name:   "v0 node",
+		path:   "/api/headscale/v0/nodes/%d",
+		one:    true,
+		expiry: "expiry",
+	},
+	{
+		name:   "v1 list",
+		path:   "/api/v1/node",
+		list:   "nodes",
+		expiry: "expiry",
+	},
+	{
+		name:   "v1 node",
+		path:   "/api/v1/node/%d",
+		one:    true,
+		list:   "node",
+		expiry: "expiry",
+	},
 	{
 		name:   "v2 list",
 		path:   "/api/v2/tailnet/-/devices",

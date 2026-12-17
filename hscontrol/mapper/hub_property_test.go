@@ -1379,9 +1379,21 @@ func TestHubSessionsConvergeUnderConcurrency(t *testing.T) {
 	}
 
 	t.Logf("%+v", reach)
-	require.Positive(t, reach.compared, "sessions were held to a fresh render")
-	require.Positive(t, reach.coalesced, "commits coalesced into one routing")
-	require.Positive(t, reach.reconnected, "clients reconnected while the hub routed")
+	require.Positive(
+		t,
+		reach.compared,
+		"sessions were held to a fresh render",
+	)
+	require.Positive(
+		t,
+		reach.coalesced,
+		"commits coalesced into one routing",
+	)
+	require.Positive(
+		t,
+		reach.reconnected,
+		"clients reconnected while the hub routed",
+	)
 	require.Positive(
 		t,
 		reach.straddled,
@@ -2980,7 +2992,11 @@ func TestRapidHubHistoryHoldsWhatAClientMayHold(t *testing.T) {
 						connected[id] = n
 					}
 
-					require.Equal(t, connected[id] > 0, h.IsConnected(id))
+					require.Equal(
+						t,
+						connected[id] > 0,
+						h.IsConnected(id),
+					)
 					require.Equal(
 						t,
 						model.HasHistory(id),

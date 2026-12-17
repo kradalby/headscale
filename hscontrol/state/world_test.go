@@ -171,7 +171,8 @@ func worldCommitCount(t *testing.T) float64 {
 
 func TestWorldCommitMetric(t *testing.T) {
 	before := worldCommitCount(t)
-	w, users := testWorld(t,
+	w, users := testWorld(
+		t,
 		worldNode(1, &types.User{}, "100.64.0.1"),
 		worldNode(2, &types.User{}, "100.64.0.2"),
 	)
@@ -190,35 +191,95 @@ func TestWorldCommitMetric(t *testing.T) {
 		write   func()
 		commits uint64
 	}{
-		{"node", func() { w.UpdateNode(1, update) }, 1},
-		{"node batch", func() { w.UpdateNodes(map[types.NodeID]UpdateNodeFunc{1: update, 2: update}) }, 1},
+		{
+			"node",
+			func() { w.UpdateNode(1, update) },
+			1,
+		},
+		{
+			"node batch",
+			func() { w.UpdateNodes(map[types.NodeID]UpdateNodeFunc{1: update, 2: update}) },
+			1,
+		},
 		// A write that replaces a node with an identical copy still counts:
 		// it stages an edit, and the nodes input compares nodes by identity.
-		{"unchanged node", func() { w.UpdateNode(1, func(*types.Node) {}) }, 1},
-		{"add node", func() { w.PutNode(*worldNode(3, &users[0], "100.64.0.3")) }, 1},
-		{"delete node", func() { w.DeleteNode(3) }, 1},
-		{"missing node", func() { w.DeleteNode(99) }, 0},
-		{"users", func() { require.NoError(t, w.SetUsers(users)) }, 1},
-		{"unchanged users", func() { require.NoError(t, w.SetUsers(slices.Clone(users))) }, 0},
-		{"policy", func() {
-			changed, err := w.SetPolicy(pol, (*Snapshot).PolicyErr)
-			require.NoError(t, err)
-			require.True(t, changed)
-		}, 1},
-		{"unchanged policy", func() {
-			changed, err := w.SetPolicy(slices.Clone(pol), (*Snapshot).PolicyErr)
-			require.NoError(t, err)
-			require.False(t, changed)
-		}, 0},
-		{"refused policy", func() {
-			changed, err := w.SetPolicy([]byte(ownUserPolicy), func(*Snapshot) error { return errPolicyInputsMoved })
-			require.ErrorIs(t, err, errPolicyInputsMoved)
-			require.False(t, changed)
-		}, 0},
-		{"DERP", func() { w.SetDERPMap(dm) }, 1},
-		{"unchanged DERP", func() { w.SetDERPMap(dm.Clone()) }, 0},
-		{"DNS", func() { w.SetExtraRecords(records) }, 1},
-		{"unchanged DNS", func() { w.SetExtraRecords(slices.Clone(records)) }, 0},
+		{
+			"unchanged node",
+			func() { w.UpdateNode(1, func(*types.Node) {}) },
+			1,
+		},
+		{
+			"add node",
+			func() { w.PutNode(*worldNode(3, &users[0], "100.64.0.3")) },
+			1,
+		},
+		{
+			"delete node",
+			func() { w.DeleteNode(3) },
+			1,
+		},
+		{
+			"missing node",
+			func() { w.DeleteNode(99) },
+			0,
+		},
+		{
+			"users",
+			func() { require.NoError(t, w.SetUsers(users)) },
+			1,
+		},
+		{
+			"unchanged users",
+			func() { require.NoError(t, w.SetUsers(slices.Clone(users))) },
+			0,
+		},
+		{
+			"policy",
+			func() {
+				changed, err := w.SetPolicy(pol, (*Snapshot).PolicyErr)
+				require.NoError(t, err)
+				require.True(t, changed)
+			},
+			1,
+		},
+		{
+			"unchanged policy",
+			func() {
+				changed, err := w.SetPolicy(slices.Clone(pol), (*Snapshot).PolicyErr)
+				require.NoError(t, err)
+				require.False(t, changed)
+			},
+			0,
+		},
+		{
+			"refused policy",
+			func() {
+				changed, err := w.SetPolicy([]byte(ownUserPolicy), func(*Snapshot) error { return errPolicyInputsMoved })
+				require.ErrorIs(t, err, errPolicyInputsMoved)
+				require.False(t, changed)
+			},
+			0,
+		},
+		{
+			"DERP",
+			func() { w.SetDERPMap(dm) },
+			1,
+		},
+		{
+			"unchanged DERP",
+			func() { w.SetDERPMap(dm.Clone()) },
+			0,
+		},
+		{
+			"DNS",
+			func() { w.SetExtraRecords(records) },
+			1,
+		},
+		{
+			"unchanged DNS",
+			func() { w.SetExtraRecords(slices.Clone(records)) },
+			0,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			before := worldCommitCount(t)
@@ -244,13 +305,21 @@ func TestWorldCommitMetricExcludesDerivationPanic(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			g := graph.New()
 			w := &world{g: g}
-			w.dns = g.NewInput("dns", types.DNSView{}, types.DNSView.Equal)
+			w.dns = g.NewInput(
+				"dns",
+				types.DNSView{},
+				types.DNSView.Equal,
+			)
 			w.nodes = g.NewInput(
 				"nodes",
 				graph.NewMap[types.NodeID](graph.Same[*types.Node], nil),
 				graph.Same[*nodeMap],
 			)
-			w.users = g.NewInput("users", []types.User(nil), slices.Equal[[]types.User])
+			w.users = g.NewInput(
+				"users",
+				[]types.User(nil),
+				slices.Equal[[]types.User],
+			)
 			// Node writes and user refreshes read the node index; node
 			// writes read the users too.
 			w.index = graph.NewDerived(
@@ -329,13 +398,21 @@ func TestWorldCommitMetricExcludesDerivationPanic(t *testing.T) {
 func TestWorldCommitMetricCountsPanicRetriesSeparately(t *testing.T) {
 	g := graph.New()
 	w := &world{g: g}
-	w.dns = g.NewInput("dns", types.DNSView{}, types.DNSView.Equal)
+	w.dns = g.NewInput(
+		"dns",
+		types.DNSView{},
+		types.DNSView.Equal,
+	)
 	w.nodes = g.NewInput(
 		"nodes",
 		graph.NewMap[types.NodeID](graph.Same[*types.Node], nil),
 		graph.Same[*nodeMap],
 	)
-	w.users = g.NewInput("users", []types.User(nil), slices.Equal[[]types.User])
+	w.users = g.NewInput(
+		"users",
+		[]types.User(nil),
+		slices.Equal[[]types.User],
+	)
 	// Node writes read the node index and the users.
 	w.index = graph.NewDerived(
 		g,
@@ -451,8 +528,13 @@ func TestWorldCommitMetricCountsPanicRetriesSeparately(t *testing.T) {
 	require.True(t, ok, "the survivor's snapshot carries its node")
 	assert.Equal(t, types.NodeID(2), n2.ID())
 
-	assert.InDelta(t, before+1, worldCommitCount(t), 0,
-		"the batch attempt counts nothing and the surviving retry counts once")
+	assert.InDelta(
+		t,
+		before+1,
+		worldCommitCount(t),
+		0,
+		"the batch attempt counts nothing and the surviving retry counts once",
+	)
 	assert.InDelta(
 		t,
 		float64(1),
@@ -466,7 +548,8 @@ func TestWorldPayloadWriteKeepsPolicy(t *testing.T) {
 	alice := &types.User{Name: "alice"}
 	alice.ID = 1
 
-	w, _ := testWorld(t,
+	w, _ := testWorld(
+		t,
 		worldNode(1, alice, "100.64.0.1"),
 		worldNode(2, alice, "100.64.0.2"),
 	)
@@ -605,24 +688,96 @@ func TestWorldPrimaryRouteCutoff(t *testing.T) {
 		primary types.NodeID
 		changed bool
 	}{
-		{"unrelated endpoint", 3, func(n *types.Node) {
-			n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
-		}, 1, false},
-		{"router endpoint", 1, func(n *types.Node) {
-			n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.2:41641")}
-		}, 1, false},
-		{"unhealthy backup", 2, func(n *types.Node) { n.Unhealthy = true }, 1, false},
-		{"retain unhealthy incumbent", 1, func(n *types.Node) { n.Unhealthy = true }, 1, false},
-		{"healthy backup takes over", 2, func(n *types.Node) { n.Unhealthy = false }, 2, true},
-		{"endpoint after failover", 3, func(n *types.Node) {
-			n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:41641")}
-		}, 2, false},
-		{"older session recovers its primary", 1, func(n *types.Node) { n.Unhealthy = false }, 1, true},
-		{"withdraw standby approval", 2, func(n *types.Node) { n.ApprovedRoutes = nil }, 1, false},
-		{"withdraw final advertisement", 1, func(n *types.Node) { n.Hostinfo.RoutableIPs = nil }, 0, true},
-		{"restore advertisement", 1, func(n *types.Node) { n.Hostinfo.RoutableIPs = []netip.Prefix{route} }, 1, true},
-		{"withdraw final approval", 1, func(n *types.Node) { n.ApprovedRoutes = nil }, 0, true},
-		{"restore final approval", 1, func(n *types.Node) { n.ApprovedRoutes = []netip.Prefix{route} }, 1, true},
+		{
+			"unrelated endpoint",
+			3,
+			func(n *types.Node) {
+				n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
+			},
+			1,
+			false,
+		},
+		{
+			"router endpoint",
+			1,
+			func(n *types.Node) {
+				n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.2:41641")}
+			},
+			1,
+			false,
+		},
+		{
+			"unhealthy backup",
+			2,
+			func(n *types.Node) { n.Unhealthy = true },
+			1,
+			false,
+		},
+		{
+			"retain unhealthy incumbent",
+			1,
+			func(n *types.Node) { n.Unhealthy = true },
+			1,
+			false,
+		},
+		{
+			"healthy backup takes over",
+			2,
+			func(n *types.Node) { n.Unhealthy = false },
+			2,
+			true,
+		},
+		{
+			"endpoint after failover",
+			3,
+			func(n *types.Node) {
+				n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:41641")}
+			},
+			2,
+			false,
+		},
+		{
+			"older session recovers its primary",
+			1,
+			func(n *types.Node) { n.Unhealthy = false },
+			1,
+			true,
+		},
+		{
+			"withdraw standby approval",
+			2,
+			func(n *types.Node) { n.ApprovedRoutes = nil },
+			1,
+			false,
+		},
+		{
+			"withdraw final advertisement",
+			1,
+			func(n *types.Node) { n.Hostinfo.RoutableIPs = nil },
+			0,
+			true,
+		},
+		{
+			"restore advertisement",
+			1,
+			func(n *types.Node) { n.Hostinfo.RoutableIPs = []netip.Prefix{route} },
+			1,
+			true,
+		},
+		{
+			"withdraw final approval",
+			1,
+			func(n *types.Node) { n.ApprovedRoutes = nil },
+			0,
+			true,
+		},
+		{
+			"restore final approval",
+			1,
+			func(n *types.Node) { n.ApprovedRoutes = []netip.Prefix{route} },
+			1,
+			true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			before := w.snapshot()
@@ -643,8 +798,16 @@ func TestWorldPrimaryRouteCutoff(t *testing.T) {
 			}
 
 			primary, ok := after.PrimaryRouteFor(route)
-			assert.Equal(t, tt.primary != 0, ok)
-			assert.Equal(t, tt.primary, primary)
+			assert.Equal(
+				t,
+				tt.primary != 0,
+				ok,
+			)
+			assert.Equal(
+				t,
+				tt.primary,
+				primary,
+			)
 			assert.Equal(
 				t,
 				previous,
@@ -885,7 +1048,11 @@ func TestPutNodeIdempotentKeepsLabel(t *testing.T) {
 	w := newTestWorld(t)
 
 	n := createTestNode(1, 1, "alice", "laptop")
-	require.Equal(t, "laptop", w.PutNode(n).GivenName())
+	require.Equal(
+		t,
+		"laptop",
+		w.PutNode(n).GivenName(),
+	)
 	require.Equal(
 		t,
 		"laptop",
@@ -897,7 +1064,8 @@ func TestPutNodeIdempotentKeepsLabel(t *testing.T) {
 // TestUpdateNodeBumpsOnCollision asserts an update that rewrites GivenName
 // to a label another node holds is bumped too.
 func TestUpdateNodeBumpsOnCollision(t *testing.T) {
-	w := newTestWorld(t,
+	w := newTestWorld(
+		t,
 		createTestNode(1, 1, "alice", "laptop"),
 		createTestNode(2, 1, "alice", "phone"),
 	)
@@ -1014,7 +1182,8 @@ func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
 }
 
 func TestSetGivenName(t *testing.T) {
-	w := newTestWorld(t,
+	w := newTestWorld(
+		t,
 		createTestNode(1, 1, "alice", "Laptop"),
 		createTestNode(2, 1, "alice", "phone"),
 	)
@@ -1074,7 +1243,8 @@ func TestWorldIndex(t *testing.T) {
 	tagged := createTestNode(4, 1, "user1", "tagged")
 	tagged.Tags, tagged.UserID, tagged.User = []string{"tag:srv"}, nil, nil
 
-	snap := newTestWorld(t,
+	snap := newTestWorld(
+		t,
 		createTestNode(1, 1, "user1", "node1"),
 		createTestNode(2, 2, "user2", "node2"),
 		createTestNode(3, 1, "user1", "node3"),
@@ -1252,8 +1422,12 @@ func TestWorldNodeKeyIndexMatchesNodes(t *testing.T) {
 		"a payload write must republish the indexed view",
 	)
 
-	require.Equal(t, before.PeersRev(), w.snapshot().PeersRev(),
-		"rotation and payload writes must not rebuild the peer map")
+	require.Equal(
+		t,
+		before.PeersRev(),
+		w.snapshot().PeersRev(),
+		"rotation and payload writes must not rebuild the peer map",
+	)
 
 	w.DeleteNode(3)
 	requireRefused(n3.NodeKey)
@@ -1280,27 +1454,54 @@ func TestWorldNonPolicyWritesKeepPolicy(t *testing.T) {
 		write   func(n *types.Node)
 		compile bool
 	}{
-		{name: "last seen", write: func(n *types.Node) { n.LastSeen = new(time.Now()) }},
+		{
+			name:  "last seen",
+			write: func(n *types.Node) { n.LastSeen = new(time.Now()) },
+		},
 		{
 			name:  "node key",
 			write: func(n *types.Node) { n.NodeKey = key.NewNode().Public() },
 		},
-		{name: "online", write: func(n *types.Node) { n.IsOnline = new(true) }},
-		{name: "health", write: func(n *types.Node) { n.Unhealthy = true }},
-		{name: "given name", write: func(n *types.Node) { n.GivenName = "renamed" }},
-		{name: "announced only", write: func(n *types.Node) {
-			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
-		}},
-		{name: "tags", compile: true, write: func(n *types.Node) {
-			n.Tags, n.UserID, n.User = []string{"tag:srv"}, nil, nil
-		}},
-		{name: "address", compile: true, write: func(n *types.Node) {
-			n.IPv4 = new(netip.MustParseAddr("100.64.9.9"))
-		}},
-		{name: "announced and approved", compile: true, write: func(n *types.Node) {
-			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
-			n.ApprovedRoutes = []netip.Prefix{route}
-		}},
+		{
+			name:  "online",
+			write: func(n *types.Node) { n.IsOnline = new(true) },
+		},
+		{
+			name:  "health",
+			write: func(n *types.Node) { n.Unhealthy = true },
+		},
+		{
+			name:  "given name",
+			write: func(n *types.Node) { n.GivenName = "renamed" },
+		},
+		{
+			name: "announced only",
+			write: func(n *types.Node) {
+				n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
+			},
+		},
+		{
+			name:    "tags",
+			compile: true,
+			write: func(n *types.Node) {
+				n.Tags, n.UserID, n.User = []string{"tag:srv"}, nil, nil
+			},
+		},
+		{
+			name:    "address",
+			compile: true,
+			write: func(n *types.Node) {
+				n.IPv4 = new(netip.MustParseAddr("100.64.9.9"))
+			},
+		},
+		{
+			name:    "announced and approved",
+			compile: true,
+			write: func(n *types.Node) {
+				n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
+				n.ApprovedRoutes = []netip.Prefix{route}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1354,12 +1555,20 @@ func TestWorldRouterWritesKeepPolicy(t *testing.T) {
 		compile   bool
 		primaries int
 	}{
-		{name: "endpoint", primaries: 40, write: func(n *types.Node) {
-			n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
-		}},
-		{name: "approvals reordered", primaries: 40, write: func(n *types.Node) {
-			slices.Reverse(n.ApprovedRoutes)
-		}},
+		{
+			name:      "endpoint",
+			primaries: 40,
+			write: func(n *types.Node) {
+				n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
+			},
+		},
+		{
+			name:      "approvals reordered",
+			primaries: 40,
+			write: func(n *types.Node) {
+				slices.Reverse(n.ApprovedRoutes)
+			},
+		},
 		{
 			name:      "offline retains approved announced fallback",
 			primaries: 40,
@@ -1826,7 +2035,11 @@ func TestWorldGroupCommitsQueuedWrites(t *testing.T) {
 		after.Rev(),
 		"the stalled write and the burst commit once each",
 	)
-	assert.Equal(t, burst+1, after.ListNodes().Len())
+	assert.Equal(
+		t,
+		burst+1,
+		after.ListNodes().Len(),
+	)
 	assert.Len(t, after.ListPeerIDs(1), burst)
 }
 
@@ -1933,10 +2146,15 @@ func TestWorldViaElectionAllocationGrowth(t *testing.T) {
 					),
 				)
 
-				require.Equal(t, map[netip.Prefix]types.NodeID{
-					netip.MustParsePrefix("10.1.0.0/24"): 1,
-					netip.MustParsePrefix("10.2.0.0/24"): 3,
-				}, before.PrimaryRoutes(), "old snapshot retains its elections")
+				require.Equal(
+					t,
+					map[netip.Prefix]types.NodeID{
+						netip.MustParsePrefix("10.1.0.0/24"): 1,
+						netip.MustParsePrefix("10.2.0.0/24"): 3,
+					},
+					before.PrimaryRoutes(),
+					"old snapshot retains its elections",
+				)
 
 				if !affected {
 					require.Equal(t, before.PrimaryRoutes(), w.snapshot().PrimaryRoutes())
@@ -1985,7 +2203,11 @@ func TestWorldViaElectionRecompileScopes(t *testing.T) {
 				after.PrimariesRev(),
 				"an unrelated join must not move the election",
 			)
-			require.Equal(t, before.PrimaryRoutes(), after.PrimaryRoutes())
+			require.Equal(
+				t,
+				before.PrimaryRoutes(),
+				after.PrimaryRoutes(),
+			)
 
 			was := before.s.Get(w.primaries).via
 			require.Empty(
@@ -2403,8 +2625,11 @@ func TestWorldViaPolicyLifecycle(t *testing.T) {
 		"old policy and election stay bound",
 	)
 
-	_, err := w.SetPolicy([]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
-		{"src":["100.64.0.5"],"dst":["10.2.0.0/24"],"ip":["tcp:443"],"via":["tag:via"]}]}`), check)
+	_, err := w.SetPolicy(
+		[]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
+		{"src":["100.64.0.5"],"dst":["10.2.0.0/24"],"ip":["tcp:443"],"via":["tag:via"]}]}`),
+		check,
+	)
 	require.NoError(t, err)
 
 	replaced := w.snapshot()
@@ -2415,8 +2640,11 @@ func TestWorldViaPolicyLifecycle(t *testing.T) {
 		"a document keeping the via tags and route keeps the incumbent",
 	)
 
-	_, err = w.SetPolicy([]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
-		{"src":["100.64.0.6"],"dst":["10.2.0.0/24"],"ip":["tcp:443"],"via":["tag:via"]}]}`), check)
+	_, err = w.SetPolicy(
+		[]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
+		{"src":["100.64.0.6"],"dst":["10.2.0.0/24"],"ip":["tcp:443"],"via":["tag:via"]}]}`),
+		check,
+	)
 	require.NoError(t, err)
 
 	revoked := w.snapshot()
@@ -2439,8 +2667,11 @@ func TestWorldViaPolicyLifecycle(t *testing.T) {
 	require.Empty(t, winners(w.snapshot()))
 	require.Equal(t, []types.NodeID{4}, winners(failed))
 
-	_, err = w.SetPolicy([]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
-		{"src":["100.64.0.5"],"dst":["10.2.0.0/24"],"ip":["*"],"via":["tag:via"]}]}`), check)
+	_, err = w.SetPolicy(
+		[]byte(`{"tagOwners":{"tag:via":["alice@"]},"grants":[
+		{"src":["100.64.0.5"],"dst":["10.2.0.0/24"],"ip":["*"],"via":["tag:via"]}]}`),
+		check,
+	)
 	require.NoError(t, err)
 	w.UpdateNode(3, func(n *types.Node) { n.Tags, n.UserID = nil, new(n.User.ID) })
 	require.Equal(
@@ -2488,7 +2719,10 @@ func TestWorldViaElectionCoalescedDrop(t *testing.T) {
 		route,
 		"main VIA fallback retains the lowest approved candidate during the outage",
 	)
-	assert.Empty(t, result.Exclude)
+	assert.Empty(
+		t,
+		result.Exclude,
+	)
 	assert.Empty(
 		t,
 		after.s.Get(w.primaries).via.ChangedNodes(before.s.Get(w.primaries).via),
@@ -2722,50 +2956,86 @@ func TestElectionInputChanged(t *testing.T) {
 		change func(e *nodeEdit)
 		want   bool
 	}{
-		{"routeless availability", func(e *nodeEdit) {
-			n, _ := e.Get(1)
-			c := n.Clone()
-			c.IsOnline = new(false)
-			e.Set(1, c)
-		}, false},
-		{"exit-only availability", func(e *nodeEdit) {
-			n, _ := e.Get(4)
-			c := n.Clone()
-			c.IsOnline = new(false)
-			e.Set(4, c)
-		}, false},
-		{"router availability", func(e *nodeEdit) {
-			n, _ := e.Get(2)
-			c := n.Clone()
-			c.Unhealthy = true
-			e.Set(2, c)
-		}, true},
-		{"router online flip", func(e *nodeEdit) {
-			n, _ := e.Get(2)
-			c := n.Clone()
-			c.IsOnline = new(false)
-			e.Set(2, c)
-		}, true},
-		{"join", func(e *nodeEdit) { e.Set(3, worldNode(3, alice, "100.64.0.3")) }, true},
-		{"leave", func(e *nodeEdit) { e.Delete(1) }, true},
-		{"tags only", func(e *nodeEdit) {
-			n, _ := e.Get(2)
-			c := n.Clone()
-			c.Tags, c.UserID = []string{"tag:other"}, nil
-			e.Set(2, c)
-		}, true},
-		{"endpoint only", func(e *nodeEdit) {
-			n, _ := e.Get(2)
-			c := n.Clone()
-			c.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")}
-			e.Set(2, c)
-		}, false},
-		{"route reorder only", func(e *nodeEdit) {
-			n, _ := e.Get(5)
-			c := n.Clone()
-			c.Hostinfo.RoutableIPs = []netip.Prefix{route2, route}
-			e.Set(5, c)
-		}, true},
+		{
+			"routeless availability",
+			func(e *nodeEdit) {
+				n, _ := e.Get(1)
+				c := n.Clone()
+				c.IsOnline = new(false)
+				e.Set(1, c)
+			},
+			false,
+		},
+		{
+			"exit-only availability",
+			func(e *nodeEdit) {
+				n, _ := e.Get(4)
+				c := n.Clone()
+				c.IsOnline = new(false)
+				e.Set(4, c)
+			},
+			false,
+		},
+		{
+			"router availability",
+			func(e *nodeEdit) {
+				n, _ := e.Get(2)
+				c := n.Clone()
+				c.Unhealthy = true
+				e.Set(2, c)
+			},
+			true,
+		},
+		{
+			"router online flip",
+			func(e *nodeEdit) {
+				n, _ := e.Get(2)
+				c := n.Clone()
+				c.IsOnline = new(false)
+				e.Set(2, c)
+			},
+			true,
+		},
+		{
+			"join",
+			func(e *nodeEdit) { e.Set(3, worldNode(3, alice, "100.64.0.3")) },
+			true,
+		},
+		{
+			"leave",
+			func(e *nodeEdit) { e.Delete(1) },
+			true,
+		},
+		{
+			"tags only",
+			func(e *nodeEdit) {
+				n, _ := e.Get(2)
+				c := n.Clone()
+				c.Tags, c.UserID = []string{"tag:other"}, nil
+				e.Set(2, c)
+			},
+			true,
+		},
+		{
+			"endpoint only",
+			func(e *nodeEdit) {
+				n, _ := e.Get(2)
+				c := n.Clone()
+				c.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")}
+				e.Set(2, c)
+			},
+			false,
+		},
+		{
+			"route reorder only",
+			func(e *nodeEdit) {
+				n, _ := e.Get(5)
+				c := n.Clone()
+				c.Hostinfo.RoutableIPs = []netip.Prefix{route2, route}
+				e.Set(5, c)
+			},
+			true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w, err := newWorld(
@@ -2844,7 +3114,11 @@ func TestWorldViaElectionOutageRefresh(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		require.False(t, hasOutage(w.snapshot()), "the scope is gone")
+		require.False(
+			t,
+			hasOutage(w.snapshot()),
+			"the scope is gone",
+		)
 		require.False(
 			t,
 			w.inOutage.Load(),
@@ -3399,7 +3673,10 @@ func BenchmarkWorldPrimaryMove(b *testing.B) {
 							bulk.Hostinfo.RoutableIPs,
 							prefix,
 						)
-						bulk.ApprovedRoutes = append(bulk.ApprovedRoutes, prefix)
+						bulk.ApprovedRoutes = append(
+							bulk.ApprovedRoutes,
+							prefix,
+						)
 					}
 
 					nodes := append(make(types.Nodes, 0, 3), bulk)
@@ -3930,14 +4207,26 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 	request.Endpoints[0] = netip.MustParseAddrPort("192.0.2.2:1234")
 	after, ok := s.Snapshot().GetNode(id)
 	require.True(t, ok)
-	assert.Equal(t, []netip.Prefix{oldRoute, newRoute}, after.AnnouncedRoutes().AsSlice())
-	assert.Equal(t, []netip.Prefix{oldRoute, newRoute}, after.ApprovedRoutes().AsSlice())
+	assert.Equal(
+		t,
+		[]netip.Prefix{oldRoute, newRoute},
+		after.AnnouncedRoutes().AsSlice(),
+	)
+	assert.Equal(
+		t,
+		[]netip.Prefix{oldRoute, newRoute},
+		after.ApprovedRoutes().AsSlice(),
+	)
 	assert.Equal(
 		t,
 		[]netip.Prefix{oldRoute, newRoute},
 		after.AutoApprovedRoutes().AsSlice(),
 	)
-	assert.Equal(t, netip.MustParseAddrPort("192.0.2.1:1234"), after.Endpoints().At(0))
+	assert.Equal(
+		t,
+		netip.MustParseAddrPort("192.0.2.1:1234"),
+		after.Endpoints().At(0),
+	)
 
 	stable := s.Snapshot()
 	stableNode, ok := stable.s.Get(stable.w.nodes).Get(id)
@@ -3955,8 +4244,16 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 		latestNode.Hostinfo,
 		"endpoint-only report shares unchanged immutable Hostinfo",
 	)
-	assert.Same(t, &stableNode.ApprovedRoutes[0], &latestNode.ApprovedRoutes[0])
-	assert.Same(t, &stableNode.AutoApprovedRoutes[0], &latestNode.AutoApprovedRoutes[0])
+	assert.Same(
+		t,
+		&stableNode.ApprovedRoutes[0],
+		&latestNode.ApprovedRoutes[0],
+	)
+	assert.Same(
+		t,
+		&stableNode.AutoApprovedRoutes[0],
+		&latestNode.AutoApprovedRoutes[0],
+	)
 	assert.Equal(t, stable.PeersRev(), latest.PeersRev())
 	assert.Same(t, stable.Policy(), latest.Policy())
 }
@@ -4009,7 +4306,10 @@ func BenchmarkMapRequestRouteWidth(b *testing.B) {
 							node.Hostinfo.RoutableIPs,
 							route,
 						)
-						node.ApprovedRoutes = append(node.ApprovedRoutes, route)
+						node.ApprovedRoutes = append(
+							node.ApprovedRoutes,
+							route,
+						)
 					}
 
 					require.NoError(
@@ -4018,7 +4318,10 @@ func BenchmarkMapRequestRouteWidth(b *testing.B) {
 							Updates(node).
 							Error,
 					)
-					require.NoError(b, database.Close())
+					require.NoError(
+						b,
+						database.Close(),
+					)
 
 					s, err := NewState(b.Context(), cfg)
 					require.NoError(b, err)
@@ -4177,7 +4480,10 @@ func BenchmarkWorldEndpointWrite(b *testing.B) {
 								router.Hostinfo.RoutableIPs,
 								prefix,
 							)
-							router.ApprovedRoutes = append(router.ApprovedRoutes, prefix)
+							router.ApprovedRoutes = append(
+								router.ApprovedRoutes,
+								prefix,
+							)
 						}
 
 						w, err := newWorld(
@@ -4417,7 +4723,13 @@ func TestWorldIndexMatchesFullBuild(t *testing.T) {
 			require.Equal(t, want.all.get(), got.all.get(), "step %d", step)
 		}
 
-		require.Equal(t, groups(want.byNodeKey), groups(got.byNodeKey), "step %d", step)
+		require.Equal(
+			t,
+			groups(want.byNodeKey),
+			groups(got.byNodeKey),
+			"step %d",
+			step,
+		)
 		require.Equal(
 			t,
 			groups(want.byMachineKey),
@@ -4425,11 +4737,41 @@ func TestWorldIndexMatchesFullBuild(t *testing.T) {
 			"step %d",
 			step,
 		)
-		require.Equal(t, groups(want.byUser), groups(got.byUser), "step %d", step)
-		require.Equal(t, groups(want.routed), groups(got.routed), "step %d", step)
-		require.Equal(t, groups(want.approvers), groups(got.approvers), "step %d", step)
-		require.Equal(t, groups(want.byName), groups(got.byName), "step %d", step)
-		require.Equal(t, groups(want.byUserCopy), groups(got.byUserCopy), "step %d", step)
+		require.Equal(
+			t,
+			groups(want.byUser),
+			groups(got.byUser),
+			"step %d",
+			step,
+		)
+		require.Equal(
+			t,
+			groups(want.routed),
+			groups(got.routed),
+			"step %d",
+			step,
+		)
+		require.Equal(
+			t,
+			groups(want.approvers),
+			groups(got.approvers),
+			"step %d",
+			step,
+		)
+		require.Equal(
+			t,
+			groups(want.byName),
+			groups(got.byName),
+			"step %d",
+			step,
+		)
+		require.Equal(
+			t,
+			groups(want.byUserCopy),
+			groups(got.byUserCopy),
+			"step %d",
+			step,
+		)
 
 		// Electing only the touched prefixes equals electing all of them.
 		require.Equal(
@@ -5420,7 +5762,10 @@ func TestDuplicateUserNameKeepsNodeChangesCompiling(t *testing.T) {
 		w.SetUsers(append(slices.Clone(users), dup)),
 		"a user change never fails the policy",
 	)
-	require.NoError(t, w.snapshot().PolicyErr())
+	require.NoError(
+		t,
+		w.snapshot().PolicyErr(),
+	)
 
 	assert.False(t, allows("100.64.0.4"), "an ambiguous name grants nothing")
 	assert.True(t, allows("100.64.0.5"), "an unambiguous name keeps working")
@@ -5561,8 +5906,11 @@ func TestPutNodeBumpCutsLabelToFitSuffix(t *testing.T) {
 	require.Equal(t, long[:61]+"-1", got[1])
 	require.Equal(t, long[:60]+"-10", got[10])
 	require.Equal(t, long[:60]+"-11", got[11])
-	require.True(t, isAutoDerivedGivenName(got[10], long),
-		"a cut label still follows its hostname")
+	require.True(
+		t,
+		isAutoDerivedGivenName(got[10], long),
+		"a cut label still follows its hostname",
+	)
 }
 
 func TestSetGivenNameSuccess(t *testing.T) {
@@ -5698,8 +6046,18 @@ func TestIsAutoDerivedGivenName(t *testing.T) {
 		hostname string
 		want     bool
 	}{
-		{name: "sanitised hostname", given: "laptop", hostname: "laptop", want: true},
-		{name: "short bump", given: "laptop-1", hostname: "laptop", want: true},
+		{
+			name:     "sanitised hostname",
+			given:    "laptop",
+			hostname: "laptop",
+			want:     true,
+		},
+		{
+			name:     "short bump",
+			given:    "laptop-1",
+			hostname: "laptop",
+			want:     true,
+		},
 		{
 			name:     "signed suffix is not a generated name",
 			given:    "laptop-+1",
@@ -5742,7 +6100,12 @@ func TestIsAutoDerivedGivenName(t *testing.T) {
 			hostname: maxLabel,
 			want:     false,
 		},
-		{name: "admin rename", given: "workstation", hostname: "laptop", want: false},
+		{
+			name:     "admin rename",
+			given:    "workstation",
+			hostname: "laptop",
+			want:     false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -5843,10 +6206,15 @@ func TestUpdateChangesReportsRelationFields(t *testing.T) {
 			wantRelation: true,
 			wantElection: true,
 		},
-		{name: "approved route", mutate: func(n *types.Node) {
-			n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{pfx}}
-			n.ApprovedRoutes = []netip.Prefix{pfx}
-		}, wantRelation: true, wantElection: true},
+		{
+			name: "approved route",
+			mutate: func(n *types.Node) {
+				n.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{pfx}}
+				n.ApprovedRoutes = []netip.Prefix{pfx}
+			},
+			wantRelation: true,
+			wantElection: true,
+		},
 		{
 			// Policy reads served routes; a later approval triggers its own rebuild.
 			name: "announced but not approved route",
@@ -5884,7 +6252,10 @@ func TestUpdateChangesReportsRelationFields(t *testing.T) {
 			name:   "endpoint",
 			mutate: func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")} },
 		},
-		{name: "lastseen", mutate: func(n *types.Node) { n.LastSeen = new(time.Now()) }},
+		{
+			name:   "lastseen",
+			mutate: func(n *types.Node) { n.LastSeen = new(time.Now()) },
+		},
 		{
 			name:   "last control address",
 			mutate: func(n *types.Node) { n.LastControlAddress = new(netip.MustParseAddr("203.0.113.10")) },

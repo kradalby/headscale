@@ -343,11 +343,14 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 		p.produce(id, "register", func() error {
 			var err error
 
-			got, err = p.s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				NodeKey:  tn.NodeKey,
-				Hostinfo: hi,
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			}, tn.MachineKey)
+			got, err = p.s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					NodeKey:  tn.NodeKey,
+					Hostinfo: hi,
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				},
+				tn.MachineKey,
+			)
 
 			return err
 		})
@@ -561,6 +564,7 @@ func (p *pbtWorld) change(
 	start := cur.Apply(lead...)
 	approve := func(w policymodel.World, routes []int) policymodel.World {
 		held, _ := w.Topology.Node(id)
+
 		return w.Apply(
 			policymodel.Unapprove{ID: id, Routes: held.Approved},
 			policymodel.Approve{ID: id, Routes: routes},
@@ -812,11 +816,14 @@ func (p *pbtWorld) report(n policymodel.Node, tn *types.Node) {
 
 	if ri.Key != "" && finds && !cur.IsExpired() && p.reports%2 == 0 {
 		p.produce(id, "restart", func() error {
-			_, err := p.s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				NodeKey:  cur.NodeKey,
-				Hostinfo: hi,
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: ri.Key},
-			}, cur.MachineKey)
+			_, err := p.s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					NodeKey:  cur.NodeKey,
+					Hostinfo: hi,
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: ri.Key},
+				},
+				cur.MachineKey,
+			)
 
 			return err
 		})

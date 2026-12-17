@@ -119,15 +119,27 @@ func TestExpandCapSourcesMatchesCompile(t *testing.T) {
 			name:     "web1",
 			receiver: "web1",
 			capForm: []tailcfg.FilterRule{
-				capRule(web1Dsts(443, 443), []int{6}, capSourcePrefix+capGroupEng),
+				capRule(
+					web1Dsts(443, 443),
+					[]int{6},
+					capSourcePrefix+capGroupEng,
+				),
 				capRule(
 					web1Dsts(80, 80),
 					[]int{6},
 					"192.168.1.0/24",
 					capSourcePrefix+capGroupEng,
 				),
-				capRule(web1Dsts(8080, 8080), []int{6}, capSourcePrefix+capMember),
-				capRule(web1Dsts(9000, 9000), []int{6}, capSourcePrefix+capEmpty),
+				capRule(
+					web1Dsts(8080, 8080),
+					[]int{6},
+					capSourcePrefix+capMember,
+				),
+				capRule(
+					web1Dsts(9000, 9000),
+					[]int{6},
+					capSourcePrefix+capEmpty,
+				),
 			},
 		},
 		{
@@ -233,7 +245,11 @@ func TestExpandCapSources(t *testing.T) {
 					append(web1Dsts(443, 443), web1Dsts(80, 80)...),
 					[]int{6},
 					engSrcIPs...),
-				capRule(web1Dsts(53, 53), []int{17}, engSrcIPs...),
+				capRule(
+					web1Dsts(53, 53),
+					[]int{17},
+					engSrcIPs...,
+				),
 			},
 		},
 		{
@@ -375,9 +391,13 @@ func TestExpandCapSourcesKeepsCapabilityRuleFromNobody(t *testing.T) {
 	users := types.Users{{ID: 1, Name: "alice"}}
 	nodes := quirkNodes(quirkNode{name: "ta", v4: "100.64.0.10", tags: []string{"tag:a"}})
 
-	pm, err := NewPolicyManager([]byte(`{"tagOwners": {"tag:a": ["alice@"]}, "grants": [
+	pm, err := NewPolicyManager(
+		[]byte(`{"tagOwners": {"tag:a": ["alice@"]}, "grants": [
 		{"src": ["nobody@"], "dst": ["tag:a"], "app": {"example.com/cap/x": [{}]}},
-		{"src": ["nobody@"], "dst": ["tag:a"], "ip": ["tcp:22"]}]}`), users, nodes.ViewSlice())
+		{"src": ["nobody@"], "dst": ["tag:a"], "ip": ["tcp:22"]}]}`),
+		users,
+		nodes.ViewSlice(),
+	)
 	require.NoError(t, err)
 
 	compiled, err := pm.FilterForNode(nodes[0].View())
@@ -506,8 +526,11 @@ func TestRouterSelfRulesCostFollowsCover(t *testing.T) {
 				require.NotEmpty(t, rules)
 
 				if len(tc.routes) > 1 {
-					require.True(t, reachesIP(rules, covered),
-						"the router must carry u2's self rule for the device it covers")
+					require.True(
+						t,
+						reachesIP(rules, covered),
+						"the router must carry u2's self rule for the device it covers",
+					)
 				}
 
 				node := x.node
@@ -1566,11 +1589,15 @@ func TestFiltersChangedFollowsSelfSourcesByAddress(t *testing.T) {
 // nothing alice's node holds, or is named by, moved.
 func TestFiltersChangedFollowsSelfRuleMergeKeys(t *testing.T) {
 	doc := func(members string) []byte {
-		return fmt.Appendf(nil, `{"groups": {"group:g": [%s]},
+		return fmt.Appendf(
+			nil,
+			`{"groups": {"group:g": [%s]},
 		"tagOwners": {"tag:x": [], "tag:t": []},
 		"acls": [{"action": "accept", "src": ["group:g"], "dst": ["tag:x:22"]},
 			{"action": "accept", "src": ["tag:t"], "dst": ["alice@:80"]},
-			{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:443"]}]}`, members)
+			{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:443"]}]}`,
+			members,
+		)
 	}
 	alice, bob, carol := &sideUsers[0], &sideUsers[1], &sideUsers[2]
 
@@ -1640,11 +1667,17 @@ func TestFiltersChangedFollowsSelfRuleMergeKeys(t *testing.T) {
 // which no edit reaches, is left out.
 func TestFiltersComparedInTheFormServed(t *testing.T) {
 	doc := func(literal, group, extra string) []byte {
-		return fmt.Appendf(nil, `{"groups": {"group:a": ["bob@"], "group:b": ["bob@"]},
+		return fmt.Appendf(
+			nil,
+			`{"groups": {"group:a": ["bob@"], "group:b": ["bob@"]},
 		"tagOwners": {"tag:r": ["alice@"], "tag:s": [], "tag:x": []},
 		"grants": [{"src": [%q, "autogroup:tagged"], "dst": ["10.0.0.0/24"], "ip": ["*"], "via": ["tag:r"]},
 			{"src": [%q], "dst": ["tag:s"], "ip": ["tcp:22"]},
-			{"src": ["alice@"], "dst": ["alice@"], "ip": ["tcp:80"]}%s]}`, literal, group, extra)
+			{"src": ["alice@"], "dst": ["alice@"], "ip": ["tcp:80"]}%s]}`,
+			literal,
+			group,
+			extra,
+		)
 	}
 	alice, bob := &sideUsers[0], &sideUsers[1]
 
@@ -1819,8 +1852,20 @@ func TestFiltersChangeIsNotSharedWithCallers(t *testing.T) {
 			"",
 			nil,
 		),
-		sideNode(2, alice, "100.64.0.2", "", nil),
-		sideNode(9, bob, "100.64.0.9", "", nil),
+		sideNode(
+			2,
+			alice,
+			"100.64.0.2",
+			"",
+			nil,
+		),
+		sideNode(
+			9,
+			bob,
+			"100.64.0.9",
+			"",
+			nil,
+		),
 	}
 
 	pm, err := NewPolicyManager(
@@ -1907,11 +1952,15 @@ func TestFiltersChangeIsNotSharedWithCallers(t *testing.T) {
 // routing does not work them out.
 func TestFiltersChangedNamesOwnersAtMovedMergeKeys(t *testing.T) {
 	doc := func(members string) []byte {
-		return fmt.Appendf(nil, `{"groups": {"group:g": [%s]},
+		return fmt.Appendf(
+			nil,
+			`{"groups": {"group:g": [%s]},
 		"tagOwners": {"tag:x": []},
 		"grants": [{"src": ["group:g"], "dst": ["tag:x"], "ip": ["tcp:22"]},
 			{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["udp:80"]},
-			{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:443"]}]}`, members)
+			{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:443"]}]}`,
+			members,
+		)
 	}
 	alice, bob := &sideUsers[0], &sideUsers[1]
 
@@ -2037,10 +2086,14 @@ func TestFiltersChangedFollowsSelfNamedNodes(t *testing.T) {
 // member or merge position moved.
 func TestFiltersChangedFollowsMovedDestinations(t *testing.T) {
 	doc := func(dst string) []byte {
-		return fmt.Appendf(nil, `{"tagOwners": {"tag:a": [], "tag:b": []},
+		return fmt.Appendf(
+			nil,
+			`{"tagOwners": {"tag:a": [], "tag:b": []},
 		"acls": [{"action": "accept", "src": ["alice@"], "dst": ["%s:22"]},
 			{"action": "accept", "src": ["bob@"], "dst": ["tag:b:80"]},
-			{"action": "accept", "src": ["bob@"], "dst": ["tag:a:443"]}]}`, dst)
+			{"action": "accept", "src": ["bob@"], "dst": ["tag:a:443"]}]}`,
+			dst,
+		)
 	}
 	alice, bob, carol := &sideUsers[0], &sideUsers[1], &sideUsers[2]
 

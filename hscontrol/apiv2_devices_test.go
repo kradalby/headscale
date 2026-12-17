@@ -252,10 +252,16 @@ func TestAPIv2Device_GetPostureAttributes(t *testing.T) {
 func TestAPIv2Device_GetPostureAttributes_UnknownID_404(t *testing.T) {
 	e := newDeviceTestEnv(t)
 
-	assert.Equal(t, http.StatusNotFound,
-		e.api.Get("/api/v2/device/999999/attributes").Code)
-	assert.Equal(t, http.StatusNotFound,
-		e.api.Get("/api/v2/device/not-a-number/attributes").Code)
+	assert.Equal(
+		t,
+		http.StatusNotFound,
+		e.api.Get("/api/v2/device/999999/attributes").Code,
+	)
+	assert.Equal(
+		t,
+		http.StatusNotFound,
+		e.api.Get("/api/v2/device/not-a-number/attributes").Code,
+	)
 }
 
 func TestAPIv2Device_List(t *testing.T) {
@@ -351,8 +357,12 @@ func TestAPIv2Device_SetTags(t *testing.T) {
 	assert.True(t, n.IsTagged())
 	assert.Equal(t, []string{"tag:ci"}, n.Tags().AsSlice())
 	assert.False(t, n.User().Valid())
-	assert.Equal(t, e.user.Username(), getDevice(t, e.api, e.deviceID).User,
-		"a tagged device shows the login that made its key")
+	assert.Equal(
+		t,
+		e.user.Username(),
+		getDevice(t, e.api, e.deviceID).User,
+		"a tagged device shows the login that made its key",
+	)
 
 	// Two tags (sorted).
 	require.Equal(t, http.StatusOK, setTags([]string{"tag:ci", "tag:prod"}))

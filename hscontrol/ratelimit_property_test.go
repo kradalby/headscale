@@ -58,13 +58,17 @@ type limitRequest struct {
 func TestRapidAPIRateLimitPerClient(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		addr := rapid.SampledFrom(limitAddrs)
-		trusted := rapid.SliceOfN(rapid.Custom(func(t *rapid.T) netip.Prefix {
-			a := addr.Draw(t, "proxy")
-			bits := rapid.SampledFrom([]int{a.BitLen(), a.BitLen() / 2, 8}).
-				Draw(t, "bits")
+		trusted := rapid.SliceOfN(
+			rapid.Custom(func(t *rapid.T) netip.Prefix {
+				a := addr.Draw(t, "proxy")
+				bits := rapid.SampledFrom([]int{a.BitLen(), a.BitLen() / 2, 8}).
+					Draw(t, "bits")
 
-			return netip.PrefixFrom(a, bits).Masked()
-		}), 0, 3).Draw(rt, "trusted_proxies")
+				return netip.PrefixFrom(a, bits).Masked()
+			}),
+			0,
+			3,
+		).Draw(rt, "trusted_proxies")
 
 		cfg := types.APIRateLimit{
 			Requests: rapid.IntRange(1, 4).Draw(rt, "requests"),
@@ -179,6 +183,7 @@ func checkRateLimit(
 
 		rec := httptest.NewRecorder()
 		reached = false
+
 		h.ServeHTTP(rec, req)
 
 		client := wantClient(trusted, r)

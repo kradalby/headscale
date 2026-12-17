@@ -60,11 +60,32 @@ const (
 // through autogroup:member, autogroup:self, groups by e-mail domain and
 // *; some log in through OIDC.
 var crowd = []User{
-	{ID: 5, Name: "frank", Email: "frank@example.com"},
-	{ID: 6, Name: "grace", Email: "grace@example.com", Provider: providerPrefix + "6"},
-	{ID: 7, Name: "heidi"},
-	{ID: 8, Name: "ivan", Email: "ivan@example.com", Provider: providerPrefix + "8"},
-	{ID: 9, Name: "judy", Email: "judy@example.org"},
+	{
+		ID:    5,
+		Name:  "frank",
+		Email: "frank@example.com",
+	},
+	{
+		ID:       6,
+		Name:     "grace",
+		Email:    "grace@example.com",
+		Provider: providerPrefix + "6",
+	},
+	{
+		ID:   7,
+		Name: "heidi",
+	},
+	{
+		ID:       8,
+		Name:     "ivan",
+		Email:    "ivan@example.com",
+		Provider: providerPrefix + "8",
+	},
+	{
+		ID:    9,
+		Name:  "judy",
+		Email: "judy@example.org",
+	},
 	{
 		ID:       10,
 		Name:     "mallory",
@@ -182,14 +203,23 @@ func stepRuns(t *rapid.T, maxSteps int, w World) (runs, int) {
 func mergeFan(w *World, who int) {
 	members := Sel{Kind: SelMember}
 	ports := func(p string) int { return slices.Index(Ports, p) }
-	w.Policy.ACLs, w.Policy.AllowAll = slices.Concat([]Rule{
-		{Src: []Sel{members}, Dst: []Dest{{Sel: Sel{Kind: SelUser}, Ports: ports("22")}}},
-		{
-			Src: []Sel{members},
-			Dst: []Dest{{Sel: Sel{Kind: SelAll}, Ports: ports("80-443")}},
+	w.Policy.ACLs, w.Policy.AllowAll = slices.Concat(
+		[]Rule{
+			{
+				Src: []Sel{members},
+				Dst: []Dest{{Sel: Sel{Kind: SelUser}, Ports: ports("22")}},
+			},
+			{
+				Src: []Sel{members},
+				Dst: []Dest{{Sel: Sel{Kind: SelAll}, Ports: ports("80-443")}},
+			},
+			{
+				Src: []Sel{members},
+				Dst: []Dest{{Sel: members, Ports: ports("1")}},
+			},
 		},
-		{Src: []Sel{members}, Dst: []Dest{{Sel: members, Ports: ports("1")}}},
-	}, w.Policy.ACLs), false
+		w.Policy.ACLs,
+	), false
 
 	n := &w.Topology.Nodes[who%len(w.Topology.Nodes)]
 	n.User, n.Tags = 1, nil

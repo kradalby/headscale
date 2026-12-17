@@ -3437,12 +3437,19 @@ var fdNames = []string{"web", "db", "n1"}
 
 // fdEndpoints are what a client may report it is reachable at.
 var fdEndpoints = [][]tailcfg.Endpoint{
-	{{Addr: netip.MustParseAddrPort("192.0.2.1:41641"), Type: tailcfg.EndpointLocal}},
+	{
+		{Addr: netip.MustParseAddrPort("192.0.2.1:41641"), Type: tailcfg.EndpointLocal},
+	},
 	{
 		{Addr: netip.MustParseAddrPort("198.51.100.7:3478"), Type: tailcfg.EndpointSTUN},
 		{Addr: netip.MustParseAddrPort("192.0.2.1:41641"), Type: tailcfg.EndpointLocal},
 	},
-	{{Addr: netip.MustParseAddrPort("[2001:db8::1]:41641"), Type: tailcfg.EndpointLocal}},
+	{
+		{
+			Addr: netip.MustParseAddrPort("[2001:db8::1]:41641"),
+			Type: tailcfg.EndpointLocal,
+		},
+	},
 }
 
 // logout logs a client out, as `tailscale logout` does: its node expires,
@@ -3634,6 +3641,7 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 
 	fd.answered(at, n.ID, nd.tc)
 	fd.tallyShared(n, "a login with a key")
+
 	nd.loggedOut = false
 	prior := nd.Method
 	nd.Method = util.RegisterMethodAuthKey
@@ -3984,9 +3992,15 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 		} `json:"preAuthKey"`
 	}
 
-	fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", map[string]any{
-		"reusable": true, "user": strconv.FormatUint(uint64(m.User), 10),
-	}, &out)
+	fd.mustAPI(
+		at,
+		http.MethodPost,
+		"/api/v1/preauthkey",
+		map[string]any{
+			"reusable": true, "user": strconv.FormatUint(uint64(m.User), 10),
+		},
+		&out,
+	)
 
 	t := defined[rapid.IntRange(0, len(defined)-1).Draw(fd.t, "claim-tag")]
 
@@ -4258,11 +4272,15 @@ func (fd *frontDoor) renewableTag(at string, u policymodel.User) (int, bool) {
 	by := policymodel.Sel{Kind: policymodel.SelUser, I: ref}
 
 	if !slices.Contains(fd.w.Policy.TagOwners[t], by) {
-		fd.edit(at, policymodel.SetTagOwners{
-			Tag:     t,
-			Owners:  append(slices.Clone(fd.w.Policy.TagOwners[t]), by),
-			Defined: true,
-		}, nil)
+		fd.edit(
+			at,
+			policymodel.SetTagOwners{
+				Tag:     t,
+				Owners:  append(slices.Clone(fd.w.Policy.TagOwners[t]), by),
+				Defined: true,
+			},
+			nil,
+		)
 	}
 
 	return t, true
@@ -4395,6 +4413,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 
 	fd.answered(at, n.ID, nd.tc)
 	fd.tallyShared(n, "a login requesting tags")
+
 	nd.loggedOut = false
 
 	fd.registeredByHand(n.ID)
@@ -4513,6 +4532,7 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	dead, id := nd.Key, nd.keyID
 
 	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
+
 	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
 
 	// CHANGELOG: deleting an ephemeral key a node refers to revokes it,
@@ -5172,9 +5192,15 @@ func (fd *frontDoor) profileStep(at string) {
 		} `json:"preAuthKey"`
 	}
 
-	fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", map[string]any{
-		"reusable": nd.reusable, "user": strconv.FormatUint(uint64(u.ID), 10),
-	}, &out)
+	fd.mustAPI(
+		at,
+		http.MethodPost,
+		"/api/v1/preauthkey",
+		map[string]any{
+			"reusable": nd.reusable, "user": strconv.FormatUint(uint64(u.ID), 10),
+		},
+		&out,
+	)
 	nd.Key, nd.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
 
 	guess := policymodel.Node{

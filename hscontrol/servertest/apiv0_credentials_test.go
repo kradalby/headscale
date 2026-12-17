@@ -47,7 +47,12 @@ func TestAPIv0APIKeys(t *testing.T) { //nolint:tparallel // the steps build on e
 
 		resp, err := c.CreateAPIKeyWithResponse(ctx, body)
 		require.NoError(t, err)
-		require.Equal(t, http.StatusCreated, resp.StatusCode(), string(resp.Body))
+		require.Equal(
+			t,
+			http.StatusCreated,
+			resp.StatusCode(),
+			string(resp.Body),
+		)
 		require.Equal(
 			t,
 			"/api/headscale/v0/api-keys/"+resp.JSON201.Id,
@@ -103,13 +108,21 @@ func TestAPIv0APIKeys(t *testing.T) { //nolint:tparallel // the steps build on e
 
 		// The client's own key comes first, in use.
 		require.Len(t, got, 4)
-		require.Equal(t, 2, pages)
-		require.Equal(t, map[string]clientv0.APIKeyState{
-			got[0].Id:                          clientv0.APIKeyStateValid,
-			owned.Id:                           clientv0.APIKeyStateValid,
-			revoked.Id:                         clientv0.APIKeyStateRevoked,
-			strconv.FormatUint(expired.ID, 10): clientv0.APIKeyStateExpired,
-		}, states)
+		require.Equal(
+			t,
+			2,
+			pages,
+		)
+		require.Equal(
+			t,
+			map[string]clientv0.APIKeyState{
+				got[0].Id:                          clientv0.APIKeyStateValid,
+				owned.Id:                           clientv0.APIKeyStateValid,
+				revoked.Id:                         clientv0.APIKeyStateRevoked,
+				strconv.FormatUint(expired.ID, 10): clientv0.APIKeyStateExpired,
+			},
+			states,
+		)
 		require.False(t, got[0].LastSeen.IsNull(), "the key of these calls was seen")
 	})
 
@@ -240,7 +253,12 @@ func TestAPIv0OAuthClients(t *testing.T) {
 
 		resp, err := c.CreateOAuthClientWithResponse(ctx, body, editors...)
 		require.NoError(t, err)
-		require.Equal(t, http.StatusCreated, resp.StatusCode(), string(resp.Body))
+		require.Equal(
+			t,
+			http.StatusCreated,
+			resp.StatusCode(),
+			string(resp.Body),
+		)
 		require.Equal(
 			t,
 			"/api/headscale/v0/oauth-clients/"+resp.JSON201.Id,
@@ -290,11 +308,15 @@ func TestAPIv0OAuthClients(t *testing.T) {
 		return tok.AccessToken
 	}
 
-	ops := create(t, clientv0.CreateOAuthClientBody{
-		Scopes:      []string{"oauth_keys", "auth_keys"},
-		Tags:        &[]string{"tag:ci"},
-		Description: new("operator"),
-	}, bearer(bobKey))
+	ops := create(
+		t,
+		clientv0.CreateOAuthClientBody{
+			Scopes:      []string{"oauth_keys", "auth_keys"},
+			Tags:        &[]string{"tag:ci"},
+			Description: new("operator"),
+		},
+		bearer(bobKey),
+	)
 	require.Equal(t, "bob", ops.CreatedBy.MustGet().LoginName)
 
 	token := mint(t, ops.Key)
@@ -325,7 +347,11 @@ func TestAPIv0OAuthClients(t *testing.T) {
 				clientv0.ProblemCodeForbidden,
 				resp.ApplicationproblemJSON403.Code,
 			)
-			require.Equal(t, rule, resp.ApplicationproblemJSON403.Details["rule"])
+			require.Equal(
+				t,
+				rule,
+				resp.ApplicationproblemJSON403.Details["rule"],
+			)
 		}
 
 		resp, err := c.CreateOAuthClientWithResponse(
@@ -365,7 +391,11 @@ func TestAPIv0OAuthClients(t *testing.T) {
 
 		got, err := c.GetOAuthClientWithResponse(ctx, victim.Id)
 		require.NoError(t, err)
-		require.Equal(t, clientv0.OAuthClientStateRevoked, got.JSON200.State)
+		require.Equal(
+			t,
+			clientv0.OAuthClientStateRevoked,
+			got.JSON200.State,
+		)
 		require.Equal(
 			t,
 			got.JSON200.Revoked.MustGet().Add(7*24*time.Hour),
@@ -424,8 +454,17 @@ func TestAPIv0OAuthClients(t *testing.T) {
 		}
 
 		require.Len(t, got, 4)
-		require.Equal(t, 2, pages)
-		require.Equal(t, ops.Id, got[0].Id, "in the order they were made")
+		require.Equal(
+			t,
+			2,
+			pages,
+		)
+		require.Equal(
+			t,
+			ops.Id,
+			got[0].Id,
+			"in the order they were made",
+		)
 		require.Equal(
 			t,
 			map[clientv0.OAuthClientState]int{

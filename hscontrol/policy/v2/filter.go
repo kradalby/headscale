@@ -400,7 +400,8 @@ func (pol *Policy) prepareSSHRule(
 	srcIPs, err := pol.resolveAliases(Aliases(rule.Sources), users, nodes)
 	if err != nil {
 		log.Trace().Caller().Err(err).Msgf(
-			"ssh policy compilation failed resolving source ips for rule %+v", rule,
+			"ssh policy compilation failed resolving source ips for rule %+v",
+			rule,
 		)
 	}
 
@@ -418,7 +419,9 @@ func (pol *Policy) prepareSSHRule(
 	default:
 		return nil, fmt.Errorf(
 			"parsing SSH policy, unknown action %q, index: %d: %w",
-			rule.Action, index, err,
+			rule.Action,
+			index,
+			err,
 		)
 	}
 
@@ -670,8 +673,10 @@ func groupSourcesByUser(
 			// wire format is identical.
 			for range n.Tags().Len() {
 				for _, ip := range n.IPs() {
-					taggedPrincipals = append(taggedPrincipals,
-						&tailcfg.SSHPrincipal{NodeIP: ip.String()})
+					taggedPrincipals = append(
+						taggedPrincipals,
+						&tailcfg.SSHPrincipal{NodeIP: ip.String()},
+					)
 				}
 			}
 

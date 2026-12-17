@@ -623,8 +623,12 @@ func TestStreamRemovalSurvivesFailedWrite(t *testing.T) {
 			fresh := NewStream(f.cfg, f.hub, f.self, capVer)
 			resps, err := fresh.Initial(f.s.Snapshot())
 			require.NoError(t, err)
-			assert.ElementsMatch(t, f.want, removed(resps),
-				"the removal was never delivered")
+			assert.ElementsMatch(
+				t,
+				f.want,
+				removed(resps),
+				"the removal was never delivered",
+			)
 
 			if ps.name == "no_peers" {
 				assert.Empty(t, resps[0].Peers, "the node is isolated")
@@ -1359,8 +1363,12 @@ func TestViewersGivenTheSameRoutesShareRoutedPeers(t *testing.T) {
 		perSession[4],
 		perSession[64],
 	)
-	assert.Less(t, perSession[64]-perSession[4], int64(2048),
-		"sixty more routers shared with every other session must not grow a session")
+	assert.Less(
+		t,
+		perSession[64]-perSession[4],
+		int64(2048),
+		"sixty more routers shared with every other session must not grow a session",
+	)
 }
 
 // heapPerSession returns what each of the n sessions add returns adds to the
@@ -2134,20 +2142,36 @@ func TestRouteLeavesNoSessionStale(t *testing.T) {
 		})
 	}
 
-	require.NotZero(t, reach.inside, "a node inside another node's route at some step")
+	require.NotZero(
+		t,
+		reach.inside,
+		"a node inside another node's route at some step",
+	)
 	require.NotZero(
 		t,
 		reach.retargeted,
 		"a rule's source or destination moved to another selector",
 	)
-	require.NotZero(t, reach.regrouped, "a group's members moved by a document edit")
+	require.NotZero(
+		t,
+		reach.regrouped,
+		"a group's members moved by a document edit",
+	)
 	require.NotZero(
 		t,
 		reach.betweenStale,
 		"a session rendered between coalesced commits held what the routing over both had to wake it for",
 	)
-	require.NotZero(t, reach.transient, "a node joined and left between two routings")
-	require.NotZero(t, reach.oneWay, "a node saw one that did not see it")
+	require.NotZero(
+		t,
+		reach.transient,
+		"a node joined and left between two routings",
+	)
+	require.NotZero(
+		t,
+		reach.oneWay,
+		"a node saw one that did not see it",
+	)
 
 	if fallbacks["mode"] > 0 {
 		for _, label := range policyv2.FallbackReasons() {
@@ -2168,7 +2192,10 @@ func TestRouteLeavesNoSessionStale(t *testing.T) {
 		)
 	}
 
-	t.Logf("fallbacks reached, by steps: %v", fallbacks)
+	t.Logf(
+		"fallbacks reached, by steps: %v",
+		fallbacks,
+	)
 	t.Logf(
 		"rendered between coalesced commits %d, of which woken again with something to send %d; transient nodes %d",
 		reach.between,
@@ -2597,17 +2624,41 @@ func runStreamsConverge(t *testing.T, mode oracleMode) oracleReach {
 func (reach oracleReach) require(t *testing.T) {
 	t.Helper()
 
-	require.NotZero(t, reach.via, "a via route served at some step")
-	require.NotZero(t, reach.exit, "an exit route served to a client at some step")
-	require.NotZero(t, reach.autoApproved, "a route auto-approved at some step")
-	require.NotZero(t, reach.keysRotated, "a node's keys rotated at some step")
+	require.NotZero(
+		t,
+		reach.via,
+		"a via route served at some step",
+	)
+	require.NotZero(
+		t,
+		reach.exit,
+		"an exit route served to a client at some step",
+	)
+	require.NotZero(
+		t,
+		reach.autoApproved,
+		"a route auto-approved at some step",
+	)
+	require.NotZero(
+		t,
+		reach.keysRotated,
+		"a node's keys rotated at some step",
+	)
 	require.NotZero(
 		t,
 		reach.minCapVer,
 		"a session at the oldest supported capability version",
 	)
-	require.NotZero(t, reach.addressMoved, "a node's address changed at some step")
-	require.NotZero(t, reach.inside, "a node inside another node's route at some step")
+	require.NotZero(
+		t,
+		reach.addressMoved,
+		"a node's address changed at some step",
+	)
+	require.NotZero(
+		t,
+		reach.inside,
+		"a node inside another node's route at some step",
+	)
 }
 
 // oracleReach counts how often the oracle reached the shapes its writes
@@ -3607,7 +3658,10 @@ var scalingPolicies = map[string]string{
 	"tags": func() string {
 		owners, acls := make([]string, 0, 20), make([]string, 0, 20)
 		for t := range 20 {
-			owners = append(owners, fmt.Sprintf(`"tag:t%d":["u0@"]`, t))
+			owners = append(
+				owners,
+				fmt.Sprintf(`"tag:t%d":["u0@"]`, t),
+			)
 			acls = append(
 				acls,
 				fmt.Sprintf(
@@ -6213,7 +6267,11 @@ func TestFrameSharingKeepsCommitTimes(t *testing.T) {
 			later := at.Add(time.Second)
 			newer := response
 			newer.ControlTime = &later
-			require.Same(t, &newer, cache.share(&newer))
+			require.Same(
+				t,
+				&newer,
+				cache.share(&newer),
+			)
 			require.Same(
 				t,
 				&same,
@@ -6314,7 +6372,11 @@ func TestFramePatchesKeepOnlyTheLatestCommit(t *testing.T) {
 		for _, st := range streams {
 			resps, err := st.Update(s.Snapshot())
 			require.NoError(t, err)
-			require.Len(t, resps, 1)
+			require.Len(
+				t,
+				resps,
+				1,
+			)
 			require.Len(
 				t,
 				resps[0].PeersChangedPatch,
@@ -6366,7 +6428,11 @@ func TestFramesReleasedByCommitsWithoutPatches(t *testing.T) {
 	for _, st := range streams {
 		resps, err := st.Update(s.Snapshot())
 		require.NoError(t, err)
-		require.Len(t, resps, 1)
+		require.Len(
+			t,
+			resps,
+			1,
+		)
 		require.Len(
 			t,
 			resps[0].PeersChangedPatch,
@@ -6492,8 +6558,15 @@ func BenchmarkPeerRenderCIChurn(b *testing.B) {
 
 	for i := range 300 {
 		app, worker := fmt.Sprintf("tag:app%d", i), fmt.Sprintf("tag:ci-app%d", i)
-		tags = append(tags, app, worker)
-		ci = append(ci, worker)
+		tags = append(
+			tags,
+			app,
+			worker,
+		)
+		ci = append(
+			ci,
+			worker,
+		)
 		grants = append(
 			grants,
 			map[string]any{
@@ -6510,13 +6583,17 @@ func BenchmarkPeerRenderCIChurn(b *testing.B) {
 	)
 	for i := range 100 {
 		grants = append(grants, map[string]any{
-			"src": []string{fmt.Sprintf("tag:dev%d", i)},
+			"src": []string{
+				fmt.Sprintf("tag:dev%d", i),
+			},
 			"dst": []string{
 				fmt.Sprintf("tag:app%d", i),
 				fmt.Sprintf("tag:app%d", i+100),
 				fmt.Sprintf("tag:app%d", i+200),
 			},
-			"ip": []string{"tcp:80"},
+			"ip": []string{
+				"tcp:80",
+			},
 		})
 	}
 
@@ -6638,7 +6715,10 @@ func BenchmarkPeerRenderCIChurn(b *testing.B) {
 							float64(graph.MapLogMisses()-misses)/float64(b.N),
 							"map-log-misses/op",
 						)
-						b.ReportMetric(float64(warm.peers.Len()), "class-peers")
+						b.ReportMetric(
+							float64(warm.peers.Len()),
+							"class-peers",
+						)
 					})
 				}
 
@@ -8194,10 +8274,13 @@ func TestReregisterOfOfflineNodeWakesNoViewer(t *testing.T) {
 
 			machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
 			hostinfo := &tailcfg.Hostinfo{Hostname: "returning"}
-			registered, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey: nodeKey, Hostinfo: hostinfo,
-			}, machine)
+			registered, err := s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey: nodeKey, Hostinfo: hostinfo,
+				},
+				machine,
+			)
 			require.NoError(t, err)
 
 			id := registered.ID()
@@ -8211,10 +8294,13 @@ func TestReregisterOfOfflineNodeWakesNoViewer(t *testing.T) {
 
 			switch path {
 			case "auth key":
-				_, err = s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-					NodeKey: nodeKey, Hostinfo: hostinfo,
-				}, machine)
+				_, err = s.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey: nodeKey, Hostinfo: hostinfo,
+					},
+					machine,
+				)
 			case "web auth":
 				authID := types.MustAuthID()
 				require.NoError(
@@ -8238,7 +8324,10 @@ func TestReregisterOfOfflineNodeWakesNoViewer(t *testing.T) {
 			was, ok := before.GetNode(id)
 			require.True(t, ok)
 			is, ok := after.GetNode(id)
-			require.True(t, ok)
+			require.True(
+				t,
+				ok,
+			)
 			require.True(
 				t,
 				is.LastSeen().Get().After(was.LastSeen().Get()),
@@ -9182,8 +9271,12 @@ func TestHubKeepsRendersOnlyOfLiveVersions(t *testing.T) {
 	}
 
 	retained := heap() - base
-	t.Logf("one live version: %.0f B; after %d closed versions: %.0f B retained",
-		perVersion, capVer-capver.MinSupportedCapabilityVersion, retained)
+	t.Logf(
+		"one live version: %.0f B; after %d closed versions: %.0f B retained",
+		perVersion,
+		capVer-capver.MinSupportedCapabilityVersion,
+		retained,
+	)
 	assert.Less(t, retained, perVersion/2, "closed sessions' versions keep their renders")
 	runtime.KeepAlive(streams)
 }
@@ -10659,7 +10752,11 @@ func TestFoldedHistoryIsRightSized(t *testing.T) {
 	hub.mu.Unlock()
 
 	require.True(t, cur.folded, "test sanity: the attempts folded")
-	require.Equal(t, []types.NodeID{2, 3, 4, 5, 6}, cur.ids)
+	require.Equal(
+		t,
+		[]types.NodeID{2, 3, 4, 5, 6},
+		cur.ids,
+	)
 	require.Equal(
 		t,
 		len(cur.ids),
@@ -10715,7 +10812,11 @@ func TestStreamReturningAfterHistoryExpiryConvergesOnAFreshMap(t *testing.T) {
 			fresh, err := NewStream(cfg, NewHub(), ids[0], cv).Initial(s.Snapshot())
 			require.NoError(t, err)
 			require.Empty(t, client.sameAs(newModelClient(fresh[0])))
-			require.Contains(t, client.peers, joined.ID.NodeID())
+			require.Contains(
+				t,
+				client.peers,
+				joined.ID.NodeID(),
+			)
 			require.Contains(
 				t,
 				client.deltaPeers,
@@ -11015,7 +11116,11 @@ func TestClassMapsBuildAndEdit(t *testing.T) {
 				after.CapsRev(),
 				nil,
 			)
-			require.Equal(t, maps.Collect(expected.All()), maps.Collect(updated.All()))
+			require.Equal(
+				t,
+				maps.Collect(expected.All()),
+				maps.Collect(updated.All()),
+			)
 			require.Equal(
 				t,
 				maps.Collect(expectedProfiles.All()),
@@ -11033,7 +11138,12 @@ func TestClassMapsBuildAndEdit(t *testing.T) {
 				maps.Collect(freshOwners.nodes.All()),
 				maps.Collect(entry.cur.owners.nodes.All()),
 			)
-			require.Equal(t, oldPeers, maps.Collect(peers.All()), "retained map changed")
+			require.Equal(
+				t,
+				oldPeers,
+				maps.Collect(peers.All()),
+				"retained map changed",
+			)
 			require.Equal(
 				t,
 				oldPeers,
@@ -11632,7 +11742,11 @@ func TestHubRouteAuditCoversCoalescedCommits(t *testing.T) {
 		RouteAuditRuns(),
 		"every session not woken was rendered afresh",
 	)
-	assert.Equal(t, failures, RouteAuditFailures())
+	assert.Equal(
+		t,
+		failures,
+		RouteAuditFailures(),
+	)
 }
 
 // handHub is a hub routed by hand: sessions render the snapshots a test
@@ -11884,10 +11998,14 @@ func TestHubRoutesALateReadInTheFormServed(t *testing.T) {
 	route := netip.MustParsePrefix("10.0.0.0/24")
 
 	viaDoc := func(members, extra string) string {
-		return fmt.Sprintf(`{"groups": {"group:g": [%s]}, "tagOwners": {"tag:r": ["u1@"]},
+		return fmt.Sprintf(
+			`{"groups": {"group:g": [%s]}, "tagOwners": {"tag:r": ["u1@"]},
 		"grants": [{"src": ["u1@"], "dst": ["u1@"], "ip": ["*"]}, {"src": ["u2@"], "dst": ["u2@"], "ip": ["*"]},
 			{"src": ["u2@"], "dst": ["tag:r"], "ip": ["tcp:22"]}%s,
-			{"src": ["group:g"], "dst": ["10.0.0.0/24"], "ip": ["*"], "via": ["tag:r"]}]}`, members, extra)
+			{"src": ["group:g"], "dst": ["10.0.0.0/24"], "ip": ["*"], "via": ["tag:r"]}]}`,
+			members,
+			extra,
+		)
 	}
 
 	for _, tc := range []struct {
@@ -12089,7 +12207,10 @@ func TestHubSessionsRenderWhatReachesThemUnderChurn(t *testing.T) {
 					change.Resync,
 					"test sanity: the node log covers the routing",
 				)
-				require.False(t, all)
+				require.False(
+					t,
+					all,
+				)
 
 				hh.h.wake(all, wake)
 
@@ -12412,14 +12533,22 @@ func TestViewDeltaKeysViewsByStartAndLength(t *testing.T) {
 	short, long := all[:2], all[:3]
 	to := []types.NodeID{1, 2, 3, 4}
 
-	assert.Equal(t, []tailcfg.NodeID{3, 4}, cm.viewDelta(short, to))
+	assert.Equal(
+		t,
+		[]tailcfg.NodeID{3, 4},
+		cm.viewDelta(short, to),
+	)
 	assert.Equal(
 		t,
 		[]tailcfg.NodeID{4},
 		cm.viewDelta(long, to),
 		"a view sharing another's start but not its length is another view",
 	)
-	assert.Equal(t, []tailcfg.NodeID{1, 2, 3, 4}, cm.viewDelta(nil, to))
+	assert.Equal(
+		t,
+		[]tailcfg.NodeID{1, 2, 3, 4},
+		cm.viewDelta(nil, to),
+	)
 	assert.Empty(t, cm.viewDelta(to, to))
 }
 
@@ -12793,7 +12922,12 @@ func TestRouteWakesViewerOfRouterWhoseCoverMovedByPolicy(t *testing.T) {
 		viewer,
 		"test sanity: the viewer's filter did not move",
 	)
-	require.NotContains(t, c.PeerSets, viewer, "test sanity: nor what it sees")
+	require.NotContains(
+		t,
+		c.PeerSets,
+		viewer,
+		"test sanity: nor what it sees",
+	)
 	require.NotContains(
 		t,
 		c.RouteViewers,
@@ -13280,12 +13414,17 @@ func TestRouteWakesRouterCoveringANewDestination(t *testing.T) {
 	require.NoError(t, err)
 	st.Delivered()
 
-	require.True(t, slices.ContainsFunc(st.sent.filter, func(r tailcfg.FilterRule) bool {
-		return slices.ContainsFunc(
-			r.DstPorts,
-			func(d tailcfg.NetPortRange) bool { return d.IP == "100.64.0.9" },
-		)
-	}), "the router is served a filter naming the joiner, not a carried one: %v", st.sent.filter)
+	require.True(
+		t,
+		slices.ContainsFunc(st.sent.filter, func(r tailcfg.FilterRule) bool {
+			return slices.ContainsFunc(
+				r.DstPorts,
+				func(d tailcfg.NetPortRange) bool { return d.IP == "100.64.0.9" },
+			)
+		}),
+		"the router is served a filter naming the joiner, not a carried one: %v",
+		st.sent.filter,
+	)
 
 	stale, err := freshDiff(
 		cfg,
@@ -13470,13 +13609,21 @@ func TestStreamStampRevocationSendsFullPeer(t *testing.T) {
 
 	resps, err = st.Update(s.Snapshot())
 	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
-		return slices.ContainsFunc(r.PeersChangedPatch, func(p *tailcfg.PeerChange) bool {
-			_, ok := p.CapMap[nodecap.Cap(stamp)]
+	require.True(
+		t,
+		slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
+			return slices.ContainsFunc(
+				r.PeersChangedPatch,
+				func(p *tailcfg.PeerChange) bool {
+					_, ok := p.CapMap[nodecap.Cap(stamp)]
 
-			return p.NodeID == ids[0].NodeID() && ok
-		})
-	}), "a stamp that comes is a patch: %v", resps)
+					return p.NodeID == ids[0].NodeID() && ok
+				},
+			)
+		}),
+		"a stamp that comes is a patch: %v",
+		resps,
+	)
 }
 
 // TestStreamRemovalOfSharedAddressSendsPeerList pins that, in capability
@@ -13524,9 +13671,14 @@ func TestStreamRemovalOfSharedAddressSendsPeerList(t *testing.T) {
 				"a whole peer list follows the removal: %s",
 				describeResponses(resps),
 			)
-			require.True(t, slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
-				return slices.Contains(r.PeersRemoved, ids[1].NodeID())
-			}), "the removal is sent: %s", describeResponses(resps))
+			require.True(
+				t,
+				slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
+					return slices.Contains(r.PeersRemoved, ids[1].NodeID())
+				}),
+				"the removal is sent: %s",
+				describeResponses(resps),
+			)
 
 			// n1 removed in turn shares no address any more.
 			s.DeleteNodeFromStoreForTest(ids[0])
@@ -13587,11 +13739,16 @@ func TestRouteWakesViewersOfARevokedStamp(t *testing.T) {
 
 	resps, err := st.Update(after)
 	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
-		return slices.ContainsFunc(r.PeersChanged, func(p *tailcfg.Node) bool {
-			_, held := p.CapMap[stamp]
+	require.True(
+		t,
+		slices.ContainsFunc(resps, func(r *tailcfg.MapResponse) bool {
+			return slices.ContainsFunc(r.PeersChanged, func(p *tailcfg.Node) bool {
+				_, held := p.CapMap[stamp]
 
-			return p.ID == ids[0].NodeID() && !held
-		})
-	}), "n1 comes without the stamp: %s", describeResponses(resps))
+				return p.ID == ids[0].NodeID() && !held
+			})
+		}),
+		"n1 comes without the stamp: %s",
+		describeResponses(resps),
+	)
 }

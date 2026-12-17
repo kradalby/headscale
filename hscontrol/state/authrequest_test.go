@@ -503,7 +503,11 @@ func TestAuthRequestFailedHoldHandsOn(t *testing.T) {
 						within(t, reject),
 						hsdb.ErrNodeNotFoundRegistrationCache,
 					)
-					require.ErrorIs(t, verdict(t, req).Err, ErrRegistrationExpired)
+					require.ErrorIs(
+						t,
+						verdict(t, req).Err,
+						ErrRegistrationExpired,
+					)
 
 					return
 				}
@@ -674,6 +678,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 						nil,
 						util.RegisterMethodCLI,
 					)
+
 					return err
 				})
 

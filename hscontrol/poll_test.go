@@ -246,13 +246,16 @@ func TestNonStreamMapRequestRejectsReauthenticatedKey(t *testing.T) {
 	require.NoError(t, err)
 
 	machineKey := key.NewMachine().Public()
-	initial, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey: key.NewNode().
-			Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "before-reauth"},
-		Expiry:   time.Now().Add(time.Hour),
-	}, machineKey)
+	initial, err := app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey: key.NewNode().
+				Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "before-reauth"},
+			Expiry:   time.Now().Add(time.Hour),
+		},
+		machineKey,
+	)
 	require.NoError(t, err)
 
 	node := initial.AsStruct()
@@ -272,13 +275,16 @@ func TestNonStreamMapRequestRejectsReauthenticatedKey(t *testing.T) {
 
 	writer := httptest.NewRecorder()
 	session := app.newMapSession(t.Context(), req, writer, authenticated)
-	registered, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey: key.NewNode().
-			Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "reauthenticated"},
-		Expiry:   time.Now().Add(time.Hour),
-	}, node.MachineKey)
+	registered, err := app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey: key.NewNode().
+				Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "reauthenticated"},
+			Expiry:   time.Now().Add(time.Hour),
+		},
+		node.MachineKey,
+	)
 	require.NoError(t, err)
 	require.Equal(t, node.ID, registered.ID())
 
@@ -286,7 +292,11 @@ func TestNonStreamMapRequestRejectsReauthenticatedKey(t *testing.T) {
 	durableBefore, err := app.state.DB().GetNodeByID(node.ID)
 	require.NoError(t, err)
 	session.serve()
-	assert.Equal(t, http.StatusNotFound, writer.Code)
+	assert.Equal(
+		t,
+		http.StatusNotFound,
+		writer.Code,
+	)
 	assert.Equal(
 		t,
 		before.Rev(),
@@ -365,10 +375,15 @@ func TestServeLongPollWritesErrorWhenInitialMapFails(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(ctx, tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, node.View())
+	session := app.newMapSession(
+		ctx,
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		node.View(),
+	)
 
 	serveDone := make(chan struct{})
 
@@ -420,11 +435,15 @@ func TestDelayedStreamDoesNotOverwriteReauthentication(t *testing.T) {
 	register := func(nodeKey key.NodePublic) {
 		t.Helper()
 
-		_, err := app.handleRegister(t.Context(), tailcfg.RegisterRequest{
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-			NodeKey:  nodeKey,
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "stream-node"},
-		}, machineKey)
+		_, err := app.handleRegister(
+			t.Context(),
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  nodeKey,
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "stream-node"},
+			},
+			machineKey,
+		)
 		require.NoError(t, err)
 	}
 	register(oldKey)
@@ -435,14 +454,19 @@ func TestDelayedStreamDoesNotOverwriteReauthentication(t *testing.T) {
 	defer cancel()
 
 	writer := httptest.NewRecorder()
-	stream := app.newMapSession(ctx, tailcfg.MapRequest{
-		Stream:    true,
-		Version:   tailcfg.CurrentCapabilityVersion,
-		NodeKey:   oldKey,
-		DiscoKey:  key.NewDisco().Public(),
-		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")},
-		Hostinfo:  &tailcfg.Hostinfo{Hostname: "old-stream-name"},
-	}, writer, old)
+	stream := app.newMapSession(
+		ctx,
+		tailcfg.MapRequest{
+			Stream:    true,
+			Version:   tailcfg.CurrentCapabilityVersion,
+			NodeKey:   oldKey,
+			DiscoKey:  key.NewDisco().Public(),
+			Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")},
+			Hostinfo:  &tailcfg.Hostinfo{Hostname: "old-stream-name"},
+		},
+		writer,
+		old,
+	)
 
 	register(newKey)
 	current, ok := app.state.GetNodeByNodeKey(newKey)
@@ -511,12 +535,36 @@ func TestDelayedStreamDoesNotOverwriteReauthentication(t *testing.T) {
 		got.SessionEpoch(),
 		"refusal must not bump the session epoch",
 	)
-	assert.Equal(t, update.DiscoKey, got.DiscoKey())
-	assert.Equal(t, update.Endpoints, got.Endpoints().AsSlice())
-	assert.Equal(t, update.Hostinfo, got.Hostinfo().AsStruct())
-	assert.Equal(t, update.Hostinfo.Hostname, got.Hostname())
-	assert.Equal(t, []netip.Prefix{route}, got.AnnouncedRoutes().AsSlice())
-	assert.Equal(t, []netip.Prefix{route}, got.ApprovedRoutes().AsSlice())
+	assert.Equal(
+		t,
+		update.DiscoKey,
+		got.DiscoKey(),
+	)
+	assert.Equal(
+		t,
+		update.Endpoints,
+		got.Endpoints().AsSlice(),
+	)
+	assert.Equal(
+		t,
+		update.Hostinfo,
+		got.Hostinfo().AsStruct(),
+	)
+	assert.Equal(
+		t,
+		update.Hostinfo.Hostname,
+		got.Hostname(),
+	)
+	assert.Equal(
+		t,
+		[]netip.Prefix{route},
+		got.AnnouncedRoutes().AsSlice(),
+	)
+	assert.Equal(
+		t,
+		[]netip.Prefix{route},
+		got.ApprovedRoutes().AsSlice(),
+	)
 
 	stored, err := app.state.DB().GetNodeByID(current.ID())
 	require.NoError(t, err)
@@ -539,11 +587,15 @@ func TestDelayedStreamDoesNotRollBackLiteUpdate(t *testing.T) {
 	require.NoError(t, err)
 
 	nodeKey := key.NewNode().Public()
-	_, err = app.handleRegister(t.Context(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nodeKey,
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "router"},
-	}, key.NewMachine().Public())
+	_, err = app.handleRegister(
+		t.Context(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey,
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "router"},
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	node, ok := app.state.GetNodeByNodeKey(nodeKey)
@@ -553,14 +605,19 @@ func TestDelayedStreamDoesNotRollBackLiteUpdate(t *testing.T) {
 	defer cancel()
 
 	writer := newDelayedSuccessResponseWriter(0)
-	stream := app.newMapSession(ctx, tailcfg.MapRequest{
-		Stream:    true,
-		Version:   tailcfg.CurrentCapabilityVersion,
-		NodeKey:   nodeKey,
-		DiscoKey:  key.NewDisco().Public(),
-		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")},
-		Hostinfo:  &tailcfg.Hostinfo{Hostname: "router"},
-	}, writer, node)
+	stream := app.newMapSession(
+		ctx,
+		tailcfg.MapRequest{
+			Stream:    true,
+			Version:   tailcfg.CurrentCapabilityVersion,
+			NodeKey:   nodeKey,
+			DiscoKey:  key.NewDisco().Public(),
+			Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1234")},
+			Hostinfo:  &tailcfg.Hostinfo{Hostname: "router"},
+		},
+		writer,
+		node,
+	)
 
 	route := netip.MustParsePrefix("10.66.0.0/16")
 	_, err = app.state.SetApprovedRoutes(node.ID(), []netip.Prefix{route})
@@ -632,20 +689,27 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 	machineKey := key.NewMachine()
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey: nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "eph-gc-cancel-node",
+			},
+			Expiry: time.Now().Add(24 * time.Hour),
 		},
-		NodeKey: nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname: "eph-gc-cancel-node",
-		},
-		Expiry: time.Now().Add(24 * time.Hour),
-	}, machineKey.Public())
+		machineKey.Public(),
+	)
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(t, ok)
+	require.True(
+		t,
+		ok,
+	)
 	require.True(
 		t,
 		nodeView.IsEphemeral(),
@@ -670,17 +734,29 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 	app.state.DeleteNodeFromStoreForTest(node.ID)
 
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, node.View())
+	session := app.newMapSession(
+		context.Background(),
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		node.View(),
+	)
 
 	session.serveLongPoll()
 
-	assert.GreaterOrEqual(t, writer.statusCode(), http.StatusInternalServerError,
-		"failed reconnect must write an HTTP error before Connect")
-	assert.True(t, app.ephemeralGC.IsScheduled(node.ID),
-		"failed reconnect must not cancel the ephemeral GC timer (issue #3382)")
+	assert.GreaterOrEqual(
+		t,
+		writer.statusCode(),
+		http.StatusInternalServerError,
+		"failed reconnect must write an HTTP error before Connect",
+	)
+	assert.True(
+		t,
+		app.ephemeralGC.IsScheduled(node.ID),
+		"failed reconnect must not cancel the ephemeral GC timer (issue #3382)",
+	)
 }
 
 // TestEphemeralGCSparesNodeMadePermanent arms an ephemeral node's timer,
@@ -700,27 +776,46 @@ func TestEphemeralGCSparesNodeMadePermanent(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-permanent-node"},
-		Expiry:   time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-permanent-node"},
+			Expiry:   time.Now().Add(24 * time.Hour),
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(t, ok)
-	require.True(t, nodeView.IsEphemeral(), "test sanity: node must be ephemeral")
-	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: registration must arm the GC timer")
+	require.True(
+		t,
+		ok,
+	)
+	require.True(
+		t,
+		nodeView.IsEphemeral(),
+		"test sanity: node must be ephemeral",
+	)
+	require.True(
+		t,
+		app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"test sanity: registration must arm the GC timer",
+	)
 	// Stands in for the first poll's Cancel, so only the session's end could
 	// arm the timer checked below.
 	app.ephemeralGC.Cancel(nodeView.ID())
 
-	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, &recordingResponseWriter{}, nodeView)
+	session := app.newMapSession(
+		context.Background(),
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		&recordingResponseWriter{},
+		nodeView,
+	)
 
 	permanent := nodeView.AsStruct()
 	key := *permanent.AuthKey
@@ -895,13 +990,16 @@ func TestEphemeralGCExcludesConnectDuringDeletion(t *testing.T) {
 	user := app.state.CreateUserForTest("gc-connect")
 	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
 	require.NoError(t, err)
-	node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	node, err := app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-connect"},
 		},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-connect"},
-	}, key.NewMachine().Public())
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	sqlEntered, sqlRelease := make(chan struct{}), make(chan struct{})
@@ -988,13 +1086,16 @@ func TestEphemeralGCDeletionFailurePreservesNode(t *testing.T) {
 	user := app.state.CreateUserForTest("gc-failure")
 	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
 	require.NoError(t, err)
-	node, err := app.state.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	node, err := app.state.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-failure"},
 		},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-failure"},
-	}, key.NewMachine().Public())
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	attempted := make(chan struct{})
@@ -1081,32 +1182,51 @@ func TestEphemeralGCDoesNotDeleteReconnectedNode(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey: nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "eph-gc-reconnect-node",
+			},
+			Expiry: time.Now().Add(24 * time.Hour),
 		},
-		NodeKey: nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname: "eph-gc-reconnect-node",
-		},
-		Expiry: time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
-	require.True(t, ok)
-	require.True(t, nodeView.IsEphemeral(), "test sanity: node must be ephemeral")
-	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: registration must arm the GC timer")
+	require.True(
+		t,
+		ok,
+	)
+	require.True(
+		t,
+		nodeView.IsEphemeral(),
+		"test sanity: node must be ephemeral",
+	)
+	require.True(
+		t,
+		app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"test sanity: registration must arm the GC timer",
+	)
 	// Stands in for the first poll's Cancel; the sessions below are replayed
 	// by hand and must not race the registration's timer.
 	app.ephemeralGC.Cancel(nodeView.ID())
 
 	node := nodeView.AsStruct()
-	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, &recordingResponseWriter{}, node.View())
+	session := app.newMapSession(
+		context.Background(),
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		&recordingResponseWriter{},
+		node.View(),
+	)
 
 	oldGen := app.state.Connect(node.ID)
 
@@ -1220,10 +1340,15 @@ func TestGitHubIssue3129_TransientlyBlockedWriteKeepsSessionLive(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	writer := newDelayedSuccessResponseWriter(250 * time.Millisecond)
-	session := app.newMapSession(ctx, tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, node.View())
+	session := app.newMapSession(
+		ctx,
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		node.View(),
+	)
 
 	serveDone := make(chan struct{})
 
@@ -1369,10 +1494,15 @@ func TestDeletedNodeEndsLongPoll(t *testing.T) {
 			defer cancel()
 
 			writer := newDelayedSuccessResponseWriter(0)
-			session := app.newMapSession(ctx, tailcfg.MapRequest{
-				Stream:  true,
-				Version: tailcfg.CapabilityVersion(100),
-			}, writer, node.View())
+			session := app.newMapSession(
+				ctx,
+				tailcfg.MapRequest{
+					Stream:  true,
+					Version: tailcfg.CapabilityVersion(100),
+				},
+				writer,
+				node.View(),
+			)
 
 			serveDone := make(chan struct{})
 
@@ -1450,10 +1580,15 @@ func TestDeletedNodeInterruptsBlockedWrite(t *testing.T) {
 	require.True(t, ok)
 
 	writer := newDeadlineResponseWriter()
-	session := app.newMapSession(t.Context(), tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, nodeView)
+	session := app.newMapSession(
+		t.Context(),
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		nodeView,
+	)
 
 	serveDone := make(chan struct{})
 
@@ -1516,12 +1651,16 @@ func TestDeletedNodeEndsStreamCleanly(t *testing.T) {
 
 			nodeKey := key.NewNode()
 
-			_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-				NodeKey:  nodeKey.Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "poll-delete-clean-node"},
-				Expiry:   time.Now().Add(24 * time.Hour),
-			}, key.NewMachine().Public())
+			_, err = app.handleRegister(
+				context.Background(),
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey:  nodeKey.Public(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "poll-delete-clean-node"},
+					Expiry:   time.Now().Add(24 * time.Hour),
+				},
+				key.NewMachine().Public(),
+			)
 			require.NoError(t, err)
 
 			nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -1532,10 +1671,15 @@ func TestDeletedNodeEndsStreamCleanly(t *testing.T) {
 
 			srv := httptest.NewUnstartedServer(
 				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					session := app.newMapSession(r.Context(), tailcfg.MapRequest{
-						Stream:  true,
-						Version: tailcfg.CapabilityVersion(100),
-					}, w, nodeView)
+					session := app.newMapSession(
+						r.Context(),
+						tailcfg.MapRequest{
+							Stream:  true,
+							Version: tailcfg.CapabilityVersion(100),
+						},
+						w,
+						nodeView,
+					)
 					sessions <- session
 
 					//nolint:contextcheck // the session carries r.Context()
@@ -1649,8 +1793,11 @@ func TestDeletedNodeEndsStreamCleanly(t *testing.T) {
 			require.NoError(t, err, "a clean stop must end the stream, not reset it")
 
 			<-served
-			assert.False(t, app.mapHub.HasPeerHistoryForTest(nodeView.ID()),
-				"a write completing after its node's deletion must record no history")
+			assert.False(
+				t,
+				app.mapHub.HasPeerHistoryForTest(nodeView.ID()),
+				"a write completing after its node's deletion must record no history",
+			)
 		})
 	}
 }
@@ -1673,12 +1820,16 @@ func TestDeleteNodeCancelsEphemeralGC(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-delete-node"},
-		Expiry:   time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-gc-delete-node"},
+			Expiry:   time.Now().Add(24 * time.Hour),
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	node, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -1696,8 +1847,11 @@ func TestDeleteNodeCancelsEphemeralGC(t *testing.T) {
 	api := registerAPIV2(t, app)
 	require.Equal(t, http.StatusOK, api.Delete("/api/v2/device/"+node.ID().String()).Code)
 
-	assert.False(t, app.ephemeralGC.IsScheduled(node.ID()),
-		"deleting a node must cancel its ephemeral GC timer")
+	assert.False(
+		t,
+		app.ephemeralGC.IsScheduled(node.ID()),
+		"deleting a node must cancel its ephemeral GC timer",
+	)
 }
 
 func TestEphemeralGCDeletesNodeThatNeverPolled(t *testing.T) {
@@ -1713,16 +1867,20 @@ func TestEphemeralGCDeletesNodeThatNeverPolled(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey: nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "eph-gc-never-polled-node",
+			},
+			Expiry: time.Now().Add(24 * time.Hour),
 		},
-		NodeKey: nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname: "eph-gc-never-polled-node",
-		},
-		Expiry: time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -1785,22 +1943,29 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth: &tailcfg.RegisterResponseAuth{
-			AuthKey: pak.Key,
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey: nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "eph-gc-policy-fail-node",
+			},
+			Expiry: time.Now().Add(24 * time.Hour),
 		},
-		NodeKey: nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname: "eph-gc-policy-fail-node",
-		},
-		Expiry: time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err, "a committed registration does not fail on the refresh (D29)")
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, ok, "test sanity: the node must be saved")
-	assert.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"a saved ephemeral node must have a GC timer")
+	assert.True(
+		t,
+		app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"a saved ephemeral node must have a GC timer",
+	)
 }
 
 // TestEphemeralGCKeepsNodeReKeyedToPermanent pins that a timer armed while a
@@ -1842,24 +2007,31 @@ func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
 
 	for _, authKey := range []string{ephemeralKey.Key, permanentKey.Key} {
 		nodeKey = key.NewNode()
-		_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-			Auth: &tailcfg.RegisterResponseAuth{
-				AuthKey: authKey,
+		_, err = app.handleRegister(
+			context.Background(),
+			tailcfg.RegisterRequest{
+				Auth: &tailcfg.RegisterResponseAuth{
+					AuthKey: authKey,
+				},
+				NodeKey: nodeKey.Public(),
+				Hostinfo: &tailcfg.Hostinfo{
+					Hostname: "eph-gc-rekey-node",
+				},
+				Expiry: time.Now().Add(24 * time.Hour),
 			},
-			NodeKey: nodeKey.Public(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname: "eph-gc-rekey-node",
-			},
-			Expiry: time.Now().Add(24 * time.Hour),
-		}, machineKey.Public())
+			machineKey.Public(),
+		)
 		require.NoError(t, err)
 	}
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, ok)
 	require.False(t, nodeView.IsEphemeral(), "test sanity: node must be permanent")
-	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: the ephemeral registration's timer must still be armed")
+	require.True(
+		t,
+		app.ephemeralGC.IsScheduled(nodeView.ID()),
+		"test sanity: the ephemeral registration's timer must still be armed",
+	)
 
 	assert.Never(t, func() bool {
 		_, ok := app.state.GetNodeByID(nodeView.ID())
@@ -1884,9 +2056,14 @@ func TestLongPollWaitsForConcurrentDeadlineBeforeReturning(t *testing.T) {
 	deadlineReturn := make(chan struct{})
 	writer.deadlineReturn = deadlineReturn
 	releaseDeadline := sync.OnceFunc(func() { close(deadlineReturn) })
-	session := app.newMapSession(t.Context(), tailcfg.MapRequest{
-		Stream: true, Version: tailcfg.CurrentCapabilityVersion,
-	}, writer, node.View())
+	session := app.newMapSession(
+		t.Context(),
+		tailcfg.MapRequest{
+			Stream: true, Version: tailcfg.CurrentCapabilityVersion,
+		},
+		writer,
+		node.View(),
+	)
 	serveDone := make(chan struct{})
 	shutdownDone := make(chan struct{})
 
@@ -1972,10 +2149,15 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			writer := newDelayedSuccessResponseWriter(0)
-			session := app.newMapSession(ctx, tailcfg.MapRequest{
-				Stream:  true,
-				Version: tailcfg.CapabilityVersion(100),
-			}, writer, node)
+			session := app.newMapSession(
+				ctx,
+				tailcfg.MapRequest{
+					Stream:  true,
+					Version: tailcfg.CapabilityVersion(100),
+				},
+				writer,
+				node,
+			)
 
 			serveDone := make(chan struct{})
 
@@ -2047,8 +2229,11 @@ func TestLongPollShutdownWaitsForCleanup(t *testing.T) {
 			persisted, err := app.state.DB().GetNodeByID(node.ID())
 			require.NoError(t, err)
 			require.NotNil(t, persisted.LastSeen)
-			assert.True(t, persisted.LastSeen.Equal(disconnected.LastSeen().Get()),
-				"shutdown must wait for the disconnect write to finish")
+			assert.True(
+				t,
+				persisted.LastSeen.Equal(disconnected.LastSeen().Get()),
+				"shutdown must wait for the disconnect write to finish",
+			)
 		})
 	}
 }
@@ -2088,10 +2273,15 @@ func TestStalledWriteEndsSession(t *testing.T) {
 	t.Cleanup(cancel)
 
 	writer := newDelayedSuccessResponseWriter(10 * time.Second)
-	session := app.newMapSession(ctx, tailcfg.MapRequest{
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, nodeView)
+	session := app.newMapSession(
+		ctx,
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		nodeView,
+	)
 
 	serveDone := make(chan struct{})
 
@@ -2389,7 +2579,10 @@ func mapResponseEncodingFixture(n int) (*tailcfg.MapResponse, []*tailcfg.Node) {
 	}
 
 	self := []*tailcfg.Node{
-		{ID: 10001, Name: "linux.example."},
+		{
+			ID:   10001,
+			Name: "linux.example.",
+		},
 		{
 			ID:       10002,
 			Name:     "windows.example.",
@@ -3573,11 +3766,16 @@ func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			writer := newDelayedSuccessResponseWriter(tt.writeDelay)
-			session := app.newMapSession(ctx, tailcfg.MapRequest{
-				NodeKey: node.NodeKey,
-				Stream:  true,
-				Version: tailcfg.CapabilityVersion(100),
-			}, writer, node.View())
+			session := app.newMapSession(
+				ctx,
+				tailcfg.MapRequest{
+					NodeKey: node.NodeKey,
+					Stream:  true,
+					Version: tailcfg.CapabilityVersion(100),
+				},
+				writer,
+				node.View(),
+			)
 
 			serveDone := make(chan struct{})
 
@@ -3650,8 +3848,12 @@ func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
 					assert.Contains(c, body, firstPing)
 					assert.Contains(c, body, secondPing)
 				}, 2*time.Second, 10*time.Millisecond, "a transiently blocked session must receive both queued pings")
-				assert.Equal(t, 1, app.mapHub.Connected()[node.ID],
-					"transient backpressure must not evict the session")
+				assert.Equal(
+					t,
+					1,
+					app.mapHub.Connected()[node.ID],
+					"transient backpressure must not evict the session",
+				)
 				assert.False(
 					t,
 					session.cancelChClosed.Load(),
@@ -3708,8 +3910,12 @@ func TestStaleGCTimerSparesPermanentNode(t *testing.T) {
 	node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
 	require.True(t, ok)
 	require.True(t, node.IsEphemeral())
-	session := app.newMapSession(t.Context(), tailcfg.MapRequest{},
-		&recordingResponseWriter{}, node)
+	session := app.newMapSession(
+		t.Context(),
+		tailcfg.MapRequest{},
+		&recordingResponseWriter{},
+		node,
+	)
 	epoch := app.state.Connect(node.ID())
 	app.ephemeralGC.Cancel(node.ID())
 
@@ -4033,12 +4239,16 @@ func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 
 	nodeKey := key.NewNode()
 
-	_, err = app.handleRegister(context.Background(), tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-		NodeKey:  nodeKey.Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "late-session-node"},
-		Expiry:   time.Now().Add(24 * time.Hour),
-	}, key.NewMachine().Public())
+	_, err = app.handleRegister(
+		context.Background(),
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey.Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "late-session-node"},
+			Expiry:   time.Now().Add(24 * time.Hour),
+		},
+		key.NewMachine().Public(),
+	)
 	require.NoError(t, err)
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
@@ -4047,11 +4257,16 @@ func TestMapSessionRefusedAfterShutdownStarts(t *testing.T) {
 	app.clientStreams.close()
 
 	writer := &recordingResponseWriter{}
-	session := app.newMapSession(context.Background(), tailcfg.MapRequest{
-		NodeKey: nodeView.NodeKey(),
-		Stream:  true,
-		Version: tailcfg.CapabilityVersion(100),
-	}, writer, nodeView)
+	session := app.newMapSession(
+		context.Background(),
+		tailcfg.MapRequest{
+			NodeKey: nodeView.NodeKey(),
+			Stream:  true,
+			Version: tailcfg.CapabilityVersion(100),
+		},
+		writer,
+		nodeView,
+	)
 
 	session.serveLongPoll()
 

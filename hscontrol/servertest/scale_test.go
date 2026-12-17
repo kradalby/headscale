@@ -68,7 +68,11 @@ func TestScalePartialTailnet(t *testing.T) {
 		}
 	}
 
-	require.GreaterOrEqual(t, connected, scaleDevicesPerUser)
+	require.GreaterOrEqual(
+		t,
+		connected,
+		scaleDevicesPerUser,
+	)
 	require.GreaterOrEqual(
 		t,
 		registered-connected,
@@ -257,7 +261,11 @@ func runPartialTailnet(t *testing.T, registered, connected int, tc scaleCase) {
 			for _, node := range nodes.All() {
 				i, ok := indices[node.ID().NodeID()]
 				if assert.True(ct, ok, "unexpected registered node %s", node.ID()) {
-					assert.Equal(ct, selfNodes[i].Key(), node.NodeKey())
+					assert.Equal(
+						ct,
+						selfNodes[i].Key(),
+						node.NodeKey(),
+					)
 					assert.Equal(
 						ct,
 						i < connected && clients[i] != nil,
@@ -580,7 +588,8 @@ func runScale(t *testing.T, nodes int, tc scaleCase, churn bool) {
 		var document map[string]any
 		require.NoError(t, json.Unmarshal([]byte(policy), &document))
 		document["nodeAttrs"] = []any{map[string]any{
-			"target": []string{"*"}, "attr": []string{generation},
+			"target": []string{"*"},
+			"attr":   []string{generation},
 		}}
 		data, err := json.Marshal(document)
 		require.NoError(t, err)
@@ -617,8 +626,12 @@ func runScale(t *testing.T, nodes int, tc scaleCase, churn bool) {
 						opts = append(opts, WithTags("tag:service"))
 					}
 
-					clients[i] = NewClient(quietScaleTB{t}, srv,
-						fmt.Sprintf("scale-node-%05d-%02d", i, round), opts...)
+					clients[i] = NewClient(
+						quietScaleTB{t},
+						srv,
+						fmt.Sprintf("scale-node-%05d-%02d", i, round),
+						opts...,
+					)
 				})
 			}
 
@@ -673,6 +686,7 @@ func runScale(t *testing.T, nodes int, tc scaleCase, churn bool) {
 			waitForState,
 			registerSlots,
 		)
+
 		return
 	}
 
@@ -1133,8 +1147,16 @@ func scalePacketFilterMismatch(
 			}
 
 			checks := []verdict{
-				{"TCP 443", want, packetFilter.CheckTCP(src, dst.Addr(), 443)},
-				{"TCP 80", filter.Drop, packetFilter.CheckTCP(src, dst.Addr(), 80)},
+				{
+					"TCP 443",
+					want,
+					packetFilter.CheckTCP(src, dst.Addr(), 443),
+				},
+				{
+					"TCP 80",
+					filter.Drop,
+					packetFilter.CheckTCP(src, dst.Addr(), 80),
+				},
 				{
 					"UDP 443",
 					filter.Drop,
@@ -1364,12 +1386,17 @@ func runScaleViaChurn(t *testing.T, viewers int, self bool) {
 			)
 		}
 
-		policy := fmt.Sprintf(`{
+		policy := fmt.Sprintf(
+			`{
 			"tagOwners":{"tag:other":["via-user-0@"],"tag:router":["via-user-0@"]},
 			"autoApprovers":{"routes":{"10.33.0.0/24":["tag:other","tag:router"]}},
 			"grants":[{"src":["autogroup:member"],"dst":["10.33.0.0/24"],"ip":["tcp:%d"],"via":["tag:router"]}%s],
 			"nodeAttrs":[{"target":["*"],"attr":[%q]}]
-		}`, port, personal, generation)
+		}`,
+			port,
+			personal,
+			generation,
+		)
 		_, err := srv.State().SetPolicyInDB(policy)
 		require.NoError(t, err)
 		_, err = srv.State().ReloadPolicy()

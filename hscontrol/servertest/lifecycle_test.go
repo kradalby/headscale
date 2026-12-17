@@ -406,7 +406,9 @@ func TestRestoredExpirySurvivesBackToBackWrites(t *testing.T) {
 func TestReloginOfExpiredNodeClearsPeerExpiry(t *testing.T) {
 	t.Parallel()
 
-	h := servertest.NewHarness(t, 2,
+	h := servertest.NewHarness(
+		t,
+		2,
 		servertest.WithServerOptions(servertest.WithBatchDelay(10*time.Millisecond)),
 	)
 	client, observer := h.Client(0), h.Client(1)
@@ -466,7 +468,9 @@ func TestReloginOfExpiredNodeClearsPeerExpiry(t *testing.T) {
 func TestReloginPeerVisibleHostinfoReachesPeers(t *testing.T) {
 	t.Parallel()
 
-	h := servertest.NewHarness(t, 2,
+	h := servertest.NewHarness(
+		t,
+		2,
 		servertest.WithServerOptions(servertest.WithBatchDelay(10*time.Millisecond)),
 	)
 	client, observer := h.Client(0), h.Client(1)
@@ -492,8 +496,12 @@ func TestReloginPeerVisibleHostinfoReachesPeers(t *testing.T) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		peer, found := observer.PeerByName(client.Name)
 		if assert.True(c, found) {
-			assert.Equal(c, []tailcfg.Service{svc}, peer.Hostinfo().Services().AsSlice(),
-				"peer must see the Hostinfo the node relogged in with")
+			assert.Equal(
+				c,
+				[]tailcfg.Service{svc},
+				peer.Hostinfo().Services().AsSlice(),
+				"peer must see the Hostinfo the node relogged in with",
+			)
 		}
 	}, 5*time.Second, 10*time.Millisecond, "observer must see the relogin's peer-visible Hostinfo")
 }
@@ -508,8 +516,13 @@ func TestReloginKeepsNodeKeyUnlessForced(t *testing.T) {
 	srv := servertest.NewServer(t)
 	user := srv.CreateUser(t, "relogin")
 	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
-	client := servertest.NewClient(t, srv, "relogin",
-		servertest.WithUser(user), servertest.WithAuthKey(key))
+	client := servertest.NewClient(
+		t,
+		srv,
+		"relogin",
+		servertest.WithUser(user),
+		servertest.WithAuthKey(key),
+	)
 
 	id := findNodeID(t, srv, client.Name)
 	nodeKey := func() string {
@@ -531,8 +544,12 @@ func TestReloginKeepsNodeKeyUnlessForced(t *testing.T) {
 	require.NoError(t, client.Relogin(ctx, key, true, hi))
 	assert.NotEqual(t, first, nodeKey(), "a forced login rotates the node key")
 
-	assert.Len(t, srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()), 1,
-		"relogin keeps one node per machine")
+	assert.Len(
+		t,
+		srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()),
+		1,
+		"relogin keeps one node per machine",
+	)
 	client.WaitForCondition(t, "netmap after relogin", 10*time.Second,
 		func(nm *netmap.NetworkMap) bool { return nm.SelfNode.ID() == id.NodeID() })
 }
@@ -602,8 +619,12 @@ func TestLoginProfilesAndRestart(t *testing.T) {
 			approve(other),
 		),
 	)
-	assert.Len(t, srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()), 2,
-		"another user's profile adds a node on the machine")
+	assert.Len(
+		t,
+		srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()),
+		2,
+		"another user's profile adds a node on the machine",
+	)
 
 	require.NoError(
 		t,
@@ -670,7 +691,12 @@ func TestPathsDiscoAndExpiryHelpers(t *testing.T) {
 		servertest.WithHostinfo(hi),
 		servertest.WithEndpoints(ep),
 	)
-	viewer := servertest.NewClient(t, srv, "viewer", servertest.WithUser(user))
+	viewer := servertest.NewClient(
+		t,
+		srv,
+		"viewer",
+		servertest.WithUser(user),
+	)
 
 	id := findNodeID(t, srv, "subject")
 	peerOf := func(nm *netmap.NetworkMap) (tailcfg.NodeView, bool) {
@@ -833,7 +859,12 @@ func TestFramesCountResponsesWithoutControlTime(t *testing.T) {
 			"frames-viewer",
 			servertest.WithUser(user1),
 		)
-		servertest.NewClient(t, srv, "frames-peer", servertest.WithUser(user2))
+		servertest.NewClient(
+			t,
+			srv,
+			"frames-peer",
+			servertest.WithUser(user2),
+		)
 		viewer.WaitForPeers(t, 1, 15*time.Second)
 
 		changed, err := srv.State().SetPolicy([]byte(`{
@@ -1004,7 +1035,11 @@ func TestClearedDiscoKeyReachesPeers(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, node.DiscoKey().IsZero(), "the server stores the cleared key")
 
-	holds(viewer, key.DiscoPublic{}, "viewer drops the old disco key")
+	holds(
+		viewer,
+		key.DiscoPublic{},
+		"viewer drops the old disco key",
+	)
 	holds(
 		servertest.NewClient(t, srv, "fresh", servertest.WithUser(user)),
 		key.DiscoPublic{},
@@ -1043,7 +1078,10 @@ func TestReloginFollowsNewHostname(t *testing.T) {
 		return nodes.At(0).GivenName()
 	}
 
-	require.NoError(t, client.LogoutAndDisconnect(t.Context()))
+	require.NoError(
+		t,
+		client.LogoutAndDisconnect(t.Context()),
+	)
 	require.NoError(
 		t,
 		client.Relogin(
@@ -1066,7 +1104,10 @@ func TestReloginFollowsNewHostname(t *testing.T) {
 	_, err := srv.State().RenameNode(srv.State().ListNodes().At(0).ID(), "chosen")
 	require.NoError(t, err)
 
-	require.NoError(t, client.LogoutAndDisconnect(t.Context()))
+	require.NoError(
+		t,
+		client.LogoutAndDisconnect(t.Context()),
+	)
 	require.NoError(
 		t,
 		client.Relogin(
@@ -1158,7 +1199,9 @@ func TestLogoutReloginAllClientsConverge(t *testing.T) {
 
 	// Production tuning: the integration flake happens with the default
 	// 800ms batch delay (large coalescing windows), so reproduce with it.
-	h := servertest.NewHarness(t, numClients,
+	h := servertest.NewHarness(
+		t,
+		numClients,
 		servertest.WithServerOptions(
 			servertest.WithBatchDelay(800*time.Millisecond),
 		),
@@ -1217,7 +1260,9 @@ func TestLogoutReloginWithPollChurn(t *testing.T) {
 		reloginStagger = 500 * time.Millisecond
 	)
 
-	h := servertest.NewHarness(t, numClients,
+	h := servertest.NewHarness(
+		t,
+		numClients,
 		servertest.WithServerOptions(
 			servertest.WithBatchDelay(800*time.Millisecond),
 		),
@@ -1406,9 +1451,19 @@ func TestPeerLastSeenPatches(t *testing.T) {
 	srv := servertest.NewServer(t)
 	user := srv.CreateUser(t, "seen-user")
 
-	watcher := servertest.NewClient(t, srv, "seen-watcher",
-		servertest.WithUser(user), servertest.WithDeltaUpdates())
-	node := servertest.NewClient(t, srv, "seen-node", servertest.WithUser(user))
+	watcher := servertest.NewClient(
+		t,
+		srv,
+		"seen-watcher",
+		servertest.WithUser(user),
+		servertest.WithDeltaUpdates(),
+	)
+	node := servertest.NewClient(
+		t,
+		srv,
+		"seen-node",
+		servertest.WithUser(user),
+	)
 
 	peerOnline := func(want bool) func(*netmap.NetworkMap) bool {
 		return func(nm *netmap.NetworkMap) bool {
@@ -1512,11 +1567,14 @@ func TestTsnetRestartWithAnotherKey(t *testing.T) {
 
 			switch tt.keyState {
 			case "spent":
-				_, err = st.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: presented.Key},
-					NodeKey:  key.NewNode().Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "sibling"},
-				}, key.NewMachine().Public())
+				_, err = st.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: presented.Key},
+						NodeKey:  key.NewNode().Public(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "sibling"},
+					},
+					key.NewMachine().Public(),
+				)
 			case "expired":
 				err = st.ExpirePreAuthKey(presented.ID)
 			case "revoked":

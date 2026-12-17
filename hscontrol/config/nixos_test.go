@@ -223,7 +223,10 @@ func TestGenerateNixOptions(t *testing.T) {
 				"\n    - `postgres`: ",
 			},
 		},
-		{path: "tuning.node_store_batch_size", want: []string{"\n  default = 100;\n"}},
+		{
+			path: "tuning.node_store_batch_size",
+			want: []string{"\n  default = 100;\n"},
+		},
 		{
 			path: "oidc.client_secret",
 			want: []string{
@@ -274,7 +277,10 @@ func TestGenerateNixOptions(t *testing.T) {
 			want: []string{"\n  type = t.ip;\n"},
 			hide: []string{"\n  default = "},
 		},
-		{path: "log.level", want: []string{"\n  example = \"debug\";\n"}},
+		{
+			path: "log.level",
+			want: []string{"\n  example = \"debug\";\n"},
+		},
 		// Files headscale only reads take a Nix path; key and state files
 		// must be outside the store, so no key is copied into it.
 		{
@@ -284,8 +290,14 @@ func TestGenerateNixOptions(t *testing.T) {
 				"On NixOS, paths must be absolute.\n",
 			},
 		},
-		{path: "dns.extra_records_path", want: []string{"\n  type = t.readFile;\n"}},
-		{path: "tls.cert_path", want: []string{"\n  type = t.readFile;\n"}},
+		{
+			path: "dns.extra_records_path",
+			want: []string{"\n  type = t.readFile;\n"},
+		},
+		{
+			path: "tls.cert_path",
+			want: []string{"\n  type = t.readFile;\n"},
+		},
 		{
 			path: "derp.paths",
 			want: []string{
@@ -304,10 +316,22 @@ func TestGenerateNixOptions(t *testing.T) {
 			path: "derp.server.private_key_path",
 			want: []string{"\n  type = t.stateFile;\n"},
 		},
-		{path: "database.sqlite.path", want: []string{"\n  type = t.stateFile;\n"}},
-		{path: "unix_socket", want: []string{"\n  type = t.stateFile;\n"}},
-		{path: "tls.key_path", want: []string{"\n  type = t.stateFile;\n"}},
-		{path: "tls.acme.cache_dir", want: []string{"\n  type = t.stateFile;\n"}},
+		{
+			path: "database.sqlite.path",
+			want: []string{"\n  type = t.stateFile;\n"},
+		},
+		{
+			path: "unix_socket",
+			want: []string{"\n  type = t.stateFile;\n"},
+		},
+		{
+			path: "tls.key_path",
+			want: []string{"\n  type = t.stateFile;\n"},
+		},
+		{
+			path: "tls.acme.cache_dir",
+			want: []string{"\n  type = t.stateFile;\n"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -359,20 +383,62 @@ func TestNixLiteral(t *testing.T) {
 			v:    "file:${CREDENTIALS_DIRECTORY}/x",
 			want: `"file:\${CREDENTIALS_DIRECTORY}/x"`,
 		},
-		{name: "quote and backslash", v: `a"b\c`, want: `"a\"b\\c"`},
-		{name: "newline without a final one", v: "a\nb", want: `"a\nb"`},
-		{name: "every line indented", v: "  a\n", want: `"  a\n"`},
 		{
-			name: "indented string", v: "it''s ${x}\n\n'${y}\nend'\n", indent: 2,
-			want: "''\n    it'''s ''${x}\n\n    ''\\'''${y}\n    end'\n  ''",
+			name: "quote and backslash",
+			v:    `a"b\c`,
+			want: `"a\"b\\c"`,
 		},
-		{name: "true", v: true, want: "true"},
-		{name: "int", v: 8, want: "8"},
-		{name: "negative int", v: -1, want: "(-1)"},
-		{name: "null", v: nil, want: "null"},
-		{name: "empty list", v: []any{}, want: "[ ]"},
-		{name: "empty map", v: map[string]any{}, want: "{ }"},
-		{name: "one element", v: []any{"a"}, want: "[\n  \"a\"\n]"},
+		{
+			name: "newline without a final one",
+			v:    "a\nb",
+			want: `"a\nb"`,
+		},
+		{
+			name: "every line indented",
+			v:    "  a\n",
+			want: `"  a\n"`,
+		},
+		{
+			name:   "indented string",
+			v:      "it''s ${x}\n\n'${y}\nend'\n",
+			indent: 2,
+			want:   "''\n    it'''s ''${x}\n\n    ''\\'''${y}\n    end'\n  ''",
+		},
+		{
+			name: "true",
+			v:    true,
+			want: "true",
+		},
+		{
+			name: "int",
+			v:    8,
+			want: "8",
+		},
+		{
+			name: "negative int",
+			v:    -1,
+			want: "(-1)",
+		},
+		{
+			name: "null",
+			v:    nil,
+			want: "null",
+		},
+		{
+			name: "empty list",
+			v:    []any{},
+			want: "[ ]",
+		},
+		{
+			name: "empty map",
+			v:    map[string]any{},
+			want: "{ }",
+		},
+		{
+			name: "one element",
+			v:    []any{"a"},
+			want: "[\n  \"a\"\n]",
+		},
 		{
 			name: "attr names",
 			v:    map[string]any{"corp.example.com": 1, "api_token": "t", "if": true},
@@ -407,7 +473,10 @@ func TestReleaseStamp(t *testing.T) {
 		info    types.VersionInfo
 		wantErr bool
 	}{
-		{name: "release", info: types.VersionInfo{Version: "v1.2.3", Commit: "abc"}},
+		{
+			name: "release",
+			info: types.VersionInfo{Version: "v1.2.3", Commit: "abc"},
+		},
 		{
 			name:    "dirty",
 			info:    types.VersionInfo{Version: "v1.2.3", Commit: "abc", Dirty: true},

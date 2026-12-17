@@ -156,7 +156,8 @@ var expireQueryParams = []*huma.Param{
 		Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"},
 	},
 	{
-		Name: "disableExpiry", In: "query",
+		Name:        "disableExpiry",
+		In:          "query",
 		Description: "When true, sets expiry to null (node will never expire).",
 		Schema:      &huma.Schema{Type: huma.TypeBoolean},
 	},

@@ -39,16 +39,46 @@ var viaCompatTests = []struct {
 	id   string
 	desc string
 }{
-	{"grant-v11", "tag src steers subnet via router"},
-	{"grant-v12", "member src steers subnet via router"},
-	{"grant-v13", "group src steers subnet via router to members only"},
-	{"grant-k12", "capability-only via grant to a subnet"},
-	{"grant-k13", "the same via grant with a port"},
-	{"via-grant-v14", "tag src steers the internet via tag:exit"},
-	{"via-grant-v15", "wildcard src steers the internet via tag:exit"},
-	{"via-grant-v16", "tag and member srcs steer the internet via tag:exit"},
-	{"via-grant-v26", "one group steers the internet via one exit tag"},
-	{"via-grant-v27", "members steer the internet via tag:exit on one port"},
+	{
+		"grant-v11",
+		"tag src steers subnet via router",
+	},
+	{
+		"grant-v12",
+		"member src steers subnet via router",
+	},
+	{
+		"grant-v13",
+		"group src steers subnet via router to members only",
+	},
+	{
+		"grant-k12",
+		"capability-only via grant to a subnet",
+	},
+	{
+		"grant-k13",
+		"the same via grant with a port",
+	},
+	{
+		"via-grant-v14",
+		"tag src steers the internet via tag:exit",
+	},
+	{
+		"via-grant-v15",
+		"wildcard src steers the internet via tag:exit",
+	},
+	{
+		"via-grant-v16",
+		"tag and member srcs steer the internet via tag:exit",
+	},
+	{
+		"via-grant-v26",
+		"one group steers the internet via one exit tag",
+	},
+	{
+		"via-grant-v27",
+		"members steer the internet via tag:exit on one port",
+	},
 	{
 		"via-grant-v28",
 		"crossed exit steering: group-a via one exit tag, group-b via another",
@@ -57,26 +87,74 @@ var viaCompatTests = []struct {
 		"via-grant-v29",
 		"crossed subnet steering: group-a via router-a, group-b via router-b",
 	},
-	{"via-grant-v30", "crossed mixed: subnet via router-a/b, exit via exit-b/a"},
-	{"via-grant-v31", "peer connectivity + via exit A/B steering"},
-	{"via-grant-v32", "via exit steering plus a member grant to a tagged host port"},
-	{"via-grant-v33", "single via grant + HA primary election"},
-	{"via-grant-v34", "wildcard src steers the internet via two exit tags"},
-	{"via-grant-v35", "via grant with unadvertised destination"},
-	{"via-grant-v36", "full complex: peer connectivity + crossed subnet + crossed exit"},
-	{"via-grant-v47", "via dst prefix broader than the advertised subnet"},
-	{"via-grant-v48", "via dst prefix narrower than the advertised subnet"},
-	{"via-grant-v49", "via dst host alias broader than the advertised subnet"},
-	{"via-grant-v50", "via dst prefix disjoint from the advertised subnet"},
+	{
+		"via-grant-v30",
+		"crossed mixed: subnet via router-a/b, exit via exit-b/a",
+	},
+	{
+		"via-grant-v31",
+		"peer connectivity + via exit A/B steering",
+	},
+	{
+		"via-grant-v32",
+		"via exit steering plus a member grant to a tagged host port",
+	},
+	{
+		"via-grant-v33",
+		"single via grant + HA primary election",
+	},
+	{
+		"via-grant-v34",
+		"wildcard src steers the internet via two exit tags",
+	},
+	{
+		"via-grant-v35",
+		"via grant with unadvertised destination",
+	},
+	{
+		"via-grant-v36",
+		"full complex: peer connectivity + crossed subnet + crossed exit",
+	},
+	{
+		"via-grant-v47",
+		"via dst prefix broader than the advertised subnet",
+	},
+	{
+		"via-grant-v48",
+		"via dst prefix narrower than the advertised subnet",
+	},
+	{
+		"via-grant-v49",
+		"via dst host alias broader than the advertised subnet",
+	},
+	{
+		"via-grant-v50",
+		"via dst prefix disjoint from the advertised subnet",
+	},
 	{
 		"via-grant-v52",
 		"members reach the internet only via tag:exit, admins reach everything",
 	},
-	{"via-grant-v53", "via exit steering plus a member rule to a tagged host port"},
-	{"via-grant-v54", "via exit steering plus a member rule to autogroup:self"},
-	{"via-grant-v55", "via exit steering plus a member rule to a private subnet"},
-	{"via-grant-v56", "via exit steering plus a plain member rule to autogroup:internet"},
-	{"via-grant-v57", "via exit steering plus a member rule to a non-via exit node"},
+	{
+		"via-grant-v53",
+		"via exit steering plus a member rule to a tagged host port",
+	},
+	{
+		"via-grant-v54",
+		"via exit steering plus a member rule to autogroup:self",
+	},
+	{
+		"via-grant-v55",
+		"via exit steering plus a member rule to a private subnet",
+	},
+	{
+		"via-grant-v56",
+		"via exit steering plus a plain member rule to autogroup:internet",
+	},
+	{
+		"via-grant-v57",
+		"via exit steering plus a member rule to a non-via exit node",
+	},
 	{
 		"via-grant-v58",
 		"no via grant: approved exit nodes plus a member rule to a tagged host port",
@@ -101,36 +179,90 @@ var viaCompatTests = []struct {
 		"via-grant-v63",
 		"repeated and nested via destinations, and a second via grant on one port",
 	},
-	{"via-grant-v66", "a user source steers a subnet via tag:router"},
-	{"via-grant-v67", "an empty group as the only via source"},
-	{"via-grant-v80", "narrow source, capability only, router also a source"},
-	{"via-grant-v81", "narrow source with a port, router also a source"},
-	{"via-grant-v82", "subnet source, capability only"},
-	{"via-grant-v83", "subnet source with a port"},
-	{"via-grant-v84", "capability only, no via"},
-	{"via-grant-v85", "capability-only via beside an unrelated grant"},
-	{"via-grant-v86", "port and capability to a subnet, no via"},
-	{"via-grant-v87", "port and capability to a subnet, via"},
-	{"via-grant-v88", "capability only, via a tag the primary lacks"},
-	{"via-grant-v89", "port via and capability via as two grants, non-via primary"},
+	{
+		"via-grant-v66",
+		"a user source steers a subnet via tag:router",
+	},
+	{
+		"via-grant-v67",
+		"an empty group as the only via source",
+	},
+	{
+		"via-grant-v80",
+		"narrow source, capability only, router also a source",
+	},
+	{
+		"via-grant-v81",
+		"narrow source with a port, router also a source",
+	},
+	{
+		"via-grant-v82",
+		"subnet source, capability only",
+	},
+	{
+		"via-grant-v83",
+		"subnet source with a port",
+	},
+	{
+		"via-grant-v84",
+		"capability only, no via",
+	},
+	{
+		"via-grant-v85",
+		"capability-only via beside an unrelated grant",
+	},
+	{
+		"via-grant-v86",
+		"port and capability to a subnet, no via",
+	},
+	{
+		"via-grant-v87",
+		"port and capability to a subnet, via",
+	},
+	{
+		"via-grant-v88",
+		"capability only, via a tag the primary lacks",
+	},
+	{
+		"via-grant-v89",
+		"port via and capability via as two grants, non-via primary",
+	},
 	{
 		"via-grant-v90",
 		"port via and capability without via as two grants, non-via primary",
 	},
-	{"via-grant-v91", "port and capability via in one grant, non-via primary"},
-	{"via-grant-v92", "port via with an empty capability map"},
+	{
+		"via-grant-v91",
+		"port and capability via in one grant, non-via primary",
+	},
+	{
+		"via-grant-v92",
+		"port via with an empty capability map",
+	},
 	{
 		"via-grant-v93",
 		"one member in two via exit grants, plus rules to each via exit node",
 	},
-	{"via-grant-v94", "v93 with a user source"},
-	{"via-grant-v95", "one member in two via exit grants, no other rule"},
+	{
+		"via-grant-v94",
+		"v93 with a user source",
+	},
+	{
+		"via-grant-v95",
+		"one member in two via exit grants, no other rule",
+	},
 	{
 		"via-grant-v96",
 		"one member in two via exit grants, plus a rule to a private subnet",
 	},
-	{"via-grant-v97", "one member in two via exit grants, plus a rule to everything"},
-	{"via-grant-v98", "via exit steering plus a capability grant to *"},
+	{
+		"via-grant-v97",
+		"one member in two via exit grants, plus a rule to everything",
+	},
+	{
+		"via-grant-v98",
+		"via exit steering plus a capability grant to *",
+	},
 	{
 		"via-grant-v99",
 		"via exit steering plus a member capability grant to a public address",
@@ -151,11 +283,26 @@ var viaCompatTests = []struct {
 		"via-grant-v104",
 		"approved exit nodes, only a member capability grant to the wildcard",
 	},
-	{"via-grant-v105", "a grant and an ACL with the same sources but different IPProto"},
-	{"via-grant-v106", "rule order across grants sharing sources"},
-	{"via-grant-v107", "two via grants from one source through one router"},
-	{"via-grant-v108", "a grant and an ACL with the same sources and IPProto"},
-	{"grant-app-wildcard-destination", "capability grant from members to the wildcard"},
+	{
+		"via-grant-v105",
+		"a grant and an ACL with the same sources but different IPProto",
+	},
+	{
+		"via-grant-v106",
+		"rule order across grants sharing sources",
+	},
+	{
+		"via-grant-v107",
+		"two via grants from one source through one router",
+	},
+	{
+		"via-grant-v108",
+		"a grant and an ACL with the same sources and IPProto",
+	},
+	{
+		"grant-app-wildcard-destination",
+		"capability grant from members to the wildcard",
+	},
 	{
 		"grant-via-internet-one-family-exit",
 		"the internet via an exit node approved for IPv4 only",
@@ -172,12 +319,18 @@ var viaCompatTests = []struct {
 		"grant-via-internet-exit-is-source",
 		"the internet via tag:exit with the exit nodes among the sources",
 	},
-	{"grant-app-destination-repeated", "capability grant naming the wildcard twice"},
+	{
+		"grant-app-destination-repeated",
+		"capability grant naming the wildcard twice",
+	},
 	{
 		"grant-via-router-covered",
 		"a subnet via tag:router, one holder with only an exit route over it",
 	},
-	{"grant-via-reach-a", "a public prefix via tag:exit"},
+	{
+		"grant-via-reach-a",
+		"a public prefix via tag:exit",
+	},
 	{
 		"grant-via-public-prefix-exit-routes",
 		"a public prefix via tag:router, held by a router and an exit node",
@@ -191,9 +344,18 @@ var routesMapCompatTests = []struct {
 	id   string
 	desc string
 }{
-	{"routes-a1-wildcard-acl-includes-routes-in-srcips", "wildcard ACL, every router"},
-	{"routes-a2-tag-based-acl-excludes-routes", "router-to-router ACL"},
-	{"routes-a3-explicit-subnet-filter-to-router", "ACL to one subnet"},
+	{
+		"routes-a1-wildcard-acl-includes-routes-in-srcips",
+		"wildcard ACL, every router",
+	},
+	{
+		"routes-a2-tag-based-acl-excludes-routes",
+		"router-to-router ACL",
+	},
+	{
+		"routes-a3-explicit-subnet-filter-to-router",
+		"ACL to one subnet",
+	},
 	{
 		"routes-a3b-autogroup-member-to-subnet",
 		"members to a subnet, the router in no rule",
@@ -202,20 +364,50 @@ var routesMapCompatTests = []struct {
 		"routes-a4-multiple-routes-same-router",
 		"ACL to one route of a router with an exit route too",
 	},
-	{"routes-e1-ha-two-routers-same-subnet", "HA pair, ACL to the shared subnet"},
-	{"routes-e2-ha-primary-in-allowedips", "HA primary in AllowedIPs"},
-	{"routes-f2-subnet-as-acl-source", "subnet as ACL source"},
-	{"routes-f3-wildcard-src-specific-dst", "ACL to one port of a subnet"},
-	{"routes-h1-wildcard-srcips-format", "wildcard source to tagged routers"},
-	{"routes-pa1-partial-route-approval", "router with an unapproved route"},
+	{
+		"routes-e1-ha-two-routers-same-subnet",
+		"HA pair, ACL to the shared subnet",
+	},
+	{
+		"routes-e2-ha-primary-in-allowedips",
+		"HA primary in AllowedIPs",
+	},
+	{
+		"routes-f2-subnet-as-acl-source",
+		"subnet as ACL source",
+	},
+	{
+		"routes-f3-wildcard-src-specific-dst",
+		"ACL to one port of a subnet",
+	},
+	{
+		"routes-h1-wildcard-srcips-format",
+		"wildcard source to tagged routers",
+	},
+	{
+		"routes-pa1-partial-route-approval",
+		"router with an unapproved route",
+	},
 	{
 		"routes-m1-wildcard-src-multi-range",
 		"wildcard source to a tagged port, multi-route router",
 	},
-	{"routes-m2-member-partial-subnet", "members to one route of a multi-route router"},
-	{"routes-m3-subnet-route-as-src", "one route of a multi-route router as source"},
-	{"routes-m4-member-self", "members to autogroup:self beside a multi-route router"},
-	{"routes-m5-wildcard-all", "allow-all with a multi-route router and an exit node"},
+	{
+		"routes-m2-member-partial-subnet",
+		"members to one route of a multi-route router",
+	},
+	{
+		"routes-m3-subnet-route-as-src",
+		"one route of a multi-route router as source",
+	},
+	{
+		"routes-m4-member-self",
+		"members to autogroup:self beside a multi-route router",
+	},
+	{
+		"routes-m5-wildcard-all",
+		"allow-all with a multi-route router and an exit node",
+	},
 	{
 		"routes-m6-subnet-to-subnet-multi-route",
 		"subnet of a multi-route router to a subnet of an exit node",
@@ -224,8 +416,14 @@ var routesMapCompatTests = []struct {
 		"routes-exit-family-internet",
 		"internet destinations offer both exit route families",
 	},
-	{"routes-exit-family-ipv4-split", "IPv4 destinations offer both exit route families"},
-	{"routes-exit-family-ipv6-split", "IPv6 destinations offer both exit route families"},
+	{
+		"routes-exit-family-ipv4-split",
+		"IPv4 destinations offer both exit route families",
+	},
+	{
+		"routes-exit-family-ipv6-split",
+		"IPv6 destinations offer both exit route families",
+	},
 	{
 		"routes-exit-family-private",
 		"private destinations keep the subnet without exit routes",
@@ -238,13 +436,34 @@ var routesMapCompatTests = []struct {
 		"routes-exit-family-wildcard",
 		"wildcard destinations offer both exit route families",
 	},
-	{"routes-exit-offer-no-rules", "a policy without rules offers exit routes"},
-	{"routes-exit-offer-empty-acls", "an empty acls list offers no exit node"},
-	{"routes-exit-offer-empty-grants", "an empty grants list offers no exit node"},
-	{"routes-tailnet-range-route", "routes inside the tailnet range"},
-	{"routes-internet-public-subnet", "autogroup:internet with a public subnet router"},
-	{"routes-destination-wider-than-route", "destination wider than the approved route"},
-	{"routes-exit-node-public-destination-a", "a routed prefix to one public address"},
+	{
+		"routes-exit-offer-no-rules",
+		"a policy without rules offers exit routes",
+	},
+	{
+		"routes-exit-offer-empty-acls",
+		"an empty acls list offers no exit node",
+	},
+	{
+		"routes-exit-offer-empty-grants",
+		"an empty grants list offers no exit node",
+	},
+	{
+		"routes-tailnet-range-route",
+		"routes inside the tailnet range",
+	},
+	{
+		"routes-internet-public-subnet",
+		"autogroup:internet with a public subnet router",
+	},
+	{
+		"routes-destination-wider-than-route",
+		"destination wider than the approved route",
+	},
+	{
+		"routes-exit-node-public-destination-a",
+		"a routed prefix to one public address",
+	},
 	{
 		"routes-exit-node-public-destination-b",
 		"the internet with an exit node approved for IPv6 only",
@@ -312,7 +531,12 @@ func TestRoutesMapCompat(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(
-				"..", "policy", "v2", "testdata", "routes_results", tc.id+".hujson",
+				"..",
+				"policy",
+				"v2",
+				"testdata",
+				"routes_results",
+				tc.id+".hujson",
 			)
 
 			c, err := testcapture.Read(path)
@@ -378,7 +602,12 @@ func TestViaGrantMapCompat(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(
-				"..", "policy", "v2", "testdata", "grant_results", tc.id+".hujson",
+				"..",
+				"policy",
+				"v2",
+				"testdata",
+				"grant_results",
+				tc.id+".hujson",
 			)
 
 			c, err := testcapture.Read(path)
@@ -408,7 +637,12 @@ func TestViaGrantSourceLossCompat(t *testing.T) {
 
 	read := func(id string) *testcapture.Capture {
 		c, err := testcapture.Read(filepath.Join(
-			"..", "policy", "v2", "testdata", "grant_results", id+".hujson",
+			"..",
+			"policy",
+			"v2",
+			"testdata",
+			"grant_results",
+			id+".hujson",
 		))
 		require.NoError(t, err, "failed to read %s", id)
 
@@ -668,13 +902,22 @@ func startCaptureClients(
 		owner := tagUser
 
 		if len(topoNode.Tags) == 0 {
-			require.Containsf(t, users, topoNode.User,
-				"node %s: owner %q is not a capture user", name, topoNode.User)
+			require.Containsf(
+				t,
+				users,
+				topoNode.User,
+				"node %s: owner %q is not a capture user",
+				name,
+				topoNode.User,
+			)
 
 			owner = users[topoNode.User]
 		}
 
-		clients[name] = servertest.NewClient(t, srv, name,
+		clients[name] = servertest.NewClient(
+			t,
+			srv,
+			name,
 			servertest.WithUser(owner),
 			servertest.WithTags(topoNode.Tags...),
 		)
@@ -707,9 +950,7 @@ func startCaptureClients(
 
 	for name, node := range c.Topology.Nodes {
 		for _, r := range node.ApprovedRoutes {
-			nodeApproved[name] = append(
-				nodeApproved[name], netip.MustParsePrefix(r),
-			)
+			nodeApproved[name] = append(nodeApproved[name], netip.MustParsePrefix(r))
 		}
 	}
 
@@ -736,8 +977,12 @@ func startCaptureClients(
 		})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		require.NoError(t, cl.Direct().SendUpdate(ctx),
-			"route advertisement for %s should succeed", name)
+		require.NoError(
+			t,
+			cl.Direct().SendUpdate(ctx),
+			"route advertisement for %s should succeed",
+			name,
+		)
 
 		cancel()
 
@@ -746,9 +991,7 @@ func startCaptureClients(
 		}
 
 		nodeID := findNodeID(t, srv, name)
-		_, err := srv.State().SetApprovedRoutes(
-			nodeID, nodeApproved[name],
-		)
+		_, err := srv.State().SetApprovedRoutes(nodeID, nodeApproved[name])
 		require.NoError(t, err)
 	}
 
@@ -808,8 +1051,12 @@ func compareViaMapCompat(
 
 					// Routes were approved on live sessions: verify that approval
 					// reached SelfNode throughout the stable comparison window.
-					require.Equal(tt, selfOffersExit(capture.Netmap), selfOffersExit(nm),
-						"SelfNode exit routes should match SaaS")
+					require.Equal(
+						tt,
+						selfOffersExit(capture.Netmap),
+						selfOffersExit(nm),
+						"SelfNode exit routes should match SaaS",
+					)
 
 					compareNetmap(
 						tt,
@@ -898,10 +1145,16 @@ func TestSelfRoutesKeepsHostRoutes(t *testing.T) {
 		}).View()}
 	}
 
-	assert.Equal(t, "allowed [10.9.0.0/24] primary [10.9.0.0/24]", selfRoutes(nm(subnet)))
-	assert.Equal(t,
+	assert.Equal(
+		t,
+		"allowed [10.9.0.0/24] primary [10.9.0.0/24]",
+		selfRoutes(nm(subnet)),
+	)
+	assert.Equal(
+		t,
 		"allowed [10.9.0.0/24 100.64.0.11/32] primary [10.9.0.0/24 100.64.0.11/32]",
-		selfRoutes(nm(subnet, host)))
+		selfRoutes(nm(subnet, host)),
+	)
 }
 
 func TestFilterSourcesKeepAddressFamily(t *testing.T) {
@@ -912,10 +1165,16 @@ func TestFilterSourcesKeepAddressFamily(t *testing.T) {
 		netip.MustParseAddr("fd7a:115c:a1e0::1"): "a",
 	}
 
-	assert.Equal(t, []string{"peer:a/ipv4", "peer:a/ipv6"},
-		canonicaliseSrcStrings(t, []string{"100.64.0.1", "fd7a:115c:a1e0::1"}, addrs, 0))
-	assert.Equal(t, []string{"peer:a/ipv4"},
-		canonicaliseSrcStrings(t, []string{"100.64.0.1"}, addrs, 0))
+	assert.Equal(
+		t,
+		[]string{"peer:a/ipv4", "peer:a/ipv6"},
+		canonicaliseSrcStrings(t, []string{"100.64.0.1", "fd7a:115c:a1e0::1"}, addrs, 0),
+	)
+	assert.Equal(
+		t,
+		[]string{"peer:a/ipv4"},
+		canonicaliseSrcStrings(t, []string{"100.64.0.1"}, addrs, 0),
+	)
 }
 
 func TestFilterSourcesKeepAddressesOfNoPeer(t *testing.T) {
@@ -923,11 +1182,17 @@ func TestFilterSourcesKeepAddressesOfNoPeer(t *testing.T) {
 
 	addrs := map[netip.Addr]string{netip.MustParseAddr("100.64.0.1"): "a"}
 
-	assert.Equal(t, []string{"100.64.9.9/32", "peer:a/ipv4"},
-		canonicaliseSrcStrings(t, []string{"100.64.9.9", "100.64.0.1"}, addrs, 0))
-	assert.Equal(t, []string{"peer:a/ipv4"},
+	assert.Equal(
+		t,
+		[]string{"100.64.9.9/32", "peer:a/ipv4"},
+		canonicaliseSrcStrings(t, []string{"100.64.9.9", "100.64.0.1"}, addrs, 0),
+	)
+	assert.Equal(
+		t,
+		[]string{"peer:a/ipv4"},
 		canonicaliseSrcStrings(t, []string{"100.64.0.0/24"}, addrs, 0),
-		"a range covering a peer names only the peer")
+		"a range covering a peer names only the peer",
+	)
 }
 
 // requireNetmapHolds retries check until it passes on several consecutive
@@ -1055,8 +1320,12 @@ func comparePeers(
 	defer func() {
 		for name, rec := range listed {
 			if !rec.failed {
-				t.Errorf("%s match SaaS; delete the skip entry %q (%s)",
-					name, key+"/"+name, skips[key+"/"+name])
+				t.Errorf(
+					"%s match SaaS; delete the skip entry %q (%s)",
+					name,
+					key+"/"+name,
+					skips[key+"/"+name],
+				)
 			}
 		}
 	}()
@@ -1107,8 +1376,14 @@ func comparePeers(
 				tsIPs = append(tsIPs, prefix)
 
 				// As SaaS: own addresses lead, and whois reads routes by position.
-				assert.Lessf(check["peer-addresses"], i, peer.Addresses().Len(),
-					"peer %s: own address %s comes after a route", name, prefix)
+				assert.Lessf(
+					check["peer-addresses"],
+					i,
+					peer.Addresses().Len(),
+					"peer %s: own address %s comes after a route",
+					name,
+					prefix,
+				)
 			} else {
 				routePrefixes = append(routePrefixes, prefix.String())
 			}
@@ -1149,15 +1424,25 @@ func comparePeers(
 		wantRoutes := extractRoutePrefixesView(wantPeer.AllowedIPs())
 		slices.Sort(wantRoutes)
 
-		assert.Equalf(check["peer-allowed-ips"], wantRoutes, gotPeer.RoutePrefixes,
-			"peer %s: route prefixes in AllowedIPs mismatch", name)
+		assert.Equalf(
+			check["peer-allowed-ips"],
+			wantRoutes,
+			gotPeer.RoutePrefixes,
+			"peer %s: route prefixes in AllowedIPs mismatch",
+			name,
+		)
 
 		// Tailscale IPs: count should match, and they must belong to
 		// this peer (not some other node's IPs).
 		wantTSIPCount := countTailscaleIPsView(wantPeer.AllowedIPs())
 
-		assert.Lenf(check["peer-addresses"], gotPeer.TailscaleIPs, wantTSIPCount,
-			"peer %s: Tailscale IP count mismatch", name)
+		assert.Lenf(
+			check["peer-addresses"],
+			gotPeer.TailscaleIPs,
+			wantTSIPCount,
+			"peer %s: Tailscale IP count mismatch",
+			name,
+		)
 
 		// Verify the Tailscale IPs are actually this peer's addresses.
 		if peerClient, ok := clients[name]; ok {
@@ -1199,9 +1484,13 @@ func comparePeers(
 
 		// Only presence: a one-family exit node is offered to nobody,
 		// so the capability must reach nobody's peer view of it.
-		assert.Equalf(check["peer-suggest-exit-node"],
-			wantPeer.CapMap().Contains(nodecap.SuggestExitNode), gotPeer.SuggestExit,
-			"peer %s: suggest-exit-node on the peer's CapMap mismatch", name)
+		assert.Equalf(
+			check["peer-suggest-exit-node"],
+			wantPeer.CapMap().Contains(nodecap.SuggestExitNode),
+			gotPeer.SuggestExit,
+			"peer %s: suggest-exit-node on the peer's CapMap mismatch",
+			name,
+		)
 	}
 
 	// Check for extra peers headscale shows that Tailscale SaaS doesn't.
@@ -1341,8 +1630,12 @@ func comparePacketFilter(
 		return
 	}
 
-	assert.ElementsMatchf(t, wantList, gotList,
-		"PacketFilter (source, destination, ports) mismatch")
+	assert.ElementsMatchf(
+		t,
+		wantList,
+		gotList,
+		"PacketFilter (source, destination, ports) mismatch",
+	)
 }
 
 // saasFilterTriples renders captured PacketFilter rules as sorted (source,
@@ -1533,8 +1826,7 @@ func canonicaliseSrcStrings(
 		}
 
 		pfxs, err := parseDstPrefixes(src)
-		require.NoErrorf(t, err,
-			"PacketFilter[%d]: unparseable SrcIP %q", ruleIndex, src)
+		require.NoErrorf(t, err, "PacketFilter[%d]: unparseable SrcIP %q", ruleIndex, src)
 
 		for _, pfx := range pfxs {
 			addIdentsForSrc(pfx, addrToPeer, seen)
@@ -1807,17 +2099,20 @@ func inferNodeRoutes(t *testing.T, c *testcapture.Capture) map[string][]netip.Pr
 				}
 
 				prefix, err := parsePrefixOrAddr(dp.IP)
-				require.NoErrorf(t, err,
-					"golden DstPorts.IP %q for %s unparseable", dp.IP, nodeName)
+				require.NoErrorf(
+					t,
+					err,
+					"golden DstPorts.IP %q for %s unparseable",
+					dp.IP,
+					nodeName,
+				)
 
 				if isTailscaleIP(prefix) {
 					continue
 				}
 
 				if !slices.Contains(result[nodeName], prefix) {
-					result[nodeName] = append(
-						result[nodeName], prefix,
-					)
+					result[nodeName] = append(result[nodeName], prefix)
 				}
 			}
 		}

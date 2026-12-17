@@ -73,8 +73,12 @@ func TestExpiryIsEncodableCheck(t *testing.T) {
 
 		if !ok {
 			require.NotEmpty(t, problem)
-			require.Equal(t, "headscale nodes expire 7", fixHint,
-				"the fix must name the node and keep an expired one expired")
+			require.Equal(
+				t,
+				"headscale nodes expire 7",
+				fixHint,
+				"the fix must name the node and keep an expired one expired",
+			)
 		}
 	}
 }
@@ -159,10 +163,17 @@ func TestBatchSetNodeHealthUnchangedSkipsWrite(t *testing.T) {
 		changed := s.BatchSetNodeHealth(
 			map[types.NodeID]HealthVerdict{nodeID: {Healthy: true}},
 		)
-		require.False(t, changed,
-			"unchanged health write must not report a route-primary change")
-		require.Equal(t, rev, s.Snapshot().Rev(),
-			"unchanged health write must not publish a new snapshot")
+		require.False(
+			t,
+			changed,
+			"unchanged health write must not report a route-primary change",
+		)
+		require.Equal(
+			t,
+			rev,
+			s.Snapshot().Rev(),
+			"unchanged health write must not publish a new snapshot",
+		)
 	}
 }
 
@@ -176,8 +187,11 @@ func TestNodeProblems(t *testing.T) {
 	)
 
 	far := time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)
-	require.Equal(t, []string{"node_name_invalid", "node_expiry_invalid"},
-		s.NodeProblems((&types.Node{ID: 2, Expiry: &far}).View()))
+	require.Equal(
+		t,
+		[]string{"node_name_invalid", "node_expiry_invalid"},
+		s.NodeProblems((&types.Node{ID: 2, Expiry: &far}).View()),
+	)
 
 	// With key expiry disabled the stored time is never sent, so it breaks
 	// nothing.

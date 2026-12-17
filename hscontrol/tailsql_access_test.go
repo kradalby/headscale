@@ -203,7 +203,8 @@ func TestTailSQLAccess(t *testing.T) {
 func TestTailSQLHTTPSRedirect(t *testing.T) {
 	const domain = "ts.example.com"
 
-	srv := servertest.NewServer(t,
+	srv := servertest.NewServer(
+		t,
 		servertest.WithMagicDNS(domain),
 		servertest.WithCertificates(&dnstest.Provider{}),
 	)

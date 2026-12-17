@@ -191,7 +191,11 @@ func TestSetPolicyRejectsWhatFailsAsPublished(t *testing.T) {
 		after.Rev(),
 		"a refused document is never published, not even briefly",
 	)
-	assert.Equal(t, string(src), string(after.PolicySource()))
+	assert.Equal(
+		t,
+		string(src),
+		string(after.PolicySource()),
+	)
 
 	is, err := after.FilterForNode(nodeID)
 	require.NoError(t, err)
@@ -248,7 +252,11 @@ func TestSetPolicyEnforcesPolicyTests(t *testing.T) {
 				after.Rev(),
 				"a document failing its tests is never published, not even briefly",
 			)
-			assert.Equal(t, string(before.PolicySource()), string(after.PolicySource()))
+			assert.Equal(
+				t,
+				string(before.PolicySource()),
+				string(after.PolicySource()),
+			)
 
 			isFilter, err := after.FilterForNode(nodeID)
 			require.NoError(t, err)
@@ -481,7 +489,11 @@ func TestSetPolicyTestsSeeThePublishedNodes(t *testing.T) {
 				attempts,
 				"test sanity: every attempt saw its nodes move",
 			)
-			assert.Equal(t, string(pol), string(s.Snapshot().PolicySource()))
+			assert.Equal(
+				t,
+				string(pol),
+				string(s.Snapshot().PolicySource()),
+			)
 		})
 	}
 }
@@ -953,7 +965,11 @@ func TestSetPolicyRefusesAmbiguousName(t *testing.T) {
 			attempts,
 			"test sanity: the duplicate appeared before the last attempt",
 		)
-		assert.Equal(t, string(before), string(s.Snapshot().PolicySource()))
+		assert.Equal(
+			t,
+			string(before),
+			string(s.Snapshot().PolicySource()),
+		)
 	})
 }
 
@@ -1491,7 +1507,11 @@ func TestUpdatePolicyDriftRefusalIsInvalidPolicy(t *testing.T) {
 				s.Snapshot().Rev(),
 				"refusal creates no extra publication",
 			)
-			assert.Equal(t, initial, s.Snapshot().PolicySource())
+			assert.Equal(
+				t,
+				initial,
+				s.Snapshot().PolicySource(),
+			)
 			row, err := s.GetPolicy()
 			require.NoError(t, err)
 			assert.Equal(

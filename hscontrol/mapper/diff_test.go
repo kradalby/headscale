@@ -77,17 +77,58 @@ func TestBuildMapRequestChangeResponse(t *testing.T) {
 		kind  string
 		patch *tailcfg.PeerChange
 	}{
-		{name: "nothing peer visible", edit: func(*tailcfg.Node) {}, kind: "none"},
-		{name: "peer visible hostinfo", edit: func(n *tailcfg.Node) {
-			n.Hostinfo = (&tailcfg.Hostinfo{Hostname: "peer", OS: "linux", Services: []tailcfg.Service{{Proto: tailcfg.PeerAPI4, Port: 4242}}}).View()
-		}, kind: "peer"},
-		{name: "derp clear to zero", edit: func(n *tailcfg.Node) { n.HomeDERP = 0 }, kind: "list"},
-		{name: "disco key and derp clear to zero", edit: func(n *tailcfg.Node) { n.DiscoKey, n.HomeDERP = disco, 0 }, kind: "list"},
-		{name: "disco key only", edit: func(n *tailcfg.Node) { n.DiscoKey = disco }, kind: "patch", patch: &tailcfg.PeerChange{NodeID: 7, DiscoKey: &disco}},
-		{name: "disco key and derp move", edit: func(n *tailcfg.Node) { n.DiscoKey, n.HomeDERP = disco, 2 }, kind: "patch", patch: &tailcfg.PeerChange{NodeID: 7, DiscoKey: &disco, DERPRegion: 2}},
-		{name: "useful endpoint only", edit: func(n *tailcfg.Node) { n.Endpoints = endpoints }, kind: "patch", patch: &tailcfg.PeerChange{NodeID: 7, Endpoints: endpoints}},
-		{name: "derp move only", edit: func(n *tailcfg.Node) { n.HomeDERP = 2 }, kind: "patch", patch: &tailcfg.PeerChange{NodeID: 7, DERPRegion: 2}},
-		{name: "endpoint and derp move", edit: func(n *tailcfg.Node) { n.Endpoints, n.HomeDERP = endpoints, 2 }, kind: "patch", patch: &tailcfg.PeerChange{NodeID: 7, Endpoints: endpoints, DERPRegion: 2}},
+		{
+			name: "nothing peer visible",
+			edit: func(*tailcfg.Node) {},
+			kind: "none",
+		},
+		{
+			name: "peer visible hostinfo",
+			edit: func(n *tailcfg.Node) {
+				n.Hostinfo = (&tailcfg.Hostinfo{Hostname: "peer", OS: "linux", Services: []tailcfg.Service{{Proto: tailcfg.PeerAPI4, Port: 4242}}}).View()
+			},
+			kind: "peer",
+		},
+		{
+			name: "derp clear to zero",
+			edit: func(n *tailcfg.Node) { n.HomeDERP = 0 },
+			kind: "list",
+		},
+		{
+			name: "disco key and derp clear to zero",
+			edit: func(n *tailcfg.Node) { n.DiscoKey, n.HomeDERP = disco, 0 },
+			kind: "list",
+		},
+		{
+			name:  "disco key only",
+			edit:  func(n *tailcfg.Node) { n.DiscoKey = disco },
+			kind:  "patch",
+			patch: &tailcfg.PeerChange{NodeID: 7, DiscoKey: &disco},
+		},
+		{
+			name:  "disco key and derp move",
+			edit:  func(n *tailcfg.Node) { n.DiscoKey, n.HomeDERP = disco, 2 },
+			kind:  "patch",
+			patch: &tailcfg.PeerChange{NodeID: 7, DiscoKey: &disco, DERPRegion: 2},
+		},
+		{
+			name:  "useful endpoint only",
+			edit:  func(n *tailcfg.Node) { n.Endpoints = endpoints },
+			kind:  "patch",
+			patch: &tailcfg.PeerChange{NodeID: 7, Endpoints: endpoints},
+		},
+		{
+			name:  "derp move only",
+			edit:  func(n *tailcfg.Node) { n.HomeDERP = 2 },
+			kind:  "patch",
+			patch: &tailcfg.PeerChange{NodeID: 7, DERPRegion: 2},
+		},
+		{
+			name:  "endpoint and derp move",
+			edit:  func(n *tailcfg.Node) { n.Endpoints, n.HomeDERP = endpoints, 2 },
+			kind:  "patch",
+			patch: &tailcfg.PeerChange{NodeID: 7, Endpoints: endpoints, DERPRegion: 2},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			after := before.Clone()
@@ -455,7 +496,11 @@ func TestDiffRepeatedPeerMutationsReachMagicsock(t *testing.T) {
 			require.Empty(t, resp.PeersChanged)
 			require.GreaterOrEqual(t, len(muts), 2)
 			require.Len(t, resp.PeersChangedPatch, 1)
-			require.Equal(t, req.Endpoints, resp.PeersChangedPatch[0].Endpoints)
+			require.Equal(
+				t,
+				req.Endpoints,
+				resp.PeersChangedPatch[0].Endpoints,
+			)
 			require.Equal(
 				t,
 				tailcfg.DERPRegionID(999),
@@ -799,7 +844,11 @@ func TestPeerHostinfoEqual(t *testing.T) {
 		mutate func(*tailcfg.Hostinfo)
 		want   bool
 	}{
-		{name: "no change", mutate: func(*tailcfg.Hostinfo) {}, want: true},
+		{
+			name:   "no change",
+			mutate: func(*tailcfg.Hostinfo) {},
+			want:   true,
+		},
 		{
 			name:   "device model",
 			mutate: func(hi *tailcfg.Hostinfo) { hi.DeviceModel = "desktop" },
@@ -1199,7 +1248,12 @@ func saasDiscoRotation(t *testing.T) (bool, bool) {
 		require.NotNil(t, first, "S2.2 starts with laptop's report")
 		require.NotNil(t, last, "laptop reported before S2.2")
 		require.NotEqual(t, last.DiscoKey, first.DiscoKey, "disco key rotated")
-		require.Equal(t, last.Endpoints, first.Endpoints, "endpoints kept")
+		require.Equal(
+			t,
+			last.Endpoints,
+			first.Endpoints,
+			"endpoints kept",
+		)
 		require.Equal(
 			t,
 			last.Hostinfo.NetInfo.PreferredDERP,
@@ -1509,10 +1563,12 @@ func TestStreamChunksConvergeToFresh(t *testing.T) {
 	cr.render("protocol edited back")
 
 	// Rules reordered: the same rules, under the same names.
-	edit(`{"src":["group:a"],"dst":["u2@"],"ip":["tcp:2222"]},
+	edit(
+		`{"src":["group:a"],"dst":["u2@"],"ip":["tcp:2222"]},
 		{"src":["group:b"],"dst":["u1@"],"ip":["tcp:80","tcp:53"]},`,
 		`{"src":["group:b"],"dst":["u1@"],"ip":["tcp:80","tcp:53"]},
-		{"src":["group:a"],"dst":["u2@"],"ip":["tcp:2222"]},`)
+		{"src":["group:a"],"dst":["u2@"],"ip":["tcp:2222"]},`,
+	)
 	require.Empty(t, cr.render("rules reordered"), "reordering rules sends no filter")
 
 	// n2 announces a route: every rule it is sent goes as addresses, and
@@ -1656,7 +1712,10 @@ func TestFilterDeliveryCombinations(t *testing.T) {
 						state.TestCapabilitySourcesEnv,
 						strconv.FormatBool(capSources),
 					)
-					t.Setenv(state.TestFilterChunksEnv, strconv.FormatBool(chunks))
+					t.Setenv(
+						state.TestFilterChunksEnv,
+						strconv.FormatBool(chunks),
+					)
 
 					cfg, s, ids := streamTestState(t, chunkDoc)
 					n1, rust, n2 := ids[0], ids[1], ids[2]
@@ -2146,7 +2205,10 @@ func TestNodeWithoutHostinfoRenders(t *testing.T) {
 					bare.ID,
 				).Error,
 			)
-			require.NoError(t, database.Close())
+			require.NoError(
+				t,
+				database.Close(),
+			)
 
 			s, err := state.NewState(t.Context(), cfg)
 			require.NoError(t, err)

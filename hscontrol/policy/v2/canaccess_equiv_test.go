@@ -27,9 +27,13 @@ func TestRouteRanges(t *testing.T) {
 	before := slices.Clone(prefixes)
 	want := []netipx.IPRange{
 		netipx.IPRangeFrom(
-			netip.MustParseAddr("10.0.0.0"), netip.MustParseAddr("10.0.0.1")),
+			netip.MustParseAddr("10.0.0.0"),
+			netip.MustParseAddr("10.0.0.1"),
+		),
 		netipx.IPRangeFrom(
-			netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2")),
+			netip.MustParseAddr("2001:db8::1"),
+			netip.MustParseAddr("2001:db8::2"),
+		),
 	}
 
 	require.Equal(t, want, types.RouteRanges(prefixes))
@@ -69,11 +73,21 @@ func TestRapidMatcherRouteRangesMatchPrefixes(t *testing.T) {
 		}
 
 		m := matcher.MatchFromFilterRule(rule)
-		require.Equal(rt, m.SrcsOverlapsPrefixes(routes...),
-			m.SrcsOverlapsRanges(ranges))
-		require.Equal(rt, m.DestsOverlapsPrefixes(routes...),
-			m.DestsOverlapsRanges(ranges))
-		require.Equal(rt, before, routes)
+		require.Equal(
+			rt,
+			m.SrcsOverlapsPrefixes(routes...),
+			m.SrcsOverlapsRanges(ranges),
+		)
+		require.Equal(
+			rt,
+			m.DestsOverlapsPrefixes(routes...),
+			m.DestsOverlapsRanges(ranges),
+		)
+		require.Equal(
+			rt,
+			before,
+			routes,
+		)
 	})
 }
 
@@ -93,18 +107,36 @@ func TestRapidBuildPeerMapMatchesPrefixReference(t *testing.T) {
 		netip.MustParsePrefix("::/0"),
 	}
 	policies := []struct{ name, policy string }{
-		{name: "global", policy: benchPolicies[0].policy},
-		{name: "self", policy: benchPolicies[1].policy},
-		{name: "via", policy: benchPolicies[2].policy},
-		{name: "via capability only", policy: `{
+		{
+			name:   "global",
+			policy: benchPolicies[0].policy,
+		},
+		{
+			name:   "self",
+			policy: benchPolicies[1].policy,
+		},
+		{
+			name:   "via",
+			policy: benchPolicies[2].policy,
+		},
+		{
+			name: "via capability only",
+			policy: `{
 		"tagOwners": {"tag:router": ["u1@"]},
 		"grants": [{"src": ["u2@"], "dst": ["10.0.0.0/8"], "via": ["tag:router"],
-		"app": {"example.com/cap/test": [{}]}}]}`},
-		{name: "subnet source", policy: `{
+		"app": {"example.com/cap/test": [{}]}}]}`,
+		},
+		{
+			name: "subnet source",
+			policy: `{
 		"acls": [{"action": "accept", "src": ["10.0.0.0/8", "2001:db8::/32"],
-		"dst": ["u2@:*"]}]}`},
-		{name: "allow all", policy: `{
-		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`},
+		"dst": ["u2@:*"]}]}`,
+		},
+		{
+			name: "allow all",
+			policy: `{
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`,
+		},
 	}
 
 	rapid.Check(t, func(rt *rapid.T) {
@@ -119,8 +151,12 @@ func TestRapidBuildPeerMapMatchesPrefixReference(t *testing.T) {
 				u = users[1]
 			}
 
-			n := node(fmt.Sprint("n", i), fmt.Sprint("100.64.0.", i+1),
-				fmt.Sprintf("fd7a:115c:a1e0::%x", i+1), u)
+			n := node(
+				fmt.Sprint("n", i),
+				fmt.Sprint("100.64.0.", i+1),
+				fmt.Sprintf("fd7a:115c:a1e0::%x", i+1),
+				u,
+			)
 			n.ID = types.NodeID(i + 1) //nolint:gosec
 
 			switch rapid.IntRange(0, 2).Draw(rt, "family") {
@@ -150,12 +186,14 @@ func TestRapidBuildPeerMapMatchesPrefixReference(t *testing.T) {
 
 			switch i {
 			case 1:
-				n.Hostinfo.RoutableIPs = append(n.Hostinfo.RoutableIPs,
-					routePool[0], routePool[5])
+				n.Hostinfo.RoutableIPs = append(
+					n.Hostinfo.RoutableIPs,
+					routePool[0],
+					routePool[5],
+				)
 				n.ApprovedRoutes = append(n.ApprovedRoutes, routePool[0], routePool[5])
 			case 2:
-				n.Hostinfo.RoutableIPs = append(n.Hostinfo.RoutableIPs,
-					routePool[7:]...)
+				n.Hostinfo.RoutableIPs = append(n.Hostinfo.RoutableIPs, routePool[7:]...)
 				n.ApprovedRoutes = append(n.ApprovedRoutes, routePool[7:]...)
 			}
 
@@ -165,8 +203,12 @@ func TestRapidBuildPeerMapMatchesPrefixReference(t *testing.T) {
 		for _, pol := range policies {
 			pm, err := NewPolicyManager([]byte(pol.policy), users, nodes.ViewSlice())
 			require.NoError(rt, err)
-			require.Equal(rt, peerMapPrefixReference(pm, nodes),
-				pm.BuildPeerMap(nodes.ViewSlice()), pol.name)
+			require.Equal(
+				rt,
+				peerMapPrefixReference(pm, nodes),
+				pm.BuildPeerMap(nodes.ViewSlice()),
+				pol.name,
+			)
 		}
 	})
 }
@@ -179,7 +221,8 @@ func peerMapPrefixReference(
 	for _, n := range nodes {
 		if pm.addresses().needsPerNodeFilter {
 			nodeMatchers[n.ID] = matcher.MatchesFromFilterRules(
-				pm.peerRulesForNodeLocked(n.View()))
+				pm.peerRulesForNodeLocked(n.View()),
+			)
 		} else {
 			nodeMatchers[n.ID] = pm.addresses().matchers
 		}

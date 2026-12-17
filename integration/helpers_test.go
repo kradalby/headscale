@@ -333,12 +333,39 @@ func TestClientStatusAssertions(t *testing.T) {
 		wantStatusFailure bool
 		wantLoginFailure  bool
 	}{
-		{name: "query error", err: io.ErrClosedPipe, wantStatusFailure: true, wantLoginFailure: true},
-		{name: "query error with payload", status: loggedIn, err: io.ErrClosedPipe, wantStatusFailure: true, wantLoginFailure: true},
-		{name: "nil status", wantStatusFailure: true, wantLoginFailure: true},
-		{name: "missing self", status: &ipnstate.Status{BackendState: "Running"}, wantLoginFailure: true},
-		{name: "stopped without self", status: &ipnstate.Status{BackendState: "Stopped"}, wantLoginFailure: true},
-		{name: "logged out without self", status: &ipnstate.Status{BackendState: "NeedsLogin"}, wantLoginFailure: true},
+		{
+			name:              "query error",
+			err:               io.ErrClosedPipe,
+			wantStatusFailure: true,
+			wantLoginFailure:  true,
+		},
+		{
+			name:              "query error with payload",
+			status:            loggedIn,
+			err:               io.ErrClosedPipe,
+			wantStatusFailure: true,
+			wantLoginFailure:  true,
+		},
+		{
+			name:              "nil status",
+			wantStatusFailure: true,
+			wantLoginFailure:  true,
+		},
+		{
+			name:             "missing self",
+			status:           &ipnstate.Status{BackendState: "Running"},
+			wantLoginFailure: true,
+		},
+		{
+			name:             "stopped without self",
+			status:           &ipnstate.Status{BackendState: "Stopped"},
+			wantLoginFailure: true,
+		},
+		{
+			name:             "logged out without self",
+			status:           &ipnstate.Status{BackendState: "NeedsLogin"},
+			wantLoginFailure: true,
+		},
 		{
 			name: "peers without self",
 			status: &ipnstate.Status{
@@ -359,7 +386,10 @@ func TestClientStatusAssertions(t *testing.T) {
 			},
 			wantLoginFailure: true,
 		},
-		{name: "expected login", status: loggedIn},
+		{
+			name:   "expected login",
+			status: loggedIn,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &onlineStatusClient{
@@ -497,8 +527,14 @@ func TestClientStatusAssertions(t *testing.T) {
 	t.Run("logout checks clients after a failed observation", func(t *testing.T) {
 		recorder := &statusAssertionRecorder{}
 		clients := []TailscaleClient{
-			&onlineStatusClient{err: io.ErrClosedPipe, hostname: "failed-client"},
-			&onlineStatusClient{status: loggedIn, hostname: "still-logged-in"},
+			&onlineStatusClient{
+				err:      io.ErrClosedPipe,
+				hostname: "failed-client",
+			},
+			&onlineStatusClient{
+				status:   loggedIn,
+				hostname: "still-logged-in",
+			},
 			&onlineStatusClient{
 				status:   &ipnstate.Status{BackendState: "NeedsLogin"},
 				hostname: "logged-out",

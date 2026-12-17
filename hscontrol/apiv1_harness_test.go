@@ -128,8 +128,13 @@ func assertParityIsolated(
 func assertStatus(t *testing.T, got httpResult, want int) {
 	t.Helper()
 
-	assert.Equalf(t, want, got.status,
-		"unexpected HTTP status (golden-independent guard); body: %s", got.body)
+	assert.Equalf(
+		t,
+		want,
+		got.status,
+		"unexpected HTTP status (golden-independent guard); body: %s",
+		got.body,
+	)
 }
 
 func isSuccess(status int) bool {
@@ -175,15 +180,27 @@ func assertAgainstGolden(t *testing.T, method, path string, hum httpResult) {
 	}
 
 	raw, err := os.ReadFile(gpath)
-	require.NoErrorf(t, err,
+	require.NoErrorf(
+		t,
+		err,
 		"missing golden %s for %s %s — run with HEADSCALE_UPDATE_GOLDEN=1 to generate",
-		gpath, method, path)
+		gpath,
+		method,
+		path,
+	)
 
 	var golden goldenRecord
 	require.NoErrorf(t, json.Unmarshal(raw, &golden), "decoding golden %s", gpath)
 
-	assert.Equalf(t, golden.Status, hum.status,
-		"status mismatch for %s %s\nhuma body: %s", method, path, hum.body)
+	assert.Equalf(
+		t,
+		golden.Status,
+		hum.status,
+		"status mismatch for %s %s\nhuma body: %s",
+		method,
+		path,
+		hum.body,
+	)
 
 	if isSuccess(golden.Status) {
 		var goldenBody any
@@ -191,8 +208,14 @@ func assertAgainstGolden(t *testing.T, method, path string, hum httpResult) {
 			goldenBody = normalizeJSON(t, golden.Body, true)
 		}
 
-		assert.Equalf(t, goldenBody, normalizeJSON(t, hum.body, true),
-			"body mismatch for %s %s", method, path)
+		assert.Equalf(
+			t,
+			goldenBody,
+			normalizeJSON(t, hum.body, true),
+			"body mismatch for %s %s",
+			method,
+			path,
+		)
 	}
 }
 
@@ -217,10 +240,18 @@ func writeGolden(t *testing.T, gpath string, hum httpResult) {
 	out, err := json.MarshalIndent(rec, "", "  ")
 	require.NoErrorf(t, err, "marshalling golden record for %s", gpath)
 
-	require.NoErrorf(t, os.MkdirAll(filepath.Dir(gpath), 0o755),
-		"creating golden dir for %s", gpath)
-	require.NoErrorf(t, os.WriteFile(gpath, append(out, '\n'), 0o600),
-		"writing golden %s", gpath)
+	require.NoErrorf(
+		t,
+		os.MkdirAll(filepath.Dir(gpath), 0o755),
+		"creating golden dir for %s",
+		gpath,
+	)
+	require.NoErrorf(
+		t,
+		os.WriteFile(gpath, append(out, '\n'), 0o600),
+		"writing golden %s",
+		gpath,
+	)
 
 	t.Logf("updated golden %s", gpath)
 }

@@ -534,9 +534,13 @@ func RouteRanges(prefixes []netip.Prefix) []netipx.IPRange {
 // matching node2's IPs, node2's approved subnet routes, or "the
 // internet" when node2 is an exit node — grants access.
 func (node *Node) CanAccess(matchers []matcher.Match, node2 *Node) bool {
-	return node.canAccess(matchers, node2,
-		RouteRanges(node.SubnetRoutes()), RouteRanges(node2.SubnetRoutes()),
-		node2.IsExitNode())
+	return node.canAccess(
+		matchers,
+		node2,
+		RouteRanges(node.SubnetRoutes()),
+		RouteRanges(node2.SubnetRoutes()),
+		node2.IsExitNode(),
+	)
 }
 
 // canAccess is [Node.CanAccess] with the snapshot-stable route data supplied by
@@ -723,7 +727,9 @@ func ValidateExpiry(expiry time.Time) (time.Time, error) {
 	utc := expiry.UTC()
 	if year := utc.Year(); year < 0 || year > 9999 {
 		return time.Time{}, fmt.Errorf(
-			"%w: %s", ErrExpiryOutOfRange, expiry.Format(time.RFC3339),
+			"%w: %s",
+			ErrExpiryOutOfRange,
+			expiry.Format(time.RFC3339),
 		)
 	}
 

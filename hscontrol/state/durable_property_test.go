@@ -972,10 +972,11 @@ func (p projection) diff(q projection, keys bool) string {
 
 func usersText(users []types.User) string {
 	users = slices.Clone(users)
+	//nolint:gosec // small
 	slices.SortFunc(
 		users,
 		func(a, b types.User) int { return int(a.ID) - int(b.ID) },
-	) //nolint:gosec // small
+	)
 
 	var sb strings.Builder
 	for _, u := range users {

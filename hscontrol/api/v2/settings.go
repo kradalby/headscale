@@ -59,19 +59,22 @@ type (
 func registerSettings(api huma.API, b Backend) {
 	settingsTags := []string{"TailnetSettings", "Tailscale compat"}
 
-	huma.Register(api, requireScope(huma.Operation{
-		OperationID: "getTailnetSettings",
-		Method:      http.MethodGet,
-		Path:        "/api/v2/tailnet/{tailnet}/settings",
-		Summary:     "Get tailnet settings",
-		Tags:        settingsTags,
-		Security:    security,
-		Errors: []int{
-			http.StatusUnauthorized,
-			http.StatusForbidden,
-			http.StatusNotFound,
+	huma.Register(api, requireScope(
+		huma.Operation{
+			OperationID: "getTailnetSettings",
+			Method:      http.MethodGet,
+			Path:        "/api/v2/tailnet/{tailnet}/settings",
+			Summary:     "Get tailnet settings",
+			Tags:        settingsTags,
+			Security:    security,
+			Errors: []int{
+				http.StatusUnauthorized,
+				http.StatusForbidden,
+				http.StatusNotFound,
+			},
 		},
-	}, scope.FeatureSettingsRead), func(ctx context.Context, in *getSettingsInput) (*settingsOutput, error) {
+		scope.FeatureSettingsRead,
+	), func(ctx context.Context, in *getSettingsInput) (*settingsOutput, error) {
 		err := requireDefaultTailnet(in.Tailnet)
 		if err != nil {
 			return nil, err

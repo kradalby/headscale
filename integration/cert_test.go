@@ -189,7 +189,8 @@ func TestTailscaleCert(t *testing.T) {
 	key, err := scenario.CreatePreAuthKey(mustParseID(users["user2"].Id), false, false)
 	require.NoError(t, err)
 
-	fetcher, err := scenario.CreateTailscaleNode("head",
+	fetcher, err := scenario.CreateTailscaleNode(
+		"head",
 		tsic.WithNetwork(scenario.Networks()[0]),
 		tsic.WithCACert(issuerRoot),
 		tsic.WithPackages("curl"),
@@ -246,22 +247,42 @@ func TestTailscaleCert(t *testing.T) {
 		}
 
 		for url, wants := range map[string][]string{
-			"https://" + fqdn:           {client.Hostname()},
-			"https://" + fqdn + ":8443": {webserverListing},
-			"http://" + fqdn + ":8080":  {client.Hostname()},
-			"http://" + fqdn + ":2222":  {webserverListing},
-			"https://" + fqdn + ":9443": {webserverListing},
+			"https://" + fqdn: {
+				client.Hostname(),
+			},
+			"https://" + fqdn + ":8443": {
+				webserverListing,
+			},
+			"http://" + fqdn + ":8080": {
+				client.Hostname(),
+			},
+			"http://" + fqdn + ":2222": {
+				webserverListing,
+			},
+			"https://" + fqdn + ":9443": {
+				webserverListing,
+			},
 			"https://" + fqdn + ":8444": {
 				"Tailscale-User-Login: user2@test.no",
 				"Tailscale-User-Name: User Two",
 			},
 		} {
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				body, _, err := fetcher.Execute([]string{
-					"curl", "--silent", "--fail", "--max-time", "10",
-					"--header", spoofedLogin,
-					"--connect-to", fqdn + "::" + client.MustIPv4().String() + ":", url,
-				}, dockertestutil.ExecuteCommandTimeout(20*time.Second))
+				body, _, err := fetcher.Execute(
+					[]string{
+						"curl",
+						"--silent",
+						"--fail",
+						"--max-time",
+						"10",
+						"--header",
+						spoofedLogin,
+						"--connect-to",
+						fqdn + "::" + client.MustIPv4().String() + ":",
+						url,
+					},
+					dockertestutil.ExecuteCommandTimeout(20*time.Second),
+				)
 				assert.NoError(c, err)
 
 				for _, want := range wants {

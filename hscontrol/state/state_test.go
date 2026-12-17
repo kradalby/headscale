@@ -56,11 +56,14 @@ func eachDatabaseWith(
 }
 
 func registerWithKey(s *State, secret string) (types.NodeView, error) {
-	nv, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
-	}, key.NewMachine().Public())
+	nv, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+		},
+		key.NewMachine().Public(),
+	)
 
 	return nv, err
 }
@@ -687,11 +690,14 @@ func TestDeletePreAuthKeyForgetsItOnNodes(t *testing.T) {
 			k, err := s.CreatePreAuthKey(user.TypedID(), true, ephemeral, nil, nil)
 			require.NoError(t, err)
 
-			n, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
-				NodeKey:  key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "joined"},
-			}, key.NewMachine().Public())
+			n, err := s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
+					NodeKey:  key.NewNode().Public(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "joined"},
+				},
+				key.NewMachine().Public(),
+			)
 			require.NoError(t, err)
 			require.Equal(t, k.ID, n.AuthKeyID().Get())
 
@@ -714,7 +720,10 @@ func TestDeletePreAuthKeyForgetsItOnNodes(t *testing.T) {
 			got.AuthKeyID().Valid(),
 			"the NodeStore forgets the key the row forgot",
 		)
-		require.False(t, got.AuthKey().Valid())
+		require.False(
+			t,
+			got.AuthKey().Valid(),
+		)
 
 		got, _ = s.GetNodeByID(eph.ID())
 		require.Equal(
@@ -820,11 +829,14 @@ func TestRegistrationCachesFirstUse(t *testing.T) {
 			k, err := s.CreatePreAuthKey(user.TypedID(), reusable, false, nil, nil)
 			require.NoError(t, err)
 
-			n, err := s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
-				NodeKey:  key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "first-use"},
-			}, machine)
+			n, err := s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
+					NodeKey:  key.NewNode().Public(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "first-use"},
+				},
+				machine,
+			)
 			require.NoError(t, err)
 
 			stored, err := s.GetPreAuthKeyByID(k.ID)
@@ -836,7 +848,11 @@ func TestRegistrationCachesFirstUse(t *testing.T) {
 			require.Equal(t, k.ID, cached.AuthKeyID().Get())
 
 			got, ok := cached.AuthKey().FirstUsed().GetOk()
-			require.True(t, ok, "the NodeStore's key holds it")
+			require.True(
+				t,
+				ok,
+				"the NodeStore's key holds it",
+			)
 			require.True(
 				t,
 				stored.FirstUsed.Equal(got),

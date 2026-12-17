@@ -72,11 +72,19 @@ func TestSSHCheckReDelegatesWhenSessionMissing(t *testing.T) {
 	// The follow-up poll carries the real auth_id whose session is now missing.
 	// With an active check the server must re-delegate a fresh session.
 	followUp := pollSSHAction(t, h.Server.URL, h.Client(1), srcID, dstID, authID.Raw())
-	require.NotEmpty(t, followUp.HoldAndDelegate,
-		"a missing session under an active check must re-delegate, got %+v", followUp)
+	require.NotEmpty(
+		t,
+		followUp.HoldAndDelegate,
+		"a missing session under an active check must re-delegate, got %+v",
+		followUp,
+	)
 
-	require.NotEqual(t, authID, authIDFromHoldURL(t, followUp.HoldAndDelegate),
-		"re-delegation must mint a fresh auth_id")
+	require.NotEqual(
+		t,
+		authID,
+		authIDFromHoldURL(t, followUp.HoldAndDelegate),
+		"re-delegation must mint a fresh auth_id",
+	)
 }
 
 // sshCheckLocalUser is the non-root local user the SSH-check polls log in as.
@@ -94,8 +102,13 @@ func pollSSHAction(
 ) tailcfg.SSHAction {
 	t.Helper()
 
-	actionURL := fmt.Sprintf("%s/machine/ssh/action/%d/to/%d?local_user=%s",
-		serverURL, srcID, dstID, sshCheckLocalUser)
+	actionURL := fmt.Sprintf(
+		"%s/machine/ssh/action/%d/to/%d?local_user=%s",
+		serverURL,
+		srcID,
+		dstID,
+		sshCheckLocalUser,
+	)
 	if authID != "" {
 		actionURL += "&auth_id=" + authID
 	}
@@ -214,10 +227,14 @@ func TestSSHCheckRejectedAfterRuleRemoved(t *testing.T) {
 // tailssh does before polling it.
 func expandHoldURL(holdURL string, srcID, dstID types.NodeID, localUser string) string {
 	return strings.NewReplacer(
-		"$SRC_NODE_ID", strconv.FormatUint(srcID.Uint64(), 10),
-		"$DST_NODE_ID", strconv.FormatUint(dstID.Uint64(), 10),
-		"$SSH_USER", url.QueryEscape(localUser),
-		"$LOCAL_USER", url.QueryEscape(localUser),
+		"$SRC_NODE_ID",
+		strconv.FormatUint(srcID.Uint64(), 10),
+		"$DST_NODE_ID",
+		strconv.FormatUint(dstID.Uint64(), 10),
+		"$SSH_USER",
+		url.QueryEscape(localUser),
+		"$LOCAL_USER",
+		url.QueryEscape(localUser),
 	).Replace(holdURL)
 }
 
@@ -267,8 +284,11 @@ func TestSSHCheckFollowsReturnedHoldURL(t *testing.T) {
 	require.True(t, ok)
 	auth.FinishAuth(types.AuthVerdict{})
 
-	followUp := pollSSHActionURL(t, h.Client(1),
-		expandHoldURL(initial.HoldAndDelegate, srcID, dstID, "root"))
+	followUp := pollSSHActionURL(
+		t,
+		h.Client(1),
+		expandHoldURL(initial.HoldAndDelegate, srcID, dstID, "root"),
+	)
 	assert.True(
 		t,
 		followUp.Accept,

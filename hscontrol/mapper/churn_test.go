@@ -106,9 +106,11 @@ func rulesPolicy(group, rule bool) string {
 	groups = append(groups, engGroup(group))
 
 	acls := make([]string, 0, 32)
-	acls = append(acls,
+	acls = append(
+		acls,
 		`{"action":"accept","src":["autogroup:member"],"dst":["autogroup:self:*"]}`,
-		`{"action":"accept","src":["group:eng"],"dst":["tag:server:*"]}`)
+		`{"action":"accept","src":["group:eng"],"dst":["tag:server:*"]}`,
+	)
 
 	for k := range 10 {
 		groups = append(groups, fmt.Sprintf(`"group:g%d":["u%d@"]`, k, k))
@@ -337,9 +339,17 @@ var churnShapes = map[string]churnShape{
 	"allow-all": {},
 	"self":      {},
 	"users":     {},
-	"tags":      {retag: nextTag},
-	"via":       {subject: member, retag: retagTo("tag:r")},
-	"mesh":      {subject: member, retag: retagTo("tag:server")},
+	"tags": {
+		retag: nextTag,
+	},
+	"via": {
+		subject: member,
+		retag:   retagTo("tag:r"),
+	},
+	"mesh": {
+		subject: member,
+		retag:   retagTo("tag:server"),
+	},
 	"group-all": {
 		subject: engMember,
 		retag:   retagTo("tag:server"),
@@ -350,11 +360,16 @@ var churnShapes = map[string]churnShape{
 		retag:   retagTo("tag:server"),
 		policy:  routersPolicy,
 	},
-	"selectors": {subject: member, retag: retagTo("tag:server"), policy: selectorsPolicy},
+	"selectors": {
+		subject: member,
+		retag:   retagTo("tag:server"),
+		policy:  selectorsPolicy,
+	},
 	"rules": {
-		subject: member, retag: retagTo("tag:server"),
-		policy: func(edited bool) string { return rulesPolicy(edited, false) },
-		rule:   func(edited bool) string { return rulesPolicy(false, edited) },
+		subject: member,
+		retag:   retagTo("tag:server"),
+		policy:  func(edited bool) string { return rulesPolicy(edited, false) },
+		rule:    func(edited bool) string { return rulesPolicy(false, edited) },
 	},
 }
 
@@ -607,15 +622,18 @@ func (cr *churnRun) register(
 ) types.NodeView {
 	tb.Helper()
 
-	nv, err := cr.s.HandleNodeFromPreAuthKey(tailcfg.RegisterRequest{
-		Auth:    &tailcfg.RegisterResponseAuth{AuthKey: cr.authKeys[who]},
-		NodeKey: cr.node,
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname:   hostname,
-			GoVersion:  runtime.Version(),
-			IPNVersion: version.Long(),
+	nv, err := cr.s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:    &tailcfg.RegisterResponseAuth{AuthKey: cr.authKeys[who]},
+			NodeKey: cr.node,
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname:   hostname,
+				GoVersion:  runtime.Version(),
+				IPNVersion: version.Long(),
+			},
 		},
-	}, cr.machine)
+		cr.machine,
+	)
 	if err != nil {
 		tb.Fatal(err)
 	}

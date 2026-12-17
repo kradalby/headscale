@@ -104,7 +104,8 @@ func (r Change) Merge(other Change) Change {
 		merged.TargetNode != other.TargetNode {
 		panic(fmt.Sprintf(
 			"cannot merge changes with different TargetNode: %d != %d",
-			merged.TargetNode, other.TargetNode,
+			merged.TargetNode,
+			other.TargetNode,
 		))
 	}
 

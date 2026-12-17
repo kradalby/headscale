@@ -83,17 +83,36 @@ func TestReferenceResolvesUsers(t *testing.T) {
 	t.Parallel()
 
 	users := []User{
-		{ID: 1, Name: "alice"},
-		{ID: 2, Name: "bob", Email: "bob@example.com"},
+		{
+			ID:   1,
+			Name: "alice",
+		},
+		{
+			ID:    2,
+			Name:  "bob",
+			Email: "bob@example.com",
+		},
 		{
 			ID:       3,
 			Name:     "carol",
 			Email:    "carol@example.org",
 			Provider: "https://idp.example.com/3",
 		},
-		{ID: 4, Name: "bob@example.com", Provider: "https://idp.example.com/4"},
-		{ID: 5, Name: "erin", Provider: "https://idp.example.com/5"},
-		{ID: 6, Name: "erin", Provider: "https://idp.example.com/6"},
+		{
+			ID:       4,
+			Name:     "bob@example.com",
+			Provider: "https://idp.example.com/4",
+		},
+		{
+			ID:       5,
+			Name:     "erin",
+			Provider: "https://idp.example.com/5",
+		},
+		{
+			ID:       6,
+			Name:     "erin",
+			Provider: "https://idp.example.com/6",
+		},
 	}
 	r := NewRef(Doc{}, users, nil)
 
@@ -130,9 +149,9 @@ func TestServedRoutesFollowTheElections(t *testing.T) {
 	)
 	router := func(id types.NodeID, down bool, tags ...string) RefNode {
 		return RefNode{
+			ID:   id,
+			Tags: tags,
 			//nolint:gosec // small
-			ID:    id,
-			Tags:  tags,
 			Addrs: []netip.Addr{netip.AddrFrom4([4]byte{100, 64, 0, byte(id)})},
 			Announced: []netip.Prefix{
 				subnet,
@@ -188,31 +207,36 @@ func TestServedRoutesFollowTheElections(t *testing.T) {
 		want, unjudged map[types.NodeID][]netip.Prefix
 	}{
 		{
-			"the lowest available", plain,
+			"the lowest available",
+			plain,
 			[]RefNode{router(2, true), router(3, false), router(4, false)},
 			map[types.NodeID][]netip.Prefix{3: {subnet}},
 			nil,
 		},
 		{
-			"none available", plain,
+			"none available",
+			plain,
 			[]RefNode{router(2, true), router(3, true)},
 			nil,
 			map[types.NodeID][]netip.Prefix{2: {subnet}, 3: {subnet}},
 		},
 		{
-			"via, the lowest available", via,
+			"via, the lowest available",
+			via,
 			[]RefNode{router(2, true, "tag:a"), router(3, false, "tag:a"), router(4, false)},
 			map[types.NodeID][]netip.Prefix{3: {subnet}},
 			nil,
 		},
 		{
-			"via, none available", via,
+			"via, none available",
+			via,
 			[]RefNode{router(2, true, "tag:a"), router(3, true, "tag:a")},
 			map[types.NodeID][]netip.Prefix{2: {subnet}},
 			nil,
 		},
 		{
-			"via to the internet, a public subnet of a via router", internetVia,
+			"via to the internet, a public subnet of a via router",
+			internetVia,
 			[]RefNode{public},
 			map[types.NodeID][]netip.Prefix{2: public.Approved},
 			nil,

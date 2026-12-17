@@ -230,10 +230,26 @@ func apiv2UsersGoClient(
 
 	got, err := ur.Get(ctx, ownerID)
 	require.NoError(t, err)
-	assert.Equal(t, ownerID, got.ID)
-	assert.Equal(t, owner.Username(), got.LoginName)
-	assert.Equal(t, tsclient.UserTypeMember, got.Type)
-	assert.Equal(t, tsclient.UserStatusActive, got.Status)
+	assert.Equal(
+		t,
+		ownerID,
+		got.ID,
+	)
+	assert.Equal(
+		t,
+		owner.Username(),
+		got.LoginName,
+	)
+	assert.Equal(
+		t,
+		tsclient.UserTypeMember,
+		got.Type,
+	)
+	assert.Equal(
+		t,
+		tsclient.UserStatusActive,
+		got.Status,
+	)
 	assert.Equal(
 		t,
 		srv.State().ListNodesByUser(types.UserID(owner.ID)).Len(),
@@ -319,13 +335,19 @@ func apiv2TSCLI(t *testing.T, srv *servertest.TestServer, baseURL, apiKey string
 	run, _ := tscliRunner(t, baseURL, apiKey)
 
 	out := run(
-		"create", "key",
-		"--type", "authkey",
-		"--description", "tscli",
-		"--expiry", "1h",
+		"create",
+		"key",
+		"--type",
+		"authkey",
+		"--description",
+		"tscli",
+		"--expiry",
+		"1h",
 		"--reusable",
-		"--tags", "tag:ci",
-		"-o", "json",
+		"--tags",
+		"tag:ci",
+		"-o",
+		"json",
 	)
 
 	var created struct {
@@ -487,12 +509,31 @@ func apiv2UsersTerraform(
 	tf.run("apply", "-auto-approve", "-no-color", "-input=false", "-parallelism=1")
 
 	outputs := tf.outputs()
-	assert.Equal(t, strconv.FormatUint(uint64(owner.ID), 10), outputs.str(t, "user_id"))
-	assert.Equal(t, owner.Username(), outputs.str(t, "user_login_name"))
-	assert.Equal(t, "member", outputs.str(t, "user_type"))
-	assert.Equal(t, srv.State().ListNodesByUser(types.UserID(owner.ID)).Len(),
-		int(outputs.num(t, "user_device_count")))
-	assert.Equal(t, srvUserCount(t, srv), int(outputs.num(t, "users_count")))
+	assert.Equal(
+		t,
+		strconv.FormatUint(uint64(owner.ID), 10),
+		outputs.str(t, "user_id"),
+	)
+	assert.Equal(
+		t,
+		owner.Username(),
+		outputs.str(t, "user_login_name"),
+	)
+	assert.Equal(
+		t,
+		"member",
+		outputs.str(t, "user_type"),
+	)
+	assert.Equal(
+		t,
+		srv.State().ListNodesByUser(types.UserID(owner.ID)).Len(),
+		int(outputs.num(t, "user_device_count")),
+	)
+	assert.Equal(
+		t,
+		srvUserCount(t, srv),
+		int(outputs.num(t, "users_count")),
+	)
 
 	// tailscale_4via6 is computed by the provider with no server call; assert it
 	// resolved to a Tailscale 4via6 address.
@@ -641,7 +682,10 @@ func newTofuEnv(t *testing.T, version, config string, env ...string) *tofu {
 	require.NoError(t, err)
 
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(config), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "main.tf"), []byte(config), 0o600),
+	)
 	require.NoError(
 		t,
 		os.WriteFile(

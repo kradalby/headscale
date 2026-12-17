@@ -64,7 +64,10 @@ func TestLogNoConfigFile(t *testing.T) {
 				},
 			},
 		},
-		{name: "file", file: "/x/config.yaml"},
+		{
+			name: "file",
+			file: "/x/config.yaml",
+		},
 	}
 
 	for _, tt := range tests {
@@ -115,7 +118,9 @@ func TestRunServerDropsTheCLIKey(t *testing.T) {
 	)
 
 	file := filepath.Join(dir, "config.yaml")
-	require.NoError(t, os.WriteFile(file, []byte(`server_url: http://127.0.0.1:8080
+	require.NoError(t, os.WriteFile(
+		file,
+		[]byte(`server_url: http://127.0.0.1:8080
 listen_addr: 127.0.0.1:0
 metrics_listen_addr: ""
 unix_socket: `+short+`/s
@@ -133,7 +138,9 @@ auto_update:
   check_client_versions: false
 cli:
   api_key: file:/run/secrets/headscale_api_key
-`), 0o600))
+`),
+		0o600,
+	))
 
 	l, err := config.Load(file, true, nil)
 	require.NoError(t, err)

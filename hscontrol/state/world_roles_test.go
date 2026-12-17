@@ -160,13 +160,18 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 	db := worldNode(6, alice, "100.64.0.6")
 	db.Tags, db.UserID = []string{"tag:db"}, nil
 
-	w, err := newWorld(types.Nodes{
-		worldNode(1, alice, "100.64.0.1"),
-		worldNode(2, alice, "100.64.0.2"),
-		worldNode(3, bob, "100.64.0.3"),
-		worldNode(4, carol, "100.64.0.4"),
-		web, db,
-	}, users, []byte(membershipPolicy), types.DNSView{})
+	w, err := newWorld(
+		types.Nodes{
+			worldNode(1, alice, "100.64.0.1"),
+			worldNode(2, alice, "100.64.0.2"),
+			worldNode(3, bob, "100.64.0.3"),
+			worldNode(4, carol, "100.64.0.4"),
+			web, db,
+		},
+		users,
+		[]byte(membershipPolicy),
+		types.DNSView{},
+	)
 	require.NoError(t, err)
 
 	start := w.snapshot()
@@ -237,26 +242,38 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 		write func()
 		check func(t *testing.T, before, after *Snapshot)
 	}{
-		{"endpoint", func() {
-			w.UpdateNode(
-				1,
-				func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
-			)
-		}, unmoved},
-		{"hostinfo", func() {
-			w.UpdateNode(1, func(n *types.Node) {
-				n.Hostinfo = &tailcfg.Hostinfo{
-					OS:          "linux",
-					RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
-				}
-			})
-		}, unmoved},
-		{"address", func() {
-			w.UpdateNode(
-				1,
-				func(n *types.Node) { n.IPv4 = new(netip.MustParseAddr("100.64.0.91")) },
-			)
-		}, unmoved},
+		{
+			"endpoint",
+			func() {
+				w.UpdateNode(
+					1,
+					func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
+				)
+			},
+			unmoved,
+		},
+		{
+			"hostinfo",
+			func() {
+				w.UpdateNode(1, func(n *types.Node) {
+					n.Hostinfo = &tailcfg.Hostinfo{
+						OS:          "linux",
+						RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
+					}
+				})
+			},
+			unmoved,
+		},
+		{
+			"address",
+			func() {
+				w.UpdateNode(
+					1,
+					func(n *types.Node) { n.IPv4 = new(netip.MustParseAddr("100.64.0.91")) },
+				)
+			},
+			unmoved,
+		},
 		{
 			"join",
 			func() { w.PutNode(*worldNode(7, alice, "100.64.0.7")) },
@@ -274,158 +291,194 @@ func TestWorldMembershipCostFollowsChange(t *testing.T) {
 				moved(t, before, after, 0, named(t, after, []string{member, eng}, 1))
 			},
 		},
-		{"tag", func() {
-			w.UpdateNode(
-				3,
-				func(n *types.Node) { n.Tags, n.UserID = []string{"tag:web"}, nil },
-			)
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			requireRoles(t, after, 3, named(t, after, []string{"tag:web"}))
-			moved(
-				t,
-				before,
-				after,
-				1,
-				named(t, after, []string{member, bobTok, domain, "tag:web"}, 2),
-			)
-		}},
-		{"user outside every selector", func() {
-			users = append(
-				users,
-				types.User{ID: 4, Name: "dave", Email: "dave@other.org"},
-			)
-			require.NoError(t, w.SetUsers(users))
-		}, unmoved},
-		{"display name", func() {
-			users[0].DisplayName = "Alice"
-			require.NoError(t, w.SetUsers(users))
-		}, unmoved},
-		{"user named by a selector, without nodes", func() {
-			users = append(
-				users,
-				types.User{ID: 5, Name: "erin", Email: "erin@example.com"},
-			)
-			require.NoError(t, w.SetUsers(users))
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			assert.NotEqual(
-				t,
-				before.membershipRevs().userSets,
-				after.membershipRevs().userSets,
-				"the domain names erin",
-			)
-			assert.Equal(
-				t,
-				before.membershipRevs().roles,
-				after.membershipRevs().roles,
-				"erin has no nodes",
-			)
-			assert.Equal(
-				t,
-				before.membershipRevs().postings,
-				after.membershipRevs().postings,
-			)
-		}},
-		{"rename out of a group", func() {
-			users[2].Name = "caroline"
-			require.NoError(t, w.SetUsers(users))
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			// carol@ names nobody now; the domain still names her.
-			requireRoles(t, after, 4, named(t, after, []string{member, domain}, 3))
-			moved(t, before, after, 1, named(t, after, []string{eng}))
-		}},
-		{"port edit", func() {
-			_, err := w.SetPolicy(
-				[]byte(replaceOnce(membershipPolicy, "tag:web:443", "tag:web:8443")),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			assert.Same(
-				t,
-				before.s.Get(before.w.selectors).Table(),
-				after.s.Get(after.w.selectors).Table(),
-			)
-			unmoved(t, before, after)
-		}},
-		{"group edit", func() {
-			_, err := w.SetPolicy(
-				[]byte(
-					replaceOnce(
-						replaceOnce(membershipPolicy, "tag:web:443", "tag:web:8443"),
-						`["alice@", "carol@"]`,
-						`["bob@example.com"]`,
+		{
+			"tag",
+			func() {
+				w.UpdateNode(
+					3,
+					func(n *types.Node) { n.Tags, n.UserID = []string{"tag:web"}, nil },
+				)
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				requireRoles(t, after, 3, named(t, after, []string{"tag:web"}))
+				moved(
+					t,
+					before,
+					after,
+					1,
+					named(t, after, []string{member, bobTok, domain, "tag:web"}, 2),
+				)
+			},
+		},
+		{
+			"user outside every selector",
+			func() {
+				users = append(
+					users,
+					types.User{ID: 4, Name: "dave", Email: "dave@other.org"},
+				)
+				require.NoError(t, w.SetUsers(users))
+			},
+			unmoved,
+		},
+		{
+			"display name",
+			func() {
+				users[0].DisplayName = "Alice"
+				require.NoError(t, w.SetUsers(users))
+			},
+			unmoved,
+		},
+		{
+			"user named by a selector, without nodes",
+			func() {
+				users = append(
+					users,
+					types.User{ID: 5, Name: "erin", Email: "erin@example.com"},
+				)
+				require.NoError(t, w.SetUsers(users))
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				assert.NotEqual(
+					t,
+					before.membershipRevs().userSets,
+					after.membershipRevs().userSets,
+					"the domain names erin",
+				)
+				assert.Equal(
+					t,
+					before.membershipRevs().roles,
+					after.membershipRevs().roles,
+					"erin has no nodes",
+				)
+				assert.Equal(
+					t,
+					before.membershipRevs().postings,
+					after.membershipRevs().postings,
+				)
+			},
+		},
+		{
+			"rename out of a group",
+			func() {
+				users[2].Name = "caroline"
+				require.NoError(t, w.SetUsers(users))
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				// carol@ names nobody now; the domain still names her.
+				requireRoles(t, after, 4, named(t, after, []string{member, domain}, 3))
+				moved(t, before, after, 1, named(t, after, []string{eng}))
+			},
+		},
+		{
+			"port edit",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(replaceOnce(membershipPolicy, "tag:web:443", "tag:web:8443")),
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				assert.Same(
+					t,
+					before.s.Get(before.w.selectors).Table(),
+					after.s.Get(after.w.selectors).Table(),
+				)
+				unmoved(t, before, after)
+			},
+		},
+		{
+			"group edit",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(
+						replaceOnce(
+							replaceOnce(membershipPolicy, "tag:web:443", "tag:web:8443"),
+							`["alice@", "carol@"]`,
+							`["bob@example.com"]`,
+						),
 					),
-				),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			assert.Same(
-				t,
-				before.s.Get(before.w.selectors).Table(),
-				after.s.Get(after.w.selectors).Table(),
-			)
-			// alice's untagged nodes leave; bob's only node is tagged now.
-			requireRoles(t, after, 1, named(t, after, []string{member}, 1))
-			moved(t, before, after, 2, named(t, after, []string{eng}))
-		}},
-		{"coalesced join, leave and tag", func() {
-			w.update(func(e *nodeEdit) {
-				e.Set(8, worldNode(8, carol, "100.64.0.8"))
-				e.Delete(2)
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				assert.Same(
+					t,
+					before.s.Get(before.w.selectors).Table(),
+					after.s.Get(after.w.selectors).Table(),
+				)
+				// alice's untagged nodes leave; bob's only node is tagged now.
+				requireRoles(t, after, 1, named(t, after, []string{member}, 1))
+				moved(t, before, after, 2, named(t, after, []string{eng}))
+			},
+		},
+		{
+			"coalesced join, leave and tag",
+			func() {
+				w.update(func(e *nodeEdit) {
+					e.Set(8, worldNode(8, carol, "100.64.0.8"))
+					e.Delete(2)
 
-				n := *mustGet(t, e, 4)
-				n.Tags, n.UserID = []string{"tag:db"}, nil
-				e.Set(4, &n)
-			})
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			requireRoles(t, after, 8, named(t, after, []string{member, domain}, 3))
-			requireRoles(t, after, 4, named(t, after, []string{"tag:db"}))
-			// member and the domain trade 4 for 8, carol's ownership too;
-			// alice keeps one node; tag:db gains 4.
-			moved(
-				t,
-				before,
-				after,
-				2,
-				named(t, after, []string{member, domain, "tag:db"}, 1, 3),
-			)
-		}},
-		{"new selector", func() {
-			_, err := w.SetPolicy(
-				[]byte(
-					replaceOnce(
-						membershipPolicy,
-						`"bob@example.com"]`,
-						`"bob@example.com", "tag:ci"]`,
+					n := *mustGet(t, e, 4)
+					n.Tags, n.UserID = []string{"tag:db"}, nil
+					e.Set(4, &n)
+				})
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				requireRoles(t, after, 8, named(t, after, []string{member, domain}, 3))
+				requireRoles(t, after, 4, named(t, after, []string{"tag:db"}))
+				// member and the domain trade 4 for 8, carol's ownership too;
+				// alice keeps one node; tag:db gains 4.
+				moved(
+					t,
+					before,
+					after,
+					2,
+					named(t, after, []string{member, domain, "tag:db"}, 1, 3),
+				)
+			},
+		},
+		{
+			"new selector",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(
+						replaceOnce(
+							membershipPolicy,
+							`"bob@example.com"]`,
+							`"bob@example.com", "tag:ci"]`,
+						),
 					),
-				),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, func(t *testing.T, before, after *Snapshot) {
-			t.Helper()
-			assert.NotSame(
-				t,
-				before.s.Get(before.w.selectors).Table(),
-				after.s.Get(after.w.selectors).Table(),
-			)
-			assert.Equal(
-				t,
-				after.nodes().Len(),
-				computedSince(before, after),
-				"a new table recomputes every node",
-			)
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			func(t *testing.T, before, after *Snapshot) {
+				t.Helper()
+				assert.NotSame(
+					t,
+					before.s.Get(before.w.selectors).Table(),
+					after.s.Get(after.w.selectors).Table(),
+				)
+				assert.Equal(
+					t,
+					after.nodes().Len(),
+					computedSince(before, after),
+					"a new table recomputes every node",
+				)
 
-			_, all := after.postings().Changed(before.postings())
-			assert.True(t, all, "postings of another table compare as all changed")
-		}},
+				_, all := after.postings().Changed(before.postings())
+				assert.True(t, all, "postings of another table compare as all changed")
+			},
+		},
 	}
 
 	for _, step := range steps {
@@ -556,15 +609,20 @@ func TestWorldRoleSetsInterned(t *testing.T) {
 		users[i].ID = uint(i + 1) //nolint:gosec // three users
 	}
 
-	w, err := newWorld(types.Nodes{
-		worldNode(1, &users[1], "100.64.0.1"),
-		worldNode(2, &users[1], "100.64.0.2"),
-		worldNode(3, &users[2], "100.64.0.3"),
-	}, users, []byte(replaceOnce(
-		membershipPolicy,
-		`{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}`,
-		`{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:member:*"]}`,
-	)), types.DNSView{})
+	w, err := newWorld(
+		types.Nodes{
+			worldNode(1, &users[1], "100.64.0.1"),
+			worldNode(2, &users[1], "100.64.0.2"),
+			worldNode(3, &users[2], "100.64.0.3"),
+		},
+		users,
+		[]byte(replaceOnce(
+			membershipPolicy,
+			`{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}`,
+			`{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:member:*"]}`,
+		)),
+		types.DNSView{},
+	)
 	require.NoError(t, err)
 
 	s := w.snapshot()

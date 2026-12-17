@@ -276,7 +276,8 @@ func TestAuthKeyLogoutAndReloginNewUser(t *testing.T) {
 
 	defer scenario.ShutdownAssertNoPanics(t)
 
-	err = scenario.CreateHeadscaleEnv([]tsic.Option{},
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
 		hsic.WithTestName("keyrelognewuser"),
 	)
 	requireNoErrHeadscaleEnv(t, err)
@@ -578,7 +579,8 @@ func TestAuthKeyLogoutAndReloginSameUserRevokedKey(t *testing.T) {
 				"delete",
 				key.Id,
 				"--force",
-			})
+			},
+		)
 		require.NoError(t, err)
 
 		err = scenario.RunTailscaleUp(userName, headscale.GetEndpoint(), key.Key)
@@ -807,8 +809,13 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 				"Node should have 1 available route, got %v",
 				initialNode.AdvertisedRoutes,
 			)
-			assert.Lenf(c, initialNode.EnabledRoutes, 1,
-				"Node should have 1 approved route, got %v", initialNode.EnabledRoutes)
+			assert.Lenf(
+				c,
+				initialNode.EnabledRoutes,
+				1,
+				"Node should have 1 approved route, got %v",
+				initialNode.EnabledRoutes,
+			)
 			assert.Lenf(
 				c,
 				initialNode.ServingRoutes,
@@ -816,8 +823,13 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 				"Node should have 1 serving (subnet) route, got %v - THIS IS THE BUG if empty",
 				initialNode.ServingRoutes,
 			)
-			assert.Contains(c, initialNode.ServingRoutes, advertiseRoute,
-				"Subnet routes should contain %s", advertiseRoute)
+			assert.Contains(
+				c,
+				initialNode.ServingRoutes,
+				advertiseRoute,
+				"Subnet routes should contain %s",
+				advertiseRoute,
+			)
 		}
 	}, integrationutil.StatusReadyTimeout, integrationutil.SlowPoll, "initial route should be serving")
 
@@ -908,8 +920,12 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 
 		if len(nodes) == 1 {
 			node := nodes[0]
-			t.Logf("After relogin - Available: %v, Approved: %v, Serving: %v",
-				node.AdvertisedRoutes, node.EnabledRoutes, node.ServingRoutes)
+			t.Logf(
+				"After relogin - Available: %v, Approved: %v, Serving: %v",
+				node.AdvertisedRoutes,
+				node.EnabledRoutes,
+				node.ServingRoutes,
+			)
 
 			// This is where issue #2896 manifests:
 			// - Available shows the route (from [tailcfg.Hostinfo.RoutableIPs])
@@ -945,8 +961,12 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 			)
 
 			// Also verify node ID was preserved (same node, not new registration)
-			assert.Equal(c, initialNodeID, node.Id,
-				"Node ID should be preserved after same-user relogin")
+			assert.Equal(
+				c,
+				initialNodeID,
+				node.Id,
+				"Node ID should be preserved after same-user relogin",
+			)
 		}
 	}, integrationutil.StatusReadyTimeout, integrationutil.SlowPoll,
 		"BUG #2896: routes should remain SERVING after logout/relogin with same user")

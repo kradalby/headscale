@@ -955,12 +955,17 @@ var Required = append([]Shape{
 		Min:   0.15,
 		World: func(v *View) bool { return len(v.World.Policy.SSH) > 0 },
 	},
-	{Name: "ssh-check", Why: "check actions", Min: 0.032, World: func(v *View) bool {
-		return slices.ContainsFunc(
-			v.World.Policy.SSH,
-			func(r SSHRule) bool { return r.Check },
-		)
-	}},
+	{
+		Name: "ssh-check",
+		Why:  "check actions",
+		Min:  0.032,
+		World: func(v *View) bool {
+			return slices.ContainsFunc(
+				v.World.Policy.SSH,
+				func(r SSHRule) bool { return r.Check },
+			)
+		},
+	},
 	{
 		Name: "ssh-check-default",
 		Why:  "a check rule without checkPeriod",

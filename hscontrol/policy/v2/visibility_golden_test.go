@@ -59,7 +59,10 @@ func TestGoldenSides(t *testing.T) {
 			tally.refused,
 			tally.incremental,
 		)
-		t.Logf("compared from scratch: %+v", tally.report)
+		t.Logf(
+			"compared from scratch: %+v",
+			tally.report,
+		)
 		slices.Sort(tally.saasPeersDiffer)
 		slices.Sort(tally.saasRoutesDiffer)
 		t.Logf(
@@ -321,7 +324,10 @@ func goldenSidesAgainstSaaS(
 				peer.View().Prefixes(),
 				m.sides.RouteAccess(viewer.ID, routes),
 			)
-			wasIPs := slices.Concat(peer.View().Prefixes(), kept)
+			wasIPs := slices.Concat(
+				peer.View().Prefixes(),
+				kept,
+			)
 
 			slices.SortFunc(gotIPs, netip.Prefix.Compare)
 			slices.SortFunc(wasIPs, netip.Prefix.Compare)

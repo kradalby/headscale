@@ -201,14 +201,18 @@ func (r PolicyTestResults) Errors() string {
 		for _, dst := range res.AcceptFail {
 			failures.addf(
 				"%s -> %s%s: expected ALLOWED, got DENIED",
-				src, clipTestLabel(dst), protoSuffix,
+				src,
+				clipTestLabel(dst),
+				protoSuffix,
 			)
 		}
 
 		for _, dst := range res.DenyFail {
 			failures.addf(
 				"%s -> %s%s: expected DENIED, got ALLOWED",
-				src, clipTestLabel(dst), protoSuffix,
+				src,
+				clipTestLabel(dst),
+				protoSuffix,
 			)
 		}
 	}
@@ -507,7 +511,14 @@ func runPolicyTest(
 	check := func(dsts []string, wantAllowed bool, ok, fail *[]string) {
 		for _, dst := range dsts {
 			allowed, err := evalReachability(
-				srcPrefixes, dst, test.Proto, pol, rules, users, nodes, wantAllowed,
+				srcPrefixes,
+				dst,
+				test.Proto,
+				pol,
+				rules,
+				users,
+				nodes,
+				wantAllowed,
 			)
 			if err != nil {
 				res.Passed = false
@@ -769,7 +780,8 @@ func parseTestRules(filter []tailcfg.FilterRule) []testRule {
 
 		for ports, b := range dsts {
 			parsed.dsts = append(
-				parsed.dsts, testRuleDst{ips: buildTestAddrs(b), ports: ports},
+				parsed.dsts,
+				testRuleDst{ips: buildTestAddrs(b), ports: ports},
 			)
 		}
 

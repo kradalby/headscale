@@ -141,11 +141,14 @@ func TestAPIV1NodeGet(t *testing.T) {
 				)
 				require.NoError(t, err)
 
-				_, err = h.app.handleRegisterWithAuthKey(tailcfg.RegisterRequest{
-					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
-					NodeKey:  key.NewNode().Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "node-d"},
-				}, machineKey.Public())
+				_, err = h.app.handleRegisterWithAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  key.NewNode().Public(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "node-d"},
+					},
+					machineKey.Public(),
+				)
 				require.NoError(t, err)
 			}
 
@@ -221,8 +224,13 @@ func TestAPIV1NodeList(t *testing.T) {
 
 func TestAPIV1NodeDelete(t *testing.T) {
 	t.Run("happy parity", func(t *testing.T) {
-		assertParityIsolated(t, seedNodes(newNodeSeed("alice", "node-a")),
-			http.MethodDelete, "/api/v1/node/1", nil)
+		assertParityIsolated(
+			t,
+			seedNodes(newNodeSeed("alice", "node-a")),
+			http.MethodDelete,
+			"/api/v1/node/1",
+			nil,
+		)
 	})
 
 	t.Run("not found parity", func(t *testing.T) {
@@ -334,8 +342,11 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
-		res := h.callHuma(http.MethodPost, "/api/v1/node/1/expire",
-			[]byte(`{"expiry":"9999-12-31T23:59:59-23:59"}`))
+		res := h.callHuma(
+			http.MethodPost,
+			"/api/v1/node/1/expire",
+			[]byte(`{"expiry":"9999-12-31T23:59:59-23:59"}`),
+		)
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 
@@ -540,7 +551,11 @@ func TestAPIV1NodeExpire(t *testing.T) {
 				status: http.StatusOK,
 				want:   expired,
 			},
-			{name: "bare call", status: http.StatusOK, want: expired},
+			{
+				name:   "bare call",
+				status: http.StatusOK,
+				want:   expired,
+			},
 
 			// The body the CLI sends, and the body against the query.
 			{
@@ -772,8 +787,12 @@ func TestAPIV1NodeRename(t *testing.T) {
 func TestAPIV1NodeSetTags(t *testing.T) {
 	t.Run("not found parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
-		res := h.assertParity(t, http.MethodPost, "/api/v1/node/99999/tags",
-			[]byte(`{"tags":["tag:foo"]}`))
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/99999/tags",
+			[]byte(`{"tags":["tag:foo"]}`),
+		)
 		assertStatus(t, res, http.StatusNotFound)
 	})
 
@@ -793,15 +812,23 @@ func TestAPIV1NodeSetTags(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 		// No tagOwners in policy → SetNodeTags rejects with InvalidArgument (400).
-		res := h.assertParity(t, http.MethodPost, "/api/v1/node/1/tags",
-			[]byte(`{"tags":["tag:server"]}`))
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/1/tags",
+			[]byte(`{"tags":["tag:server"]}`),
+		)
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 
 	t.Run("invalid id parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
-		res := h.assertParity(t, http.MethodPost, "/api/v1/node/abc/tags",
-			[]byte(`{"tags":["tag:foo"]}`))
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/abc/tags",
+			[]byte(`{"tags":["tag:foo"]}`),
+		)
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 }
@@ -811,8 +838,11 @@ func TestAPIV1NodeSetApprovedRoutes(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
-		res := h.callHuma(http.MethodPost, "/api/v1/node/1/approve_routes",
-			[]byte(`{"routes":[]}`))
+		res := h.callHuma(
+			http.MethodPost,
+			"/api/v1/node/1/approve_routes",
+			[]byte(`{"routes":[]}`),
+		)
 		require.Equal(t, http.StatusOK, res.status)
 
 		var got struct {
@@ -828,15 +858,23 @@ func TestAPIV1NodeSetApprovedRoutes(t *testing.T) {
 
 	t.Run("not found parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
-		res := h.assertParity(t, http.MethodPost, "/api/v1/node/99999/approve_routes",
-			[]byte(`{"routes":["10.0.0.0/24"]}`))
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/99999/approve_routes",
+			[]byte(`{"routes":["10.0.0.0/24"]}`),
+		)
 		assertStatus(t, res, http.StatusNotFound)
 	})
 
 	t.Run("invalid id parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
-		res := h.assertParity(t, http.MethodPost, "/api/v1/node/abc/approve_routes",
-			[]byte(`{"routes":[]}`))
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/abc/approve_routes",
+			[]byte(`{"routes":[]}`),
+		)
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 
@@ -900,30 +938,48 @@ func TestAPIV1NodeRegister(t *testing.T) {
 			)
 		}
 
-		assertParityIsolated(t, seed, http.MethodPost,
-			"/api/v1/node/register?user=alice&key="+authID.Raw(), nil)
+		assertParityIsolated(
+			t,
+			seed,
+			http.MethodPost,
+			"/api/v1/node/register?user=alice&key="+authID.Raw(),
+			nil,
+		)
 	})
 
 	t.Run("invalid key parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
-		res := h.assertParity(t, http.MethodPost,
-			"/api/v1/node/register?user=alice&key=invalidkey", nil)
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/register?user=alice&key=invalidkey",
+			nil,
+		)
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 
 	t.Run("unknown user parity", func(t *testing.T) {
 		h := newAPIV1Harness(t)
-		res := h.assertParity(t, http.MethodPost,
-			"/api/v1/node/register?user=nope&key="+types.MustAuthID().Raw(), nil)
+		res := h.assertParity(
+			t,
+			http.MethodPost,
+			"/api/v1/node/register?user=nope&key="+types.MustAuthID().Raw(),
+			nil,
+		)
 		assertStatus(t, res, http.StatusNotFound)
 	})
 }
 
 func TestAPIV1NodeBackfillIPs(t *testing.T) {
 	t.Run("confirmed empty parity", func(t *testing.T) {
-		assertParityIsolated(t, nil, http.MethodPost,
-			"/api/v1/node/backfillips?confirmed=true", nil)
+		assertParityIsolated(
+			t,
+			nil,
+			http.MethodPost,
+			"/api/v1/node/backfillips?confirmed=true",
+			nil,
+		)
 	})
 
 	t.Run("confirmed returns empty array", func(t *testing.T) {

@@ -39,8 +39,12 @@ func TestEndpointStorage(t *testing.T) {
 
 	// Verify PeerChange has endpoints
 	require.NotNil(t, peerChange.Endpoints, "PeerChange should contain endpoints")
-	assert.Len(t, peerChange.Endpoints, len(endpoints),
-		"PeerChange should have same number of endpoints as MapRequest")
+	assert.Len(
+		t,
+		peerChange.Endpoints,
+		len(endpoints),
+		"PeerChange should have same number of endpoints as MapRequest",
+	)
 
 	// Apply the PeerChange via world.UpdateNode
 	updatedNode, ok := w.UpdateNode(node1.ID, func(n *types.Node) {
@@ -51,13 +55,16 @@ func TestEndpointStorage(t *testing.T) {
 
 	// Verify endpoints are in the updated node view
 	storedEndpoints := updatedNode.Endpoints().AsSlice()
-	assert.Len(t, storedEndpoints, len(endpoints),
-		"stored node should have same number of endpoints as sent")
+	assert.Len(
+		t,
+		storedEndpoints,
+		len(endpoints),
+		"stored node should have same number of endpoints as sent",
+	)
 
 	if len(storedEndpoints) == len(endpoints) {
 		for i, ep := range endpoints {
-			assert.Equal(t, ep, storedEndpoints[i],
-				"Endpoint %d should match", i)
+			assert.Equal(t, ep, storedEndpoints[i], "Endpoint %d should match", i)
 		}
 	}
 
@@ -66,8 +73,12 @@ func TestEndpointStorage(t *testing.T) {
 	require.True(t, found, "node1 should exist")
 
 	retrievedEndpoints := retrievedNode.Endpoints().AsSlice()
-	assert.Len(t, retrievedEndpoints, len(endpoints),
-		"Retrieved node should have same number of endpoints")
+	assert.Len(
+		t,
+		retrievedEndpoints,
+		len(endpoints),
+		"Retrieved node should have same number of endpoints",
+	)
 
 	// Verify that when we get node1 as a peer of node2, it has endpoints
 	// This is the critical part that was failing in the bug report
@@ -92,13 +103,16 @@ func TestEndpointStorage(t *testing.T) {
 
 	// Check that node1's endpoints are available in the peer view
 	peerEndpoints := node1Peer.Endpoints().AsSlice()
-	assert.Len(t, peerEndpoints, len(endpoints),
-		"Peer view should have same number of endpoints as sent")
+	assert.Len(
+		t,
+		peerEndpoints,
+		len(endpoints),
+		"Peer view should have same number of endpoints as sent",
+	)
 
 	if len(peerEndpoints) == len(endpoints) {
 		for i, ep := range endpoints {
-			assert.Equal(t, ep, peerEndpoints[i],
-				"Peer endpoint %d should match", i)
+			assert.Equal(t, ep, peerEndpoints[i], "Peer endpoint %d should match", i)
 		}
 	}
 }

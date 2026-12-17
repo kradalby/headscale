@@ -201,6 +201,7 @@ func (a *AuthProviderOIDC) authHandler(
 			writer,
 			NewHTTPError(http.StatusGone, "login session expired, try again", nil),
 		)
+
 		return
 	}
 
@@ -213,6 +214,7 @@ func (a *AuthProviderOIDC) authHandler(
 				nil,
 			),
 		)
+
 		return
 	}
 
@@ -221,6 +223,7 @@ func (a *AuthProviderOIDC) authHandler(
 			writer,
 			NewHTTPError(http.StatusBadRequest, "auth session is not for SSH check", nil),
 		)
+
 		return
 	}
 
@@ -266,6 +269,7 @@ func (a *AuthProviderOIDC) authHandler(
 					fmt.Errorf("%w: %q", errInvalidPKCEMethod, a.cfg.PKCE.Method),
 				),
 			)
+
 			return
 		}
 	}
@@ -330,6 +334,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 			writer,
 			NewHTTPError(http.StatusForbidden, "state did not match", nil),
 		)
+
 		return
 	}
 
@@ -342,6 +347,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 			writer,
 			NewHTTPError(http.StatusGone, "login session expired, try again", nil),
 		)
+
 		return
 	}
 
@@ -352,6 +358,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 			writer,
 			NewHTTPError(http.StatusForbidden, "OIDC authentication failed", nil),
 		)
+
 		return
 	}
 
@@ -372,6 +379,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 			writer,
 			NewHTTPError(http.StatusBadRequest, "nonce not found in IDToken", err),
 		)
+
 		return
 	}
 
@@ -388,6 +396,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 			writer,
 			NewHTTPError(http.StatusForbidden, "nonce did not match", nil),
 		)
+
 		return
 	}
 

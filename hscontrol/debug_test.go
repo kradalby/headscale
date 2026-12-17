@@ -101,11 +101,19 @@ func TestDebugConfigRedacts(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.NotContains(t, rec.Body.String(), "marker")
-	assert.Contains(t, rec.Body.String(), `"server_url":"https://localhost:8080"`)
+	assert.Contains(
+		t,
+		rec.Body.String(),
+		`"server_url":"https://localhost:8080"`,
+	)
 	assert.Contains(
 		t,
 		rec.Body.String(),
 		`"global":["1.1.1.1","https://dns.example.com/q"]`,
 	)
-	assert.Contains(t, app.cfg.ServerURL, "marker-pass")
+	assert.Contains(
+		t,
+		app.cfg.ServerURL,
+		"marker-pass",
+	)
 }

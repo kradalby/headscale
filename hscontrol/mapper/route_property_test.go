@@ -837,7 +837,10 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				reach.reads,
 				reach.lagged,
 			)
-			t.Logf("wakes: %s", reach.wakes)
+			t.Logf(
+				"wakes: %s",
+				reach.wakes,
+			)
 			t.Logf(
 				"writes through production entry points %v; scripts played %v",
 				reach.writes,

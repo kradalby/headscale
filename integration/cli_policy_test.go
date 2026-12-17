@@ -274,8 +274,12 @@ func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 		"headscale", "policy", "get",
 	})
 	require.NoError(t, err)
-	require.JSONEq(t, string(goodBytes), stdoutBefore,
-		"server should report the good policy after the initial set")
+	require.JSONEq(
+		t,
+		string(goodBytes),
+		stdoutBefore,
+		"server should report the good policy after the initial set",
+	)
 
 	// Attempt to overwrite with a policy whose sshTests fail. The CLI
 	// must name the failed test and exit non-zero.
@@ -283,7 +287,11 @@ func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 		"headscale", "policy", "set", badPath,
 	})
 	require.Error(t, err, "setting a policy with failing sshTests must fail")
-	require.ErrorContains(t, err, "the policy is not valid.")
+	require.ErrorContains(
+		t,
+		err,
+		"the policy is not valid.",
+	)
 	require.ErrorContains(
 		t,
 		err,
@@ -296,8 +304,12 @@ func TestSSHTestsRejectFailingPolicy(t *testing.T) {
 		"headscale", "policy", "get",
 	})
 	require.NoError(t, err)
-	require.JSONEq(t, string(goodBytes), stdoutAfter,
-		"stored policy must be unchanged after a rejected set")
+	require.JSONEq(
+		t,
+		string(goodBytes),
+		stdoutAfter,
+		"stored policy must be unchanged after a rejected set",
+	)
 }
 
 func TestPolicyCommand(t *testing.T) {

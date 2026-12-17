@@ -149,9 +149,22 @@ func TestReferenceAgreesWithCaptures(t *testing.T) {
 			g.unreadable,
 			g.captures,
 		)
-		t.Logf("filters: %d of %d agree (%d probes)", g.filtersAgree, g.filters, g.probes)
-		t.Logf("peers: %d of %d agree", g.peersAgree, g.peers)
-		t.Logf("ssh: %d of %d agree", g.sshAgree, g.ssh)
+		t.Logf(
+			"filters: %d of %d agree (%d probes)",
+			g.filtersAgree,
+			g.filters,
+			g.probes,
+		)
+		t.Logf(
+			"peers: %d of %d agree",
+			g.peersAgree,
+			g.peers,
+		)
+		t.Logf(
+			"ssh: %d of %d agree",
+			g.sshAgree,
+			g.ssh,
+		)
 		t.Logf(
 			"routes: %d of %d viewer and peer pairs agree; not compared: %d node captures in doubt; %d of the pairs are steered, judged outside the routes a via election decides for them; %d routes the reference gives no viewer sees as primary",
 			g.routesAgree,

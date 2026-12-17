@@ -498,7 +498,9 @@ func (ns *noiseServer) SSHActionHandler(
 			"machine key does not match dst node",
 			fmt.Errorf(
 				"%w: machine key %s, dst node %d",
-				ErrSSHMachineKeyMismatch, ns.machineKey.ShortString(), dstNodeID,
+				ErrSSHMachineKeyMismatch,
+				ns.machineKey.ShortString(),
+				dstNodeID,
 			),
 		))
 
@@ -516,7 +518,8 @@ func (ns *noiseServer) SSHActionHandler(
 	action, err := ns.sshAction(
 		req.Context(),
 		reqLog,
-		srcNodeID, dstNodeID,
+		srcNodeID,
+		dstNodeID,
 		req.URL.Query().Get("local_user"),
 		req.URL.Query().Get("auth_id"),
 	)
@@ -571,7 +574,9 @@ func (ns *noiseServer) sshAction(
 	// local_user only narrows which rule applies, and it comes from dst,
 	// the node enforcing the login.
 	checkPeriod, checkFound := ns.headscale.state.SSHCheckParams(
-		srcNodeID, dstNodeID, localUser,
+		srcNodeID,
+		dstNodeID,
+		localUser,
 	)
 
 	// Clients only call back for check rules they were sent. Without one in
@@ -583,15 +588,21 @@ func (ns *noiseServer) sshAction(
 	// Follow-up request with auth_id — wait for the auth verdict.
 	if authIDStr != "" {
 		return ns.sshActionFollowUp(
-			ctx, reqLog, &action, authIDStr,
-			srcNodeID, dstNodeID, localUser,
+			ctx,
+			reqLog,
+			&action,
+			authIDStr,
+			srcNodeID,
+			dstNodeID,
+			localUser,
 		)
 	}
 
 	// Initial request — check if auto-approval applies.
 	if checkPeriod > 0 {
 		if lastAuth, ok := ns.headscale.state.GetLastSSHAuth(
-			srcNodeID, dstNodeID,
+			srcNodeID,
+			dstNodeID,
 		); ok && time.Since(lastAuth) < checkPeriod {
 			reqLog.Trace().Caller().
 				Dur("check_period", checkPeriod).
@@ -714,7 +725,11 @@ func (ns *noiseServer) sshActionFollowUp(
 		reqLog.Info().Caller().Msg(logMsg)
 
 		return ns.sshActionHoldAndDelegate(
-			reqLog, action, srcNodeID, dstNodeID, localUser,
+			reqLog,
+			action,
+			srcNodeID,
+			dstNodeID,
+			localUser,
 		)
 	}
 
@@ -743,8 +758,10 @@ func (ns *noiseServer) sshActionFollowUp(
 			fmt.Errorf(
 				"%w: cached %d->%d, request %d->%d",
 				ErrSSHBindingMismatch,
-				binding.SrcNodeID, binding.DstNodeID,
-				srcNodeID, dstNodeID,
+				binding.SrcNodeID,
+				binding.DstNodeID,
+				srcNodeID,
+				dstNodeID,
 			),
 		)
 	}
@@ -863,6 +880,7 @@ func (ns *noiseServer) PollNetMapHandler(
 					nil,
 				),
 			)
+
 			return
 		}
 	}
@@ -889,6 +907,7 @@ func (ns *noiseServer) PollNetMapHandler(
 			writer,
 			NewHTTPError(http.StatusRequestEntityTooLarge, err.Error(), err),
 		)
+
 		return
 	}
 
@@ -1192,6 +1211,7 @@ func (ns *noiseServer) RegistrationHandler(
 			Caller().
 			Err(err).
 			Msg("noise registration handler: failed to encode RegisterResponse")
+
 		return
 	}
 

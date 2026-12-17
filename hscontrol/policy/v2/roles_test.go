@@ -182,7 +182,9 @@ func TestMembershipQuirks(t *testing.T) {
 		gone,
 	}
 
-	m := buildMembership(t, `{
+	m := buildMembership(
+		t,
+		`{
 		"groups": {"group:eng": ["alice@", "dup@", "nobody@"]},
 		"hosts": {"lan": "192.168.0.0/16"},
 		"tagOwners": {"tag:web": ["alice@"], "tag:db": ["alice@"]},
@@ -192,7 +194,10 @@ func TestMembershipQuirks(t *testing.T) {
 			         "user:*@Example.ORG", "group:eng", "tag:web", "autogroup:tagged", "*", "10.0.0.0/8", "lan"],
 			 "dst": ["tag:db:22", "autogroup:internet:*", "lan:*", "100.64.0.1:*"]},
 			{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]}
-		]}`, users, nodes)
+		]}`,
+		users,
+		nodes,
+	)
 
 	ids := func(ids ...types.NodeID) []types.NodeID { return ids }
 
@@ -254,7 +259,10 @@ func TestRoleSetIdentity(t *testing.T) {
 		1,
 		[]Role{SelectorRole(3), OwnerRole(7), SelectorRole(1), SelectorRole(3)},
 	)
-	b := newRoleSet(1, []Role{OwnerRole(7), SelectorRole(1), SelectorRole(3)})
+	b := newRoleSet(
+		1,
+		[]Role{OwnerRole(7), SelectorRole(1), SelectorRole(3)},
+	)
 
 	assert.Equal(t, a, b)
 	assert.NotEqual(
@@ -262,7 +270,11 @@ func TestRoleSetIdentity(t *testing.T) {
 		a,
 		newRoleSet(2, []Role{OwnerRole(7), SelectorRole(1), SelectorRole(3)}),
 	)
-	assert.NotEqual(t, a, newRoleSet(1, []Role{SelectorRole(1), SelectorRole(3)}))
+	assert.NotEqual(
+		t,
+		a,
+		newRoleSet(1, []Role{SelectorRole(1), SelectorRole(3)}),
+	)
 
 	assert.Equal(t, 3, a.Len())
 	assert.Equal(t, []Role{SelectorRole(1), SelectorRole(3), OwnerRole(7)}, a.Roles())
@@ -514,18 +526,62 @@ func TestSelectorTableCollectsEverySection(t *testing.T) {
 		section, policy string
 		collected       bool
 	}{
-		{"acl source", `{` + owners + `,"acls":[{"action":"accept","src":["tag:only"],"dst":["tag:other:*"]}]}`, true},
-		{"acl destination", `{` + owners + `,"acls":[{"action":"accept","src":["tag:other"],"dst":["tag:only:22"]}]}`, true},
-		{"grant source", `{` + owners + `,"grants":[{"src":["tag:only"],"dst":["tag:other"],"ip":["*"]}]}`, true},
-		{"grant destination", `{` + owners + `,"grants":[{"src":["tag:other"],"dst":["tag:only"],"ip":["*"]}]}`, true},
-		{"grant via", `{` + owners + `,"grants":[{"src":["tag:other"],"dst":["10.0.0.0/8"],"ip":["*"],"via":["tag:only"]}]}`, true},
-		{"ssh source", `{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["tag:only"],"dst":["tag:other"],"users":["root"]}]}`, true},
-		{"ssh destination", `{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["tag:other"],"dst":["tag:only"],"users":["root"]}]}`, true},
-		{"node attribute target", `{` + owners + `,"acls":[],"nodeAttrs":[{"target":["tag:only"],"attr":["disable-ipv4"]}]}`, false},
-		{"tag owner", `{"tagOwners":{"tag:a":["tag:only"],"tag:only":["alice@"]},"acls":[]}`, false},
-		{"auto-approver", `{` + owners + `,"acls":[],"autoApprovers":{"routes":{"10.0.0.0/8":["tag:only"]}}}`, false},
-		{"ssh test", `{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["alice@"],"dst":["tag:other"],"users":["root"]}],
-			"sshTests":[{"src":"alice@","dst":["tag:only"],"accept":["root"]}]}`, false},
+		{
+			"acl source",
+			`{` + owners + `,"acls":[{"action":"accept","src":["tag:only"],"dst":["tag:other:*"]}]}`,
+			true,
+		},
+		{
+			"acl destination",
+			`{` + owners + `,"acls":[{"action":"accept","src":["tag:other"],"dst":["tag:only:22"]}]}`,
+			true,
+		},
+		{
+			"grant source",
+			`{` + owners + `,"grants":[{"src":["tag:only"],"dst":["tag:other"],"ip":["*"]}]}`,
+			true,
+		},
+		{
+			"grant destination",
+			`{` + owners + `,"grants":[{"src":["tag:other"],"dst":["tag:only"],"ip":["*"]}]}`,
+			true,
+		},
+		{
+			"grant via",
+			`{` + owners + `,"grants":[{"src":["tag:other"],"dst":["10.0.0.0/8"],"ip":["*"],"via":["tag:only"]}]}`,
+			true,
+		},
+		{
+			"ssh source",
+			`{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["tag:only"],"dst":["tag:other"],"users":["root"]}]}`,
+			true,
+		},
+		{
+			"ssh destination",
+			`{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["tag:other"],"dst":["tag:only"],"users":["root"]}]}`,
+			true,
+		},
+		{
+			"node attribute target",
+			`{` + owners + `,"acls":[],"nodeAttrs":[{"target":["tag:only"],"attr":["disable-ipv4"]}]}`,
+			false,
+		},
+		{
+			"tag owner",
+			`{"tagOwners":{"tag:a":["tag:only"],"tag:only":["alice@"]},"acls":[]}`,
+			false,
+		},
+		{
+			"auto-approver",
+			`{` + owners + `,"acls":[],"autoApprovers":{"routes":{"10.0.0.0/8":["tag:only"]}}}`,
+			false,
+		},
+		{
+			"ssh test",
+			`{` + owners + `,"acls":[],"ssh":[{"action":"accept","src":["alice@"],"dst":["tag:other"],"users":["root"]}],
+			"sshTests":[{"src":"alice@","dst":["tag:only"],"accept":["root"]}]}`,
+			false,
+		},
 	} {
 		t.Run(tt.section, func(t *testing.T) {
 			sel, err := NewSelectors(nil, []byte(tt.policy))
@@ -598,8 +654,13 @@ func TestPostingsUpdateIncrementally(t *testing.T) {
 		{ID: 3, IPv4: addr(3), Tags: []string{"tag:web"}},
 	}
 
-	m := buildMembership(t, `{"tagOwners":{"tag:web":["alice@"]},
-		"acls":[{"action":"accept","src":["alice@","bob@","tag:web"],"dst":["autogroup:member:*"]}]}`, users, nodes)
+	m := buildMembership(
+		t,
+		`{"tagOwners":{"tag:web":["alice@"]},
+		"acls":[{"action":"accept","src":["alice@","bob@","tag:web"],"dst":["autogroup:member:*"]}]}`,
+		users,
+		nodes,
+	)
 
 	e := m.nodes.Edit()
 	e.Set(4, &types.Node{ID: 4, IPv4: addr(4), User: &users[0]})

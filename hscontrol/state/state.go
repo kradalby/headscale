@@ -597,7 +597,9 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 
 			if len(hi.RoutableIPs) > types.MaxRoutableIPs {
 				log.Warn().Uint64(zf.NodeID, node.ID.Uint64()).Msgf(
-					"too many stored routes, keeping the first %d", types.MaxRoutableIPs)
+					"too many stored routes, keeping the first %d",
+					types.MaxRoutableIPs,
+				)
 				hi.RoutableIPs = slices.Clone(hi.RoutableIPs[:types.MaxRoutableIPs])
 			}
 		}
@@ -877,8 +879,18 @@ func (s *State) writeUser(
 		}
 
 		// Select every persisted column so explicit clears reach the database.
-		result := tx.Select("ID", "CreatedAt", "UpdatedAt", "DeletedAt", "Name", "DisplayName",
-			"Email", "ProviderIdentifier", "Provider", "ProfilePicURL").
+		result := tx.Select(
+			"ID",
+			"CreatedAt",
+			"UpdatedAt",
+			"DeletedAt",
+			"Name",
+			"DisplayName",
+			"Email",
+			"ProviderIdentifier",
+			"Provider",
+			"ProfilePicURL",
+		).
 			Updates(user)
 		if result.Error != nil {
 			return nil, fmt.Errorf("updating user: %w", result.Error)
@@ -2412,11 +2424,14 @@ func (s *State) BatchSetNodeHealth(updates map[types.NodeID]HealthVerdict) bool 
 // between the prober's own check and this write.
 // Bounded labels only: every requested health update lands in exactly one
 // outcome, so the series can be summed to the probe request count.
-var haHealthUpdates = promauto.NewCounterVec(prometheus.CounterOpts{
-	Namespace: prometheusNamespace,
-	Name:      "ha_health_updates_total",
-	Help:      "HA health updates by outcome: unchanged and skipped, applied, or rejected because the node left candidacy or the judged session ended.",
-}, []string{"result"})
+var haHealthUpdates = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: prometheusNamespace,
+		Name:      "ha_health_updates_total",
+		Help:      "HA health updates by outcome: unchanged and skipped, applied, or rejected because the node left candidacy or the judged session ended.",
+	},
+	[]string{"result"},
+)
 
 func healthSetter(v HealthVerdict) UpdateNodeFunc {
 	return func(n *types.Node) {
@@ -3791,8 +3806,11 @@ func (s *State) registerAuthRequest(
 
 	// Named conditions - describe WHAT we found, not HOW we check it.
 	existingNode, nodeExists := loginNode(
-		all, snap.GetTaggedNodesByMachineKey(machineKey), types.UserID(user.ID),
-		regData.NodeKey, regData.OldNodeKey,
+		all,
+		snap.GetTaggedNodesByMachineKey(machineKey),
+		types.UserID(user.ID),
+		regData.NodeKey,
+		regData.OldNodeKey,
 	)
 
 	var existingNodeOtherUser types.NodeView
@@ -3856,16 +3874,30 @@ func (s *State) registerAuthRequest(
 			Msg("Creating new node for different user (same machine key exists for another user)")
 
 		finalNode, err = s.createNewNodeFromAuth(
-			logger, user, regData, hostname, hostinfo,
-			expiry, registrationMethod, approve, existingNodeOtherUser,
+			logger,
+			user,
+			regData,
+			hostname,
+			hostinfo,
+			expiry,
+			registrationMethod,
+			approve,
+			existingNodeOtherUser,
 		)
 		if err != nil && !finalNode.Valid() {
 			return finalNode, err
 		}
 	} else {
 		finalNode, err = s.createNewNodeFromAuth(
-			logger, user, regData, hostname, hostinfo,
-			expiry, registrationMethod, approve, types.NodeView{},
+			logger,
+			user,
+			regData,
+			hostname,
+			hostinfo,
+			expiry,
+			registrationMethod,
+			approve,
+			types.NodeView{},
 		)
 		if err != nil && !finalNode.Valid() {
 			return finalNode, err
@@ -5151,7 +5183,9 @@ func (s *State) LoginNode(
 	return loginNode(
 		snap.GetNodesByMachineKeyAllUsers(regData.MachineKey),
 		snap.GetTaggedNodesByMachineKey(regData.MachineKey),
-		userID, regData.NodeKey, regData.OldNodeKey,
+		userID,
+		regData.NodeKey,
+		regData.OldNodeKey,
 	)
 }
 

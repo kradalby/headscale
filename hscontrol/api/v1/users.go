@@ -256,6 +256,9 @@ func conflictResponses(api huma.API) map[string]*huma.Response {
 			Description: http.StatusText(http.StatusConflict),
 			Content:     problem,
 		},
-		"default": {Description: "Error", Content: problem},
+		"default": {
+			Description: "Error",
+			Content:     problem,
+		},
 	}
 }

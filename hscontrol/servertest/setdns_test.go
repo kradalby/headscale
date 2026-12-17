@@ -24,7 +24,8 @@ func TestSetDNS(t *testing.T) {
 	const domain = "ts.example.com"
 
 	provider := &dnstest.Provider{}
-	srv := servertest.NewServer(t,
+	srv := servertest.NewServer(
+		t,
 		servertest.WithMagicDNS(domain),
 		servertest.WithCertificates(provider),
 	)

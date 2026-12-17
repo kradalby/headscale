@@ -317,7 +317,10 @@ func TestRapidChunkDeltaConverges(t *testing.T) {
 				rt,
 				"stale base",
 			),
-			"r/stale": filterGen.Draw(rt, "stale chunk"),
+			"r/stale": filterGen.Draw(
+				rt,
+				"stale chunk",
+			),
 		})
 
 		first := filterGen.Draw(rt, "first")

@@ -25,21 +25,42 @@ var userPolicyInputs = map[string]struct {
 	read   bool
 	change func(*User)
 }{
-	"ID":    {true, func(u *User) { u.ID = 2 }},
-	"Name":  {true, func(u *User) { u.Name = "b" }},
-	"Email": {true, func(u *User) { u.Email = "b@example.com" }},
+	"ID": {
+		true,
+		func(u *User) { u.ID = 2 },
+	},
+	"Name": {
+		true,
+		func(u *User) { u.Name = "b" },
+	},
+	"Email": {
+		true,
+		func(u *User) { u.Email = "b@example.com" },
+	},
 	"ProviderIdentifier": {
 		true,
 		func(u *User) { u.ProviderIdentifier = sql.NullString{String: "oidc|b", Valid: true} },
 	},
-	"CreatedAt": {false, func(u *User) { u.CreatedAt = time.Unix(1, 0) }},
-	"UpdatedAt": {false, func(u *User) { u.UpdatedAt = time.Unix(1, 0) }},
+	"CreatedAt": {
+		false,
+		func(u *User) { u.CreatedAt = time.Unix(1, 0) },
+	},
+	"UpdatedAt": {
+		false,
+		func(u *User) { u.UpdatedAt = time.Unix(1, 0) },
+	},
 	"DeletedAt": {
 		false,
 		func(u *User) { u.DeletedAt = gorm.DeletedAt{Time: time.Unix(1, 0), Valid: true} },
 	},
-	"DisplayName": {false, func(u *User) { u.DisplayName = "B" }},
-	"Provider":    {false, func(u *User) { u.Provider = "oidc" }},
+	"DisplayName": {
+		false,
+		func(u *User) { u.DisplayName = "B" },
+	},
+	"Provider": {
+		false,
+		func(u *User) { u.Provider = "oidc" },
+	},
 	"ProfilePicURL": {
 		false,
 		func(u *User) { u.ProfilePicURL = "https://example.com/b.png" },
@@ -681,10 +702,13 @@ func TestFromClaimReplacesEmail(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			user := User{Name: "alice", Email: "previous@example.com"}
-			user.FromClaim(&OIDCClaims{
-				Iss: "https://idp.example.com", Sub: "alice",
-				Email: tt.email, EmailVerified: tt.verified,
-			}, tt.required)
+			user.FromClaim(
+				&OIDCClaims{
+					Iss: "https://idp.example.com", Sub: "alice",
+					Email: tt.email, EmailVerified: tt.verified,
+				},
+				tt.required,
+			)
 			assert.Equal(t, tt.want, user.Email)
 			assert.Equal(t, "alice", user.Name)
 		})

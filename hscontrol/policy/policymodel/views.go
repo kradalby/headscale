@@ -31,7 +31,14 @@ func CompareUnder(
 		rep.Parse = append(rep.Parse, "candidate: "+err.Error())
 	}
 
-	refF := filter.New(refM, refView.HasCap, refView.LocalNets, nil, nil, logger.Discard)
+	refF := filter.New(
+		refM,
+		refView.HasCap,
+		refView.LocalNets,
+		nil,
+		nil,
+		logger.Discard,
+	)
 	candF := filter.New(
 		candM,
 		candView.HasCap,

@@ -36,10 +36,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "gracerace-user")
 
-		c1 := servertest.NewClient(t, srv, "gracerace-node1",
-			servertest.WithUser(user))
-		servertest.NewClient(t, srv, "gracerace-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "gracerace-node1", servertest.WithUser(user))
+		servertest.NewClient(t, srv, "gracerace-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -55,10 +53,16 @@ func TestPollRace(t *testing.T) {
 		require.True(t, ok)
 
 		isOnline, known := nv.IsOnline().GetOk()
-		assert.True(t, known,
-			"server should know online status after reconnect")
-		assert.True(t, isOnline,
-			"server should show node as online after reconnect within grace period")
+		assert.True(
+			t,
+			known,
+			"server should know online status after reconnect",
+		)
+		assert.True(
+			t,
+			isOnline,
+			"server should show node as online after reconnect within grace period",
+		)
 	})
 
 	// Same test but wait a few seconds after reconnect. The old
@@ -69,10 +73,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "gracewait-user")
 
-		c1 := servertest.NewClient(t, srv, "gracewait-node1",
-			servertest.WithUser(user))
-		servertest.NewClient(t, srv, "gracewait-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "gracewait-node1", servertest.WithUser(user))
+		servertest.NewClient(t, srv, "gracewait-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -92,8 +94,11 @@ func TestPollRace(t *testing.T) {
 		require.True(t, ok)
 
 		isOnline, known := nv.IsOnline().GetOk()
-		assert.True(t, known,
-			"server should know online status 2s after reconnect")
+		assert.True(
+			t,
+			known,
+			"server should know online status 2s after reconnect",
+		)
 		assert.True(
 			t,
 			isOnline,
@@ -111,10 +116,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "gracelong-user")
 
-		c1 := servertest.NewClient(t, srv, "gracelong-node1",
-			servertest.WithUser(user))
-		servertest.NewClient(t, srv, "gracelong-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "gracelong-node1", servertest.WithUser(user))
+		servertest.NewClient(t, srv, "gracelong-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -134,8 +137,11 @@ func TestPollRace(t *testing.T) {
 		require.True(t, ok)
 
 		isOnline, known := nv.IsOnline().GetOk()
-		assert.True(t, known,
-			"server should know online status after grace period expires")
+		assert.True(
+			t,
+			known,
+			"server should know online status after grace period expires",
+		)
 		assert.True(
 			t,
 			isOnline,
@@ -151,10 +157,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "peeronl-user")
 
-		c1 := servertest.NewClient(t, srv, "peeronl-node1",
-			servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "peeronl-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "peeronl-node1", servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "peeronl-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -195,10 +199,8 @@ func TestPollRace(t *testing.T) {
 			hi := p.Hostinfo()
 			if hi.Valid() && hi.Hostname() == "peeronl-node1" {
 				isOnline, known := p.Online().GetOk()
-				assert.True(t, known,
-					"peer online status should be known")
-				assert.True(t, isOnline,
-					"peer should be online 3s after rapid reconnect")
+				assert.True(t, known, "peer online status should be known")
+				assert.True(t, isOnline, "peer should be online 3s after rapid reconnect")
 			}
 		}
 	})
@@ -212,10 +214,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "batchknow-user")
 
-		c1 := servertest.NewClient(t, srv, "batchknow-node1",
-			servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "batchknow-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "batchknow-node1", servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "batchknow-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -252,10 +252,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "histroff-user")
 
-		c1 := servertest.NewClient(t, srv, "histroff-node1",
-			servertest.WithUser(user))
-		c2 := servertest.NewClient(t, srv, "histroff-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "histroff-node1", servertest.WithUser(user))
+		c2 := servertest.NewClient(t, srv, "histroff-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 		c2.WaitForPeers(t, 1, 10*time.Second)
@@ -296,8 +294,11 @@ func TestPollRace(t *testing.T) {
 			}
 		}
 
-		assert.False(t, sawOffline,
-			"peer should never appear offline in update history during rapid reconnect")
+		assert.False(
+			t,
+			sawOffline,
+			"peer should never appear offline in update history during rapid reconnect",
+		)
 	})
 
 	// Multiple rapid reconnects should not cause the peer count
@@ -313,9 +314,12 @@ func TestPollRace(t *testing.T) {
 
 		clients := make([]*servertest.TestClient, n)
 		for i := range n {
-			clients[i] = servertest.NewClient(t, srv,
+			clients[i] = servertest.NewClient(
+				t,
+				srv,
 				fmt.Sprintf("peercount-%d", i),
-				servertest.WithUser(user))
+				servertest.WithUser(user),
+			)
 		}
 
 		for _, c := range clients {
@@ -345,10 +349,8 @@ func TestPollRace(t *testing.T) {
 		srv := servertest.NewServer(t)
 		user := srv.CreateUser(t, "rtrecon-user")
 
-		c1 := servertest.NewClient(t, srv, "rtrecon-node1",
-			servertest.WithUser(user))
-		servertest.NewClient(t, srv, "rtrecon-node2",
-			servertest.WithUser(user))
+		c1 := servertest.NewClient(t, srv, "rtrecon-node1", servertest.WithUser(user))
+		servertest.NewClient(t, srv, "rtrecon-node2", servertest.WithUser(user))
 
 		c1.WaitForPeers(t, 1, 10*time.Second)
 
@@ -359,8 +361,7 @@ func TestPollRace(t *testing.T) {
 
 		// While c1 is disconnected, approve a route for it.
 		route := netip.MustParsePrefix("10.55.0.0/24")
-		_, err := srv.State().SetApprovedRoutes(
-			nodeID1, []netip.Prefix{route})
+		_, err := srv.State().SetApprovedRoutes(nodeID1, []netip.Prefix{route})
 		require.NoError(t, err)
 
 		// Reconnect c1.
@@ -379,8 +380,12 @@ func TestPollRace(t *testing.T) {
 		require.True(t, ok)
 
 		routes := nv.ApprovedRoutes().AsSlice()
-		assert.Contains(t, routes, route,
-			"approved route should persist through reconnect")
+		assert.Contains(
+			t,
+			routes,
+			route,
+			"approved route should persist through reconnect",
+		)
 	})
 }
 

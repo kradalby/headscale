@@ -47,8 +47,10 @@ func requireExpiredVerdict(t *testing.T, entry *types.AuthRequest) {
 	case <-entry.WaitForAuth():
 		verdict := entry.Verdict()
 		require.False(t, verdict.Accept(), "evicted entry must not signal Accept")
-		require.ErrorIs(t,
-			verdict.Err, ErrRegistrationExpired,
+		require.ErrorIs(
+			t,
+			verdict.Err,
+			ErrRegistrationExpired,
 			"evicted entry must surface ErrRegistrationExpired, got: %v",
 			verdict.Err,
 		)
@@ -223,8 +225,11 @@ func TestAuthCacheAdmissionReservesSSHCapacity(t *testing.T) {
 	require.NoError(t, s.SetAuthCacheEntry(registrationID, types.NewAuthRequest()))
 
 	sshID := types.MustAuthID()
-	require.NoError(t, s.SetAuthCacheEntry(sshID, types.NewSSHCheckAuthRequest(1, 2)),
-		"registration capacity must not consume the SSH reservation")
+	require.NoError(
+		t,
+		s.SetAuthCacheEntry(sshID, types.NewSSHCheckAuthRequest(1, 2)),
+		"registration capacity must not consume the SSH reservation",
+	)
 	require.ErrorIs(
 		t,
 		s.SetAuthCacheEntry(types.MustAuthID(), types.NewAuthRequest()),

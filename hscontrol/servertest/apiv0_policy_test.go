@@ -96,7 +96,11 @@ func TestAPIv0Policy(t *testing.T) { //nolint:tparallel // the steps build on ea
 
 	got, err := c.GetPolicyWithResponse(ctx)
 	require.NoError(t, err)
-	require.Equal(t, resp.JSON200, got.JSON200)
+	require.Equal(
+		t,
+		resp.JSON200,
+		got.JSON200,
+	)
 	require.Equal(
 		t,
 		resp.HTTPResponse.Header.Get("ETag"),
@@ -292,7 +296,11 @@ func TestAPIv0Policy(t *testing.T) { //nolint:tparallel // the steps build on ea
 				dry.StatusCode(),
 				string(dry.Body),
 			)
-			require.Equal(t, "policy_invalid", string(dry.ApplicationproblemJSON422.Code))
+			require.Equal(
+				t,
+				"policy_invalid",
+				string(dry.ApplicationproblemJSON422.Code),
+			)
 
 			//nolint:forcetypeassert // checked by the diff below
 			details := answer(t, dry.Body)["details"].(map[string]any)

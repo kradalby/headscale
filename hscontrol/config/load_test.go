@@ -476,7 +476,10 @@ func TestConfigSearchDirs(t *testing.T) {
 	)
 
 	xdg := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(xdg, "headscale"), 0o700))
+	require.NoError(
+		t,
+		os.MkdirAll(filepath.Join(xdg, "headscale"), 0o700),
+	)
 	require.NoError(
 		t,
 		os.WriteFile(filepath.Join(xdg, "headscale", "config.yaml"), nil, 0o600),
@@ -1460,7 +1463,9 @@ func TestEnvEmptyLikeFile(t *testing.T) {
 
 			require.NoError(t, envErr)
 
-			diff := gocmp.Diff(fromFile.Config, fromEnv.Config,
+			diff := gocmp.Diff(
+				fromFile.Config,
+				fromEnv.Config,
 				cmpopts.IgnoreFields(types.Config{}, "ConfigDir"),
 				cmpopts.IgnoreUnexported(types.Config{}),
 				cmpopts.EquateComparable(netip.Prefix{}),
@@ -1578,10 +1583,22 @@ func TestNullTakesDefault(t *testing.T) {
 				)
 			},
 		},
-		{name: "enum", file: serverURL + "log:\n  level:\n"},
-		{name: "empty default", file: serverURL + "derp:\n  paths:\n"},
-		{name: "section", file: serverURL + "derp:\n"},
-		{name: "empty list", file: serverURL + "derp:\n  urls: []\n"},
+		{
+			name: "enum",
+			file: serverURL + "log:\n  level:\n",
+		},
+		{
+			name: "empty default",
+			file: serverURL + "derp:\n  paths:\n",
+		},
+		{
+			name: "section",
+			file: serverURL + "derp:\n",
+		},
+		{
+			name: "empty list",
+			file: serverURL + "derp:\n  urls: []\n",
+		},
 	}
 
 	for _, tt := range tests {
@@ -1662,11 +1679,16 @@ func TestPlainMap(t *testing.T) {
 	assert.Equal(t, "1h30m", node["expiry"])
 
 	derp, _ := plain["derp"].(map[string]any)
-	assert.Equal(t, []any{
-		"https://user:pass@derp.example/map",
-		"https://marker-only@derp.example/token",
-		"https://h/%zz",
-	}, derp["urls"], "written as is, not as its JSON")
+	assert.Equal(
+		t,
+		[]any{
+			"https://user:pass@derp.example/map",
+			"https://marker-only@derp.example/token",
+			"https://h/%zz",
+		},
+		derp["urls"],
+		"written as is, not as its JSON",
+	)
 
 	oidc, _ := plain["oidc"].(map[string]any)
 	assert.Equal(t, "https://client:marker-issuer@idp.example.com/realm", oidc["issuer"])
@@ -1724,8 +1746,16 @@ func TestPlainMap(t *testing.T) {
 		"list": []any{"<redacted>"},
 	}, challenge["provider"])
 	// The caller's config is left alone.
-	assert.Equal(t, 123456, cfg.DNSConfig.Challenge.ProviderSettings["api_token"])
-	assert.Equal(t, types.HTTPURL("https://user:pass@derp.example/map"), cfg.DERP.URLs[0])
+	assert.Equal(
+		t,
+		123456,
+		cfg.DNSConfig.Challenge.ProviderSettings["api_token"],
+	)
+	assert.Equal(
+		t,
+		types.HTTPURL("https://user:pass@derp.example/map"),
+		cfg.DERP.URLs[0],
+	)
 	assert.Equal(
 		t,
 		types.HTTPURL("https://client:marker-issuer@idp.example.com/realm"),
@@ -1931,7 +1961,11 @@ func TestReadConfig(t *testing.T) {
 					},
 				},
 				ExtraRecords: []tailcfg.DNSRecord{
-					{Name: "grafana.myvpn.example.com", Type: "A", Value: "100.64.0.3"},
+					{
+						Name:  "grafana.myvpn.example.com",
+						Type:  "A",
+						Value: "100.64.0.3",
+					},
 					{
 						Name:  "prometheus.myvpn.example.com",
 						Type:  "A",
@@ -1966,7 +2000,11 @@ func TestReadConfig(t *testing.T) {
 					"foo.bar.com":        {{Addr: "1.1.1.1"}},
 				},
 				ExtraRecords: []tailcfg.DNSRecord{
-					{Name: "grafana.myvpn.example.com", Type: "A", Value: "100.64.0.3"},
+					{
+						Name:  "grafana.myvpn.example.com",
+						Type:  "A",
+						Value: "100.64.0.3",
+					},
 					{
 						Name:  "prometheus.myvpn.example.com",
 						Type:  "A",
@@ -1999,7 +2037,11 @@ func TestReadConfig(t *testing.T) {
 					},
 				},
 				ExtraRecords: []tailcfg.DNSRecord{
-					{Name: "grafana.myvpn.example.com", Type: "A", Value: "100.64.0.3"},
+					{
+						Name:  "grafana.myvpn.example.com",
+						Type:  "A",
+						Value: "100.64.0.3",
+					},
 					{
 						Name:  "prometheus.myvpn.example.com",
 						Type:  "A",
@@ -2034,7 +2076,11 @@ func TestReadConfig(t *testing.T) {
 					"foo.bar.com":        {{Addr: "1.1.1.1"}},
 				},
 				ExtraRecords: []tailcfg.DNSRecord{
-					{Name: "grafana.myvpn.example.com", Type: "A", Value: "100.64.0.3"},
+					{
+						Name:  "grafana.myvpn.example.com",
+						Type:  "A",
+						Value: "100.64.0.3",
+					},
 					{
 						Name:  "prometheus.myvpn.example.com",
 						Type:  "A",
@@ -2418,15 +2464,44 @@ func TestTLSACMEListenAddrCollision(t *testing.T) {
 			"HTTP-01",
 			"would bind the same TCP socket",
 		},
-		{"canonical", "0.0.0.0:443", ":http", "example.com", "HTTP-01", ""},
-		{"no-hostname-skipped", "0.0.0.0:80", ":http", "", "HTTP-01", ""},
-		{"tls-alpn-01-skipped", "0.0.0.0:80", ":http", "example.com", "TLS-ALPN-01", ""},
-		{"different-numeric", ":8080", ":8081", "example.com", "HTTP-01", ""},
+		{
+			"canonical",
+			"0.0.0.0:443",
+			":http",
+			"example.com",
+			"HTTP-01",
+			"",
+		},
+		{
+			"no-hostname-skipped",
+			"0.0.0.0:80",
+			":http",
+			"",
+			"HTTP-01",
+			"",
+		},
+		{
+			"tls-alpn-01-skipped",
+			"0.0.0.0:80",
+			":http",
+			"example.com",
+			"TLS-ALPN-01",
+			"",
+		},
+		{
+			"different-numeric",
+			":8080",
+			":8081",
+			"example.com",
+			"HTTP-01",
+			"",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
-			cfg := fmt.Sprintf(`---
+			cfg := fmt.Sprintf(
+				`---
 server_url: https://example.com
 listen_addr: %q
 tls:
@@ -2443,9 +2518,17 @@ database:
 dns:
   magic_dns: false
   override_local_dns: false
-`, tt.listenAddr, tt.hostname, tt.challengeType, tt.acmeListen)
+`,
+				tt.listenAddr,
+				tt.hostname,
+				tt.challengeType,
+				tt.acmeListen,
+			)
 			require.NoError(t, os.WriteFile(
-				filepath.Join(tmpDir, "config.yaml"), []byte(cfg), 0o600))
+				filepath.Join(tmpDir, "config.yaml"),
+				[]byte(cfg),
+				0o600,
+			))
 
 			_, err := loadServer(tmpDir, false)
 			if tt.wantErr == "" {
@@ -2478,18 +2561,30 @@ dns:
   base_domain: example.com
 `
 	require.NoError(t, os.WriteFile(
-		filepath.Join(tmpDir, "config.yaml"), []byte(cfg), 0o600))
+		filepath.Join(tmpDir, "config.yaml"),
+		[]byte(cfg),
+		0o600,
+	))
 	_, err := loadServer(tmpDir, false)
 	require.Error(t, err)
 
 	got := types.ConfigErrors(err)
-	assert.GreaterOrEqual(t, len(got), 3,
+	assert.GreaterOrEqual(
+		t,
+		len(got),
+		3,
 		"expected sub-builder errors collected into one report; got %d: %v",
-		len(got), reasons(got))
+		len(got),
+		reasons(got),
+	)
 
 	// Sentinels stay reachable through ConfigError.Cause.
-	require.ErrorIs(t, err, types.ErrInvalidAllocationStrategy,
-		"wrapped ErrInvalidAllocationStrategy not in chain")
+	require.ErrorIs(
+		t,
+		err,
+		types.ErrInvalidAllocationStrategy,
+		"wrapped ErrInvalidAllocationStrategy not in chain",
+	)
 
 	// Each sub-builder failure surfaces its YAML key in the rendered output.
 	rendered := err.Error()
@@ -2498,8 +2593,7 @@ dns:
 		"prefixes.v6",
 		"prefixes.allocation",
 	} {
-		assert.Contains(t, rendered, want,
-			"expected rendered error to mention %q", want)
+		assert.Contains(t, rendered, want, "expected rendered error to mention %q", want)
 	}
 }
 
@@ -2949,31 +3043,66 @@ func TestUnixSocketPermission(t *testing.T) {
 		want    types.FileMode
 		wantErr bool
 	}{
-		{name: "unset-uses-default", want: 0o770},
-		{name: "null-uses-default", yaml: `unix_socket_permission: null`, want: 0o770},
+		{
+			name: "unset-uses-default",
+			want: 0o770,
+		},
+		{
+			name: "null-uses-default",
+			yaml: `unix_socket_permission: null`,
+			want: 0o770,
+		},
 		{
 			name: "quoted-leading-zero",
 			yaml: `unix_socket_permission: "0770"`,
 			want: 0o770,
 		},
-		{name: "quoted-plain", yaml: `unix_socket_permission: "770"`, want: 0o770},
-		{name: "quoted-0o-prefix", yaml: `unix_socket_permission: "0o770"`, want: 0o770},
+		{
+			name: "quoted-plain",
+			yaml: `unix_socket_permission: "770"`,
+			want: 0o770,
+		},
+		{
+			name: "quoted-0o-prefix",
+			yaml: `unix_socket_permission: "0o770"`,
+			want: 0o770,
+		},
 		{
 			name: "quoted-0o-prefix-owner-only",
 			yaml: `unix_socket_permission: "0o700"`,
 			want: 0o700,
 		},
-		{name: "quoted-zero", yaml: `unix_socket_permission: "0000"`, want: 0},
-		{name: "env", env: "0660", want: 0o660},
-		{name: "env-0o-prefix", env: "0o660", want: 0o660},
+		{
+			name: "quoted-zero",
+			yaml: `unix_socket_permission: "0000"`,
+			want: 0,
+		},
+		{
+			name: "env",
+			env:  "0660",
+			want: 0o660,
+		},
+		{
+			name: "env-0o-prefix",
+			env:  "0o660",
+			want: 0o660,
+		},
 		{
 			name: "env-overrides-file",
 			yaml: `unix_socket_permission: "0770"`,
 			env:  "0700",
 			want: 0o700,
 		},
-		{name: "env-invalid-is-error", env: "bogus", wantErr: true},
-		{name: "empty-is-error", yaml: `unix_socket_permission: ""`, wantErr: true},
+		{
+			name:    "env-invalid-is-error",
+			env:     "bogus",
+			wantErr: true,
+		},
+		{
+			name:    "empty-is-error",
+			yaml:    `unix_socket_permission: ""`,
+			wantErr: true,
+		},
 		{
 			name:    "symbolic-is-error",
 			yaml:    `unix_socket_permission: "rwxrwx---"`,
@@ -3005,7 +3134,11 @@ func TestUnixSocketPermission(t *testing.T) {
 			yaml:    `unix_socket_permission: 770`,
 			wantErr: true,
 		},
-		{name: "float-is-error", yaml: `unix_socket_permission: 770.0`, wantErr: true},
+		{
+			name:    "float-is-error",
+			yaml:    `unix_socket_permission: 770.0`,
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -3029,20 +3162,33 @@ dns:
   override_local_dns: false
 ` + tt.yaml + "\n"
 			require.NoError(t, os.WriteFile(
-				filepath.Join(tmpDir, "config.yaml"), []byte(cfg), 0o600))
+				filepath.Join(tmpDir, "config.yaml"),
+				[]byte(cfg),
+				0o600,
+			))
 
 			got, err := loadServer(tmpDir, false)
 			if tt.wantErr {
-				require.ErrorIs(t, err, util.ErrInvalidFileMode,
-					"invalid unix_socket_permission must not silently fall back")
+				require.ErrorIs(
+					t,
+					err,
+					util.ErrInvalidFileMode,
+					"invalid unix_socket_permission must not silently fall back",
+				)
 				assert.Contains(t, err.Error(), "unix_socket_permission")
 
 				return
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, got.UnixSocketPermission,
-				"got %#o, want %#o", got.UnixSocketPermission, tt.want)
+			assert.Equal(
+				t,
+				tt.want,
+				got.UnixSocketPermission,
+				"got %#o, want %#o",
+				got.UnixSocketPermission,
+				tt.want,
+			)
 		})
 	}
 }
@@ -3277,7 +3423,9 @@ func TestDNSChallengeConfig(t *testing.T) {
 			"reg",
 		) + "}",
 	)
-	wrongType := regsFile(`"file:/nonexistent/marker-path"`)
+	wrongType := regsFile(
+		`"file:/nonexistent/marker-path"`,
+	)
 	nestedMissing := regsFile(
 		"{" + reg(
 			"marker-name.ts.example.com",
@@ -4225,7 +4373,8 @@ dns:
 // as the CLI config does, for Marshal and embedders.
 func TestServerConfigCheckUpdates(t *testing.T) {
 	for _, want := range []bool{true, false} {
-		path := writeConfig(t, fmt.Sprintf(`server_url: https://headscale.example.com
+		path := writeConfig(t, fmt.Sprintf(
+			`server_url: https://headscale.example.com
 noise:
   private_key_path: noise_private.key
 prefixes:
@@ -4236,7 +4385,9 @@ dns:
   magic_dns: false
   override_local_dns: false
 check_updates: %t
-`, want))
+`,
+			want,
+		))
 		cfg, err := loadServer(path, true)
 		require.NoError(t, err)
 		assert.Equal(t, want, cfg.CheckUpdates)
@@ -4832,7 +4983,10 @@ func loadCompat(t *testing.T, file, envFile string, cli bool) compatRecord {
 				cfg.OIDC.ClientSecret,
 				cfg.OIDC.Issuer != "",
 			),
-			"cli.api_key": secret(cfg.CLI.APIKey, cfg.CLI.Address != ""),
+			"cli.api_key": secret(
+				cfg.CLI.APIKey,
+				cfg.CLI.Address != "",
+			),
 		}
 		maps.DeleteFunc(rec.Secrets, func(_, v string) bool { return v == "" })
 	}
@@ -4883,8 +5037,16 @@ func TestDERPServerPrivateKeyPath(t *testing.T) {
 		derpKey string // derp.server.private_key_path line, if any
 		wantErr string
 	}{
-		{"missing", "", "derp.server.private_key_path is required"},
-		{"distinct", "    private_key_path: derp_server_private.key\n", ""},
+		{
+			"missing",
+			"",
+			"derp.server.private_key_path is required",
+		},
+		{
+			"distinct",
+			"    private_key_path: derp_server_private.key\n",
+			"",
+		},
 		{
 			"same as noise",
 			"    private_key_path: noise_private.key\n",
@@ -4900,7 +5062,9 @@ func TestDERPServerPrivateKeyPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`---
+			require.NoError(t, os.WriteFile(
+				filepath.Join(dir, "config.yaml"),
+				[]byte(`---
 noise:
   private_key_path: noise_private.key
 server_url: http://127.0.0.1:8080
@@ -4916,7 +5080,9 @@ derp:
     enabled: true
     region_id: 999
     stun_listen_addr: "0.0.0.0:3478"
-`+tt.derpKey), 0o600))
+`+tt.derpKey),
+				0o600,
+			))
 
 			_, err := loadServer(dir, false)
 			if tt.wantErr == "" {
@@ -4943,7 +5109,9 @@ func TestPolicyMode(t *testing.T) {
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`---
+			require.NoError(t, os.WriteFile(
+				filepath.Join(dir, "config.yaml"),
+				[]byte(`---
 noise:
   private_key_path: noise_private.key
 server_url: http://127.0.0.1:8080
@@ -4955,7 +5123,9 @@ dns:
   magic_dns: false
   override_local_dns: false
 policy:
-  mode: `+tt.mode+"\n"), 0o600))
+  mode: `+tt.mode+"\n"),
+				0o600,
+			))
 
 			_, err := loadServer(dir, false)
 			if !tt.wantErr {
@@ -5009,7 +5179,9 @@ func loadCLI(path string) (*types.Config, error) {
 // the config file was found in, not the working directory.
 func TestConfigDirRelativePaths(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "config.yaml"),
+		[]byte(`
 server_url: https://headscale.example.com
 noise:
   private_key_path: ./noise.key
@@ -5022,21 +5194,35 @@ database:
 dns:
   magic_dns: false
   override_local_dns: false
-`), 0o600))
+`),
+		0o600,
+	))
 
 	t.Chdir(t.TempDir())
 
 	cfg, err := loadServer(dir, false)
 	require.NoError(t, err)
 
-	assert.Equal(t, "./noise.key", cfg.Noise.PrivateKeyPath)
+	assert.Equal(
+		t,
+		"./noise.key",
+		cfg.Noise.PrivateKeyPath,
+	)
 	assert.Equal(
 		t,
 		filepath.Join(dir, "noise.key"),
 		cfg.AbsPath(cfg.Noise.PrivateKeyPath),
 	)
-	assert.Equal(t, "./policy.hujson", cfg.Policy.Path)
-	assert.Equal(t, filepath.Join(dir, "policy.hujson"), cfg.AbsPath(cfg.Policy.Path))
+	assert.Equal(
+		t,
+		"./policy.hujson",
+		cfg.Policy.Path,
+	)
+	assert.Equal(
+		t,
+		filepath.Join(dir, "policy.hujson"),
+		cfg.AbsPath(cfg.Policy.Path),
+	)
 }
 
 // TestSQLiteMemoryPath: ":memory:" names SQLite's in-memory database, not a
@@ -5163,7 +5349,10 @@ tailsql:
 		file string
 		want []string // reasons, in order
 	}{
-		{name: "valid", file: valid},
+		{
+			name: "valid",
+			file: valid,
+		},
 		{
 			// What the NixOS module writes: an explicit empty default.
 			name: "empty extra records next to a path",
@@ -5176,7 +5365,10 @@ tailsql:
 				"dns.extra_records and dns.extra_records_path are mutually exclusive",
 			},
 		},
-		{name: "tailsql on sqlite", file: valid + "tailsql:\n  enabled: true\n"},
+		{
+			name: "tailsql on sqlite",
+			file: valid + "tailsql:\n  enabled: true\n",
+		},
 		{
 			name: "tailsql on postgres",
 			file: strings.Replace(
@@ -5206,7 +5398,10 @@ tailsql:
 			name: "embedded derp with both addresses",
 			file: valid + derpServer + "    ipv4: 198.51.100.1\n    ipv6: 2001:db8::1\n",
 		},
-		{name: "embedded derp left to DNS", file: valid + derpServer},
+		{
+			name: "embedded derp left to DNS",
+			file: valid + derpServer,
+		},
 		{
 			name: "rate limit with a negative count",
 			file: valid + "api:\n  rate_limit:\n    requests: -1\n",
@@ -5557,18 +5752,30 @@ func TestMapKeyCase(t *testing.T) {
 		ext, file string
 		env       []string
 	}{
-		"yaml": {ext: ".yaml", file: "oidc:\n  extra_params:\n    Login_Hint: a\n    login_hint: b\n" +
-			"dns:\n  nameservers:\n    split:\n      Corp.Example.COM: [10.0.0.1]\n" +
-			"  challenge:\n    provider:\n      Name: acmedns\n      Config:\n        Laptop.Example.com:\n          Password: x\n"},
-		"yaml dotted": {ext: ".yaml", file: "oidc.extra_params.Login_Hint: a\noidc.extra_params.login_hint: b\n" +
-			"dns.nameservers.split.Corp.Example.COM: [10.0.0.1]\n" +
-			"dns.challenge.provider: {Name: acmedns, Config: {Laptop.Example.com: {Password: x}}}\n"},
-		"json": {ext: ".json", file: `{"oidc": {"extra_params": {"Login_Hint": "a", "login_hint": "b"}},
+		"yaml": {
+			ext: ".yaml",
+			file: "oidc:\n  extra_params:\n    Login_Hint: a\n    login_hint: b\n" +
+				"dns:\n  nameservers:\n    split:\n      Corp.Example.COM: [10.0.0.1]\n" +
+				"  challenge:\n    provider:\n      Name: acmedns\n      Config:\n        Laptop.Example.com:\n          Password: x\n",
+		},
+		"yaml dotted": {
+			ext: ".yaml",
+			file: "oidc.extra_params.Login_Hint: a\noidc.extra_params.login_hint: b\n" +
+				"dns.nameservers.split.Corp.Example.COM: [10.0.0.1]\n" +
+				"dns.challenge.provider: {Name: acmedns, Config: {Laptop.Example.com: {Password: x}}}\n",
+		},
+		"json": {
+			ext: ".json",
+			file: `{"oidc": {"extra_params": {"Login_Hint": "a", "login_hint": "b"}},
 			"dns": {"nameservers": {"split": {"Corp.Example.COM": ["10.0.0.1"]}},
-			"challenge": {"provider": {"Name": "acmedns", "Config": {"Laptop.Example.com": {"Password": "x"}}}}}}`},
-		"yaml string objects": {ext: ".yaml", file: "oidc:\n  extra_params: '{\"Login_Hint\": \"a\", \"login_hint\": \"b\"}'\n" +
-			"dns:\n  nameservers:\n    split: '{\"Corp.Example.COM\": [\"10.0.0.1\"]}'\n" +
-			"  challenge:\n    provider: '{\"Name\": \"acmedns\", \"Config\": {\"Laptop.Example.com\": {\"Password\": \"x\"}}}'\n"},
+			"challenge": {"provider": {"Name": "acmedns", "Config": {"Laptop.Example.com": {"Password": "x"}}}}}}`,
+		},
+		"yaml string objects": {
+			ext: ".yaml",
+			file: "oidc:\n  extra_params: '{\"Login_Hint\": \"a\", \"login_hint\": \"b\"}'\n" +
+				"dns:\n  nameservers:\n    split: '{\"Corp.Example.COM\": [\"10.0.0.1\"]}'\n" +
+				"  challenge:\n    provider: '{\"Name\": \"acmedns\", \"Config\": {\"Laptop.Example.com\": {\"Password\": \"x\"}}}'\n",
+		},
 		"env": {env: []string{
 			`HEADSCALE_OIDC_EXTRA_PARAMS={"Login_Hint":"a","login_hint":"b"}`,
 			`HEADSCALE_DNS_NAMESERVERS_SPLIT={"Corp.Example.COM":["10.0.0.1"]}`,
@@ -5596,12 +5803,16 @@ func TestMapKeyCase(t *testing.T) {
 				map[string][]string{"corp.example.com": {"10.0.0.1"}},
 				cfg.DNSConfig.Nameservers.Split,
 			)
-			assert.Equal(t, map[string]any{
-				"name": "acmedns",
-				"config": map[string]any{
-					"laptop.example.com": map[string]any{"password": "x"},
+			assert.Equal(
+				t,
+				map[string]any{
+					"name": "acmedns",
+					"config": map[string]any{
+						"laptop.example.com": map[string]any{"password": "x"},
+					},
 				},
-			}, cfg.DNSConfig.Challenge.ProviderSettings)
+				cfg.DNSConfig.Challenge.ProviderSettings,
+			)
 
 			for _, ext := range fileFormats {
 				got, err := roundTrip(t, cfg, ext)
@@ -5716,7 +5927,11 @@ func TestTextFieldTakesOneValue(t *testing.T) {
 		[]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 		l.Config.TrustedProxies,
 	)
-	require.Equal(t, Default().Prefixes.V4, l.Config.Prefixes.V4)
+	require.Equal(
+		t,
+		Default().Prefixes.V4,
+		l.Config.Prefixes.V4,
+	)
 }
 
 // TestRemovedTuningKeys rejects obsolete file settings and preserves the

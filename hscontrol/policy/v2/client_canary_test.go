@@ -445,15 +445,29 @@ func TestCanaryLocalNetsFromAnnouncedRoutes(t *testing.T) {
 		connector  bool
 		services   bool
 	}{
-		{name: "own-addresses"},
-		{name: "subnet-route", advertised: []string{"10.0.0.0/24", "fd00:10::/64"}},
+		{
+			name: "own-addresses",
+		},
+		{
+			name:       "subnet-route",
+			advertised: []string{"10.0.0.0/24", "fd00:10::/64"},
+		},
 		{
 			name:     "approved-not-advertised",
 			approved: []string{"10.0.0.0/24", "fd00:10::/64"},
 		},
-		{name: "exit-routes", advertised: []string{"0.0.0.0/0", "::/0"}},
-		{name: "app-connector", connector: true},
-		{name: "service-ips", services: true},
+		{
+			name:       "exit-routes",
+			advertised: []string{"0.0.0.0/0", "::/0"},
+		},
+		{
+			name:      "app-connector",
+			connector: true,
+		},
+		{
+			name:     "service-ips",
+			services: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -519,17 +533,29 @@ func TestCanaryLocalNetsFromAnnouncedRoutes(t *testing.T) {
 				netip.MustParseAddr(
 					"100.64.0.10",
 				),
-				netip.MustParseAddr("fd7a:115c:a1e0::a"),
+				netip.MustParseAddr(
+					"fd7a:115c:a1e0::a",
+				),
 				netip.IPv4Unspecified(),
 				netip.IPv6Unspecified(),
-				netip.MustParseAddr("8.8.8.8"),
-				netip.MustParseAddr("2001:4860::8888"),
-				netip.MustParseAddr("10.0.0.9"),
-				netip.MustParseAddr("fd00:10::9"),
+				netip.MustParseAddr(
+					"8.8.8.8",
+				),
+				netip.MustParseAddr(
+					"2001:4860::8888",
+				),
+				netip.MustParseAddr(
+					"10.0.0.9",
+				),
+				netip.MustParseAddr(
+					"fd00:10::9",
+				),
 				netip.MustParseAddr(
 					"100.64.0.11",
 				),
-				netip.MustParseAddr("fd7a:115c:a1e0::b"),
+				netip.MustParseAddr(
+					"fd7a:115c:a1e0::b",
+				),
 			})
 			for _, p := range local.Prefixes() {
 				points = append(points, policymodel.PrefixEdges(p)...)

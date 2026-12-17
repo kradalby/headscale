@@ -125,14 +125,19 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 	router.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}}
 	router.ApprovedRoutes = []netip.Prefix{route}
 
-	w, err := newWorld(types.Nodes{
-		worldNode(1, alice, "100.64.0.1"),
-		worldNode(2, alice, "100.64.0.2"),
-		worldNode(3, bob, "100.64.0.3"),
-		tagged(worldNode(4, alice, "100.64.0.4"), "tag:web"),
-		tagged(worldNode(5, alice, "100.64.0.5"), "tag:web"),
-		router,
-	}, users, []byte(sidesCostPolicy), types.DNSView{})
+	w, err := newWorld(
+		types.Nodes{
+			worldNode(1, alice, "100.64.0.1"),
+			worldNode(2, alice, "100.64.0.2"),
+			worldNode(3, bob, "100.64.0.3"),
+			tagged(worldNode(4, alice, "100.64.0.4"), "tag:web"),
+			tagged(worldNode(5, alice, "100.64.0.5"), "tag:web"),
+			router,
+		},
+		users,
+		[]byte(sidesCostPolicy),
+		types.DNSView{},
+	)
 	require.NoError(t, err)
 
 	requirePeers := func(s *Snapshot, want map[types.NodeID][]types.NodeID) {
@@ -166,18 +171,28 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 		want  moves
 		peers map[types.NodeID][]types.NodeID
 	}{
-		{"endpoint", func() {
-			w.UpdateNode(
-				1,
-				func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
-			)
-		}, moves{kept: []types.NodeID{1, 2, 3, 4, 5, 6}}, nil},
-		{"hostinfo", func() {
-			w.UpdateNode(
-				4,
-				func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{OS: "linux"} },
-			)
-		}, moves{kept: []types.NodeID{1, 2, 3, 4, 5, 6}}, nil},
+		{
+			"endpoint",
+			func() {
+				w.UpdateNode(
+					1,
+					func(n *types.Node) { n.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")} },
+				)
+			},
+			moves{kept: []types.NodeID{1, 2, 3, 4, 5, 6}},
+			nil,
+		},
+		{
+			"hostinfo",
+			func() {
+				w.UpdateNode(
+					4,
+					func(n *types.Node) { n.Hostinfo = &tailcfg.Hostinfo{OS: "linux"} },
+				)
+			},
+			moves{kept: []types.NodeID{1, 2, 3, 4, 5, 6}},
+			nil,
+		},
 		{
 			"health",
 			func() { w.UpdateNode(6, func(n *types.Node) { n.Unhealthy = true }) },
@@ -204,7 +219,8 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 			},
 		},
 		{
-			"leave", func() { w.DeleteNode(7) },
+			"leave",
+			func() { w.DeleteNode(7) },
 			moves{sides: true, peers: true, views: 2, kept: []types.NodeID{3, 6}},
 			map[types.NodeID][]types.NodeID{1: {2, 4, 5}, 4: {1, 2, 5}},
 		},
@@ -212,7 +228,8 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 		// alice's class gains a web server. The ACLs' destinations gain bob,
 		// which steering asks the roles about: the plan stays.
 		{
-			"tag", func() {
+			"tag",
+			func() {
 				w.UpdateNode(
 					3,
 					func(n *types.Node) { n.Tags, n.UserID, n.User = []string{"tag:web"}, nil, nil },
@@ -241,7 +258,10 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 				viaBuilt: true,
 				kept:     []types.NodeID{1, 2, 4, 5},
 			},
-			map[types.NodeID][]types.NodeID{3: nil, 6: nil},
+			map[types.NodeID][]types.NodeID{
+				3: nil,
+				6: nil,
+			},
 		},
 		{
 			"approve",
@@ -255,31 +275,59 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 				viaBuilt: true,
 				kept:     []types.NodeID{1, 2, 4, 5},
 			},
-			map[types.NodeID][]types.NodeID{3: {6}, 6: {3}},
+			map[types.NodeID][]types.NodeID{
+				3: {6},
+				6: {3},
+			},
 		},
 		// The same selectors: every side set again, every view equal and
 		// kept.
-		{"port edit", func() {
-			_, err := w.SetPolicy(
-				[]byte(replaceOnce(sidesCostPolicy, "tag:web:443", "tag:web:8443")),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, moves{sides: true, peers: true, via: true, computed: 6, views: 4, viaBuilt: true, kept: []types.NodeID{1, 2, 3, 4, 5, 6}}, nil},
+		{
+			"port edit",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(replaceOnce(sidesCostPolicy, "tag:web:443", "tag:web:8443")),
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			moves{
+				sides:    true,
+				peers:    true,
+				via:      true,
+				computed: 6,
+				views:    4,
+				viaBuilt: true,
+				kept:     []types.NodeID{1, 2, 3, 4, 5, 6},
+			},
+			nil,
+		},
 		// A new selector re-identifies every side set: everything again.
-		{"new selector", func() {
-			_, err := w.SetPolicy(
-				[]byte(
-					replaceOnce(
-						sidesCostPolicy,
-						`"tag:web:80"]`,
-						`"tag:web:80", "100.64.0.99:22"]`,
+		{
+			"new selector",
+			func() {
+				_, err := w.SetPolicy(
+					[]byte(
+						replaceOnce(
+							sidesCostPolicy,
+							`"tag:web:80"]`,
+							`"tag:web:80", "100.64.0.99:22"]`,
+						),
 					),
-				),
-				noCheck,
-			)
-			require.NoError(t, err)
-		}, moves{sides: true, peers: true, via: true, computed: 6, views: 4, viaBuilt: true}, nil},
+					noCheck,
+				)
+				require.NoError(t, err)
+			},
+			moves{
+				sides:    true,
+				peers:    true,
+				via:      true,
+				computed: 6,
+				views:    4,
+				viaBuilt: true,
+			},
+			nil,
+		},
 	}
 
 	for _, step := range steps {
@@ -308,7 +356,12 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 
 			wasViews, _ := before.peers().ViewsComputed()
 			isViews, _ := after.peers().ViewsComputed()
-			assert.Equal(t, step.want.views, isViews-wasViews, "class views computed")
+			assert.Equal(
+				t,
+				step.want.views,
+				isViews-wasViews,
+				"class views computed",
+			)
 			assert.Equal(
 				t,
 				step.want.viaBuilt,
@@ -862,7 +915,15 @@ func TestWorldSidesShapes(t *testing.T) {
 			policy: `{"tagOwners": {"tag:r": []}, "grants": [
 				{"src": ["alice@", "carol@"], "dst": ["10.0.0.0/24"], "ip": ["*"], "via": ["tag:r"]}]}`,
 			nodes: types.Nodes{
-				shapeNode(1, alice, "100.64.0.1", "", nil, nil, nil),
+				shapeNode(
+					1,
+					alice,
+					"100.64.0.1",
+					"",
+					nil,
+					nil,
+					nil,
+				),
 				shapeNode(
 					5,
 					nil,
@@ -872,8 +933,24 @@ func TestWorldSidesShapes(t *testing.T) {
 					[]string{"10.0.0.0/24"},
 					nil,
 				),
-				shapeNode(6, bob, "100.64.0.6", "", nil, nil, nil),
-				shapeNode(8, carol, "100.64.0.8", "", nil, nil, nil),
+				shapeNode(
+					6,
+					bob,
+					"100.64.0.6",
+					"",
+					nil,
+					nil,
+					nil,
+				),
+				shapeNode(
+					8,
+					carol,
+					"100.64.0.8",
+					"",
+					nil,
+					nil,
+					nil,
+				),
 			},
 			write: func(e *nodeEdit) { e.Set(6, shapeNode(6, bob, "100.64.0.6", "", nil, []string{"100.64.0.8/30"}, nil)) },
 		},

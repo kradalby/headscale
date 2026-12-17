@@ -212,8 +212,13 @@ func TestOIDCExpireNodesBasedOnTokenExpiry(t *testing.T) {
 		shortAccessTTL + loginTimeSpread + safetyBuffer,
 	)
 
-	t.Logf("Waiting %v for OIDC tokens to expire (TTL: %v, spread: %v, buffer: %v)",
-		totalWaitTime, shortAccessTTL, loginTimeSpread, safetyBuffer)
+	t.Logf(
+		"Waiting %v for OIDC tokens to expire (TTL: %v, spread: %v, buffer: %v)",
+		totalWaitTime,
+		shortAccessTTL,
+		loginTimeSpread,
+		safetyBuffer,
+	)
 
 	// [assert.EventuallyWithT] retries the test function until it passes or times out.
 	// IMPORTANT: Use 'ct' ([assert.CollectT]) for all assertions inside the function, not 't'.
@@ -247,9 +252,14 @@ func TestOIDCExpireNodesBasedOnTokenExpiry(t *testing.T) {
 		}
 
 		// All clients must be in NeedsLogin state
-		assert.Equal(ct, len(allClients), expiredCount,
+		assert.Equal(
+			ct,
+			len(allClients),
+			expiredCount,
 			"expected all %d clients to be in NeedsLogin state, but only %d are",
-			len(allClients), expiredCount)
+			len(allClients),
+			expiredCount,
+		)
 
 		// Only check detailed logout state if all clients are expired
 		if expiredCount == len(allClients) {
@@ -1013,6 +1023,7 @@ func TestOIDCReloginSameNodeNewUser(t *testing.T) {
 				"Not enough nodes yet during final validation, got %d, want at least 2",
 				len(listNodesAfterLoggingBackIn),
 			)
+
 			return
 		}
 
@@ -1886,12 +1897,20 @@ func TestOIDCExpiryAfterRestart(t *testing.T) {
 			)
 
 			// Expiry should be exactly the same as before restart
-			assert.Equal(ct, initialExpiry, expiryTime,
+			assert.Equal(
+				ct,
+				initialExpiry,
+				expiryTime,
 				"Expiry should be exactly the same after restart, got %v, expected %v",
-				expiryTime, initialExpiry)
+				expiryTime,
+				initialExpiry,
+			)
 
-			t.Logf("SUCCESS: Expiry preserved after restart: %v (expires in %v)",
-				expiryTime, time.Until(expiryTime))
+			t.Logf(
+				"SUCCESS: Expiry preserved after restart: %v (expires in %v)",
+				expiryTime,
+				time.Until(expiryTime),
+			)
 		}
 	}, integrationutil.StatusReadyTimeout, 1*time.Second, "validating expiry preservation after restart")
 }
@@ -1969,8 +1988,14 @@ func TestOIDCACLPolicyOnJoin(t *testing.T) {
 								prefixp("100.64.0.0/10"),
 								tailcfg.PortRangeAny,
 							),
-							aliasWithPorts(prefixp("10.33.0.0/24"), tailcfg.PortRangeAny),
-							aliasWithPorts(prefixp("10.44.0.0/24"), tailcfg.PortRangeAny),
+							aliasWithPorts(
+								prefixp("10.33.0.0/24"),
+								tailcfg.PortRangeAny,
+							),
+							aliasWithPorts(
+								prefixp("10.44.0.0/24"),
+								tailcfg.PortRangeAny,
+							),
 						},
 					},
 				},
@@ -2387,8 +2412,13 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				"Node should have 1 available route, got %v",
 				initialNode.AdvertisedRoutes,
 			)
-			assert.Lenf(c, initialNode.EnabledRoutes, 1,
-				"Node should have 1 approved route, got %v", initialNode.EnabledRoutes)
+			assert.Lenf(
+				c,
+				initialNode.EnabledRoutes,
+				1,
+				"Node should have 1 approved route, got %v",
+				initialNode.EnabledRoutes,
+			)
 			assert.Lenf(
 				c,
 				initialNode.ServingRoutes,
@@ -2396,8 +2426,13 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				"Node should have 1 serving (subnet) route, got %v - THIS IS THE BUG if empty",
 				initialNode.ServingRoutes,
 			)
-			assert.Contains(c, initialNode.ServingRoutes, advertiseRoute,
-				"Subnet routes should contain %s", advertiseRoute)
+			assert.Contains(
+				c,
+				initialNode.ServingRoutes,
+				advertiseRoute,
+				"Subnet routes should contain %s",
+				advertiseRoute,
+			)
 		}
 	}, integrationutil.StatusReadyTimeout, integrationutil.SlowPoll, "initial route should be serving")
 
@@ -2485,8 +2520,12 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 
 			if len(nodes) == 1 {
 				node := nodes[0]
-				t.Logf("After relogin - Available: %v, Approved: %v, Serving: %v",
-					node.AdvertisedRoutes, node.EnabledRoutes, node.ServingRoutes)
+				t.Logf(
+					"After relogin - Available: %v, Approved: %v, Serving: %v",
+					node.AdvertisedRoutes,
+					node.EnabledRoutes,
+					node.ServingRoutes,
+				)
 
 				// This is where issue #2896 manifests:
 				// - Available shows the route (from [tailcfg.Hostinfo.RoutableIPs])
@@ -2522,8 +2561,12 @@ func TestOIDCReloginSameUserRoutesPreserved(t *testing.T) {
 				)
 
 				// Also verify node ID was preserved (same node, not new registration)
-				assert.Equal(c, initialNodeID, node.Id,
-					"Node ID should be preserved after same-user relogin")
+				assert.Equal(
+					c,
+					initialNodeID,
+					node.Id,
+					"Node ID should be preserved after same-user relogin",
+				)
 			}
 		},
 		integrationutil.StatusReadyTimeout,

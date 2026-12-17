@@ -247,10 +247,12 @@ func stackedRouter(w *World, who int) {
 	)
 
 	all := Sel{Kind: SelAll}
-	w.Policy.ACLs = append(w.Policy.ACLs,
+	w.Policy.ACLs = append(
+		w.Policy.ACLs,
 		Rule{Src: []Sel{all}, Dst: []Dest{{Sel: Sel{Kind: SelSelf}}}},
 		Rule{Src: []Sel{all}, Dst: []Dest{{Sel: Sel{Kind: SelPrefix, I: publicPrefix6}}}},
-		Rule{Src: []Sel{{Kind: SelMember}}, Dst: []Dest{{Sel: Sel{Kind: SelInternet}}}})
+		Rule{Src: []Sel{{Kind: SelMember}}, Dst: []Dest{{Sel: Sel{Kind: SelInternet}}}},
+	)
 }
 
 // approverScripts: one scenario in so many ends with [approverScript].
@@ -391,8 +393,13 @@ func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
 			},
 			Reads: all,
 		},
-		{Edits: []Edit{Announce{ID: n.ID, Routes: []int{route}}}},
-		{Edits: []Edit{Retag{n.ID, []int{tag}, 0}}, Reads: all},
+		{
+			Edits: []Edit{Announce{ID: n.ID, Routes: []int{route}}},
+		},
+		{
+			Edits: []Edit{Retag{n.ID, []int{tag}, 0}},
+			Reads: all,
+		},
 	}
 }
 

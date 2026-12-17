@@ -49,10 +49,16 @@ func TestRapidOverlapsPrefixesMatchesIPSet(t *testing.T) {
 		require.Equal(rt, wantDst, m.DestsOverlapsPrefixes(prefixes...))
 
 		for _, prefix := range prefixes {
-			require.Equal(rt, m.srcs.OverlapsPrefix(prefix),
-				m.SrcsOverlapsPrefixes(prefix))
-			require.Equal(rt, m.dests.OverlapsPrefix(prefix),
-				m.DestsOverlapsPrefixes(prefix))
+			require.Equal(
+				rt,
+				m.srcs.OverlapsPrefix(prefix),
+				m.SrcsOverlapsPrefixes(prefix),
+			)
+			require.Equal(
+				rt,
+				m.dests.OverlapsPrefix(prefix),
+				m.DestsOverlapsPrefixes(prefix),
+			)
 		}
 	})
 }
@@ -184,10 +190,20 @@ func TestMatchFromStrings(t *testing.T) {
 			t.Parallel()
 
 			m := MatchFromStrings(tt.srcs, tt.dsts)
-			assert.Equal(t, tt.srcIn, m.SrcsContainsIPs(tt.wantSrc),
-				"SrcsContainsIPs(%s)", tt.wantSrc)
-			assert.Equal(t, tt.dstIn, m.DestsContainsIP(tt.wantDst),
-				"DestsContainsIP(%s)", tt.wantDst)
+			assert.Equal(
+				t,
+				tt.srcIn,
+				m.SrcsContainsIPs(tt.wantSrc),
+				"SrcsContainsIPs(%s)",
+				tt.wantSrc,
+			)
+			assert.Equal(
+				t,
+				tt.dstIn,
+				m.DestsContainsIP(tt.wantDst),
+				"DestsContainsIP(%s)",
+				tt.wantDst,
+			)
 		})
 	}
 }
@@ -333,10 +349,20 @@ func TestMatchFromFilterRule(t *testing.T) {
 			t.Parallel()
 
 			m := MatchFromFilterRule(tt.rule)
-			assert.Equal(t, tt.srcMatch, m.SrcsContainsIPs(tt.checkSrc),
-				"SrcsContainsIPs(%s)", tt.checkSrc)
-			assert.Equal(t, tt.dstMatch, m.DestsContainsIP(tt.checkDst),
-				"DestsContainsIP(%s)", tt.checkDst)
+			assert.Equal(
+				t,
+				tt.srcMatch,
+				m.SrcsContainsIPs(tt.checkSrc),
+				"SrcsContainsIPs(%s)",
+				tt.checkSrc,
+			)
+			assert.Equal(
+				t,
+				tt.dstMatch,
+				m.DestsContainsIP(tt.checkDst),
+				"DestsContainsIP(%s)",
+				tt.checkDst,
+			)
 		})
 	}
 }
@@ -570,8 +596,7 @@ func TestDestsIsTheInternet(t *testing.T) {
 
 			m := MatchFromStrings(nil, tt.dsts)
 			got := m.DestsIsTheInternet()
-			assert.Equal(t, tt.want, got,
-				"DestsIsTheInternet() for dsts=%v", tt.dsts)
+			assert.Equal(t, tt.want, got, "DestsIsTheInternet() for dsts=%v", tt.dsts)
 		})
 	}
 }
@@ -641,14 +666,26 @@ func TestMatchFromStrings_MalformedFailsOpen(t *testing.T) {
 		[]string{"also-bogus", "192.168.1.0/24"},
 	)
 
-	assert.True(t, m.SrcsContainsIPs(netip.MustParseAddr("10.1.2.3")),
-		"valid src entry must still match")
-	assert.False(t, m.SrcsContainsIPs(netip.MustParseAddr("1.1.1.1")),
-		"malformed src entry must not widen the set")
-	assert.True(t, m.DestsContainsIP(netip.MustParseAddr("192.168.1.10")),
-		"valid dst entry must still match")
-	assert.False(t, m.DestsContainsIP(netip.MustParseAddr("8.8.8.8")),
-		"malformed dst entry must not widen the set")
+	assert.True(
+		t,
+		m.SrcsContainsIPs(netip.MustParseAddr("10.1.2.3")),
+		"valid src entry must still match",
+	)
+	assert.False(
+		t,
+		m.SrcsContainsIPs(netip.MustParseAddr("1.1.1.1")),
+		"malformed src entry must not widen the set",
+	)
+	assert.True(
+		t,
+		m.DestsContainsIP(netip.MustParseAddr("192.168.1.10")),
+		"valid dst entry must still match",
+	)
+	assert.False(
+		t,
+		m.DestsContainsIP(netip.MustParseAddr("8.8.8.8")),
+		"malformed dst entry must not widen the set",
+	)
 }
 
 // TestKey catches identity collisions and loss of canonical reuse across rule rewrites.

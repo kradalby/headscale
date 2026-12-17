@@ -100,9 +100,18 @@ func (h *Headscale) createRouter(
 	r.Post("/verify", h.VerifyHandler)
 
 	if h.cfg.DERP.Server.Enabled {
-		r.HandleFunc("/derp", h.DERPServer.DERPHandler)
-		r.HandleFunc("/derp/probe", derpServer.DERPProbeHandler)
-		r.HandleFunc("/derp/latency-check", derpServer.DERPProbeHandler)
+		r.HandleFunc(
+			"/derp",
+			h.DERPServer.DERPHandler,
+		)
+		r.HandleFunc(
+			"/derp/probe",
+			derpServer.DERPProbeHandler,
+		)
+		r.HandleFunc(
+			"/derp/latency-check",
+			derpServer.DERPProbeHandler,
+		)
 		r.HandleFunc(
 			"/bootstrap-dns",
 			derpServer.DERPBootstrapDNSHandler(h.state.DERPMap),

@@ -199,7 +199,11 @@ func nullList(v reflect.Value, at string) string {
 }
 
 func TestNullListCheck(t *testing.T) {
-	require.Equal(t, "body.Errors", nullList(reflect.ValueOf(&Problem{}), "body"))
+	require.Equal(
+		t,
+		"body.Errors",
+		nullList(reflect.ValueOf(&Problem{}), "body"),
+	)
 	require.Equal(
 		t,
 		"body.Details.reasons",
@@ -307,7 +311,12 @@ func TestHandler(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			require.Equal(t, http.StatusOK, rec.Code, accept)
+			require.Equal(
+				t,
+				http.StatusOK,
+				rec.Code,
+				accept,
+			)
 			require.Equal(
 				t,
 				"application/json",

@@ -402,7 +402,9 @@ func (h *Headscale) waitForFollowup(
 				// tailscaled keeps one follow-up in flight, so only a request
 				// it already abandoned is displaced.
 				return nil, NewHTTPError(
-					http.StatusConflict, "superseded by a newer followup request", nil,
+					http.StatusConflict,
+					"superseded by a newer followup request",
+					nil,
 				)
 			case <-reg.WaitForAuth():
 			}

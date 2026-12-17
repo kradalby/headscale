@@ -36,9 +36,7 @@ func (pol *Policy) compileOtherDestsReference(
 
 	// DstPorts rules from InternetProtocols.
 	for _, ipp := range grant.InternetProtocols {
-		destPorts := pol.destinationsToNetPortRange(
-			users, nodes, otherDests, ipp.Ports,
-		)
+		destPorts := pol.destinationsToNetPortRange(users, nodes, otherDests, ipp.Ports)
 
 		if len(destPorts) > 0 && len(srcIPStrings) > 0 {
 			rules = append(rules, tailcfg.FilterRule{
@@ -94,9 +92,7 @@ func (pol *Policy) compileOtherDestsReference(
 		if len(capGrants) > 0 {
 			srcPrefixes := make([]netip.Prefix, 0, len(resolvedSrcs)*2)
 			for _, ips := range resolvedSrcs {
-				srcPrefixes = append(
-					srcPrefixes, ips.Prefixes()...,
-				)
+				srcPrefixes = append(srcPrefixes, ips.Prefixes()...)
 			}
 
 			rules = append(rules, tailcfg.FilterRule{
@@ -114,9 +110,7 @@ func (pol *Policy) compileOtherDestsReference(
 
 			rules = append(
 				rules,
-				companionCapGrantRules(
-					dstIPStrings, srcPrefixes, grant.App,
-				)...,
+				companionCapGrantRules(dstIPStrings, srcPrefixes, grant.App)...,
 			)
 		}
 	}
@@ -224,9 +218,12 @@ func assertCompileOtherDestsReference(
 	srcs, err := resolveSources(pol, grant.Sources, users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	srcStrings := buildSrcIPStrings(srcs,
-		sourcesHaveWildcard(grant.Sources), sourcesHaveDangerAll(grant.Sources),
-		nodes.ViewSlice())
+	srcStrings := buildSrcIPStrings(
+		srcs,
+		sourcesHaveWildcard(grant.Sources),
+		sourcesHaveDangerAll(grant.Sources),
+		nodes.ViewSlice(),
+	)
 	if grant.Sources != nil && len(grant.Sources) == 0 {
 		srcStrings = []string{}
 	}
@@ -246,11 +243,23 @@ func assertCompileOtherDestsReference(
 	var wantLog, gotLog bytes.Buffer
 
 	log.Logger = zerolog.New(&wantLog)
-	want := pol.compileOtherDestsReference(users, nodes.ViewSlice(), grant,
-		grant.Destinations, srcs, srcStrings)
+	want := pol.compileOtherDestsReference(
+		users,
+		nodes.ViewSlice(),
+		grant,
+		grant.Destinations,
+		srcs,
+		srcStrings,
+	)
 	log.Logger = zerolog.New(&gotLog)
-	got := pol.compileOtherDests(users, nodes.ViewSlice(), grant,
-		grant.Destinations, srcs, srcStrings)
+	got := pol.compileOtherDests(
+		users,
+		nodes.ViewSlice(),
+		grant,
+		grant.Destinations,
+		srcs,
+		srcStrings,
+	)
 
 	require.Equal(t, want, got, "ordered rules, duplicates, and nil/empty must match")
 	require.Equal(t, wantLog.String(), gotLog.String(), "resolution logs must match")
@@ -430,7 +439,10 @@ func TestCompileOtherDestsRandomizedReference(t *testing.T) {
 			}
 
 			if rng.IntN(3) == 0 {
-				users = append(users, types.User{ID: 100, Name: users[0].Name})
+				users = append(
+					users,
+					types.User{ID: 100, Name: users[0].Name},
+				)
 				grant.Destinations = append(
 					grant.Destinations,
 					gp("group:all"),
@@ -469,13 +481,29 @@ func TestCompileOtherDestsResolvesOnce(t *testing.T) {
 	dst := &countedDestination{Alias: gp("group:all")}
 	grant.Destinations = Aliases{dst}
 
-	want := pol.compileOtherDestsReference(users, nodes.ViewSlice(), grant,
-		grant.Destinations, srcs, srcStrings)
+	want := pol.compileOtherDestsReference(
+		users,
+		nodes.ViewSlice(),
+		grant,
+		grant.Destinations,
+		srcs,
+		srcStrings,
+	)
 	require.Equal(t, len(grant.InternetProtocols)+1, dst.calls)
 	dst.calls = 0
-	got := pol.compileOtherDests(users, nodes.ViewSlice(), grant,
-		grant.Destinations, srcs, srcStrings)
-	require.Equal(t, want, got)
+	got := pol.compileOtherDests(
+		users,
+		nodes.ViewSlice(),
+		grant,
+		grant.Destinations,
+		srcs,
+		srcStrings,
+	)
+	require.Equal(
+		t,
+		want,
+		got,
+	)
 	require.Equal(
 		t,
 		1,
@@ -531,14 +559,26 @@ func BenchmarkCompileOtherDests(b *testing.B) {
 				false,
 				nodes.ViewSlice(),
 			)
-			want := pol.compileOtherDestsReference(users, nodes.ViewSlice(), grant,
-				grant.Destinations, srcs, srcStrings)
+			want := pol.compileOtherDestsReference(
+				users,
+				nodes.ViewSlice(),
+				grant,
+				grant.Destinations,
+				srcs,
+				srcStrings,
+			)
 			require.NotEmpty(b, want)
 			require.Equal(
 				b,
 				want,
-				pol.compileOtherDests(users, nodes.ViewSlice(), grant,
-					grant.Destinations, srcs, srcStrings),
+				pol.compileOtherDests(
+					users,
+					nodes.ViewSlice(),
+					grant,
+					grant.Destinations,
+					srcs,
+					srcStrings,
+				),
 			)
 
 			for _, impl := range []struct {
@@ -606,13 +646,17 @@ func TestCompileGrantsDoesNotWriteIntoPolicy(t *testing.T) {
 }
 
 func TestMixedViaGrantKeepsAppFilterOrder(t *testing.T) {
-	pm, err := NewPolicyManager([]byte(`{
+	pm, err := NewPolicyManager(
+		[]byte(`{
 		"tagOwners":{"tag:via":[]},
 		"grants":[
 			{"src":["*"],"dst":["10.0.0.0/24"],"ip":["*"],"via":["tag:via"],"app":{"example.com/cap/test":[{}]}},
 			{"src":["*"],"dst":["10.1.0.0/24"],"ip":["tcp:80"]}
 		]
-	}`), nil, types.Nodes{}.ViewSlice())
+	}`),
+		nil,
+		types.Nodes{}.ViewSlice(),
+	)
 	require.NoError(t, err)
 
 	filter, _ := pm.Filter()
@@ -661,8 +705,11 @@ func TestOracleRouterSelfRulesCostFollowsCover(t *testing.T) {
 		rv := router.View()
 		rules, err := pm.FilterForNode(rv)
 		require.NoError(t, err)
-		require.True(t, reachesIP(rules, "100.64.0.1"),
-			"the router must carry u2's self rule for the device it covers")
+		require.True(
+			t,
+			reachesIP(rules, "100.64.0.1"),
+			"the router must carry u2's self rule for the device it covers",
+		)
 
 		a := pm.addresses()
 		matchers[n] = float64(testing.Benchmark(func(b *testing.B) {
@@ -685,8 +732,16 @@ func TestOracleRouterSelfRulesCostFollowsCover(t *testing.T) {
 
 	t.Logf("ns of a router's matchers: %v, filter: %v", matchers, filters)
 	// Far above noise, far below the fiftyfold a walk costs.
-	assert.Less(t, matchers[5000], 10*matchers[100],
-		"a router's matchers cost the tailnet's size")
-	assert.Less(t, filters[5000], 10*filters[100],
-		"a router's filter costs the tailnet's size")
+	assert.Less(
+		t,
+		matchers[5000],
+		10*matchers[100],
+		"a router's matchers cost the tailnet's size",
+	)
+	assert.Less(
+		t,
+		filters[5000],
+		10*filters[100],
+		"a router's filter costs the tailnet's size",
+	)
 }

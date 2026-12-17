@@ -389,8 +389,13 @@ func TestConcurrentUpdatesAndReaders(t *testing.T) {
 			for {
 				s := g.Snapshot()
 				if v := s.Get(a); s.Get(double) != 2*v || s.Get(triple) != 3*v {
-					errs <- fmt.Sprintf("rev %d mixes cells: a=%d double=%d triple=%d",
-						s.Rev(), v, s.Get(double), s.Get(triple))
+					errs <- fmt.Sprintf(
+						"rev %d mixes cells: a=%d double=%d triple=%d",
+						s.Rev(),
+						v,
+						s.Get(double),
+						s.Get(triple),
+					)
 
 					return
 				}

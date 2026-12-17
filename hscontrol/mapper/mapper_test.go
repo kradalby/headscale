@@ -53,8 +53,15 @@ func TestExitNodeFilteredSet(t *testing.T) {
 			baseDomain: "Tail.Example.com",
 			want:       []string{".tail.example.com"},
 		},
-		{name: "no magicdns", magicDNS: false, baseDomain: "tail.example.com"},
-		{name: "no base domain", magicDNS: true},
+		{
+			name:       "no magicdns",
+			magicDNS:   false,
+			baseDomain: "tail.example.com",
+		},
+		{
+			name:     "no base domain",
+			magicDNS: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -256,7 +263,12 @@ func TestNextDNSResolverCompat(t *testing.T) {
 			t.Parallel()
 
 			c, err := testcapture.Read(filepath.Join(
-				"..", "policy", "v2", "testdata", "nodeattrs_results", id+".hujson",
+				"..",
+				"policy",
+				"v2",
+				"testdata",
+				"nodeattrs_results",
+				id+".hujson",
 			))
 			require.NoError(t, err)
 
@@ -292,7 +304,11 @@ func TestNextDNSResolverCompat(t *testing.T) {
 				got := generateDNSConfig(cfg.DNSView(), node.View(), capMap)
 				want := c.Captures[name].Netmap.DNS.Resolvers
 
-				wantAddr, wantQuery, wantID := splitDoHAddrs(t, want, self.StableID())
+				wantAddr, wantQuery, wantID := splitDoHAddrs(
+					t,
+					want,
+					self.StableID(),
+				)
 				gotAddr, gotQuery, gotID := splitDoHAddrs(
 					t,
 					got.Resolvers,
@@ -389,17 +405,24 @@ func TestFullMapResponseSurvivesPeerWithInvalidData(t *testing.T) {
 		column string
 		value  any
 	}{
-		{"empty given name", "given_name", ""},
 		{
-			"over-long fqdn", "given_name",
+			"empty given name",
+			"given_name",
+			"",
+		},
+		{
+			"over-long fqdn",
+			"given_name",
 			strings.Repeat("a", types.MaxHostnameLength+1),
 		},
 		{
-			"expiry after year 9999", "expiry",
+			"expiry after year 9999",
+			"expiry",
 			time.Date(9999, time.December, 31, 23, 59, 59, 0, west),
 		},
 		{
-			"expiry before year 0", "expiry",
+			"expiry before year 0",
+			"expiry",
 			time.Date(0, time.January, 1, 0, 0, 0, 0, east),
 		},
 	} {
@@ -451,23 +474,32 @@ func TestFullMapResponseSurvivesPeerWithInvalidData(t *testing.T) {
 			require.NoError(t, err)
 
 			resps, err := NewStream(cfg, NewHub(), n1.ID, capVer).Initial(s.Snapshot())
-			require.NoError(t, err,
-				"n1's map must build despite a peer with invalid data")
+			require.NoError(
+				t,
+				err,
+				"n1's map must build despite a peer with invalid data",
+			)
 
 			resp := resps[0]
 			require.NotNil(t, resp.Node, "n1 must receive its own self node")
 
 			_, err = json.Marshal(resp)
-			require.NoError(t, err,
-				"n1's map must encode despite a peer with invalid data")
+			require.NoError(
+				t,
+				err,
+				"n1's map must encode despite a peer with invalid data",
+			)
 
 			peers := map[tailcfg.NodeID]bool{}
 			for _, p := range resp.Peers {
 				peers[p.ID] = true
 			}
 
-			assert.False(t, peers[bad.ID.NodeID()],
-				"the peer with invalid data must be dropped")
+			assert.False(
+				t,
+				peers[bad.ID.NodeID()],
+				"the peer with invalid data must be dropped",
+			)
 			assert.True(t, peers[good.ID.NodeID()], "valid peers must remain in the map")
 		})
 	}
@@ -482,7 +514,12 @@ func TestFullMapResponseSurvivesPeerWithInvalidData(t *testing.T) {
 // the peer never answers.
 func TestPeerCarriesOwnCapabilityVersion(t *testing.T) {
 	c, err := testcapture.Read(filepath.Join(
-		"..", "policy", "v2", "testdata", "capver_results", "capver-mixed-clients.hujson",
+		"..",
+		"policy",
+		"v2",
+		"testdata",
+		"capver_results",
+		"capver-mixed-clients.hujson",
 	))
 	require.NoError(t, err)
 
@@ -707,7 +744,10 @@ var policyShapes = []struct {
 		name:   "allow all",
 		policy: `{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`,
 	},
-	{name: "user isolation", policy: ownUserOnly},
+	{
+		name:   "user isolation",
+		policy: ownUserOnly,
+	},
 	{
 		name:   "autogroup self",
 		policy: `{"acls":[{"action":"accept","src":["autogroup:member"],"dst":["autogroup:self:*"]}]}`,
@@ -878,7 +918,10 @@ func TestBackfillNodeIPsReachesBackfilledNode(t *testing.T) {
 		t,
 		database.DB.Model(&types.Node{}).Where("1 = 1").Update("host_info", "{}").Error,
 	)
-	require.NoError(t, database.Close())
+	require.NoError(
+		t,
+		database.Close(),
+	)
 
 	s, err := state.NewState(t.Context(), cfg)
 	require.NoError(t, err)
@@ -981,8 +1024,12 @@ func TestFailedExpiryOfPrimaryAnnouncesBackup(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 	_, err = s.SetNodeExpiry(primary, &past)
 	require.ErrorIs(t, err, errInjectedExpiry)
-	require.Equal(t, []netip.Prefix{route}, s.GetNodePrimaryRoutes(backup),
-		"the NodeStore moved the route to the backup")
+	require.Equal(
+		t,
+		[]netip.Prefix{route},
+		s.GetNodePrimaryRoutes(backup),
+		"the NodeStore moved the route to the backup",
+	)
 
 	resps, err := st.Update(s.Snapshot())
 	require.NoError(t, err)
@@ -1339,21 +1386,71 @@ func TestGenerateUserProfilesMatchesOriginal(t *testing.T) {
 		node  types.NodeView
 		peers []types.NodeView
 	}{
-		{name: "nil_peers", node: node},
-		{name: "empty_peers", node: node, peers: []types.NodeView{}},
-		{name: "unowned_requester", node: orphan, peers: []types.NodeView{peer}},
-		{name: "missing_requester_user", node: missingUser, peers: []types.NodeView{peer}},
-		{name: "invalid_peer_after_unowned_requester", node: orphan, peers: []types.NodeView{{}}},
-		{name: "invalid_owner_peers", node: node, peers: []types.NodeView{orphan, missingUser}},
-		{name: "same_owner", node: node, peers: []types.NodeView{node, node, node}},
-		{name: "last_peer_wins", node: node, peers: []types.NodeView{peer, node, duplicate}},
-		{name: "reverse_duplicate_order", node: node, peers: []types.NodeView{duplicate, peer, node}},
-		{name: "zero_id_and_no_user_id", node: zeroUser, peers: []types.NodeView{peer, node}},
-		{name: "tagged_requester", node: tagged},
-		{name: "tagged_requester_with_creator", node: taggedCreator},
-		{name: "tagged_peers", node: node, peers: []types.NodeView{tagged, taggedCreator}},
 		{
-			name: "mixed_unsorted_owners", node: node,
+			name: "nil_peers",
+			node: node,
+		},
+		{
+			name:  "empty_peers",
+			node:  node,
+			peers: []types.NodeView{},
+		},
+		{
+			name:  "unowned_requester",
+			node:  orphan,
+			peers: []types.NodeView{peer},
+		},
+		{
+			name:  "missing_requester_user",
+			node:  missingUser,
+			peers: []types.NodeView{peer},
+		},
+		{
+			name:  "invalid_peer_after_unowned_requester",
+			node:  orphan,
+			peers: []types.NodeView{{}},
+		},
+		{
+			name:  "invalid_owner_peers",
+			node:  node,
+			peers: []types.NodeView{orphan, missingUser},
+		},
+		{
+			name:  "same_owner",
+			node:  node,
+			peers: []types.NodeView{node, node, node},
+		},
+		{
+			name:  "last_peer_wins",
+			node:  node,
+			peers: []types.NodeView{peer, node, duplicate},
+		},
+		{
+			name:  "reverse_duplicate_order",
+			node:  node,
+			peers: []types.NodeView{duplicate, peer, node},
+		},
+		{
+			name:  "zero_id_and_no_user_id",
+			node:  zeroUser,
+			peers: []types.NodeView{peer, node},
+		},
+		{
+			name: "tagged_requester",
+			node: tagged,
+		},
+		{
+			name: "tagged_requester_with_creator",
+			node: taggedCreator,
+		},
+		{
+			name:  "tagged_peers",
+			node:  node,
+			peers: []types.NodeView{tagged, taggedCreator},
+		},
+		{
+			name:  "mixed_unsorted_owners",
+			node:  node,
 			peers: []types.NodeView{taggedCreator, peer, orphan, zeroUser, tagged, duplicate},
 		},
 	} {
@@ -1362,22 +1459,34 @@ func TestGenerateUserProfilesMatchesOriginal(t *testing.T) {
 		})
 	}
 
-	require.Equal(t, []tailcfg.UserProfile{
-		{
-			ID:            7,
-			LoginName:     last.Email,
-			DisplayName:   last.DisplayName,
-			ProfilePicURL: last.ProfilePicURL,
+	require.Equal(
+		t,
+		[]tailcfg.UserProfile{
+			{
+				ID:            7,
+				LoginName:     last.Email,
+				DisplayName:   last.DisplayName,
+				ProfilePicURL: last.ProfilePicURL,
+			},
+			{
+				ID:          100,
+				LoginName:   "100",
+				DisplayName: "100",
+			},
 		},
-		{ID: 100, LoginName: "100", DisplayName: "100"},
-	}, profilesForFixture(node, views.SliceOf([]types.NodeView{peer, node, duplicate})))
-	require.Equal(t, []tailcfg.UserProfile{
-		{
-			ID:          types.TaggedDevicesUserID,
-			LoginName:   "tagged-devices",
-			DisplayName: "Tagged Devices",
+		profilesForFixture(node, views.SliceOf([]types.NodeView{peer, node, duplicate})),
+	)
+	require.Equal(
+		t,
+		[]tailcfg.UserProfile{
+			{
+				ID:          types.TaggedDevicesUserID,
+				LoginName:   "tagged-devices",
+				DisplayName: "Tagged Devices",
+			},
 		},
-	}, profilesForFixture(taggedCreator, views.SliceOf([]types.NodeView{tagged})))
+		profilesForFixture(taggedCreator, views.SliceOf([]types.NodeView{tagged})),
+	)
 	require.Nil(t, profilesForFixture(orphan, views.SliceOf([]types.NodeView{peer})))
 
 	for _, tt := range []struct {

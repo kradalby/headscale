@@ -371,8 +371,14 @@ const reportLines = 20
 func (r Report) String() string {
 	var sb strings.Builder
 
-	fmt.Fprintf(&sb, "%d of %d probes and %d of %d capability lookups differ",
-		len(r.Verdicts), r.Probes, len(r.Caps), r.CapPairs)
+	fmt.Fprintf(
+		&sb,
+		"%d of %d probes and %d of %d capability lookups differ",
+		len(r.Verdicts),
+		r.Probes,
+		len(r.Caps),
+		r.CapPairs,
+	)
 
 	for _, p := range r.Parse {
 		fmt.Fprintf(&sb, "\n  unparseable %s", p)

@@ -114,8 +114,12 @@ func TestRequestClientUpdate(t *testing.T) {
 	body, err := json.Marshal(tailcfg.C2NUpdateResponse{Err: hostile})
 	require.NoError(t, err)
 
-	clipped := reason(t, s.RequestClientUpdate(t.Context(), id, true,
-		answer("HTTP/1.1 200 OK\r\n\r\n"+string(body))))
+	clipped := reason(t, s.RequestClientUpdate(
+		t.Context(),
+		id,
+		true,
+		answer("HTTP/1.1 200 OK\r\n\r\n"+string(body)),
+	))
 	require.Equal(t, UpdateRefusedByClient, clipped.Reason)
 	require.NoError(t, types.ValidateUserText(clipped.ClientError))
 	require.True(t, utf8.ValidString(clipped.ClientError))
@@ -129,8 +133,12 @@ func TestRequestClientUpdate(t *testing.T) {
 		clipped.ClientError,
 	)
 
-	require.NoError(t, s.RequestClientUpdate(t.Context(), id, true,
-		answer("HTTP/1.1 200 OK\r\n\r\n{\"Started\":true}")))
+	require.NoError(t, s.RequestClientUpdate(
+		t.Context(),
+		id,
+		true,
+		answer("HTTP/1.1 200 OK\r\n\r\n{\"Started\":true}"),
+	))
 	require.True(t, s.ClientUpdating(id, "1.80.0"))
 
 	require.ErrorIs(

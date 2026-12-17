@@ -369,7 +369,10 @@ func TestExpanderQuirks(t *testing.T) {
 			),
 			receiver: "a1",
 			want: []tailcfg.FilterRule{
-				{SrcIPs: wildcard, DstPorts: []tailcfg.NetPortRange{anyPort("*")}},
+				{
+					SrcIPs:   wildcard,
+					DstPorts: []tailcfg.NetPortRange{anyPort("*")},
+				},
 				{
 					SrcIPs:   []string{"100.64.0.1"},
 					DstPorts: []tailcfg.NetPortRange{port("100.64.0.1", 22)},
@@ -521,11 +524,26 @@ func TestExpanderQuirks(t *testing.T) {
 						"100.64.0.1",
 						22,
 					),
-					port("fd7a:115c:a1e0::1", 22),
-					port("100.64.0.1", 80),
-					port("fd7a:115c:a1e0::1", 80),
-					port("100.64.0.2", 22),
-					port("100.64.0.2", 80),
+					port(
+						"fd7a:115c:a1e0::1",
+						22,
+					),
+					port(
+						"100.64.0.1",
+						80,
+					),
+					port(
+						"fd7a:115c:a1e0::1",
+						80,
+					),
+					port(
+						"100.64.0.2",
+						22,
+					),
+					port(
+						"100.64.0.2",
+						80,
+					),
 				},
 			}},
 		},

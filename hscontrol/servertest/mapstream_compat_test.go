@@ -1692,7 +1692,10 @@ func visibilityChecks(
 			)
 		}
 
-		checks = append(checks, presence...)
+		checks = append(
+			checks,
+			presence...,
+		)
 		checks = append(
 			checks,
 			stepCheck{

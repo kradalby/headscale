@@ -56,7 +56,8 @@ func TestEnablingRoutes(t *testing.T) {
 
 	err = scenario.CreateHeadscaleEnv(
 		[]tsic.Option{tsic.WithAcceptRoutes()},
-		hsic.WithTestName("rt-enable"))
+		hsic.WithTestName("rt-enable"),
+	)
 	requireNoErrHeadscaleEnv(t, err)
 
 	allClients, err := scenario.ListTailscaleClients()
@@ -336,11 +337,18 @@ func TestHASubnetRouterFailover(t *testing.T) {
 
 	orderRouterSessions(t, headscale, subRouter1, subRouter2, subRouter3)
 
-	t.Logf("%s (%s) picked as client", client.Hostname(), client.MustID())
+	t.Logf(
+		"%s (%s) picked as client",
+		client.Hostname(),
+		client.MustID(),
+	)
 	t.Logf(
 		"=== Initial Route Advertisement - Setting up HA configuration with 3 routers ===",
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  - Router 1 (%s): Advertising route %s - will become PRIMARY when approved",
 		subRouter1.Hostname(),
@@ -444,10 +452,20 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== Approving route on router 1 (%s) - Single router mode (no HA yet) ===",
 		subRouter1.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Expected: Router 1 becomes PRIMARY with route %s active", pref.String())
-	t.Logf("  Expected: Routers 2 & 3 remain with advertised but unapproved routes")
-	t.Logf("  Expected: Client can access webservice through router 1 only")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Expected: Router 1 becomes PRIMARY with route %s active",
+		pref.String(),
+	)
+	t.Logf(
+		"  Expected: Routers 2 & 3 remain with advertised but unapproved routes",
+	)
+	t.Logf(
+		"  Expected: Client can access webservice through router 1 only",
+	)
 
 	_, err = headscale.ApproveRoutes(
 		mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id),
@@ -516,10 +534,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 				srs1PeerStatus.PrimaryRoutes.AsSlice(),
 				pref,
 			)
-			assert.Contains(c,
-				srs1PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs1PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying Router 1 is PRIMARY with routes after approval")
 
@@ -528,8 +543,13 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		must.Get(subRouter1.IPv4()).String(),
 		webip.String(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Expected: Traffic flows through router 1 as it's the only approved route")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Expected: Traffic flows through router 1 as it's the only approved route",
+	)
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		assertCurlDockerHostname(
 			c,
@@ -573,11 +593,22 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== Enabling High Availability by approving route on router 2 (%s) ===",
 		subRouter2.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Current state: Router 1 is PRIMARY and actively serving traffic")
-	t.Logf("  Expected: Router 2 becomes STANDBY (approved but not primary)")
-	t.Logf("  Expected: Router 1 remains PRIMARY (no flapping - stability preferred)")
-	t.Logf("  Expected: HA is now active - if router 1 fails, router 2 can take over")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Current state: Router 1 is PRIMARY and actively serving traffic",
+	)
+	t.Logf(
+		"  Expected: Router 2 becomes STANDBY (approved but not primary)",
+	)
+	t.Logf(
+		"  Expected: Router 1 remains PRIMARY (no flapping - stability preferred)",
+	)
+	t.Logf(
+		"  Expected: HA is now active - if router 1 fails, router 2 can take over",
+	)
 
 	_, err = headscale.ApproveRoutes(
 		mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id),
@@ -647,10 +678,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 				srs1PeerStatus.PrimaryRoutes.AsSlice(),
 				pref,
 			)
-			assert.Contains(c,
-				srs1PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs1PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying Router 1 remains PRIMARY after Router 2 approval")
 
@@ -674,15 +702,24 @@ func TestHASubnetRouterFailover(t *testing.T) {
 
 	checkFailureAndPrintRoutes(t, client)
 
-	t.Logf("=== Validating HA configuration - Router 1 PRIMARY, Router 2 STANDBY ===")
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"=== Validating HA configuration - Router 1 PRIMARY, Router 2 STANDBY ===",
+	)
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current routing: Traffic through router 1 (%s) to %s",
 		must.Get(subRouter1.IPv4()),
 		webip.String(),
 	)
-	t.Logf("  Expected: Router 1 continues to handle all traffic (no change from before)")
-	t.Logf("  Expected: Router 2 is ready to take over if router 1 fails")
+	t.Logf(
+		"  Expected: Router 1 continues to handle all traffic (no change from before)",
+	)
+	t.Logf(
+		"  Expected: Router 2 is ready to take over if router 1 fails",
+	)
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		assertCurlDockerHostname(
 			c,
@@ -730,11 +767,22 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== Adding second STANDBY router by approving route on router 3 (%s) ===",
 		subRouter3.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Current state: Router 1 PRIMARY, Router 2 STANDBY")
-	t.Logf("  Expected: Router 3 becomes second STANDBY (approved but not primary)")
-	t.Logf("  Expected: Router 1 remains PRIMARY, Router 2 remains first STANDBY")
-	t.Logf("  Expected: Full HA configuration with 1 PRIMARY + 2 STANDBY routers")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Current state: Router 1 PRIMARY, Router 2 STANDBY",
+	)
+	t.Logf(
+		"  Expected: Router 3 becomes second STANDBY (approved but not primary)",
+	)
+	t.Logf(
+		"  Expected: Router 1 remains PRIMARY, Router 2 remains first STANDBY",
+	)
+	t.Logf(
+		"  Expected: Full HA configuration with 1 PRIMARY + 2 STANDBY routers",
+	)
 
 	_, err = headscale.ApproveRoutes(
 		mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id),
@@ -802,10 +850,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 				srs1PeerStatus.PrimaryRoutes.AsSlice(),
 				pref,
 			)
-			assert.Contains(c,
-				srs1PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs1PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying full HA with 3 routers: Router 1 PRIMARY, Routers 2 & 3 STANDBY")
 
@@ -847,24 +892,29 @@ func TestHASubnetRouterFailover(t *testing.T) {
 	}, propagationTime, 200*time.Millisecond, "Verifying traffic still flows through PRIMARY router 1 with full HA setup active")
 
 	// Validate primary routes table state - all 3 routers approved, router 1 still primary
-	validatePrimaryRoutes(t, headscale, &types.DebugRoutes{
-		AvailableRoutes: map[types.NodeID][]netip.Prefix{
-			types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
-				pref,
+	validatePrimaryRoutes(
+		t,
+		headscale,
+		&types.DebugRoutes{
+			AvailableRoutes: map[types.NodeID][]netip.Prefix{
+				types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
+					pref,
+				},
 			},
-			types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
-				pref,
-			},
-			types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
-				pref,
+			PrimaryRoutes: map[string]types.NodeID{
+				pref.String(): types.NodeID(
+					mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id),
+				),
 			},
 		},
-		PrimaryRoutes: map[string]types.NodeID{
-			pref.String(): types.NodeID(
-				mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id),
-			),
-		},
-	}, "Router 1 primary with all 3 routers approved")
+		"Router 1 primary with all 3 routers approved",
+	)
 
 	checkFailureAndPrintRoutes(t, client)
 
@@ -873,15 +923,26 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== FAILOVER TEST: Taking down PRIMARY router 1 (%s) ===",
 		subRouter1.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Current state: Router 1 PRIMARY (serving traffic), Router 2 & 3 STANDBY")
-	t.Logf("  Action: Shutting down router 1 to simulate failure")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Current state: Router 1 PRIMARY (serving traffic), Router 2 & 3 STANDBY",
+	)
+	t.Logf(
+		"  Action: Shutting down router 1 to simulate failure",
+	)
 	t.Logf(
 		"  Expected: Router 2 (%s) should automatically become new PRIMARY",
 		subRouter2.Hostname(),
 	)
-	t.Logf("  Expected: Router 3 remains STANDBY")
-	t.Logf("  Expected: Traffic seamlessly fails over to router 2")
+	t.Logf(
+		"  Expected: Router 3 remains STANDBY",
+	)
+	t.Logf(
+		"  Expected: Traffic seamlessly fails over to router 2",
+	)
 
 	err = subRouter1.Down()
 	require.NoError(t, err)
@@ -916,10 +977,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		requirePeerSubnetRoutesWithCollect(c, srs3PeerStatus, nil)
 
 		if srs2PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs2PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs2PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Failover verification: Router 1 offline, Router 2 should be new PRIMARY with routes, Router 3 still STANDBY")
 
@@ -969,17 +1027,26 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== FAILOVER TEST: Taking down NEW PRIMARY router 2 (%s) ===",
 		subRouter2.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current state: Router 1 OFFLINE, Router 2 PRIMARY (serving traffic), Router 3 STANDBY",
 	)
-	t.Logf("  Action: Shutting down router 2 to simulate cascading failure")
+	t.Logf(
+		"  Action: Shutting down router 2 to simulate cascading failure",
+	)
 	t.Logf(
 		"  Expected: Router 3 (%s) should become new PRIMARY (last remaining router)",
 		subRouter3.Hostname(),
 	)
-	t.Logf("  Expected: With only 1 router left, HA is effectively disabled")
-	t.Logf("  Expected: Traffic continues through router 3")
+	t.Logf(
+		"  Expected: With only 1 router left, HA is effectively disabled",
+	)
+	t.Logf(
+		"  Expected: Traffic continues through router 3",
+	)
 
 	err = subRouter2.Down()
 	require.NoError(t, err)
@@ -1001,7 +1068,11 @@ func TestHASubnetRouterFailover(t *testing.T) {
 			return
 		}
 
-		assert.False(c, srs1PeerStatus.Online, "Router 1 should still be offline")
+		assert.False(
+			c,
+			srs1PeerStatus.Online,
+			"Router 1 should still be offline",
+		)
 		assert.False(
 			c,
 			srs2PeerStatus.Online,
@@ -1065,14 +1136,25 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== RECOVERY TEST: Bringing router 1 (%s) back online ===",
 		subRouter1.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current state: Router 1 OFFLINE, Router 2 OFFLINE, Router 3 PRIMARY (only router)",
 	)
-	t.Logf("  Action: Starting router 1 to restore HA capability")
-	t.Logf("  Expected: Router 3 remains PRIMARY (stability - no unnecessary failover)")
-	t.Logf("  Expected: Router 1 becomes STANDBY (ready for HA)")
-	t.Logf("  Expected: HA is restored with 2 routers available")
+	t.Logf(
+		"  Action: Starting router 1 to restore HA capability",
+	)
+	t.Logf(
+		"  Expected: Router 3 remains PRIMARY (stability - no unnecessary failover)",
+	)
+	t.Logf(
+		"  Expected: Router 1 becomes STANDBY (ready for HA)",
+	)
+	t.Logf(
+		"  Expected: HA is restored with 2 routers available",
+	)
 
 	err = subRouter1.Up()
 	require.NoError(t, err)
@@ -1107,10 +1189,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		requirePeerSubnetRoutesWithCollect(c, srs3PeerStatus, []netip.Prefix{pref})
 
 		if srs3PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs3PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs3PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Recovery verification: Router 1 back online as STANDBY, Router 3 remains PRIMARY (no flapping) with routes")
 
@@ -1160,16 +1239,31 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== FULL RECOVERY TEST: Bringing router 2 (%s) back online ===",
 		subRouter2.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Current state: Router 1 STANDBY, Router 2 OFFLINE, Router 3 PRIMARY")
-	t.Logf("  Action: Starting router 2 to restore full HA (3 routers)")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Current state: Router 1 STANDBY, Router 2 OFFLINE, Router 3 PRIMARY",
+	)
+	t.Logf(
+		"  Action: Starting router 2 to restore full HA (3 routers)",
+	)
 	t.Logf(
 		"  Expected: Router 3 (%s) remains PRIMARY (stability - avoid unnecessary failovers)",
 		subRouter3.Hostname(),
 	)
-	t.Logf("  Expected: Router 1 (%s) remains first STANDBY", subRouter1.Hostname())
-	t.Logf("  Expected: Router 2 (%s) becomes second STANDBY", subRouter2.Hostname())
-	t.Logf("  Expected: Full HA restored with all 3 routers online")
+	t.Logf(
+		"  Expected: Router 1 (%s) remains first STANDBY",
+		subRouter1.Hostname(),
+	)
+	t.Logf(
+		"  Expected: Router 2 (%s) becomes second STANDBY",
+		subRouter2.Hostname(),
+	)
+	t.Logf(
+		"  Expected: Full HA restored with all 3 routers online",
+	)
 
 	err = subRouter2.Up()
 	require.NoError(t, err)
@@ -1205,10 +1299,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		requirePeerSubnetRoutesWithCollect(c, srs3PeerStatus, []netip.Prefix{pref})
 
 		if srs3PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs3PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs3PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.SlowPoll, "Full recovery verification: All 3 routers online, Router 3 remains PRIMARY (no flapping) with routes")
 
@@ -1234,24 +1325,29 @@ func TestHASubnetRouterFailover(t *testing.T) {
 	}, propagationTime, 200*time.Millisecond, "Verifying traceroute goes through router 3 after full recovery")
 
 	// Validate primary routes table state - router 3 remains primary after all routers back online
-	validatePrimaryRoutes(t, headscale, &types.DebugRoutes{
-		AvailableRoutes: map[types.NodeID][]netip.Prefix{
-			types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
-				pref,
+	validatePrimaryRoutes(
+		t,
+		headscale,
+		&types.DebugRoutes{
+			AvailableRoutes: map[types.NodeID][]netip.Prefix{
+				types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
+					pref,
+				},
 			},
-			types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
-				pref,
-			},
-			types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
-				pref,
+			PrimaryRoutes: map[string]types.NodeID{
+				pref.String(): types.NodeID(
+					mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id),
+				),
 			},
 		},
-		PrimaryRoutes: map[string]types.NodeID{
-			pref.String(): types.NodeID(
-				mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id),
-			),
-		},
-	}, "Router 3 should remain primary after full recovery")
+		"Router 3 should remain primary after full recovery",
+	)
 
 	checkFailureAndPrintRoutes(t, client)
 
@@ -1259,8 +1355,13 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== ROUTE DISABLE TEST: Removing approved route from PRIMARY router 3 (%s) ===",
 		subRouter3.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
-	t.Logf("  Current state: Router 1 STANDBY, Router 2 STANDBY, Router 3 PRIMARY")
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
+	t.Logf(
+		"  Current state: Router 1 STANDBY, Router 2 STANDBY, Router 3 PRIMARY",
+	)
 	t.Logf(
 		"  Action: Disabling route approval on router 3 (route still advertised but not approved)",
 	)
@@ -1268,7 +1369,10 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"  Expected: Router 1 (%s) should become new PRIMARY (came back before router 2, so its session is older)",
 		subRouter1.Hostname(),
 	)
-	t.Logf("  Expected: Router 2 (%s) remains STANDBY", subRouter2.Hostname())
+	t.Logf(
+		"  Expected: Router 2 (%s) remains STANDBY",
+		subRouter2.Hostname(),
+	)
 	t.Logf(
 		"  Expected: Router 3 (%s) goes to advertised-only state (no longer serving)",
 		subRouter3.Hostname(),
@@ -1335,10 +1439,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		requirePeerSubnetRoutesWithCollect(c, srs3PeerStatus, nil)
 
 		if srs1PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs1PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs1PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying Router 1 becomes PRIMARY after Router 3 route disabled")
 
@@ -1388,11 +1489,16 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== ROUTE DISABLE TEST: Removing approved route from NEW PRIMARY router 1 (%s) ===",
 		subRouter1.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current state: Router 1 PRIMARY, Router 2 STANDBY, Router 3 advertised-only",
 	)
-	t.Logf("  Action: Disabling route approval on router 1")
+	t.Logf(
+		"  Action: Disabling route approval on router 1",
+	)
 	t.Logf(
 		"  Expected: Router 2 (%s) should become new PRIMARY (only remaining approved route)",
 		subRouter2.Hostname(),
@@ -1401,7 +1507,10 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"  Expected: Router 1 (%s) goes to advertised-only state",
 		subRouter1.Hostname(),
 	)
-	t.Logf("  Expected: Router 3 (%s) remains advertised-only", subRouter3.Hostname())
+	t.Logf(
+		"  Expected: Router 3 (%s) remains advertised-only",
+		subRouter3.Hostname(),
+	)
 	_, err = headscale.ApproveRoutes(
 		mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id),
 		[]netip.Prefix{},
@@ -1464,10 +1573,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		requirePeerSubnetRoutesWithCollect(c, srs3PeerStatus, nil)
 
 		if srs2PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs2PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs2PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying Router 2 becomes PRIMARY after Router 1 route disabled")
 
@@ -1516,17 +1622,27 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== ROUTE RE-ENABLE TEST: Re-approving route on router 1 (%s) ===",
 		subRouter1.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current state: Router 1 advertised-only, Router 2 PRIMARY, Router 3 advertised-only",
 	)
-	t.Logf("  Action: Re-enabling route approval on router 1")
+	t.Logf(
+		"  Action: Re-enabling route approval on router 1",
+	)
 	t.Logf(
 		"  Expected: Router 1 (%s) becomes PRIMARY (older control session)",
 		subRouter1.Hostname(),
 	)
-	t.Logf("  Expected: Router 2 (%s) becomes STANDBY", subRouter2.Hostname())
-	t.Logf("  Expected: HA fully restored with Router 1 PRIMARY and Router 2 STANDBY")
+	t.Logf(
+		"  Expected: Router 2 (%s) becomes STANDBY",
+		subRouter2.Hostname(),
+	)
+	t.Logf(
+		"  Expected: HA fully restored with Router 1 PRIMARY and Router 2 STANDBY",
+	)
 
 	r1Node := MustFindNode(subRouter1.Hostname(), nodes)
 	_, err = headscale.ApproveRoutes(
@@ -1585,10 +1701,7 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		assert.Nil(c, srs3PeerStatus.PrimaryRoutes)
 
 		if srs1PeerStatus.PrimaryRoutes != nil {
-			assert.Contains(c,
-				srs1PeerStatus.PrimaryRoutes.AsSlice(),
-				pref,
-			)
+			assert.Contains(c, srs1PeerStatus.PrimaryRoutes.AsSlice(), pref)
 		}
 	}, propagationTime, 200*time.Millisecond, "Verifying Router 1 is PRIMARY after its route is re-enabled")
 
@@ -1639,17 +1752,26 @@ func TestHASubnetRouterFailover(t *testing.T) {
 		"=== ROUTE RE-ENABLE TEST: Re-approving route on router 3 (%s) - Full HA Restoration ===",
 		subRouter3.Hostname(),
 	)
-	t.Logf("[%s] Starting test section", time.Now().Format(TimestampFormat))
+	t.Logf(
+		"[%s] Starting test section",
+		time.Now().Format(TimestampFormat),
+	)
 	t.Logf(
 		"  Current state: Router 1 PRIMARY, Router 2 STANDBY, Router 3 advertised-only",
 	)
-	t.Logf("  Action: Re-enabling route approval on router 3")
+	t.Logf(
+		"  Action: Re-enabling route approval on router 3",
+	)
 	t.Logf(
 		"  Expected: Router 3 (%s) becomes PRIMARY (oldest control session)",
 		subRouter3.Hostname(),
 	)
-	t.Logf("  Expected: Routers 1 & 2 are both STANDBY")
-	t.Logf("  Expected: Full HA restored with all 3 routers available")
+	t.Logf(
+		"  Expected: Routers 1 & 2 are both STANDBY",
+	)
+	t.Logf(
+		"  Expected: Full HA restored with all 3 routers available",
+	)
 
 	r3Node := MustFindNode(subRouter3.Hostname(), nodes)
 	_, err = headscale.ApproveRoutes(
@@ -1674,24 +1796,29 @@ func TestHASubnetRouterFailover(t *testing.T) {
 	}, propagationTime, 200*time.Millisecond, "Waiting for route state after router 3 re-approval")
 
 	// Validate primary routes table state after router 3 re-approval
-	validatePrimaryRoutes(t, headscale, &types.DebugRoutes{
-		AvailableRoutes: map[types.NodeID][]netip.Prefix{
-			types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
-				pref,
+	validatePrimaryRoutes(
+		t,
+		headscale,
+		&types.DebugRoutes{
+			AvailableRoutes: map[types.NodeID][]netip.Prefix{
+				types.NodeID(mustParseID(MustFindNode(subRouter1.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
+					pref,
+				},
+				types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
+					pref,
+				},
 			},
-			types.NodeID(mustParseID(MustFindNode(subRouter2.Hostname(), nodes).Id)): {
-				pref,
-			},
-			types.NodeID(mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id)): {
-				pref,
+			PrimaryRoutes: map[string]types.NodeID{
+				pref.String(): types.NodeID(
+					mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id),
+				),
 			},
 		},
-		PrimaryRoutes: map[string]types.NodeID{
-			pref.String(): types.NodeID(
-				mustParseID(MustFindNode(subRouter3.Hostname(), nodes).Id),
-			),
-		},
-	}, "Router 3 should be primary after router 3 re-approval")
+		"Router 3 should be primary after router 3 re-approval",
+	)
 
 	checkFailureAndPrintRoutes(t, client)
 }
@@ -1715,33 +1842,37 @@ func TestSubnetRouteACL(t *testing.T) {
 	require.NoErrorf(t, err, "failed to create scenario: %s", err)
 	defer scenario.ShutdownAssertNoPanics(t)
 
-	err = scenario.CreateHeadscaleEnv([]tsic.Option{
-		tsic.WithAcceptRoutes(),
-	}, hsic.WithTestName("rt-subnetacl"), hsic.WithACLPolicy(
-		&policyv2.Policy{
-			Groups: policyv2.Groups{
-				policyv2.Group("group:admins"): []policyv2.Username{
-					policyv2.Username(user + "@"),
-				},
-			},
-			ACLs: []policyv2.ACL{
-				{
-					Action:  "accept",
-					Sources: []policyv2.Alias{groupp("group:admins")},
-					Destinations: []policyv2.AliasWithPorts{
-						aliasWithPorts(groupp("group:admins"), tailcfg.PortRangeAny),
-					},
-				},
-				{
-					Action:  "accept",
-					Sources: []policyv2.Alias{groupp("group:admins")},
-					Destinations: []policyv2.AliasWithPorts{
-						aliasWithPorts(prefixp("10.33.0.0/16"), tailcfg.PortRangeAny),
-					},
-				},
-			},
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{
+			tsic.WithAcceptRoutes(),
 		},
-	))
+		hsic.WithTestName("rt-subnetacl"),
+		hsic.WithACLPolicy(
+			&policyv2.Policy{
+				Groups: policyv2.Groups{
+					policyv2.Group("group:admins"): []policyv2.Username{
+						policyv2.Username(user + "@"),
+					},
+				},
+				ACLs: []policyv2.ACL{
+					{
+						Action:  "accept",
+						Sources: []policyv2.Alias{groupp("group:admins")},
+						Destinations: []policyv2.AliasWithPorts{
+							aliasWithPorts(groupp("group:admins"), tailcfg.PortRangeAny),
+						},
+					},
+					{
+						Action:  "accept",
+						Sources: []policyv2.Alias{groupp("group:admins")},
+						Destinations: []policyv2.AliasWithPorts{
+							aliasWithPorts(prefixp("10.33.0.0/16"), tailcfg.PortRangeAny),
+						},
+					},
+				},
+			},
+		),
+	)
 	requireNoErrHeadscaleEnv(t, err)
 
 	allClients, err := scenario.ListTailscaleClients()
@@ -2052,9 +2183,12 @@ func TestEnablingExitRoutes(t *testing.T) {
 	require.NoErrorf(t, err, "failed to create scenario")
 	defer scenario.ShutdownAssertNoPanics(t)
 
-	err = scenario.CreateHeadscaleEnv([]tsic.Option{
-		tsic.WithExtraLoginArgs([]string{"--advertise-exit-node"}),
-	}, hsic.WithTestName("rt-exitroute"))
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{
+			tsic.WithExtraLoginArgs([]string{"--advertise-exit-node"}),
+		},
+		hsic.WithTestName("rt-exitroute"),
+	)
 	requireNoErrHeadscaleEnv(t, err)
 
 	allClients, err := scenario.ListTailscaleClients()
@@ -2145,8 +2279,12 @@ func TestEnablingExitRoutes(t *testing.T) {
 
 			// The approved node must learn its own routes on its live
 			// session, not only after reconnecting (issue #3502).
-			assert.True(c, status.Self.ExitNodeOption,
-				"%s should offer itself as exit node", client.Hostname())
+			assert.True(
+				c,
+				status.Self.ExitNodeOption,
+				"%s should offer itself as exit node",
+				client.Hostname(),
+			)
 		}
 	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.SlowPoll, "clients should see new routes")
 }
@@ -2263,30 +2401,49 @@ func TestExitRoutesWithAutogroupInternetACL(t *testing.T) {
 				peerStatus := status.Peer[peerKey]
 				peerCount++
 
-				assert.NotNilf(c, peerStatus.AllowedIPs,
-					"peer %s has nil AllowedIPs", peerStatus.HostName)
+				assert.NotNilf(
+					c,
+					peerStatus.AllowedIPs,
+					"peer %s has nil AllowedIPs",
+					peerStatus.HostName,
+				)
 
 				if peerStatus.AllowedIPs != nil {
 					ips := peerStatus.AllowedIPs.AsSlice()
-					assert.Containsf(c, ips, tsaddr.AllIPv4(),
+					assert.Containsf(
+						c,
+						ips,
+						tsaddr.AllIPv4(),
 						"peer %s lacks 0.0.0.0/0 in AllowedIPs",
-						peerStatus.HostName)
-					assert.Containsf(c, ips, tsaddr.AllIPv6(),
+						peerStatus.HostName,
+					)
+					assert.Containsf(
+						c,
+						ips,
+						tsaddr.AllIPv6(),
 						"peer %s lacks ::/0 in AllowedIPs",
-						peerStatus.HostName)
+						peerStatus.HostName,
+					)
 				}
 
-				assert.Truef(c, peerStatus.ExitNodeOption,
+				assert.Truef(
+					c,
+					peerStatus.ExitNodeOption,
 					"peer %s should be exposed as an exit-node "+
 						"option (autogroup:internet ACL must "+
 						"keep exit-node visibility — #3212)",
-					peerStatus.HostName)
+					peerStatus.HostName,
+				)
 			}
 
-			assert.Equalf(c, 1, peerCount,
+			assert.Equalf(
+				c,
+				1,
+				peerCount,
 				"client %s should see the other node as a peer "+
 					"via the autogroup:internet ACL",
-				status.Self.HostName)
+				status.Self.HostName,
+			)
 		}, integrationutil.ScaledTimeout(15*time.Second), integrationutil.SlowPoll,
 			"client should see exit nodes as peers via autogroup:internet ACL")
 	}
@@ -2316,7 +2473,8 @@ func TestSubnetRouterMultiNetwork(t *testing.T) {
 	require.NoErrorf(t, err, "failed to create scenario: %s", err)
 	defer scenario.ShutdownAssertNoPanics(t)
 
-	err = scenario.CreateHeadscaleEnv([]tsic.Option{tsic.WithAcceptRoutes()},
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{tsic.WithAcceptRoutes()},
 		hsic.WithTestName("rt-multinet"),
 	)
 	requireNoErrHeadscaleEnv(t, err)
@@ -2476,7 +2634,8 @@ func TestSubnetRouterMultiNetworkExitNode(t *testing.T) {
 	require.NoErrorf(t, err, "failed to create scenario: %s", err)
 	defer scenario.ShutdownAssertNoPanics(t)
 
-	err = scenario.CreateHeadscaleEnv([]tsic.Option{},
+	err = scenario.CreateHeadscaleEnv(
+		[]tsic.Option{},
 		hsic.WithTestName("rt-multinetexit"),
 	)
 	requireNoErrHeadscaleEnv(t, err)
@@ -3601,7 +3760,13 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 							1,
 							1,
 						)
-						requireNodeRouteCountWithCollect(c, nodes[1], 1, 1, 1)
+						requireNodeRouteCountWithCollect(
+							c,
+							nodes[1],
+							1,
+							1,
+							1,
+						)
 					}, assertTimeout, 500*time.Millisecond, "route state changes should propagate")
 
 					// Verify that the routes have been sent to the client.
@@ -3728,8 +3893,20 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 							1,
 							1,
 						)
-						requireNodeRouteCountWithCollect(c, nodes[1], 1, 0, 0)
-						requireNodeRouteCountWithCollect(c, nodes[2], 2, 2, 2)
+						requireNodeRouteCountWithCollect(
+							c,
+							nodes[1],
+							1,
+							0,
+							0,
+						)
+						requireNodeRouteCountWithCollect(
+							c,
+							nodes[2],
+							2,
+							2,
+							2,
+						)
 					}, assertTimeout, 500*time.Millisecond, "route state changes should propagate")
 
 					// Verify that the routes have been sent to the client.
@@ -3836,6 +4013,7 @@ func requirePeerSubnetRoutesWithCollect(
 				expected,
 			),
 		)
+
 		return
 	}
 
@@ -4226,15 +4404,16 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	// co-router visibility the HA primary's subnet appears in the
 	// co-router's AllowedIPs, and --accept-routes would install a
 	// system route that conflicts with local subnet forwarding.
-	routerA, err := scenario.CreateTailscaleNode("head",
-		tsic.WithNetwork(usernet1),
-	)
+	routerA, err := scenario.CreateTailscaleNode("head", tsic.WithNetwork(usernet1))
 	require.NoError(t, err)
 
 	defer func() { _, _, _ = routerA.Shutdown() }()
 
 	pakRouterA, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["router"].Id), false, false, []string{"tag:router-a"},
+		mustParseID(userMap["router"].Id),
+		false,
+		false,
+		[]string{"tag:router-a"},
 	)
 	require.NoError(t, err)
 	err = routerA.Login(headscale.GetEndpoint(), pakRouterA.Key)
@@ -4243,15 +4422,16 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create Router B (tag:router-b) on usernet1.
-	routerB, err := scenario.CreateTailscaleNode("head",
-		tsic.WithNetwork(usernet1),
-	)
+	routerB, err := scenario.CreateTailscaleNode("head", tsic.WithNetwork(usernet1))
 	require.NoError(t, err)
 
 	defer func() { _, _, _ = routerB.Shutdown() }()
 
 	pakRouterB, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["router"].Id), false, false, []string{"tag:router-b"},
+		mustParseID(userMap["router"].Id),
+		false,
+		false,
+		[]string{"tag:router-b"},
 	)
 	require.NoError(t, err)
 	err = routerB.Login(headscale.GetEndpoint(), pakRouterB.Key)
@@ -4260,7 +4440,8 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create Client A (tag:group-a) on usernet2.
-	clientA, err := scenario.CreateTailscaleNode("head",
+	clientA, err := scenario.CreateTailscaleNode(
+		"head",
 		tsic.WithNetwork(usernet2),
 		tsic.WithAcceptRoutes(),
 	)
@@ -4269,7 +4450,10 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	defer func() { _, _, _ = clientA.Shutdown() }()
 
 	pakClientA, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["client"].Id), false, false, []string{"tag:group-a"},
+		mustParseID(userMap["client"].Id),
+		false,
+		false,
+		[]string{"tag:group-a"},
 	)
 	require.NoError(t, err)
 	err = clientA.Login(headscale.GetEndpoint(), pakClientA.Key)
@@ -4278,7 +4462,8 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create Client B (tag:group-b) on usernet2.
-	clientB, err := scenario.CreateTailscaleNode("head",
+	clientB, err := scenario.CreateTailscaleNode(
+		"head",
 		tsic.WithNetwork(usernet2),
 		tsic.WithAcceptRoutes(),
 	)
@@ -4287,7 +4472,10 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 	defer func() { _, _, _ = clientB.Shutdown() }()
 
 	pakClientB, err := scenario.CreatePreAuthKeyWithTags(
-		mustParseID(userMap["client"].Id), false, false, []string{"tag:group-b"},
+		mustParseID(userMap["client"].Id),
+		false,
+		false,
+		[]string{"tag:group-b"},
 	)
 	require.NoError(t, err)
 	err = clientB.Login(headscale.GetEndpoint(), pakClientB.Key)
@@ -4321,11 +4509,13 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 		assert.NoError(c, err)
 
 		routerANode := MustFindNode(routerA.Hostname(), nodes)
-		t.Logf("Router A %s: announced=%v, approved=%v, subnet=%v",
+		t.Logf(
+			"Router A %s: announced=%v, approved=%v, subnet=%v",
 			routerANode.Hostname,
 			routerANode.AdvertisedRoutes,
 			routerANode.EnabledRoutes,
-			routerANode.ServingRoutes)
+			routerANode.ServingRoutes,
+		)
 		assert.Len(
 			c,
 			routerANode.AdvertisedRoutes,
@@ -4340,11 +4530,13 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 		)
 
 		routerBNode := MustFindNode(routerB.Hostname(), nodes)
-		t.Logf("Router B %s: announced=%v, approved=%v, subnet=%v",
+		t.Logf(
+			"Router B %s: announced=%v, approved=%v, subnet=%v",
 			routerBNode.Hostname,
 			routerBNode.AdvertisedRoutes,
 			routerBNode.EnabledRoutes,
-			routerBNode.ServingRoutes)
+			routerBNode.ServingRoutes,
+		)
 		assert.Len(
 			c,
 			routerBNode.AdvertisedRoutes,
@@ -4385,13 +4577,19 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 			switch peerStatus.ID {
 			case routerAID.StableID():
 				// Client A should see Router A's subnet route.
-				t.Logf("Client A sees Router A: AllowedIPs=%v, PrimaryRoutes=%v",
-					peerStatus.AllowedIPs, peerStatus.PrimaryRoutes)
+				t.Logf(
+					"Client A sees Router A: AllowedIPs=%v, PrimaryRoutes=%v",
+					peerStatus.AllowedIPs,
+					peerStatus.PrimaryRoutes,
+				)
 				requirePeerSubnetRoutesWithCollect(c, peerStatus, []netip.Prefix{*route})
 			case routerBID.StableID():
 				// Client A should NOT see Router B's subnet route.
-				t.Logf("Client A sees Router B: AllowedIPs=%v, PrimaryRoutes=%v",
-					peerStatus.AllowedIPs, peerStatus.PrimaryRoutes)
+				t.Logf(
+					"Client A sees Router B: AllowedIPs=%v, PrimaryRoutes=%v",
+					peerStatus.AllowedIPs,
+					peerStatus.PrimaryRoutes,
+				)
 				requirePeerSubnetRoutesWithCollect(c, peerStatus, nil)
 			}
 		}
@@ -4413,13 +4611,19 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 			switch peerStatus.ID {
 			case routerAID.StableID():
 				// Client B should NOT see Router A's subnet route.
-				t.Logf("Client B sees Router A: AllowedIPs=%v, PrimaryRoutes=%v",
-					peerStatus.AllowedIPs, peerStatus.PrimaryRoutes)
+				t.Logf(
+					"Client B sees Router A: AllowedIPs=%v, PrimaryRoutes=%v",
+					peerStatus.AllowedIPs,
+					peerStatus.PrimaryRoutes,
+				)
 				requirePeerSubnetRoutesWithCollect(c, peerStatus, nil)
 			case routerBID.StableID():
 				// Client B should see Router B's subnet route.
-				t.Logf("Client B sees Router B: AllowedIPs=%v, PrimaryRoutes=%v",
-					peerStatus.AllowedIPs, peerStatus.PrimaryRoutes)
+				t.Logf(
+					"Client B sees Router B: AllowedIPs=%v, PrimaryRoutes=%v",
+					peerStatus.AllowedIPs,
+					peerStatus.PrimaryRoutes,
+				)
 				requirePeerSubnetRoutesWithCollect(c, peerStatus, []netip.Prefix{*route})
 			}
 		}
@@ -4537,8 +4741,12 @@ func TestHASubnetRouterPingFailover(t *testing.T) {
 
 	orderRouterSessions(t, headscale, subRouter1, subRouter2)
 
-	t.Logf("Router 1: %s, Router 2: %s, Client: %s",
-		subRouter1.Hostname(), subRouter2.Hostname(), client.Hostname())
+	t.Logf(
+		"Router 1: %s, Router 2: %s, Client: %s",
+		subRouter1.Hostname(),
+		subRouter2.Hostname(),
+		client.Hostname(),
+	)
 
 	// Advertise same route on both routers.
 	for _, r := range []TailscaleClient{subRouter1, subRouter2} {
@@ -4580,9 +4788,14 @@ func TestHASubnetRouterPingFailover(t *testing.T) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
 
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID1,
-		}, pr.PrimaryRoutes, "router 1 should be primary")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID1,
+			},
+			pr.PrimaryRoutes,
+			"router 1 should be primary",
+		)
 
 		assert.Contains(c, pr.AvailableRoutes, nodeID1)
 		assert.Contains(c, pr.AvailableRoutes, nodeID2)
@@ -4626,8 +4839,11 @@ func TestHASubnetRouterPingFailover(t *testing.T) {
 	_, _, err = subRouter1.Execute(iptablesAdd)
 	require.NoError(t, err, "failed to add iptables rule")
 
-	t.Logf("Blocked ping callbacks from %s to headscale at %s:8080",
-		subRouter1.Hostname(), hsIP)
+	t.Logf(
+		"Blocked ping callbacks from %s to headscale at %s:8080",
+		subRouter1.Hostname(),
+		hsIP,
+	)
 
 	// Wait for the prober to detect the failure and trigger failover.
 	// Probe interval=10s, timeout=5s → failover within ~15s.
@@ -4635,12 +4851,21 @@ func TestHASubnetRouterPingFailover(t *testing.T) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
 
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes, "router 2 should be primary after ping failover")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"router 2 should be primary after ping failover",
+		)
 
-		assert.Contains(c, pr.UnhealthyNodes, nodeID1,
-			"router 1 should be marked unhealthy")
+		assert.Contains(
+			c,
+			pr.UnhealthyNodes,
+			nodeID1,
+			"router 1 should be marked unhealthy",
+		)
 
 		// Router 1 still in available routes (still connected, just unhealthy).
 		assert.Contains(c, pr.AvailableRoutes, nodeID1)
@@ -4689,12 +4914,16 @@ func TestHASubnetRouterPingFailover(t *testing.T) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
 
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID1,
-		}, pr.PrimaryRoutes, "router 1 should be primary again")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID1,
+			},
+			pr.PrimaryRoutes,
+			"router 1 should be primary again",
+		)
 
-		assert.Empty(c, pr.UnhealthyNodes,
-			"no nodes should be unhealthy after recovery")
+		assert.Empty(c, pr.UnhealthyNodes, "no nodes should be unhealthy after recovery")
 	}, propagationTime, 1*time.Second, "waiting for recovery")
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -4788,8 +5017,12 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 
 	orderRouterSessions(t, headscale, subRouter1, subRouter2)
 
-	t.Logf("Router 1: %s, Router 2: %s, Client: %s",
-		subRouter1.Hostname(), subRouter2.Hostname(), client.Hostname())
+	t.Logf(
+		"Router 1: %s, Router 2: %s, Client: %s",
+		subRouter1.Hostname(),
+		subRouter2.Hostname(),
+		client.Hostname(),
+	)
 
 	// Advertise the same route on both routers.
 	for _, r := range []TailscaleClient{subRouter1, subRouter2} {
@@ -4830,9 +5063,14 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID1,
-		}, pr.PrimaryRoutes, "router 1 should be primary initially")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID1,
+			},
+			pr.PrimaryRoutes,
+			"router 1 should be primary initially",
+		)
 	}, propagationTime, 200*time.Millisecond, "waiting for HA setup")
 
 	// Confirm initial connectivity through r1.
@@ -4847,9 +5085,14 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes, "r2 should be primary after r1 offline")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"r2 should be primary after r1 offline",
+		)
 	}, propagationTime, 500*time.Millisecond, "waiting for failover to r2")
 
 	t.Log("=== Step 2: r2 also goes offline. r2 keeps the route. ===")
@@ -4867,10 +5110,14 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes,
-			"the last primary keeps the route while both routers are offline")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"the last primary keeps the route while both routers are offline",
+		)
 	}, propagationTime, 500*time.Millisecond, "waiting for both routers to be offline")
 
 	t.Log("=== Step 3: r2 returns. ===")
@@ -4883,10 +5130,14 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes,
-			"R1: r2 should be re-registered as primary after reconnect — issue #3203")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"R1: r2 should be re-registered as primary after reconnect — issue #3203",
+		)
 	}, propagationTime, 500*time.Millisecond, "R1: waiting for server-side primary restore")
 
 	// R2 — client view.
@@ -4903,13 +5154,23 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 			return
 		}
 
-		assert.True(c, peer.Online,
-			"R2: client should see r2 online after reconnect — issue #3203")
+		assert.True(
+			c,
+			peer.Online,
+			"R2: client should see r2 online after reconnect — issue #3203",
+		)
 
-		if assert.NotNil(c, peer.PrimaryRoutes,
-			"R2: r2 should have PrimaryRoutes set in client status") {
-			assert.Contains(c, peer.PrimaryRoutes.AsSlice(), pref,
-				"R2: client's view of r2 should include the route as primary")
+		if assert.NotNil(
+			c,
+			peer.PrimaryRoutes,
+			"R2: r2 should have PrimaryRoutes set in client status",
+		) {
+			assert.Contains(
+				c,
+				peer.PrimaryRoutes.AsSlice(),
+				pref,
+				"R2: client's view of r2 should include the route as primary",
+			)
 		}
 
 		requirePeerSubnetRoutesWithCollect(c, peer, []netip.Prefix{pref})
@@ -5101,9 +5362,14 @@ func TestHASubnetRouterFailoverBothOfflineCablePull(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes, "r2 should become primary after r1 cable pull")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"r2 should become primary after r1 cable pull",
+		)
 	}, propagationTime, 1*time.Second, "waiting for r2 promotion")
 
 	t.Log("=== Cable-pull r2 while r1 is still cable-pulled. ===")
@@ -5120,10 +5386,14 @@ func TestHASubnetRouterFailoverBothOfflineCablePull(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		pr, err := headscale.PrimaryRoutes()
 		assert.NoError(c, err)
-		assert.Equal(c, map[string]types.NodeID{
-			pref.String(): nodeID2,
-		}, pr.PrimaryRoutes,
-			"R1: r2 should be re-registered as primary after cable replug — issue #3203")
+		assert.Equal(
+			c,
+			map[string]types.NodeID{
+				pref.String(): nodeID2,
+			},
+			pr.PrimaryRoutes,
+			"R1: r2 should be re-registered as primary after cable replug — issue #3203",
+		)
 	}, propagationTime, 1*time.Second, "R1: waiting for r2 to be primary again")
 
 	// R2 — client should observe r2 online with the route.
@@ -5140,8 +5410,7 @@ func TestHASubnetRouterFailoverBothOfflineCablePull(t *testing.T) {
 			return
 		}
 
-		assert.True(c, peer.Online,
-			"R2: client should see r2 online — issue #3203")
+		assert.True(c, peer.Online, "R2: client should see r2 online — issue #3203")
 
 		if assert.NotNil(c, peer.PrimaryRoutes) {
 			assert.Contains(c, peer.PrimaryRoutes.AsSlice(), pref)
@@ -5294,9 +5563,14 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
 			pr, err := headscale.PrimaryRoutes()
 			assert.NoError(c, err)
-			assert.Equal(c, map[string]types.NodeID{
-				pref.String(): want,
-			}, pr.PrimaryRoutes, msg)
+			assert.Equal(
+				c,
+				map[string]types.NodeID{
+					pref.String(): want,
+				},
+				pr.PrimaryRoutes,
+				msg,
+			)
 		}, propagationTime, 1*time.Second, msg)
 	}
 
@@ -5356,9 +5630,14 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 				return
 			}
 
-			assert.Equal(c, map[string]types.NodeID{
-				pref.String(): want,
-			}, pr.PrimaryRoutes, msg)
+			assert.Equal(
+				c,
+				map[string]types.NodeID{
+					pref.String(): want,
+				},
+				pr.PrimaryRoutes,
+				msg,
+			)
 		}, propagationTime, 1*time.Second, msg)
 
 		return want
@@ -5379,14 +5658,20 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 	// r2 (real cable pulls do not have this side effect).
 	// ============================================================
 	t.Log("=== Phase 2a: cable-pull r1, expect failover to r2. ===")
-	require.NoError(t, subRouter1.DisconnectFromNetwork(usernet1),
-		"phase 2a: docker disconnect r1")
+	require.NoError(
+		t,
+		subRouter1.DisconnectFromNetwork(usernet1),
+		"phase 2a: docker disconnect r1",
+	)
 	requirePrimary(nodeID2, "phase 2a: r2 promoted after r1 down")
 	requireTrafficWorks("phase 2a: client reaches webservice via r2")
 
 	t.Log("=== Phase 2b: reconnect r1, traffic should still flow. ===")
-	require.NoError(t, subRouter1.ReconnectToNetwork(usernet1),
-		"phase 2b: docker reconnect r1")
+	require.NoError(
+		t,
+		subRouter1.ReconnectToNetwork(usernet1),
+		"phase 2b: docker reconnect r1",
+	)
 	requireTrafficWorks("phase 2b: client still reaches webservice")
 
 	// ============================================================
@@ -5394,13 +5679,19 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 	// on identity assertions during the return leg.
 	// ============================================================
 	t.Log("=== Phase 3a: cable-pull r2, traffic should fail over. ===")
-	require.NoError(t, subRouter2.DisconnectFromNetwork(usernet1),
-		"phase 3a: docker disconnect r2")
+	require.NoError(
+		t,
+		subRouter2.DisconnectFromNetwork(usernet1),
+		"phase 3a: docker disconnect r2",
+	)
 	requireTrafficWorks("phase 3a: client reaches webservice via remaining router")
 
 	t.Log("=== Phase 3b: reconnect r2, traffic should still flow. ===")
-	require.NoError(t, subRouter2.ReconnectToNetwork(usernet1),
-		"phase 3b: docker reconnect r2")
+	require.NoError(
+		t,
+		subRouter2.ReconnectToNetwork(usernet1),
+		"phase 3b: docker reconnect r2",
+	)
 	requireTrafficWorks("phase 3b: client still reaches webservice")
 
 	// ============================================================
@@ -5423,8 +5714,11 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 		r1Key = st.Self.PublicKey
 	}, propagationTime, 200*time.Millisecond, "phase 4a: read r1's node key")
 
-	require.NoError(t, subRouter1.DisconnectFromNetwork(usernet1),
-		"phase 4a: docker disconnect r1")
+	require.NoError(
+		t,
+		subRouter1.DisconnectFromNetwork(usernet1),
+		"phase 4a: docker disconnect r1",
+	)
 	requirePrimary(nodeID2, "phase 4a: r2 promoted after r1 down")
 
 	// The server can elect r2 before its map arrives. Wait for r2 to stop
@@ -5445,20 +5739,32 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 	}, propagationTime, 200*time.Millisecond, "phase 4a: r2 no longer routes pref via r1")
 
 	t.Log("=== Phase 4b: cable-pull r2, primary must NOT flap to offline r1. ===")
-	require.NoError(t, subRouter2.DisconnectFromNetwork(usernet1),
-		"phase 4b: docker disconnect r2")
-	requirePrimaryStable(nodeID2, flapWindow,
-		"phase 4b: primary must not flap to offline r1 (issue #3203)")
+	require.NoError(
+		t,
+		subRouter2.DisconnectFromNetwork(usernet1),
+		"phase 4b: docker disconnect r2",
+	)
+	requirePrimaryStable(
+		nodeID2,
+		flapWindow,
+		"phase 4b: primary must not flap to offline r1 (issue #3203)",
+	)
 
 	t.Log("=== Phase 4c: reconnect r2, r2 should resume as primary. ===")
-	require.NoError(t, subRouter2.ReconnectToNetwork(usernet1),
-		"phase 4c: docker reconnect r2")
+	require.NoError(
+		t,
+		subRouter2.ReconnectToNetwork(usernet1),
+		"phase 4c: docker reconnect r2",
+	)
 	requirePrimary(nodeID2, "phase 4c: r2 primary after reconnect")
 	requireTrafficWorks("phase 4c: client reaches webservice via r2 after recovery")
 
 	t.Log("=== Phase 4d: reconnect r1, the older session should be primary. ===")
-	require.NoError(t, subRouter1.ReconnectToNetwork(usernet1),
-		"phase 4d: docker reconnect r1")
+	require.NoError(
+		t,
+		subRouter1.ReconnectToNetwork(usernet1),
+		"phase 4d: docker reconnect r1",
+	)
 
 	prev := requireOlderSessionPrimary("phase 4d: older session primary after r1 returns")
 
@@ -5469,18 +5775,33 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 	// The primary going in must keep the route while both are down.
 	// ============================================================
 	t.Log("=== Phase 5a: cable-pull r1 and r2 simultaneously. ===")
-	require.NoError(t, subRouter1.DisconnectFromNetwork(usernet1),
-		"phase 5a: docker disconnect r1")
-	require.NoError(t, subRouter2.DisconnectFromNetwork(usernet1),
-		"phase 5a: docker disconnect r2")
-	requirePrimaryStable(prev, flapWindow,
-		"phase 5a: primary must not move while both routers are down (issue #3203)")
+	require.NoError(
+		t,
+		subRouter1.DisconnectFromNetwork(usernet1),
+		"phase 5a: docker disconnect r1",
+	)
+	require.NoError(
+		t,
+		subRouter2.DisconnectFromNetwork(usernet1),
+		"phase 5a: docker disconnect r2",
+	)
+	requirePrimaryStable(
+		prev,
+		flapWindow,
+		"phase 5a: primary must not move while both routers are down (issue #3203)",
+	)
 
 	t.Log("=== Phase 5b: reconnect both, the older session should be primary. ===")
-	require.NoError(t, subRouter1.ReconnectToNetwork(usernet1),
-		"phase 5b: docker reconnect r1")
-	require.NoError(t, subRouter2.ReconnectToNetwork(usernet1),
-		"phase 5b: docker reconnect r2")
+	require.NoError(
+		t,
+		subRouter1.ReconnectToNetwork(usernet1),
+		"phase 5b: docker reconnect r1",
+	)
+	require.NoError(
+		t,
+		subRouter2.ReconnectToNetwork(usernet1),
+		"phase 5b: docker reconnect r2",
+	)
 	requireOlderSessionPrimary("phase 5b: older session primary after both reconnect")
 	requireTrafficWorks("phase 5b: client reaches webservice")
 }

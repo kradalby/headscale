@@ -102,7 +102,10 @@ var userTokenOverlays = []userTokenOverlay{
 			oidcUser(102, "https://idp-b.example.net", "ghost", "ghost@example.com"),
 		},
 	},
-	{name: "no-email-one", add: types.Users{{ID: 101, Name: "svc-a"}}},
+	{
+		name: "no-email-one",
+		add:  types.Users{{ID: 101, Name: "svc-a"}},
+	},
 	{
 		name: "no-email-two",
 		add:  types.Users{{ID: 101, Name: "svc-a"}, {ID: 102, Name: "svc-b"}},

@@ -88,7 +88,8 @@ func TestMarshalJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	// Compare the original and round-tripped policies
-	cmps := append(util.Comparers,
+	cmps := append(
+		util.Comparers,
 		cmp.Comparer(func(x, y Prefix) bool {
 			return x == y
 		}),
@@ -226,11 +227,17 @@ func TestUnmarshalPolicy(t *testing.T) {
 					Group("group:other"): []Username{
 						Username("otheruser@headscale.net"),
 					},
-					Group("group:noat"): []Username{Username("noat@")},
+					Group("group:noat"): []Username{
+						Username("noat@"),
+					},
 				},
 				TagOwners: TagOwners{
-					Tag("tag:user"):  Owners{up("testuser@headscale.net")},
-					Tag("tag:group"): Owners{gp("group:other")},
+					Tag("tag:user"): Owners{
+						up("testuser@headscale.net"),
+					},
+					Tag("tag:group"): Owners{
+						gp("group:other"),
+					},
 					Tag("tag:userandgroup"): Owners{
 						up("testuser@headscale.net"),
 						gp("group:other"),
@@ -2333,7 +2340,8 @@ func TestUnmarshalPolicy(t *testing.T) {
 		},
 	}
 
-	cmps := append(util.Comparers,
+	cmps := append(
+		util.Comparers,
 		cmp.Comparer(func(x, y Prefix) bool {
 			return x == y
 		}),
@@ -2381,7 +2389,8 @@ func TestUnmarshalPolicy(t *testing.T) {
 				}
 
 				// Add EquateEmpty to handle nil vs empty maps/slices
-				roundTripCmps := append(cmps,
+				roundTripCmps := append(
+					cmps,
 					cmpopts.EquateEmpty(),
 					cmpopts.IgnoreUnexported(Policy{}),
 				)
@@ -2466,7 +2475,8 @@ func TestUnmarshalPolicyCommentsMatchPlainJSON(t *testing.T) {
 		},
 	}
 
-	cmps := append(util.Comparers,
+	cmps := append(
+		util.Comparers,
 		cmp.Comparer(func(x, y Prefix) bool {
 			return x == y
 		}),
@@ -2546,7 +2556,10 @@ func TestResolveUserDomainUsesCurrentUsers(t *testing.T) {
 			omitKey:  true,
 			want:     true,
 		},
-		{name: "cleared email", nodeUser: &types.User{ID: 1, Email: allowed}},
+		{
+			name:     "cleared email",
+			nodeUser: &types.User{ID: 1, Email: allowed},
+		},
 		{
 			name:     "malformed email",
 			email:    "alice.allowed.example",
@@ -2578,7 +2591,10 @@ func TestResolveUserDomainUsesCurrentUsers(t *testing.T) {
 			email:    allowed,
 			nodeUser: &types.User{ID: 2, Email: allowed},
 		},
-		{name: "unhydrated owner", email: allowed},
+		{
+			name:  "unhydrated owner",
+			email: allowed,
+		},
 		{
 			name:     "tagged node",
 			email:    allowed,
@@ -3062,9 +3078,11 @@ func TestResolvePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ips, err := tt.toResolve.Resolve(tt.pol,
+			ips, err := tt.toResolve.Resolve(
+				tt.pol,
 				xmaps.Values(users),
-				tt.nodes.ViewSlice())
+				tt.nodes.ViewSlice(),
+			)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("got %v; want no error", err)
@@ -3104,10 +3122,25 @@ func TestTagResolveIndexedMatchesScan(t *testing.T) {
 			IPv6: v4("fd7a:115c:a1e0::1"),
 			Tags: []string{"tag:a", "tag:b"},
 		},
-		{ID: 2, IPv4: v4("100.64.0.2"), Tags: []string{"tag:b"}},
-		{ID: 3, IPv4: v4("100.64.0.3")},
-		{ID: 4, IPv4: v4("100.64.0.4"), Tags: []string{"tag:a", "tag:a"}},
-		{ID: 5, IPv6: v4("fd7a:115c:a1e0::5"), Tags: []string{"tag:c"}},
+		{
+			ID:   2,
+			IPv4: v4("100.64.0.2"),
+			Tags: []string{"tag:b"},
+		},
+		{
+			ID:   3,
+			IPv4: v4("100.64.0.3"),
+		},
+		{
+			ID:   4,
+			IPv4: v4("100.64.0.4"),
+			Tags: []string{"tag:a", "tag:a"},
+		},
+		{
+			ID:   5,
+			IPv6: v4("fd7a:115c:a1e0::5"),
+			Tags: []string{"tag:c"},
+		},
 	}
 
 	pol := &Policy{}
@@ -5118,8 +5151,16 @@ func TestSSHUserOwnedDestinations(t *testing.T) {
 		dst     string
 		wantErr string
 	}{
-		{name: "same user", src: `"odin@"`, dst: `"odin@"`},
-		{name: "group of only that user", src: `"group:odin"`, dst: `"odin@"`},
+		{
+			name: "same user",
+			src:  `"odin@"`,
+			dst:  `"odin@"`,
+		},
+		{
+			name: "group of only that user",
+			src:  `"group:odin"`,
+			dst:  `"odin@"`,
+		},
 		{
 			name:    "autogroup:tagged and that user",
 			src:     `"autogroup:tagged", "odin@"`,
@@ -5473,8 +5514,11 @@ func TestUnmarshalPolicyCyrillicTagOwner(t *testing.T) {
 	_, err := unmarshalPolicy(policy)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrTagNameMustStartWithLetter)
-	require.Contains(t, err.Error(),
-		`tagOwners["tag:сервер"]: tag names must start with a letter, after 'tag:'`)
+	require.Contains(
+		t,
+		err.Error(),
+		`tagOwners["tag:сервер"]: tag names must start with a letter, after 'tag:'`,
+	)
 }
 
 // TestSSHCheckPeriodInvalidDuration verifies the SaaS body for the
@@ -6507,8 +6551,18 @@ func TestUnmarshalPolicyEmptyArrays(t *testing.T) {
 		aclsIsNil   bool
 		grantsIsNil bool
 	}{
-		{name: "empty-object", input: "{}", aclsIsNil: true, grantsIsNil: true},
-		{name: "empty-acls", input: `{"acls": []}`, aclsIsNil: false, grantsIsNil: true},
+		{
+			name:        "empty-object",
+			input:       "{}",
+			aclsIsNil:   true,
+			grantsIsNil: true,
+		},
+		{
+			name:        "empty-acls",
+			input:       `{"acls": []}`,
+			aclsIsNil:   false,
+			grantsIsNil: true,
+		},
 		{
 			name:        "empty-grants",
 			input:       `{"grants": []}`,
@@ -6823,14 +6877,16 @@ func TestUnmarshalPolicySSHTests(t *testing.T) {
 			requireSentences(t, []byte(tc.input), err)
 			require.ErrorIs(
 				t,
-				err, tc.wantErr,
+				err,
+				tc.wantErr,
 				"want errors.Is(err, %v); got %v",
 				tc.wantErr,
 				err,
 			)
 			require.Contains(
 				t,
-				err.Error(), "test(s) failed",
+				err.Error(),
+				"test(s) failed",
 				`want err to contain "test(s) failed"; got %q`,
 				err.Error(),
 			)
@@ -6838,7 +6894,8 @@ func TestUnmarshalPolicySSHTests(t *testing.T) {
 			for _, sentinel := range tc.extraSentinels {
 				require.ErrorIs(
 					t,
-					err, sentinel,
+					err,
+					sentinel,
 					"want errors.Is(err, %v); got %v",
 					sentinel,
 					err,
@@ -6854,14 +6911,26 @@ func TestValidateCapabilityName(t *testing.T) {
 		cap     string
 		wantErr error
 	}{
-		{name: "custom domain allowed", cap: "example.com/cap/foo", wantErr: nil},
-		{name: "allowlisted tailscale cap", cap: "tailscale.com/cap/drive", wantErr: nil},
+		{
+			name:    "custom domain allowed",
+			cap:     "example.com/cap/foo",
+			wantErr: nil,
+		},
+		{
+			name:    "allowlisted tailscale cap",
+			cap:     "tailscale.com/cap/drive",
+			wantErr: nil,
+		},
 		{
 			name:    "setec secrets cap allowed",
 			cap:     "tailscale.com/cap/secrets",
 			wantErr: nil,
 		},
-		{name: "tailsql cap allowed", cap: "tailscale.com/cap/tailsql", wantErr: nil},
+		{
+			name:    "tailsql cap allowed",
+			cap:     "tailscale.com/cap/tailsql",
+			wantErr: nil,
+		},
 		{
 			name:    "non-allowlisted tailscale cap rejected",
 			cap:     "tailscale.com/cap/nope",
@@ -7022,7 +7091,9 @@ func TestUnmarshalPolicyMaxDstPorts(t *testing.T) {
 	grant := func(extra, dst string, dsts int, ip string) string {
 		return fmt.Sprintf(
 			`{"src": ["*"], %s "dst": [%s], "ip": [%s]}`,
-			extra, list(`"`+dst+`"`, dsts), ip,
+			extra,
+			list(`"`+dst+`"`, dsts),
+			ip,
 		)
 	}
 	// One range per ip entry; repeats still count.
@@ -7222,9 +7293,13 @@ func TestBareAtTokenMatchesNobody(t *testing.T) {
 				require.NotContains(t, err.Error(), user.Name)
 			}
 
-			pm, err := NewPolicyManager([]byte(`{
+			pm, err := NewPolicyManager(
+				[]byte(`{
 				"grants": [{"src":["@"], "dst":["*"], "ip":["*"]}]
-			}`), users[:count], types.Nodes{}.ViewSlice())
+			}`),
+				users[:count],
+				types.Nodes{}.ViewSlice(),
+			)
 			require.NoError(t, err, "stored policies with a bare @ must still load")
 
 			filter, _ := pm.Filter()
@@ -7302,7 +7377,11 @@ func TestMemberTagOwner(t *testing.T) {
 
 	users := types.Users{{ID: 1, Name: "alice"}, {ID: 2, Name: "bob"}}
 	nodes := types.Nodes{
-		{IPv4: ap("100.64.0.1"), User: &users[0], UserID: &users[0].ID},
+		{
+			IPv4:   ap("100.64.0.1"),
+			User:   &users[0],
+			UserID: &users[0].ID,
+		},
 		{
 			IPv4:            ap("100.64.0.2"),
 			Tags:            []string{"tag:other"},
@@ -7423,7 +7502,9 @@ func TestFlattenTagOwners(t *testing.T) {
 					new(Tag("tag:b")),
 					new(Username("alice@example.com")),
 				},
-				Tag("tag:b"): Owners{new(Tag("tag:a"))},
+				Tag("tag:b"): Owners{
+					new(Tag("tag:a")),
+				},
 			},
 			wantErr: "",
 		},

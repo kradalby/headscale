@@ -27,8 +27,13 @@ func AssertMeshComplete(tb testing.TB, clients []*TestClient) {
 		}
 
 		if got := len(nm.Peers); got != expected {
-			tb.Errorf("AssertMeshComplete: %s has %d peers, want %d (peers: %v)",
-				c.Name, got, expected, c.PeerNames())
+			tb.Errorf(
+				"AssertMeshComplete: %s has %d peers, want %d (peers: %v)",
+				c.Name,
+				got,
+				expected,
+				c.PeerNames(),
+			)
 		}
 	}
 }
@@ -78,8 +83,13 @@ func AssertPeerOnline(tb testing.TB, observer *TestClient, peerName string) {
 
 	isOnline, known := peer.Online().GetOk()
 	if !known || !isOnline {
-		tb.Errorf("AssertPeerOnline: %s sees peer %s but Online=%v (known=%v), want true",
-			observer.Name, peerName, isOnline, known)
+		tb.Errorf(
+			"AssertPeerOnline: %s sees peer %s but Online=%v (known=%v), want true",
+			observer.Name,
+			peerName,
+			isOnline,
+			known,
+		)
 	}
 }
 
@@ -110,8 +120,12 @@ func AssertConsistentState(tb testing.TB, clients []*TestClient) {
 			}
 
 			if !peerNames[other.Name] {
-				tb.Errorf("AssertConsistentState: %s does not see %s (peers: %v)",
-					c.Name, other.Name, c.PeerNames())
+				tb.Errorf(
+					"AssertConsistentState: %s does not see %s (peers: %v)",
+					c.Name,
+					other.Name,
+					c.PeerNames(),
+				)
 			}
 		}
 

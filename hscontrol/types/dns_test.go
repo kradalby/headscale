@@ -22,14 +22,22 @@ func TestDNSViewFromConfigIsCanonical(t *testing.T) {
 
 	cfg := &Config{DNSConfig: DNSConfig{ExtraRecords: slices.Clone(records)}}
 	boot := cfg.DNSView()
-	assert.Equal(t, []tailcfg.DNSRecord{
-		{Name: "a.example.com", Type: "A", Value: "100.64.0.1"},
-		{Name: "b.example.com", Type: "A", Value: "100.64.0.2"},
-	}, boot.ExtraRecords().AsSlice(), "snapshot records are lowercase and sorted in exact ascending order")
+	assert.Equal(
+		t,
+		[]tailcfg.DNSRecord{
+			{Name: "a.example.com", Type: "A", Value: "100.64.0.1"},
+			{Name: "b.example.com", Type: "A", Value: "100.64.0.2"},
+		},
+		boot.ExtraRecords().AsSlice(),
+		"snapshot records are lowercase and sorted in exact ascending order",
+	)
 
 	slices.Reverse(records)
-	assert.True(t, boot.Equal(boot.WithExtraRecords(records)),
-		"a reordered publication of the boot records must be a no-op")
+	assert.True(
+		t,
+		boot.Equal(boot.WithExtraRecords(records)),
+		"a reordered publication of the boot records must be a no-op",
+	)
 }
 
 func TestDNSViewOwnsNestedChallengeMetadata(t *testing.T) {
