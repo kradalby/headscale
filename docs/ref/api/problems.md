@@ -61,7 +61,7 @@ registration.
 
 - **Status:** 409
 - **Title:** The import collides with the server
-- **When:** `POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name, the email or the provider identifier of a user that another user holds. Nothing is written, unless a write raced the import between its check and its nodes: then its users and its policy may be in, and the import sent again reuses those users.
+- **When:** `POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name, the email or the provider identifier of a user that another user holds. Nothing is written.
 - **`details`:**
     - `refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken`, `userEmailTaken` or `userProviderIdTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`
 
@@ -296,6 +296,10 @@ An OAuth access token cannot make an API key, whatever its scopes: an API key ma
 ### token_cannot_create_key_for_user { #token_cannot_create_key_for_user }
 
 An OAuth access token can make an auth key for tags only, never for a user (userId). Use an API key.
+
+### token_cannot_import { #token_cannot_import }
+
+An OAuth access token cannot import a tailnet, whatever its scopes: an import registers nodes to users and can bind users to identities of the identity provider. Use an API key or the unix socket.
 
 ### token_cannot_register_node_to_user { #token_cannot_register_node_to_user }
 
