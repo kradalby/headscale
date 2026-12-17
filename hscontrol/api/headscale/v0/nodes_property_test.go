@@ -3,6 +3,8 @@ package apiv0
 import (
 	"encoding/json"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -10,10 +12,14 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
+	"tailscale.com/net/tsaddr"
+	"tailscale.com/tailcfg"
 )
 
 // Bound: key expiry is never disabled, and a connected node has exactly one
-// session.
+// session. servingRoutes holds what the node is chosen to serve and its exit
+// routes; a device waiting for approval reaches no peer, so serves nothing
+// (the OpenAPI document's approved and servingRoutes).
 func TestRapidNodeWireTime(t *testing.T) {
 	var live, offline, absent, fraction, beforeEpoch int
 
@@ -32,6 +38,34 @@ func TestRapidNodeWireTime(t *testing.T) {
 
 		if rapid.Bool().Draw(rt, "expiry") {
 			record.Expiry = new(now.Add(12 * time.Hour))
+		}
+
+		record.Approved = rapid.Bool().Draw(rt, "approved")
+
+		var routes, primaries, exits []netip.Prefix
+		if rapid.Bool().Draw(rt, "subnet router") {
+			routes = append(routes, wireSubnet)
+
+			// The election picks among approved devices only.
+			if record.Approved && rapid.Bool().Draw(rt, "chosen") {
+				primaries = []netip.Prefix{wireSubnet}
+			}
+		}
+
+		if rapid.Bool().Draw(rt, "exit node") {
+			exits = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
+			routes = append(routes, exits...)
+		}
+
+		record.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: routes}
+		record.ApprovedRoutes = routes
+
+		serving := []string{}
+
+		if record.Approved {
+			for _, r := range append(primaries, exits...) {
+				serving = append(serving, r.String())
+			}
 		}
 
 		seen := record.LastSeen
@@ -53,7 +87,7 @@ func TestRapidNodeWireTime(t *testing.T) {
 			beforeEpoch++
 		}
 
-		raw, err := json.Marshal(nodeFromView(record.View(), nil, now, ""))
+		raw, err := json.Marshal(nodeFromView(record.View(), primaries, now, ""))
 		if err != nil {
 			fatalf(rt, "%v", err)
 		}
@@ -63,6 +97,26 @@ func TestRapidNodeWireTime(t *testing.T) {
 		err = json.Unmarshal(raw, &row)
 		if err != nil {
 			fatalf(rt, "%v", err)
+		}
+
+		var got []string
+
+		err = json.Unmarshal(row["servingRoutes"], &got)
+		if err != nil {
+			fatalf(rt, "servingRoutes: %v", err)
+		}
+
+		if !slices.Equal(
+			slices.Sorted(slices.Values(got)),
+			slices.Sorted(slices.Values(serving)),
+		) {
+			fatalf(
+				rt,
+				"servingRoutes, approved %t: got %v want %v",
+				record.Approved,
+				got,
+				serving,
+			)
 		}
 
 		for _, field := range []struct {
@@ -91,6 +145,8 @@ func TestRapidNodeWireTime(t *testing.T) {
 		beforeEpoch,
 	)
 }
+
+var wireSubnet = netip.MustParsePrefix("10.1.0.0/16")
 
 func TestNodeWireTimeResponse(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
