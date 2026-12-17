@@ -398,7 +398,18 @@ var pagingWrites = []pagingWrite{
 			n := c.b.State.CreateRegisteredNodeForTest(u, "node"+strconv.Itoa(c.n))
 			n.CreatedByUserID = new(u.ID)
 			c.b.State.PutNodeInStoreForTest(*n)
-			c.w.nodes[uint64(n.ID)] = pagingOwned{user: id, waiting: !n.Approved}
+
+			// The model decides the device's approval, not the fixture:
+			// written as an admin's decision, so the store and the
+			// database agree.
+			approved := rapid.Bool().Draw(rt, "approved")
+
+			_, err = c.b.State.SetNodeApproval(n.ID, "", approved)
+			if err != nil {
+				fatalf(rt, "node %d approval %t: %v", n.ID, approved, err)
+			}
+
+			c.w.nodes[uint64(n.ID)] = pagingOwned{user: id, waiting: !approved}
 			// The node joined with a key of its owner.
 			c.w.authKeys[*n.AuthKeyID] = pagingOwned{user: id}
 		},
