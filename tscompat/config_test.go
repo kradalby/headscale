@@ -81,7 +81,7 @@ func TestConfigAgainstServer(t *testing.T) {
 	// A server that holds what the tailnet has, however it writes it,
 	// leaves nothing to set.
 	for key, v := range map[string]any{
-		"node.expiry":            "4320h0m0s",
+		"node.expiry":            "180d",
 		"node.device_approval":   true,
 		"dns.magic_dns":          false,
 		"dns.override_local_dns": false,

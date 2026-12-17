@@ -3,7 +3,8 @@ package tscompat
 import (
 	"encoding/json"
 	"strings"
-	"time"
+
+	"github.com/juanfont/headscale/cmdline/duration"
 )
 
 // The rows with Set: what Headscale holds in its configuration file, so
@@ -59,8 +60,9 @@ func same(a, b any) bool { return canonical(a) == canonical(b) }
 
 func canonical(v any) string {
 	if s, ok := v.(string); ok {
-		d, err := time.ParseDuration(s)
-		if err == nil {
+		// As the configuration reads it: 180d is 4320h.
+		d, ok := duration.Parse(s)
+		if ok {
 			return d.String()
 		}
 	}
