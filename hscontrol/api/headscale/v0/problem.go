@@ -56,6 +56,7 @@ const (
 	CodePolicyReadOnly       Code = "policy_read_only"
 	CodePolicySourceChanging Code = "policy_source_changing"
 	CodeImportRefused        Code = "import_refused"
+	CodeImportUnsettled      Code = "import_unsettled"
 	CodePreconditionFailed   Code = "precondition_failed"
 	CodeUnhealthy            Code = "unhealthy"
 	CodeRateLimited          Code = "rate_limited"
@@ -278,6 +279,12 @@ var codes = map[Code]codeInfo{
 		[]string{
 			"`refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `idRetired` (a node deleted since Headscale started had the ID or stable ID; a restart frees it), `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken`, `userEmailTaken` or `userProviderIdTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`",
 		},
+	},
+	CodeImportUnsettled: {
+		http.StatusInternalServerError,
+		"The import may be written but is not all in force",
+		"`POST /import` that committed, or may have, and then failed. What the database holds comes in force at the next start; until then the machines of the import may not be able to register. Restart Headscale, then list the users and nodes before sending the import again.",
+		nil,
 	},
 	CodePreconditionFailed: {
 		http.StatusPreconditionFailed,
