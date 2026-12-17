@@ -2404,6 +2404,11 @@ type Policy struct {
 	SSHTests            []SSHPolicyTest    `json:"sshTests,omitempty"`
 	RandomizeClientPort bool               `json:"randomizeClientPort,omitempty"`
 
+	// DisableIPv4 is Tailscale's older, tailnet-wide form of the
+	// disable-ipv4 node attribute: it acts as that attribute on every node.
+	// https://tailscale.com/kb/1337/policy-syntax#disableipv4
+	DisableIPv4 bool `json:"disableIPv4,omitempty"`
+
 	// DERPMap changes the DERP map served to every node, as a Tailscale
 	// policy's derpMap does; see [validateDERPMap].
 	DERPMap *tailcfg.DERPMap `json:"derpMap,omitempty"`
