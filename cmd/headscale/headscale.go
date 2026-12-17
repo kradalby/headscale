@@ -21,6 +21,7 @@ func main() {
 	env.Releases = releases(
 		"https://api.github.com/repos/juanfont/headscale/tags?per_page=100",
 	)
+	env.Tailscale = http.DefaultTransport
 
 	os.Exit(command.Run(cli.Tree(), os.Args[1:], env))
 }
