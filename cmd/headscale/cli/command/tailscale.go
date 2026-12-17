@@ -58,6 +58,12 @@ func crawlError(base string, err error) error {
 	status, isStatus := errors.AsType[*crawl.StatusError](err)
 
 	switch {
+	case errors.Is(err, crawl.ErrNoPolicy):
+		//nolint:err113,staticcheck // a sentence of the CLI
+		return fmt.Errorf(
+			"the tailnet at %s has no policy; an import would leave this server's in force. Give it the policy it should have first.",
+			table.Visible(base, ""),
+		)
 	case errors.Is(err, crawl.ErrUnauthorized):
 		//nolint:err113,staticcheck // a sentence of the CLI
 		return errors.New(

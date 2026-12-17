@@ -13,7 +13,9 @@ func TestPolicyCheck(t *testing.T) {
 		want   []Use
 	}{
 		{
-			name: "no policy read",
+			name:   "no policy",
+			policy: " \n",
+			want:   []Use{{Where: inPolicy}},
 		},
 		{
 			name:   "loads",
