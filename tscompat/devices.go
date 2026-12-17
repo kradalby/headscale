@@ -9,6 +9,27 @@ import (
 // devices is what the devices of a tailnet carry.
 var devices = []Feature{
 	{
+		ID:        "device.id",
+		Name:      "Node IDs",
+		Tailscale: "device id",
+		Headscale: "node ID",
+		Status:    Supported,
+		Import:    Carried,
+		Note: "A client that moves without a restart knows its peers by these IDs. " +
+			"An ID another node of this server holds refuses the import.",
+	},
+	{
+		ID:        "device.stable-id",
+		Name:      "Stable node IDs",
+		Tailscale: "device nodeId",
+		Headscale: "node ID, in decimal",
+		Status:    Partial,
+		Import:    Lost,
+		Note: "Headscale's stable ID is the node ID in decimal. Choose again an exit node " +
+			"a client picked by ID, and update API clients that keep nodeId.",
+		Uses: device(func(d Device) bool { return d.NodeID != "" && d.NodeID != d.ID }),
+	},
+	{
 		ID:        "device.tags",
 		Name:      "Tagged devices",
 		Tailscale: "device tags",

@@ -46,6 +46,7 @@ func TestVerifyLive(t *testing.T) {
 
 	want := []string{
 		"device.keyExpiryDisabled",
+		"device.stable-id",
 		"device.subnet-routes",
 		"device.tags",
 		"dns.ts-net",
