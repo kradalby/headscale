@@ -1,0 +1,77 @@
+# Move from Tailscale
+
+Headscale can read a tailnet of Tailscale's service through its API and create
+the same users, policy and nodes. Each device keeps its name and its Tailscale
+IP addresses, so peers, policy and firewall rules that name them keep working.
+
+Both commands need an API key of the tailnet, made in the admin console under
+**Settings > Keys**. Give it in the environment, as the key itself or as
+`file:` and the path of a file that holds it; the commands refuse it on the
+command line, and print no part of it beyond `tskey-api-`.
+
+## Check
+
+`verify` reads the tailnet and reports, feature by feature, what Headscale
+carries over, what it leaves to you, what is lost, and what blocks an import.
+It needs no running server.
+
+```console
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify
+```
+
+It exits 1 when a finding blocks the import; each such finding says what to
+change in the tailnet. `--tailnet` names another tailnet than the key's own,
+and `-o json` prints the report for a script. [Tailscale
+compatibility](../ref/tailscale-compat.md) lists every feature it checks.
+
+## Import
+
+`import` runs the same check against the running server, stops when anything
+blocks, and otherwise asks the server for a dry run, shows what it would create,
+and asks to go on. The server writes everything or nothing.
+
+```console
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import --dry-run
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import
+```
+
+Run it on a server whose policy is stored in the database
+(`policy.mode: database`): the import sets the policy. Users that already
+exist with the same name are reused. The server refuses the import, naming each
+device or user, when an address, machine key or name is already taken.
+
+## What comes over
+
+- **Users**, by login name. A login that is an email address also becomes the
+  user's email. GitHub (`name@github`) and passkey (`name@passkey`) logins keep
+  their name but can only log in again through a pre-auth key. A login that is
+  no valid Headscale user name blocks the import.
+- **Policy**, as written: users in it are matched by the same login names.
+- **Devices**, with their machine and node keys, name, addresses, owner or tags,
+  approved routes, key expiry and approval.
+
+What does not come over, and why, is in the "lost" and "by-hand" rows of
+[Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral
+devices, devices and users shared in from other tailnets, roles, DNS settings,
+keys, webhooks and log streams. Set DNS and the other by-hand settings in the
+configuration file before clients connect.
+
+## Point clients at Headscale
+
+An imported node is waiting for its device. Log each device in to Headscale
+with a pre-auth key of its owner; it lands on its node by machine key and keeps
+its addresses:
+
+```console
+headscale auth keys create alice@example.com
+tailscale up --login-server https://headscale.example.com --authkey <key> --force-reauth
+```
+
+A tagged device needs a tagged key, with the same tags:
+
+```console
+headscale auth keys create tag:server
+```
+
+An OpenID Connect login does not land on an imported user yet: Tailscale's API
+gives no issuer and subject to bind it to. Use pre-auth keys for the move.
