@@ -431,18 +431,20 @@ var pagingWrites = []pagingWrite{
 				user *types.UserID
 			)
 
-			if id, ok := drawKey(
-				rt,
-				c.w.users,
-				"owner",
-			); ok &&
-				rapid.Bool().Draw(rt, "for a user") {
+			id, ok := drawKey(rt, c.w.users, "owner")
+
+			switch {
+			case ok && rapid.Bool().Draw(rt, "for a user"):
 				o.user, user = id, new(types.UserID(id))
-			} else if len(
-				c.w.policy,
-			) > 0 {
+			case len(c.w.policy) > 0:
 				o.tags = drawSubset(rt, c.w.policy, "tags")
-			} else {
+
+				// The legacy APIs store a tagged key's maker as its user; it
+				// owns nothing.
+				if ok && rapid.Bool().Draw(rt, "made by a user") {
+					user = new(types.UserID(id))
+				}
+			default:
 				return
 			}
 
