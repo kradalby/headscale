@@ -483,7 +483,11 @@ func TestTailscaleKeyCommands(t *testing.T) {
 	require.Zero(t, r.code, r.stderr)
 
 	// Harmless should the quoting break: the shell exits, and the test fails.
-	const description = `it's for ci; exit 3`
+	// A control is shown escaped, so that is what a copy gives.
+	const (
+		description = "it's for c:\\ci\t; exit 3"
+		copied      = `it's for c:\ci\x09; exit 3`
+	)
 
 	s := tailnetSnapshot(t)
 	for i := range s.Keys {
@@ -510,7 +514,7 @@ func TestTailscaleKeyCommands(t *testing.T) {
 					"set -- "+args+`; while [ "$1" != --description ]; do shift; done; printf %s "$2"`,
 				).Output()
 				require.NoError(t, err)
-				require.Equal(t, description, string(out))
+				require.Equal(t, copied, string(out))
 			}
 
 			r := f.run(t, cliCase{args: args})

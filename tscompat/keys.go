@@ -196,8 +196,7 @@ func option(name, value string) string {
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // quote is s as one word of a POSIX shell. An apostrophe closes the
-// quotes and stands in double quotes, not after a backslash: the CLI
-// doubles every backslash it prints, which would end the word early.
+// quotes and stands in double quotes.
 func quote(s string) string {
 	if shellSafe.MatchString(s) {
 		return s
