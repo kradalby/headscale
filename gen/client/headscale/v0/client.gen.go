@@ -2229,7 +2229,7 @@ type ClientInterface interface {
 
 	// SetUserProviderIdWithBody Bind a user to an identity of the identity provider
 	//
-	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2238,7 +2238,7 @@ type ClientInterface interface {
 
 	// SetUserProviderId Bind a user to an identity of the identity provider
 	//
-	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -3179,7 +3179,7 @@ func (c *Client) UpdateUserWithApplicationMergePatchPlusJSONBody(ctx context.Con
 
 // SetUserProviderIdWithBody Bind a user to an identity of the identity provider
 //
-// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 //
 // Takes any type of body and a specified content type.
 //
@@ -3198,7 +3198,7 @@ func (c *Client) SetUserProviderIdWithBody(ctx context.Context, id string, conte
 
 // SetUserProviderId Bind a user to an identity of the identity provider
 //
-// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5711,7 +5711,7 @@ type ClientWithResponsesInterface interface {
 
 	// SetUserProviderIdWithBodyWithResponse Bind a user to an identity of the identity provider
 	//
-	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5720,7 +5720,7 @@ type ClientWithResponsesInterface interface {
 
 	// SetUserProviderIdWithResponse Bind a user to an identity of the identity provider
 	//
-	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -13715,7 +13715,7 @@ func (c *ClientWithResponses) UpdateUserWithApplicationMergePatchPlusJSONBodyWit
 
 // SetUserProviderIdWithBodyWithResponse Bind a user to an identity of the identity provider
 //
-// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -13731,7 +13731,7 @@ func (c *ClientWithResponses) SetUserProviderIdWithBodyWithResponse(ctx context.
 
 // SetUserProviderIdWithResponse Bind a user to an identity of the identity provider
 //
-// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
