@@ -3529,6 +3529,10 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			IPv4: ap("100.64.0.3"),
 			User: &users[2],
 		},
+		{
+			IPv4: ap("100.64.0.4"),
+			Tags: []string{"tag:router"},
+		},
 	}
 
 	tests := []struct {
@@ -3612,6 +3616,22 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			want:  true,
 		},
 		{
+			name: "tag-route-approval",
+			policy: &Policy{
+				TagOwners: TagOwners{
+					Tag("tag:router"): Owners{new(Username("user1@"))},
+				},
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/24"): {new(Tag("tag:router"))},
+					},
+				},
+			},
+			node:  nodes[3],
+			route: mp("10.0.0.0/24"),
+			want:  true,
+		},
+		{
 			name: "no-approval",
 			policy: &Policy{
 				AutoApprovers: AutoApproverPolicy{
@@ -3631,12 +3651,24 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			b, err := json.Marshal(tt.policy)
 			require.NoError(t, err)
 
-			pm, err := NewPolicyManager(b, users, nodes.ViewSlice())
-			require.NoErrorf(t, err, "NewPolicyManager() error = %v", err)
+			// A waiting device is outside the compile, yet the
+			// auto-approvers meet what it announces (Tailscale KB 1337).
+			for _, approved := range []bool{true, false} {
+				n := tt.node.Clone()
+				n.Approved = approved
 
-			got := pm.NodeCanApproveRoute(tt.node.View(), tt.route)
-			if got != tt.want {
-				t.Errorf("NodeCanApproveRoute() = %v, want %v", got, tt.want)
+				compiled := nodes
+				if !approved {
+					compiled = slices.DeleteFunc(slices.Clone(nodes), func(o *types.Node) bool { return o == tt.node })
+				}
+
+				pm, err := NewPolicyManager(b, users, compiled.ViewSlice())
+				require.NoErrorf(t, err, "NewPolicyManager() error = %v", err)
+
+				got := pm.NodeCanApproveRoute(n.View(), tt.route)
+				if got != tt.want {
+					t.Errorf("NodeCanApproveRoute(approved=%v) = %v, want %v", approved, got, tt.want)
+				}
 			}
 		})
 	}
