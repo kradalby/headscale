@@ -8,9 +8,11 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -213,16 +215,68 @@ func (b *ImportBody) toImport() state.Import {
 // CheckImport is every field of body, an import as JSON, that POST /import
 // refuses before it reads the server: a client that plans an import checks
 // it here, so that the server refuses nothing the client could have seen.
+// The server stops at the first of its size, schema and own checks that
+// fails; this reports all three, a body too large at location body.
 func CheckImport(body []byte) ([]FieldError, error) {
-	var b ImportBody
+	var (
+		b   ImportBody
+		raw any
+	)
 
 	err := bodyFormat.Unmarshal(body, &b)
 	if err != nil {
 		return nil, err
 	}
 
-	return b.fieldErrors(), nil
+	err = bodyFormat.Unmarshal(body, &raw)
+	if err != nil {
+		return nil, err
+	}
+
+	reg, schema := importSchema()
+	pb := huma.NewPathBuffer([]byte{}, 0)
+	pb.Push("body")
+
+	res := &huma.ValidateResult{}
+	huma.Validate(reg, schema, pb, huma.ModeWriteToServer, raw, res)
+
+	em := &huma.ErrorModel{Status: http.StatusUnprocessableEntity}
+
+	for _, e := range res.Errors {
+		d := &huma.ErrorDetail{}
+		if errors.As(e, &d) {
+			em.Errors = append(em.Errors, d)
+		}
+	}
+
+	for _, f := range b.fieldErrors() {
+		em.Errors = append(
+			em.Errors,
+			&huma.ErrorDetail{Location: f.Location, Message: f.Message, Value: f},
+		)
+	}
+
+	errs := fromHumaError(em).Errors
+
+	if len(body) > maxImportBody {
+		errs = append(errs, FieldError{
+			Location: "body",
+			Message: "is more than the " + strconv.Itoa(
+				maxImportBody,
+			) + " bytes the server takes",
+		})
+	}
+
+	return errs, nil
 }
+
+// importSchema is the schema the server checks the body of POST /import by.
+var importSchema = sync.OnceValues(func() (huma.Registry, *huma.Schema) {
+	oapi := NewAPI(chi.NewMux(), Backend{}, specVersion).OpenAPI()
+	op := oapi.Paths[Prefix+"/import"].Post
+
+	return oapi.Components.Schemas, op.RequestBody.Content["application/json"].Schema
+})
 
 // userFieldErrors is what is wrong with the users, and the names an owner
 // can be named by.
