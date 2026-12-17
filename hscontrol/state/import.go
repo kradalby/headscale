@@ -34,6 +34,10 @@ var ErrImportRefused = errors.New("import refused")
 // but is not all in force. A restart loads what the database holds.
 var ErrImportUnsettled = errors.New("import written but not all in force")
 
+// ErrImportMalformed is an import a caller should have refused before: the
+// API checks its body for all of it.
+var ErrImportMalformed = errors.New("import malformed")
+
 // ErrPolicyReadOnly is a policy write while the policy is read from a file.
 var ErrPolicyReadOnly = errors.New("the policy is read from a file")
 
@@ -90,9 +94,12 @@ type ImportNode struct {
 	IPv4 netip.Addr
 	IPv6 netip.Addr
 	// User names the owner among [Import.Users]; "" for a tagged node.
-	User              string
-	Tags              []string
-	ApprovedRoutes    []netip.Prefix
+	User           string
+	Tags           []string
+	ApprovedRoutes []netip.Prefix
+	// AnnouncedRoutes is what the node announced elsewhere, for the check
+	// of the policy alone: nil judges it as announcing ApprovedRoutes.
+	AnnouncedRoutes   []netip.Prefix
 	Expiry            time.Time
 	KeyExpiryDisabled bool
 	Created           time.Time
@@ -174,6 +181,11 @@ func (s *State) ImportTailnet(
 	in Import,
 	dryRun bool,
 ) (*ImportResult, []change.Change, error) {
+	err := in.malformed()
+	if err != nil {
+		return nil, nil, err
+	}
+
 	if in.Policy != nil && s.cfg.Policy.Mode != types.PolicyModeDB {
 		return nil, nil, ErrPolicyReadOnly
 	}
@@ -198,7 +210,7 @@ func (s *State) ImportTailnet(
 		policyChanged bool
 	)
 
-	err := func() error {
+	err = func() error {
 		defer s.lockImport(in.Nodes)()
 
 		_, prep, err := s.checkImport(ctx, in)
@@ -221,6 +233,34 @@ func (s *State) ImportTailnet(
 	}
 
 	return result, changes, err
+}
+
+// malformed is the first node of in that is neither a user's of in nor
+// tagged, or has an address of the wrong family, as [ErrImportMalformed].
+func (in Import) malformed() error {
+	users := make(map[string]bool, len(in.Users))
+	for _, u := range in.Users {
+		users[u.Name] = true
+	}
+
+	for i, n := range in.Nodes {
+		var why string
+
+		switch {
+		case (n.User == "") == (len(n.Tags) == 0):
+			why = "needs a user or tags, not both"
+		case n.User != "" && !users[n.User]:
+			why = "names a user the import does not have"
+		case n.IPv4.IsValid() && !n.IPv4.Is4(), n.IPv6.IsValid() && !n.IPv6.Is6():
+			why = "has an address of the other family"
+		default:
+			continue
+		}
+
+		return fmt.Errorf("%w: nodes[%d] %s", ErrImportMalformed, i, why)
+	}
+
+	return nil
 }
 
 // lockImport takes the locks of a registration for every machine of nodes,
@@ -363,6 +403,17 @@ func (s *State) applyImport(
 		return nil, nil, false, err
 	}
 
+	// Until the rows may be stored, every way out, a panic too, gives the
+	// names and addresses back.
+	held := true
+
+	defer func() {
+		if held {
+			s.ipAlloc.FreeIPs(ips)
+			s.nodeStore.ReleaseNames(names)
+		}
+	}()
+
 	// wrote tells a failed commit, which may have committed all the same,
 	// from a write that failed and was rolled back.
 	var wrote bool
@@ -377,15 +428,14 @@ func (s *State) applyImport(
 		},
 	)
 
+	// Once the rows may be stored, their names and addresses stay held, or
+	// another node could take them, until a restart reads what is.
+	held = !wrote
+
 	switch {
 	case err != nil && wrote:
-		// The rows may be stored: their names and addresses stay held, or
-		// another node could take them, until a restart reads what is.
 		return nil, nil, false, fmt.Errorf("%w: committing: %w", ErrImportUnsettled, err)
 	case err != nil:
-		s.ipAlloc.FreeIPs(ips)
-		s.nodeStore.ReleaseNames(names)
-
 		return nil, nil, false, err
 	}
 
@@ -750,6 +800,9 @@ func (s *State) importedTailnet(
 		// A route serves only once announced. The router announces it when it
 		// reconnects; until then the policy is judged as it will be.
 		standIn.Hostinfo.RoutableIPs = n.ApprovedRoutes
+		if n.AnnouncedRoutes != nil {
+			standIn.Hostinfo.RoutableIPs = n.AnnouncedRoutes
+		}
 
 		if standIn.ID == 0 {
 			nextNode++

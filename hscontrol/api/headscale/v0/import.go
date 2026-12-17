@@ -36,21 +36,22 @@ type ImportUserBody struct {
 
 // ImportNodeBody is a node of an import.
 type ImportNodeBody struct {
-	ID                string              `doc:"The ID it has elsewhere; \"\" for one this server picks."                                                              json:"id"              maxLength:"20"`
-	StableID          string              `doc:"The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal." json:"stableId"        maxLength:"64"`
-	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                                              json:"machineKey"      maxLength:"80"`
-	NodeKey           string              `doc:"nodekey:…"                                                                                                             json:"nodeKey"         maxLength:"80"`
-	Name              string              `doc:"The name, a DNS label."                                                                                                json:"name"            maxLength:"63"`
-	Hostname          string              `doc:"What the node reports. A name made from it follows it when the client reports another."                                json:"hostname"        maxLength:"255"`
-	IPv4              string              `doc:"\"\" for none; one of ipv4 and ipv6 is needed."                                                                        json:"ipv4"            maxLength:"15"`
-	IPv6              string              `doc:"\"\" for none."                                                                                                        json:"ipv6"            maxLength:"39"`
-	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                            json:"user"            maxLength:"254"`
-	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                               json:"tags"            maxItems:"64"   nullable:"false"`
-	ApprovedRoutes    []string            `doc:"IP prefixes; one exit prefix approves both."                                                                           json:"approvedRoutes"  maxItems:"4096" nullable:"false"`
-	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                          json:"expiry,omitzero"`
+	ID                string              `doc:"The ID it has elsewhere; \"\" for one this server picks."                                                                                                                     json:"id"                       maxLength:"20"`
+	StableID          string              `doc:"The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal."                                                        json:"stableId"                 maxLength:"64"`
+	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                                                                                                     json:"machineKey"               maxLength:"80"`
+	NodeKey           string              `doc:"nodekey:…"                                                                                                                                                                    json:"nodeKey"                  maxLength:"80"`
+	Name              string              `doc:"The name, a DNS label."                                                                                                                                                       json:"name"                     maxLength:"63"`
+	Hostname          string              `doc:"What the node reports. A name made from it follows it when the client reports another."                                                                                       json:"hostname"                 maxLength:"255"`
+	IPv4              string              `doc:"\"\" for none; one of ipv4 and ipv6 is needed."                                                                                                                               json:"ipv4"                     maxLength:"15"`
+	IPv6              string              `doc:"\"\" for none."                                                                                                                                                               json:"ipv6"                     maxLength:"39"`
+	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                                                                                   json:"user"                     maxLength:"254"`
+	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                                                                                      json:"tags"                     maxItems:"64"   nullable:"false"`
+	ApprovedRoutes    []string            `doc:"IP prefixes; one exit prefix approves both."                                                                                                                                  json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
+	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. Left out: judged as announcing its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
+	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                                                                                 json:"expiry,omitzero"`
 	KeyExpiryDisabled bool                `json:"keyExpiryDisabled"`
 	Created           time.Time           `json:"created"`
-	Approved          bool                `doc:"Whether the device may join the tailnet, as device approval decides."                                                  json:"approved"`
+	Approved          bool                `doc:"Whether the device may join the tailnet, as device approval decides."                                                                                                         json:"approved"`
 }
 
 // ImportResult is what an import made, or in a dry run would make.
@@ -194,6 +195,10 @@ func (b *ImportBody) toImport() state.Import {
 			Created:           n.Created,
 			Approved:          n.Approved,
 		}
+		if n.AnnouncedRoutes.Set {
+			node.AnnouncedRoutes = approvedRoutes(n.AnnouncedRoutes.Value)
+		}
+
 		node.ID, _ = pathID[types.NodeID](n.ID)
 		_ = node.MachineKey.UnmarshalText([]byte(n.MachineKey))
 		_ = node.NodeKey.UnmarshalText([]byte(n.NodeKey))
@@ -307,7 +312,14 @@ func (n *ImportNodeBody) ownerAndTimeErrors(
 		}
 	}
 
-	errs = append(errs, routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...)
+	errs = append(
+		errs,
+		routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...,
+	)
+	errs = append(
+		errs,
+		routeErrors(at+"announcedRoutes", n.AnnouncedRoutes.Value)...,
+	)
 
 	// An offset can carry a time past the year 9999 in UTC, which the
 	// map to the client cannot hold.

@@ -624,6 +624,26 @@ func TestImportTailnetPolicy(t *testing.T) {
 		})
 	})
 
+	t.Run("routes it did not announce", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			in := tailnetImport()
+			// Approved, but withdrawn elsewhere: nothing serves it.
+			in.Nodes[1].AnnouncedRoutes = []netip.Prefix{}
+			in.Policy = new(`{
+				"tagOwners": {"tag:server": ["alice@"]},
+				"grants": [{"src": ["alice@"], "dst": ["10.0.0.0/24"], "ip": ["22"],
+					"via": ["tag:server"]}],
+				"tests": [{"src": "alice@", "accept": ["10.0.0.1:22"]}]
+			}`)
+
+			_, _, err := s.ImportTailnet(t.Context(), in, true)
+			_, invalid := errors.AsType[*InvalidPolicyError](err)
+			require.True(t, invalid, "%v", err)
+		})
+	})
+
 	t.Run("file mode", func(t *testing.T) {
 		eachDatabaseWith(t, func(cfg *types.Config) {
 			cfg.Policy = types.PolicyConfig{Mode: types.PolicyModeFile}
@@ -1130,5 +1150,76 @@ func TestImportTailnetUnsettled(t *testing.T) {
 			tr := traceOf(t, s, in)
 			require.Equal(t, []bool{true, true}, tr.Held, "addresses stay held")
 		})
+	})
+}
+
+// TestImportTailnetMalformed: what the API refuses in a body, State refuses
+// too, for a caller that skipped it.
+func TestImportTailnetMalformed(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		for name, change := range map[string]func(n *ImportNode){
+			"unknown user":   func(n *ImportNode) { n.User = "nobody" },
+			"user and tags":  func(n *ImportNode) { n.Tags = []string{"tag:server"} },
+			"no owner":       func(n *ImportNode) { n.User = "" },
+			"IPv4 as IPv6":   func(n *ImportNode) { n.IPv6 = netip.MustParseAddr("100.64.0.9") },
+			"unknown tagged": func(n *ImportNode) { n.User, n.Tags = "nobody", []string{"tag:server"} },
+		} {
+			in := tailnetImport()
+			change(&in.Nodes[0])
+
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.ErrorIs(t, err, ErrImportMalformed, name)
+		}
+	})
+}
+
+// TestImportTailnetNameOfExtraRecord: a name an extra DNS record holds is
+// refused, with no node holding it.
+func TestImportTailnetNameOfExtraRecord(t *testing.T) {
+	eachDatabaseWith(t, func(cfg *types.Config) {
+		cfg.DNSConfig.BaseDomain = "example.com"
+		cfg.DNSConfig.ExtraRecords = []tailcfg.DNSRecord{
+			{Name: "laptop.example.com", Type: "A", Value: "100.64.9.9"},
+		}
+	}, func(t *testing.T, s *State) {
+		t.Helper()
+
+		_, _, err := s.ImportTailnet(t.Context(), tailnetImport(), true)
+
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Len(t, refused.Refusals, 1)
+		require.Equal(t, "nodes[0].name", refused.Refusals[0].Path)
+		require.Equal(t, ImportNameTaken, refused.Refusals[0].Reason)
+		require.False(t, refused.Refusals[0].Node.Valid())
+	})
+}
+
+// TestImportTailnetPanicReleases: a panic before the commit gives back the
+// names and addresses the import held.
+func TestImportTailnetPanicReleases(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		require.NoError(t, s.db.DB.Callback().Create().Before("gorm:create").
+			Register("test:panic", func(db *gorm.DB) {
+				if db.Statement.Table == "nodes" {
+					panic("injected")
+				}
+			}))
+
+		in := tailnetImport()
+		before := traceOf(t, s, in)
+
+		require.Panics(t, func() { _, _, _ = s.ImportTailnet(t.Context(), in, false) })
+		require.Equal(t, before, traceOf(t, s, in))
+
+		require.NoError(t, s.db.DB.Callback().Create().Remove("test:panic"))
+
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.Equal(t, "laptop", res.Nodes[0].GivenName(), "the name was given back")
 	})
 }
