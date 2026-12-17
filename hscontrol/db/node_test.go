@@ -318,8 +318,10 @@ func TestAutoApproveRoutes(t *testing.T) {
 				taggedUser, err := adb.CreateUser(types.User{Name: "tagged"})
 				require.NoError(t, err)
 
+				// Device approval is off, so every node is approved.
 				node := types.Node{
 					ID:             1,
+					Approved:       true,
 					MachineKey:     key.NewMachine().Public(),
 					NodeKey:        key.NewNode().Public(),
 					Hostname:       "testnode",
@@ -336,6 +338,7 @@ func TestAutoApproveRoutes(t *testing.T) {
 
 				nodeTagged := types.Node{
 					ID:             2,
+					Approved:       true,
 					MachineKey:     key.NewMachine().Public(),
 					NodeKey:        key.NewNode().Public(),
 					Hostname:       "taggednode",
