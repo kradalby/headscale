@@ -112,6 +112,9 @@ type fixture struct {
 	// releases are the release tags that `version` sees; no case reaches
 	// GitHub.
 	releases []string
+	// tailscale is the Tailscale API that tailscale verify and import
+	// read; nil is none, so no case reaches Tailscale's.
+	tailscale http.RoundTripper
 	// changes counts the changes a case's answered made.
 	changes int
 }
@@ -284,6 +287,7 @@ func (f *fixture) run(tb testing.TB, tc cliCase) result {
 		PageSize:       pageSize,
 		Now:            func() time.Time { return f.now },
 		Version:        build,
+		Tailscale:      f.tailscale,
 		Releases: func(context.Context) ([]string, error) {
 			if !asksReleases {
 				tb.Errorf(
@@ -1150,6 +1154,7 @@ Local commands:
   generate cli-reference   Print the reference page of the command line
   generate man   Print the man page
   completion <shell>   Print the completion script of a shell
+  tailscale verify   Report what of a tailnet this Headscale cannot carry over
 
 Server commands:
 
@@ -1192,6 +1197,7 @@ Server commands:
   policy get   Print the policy
   policy set <file>   Replace the policy
   policy reload   Read the policy again from where it is kept
+  tailscale import   Create the users, policy and nodes of a tailnet in this server
 
 Debug:
 
