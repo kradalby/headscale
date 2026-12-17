@@ -26,8 +26,9 @@ import (
 // failures, so a stale referenced entity (e.g. a deleted user) cannot lock
 // the server out.
 //
-// The tests evaluate against the compiled global filter rules, which fold in
-// both `acls` and `grants`, so the `tests` block validates the whole policy.
+// The tests evaluate against the compiled filter rules, `acls` and `grants`
+// alike, global and per-node (see [testFilterRules]), so the `tests` block
+// validates the whole policy.
 
 // errPolicyTestsFailed and errSSHPolicyTestsFailed share the
 // "test(s) failed" prefix but stay distinct so callers can use
@@ -394,9 +395,116 @@ func (pm *PolicyManager) RunTests() error {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
-	results := runPolicyTests(pm.resolvedPol, pm.filter, pm.users, pm.nodes)
+	filter, err := testFilterRules(pm.compiledGrants, pm.filter, pm.nodes)
+	if err != nil {
+		return err
+	}
+
+	results := runPolicyTests(pm.resolvedPol, filter, pm.users, pm.nodes)
 
 	return wrapTestResult(errPolicyTestsFailed, results.AllPassed, results)
+}
+
+// testFilterRules is global with the rules only some nodes' packet filters
+// hold: every user's autogroup:self rules and every via node's rules. A test
+// asks whether its destination's filter lets the source in, and each of
+// these names as destination only what the node holding it answers for, so
+// together they judge any destination. Narrowing can split a destination
+// the write limit counted once, so all the rules are counted against one
+// [maxResolvedDstPorts] budget again, the via rules before they are built.
+func testFilterRules(
+	grants []compiledGrant,
+	global []tailcfg.FilterRule,
+	nodes views.Slice[types.NodeView],
+) ([]tailcfg.FilterRule, error) {
+	if !hasPerNodeGrants(grants) {
+		return global, nil
+	}
+
+	userIdx := buildUserNodeIndex(nodes)
+	rules := slices.Clone(global)
+
+	for i := range grants {
+		if cg := &grants[i]; cg.category == grantCategorySelf {
+			for uid := range userIdx {
+				rules = append(rules, userSelfRules(cg, uid, userIdx).rules...)
+			}
+		}
+	}
+
+	// Global and self rules are bounded by the write limit already.
+	entries := filterDstPorts(rules)
+
+	for i := range grants {
+		cg := &grants[i]
+		if cg.category != grantCategoryVia {
+			continue
+		}
+
+		for _, node := range nodes.All() {
+			narrowed := viaTestGrant(cg, node)
+			if narrowed == nil {
+				continue
+			}
+
+			entries += viaDstPorts(narrowed, views.SliceOf([]types.NodeView{node}))
+			if entries > maxResolvedDstPorts {
+				return nil, fmt.Errorf(
+					"%w: over %d",
+					ErrTooManyResolvedDstPorts,
+					maxResolvedDstPorts,
+				)
+			}
+
+			rules = append(rules, compileViaForNode(narrowed, node)...)
+		}
+	}
+
+	return rules, nil
+}
+
+// viaTestGrant is cg with its destinations narrowed to the part node
+// carries, as [viaServes] routes traffic: through a subnet route the part
+// it covers, through an exit route the part on the internet. Its packet
+// filter names the whole destination, but only that traffic reaches it;
+// the rest goes to whichever node routes it, and that node's filter judges
+// it. Nil when node is no router of cg.
+func viaTestGrant(cg *compiledGrant, node types.NodeView) *compiledGrant {
+	if cg.via == nil || !slices.ContainsFunc(cg.via.viaTags, func(tag Tag) bool {
+		return node.HasTag(string(tag))
+	}) {
+		return nil
+	}
+
+	var dsts, served netipx.IPSetBuilder
+
+	for _, dst := range cg.via.resolvedDsts {
+		dsts.AddPrefix(dst)
+	}
+
+	for _, route := range node.SubnetRoutes() {
+		served.AddPrefix(route)
+	}
+
+	// Peers get a node's exit routes only as the pair, so one family
+	// carries nothing to the internet.
+	exit := len(node.OfferedExitRoutes()) > 0
+	if exit {
+		served.AddSet(util.TheInternet())
+	}
+
+	servedSet, _ := served.IPSet()
+	dsts.Intersect(servedSet)
+	carried, _ := dsts.IPSet()
+
+	via := *cg.via
+	via.resolvedDsts = carried.Prefixes()
+	via.hasAutoGroupInternet = via.hasAutoGroupInternet && exit
+
+	narrowed := *cg
+	narrowed.via = &via
+
+	return &narrowed
 }
 
 // evaluateTests runs the `tests` block against a fresh compilation of pol.
@@ -418,7 +526,12 @@ func evaluateTests(
 	if pol.ACLs == nil && pol.Grants == nil {
 		filter = noRulesFilter(users, nodes)
 	} else {
-		filter = globalFilterRules(grants)
+		var err error
+
+		filter, err = testFilterRules(grants, globalFilterRules(grants), nodes)
+		if err != nil {
+			return err
+		}
 	}
 
 	results := runPolicyTests(pol, filter, users, nodes)
