@@ -153,6 +153,9 @@ type fdNode struct {
 	// with it under a new node key is refused. keyID is the key's ID.
 	reusable bool
 	keyID    string
+	// keyMinted is when the case made its key: no node joined with it
+	// before.
+	keyMinted time.Time
 	// keyEphemeral: its key makes ephemeral nodes, whatever the node is
 	// now (a claim makes it permanent).
 	keyEphemeral bool
@@ -1806,7 +1809,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		}
 
 		fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", body, &out)
-		nd.Key, nd.keyID, nd.keyEphemeral = out.PreAuthKey.Key, out.PreAuthKey.ID, nd.Ephemeral
+		nd.Key, nd.keyID, nd.keyEphemeral, nd.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, nd.Ephemeral, time.Now()
 		opts = append(opts, WithAuthKey(nd.Key))
 	}
 
@@ -2458,6 +2461,12 @@ func (fd *frontDoor) weather(at string, kind int) {
 
 	if err != nil {
 		fd.t.Fatalf("%s: n%d %s: %v", at, n.ID, stepNames[kind], err)
+	}
+
+	// A flap wakes its node under its unchanged node key: no join, so a
+	// key no node joined with yet stays unused (docs/ref/registration.md).
+	if _, joined := fd.firstUsed[nd.Key]; kind == stepFlap && joined {
+		fd.keyFirstUsed(at, n.ID)
 	}
 }
 
@@ -3705,9 +3714,10 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 	fd.keyFirstUsed(at, n.ID)
 }
 
-// keyFirstUsed holds the first use the server reports of id's key to the
-// one it first reported: when a node first joined with the key (v0
-// AuthKey.firstUsed), which no later login with it moves.
+// keyFirstUsed holds the server's first use of id's key (v0
+// AuthKey.firstUsed: when a node first joined with the key), read after a
+// node joined with it: set, inside a bubble between the key's making and
+// now, and fixed by any later login.
 func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 	nd := fd.nodes[id]
 	if nd.Key == "" || nd.keyID == "" {
@@ -3723,15 +3733,13 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 	first, seen := fd.firstUsed[nd.Key]
 
 	switch {
-	case k.FirstUsed == nil && seen:
+	case k.FirstUsed == nil:
 		fd.t.Fatalf(
-			"%s: n%d's key %s was first used at %v, and now reports no first use",
+			"%s: n%d joined with its key %s, which reports no first use",
 			at,
 			id,
 			nd.keyID,
-			first,
 		)
-	case k.FirstUsed == nil:
 	case seen && !first.Equal(*k.FirstUsed):
 		fd.t.Fatalf(
 			"%s: n%d's key %s was first used at %v, and now reports %v",
@@ -3744,6 +3752,24 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 	case seen:
 		fd.made("Key first use", "held")
 	default:
+		// v0 answers times to the microsecond, truncated.
+		lo, hi := nd.keyMinted.UTC().
+			Truncate(time.Microsecond),
+			time.Now().
+				UTC().
+				Truncate(time.Microsecond)
+		if fd.sched != nil && (k.FirstUsed.Before(lo) || k.FirstUsed.After(hi)) {
+			fd.t.Fatalf(
+				"%s: n%d's key %s was made at %v and joined by %v, and reports its first use at %v",
+				at,
+				id,
+				nd.keyID,
+				lo,
+				hi,
+				*k.FirstUsed,
+			)
+		}
+
 		fd.firstUsed[nd.Key] = *k.FirstUsed
 		fd.made("Key first use", "recorded")
 	}
@@ -4067,7 +4093,7 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 
 	nd := fd.nodes[m.ID]
 	nd.Key, nd.keyID, nd.reusable, nd.KeyUser, nd.Tagged, nd.keyTags = out.PreAuthKey.Key, out.PreAuthKey.ID, true, m.User, false, nil
-	nd.keyEphemeral = false
+	nd.keyEphemeral, nd.keyMinted = false, time.Now()
 
 	n, _ := fd.w.Topology.Node(m.ID)
 
@@ -5252,7 +5278,7 @@ func (fd *frontDoor) profileStep(at string) {
 		},
 		&out,
 	)
-	nd.Key, nd.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
+	nd.Key, nd.keyID, nd.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, time.Now()
 
 	guess := policymodel.Node{
 		ID: slices.MaxFunc(
@@ -5309,6 +5335,7 @@ func (fd *frontDoor) profileStep(at string) {
 	}
 
 	fd.nodes[reg.ID] = nd
+	fd.keyFirstUsed(at, reg.ID)
 	fd.apply(policymodel.Join{Node: reg})
 	fd.made("Join", "another profile of a device")
 
