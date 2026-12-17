@@ -20,18 +20,18 @@ import (
 // ImportBody is the body of POST /import: a tailnet as another control
 // server holds it.
 type ImportBody struct {
-	Users  []ImportUserBody `doc:"Users to create. A user of the same name that exists is reused as it is."                                          json:"users"           nullable:"false"`
-	Policy Optional[string] `doc:"The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only." json:"policy,omitzero"`
-	Nodes  []ImportNodeBody `doc:"Nodes to create, each with its keys and addresses."                                                                json:"nodes"           nullable:"false"`
+	Users  []ImportUserBody `doc:"Users to create. A user of the same name that exists is reused as it is, when the email and providerId given are its own." json:"users"           nullable:"false"`
+	Policy Optional[string] `doc:"The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only."         json:"policy,omitzero"`
+	Nodes  []ImportNodeBody `doc:"Nodes to create, each with its keys and addresses."                                                                        json:"nodes"           nullable:"false"`
 }
 
 // ImportUserBody is a user of an import.
 type ImportUserBody struct {
-	Name          string           `doc:"The username."                                                                                                                                                                                              json:"name"                maxLength:"254"`
-	DisplayName   string           `doc:"\"\" for none."                                                                                                                                                                                             json:"displayName"         maxLength:"128"`
-	Email         string           `doc:"\"\" for none."                                                                                                                                                                                             json:"email"               maxLength:"254"`
-	ProfilePicURL string           `doc:"An absolute http or https URL; \"\" for none."                                                                                                                                                              json:"profilePicUrl"       maxLength:"2048"`
-	ProviderID    Optional[string] `doc:"The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused keeps what it has." json:"providerId,omitzero" maxLength:"2048"`
+	Name          string           `doc:"The username."                                                                                                                                                                                         json:"name"                maxLength:"254"`
+	DisplayName   string           `doc:"\"\" for none."                                                                                                                                                                                        json:"displayName"         maxLength:"128"`
+	Email         string           `doc:"\"\" for none."                                                                                                                                                                                        json:"email"               maxLength:"254"`
+	ProfilePicURL string           `doc:"An absolute http or https URL; \"\" for none."                                                                                                                                                         json:"profilePicUrl"       maxLength:"2048"`
+	ProviderID    Optional[string] `doc:"The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused must have it." json:"providerId,omitzero" maxLength:"2048"`
 }
 
 // ImportNodeBody is a node of an import.
@@ -72,7 +72,7 @@ type ImportedUser struct {
 // details.refusals of import_refused.
 type ImportRefusal struct {
 	Location string         `doc:"The field, such as body.nodes[2].ipv4."                                    json:"location"`
-	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,stableIdInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken,userProviderIdTaken" json:"reason"`
+	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,idRetired,stableIdInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken,userProviderIdTaken" json:"reason"`
 	Holder   *ProblemObject `doc:"The node or user that holds what the field asks for; null when none does." json:"holder"`
 }
 
@@ -107,7 +107,7 @@ func registerImport(api huma.API, b Backend) {
 		Method:      http.MethodPost,
 		Path:        Prefix + "/import",
 		Summary:     "Create users, a policy and nodes as another control server holds them",
-		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing. " +
+		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except an internal failure whose detail says it was written. " +
 			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
 		MaxBodyBytes: maxImportBody,
@@ -134,6 +134,11 @@ func registerImport(api huma.API, b Backend) {
 			return nil, p
 		case isRefused:
 			return nil, b.importRefused(refused)
+		case errors.Is(err, state.ErrImportUnsettled):
+			return nil, newProblem(
+				CodeInternal,
+				"The import was written, or may have been, but is not all in force. Restart Headscale to load what the database holds, then list the users and nodes before sending it again.",
+			)
 		case err != nil:
 			return nil, policyInvalid(
 				err,

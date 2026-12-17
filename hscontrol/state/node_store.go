@@ -161,6 +161,16 @@ type NodeStore struct {
 	// reserved holds, lowered, the names [NodeStore.ReserveNames] keeps for
 	// nodes yet to be put; only the writer goroutine touches it.
 	reserved map[string]struct{}
+
+	// retired holds the ID of every node deleted since the start. Sessions,
+	// SSH checks and stale views know a node by ID alone, so a deleted ID is
+	// never given to another node while they may hold it; see
+	// [NodeStore.Retired].
+	//
+	// shortcut: one entry per node deleted while the server runs; bound it
+	// if ephemeral nodes churn through millions between restarts.
+	retiredMu sync.Mutex
+	retired   map[types.NodeID]struct{}
 }
 
 func NewNodeStore(
@@ -180,6 +190,7 @@ func NewNodeStore(
 		stopped:      make(chan struct{}),
 		deleting:     map[types.NodeID]struct{}{},
 		reserved:     map[string]struct{}{},
+		retired:      map[types.NodeID]struct{}{},
 	}
 	store.data.Store(snap)
 
@@ -751,6 +762,22 @@ func (s *NodeStore) reserveNames(
 	return taken
 }
 
+func (s *NodeStore) retire(id types.NodeID) {
+	s.retiredMu.Lock()
+	s.retired[id] = struct{}{}
+	s.retiredMu.Unlock()
+}
+
+// Retired reports whether a node of id was deleted since the start.
+func (s *NodeStore) Retired(id types.NodeID) bool {
+	s.retiredMu.Lock()
+	defer s.retiredMu.Unlock()
+
+	_, ok := s.retired[id]
+
+	return ok
+}
+
 // labelHeld reports a label held outside the nodes: by the server or by a
 // reservation. Only the writer goroutine calls it.
 func (s *NodeStore) labelHeld(label string) bool {
@@ -949,6 +976,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 			for _, id := range w.nodeIDs {
 				delete(nodes, id)
 				delete(s.deleting, id)
+				s.retire(id)
 
 				w.delPeers[id] = slices.Clone(prev.peersByNode[id])
 			}
@@ -960,6 +988,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 		case del:
 			delete(nodes, w.nodeID)
 			delete(s.deleting, w.nodeID)
+			s.retire(w.nodeID)
 
 			if w.peers != nil {
 				*w.peers = slices.Clone(prev.peersByNode[w.nodeID])
