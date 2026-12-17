@@ -3973,11 +3973,11 @@ func (s *State) createNewNodeFromAuth(
 	})
 }
 
-// HandleNodeFromPreAuthKey handles node registration using a pre-authentication key.
 // findExistingNodeForPAK looks up an existing node by machine key,
-// matching the PAK's ownership. A key with a user finds that user's node,
-// else the machine's tagged node; a tags-only key checks UserID(0) since
-// tagged nodes have no owning user.
+// matching the PAK's ownership. A key with a user finds the machine's tagged
+// node the presented node key resolves to, else that user's node, else the
+// machine's tagged node; a tags-only key checks UserID(0) since tagged nodes
+// have no owning user.
 func (s *State) findExistingNodeForPAK(
 	machineKey key.MachinePublic,
 	pak *types.PreAuthKey,
@@ -4026,9 +4026,11 @@ func (s *State) findExistingNodeForPAK(
 	if pak.User != nil {
 		// Under its own node key the machine's tagged node is that node
 		// restarting, whatever key it sends (#3312), even beside a node of the
-		// key's user; pakReregister lets that key only wake it.
-		if hasTagged && tagged.NodeKey() == nodeKey {
-			return tagged, true, nil
+		// key's user; pakReregister lets that key only wake it. A key two of
+		// the machine's nodes share is the node the map path resolves it to.
+		if n, ok := snap.GetNodeByNodeKey(nodeKey); ok &&
+			n.MachineKey() == machineKey && n.IsTagged() {
+			return n, true, nil
 		}
 
 		node, ok := all[types.UserID(pak.User.ID)]
@@ -4172,7 +4174,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 	requestedTags, tagsErr := s.requestedTagsForPreAuthKey(regReq.Hostinfo, pak)
 
-	existingNodeSameUser, existsSameUser, err := s.findExistingNodeForPAK(
+	existingNode, nodeExists, err := s.findExistingNodeForPAK(
 		machineKey,
 		pak,
 		regReq.NodeKey,
@@ -4183,9 +4185,9 @@ func (s *State) HandleNodeFromPreAuthKey(
 	}
 
 	reauth := true
-	if existsSameUser {
+	if nodeExists {
 		reauth, err = pakReregister(
-			existingNodeSameUser,
+			existingNode,
 			pak,
 			regReq.NodeKey,
 			time.Now(),
@@ -4228,13 +4230,13 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 	var finalNode, replacedNode types.NodeView
 
-	// If this node exists for this user, update the node in place. For a
-	// tags-only key (pak.User == nil) this is true when the machine already has
-	// a tagged node (findExistingNodeForPAK matches it under UserID 0); for a
-	// user-owned key it is true when the same user already has the node.
-	if existsSameUser && existingNodeSameUser.Valid() {
+	// A node findExistingNodeForPAK matched is updated in place: for a
+	// tags-only key the machine's tagged node; for a user-owned key the tagged
+	// node the presented node key resolves to, else the user's own node, else
+	// a tagged node the key may re-authenticate.
+	if nodeExists && existingNode.Valid() {
 		finalNode, replacedNode, err = s.reregisterNodeWithPAK(
-			existingNodeSameUser,
+			existingNode,
 			pak,
 			requestedTags,
 			regReq,
@@ -4349,10 +4351,10 @@ func (s *State) HandleNodeFromPreAuthKey(
 // admin or logout expiry, a node key reconcile, a retag or a deletion can land
 // in between, and the key or the node can expire. So the writer decides
 // whether the key must be valid on the node it replaces, at its own clock, and
-// leaves the node untouched when it is not. existingNodeSameUser is used only
+// leaves the node untouched when it is not. existingNode is used only
 // for its ID and for logging.
 func (s *State) reregisterNodeWithPAK(
-	existingNodeSameUser types.NodeView,
+	existingNode types.NodeView,
 	pak *types.PreAuthKey,
 	requestedTags []string,
 	regReq tailcfg.RegisterRequest,
@@ -4362,10 +4364,10 @@ func (s *State) reregisterNodeWithPAK(
 ) (types.NodeView, types.NodeView, error) {
 	log.Trace().
 		Caller().
-		Str(zf.NodeName, existingNodeSameUser.Hostname()).
-		Uint64(zf.NodeID, existingNodeSameUser.ID().Uint64()).
+		Str(zf.NodeName, existingNode.Hostname()).
+		Uint64(zf.NodeID, existingNode.ID().Uint64()).
 		Str(zf.MachineKey, machineKey.ShortString()).
-		Str(zf.NodeKey, existingNodeSameUser.NodeKey().ShortString()).
+		Str(zf.NodeKey, existingNode.NodeKey().ShortString()).
 		Str(zf.UserName, pak.Username()).
 		Msg("Node re-registering with existing machine key and user, updating in place")
 
@@ -4378,7 +4380,7 @@ func (s *State) reregisterNodeWithPAK(
 
 	// Held through publication so a concurrent persistNode cannot overwrite
 	// the durable registration with the old identity still in memory.
-	defer s.rows.lock(existingNodeSameUser.ID())()
+	defer s.rows.lock(existingNode.ID())()
 
 	// Claim the rotated key across the staged write: a fresh registration
 	// claiming it must finish its insert first, so the check below sees it.
@@ -4403,7 +4405,7 @@ func (s *State) reregisterNodeWithPAK(
 		// A retried batch runs this again: set every result on each run.
 		candidate, authErr, reauth = nil, nil, false
 
-		prior, ok = nodes.Get(existingNodeSameUser.ID())
+		prior, ok = nodes.Get(existingNode.ID())
 		if !ok {
 			return
 		}
@@ -4532,14 +4534,14 @@ func (s *State) reregisterNodeWithPAK(
 		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
 			"%w: %d",
 			ErrNodeNotInNodeStore,
-			existingNodeSameUser.ID(),
+			existingNode.ID(),
 		)
 	}
 
 	if authErr != nil {
 		log.Debug().
 			Caller().
-			Uint64(zf.NodeID, existingNodeSameUser.ID().Uint64()).
+			Uint64(zf.NodeID, existingNode.ID().Uint64()).
 			Str(zf.MachineKey, machineKey.ShortString()).
 			Uint64(zf.AuthKeyID, pak.ID).
 			Err(authErr).
