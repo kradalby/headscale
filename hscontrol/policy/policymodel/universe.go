@@ -46,7 +46,7 @@ import (
 // documentation allows. Which user each resolves to depends on the
 // topology: the provider identifier names whoever took ID 3 at an OIDC
 // login, so nobody when that user is gone or was created through the API.
-var UserRefs = []string{"alice@", "bob@example.com", "carol@example.org", "dave@", "user:*@example.com", providerPrefix + "3@"}
+var UserRefs = []string{"alice@", "bob@example.com", "carol@example.org", "dave@", "user:*@Example.com", providerPrefix + "3@"}
 
 // refUsers counts the UserRefs naming at most one user by name or e-mail;
 // the domain and the provider identifier come after.
@@ -78,7 +78,7 @@ var defaultUsers = []User{
 // nobody.
 var (
 	userNames  = []string{"erin", "alice", "bob", "carol", "dave"}
-	userEmails = []string{"", "erin@example.com", "bob@example.com", "carol@example.org", "dave@example.com", "alice@example.org"}
+	userEmails = []string{"", "erin@EXAMPLE.com", "bob@example.com", "carol@example.org", "dave@example.com", "alice@example.org"}
 	// displayNames are what users are shown as; "" is none, and a name
 	// may be another user's.
 	displayNames = []string{"", "Erin E.", "Alice", "Bob B."}
