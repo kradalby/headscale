@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -460,7 +461,8 @@ func TestTailscaleImportPlusLogin(t *testing.T) {
 }
 
 // TestTailscaleKeyCommands: the commands verify prints for the keys of the
-// tailnet run, as printed, on the server the tailnet was imported to.
+// tailnet run, as printed, on the server the tailnet was imported to, and a
+// shell reads a quoted value of one back as it was.
 func TestTailscaleKeyCommands(t *testing.T) {
 	t.Parallel()
 
@@ -470,13 +472,35 @@ func TestTailscaleKeyCommands(t *testing.T) {
 	r := f.run(t, cliCase{args: "tailscale import --force", env: withKey})
 	require.Zero(t, r.code, r.stderr)
 
+	// Harmless should the quoting break: the shell exits, and the test fails.
+	const description = `it's for ci; exit 3`
+
+	s := tailnetSnapshot(t)
+	for i := range s.Keys {
+		if s.Keys[i].Description == "ci runners" {
+			s.Keys[i].Description = description
+		}
+	}
+
 	ran := 0
 
-	for _, finding := range tscompat.Verify(tailnetSnapshot(t), nil).Findings {
+	for _, finding := range tscompat.Verify(s, nil).Findings {
 		for _, u := range finding.Uses {
-			args, ok := strings.CutPrefix(u.What, "headscale ")
+			args, ok := strings.CutPrefix(place(u), u.Where+": headscale ")
 			if !ok || !strings.HasPrefix(finding.ID, "key.") {
 				continue
+			}
+
+			if finding.ID == "key.auth" && strings.Contains(args, "--description") {
+				//nolint:gosec // the command under test, harmless if misquoted
+				out, err := exec.CommandContext(
+					t.Context(),
+					"sh",
+					"-c",
+					"set -- "+args+`; while [ "$1" != --description ]; do shift; done; printf %s "$2"`,
+				).Output()
+				require.NoError(t, err)
+				require.Equal(t, description, string(out))
 			}
 
 			r := f.run(t, cliCase{args: args})
