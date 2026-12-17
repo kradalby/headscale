@@ -60,7 +60,10 @@ type ImportNode struct {
 	// ID is the node's ID elsewhere; 0 lets the server pick one. A client
 	// that moves without restarting refuses a peer whose key it knows under
 	// another ID, so a peer must keep its ID until it moves too.
-	ID         types.NodeID
+	ID types.NodeID
+	// StableID is the node's stable ID elsewhere, which a client's exit
+	// node choice and API users hold; "" for its ID in decimal.
+	StableID   string
 	MachineKey key.MachinePublic
 	NodeKey    key.NodePublic
 	// Name is the given name; Hostname what the client reports, so a name
@@ -85,6 +88,7 @@ type ImportReason string
 
 const (
 	ImportIDInUse                ImportReason = "idInUse"
+	ImportStableIDInUse          ImportReason = "stableIdInUse"
 	ImportMachineKeyInUse        ImportReason = "machineKeyInUse"
 	ImportNodeKeyInUse           ImportReason = "nodeKeyInUse"
 	ImportAddressInUse           ImportReason = "addressInUse"
@@ -390,6 +394,10 @@ func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 	}
 	node.CreatedAt = n.Created
 
+	if n.StableID != "" {
+		node.StoredStableID = new(n.StableID)
+	}
+
 	if n.IPv4.IsValid() {
 		node.IPv4 = new(n.IPv4)
 	}
@@ -434,6 +442,8 @@ func (s *State) importNodeRefusals(
 		byName[strings.ToLower(nv.GivenName())] = nv
 	}
 
+	byStableID := s.nodeStore.Index().byStableID
+
 	var refusals []ImportRefusal
 
 	for i, n := range nodes {
@@ -447,6 +457,11 @@ func (s *State) importNodeRefusals(
 
 		if holder, ok := s.nodeStore.GetNode(n.ID); n.ID != 0 && ok {
 			refuse("id", ImportIDInUse, holder)
+		}
+
+		if holder, ok := byStableID[tailcfg.StableNodeID(n.StableID)]; n.StableID != "" &&
+			ok {
+			refuse("stableId", ImportStableIDInUse, holder)
 		}
 
 		if holder, ok := firstNode(

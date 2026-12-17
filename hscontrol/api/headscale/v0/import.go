@@ -36,6 +36,7 @@ type ImportUserBody struct {
 // ImportNodeBody is a node of an import.
 type ImportNodeBody struct {
 	ID                string              `doc:"The ID it has elsewhere; \"\" for one this server picks."                                json:"id"              maxLength:"20"`
+	StableID          string              `doc:"The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal." json:"stableId"        maxLength:"64"`
 	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                json:"machineKey"      maxLength:"80"`
 	NodeKey           string              `doc:"nodekey:…"                                                                               json:"nodeKey"         maxLength:"80"`
 	Name              string              `doc:"The name, a DNS label."                                                                  json:"name"            maxLength:"63"`
@@ -70,7 +71,7 @@ type ImportedUser struct {
 // details.refusals of import_refused.
 type ImportRefusal struct {
 	Location string         `doc:"The field, such as body.nodes[2].ipv4."                                    json:"location"`
-	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken" json:"reason"`
+	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,stableIdInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken" json:"reason"`
 	Holder   *ProblemObject `doc:"The node or user that holds what the field asks for; null when none does." json:"holder"`
 }
 
@@ -96,7 +97,7 @@ func registerImport(api huma.API, b Backend) {
 		Method:      http.MethodPost,
 		Path:        Prefix + "/import",
 		Summary:     "Create users, a policy and nodes as another control server holds them",
-		Description: "Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. " +
+		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. " +
 			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
 		MaxBodyBytes: maxImportBody,
@@ -165,6 +166,7 @@ func (b *ImportBody) toImport() state.Import {
 
 	for i, n := range b.Nodes {
 		node := state.ImportNode{
+			StableID:          n.StableID,
 			Name:              n.Name,
 			Hostname:          n.Hostname,
 			User:              n.User,
@@ -260,6 +262,13 @@ func (b *ImportBody) fieldErrors() []FieldError {
 			add(at+"id", "is not a node ID")
 		}
 
+		if n.StableID != "" && types.ValidateStableID(n.StableID) != nil {
+			add(
+				at+"stableId",
+				"is not a stable ID: letters and digits, with a letter among them",
+			)
+		}
+
 		var mk key.MachinePublic
 		if mk.UnmarshalText([]byte(n.MachineKey)) != nil || mk.IsZero() {
 			add(
@@ -317,6 +326,7 @@ func (b *ImportBody) fieldErrors() []FieldError {
 		errs = append(errs, routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...)
 
 		hold(at, "id", n.ID)
+		hold(at, "stableId", n.StableID)
 		hold(at, "machineKey", n.MachineKey)
 		hold(at, "nodeKey", n.NodeKey)
 		hold(at, "ipv4", n.IPv4)

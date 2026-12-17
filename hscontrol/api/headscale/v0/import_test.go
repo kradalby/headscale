@@ -26,6 +26,7 @@ func importBody(t *testing.T, change func(body map[string]any)) string {
 	node := func(name string, n int) map[string]any {
 		return map[string]any{
 			"id":                "",
+			"stableId":          "",
 			"machineKey":        key.NewMachine().Public().String(),
 			"nodeKey":           key.NewNode().Public().String(),
 			"name":              name,
@@ -144,6 +145,24 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 			want: []FieldError{
 				{Location: "body.nodes[0].id", Message: "is not a node ID"},
 				{Location: "body.nodes[1].id", Message: "is not a node ID"},
+			},
+		},
+		{
+			name: "stable id",
+			change: func(body map[string]any) {
+				// Would answer for the node of that ID.
+				nodeOf(body, 0)["stableId"] = "42"
+				nodeOf(body, 1)["stableId"] = "n/1"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].stableId",
+					Message:  "is not a stable ID: letters and digits, with a letter among them",
+				},
+				{
+					Location: "body.nodes[1].stableId",
+					Message:  "is not a stable ID: letters and digits, with a letter among them",
+				},
 			},
 		},
 		{

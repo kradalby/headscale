@@ -558,3 +558,49 @@ func TestImportTailnetBatchesPuts(t *testing.T) {
 		require.Equal(t, len(in.Nodes), s.ListNodes().Len())
 	})
 }
+
+// TestImportTailnetStableID: a node keeps the stable ID it had elsewhere, in
+// the database too, and a second node cannot take it.
+func TestImportTailnetStableID(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		const stable = "nGQCKpWBxX11CNTRL"
+
+		in := tailnetImport()
+		in.Nodes[0].StableID = stable
+
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+
+		laptop, server := res.Nodes[0], res.Nodes[1]
+		require.Equal(t, tailcfg.StableNodeID(stable), laptop.StableID())
+		require.Equal(t, server.ID().StableID(), server.StableID(), "none given")
+
+		byStable, ok := s.GetNodeByStableID(stable)
+		require.True(t, ok)
+		require.Equal(t, laptop.ID(), byStable.ID())
+
+		stored, err := s.db.GetNodeByID(laptop.ID())
+		require.NoError(t, err)
+		require.Equal(t, tailcfg.StableNodeID(stable), stored.StableID())
+
+		again := importNode("phone", 3)
+		again.StableID = stable
+
+		for _, dryRun := range []bool{true, false} {
+			_, _, err = s.ImportTailnet(
+				t.Context(),
+				Import{Users: in.Users, Nodes: []ImportNode{again}},
+				dryRun,
+			)
+
+			refused, ok := errors.AsType[*ImportRefusedError](err)
+			require.True(t, ok, "%v", err)
+			require.Len(t, refused.Refusals, 1)
+			require.Equal(t, "nodes[0].stableId", refused.Refusals[0].Path)
+			require.Equal(t, ImportStableIDInUse, refused.Refusals[0].Reason)
+			require.Equal(t, laptop.ID(), refused.Refusals[0].Node.ID())
+		}
+	})
+}
