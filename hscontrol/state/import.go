@@ -45,6 +45,10 @@ var ErrPolicyReadOnly = errors.New("the policy is read from a file")
 // parameter, and SQLite and PostgreSQL cap how many one statement takes.
 const importBatch = 100
 
+// importTxTimeout bounds the checks and the transaction of an import, which
+// hold every registration back while they run.
+const importTxTimeout = 5 * time.Minute
+
 // MaxImportNodeID is the highest ID a node can keep. The database hands out
 // IDs past the highest it holds, in 63 bits; a node kept at their end would
 // leave none for the nodes registered after it.
@@ -213,6 +217,18 @@ func (s *State) ImportTailnet(
 	err = func() error {
 		defer s.lockImport(in.Nodes)()
 
+		// Every read and write under the locks ends by then, but the
+		// commit and what follows it.
+		ctx, cancel := context.WithTimeout(ctx, importTxTimeout)
+		defer cancel()
+
+		// The locks may have taken long; a caller that left gets nothing
+		// read or written.
+		err := ctx.Err()
+		if err != nil {
+			return err
+		}
+
 		_, prep, err := s.checkImport(ctx, in)
 		if err != nil {
 			return err
@@ -313,7 +329,7 @@ func (s *State) checkImport(
 	ctx context.Context,
 	in Import,
 ) ([]*types.User, *PreparedPolicy, error) {
-	existing, err := s.ListAllUsers()
+	existing, err := hsdb.ListUsers(s.db.DB.WithContext(ctx), nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing users: %w", err)
 	}
@@ -374,12 +390,6 @@ func (s *State) applyImport(
 	in Import,
 	prep *PreparedPolicy,
 ) (*ImportResult, []change.Change, bool, error) {
-	// The locks may have taken long; a caller that left gets nothing written.
-	err := ctx.Err()
-	if err != nil {
-		return nil, nil, false, err
-	}
-
 	// Read before any NodeStore write below; see updatePolicyManagerNodes.
 	genBefore := s.polMan.NodesGeneration()
 
@@ -406,7 +416,7 @@ func (s *State) applyImport(
 		}
 	}
 
-	err = s.ipAlloc.Reserve(ips)
+	err := s.ipAlloc.Reserve(ips)
 	if err != nil {
 		s.nodeStore.ReleaseNames(names)
 
@@ -428,26 +438,53 @@ func (s *State) applyImport(
 	// from a write that failed and was rolled back.
 	var wrote bool
 
+	// The statements end with the caller, the commit only with its own
+	// bound: a caller that leaves never makes the outcome unknown.
+	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), importTxTimeout)
+	defer cancel()
+
 	stored, err := hsdb.Write(
-		s.db.DB.WithContext(ctx),
+		s.db.DB.WithContext(txCtx),
 		func(tx *gorm.DB) (importWrite, error) {
-			w, err := s.writeImport(tx, in, prep)
+			w, err := s.writeImport(tx.WithContext(ctx), in, prep)
+			if err == nil {
+				err = ctx.Err()
+			}
+
 			wrote = err == nil
 
 			return w, err
 		},
 	)
-
-	// Once the rows may be stored, their names and addresses stay held, or
-	// another node could take them, until a restart reads what is.
-	held = !wrote
+	if err == nil && s.importCommitted != nil {
+		err = s.importCommitted()
+	}
 
 	switch {
 	case err != nil && wrote:
+		// The rows may be stored, but the NodeStore has none: their
+		// names and addresses stay held, and their machines may not
+		// register, or each would get a second row, until a restart
+		// reads what is.
+		held = false
+
+		for _, n := range in.Nodes {
+			s.unsettledMachines.Store(n.MachineKey, struct{}{})
+			s.unsettledNodeKeys.Store(n.NodeKey, struct{}{})
+		}
+
+		// The policy may be stored too, and then a restart installs it.
+		if prep != nil {
+			s.policyFacts.keptKnown = false
+			s.settleWarnings()
+		}
+
 		return nil, nil, false, fmt.Errorf("%w: committing: %w", ErrImportUnsettled, err)
 	case err != nil:
 		return nil, nil, false, err
 	}
+
+	held = false
 
 	// Committed: what follows puts it in force whatever fails.
 	return s.publishImport(ctx, stored, prep, genBefore)
@@ -562,6 +599,9 @@ func (s *State) publishImport(
 	)
 
 	if slices.Contains(w.created, true) {
+		// shortcut: this read has no bound, as after every user write; a
+		// stalled database holds registrations back until it answers. Give
+		// updatePolicyManagerUsers a context if that must end sooner.
 		c, err := s.updatePolicyManagerUsers()
 		changes = append(changes, c)
 
@@ -957,10 +997,12 @@ func (s *State) importNodeRefusals(nodes []ImportNode) []ImportRefusal {
 		}
 
 		holder, ok := firstNode(s.nodeStore.GetNodesByMachineKeyAllUsers(n.MachineKey))
-		taken("machineKey", n.MachineKey, ImportMachineKeyInUse, holder, ok)
+		_, unsettled := s.unsettledMachines.Load(n.MachineKey)
+		taken("machineKey", n.MachineKey, ImportMachineKeyInUse, holder, ok || unsettled)
 
 		holder, ok = s.nodeStore.GetNodeByNodeKey(n.NodeKey)
-		taken("nodeKey", n.NodeKey, ImportNodeKeyInUse, holder, ok)
+		_, unsettled = s.unsettledNodeKeys.Load(n.NodeKey)
+		taken("nodeKey", n.NodeKey, ImportNodeKeyInUse, holder, ok || unsettled)
 
 		for _, a := range []struct {
 			field string

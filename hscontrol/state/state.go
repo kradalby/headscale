@@ -375,6 +375,10 @@ type State struct {
 	// [State.SetNodeInsertedHookForTesting].
 	nodeInserted func()
 
+	// importCommitted, when set in a test, runs once an import committed;
+	// its error stands for a commit whose reply was lost.
+	importCommitted func() error
+
 	// deviceApproval is node.device_approval, held apart from cfg so a test
 	// can change it under load; see [State.SetDeviceApprovalForTesting].
 	deviceApproval atomic.Bool
@@ -410,9 +414,32 @@ type State struct {
 	// chooses the machine key.
 	registerLocks *xsync.Map[key.MachinePublic, *registerLock]
 
+	// unsettledMachines are the machines of an import whose commit may
+	// have stored them without the NodeStore knowing: until a restart
+	// loads what is, they may not register; see [errMachineUnsettled].
+	unsettledMachines *xsync.Map[key.MachinePublic, struct{}]
+	// unsettledNodeKeys are their node keys, which no other import may take.
+	unsettledNodeKeys *xsync.Map[key.NodePublic, struct{}]
+
 	// singleUseKeyLocks orders first uses across machines without retaining
 	// a lock for every key.
 	singleUseKeyLocks [64]sync.Mutex
+}
+
+// errMachineUnsettled refuses a registration of a machine an import may
+// have stored without putting it in force.
+var errMachineUnsettled = errors.New(
+	"the machine may be stored by an unsettled import; restart the server",
+)
+
+// machineSettled is [errMachineUnsettled] for a machine of
+// [State.unsettledMachines]; the caller holds its registration lock.
+func (s *State) machineSettled(machineKey key.MachinePublic) error {
+	if _, ok := s.unsettledMachines.Load(machineKey); ok {
+		return fmt.Errorf("%w: %s", errMachineUnsettled, machineKey.ShortString())
+	}
+
+	return nil
 }
 
 // registerLock is the registration lock of one machine key. refs counts the
@@ -703,9 +730,11 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		nodeStore:           nodeStore,
 		pings:               newPingTracker(),
 
-		sshCheckAuth:  make(map[sshCheckPair]sshCheckAuthRecord),
-		publishing:    make(map[types.NodeID]UpdateNodeFunc),
-		registerLocks: xsync.NewMap[key.MachinePublic, *registerLock](),
+		sshCheckAuth:      make(map[sshCheckPair]sshCheckAuthRecord),
+		publishing:        make(map[types.NodeID]UpdateNodeFunc),
+		registerLocks:     xsync.NewMap[key.MachinePublic, *registerLock](),
+		unsettledMachines: xsync.NewMap[key.MachinePublic, struct{}](),
+		unsettledNodeKeys: xsync.NewMap[key.NodePublic, struct{}](),
 
 		policyFileRetry: make(chan struct{}, 1),
 		policyCheck:     make(chan struct{}, 1),
@@ -5093,6 +5122,11 @@ func (s *State) registerAuthRequest(
 	// resolve to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
 
+	err := s.machineSettled(machineKey)
+	if err != nil {
+		return types.NodeView{}, change.Change{}, err
+	}
+
 	waited := s.deviceWaits(machineKey)
 
 	// The tags a node asks for are checked against the policy, and written,
@@ -5559,6 +5593,11 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// Serialise registration for this machine so concurrent restarts resolve
 	// to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
+
+	err := s.machineSettled(machineKey)
+	if err != nil {
+		return types.NodeView{}, change.Change{}, err
+	}
 
 	waited := s.deviceWaits(machineKey)
 
