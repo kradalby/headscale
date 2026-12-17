@@ -37,6 +37,7 @@ const (
 	CodeEmptyPatch           Code = "empty_patch"
 	CodeNameTaken            Code = "name_taken"
 	CodeEmailTaken           Code = "email_taken"
+	CodeProviderIDTaken      Code = "provider_id_taken"
 	CodeUserManagedByOIDC    Code = "user_managed_by_oidc"
 	CodeUserHasNodes         Code = "user_has_nodes"
 	CodeUserChanged          Code = "user_changed"
@@ -153,6 +154,12 @@ var codes = map[Code]codeInfo{
 		"The email of a local user equals the name, the email or the provider identifier of another user, without regard to case. A policy names a user by these texts. `object` is that user.",
 		[]string{"`email`: the email that is taken, as the request sent it"},
 	},
+	CodeProviderIDTaken: {
+		http.StatusConflict,
+		"The provider identifier is taken",
+		"The provider identifier belongs to another user, or equals its name or email without regard to case. `object` is that user; delete or unbind it first.",
+		[]string{"`providerId`: the identifier that is taken, as the request sent it"},
+	},
 	CodeUserManagedByOIDC: {
 		http.StatusConflict,
 		"The identity provider owns this user",
@@ -168,7 +175,7 @@ var codes = map[Code]codeInfo{
 	CodeUserChanged: {
 		http.StatusConflict,
 		"The user changed",
-		"A delete of a user with `expect`, when a node or a key of the user came or went since the dry run. Nothing is removed; run the dry run again. `object` is the user.",
+		"A delete of a user with `expect`, when a node or a key of the user came or went since the dry run: nothing is removed; run the dry run again. Or a bind or unbind with `expect`, when the user has another provider identifier: nothing changes. `object` is the user.",
 		nil,
 	},
 	CodeOwnerConflict: {

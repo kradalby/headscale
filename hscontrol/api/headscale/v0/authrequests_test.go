@@ -889,6 +889,7 @@ func TestRegistrationErrorsAnswered(t *testing.T) {
 		"ErrNodeNotInNodeStore":           "a node of the machine went away beside the registration, which the server does not retry",
 		"ErrNodeStoreStopped":             "the server is shutting down",
 		"ErrRegistrationExpired":          "never returned: the machine's verdict when its request timed out under an answer that failed",
+		"ErrLoginIdentityChanged":         "never returned: only an OIDC login hands the registration an identity to hold",
 	}
 
 	var unknown []string

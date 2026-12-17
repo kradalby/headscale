@@ -202,6 +202,7 @@ type tokenRule struct {
 // refuses a rule that is not here.
 var tokenRules = []*tokenRule{
 	&tokenCannotChangeUserNameOrEmail,
+	&tokenCannotSetUserProviderID,
 	&tokenMustOwnTags,
 	&tokenCannotCreateKeyForUser,
 	&tokenCannotCreateAPIKey,

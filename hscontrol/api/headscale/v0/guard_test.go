@@ -764,6 +764,7 @@ var scopes002 = map[string]string{
 	"createDebugNode":     "all",
 	"getPolicy":           "policy_file:read",
 	"setPolicy":           "policy_file",
+	"setUserProviderId":   "users",
 	"reloadPolicy":        "policy_file",
 	"getConfig":           "all",
 }
