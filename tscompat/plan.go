@@ -12,6 +12,7 @@ import (
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 )
 
@@ -256,9 +257,10 @@ func timeOrNil(s string) *time.Time {
 }
 
 // tailnetAfter is the users and nodes body makes, as the server makes them,
-// for a check of the policy without a server. A node owned by a user names
-// no user of body when the body is wrong; the server refuses that body.
-func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
+// for a check of the policy without a server; devices are those of the
+// body's nodes, in order. A node owned by a user names no user of body when
+// the body is wrong; the server refuses that body.
+func tailnetAfter(body clientv0.ImportBody, devices []Device) (types.Users, types.Nodes) {
 	users := make(types.Users, len(body.Users))
 	for i, u := range body.Users {
 		users[i] = types.User{
@@ -288,16 +290,24 @@ func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 			node.IPv6 = &v6
 		}
 
-		for _, r := range n.ApprovedRoutes {
-			p, err := netip.ParsePrefix(r)
-			if err == nil {
-				node.ApprovedRoutes = append(node.ApprovedRoutes, p)
-			}
+		node.ApprovedRoutes = routes(n.ApprovedRoutes)
+		// As apiv0 approves them: one exit prefix approves both.
+		if slices.ContainsFunc(node.ApprovedRoutes, tsaddr.IsExitRoute) {
+			node.ApprovedRoutes = append(
+				node.ApprovedRoutes,
+				tsaddr.AllIPv4(),
+				tsaddr.AllIPv6(),
+			)
+			slices.SortFunc(node.ApprovedRoutes, netip.Prefix.Compare)
+			node.ApprovedRoutes = slices.Compact(node.ApprovedRoutes)
 		}
 
-		// As the server judges it: a route serves once its router, back,
-		// announces it.
-		node.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: node.ApprovedRoutes}
+		// A route serves once its router, back, announces it again, as it
+		// did on the tailnet; an approval it no longer announces serves
+		// nothing.
+		node.Hostinfo = &tailcfg.Hostinfo{
+			RoutableIPs: routes(devices[i].AdvertisedRoutes),
+		}
 
 		if j := slices.IndexFunc(
 			users,
@@ -311,6 +321,20 @@ func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 	}
 
 	return users, nodes
+}
+
+// routes are the prefixes of rs that parse.
+func routes(rs []string) []netip.Prefix {
+	var out []netip.Prefix
+
+	for _, r := range rs {
+		p, err := netip.ParsePrefix(r)
+		if err == nil {
+			out = append(out, p)
+		}
+	}
+
+	return out
 }
 
 // importLocation is a field of an import as the server names it:

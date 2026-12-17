@@ -50,21 +50,59 @@ func TestPolicyCheck(t *testing.T) {
 }
 
 // TestPolicyCheckJudgesRoutesAnnounced: a router comes over with its routes
-// approved and announces them once back, so a via test through it holds.
+// approved and announces again what it announced, so a via test through it
+// holds for those and fails for an approval it withdrew; an exit approval
+// of one family approves both, as the server takes it.
 func TestPolicyCheckJudgesRoutesAnnounced(t *testing.T) {
-	router := Device{
-		ID:            "1",
-		Name:          "r.tail.ts.net",
-		Addresses:     []string{"100.64.0.1", "fd7a:115c:a1e0::1"},
-		Tags:          []string{"tag:r"},
-		EnabledRoutes: []string{"10.0.0.0/24"},
+	tests := []struct {
+		name       string
+		approved   []string
+		advertised []string
+		dst        string
+		ok         bool
+	}{
+		{
+			"announced",
+			[]string{"10.0.0.0/24"},
+			[]string{"10.0.0.0/24"},
+			"10.0.0.1:22",
+			true,
+		},
+		{
+			"withdrawn",
+			[]string{"10.0.0.0/24"},
+			[]string{},
+			"10.0.0.1:22",
+			false,
+		},
+		{
+			"exit of one family",
+			[]string{"0.0.0.0/0"},
+			[]string{"0.0.0.0/0", "::/0"},
+			"[2606:4700::1]:22",
+			true,
+		},
 	}
-	policy := `{"tagOwners": {"tag:r": []},
-		"grants": [{"src": ["tag:r"], "dst": ["10.0.0.0/24"], "ip": ["22"],
-			"via": ["tag:r"]}],
-		"tests": [{"src": "tag:r", "accept": ["10.0.0.1:22"]}]}`
 
-	require.Empty(t, policyCheck(&Snapshot{Policy: policy, Devices: []Device{router}}))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := Device{
+				ID:               "1",
+				Name:             "r.tail.ts.net",
+				Addresses:        []string{"100.64.0.1", "fd7a:115c:a1e0::1"},
+				Tags:             []string{"tag:r"},
+				EnabledRoutes:    tt.approved,
+				AdvertisedRoutes: tt.advertised,
+			}
+			policy := `{"tagOwners": {"tag:r": []},
+				"grants": [{"src": ["tag:r"], "dst": ["10.0.0.0/24", "2606:4700::/32"],
+					"ip": ["22"], "via": ["tag:r"]}],
+				"tests": [{"src": "tag:r", "accept": ["` + tt.dst + `"]}]}`
+
+			fs := policyCheck(&Snapshot{Policy: policy, Devices: []Device{router}})
+			require.Equal(t, tt.ok, len(fs) == 0, "%+v", fs)
+		})
+	}
 }
 
 // TestUnknownKeys: a key Headscale's parser reads or a row names is known,
