@@ -29,7 +29,9 @@ headscale
 │   ├── nixos-options          Print the NixOS options for services.headscale.settings
 │   ├── cli-reference          Print the reference page of the command line
 │   └── man                    Print the man page
-└── completion <shell>         Print the completion script of a shell
+├── completion <shell>         Print the completion script of a shell
+└── tailscale                  Check a tailnet of Tailscale's service, and import it
+    └── verify                 Report what of a tailnet this Headscale cannot carry over
 ```
 
 ### Server commands
@@ -83,10 +85,12 @@ headscale
 │       ├── get <client>            Show one OAuth client
 │       ├── create <scopes>         Create an OAuth client
 │       └── delete <client>         Revoke an OAuth client (alias: rm)
-└── policy                          Read, check and replace the policy
-    ├── get                         Print the policy
-    ├── set <file>                  Replace the policy
-    └── reload                      Read the policy again from where it is kept
+├── policy                          Read, check and replace the policy
+│   ├── get                         Print the policy
+│   ├── set <file>                  Replace the policy
+│   └── reload                      Read the policy again from where it is kept
+└── tailscale                       Check a tailnet of Tailscale's service, and import it
+    └── import                      Create the users, policy and nodes of a tailnet in this server
 ```
 
 ### Debug
@@ -103,7 +107,7 @@ headscale
 
 | Flag        | Short | On                                                                                            |
 | ----------- | ----- | --------------------------------------------------------------------------------------------- |
-| `--output`  | `-o`  | every server command except `debug create-node`; also `version`                               |
+| `--output`  | `-o`  | every server command except `debug create-node`; also `version`, `tailscale verify`           |
 | `--config`  | `-c`  | every server command; also `serve`, `version`, `check config`, `check all`, `generate config` |
 | `--help`    | `-h`  | every command                                                                                 |
 | `--version` |       | `headscale` alone                                                                             |
@@ -1902,6 +1906,70 @@ headscale policy reload
 | ---------- | ----- | ------ | ------- | ------------------------------------ |
 | `--output` | `-o`  | string |         | Output format: json (the API object) |
 | `--config` | `-c`  | string |         | Config file                          |
+
+### headscale tailscale verify
+
+Read a whole tailnet through the Tailscale API and report every feature it uses: whether this Headscale supports it, and what an import does with it: carried, by-hand (Headscale has it and the admin sets it), lost, or blocks (import refuses to run). The policy is checked as the server checks a policy write, against the users and nodes an import makes. Nothing is written, and no Headscale server is needed.
+
+The API key is read from `TAILSCALE_API_KEY`, never from the command line; `file:<path>` reads it from a file. It needs to read devices, users and the policy file; whatever else it cannot read is listed, and was not checked.
+
+The command exits 1 when anything blocks the import. With `-o` json it prints the report: importable, findings and unread.
+
+#### Usage { #headscale-tailscale-verify-usage }
+
+```text
+headscale tailscale verify [flags]
+```
+
+#### Examples { #headscale-tailscale-verify-examples }
+
+```shell
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify
+headscale tailscale verify --tailnet example.com -o json
+```
+
+#### Flags { #headscale-tailscale-verify-flags }
+
+| Flag        | Short | Value  | Default                     | Description                                                          |
+| ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
+| `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
+| `--api-url` |       | string | `https://api.tailscale.com` | The Tailscale API, without /api/v2; a Headscale serves it too        |
+| `--output`  | `-o`  | string |                             | Output format: json                                                  |
+
+### headscale tailscale import
+
+Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node.
+
+What is not carried over, by-hand or lost, is printed as warnings on stderr. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
+
+The API key is read from `TAILSCALE_API_KEY`, as for verify. The import is one request, under cli.timeout; a large tailnet may need a longer one.
+
+With `-o` json the command prints the server's answer: the users, whether the policy was set, and the nodes with their IDs.
+
+#### Usage { #headscale-tailscale-import-usage }
+
+```text
+headscale tailscale import [flags]
+```
+
+#### Examples { #headscale-tailscale-import-examples }
+
+```shell
+headscale tailscale import --dry-run
+headscale tailscale import
+headscale tailscale import --force -o json
+```
+
+#### Flags { #headscale-tailscale-import-flags }
+
+| Flag        | Short | Value  | Default                     | Description                                                          |
+| ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
+| `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
+| `--api-url` |       | string | `https://api.tailscale.com` | The Tailscale API, without /api/v2; a Headscale serves it too        |
+| `--dry-run` |       |        |                             | Run every check, this server's too, and change nothing               |
+| `--output`  | `-o`  | string |                             | Output format: json (the API object)                                 |
+| `--config`  | `-c`  | string |                             | Config file                                                          |
+| `--force`   |       |        |                             | Do not ask                                                           |
 
 ### headscale debug health
 
