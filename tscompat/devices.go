@@ -145,8 +145,11 @@ var devices = []Feature{
 		Tailscale: "tailnet lock",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note: "Disable Tailnet Lock before moving. The snapshot cannot tell whether it is on: " +
-			"every device has a lock key.",
+		Note: "Disable Tailnet Lock before moving: Headscale signs no node, and a client " +
+			"that keeps the lock drops its peers. Found only by a device whose signature " +
+			"Tailscale reports as wrong; a locked tailnet with every device signed is not " +
+			"found. `tailscale lock status` on a device tells.",
+		Uses: device(func(d Device) bool { return d.TailnetLockError != "" }),
 	},
 }
 

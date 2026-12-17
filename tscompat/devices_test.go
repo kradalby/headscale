@@ -40,6 +40,9 @@ var deviceTriggers = map[string]Snapshot{
 		Name:              "a",
 		PostureAttributes: map[string]any{"node:os": "linux", "custom:tier": "prod"},
 	}}},
+	"device.tailnet-lock": {
+		Devices: []Device{{Name: "a", TailnetLockError: "node is not signed"}},
+	},
 	"device.external": {
 		Devices: []Device{{Name: "a", IsExternal: true}},
 	},
