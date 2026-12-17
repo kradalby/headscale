@@ -38,7 +38,8 @@ TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import
 Run it on a server whose policy is stored in the database
 (`policy.mode: database`): the import sets the policy. Users that already
 exist with the same name are reused. The server refuses the import, naming each
-device or user, when an address, machine key or name is already taken.
+device or user, when an ID, an address, a machine key or a name is already
+taken.
 
 ## What comes over
 
@@ -47,8 +48,13 @@ device or user, when an address, machine key or name is already taken.
   their name but can only log in again through a pre-auth key. A login that is
   no valid Headscale user name blocks the import.
 - **Policy**, as written: users in it are matched by the same login names.
-- **Devices**, with their machine and node keys, name, addresses, owner or tags,
-  approved routes, key expiry and approval.
+- **Devices**, with their node ID, machine and node keys, name, addresses,
+  owner or tags, approved routes, key expiry and approval. Keeping the ID lets a
+  running client switch servers without a restart: it knows the peers that have
+  not moved yet by the same ID and key. The stable ID (`nodeId`, such as
+  `nL1Yo8ZY1f11CNTRL`) does not come over: Headscale's is the node ID in
+  decimal. Choose again an exit node a client picked by ID, and update API
+  clients that keep `nodeId`.
 
 What does not come over, and why, is in the "lost" and "by-hand" rows of
 [Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral
