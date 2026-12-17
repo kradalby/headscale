@@ -53,8 +53,8 @@ type limitRequest struct {
 // client is the TCP peer, unless the peer is a trusted proxy: then it is
 // the rightmost X-Forwarded-For entry outside trusted_proxies, or the
 // proxy itself when there is none. True-Client-IP and X-Real-IP are never
-// read (docs/ref/integration/reverse-proxy.md). A limited request is
-// refused: it never reaches the API, so a limited write applies nothing.
+// read (docs/ref/integration/reverse-proxy.md). An allowed request
+// reaches the API once; a limited one is refused and never reaches it.
 func TestRapidAPIRateLimitPerClient(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		addr := rapid.SampledFrom(limitAddrs)
@@ -117,9 +117,9 @@ func checkRateLimit(
 	cfg types.APIRateLimit,
 	reqs []limitRequest,
 ) {
-	reached := false
+	reached := 0
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		reached = true
+		reached++
 
 		w.WriteHeader(http.StatusOK)
 	})
@@ -182,7 +182,7 @@ func checkRateLimit(
 		}
 
 		rec := httptest.NewRecorder()
-		reached = false
+		reached = 0
 
 		h.ServeHTTP(rec, req)
 
@@ -214,10 +214,12 @@ func checkRateLimit(
 			t.Fatalf("%s: answered %d, not 429", what, rec.Code)
 		case limited && rec.Header().Get("Retry-After") == "":
 			t.Fatalf("%s: a 429 without Retry-After", what)
-		case limited && reached:
+		case limited && reached != 0:
 			t.Fatalf("%s: answered 429, and the API served it", what)
 		case !limited && rec.Code != http.StatusOK:
 			t.Fatalf("%s: answered %d, not 200", what, rec.Code)
+		case !limited && reached != 1:
+			t.Fatalf("%s: allowed, and the API served it %d times", what, reached)
 		}
 	}
 }
