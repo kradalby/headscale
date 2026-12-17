@@ -98,7 +98,7 @@ node:
   - device router
 - [x] `device.ssh` Tailscale SSH server
   - device router
-- [x] `user.users` Users: Users come over by name and email. Log their devices in with auth keys: an OIDC login finds its user by issuer and subject, which Tailscale does not give, so it makes a second user with the same email, and the policy, which then finds two users for that email, matches neither. Delete that second user (`headscale users delete`) to repair it.
+- [x] `user.users` Users: Users come over by name and email. An OIDC login finds its user by issuer and subject, which Tailscale does not give: bind each user first (`headscale users bind`, or the OIDC option that binds by email), or the login makes a second user with the same email and the policy matches neither.
   - users: 3
 
 ## Not checked: the API key could not read it

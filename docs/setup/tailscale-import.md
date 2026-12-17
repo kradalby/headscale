@@ -109,16 +109,24 @@ headscale auth keys create tag:server
 
 ### OpenID Connect
 
-!!! warning "Do not let imported users log in with OpenID Connect"
+!!! warning "Bind imported users before they log in with OpenID Connect"
 
     Headscale finds the user of an OpenID Connect login by issuer and subject,
-    which Tailscale's API does not give. A login of an imported user therefore
-    creates a second user with the same email. The policy then finds two users
-    for that email and matches neither: every rule that names the user stops
-    working, for the imported devices too, and the device that logged in becomes
-    a new node instead of its imported one.
+    which Tailscale's API does not give. A login of an imported user that is
+    not bound therefore creates a second user with the same email. The policy
+    then finds two users for that email and matches neither: every rule that
+    names the user stops working, for the imported devices too.
 
-Use pre-auth keys for the move. When it has happened: delete the node the
-login made (`headscale nodes delete`), then the second user (`headscale users delete`; `headscale users list` shows two users with one email, the one to
-delete has a provider), and log the device in again with a pre-auth key of the
-imported user.
+Bind each imported user to its identity before it logs in, in one of two ways:
+
+- `headscale users bind <user> <provider-id>` for each user, with the provider
+  identifier (issuer and subject) the user has at your provider.
+- [`oidc.bind_local_users_by_email`](../ref/oidc.md) for the time of the move:
+  the first login with a verified email takes over the one local user that has
+  that email. Read its warning first, and turn it off when the users have
+  logged in.
+
+When a second user was made anyway: delete the node the login made
+(`headscale nodes delete`), then the second user (`headscale users delete`;
+`headscale users list` shows two users with one email, the one to delete has a
+provider), bind the imported user, and log the device in again.

@@ -9,6 +9,7 @@ import (
 
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+	"github.com/juanfont/headscale/hscontrol/types"
 )
 
 // The checks of Verify that are not rows: Headscale's own verdict on the
@@ -36,7 +37,7 @@ func policyCheck(s *Snapshot) []Finding {
 
 		p, err = policyv2.PreparePolicy(b, users, nodes.ViewSlice())
 		if err == nil {
-			return unownedTags(body, p)
+			return append(unownedTags(body, p), unknownUsers(p, users)...)
 		}
 	}
 
@@ -65,7 +66,7 @@ func policyCheck(s *Snapshot) []Finding {
 	}
 
 	if more := ex.ErrorCount + ex.FailedTestCount - len(uses); more > 0 {
-		uses = append(uses, Use{Where: "policy", What: fmt.Sprintf("%d more", more)})
+		uses = append(uses, Use{Where: inPolicy, What: fmt.Sprintf("%d more", more)})
 	}
 
 	return []Finding{
@@ -112,9 +113,40 @@ func unownedTags(body clientv0.ImportBody, p *policyv2.PreparedPolicy) []Finding
 	}
 }
 
+// unknownUsers is the users the policy names that the import does not
+// make: Headscale takes the policy, and the rules that name them match nobody.
+func unknownUsers(p *policyv2.PreparedPolicy, users types.Users) []Finding {
+	names := p.UnknownUsers(users)
+	if len(names) == 0 {
+		return nil
+	}
+
+	uses := make([]Use, len(names))
+	for i, u := range names {
+		uses[i] = Use{Where: inPolicy, What: u}
+	}
+
+	return []Finding{
+		{
+			Area:      "Policy",
+			ID:        "policy.user-unknown",
+			Name:      "Users the policy names that the tailnet does not have",
+			Tailscale: "policy",
+			Status:    Partial,
+			Import:    ByHand,
+			Note: "Headscale takes the policy, but a rule matches nobody through such a " +
+				"name. Create the user, or correct the name in the policy.",
+			Uses: uses,
+		},
+	}
+}
+
+// inPolicy is where a finding is that has no line in the policy.
+const inPolicy = "policy"
+
 func policyLine(line, col int) string {
 	if line == 0 {
-		return "policy"
+		return inPolicy
 	}
 
 	return fmt.Sprintf("policy line %d:%d", line, col)
