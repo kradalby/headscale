@@ -80,6 +80,9 @@ func importNode(d Device, owners map[string]string) clientv0.ImportNodeBody {
 		User:           owner(d, owners),
 		Tags:           orEmpty(d.Tags),
 		ApprovedRoutes: orEmpty(d.EnabledRoutes),
+		// The server's policy check judges routes as announced, as verify
+		// does; an approval alone does not serve.
+		AnnouncedRoutes: new(orEmpty(d.AdvertisedRoutes)),
 		// Tailscale sends year 1 for "never"; Headscale reads none as never.
 		Expiry:            timeOrNil(d.Expires),
 		KeyExpiryDisabled: d.KeyExpiryDisabled,
