@@ -1601,16 +1601,6 @@ func buildSides(
 
 	s.cover = graph.NewMap(slices.Equal[coverAtoms], cover)
 
-	// The targets factsOf gave read no counts; the facts are not yet
-	// published, so they are set in place.
-	for _, f := range facts {
-		if !f.routed() || len(plan.vias) == 0 {
-			continue
-		}
-
-		f.targets = s.targetsOf(f)
-	}
-
 	for id, f := range facts {
 		if len(f.exits) == 1 {
 			s.lones = append(s.lones, id)
@@ -1759,7 +1749,8 @@ func (s Sides) coveredBy(route netip.Prefix, r Role) bool {
 }
 
 // factsOf computes n's facts against the indexes and roles of s. A
-// router's targets read the cover counts as s holds them.
+// router's targets read its own facts and the plan, never the cover counts,
+// so facts computed before the cover hold.
 func (s Sides) factsOf(id types.NodeID, n *types.Node) *sideFacts {
 	p := s.plan
 	rs, _ := s.roles.Of(id)
