@@ -11,18 +11,41 @@ command line, and print no part of it beyond `tskey-api-`.
 
 ## Check
 
-`verify` reads the tailnet and reports, feature by feature, what Headscale
-carries over, what it leaves to you, what is lost, and what blocks an import.
-It needs no running server.
+`verify` reads the tailnet and prints a checklist in Markdown. It needs no
+running server.
 
 ```console
-TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify > checklist.md
 ```
 
-It exits 1 when a finding blocks the import; each such finding says what to
-change in the tailnet. `--tailnet` names another tailnet than the key's own,
-and `-o json` prints the report for a script. [Tailscale
-compatibility](../ref/tailscale-compat.md) lists every feature it checks.
+The checklist has a part for each thing an import does with a feature the
+tailnet uses:
+
+- **Fix in Tailscale before the import**: what blocks. The import refuses to
+  run until the tailnet stops using it.
+- **Set in Headscale after the import**: what Headscale has and the import
+  cannot set. DNS and the tailnet settings come as a part of the configuration
+  file, ready to paste, and each auth key, API key and OAuth client that still
+  works comes as the command that makes it again. The secrets are new: hand
+  them out again.
+- **Lost**: what Headscale has no place for.
+- **Carried over**: what the import brings.
+- **Not checked**: what the API key could not read.
+
+Each item has the ID of its row in [Tailscale
+compatibility](../ref/tailscale-compat.md), what to do about it, and every
+place the tailnet uses it. Change the tailnet and run `verify` again: an item
+that is fixed is gone.
+
+`verify` exits 1 when a finding blocks the import. `--tailnet` names another
+tailnet than the key's own, and `-o json` prints the report for a script.
+
+Without a server, `verify` compares the settings of the tailnet with a
+Headscale at its defaults, which are not Tailscale's: MagicDNS and "override
+local DNS" are on in Headscale until they are turned off, and keys never
+expire (`node.expiry: 0s`) where Tailscale's expire after 180 days. `import`
+compares with the running server, and warns only of what that server holds
+otherwise.
 
 ## Import
 
@@ -45,9 +68,13 @@ taken.
 
 - **Users**, by login name. A login that is an email address also becomes the
   user's email. GitHub (`name@github`) and passkey (`name@passkey`) logins keep
-  their name but can only log in again through a pre-auth key. A login that is
-  no valid Headscale user name blocks the import.
-- **Policy**, as written: users in it are matched by the same login names.
+  their name but can only log in again through a pre-auth key. An email login
+  that is no valid Headscale user name, such as `alice+ops@example.com`, keeps
+  the login as its email and gets it as name with `_` for each character a name
+  cannot hold (`alice_ops@example.com`); the import is blocked only when two
+  users would get one name, or when such a login is no email.
+- **Policy**, as written: users in it are matched by the same login names,
+  which Headscale finds by email first.
 - **Devices**, with their node ID, machine and node keys, name, addresses,
   owner or tags, approved routes, key expiry and approval. Keeping the ID lets a
   running client switch servers without a restart: it knows the peers that have
@@ -60,7 +87,9 @@ What does not come over, and why, is in the "lost" and "by-hand" rows of
 [Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral
 devices, devices and users shared in from other tailnets, roles, DNS settings,
 keys, webhooks and log streams. Set DNS and the other by-hand settings in the
-configuration file before clients connect.
+configuration file before clients connect; the checklist of `verify` holds
+them. `node.expiry` matters most: a device that logs in to Headscale takes its
+new key expiry from it, and the default is never.
 
 ## Point clients at Headscale
 
@@ -79,5 +108,18 @@ A tagged device needs a tagged key, with the same tags:
 headscale auth keys create tag:server
 ```
 
-An OpenID Connect login does not land on an imported user yet: Tailscale's API
-gives no issuer and subject to bind it to. Use pre-auth keys for the move.
+### OpenID Connect
+
+!!! warning "Do not let imported users log in with OpenID Connect"
+
+    Headscale finds the user of an OpenID Connect login by issuer and subject,
+    which Tailscale's API does not give. A login of an imported user therefore
+    creates a second user with the same email. The policy then finds two users
+    for that email and matches neither: every rule that names the user stops
+    working, for the imported devices too, and the device that logged in becomes
+    a new node instead of its imported one.
+
+Use pre-auth keys for the move. When it has happened: delete the node the
+login made (`headscale nodes delete`), then the second user (`headscale users delete`; `headscale users list` shows two users with one email, the one to
+delete has a provider), and log the device in again with a pre-auth key of the
+imported user.
