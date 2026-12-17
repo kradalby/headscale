@@ -102,7 +102,7 @@ func TestKeyCommands(t *testing.T) {
 			{
 				Where: "key tagged",
 				What: "headscale auth keys create tag:ci,tag:prod --reusable --ephemeral " +
-					`--preapproved --expiry 90d --description 'it'\''s for ci'`,
+					`--preapproved --expiry 90d --description 'it'"'"'s for ci'`,
 			},
 			{
 				Where: "key plain",
