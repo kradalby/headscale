@@ -1450,7 +1450,7 @@ func TestShrinksToSmallCases(t *testing.T) {
 			for i, st := range s.Steps {
 				next := w.Apply(st.Edits...)
 				for _, e := range edits[SetSel](st) {
-					if !e.Dst && ruleChanged(NewView(w), NewView(next), e.Rule) {
+					if !e.Dst && ruleChanged(NewView(w), NewView(next), st, e.Rule) {
 						t.Fatalf("step %d moves %s's source", i+1, e.Rule)
 					}
 				}

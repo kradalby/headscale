@@ -248,13 +248,49 @@ func samePolicy(b, a *View) bool {
 		string(b.World.Policy.HuJSON()) == string(a.World.Policy.HuJSON())
 }
 
-// ruleChanged reports whether the rule ref names moved across a step that
-// kept the rule lists' lengths, so the same index is the same rule.
-func ruleChanged(b, a *View, ref RuleRef) bool {
+// ruleChanged reports whether the rule ref names changed across st, which
+// left it at its index ([kept]): a same-length reorder makes the index
+// another rule.
+func ruleChanged(b, a *View, st Step, ref RuleRef) bool {
 	bl, al := b.World.Policy.List(ref.Grant), a.World.Policy.List(ref.Grant)
 
-	return len(bl) == len(al) && ref.I < len(bl) &&
+	return kept(st, ref) && len(bl) == len(al) && ref.I < len(bl) &&
 		!reflect.DeepEqual(bl[ref.I], al[ref.I])
+}
+
+// kept reports whether the rule ref names before st is at the same index
+// after it: no edit of st removed it or moved it in its list.
+func kept(st Step, ref RuleRef) bool {
+	at := ref
+
+	for _, e := range st.Edits {
+		switch e := e.(type) {
+		case SwapRules:
+			switch {
+			case e.Grant != at.Grant:
+			case at.I == e.I:
+				at.I = e.J
+			case at.I == e.J:
+				at.I = e.I
+			}
+		case AddRule:
+			if e.Ref.Grant == at.Grant && at.I >= e.Ref.I {
+				at.I++
+			}
+		case RemoveRule:
+			if e.Ref.Grant == at.Grant && at.I == e.Ref.I {
+				return false
+			}
+
+			if e.Ref.Grant == at.Grant && at.I > e.Ref.I {
+				at.I--
+			}
+		case SetRules, AllowAll:
+			return false
+		}
+	}
+
+	return at == ref
 }
 
 // sameLen reports whether ref's list kept its length across the step.
@@ -409,8 +445,13 @@ func anchorMoved(b, a *View, st Step) bool {
 			return false
 		}
 
-		if !ruleChanged(b, a, an.first) || ruleChanged(b, a, an.between) ||
-			ruleChanged(b, a, an.then) {
+		if !kept(st, an.between) || !kept(st, an.then) ||
+			!ruleChanged(
+				b,
+				a,
+				st,
+				an.first,
+			) || ruleChanged(b, a, st, an.between) || ruleChanged(b, a, st, an.then) {
 			return false
 		}
 
@@ -1062,7 +1103,7 @@ var Required = append([]Shape{
 		Step: func(b, a *View, st Step) bool {
 			return slices.ContainsFunc(
 				edits[SetSel](st),
-				func(e SetSel) bool { return ruleChanged(b, a, e.Rule) },
+				func(e SetSel) bool { return ruleChanged(b, a, st, e.Rule) },
 			)
 		},
 	},
@@ -1074,7 +1115,7 @@ var Required = append([]Shape{
 			return len(edits[AddSel](st)) > 0 ||
 				slices.ContainsFunc(
 					edits[RemoveSel](st),
-					func(e RemoveSel) bool { return ruleChanged(b, a, e.Rule) },
+					func(e RemoveSel) bool { return ruleChanged(b, a, st, e.Rule) },
 				)
 		},
 	},
@@ -1111,7 +1152,7 @@ var Required = append([]Shape{
 		Step: func(b, a *View, st Step) bool {
 			return slices.ContainsFunc(
 				edits[SetIP](st),
-				func(e SetIP) bool { return ruleChanged(b, a, e.Rule) },
+				func(e SetIP) bool { return ruleChanged(b, a, st, e.Rule) },
 			)
 		},
 	},
@@ -1122,7 +1163,7 @@ var Required = append([]Shape{
 		Step: func(b, a *View, st Step) bool {
 			return slices.ContainsFunc(
 				edits[SetApp](st),
-				func(e SetApp) bool { return ruleChanged(b, a, e.Rule) },
+				func(e SetApp) bool { return ruleChanged(b, a, st, e.Rule) },
 			)
 		},
 	},
@@ -1133,7 +1174,7 @@ var Required = append([]Shape{
 		Step: func(b, a *View, st Step) bool {
 			return slices.ContainsFunc(
 				edits[SetVia](st),
-				func(e SetVia) bool { return ruleChanged(b, a, e.Rule) },
+				func(e SetVia) bool { return ruleChanged(b, a, st, e.Rule) },
 			)
 		},
 	},
