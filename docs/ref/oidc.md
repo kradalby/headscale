@@ -183,8 +183,7 @@ You may refer to users in the Headscale policy via:
 
 - Email address
 - Username
-- Provider identifier (this value is currently only available from the [API](api.md), database or directly from your
-  identity provider)
+- Provider identifier (shown by `headscale users list --columns +provider-id`)
 
 References match a provider identifier first, then a stored email address, then a username. A token shaped like an
 email address also matches a username with that value when no user has that email. If one user has the email and
@@ -211,10 +210,10 @@ matches, remain ambiguous.
 !!! tip "Howto use the provider identifier in the policy"
 
     The provider identifier uniquely identifies an OIDC user and a well-behaving identity provider guarantees that this
-    value never changes for a particular user. It is usually an opaque and long string and its value is currently only
-    available from the [API](api.md), database or directly from your identity provider).
+    value never changes for a particular user. It is usually an opaque and long string.
 
-    Use the [API](api.md) with the `/api/headscale/v0/users` endpoint to fetch the provider identifier (`providerId`). The value
+    Use `headscale users list --columns +provider-id`, or the [API](api.md) with the `/api/headscale/v0/users` endpoint
+    (`providerId`), to fetch the provider identifier. The value
     (be sure to append an `@` in case the provider identifier doesn't already contain an `@` somewhere) can be used
     directly to reference a user in the policy. To improve readability of the policy, one may use the `groups` section
     as an alias:
@@ -380,6 +379,6 @@ of the group name.
 
 ## Switching OIDC providers
 
-Headscale only supports a single OIDC provider in its configuration, but it does store the provider identifier of each user. When switching providers, this might lead to issues with existing users: all user details (name, email, groups) might be identical with the new provider, but the identifier will differ. Headscale will be unable to create a new user as the name and email will already be in use for the existing users.
+Headscale only supports a single OIDC provider in its configuration, but it does store the provider identifier of each user. When switching providers, this might lead to issues with existing users: all user details (name, email, groups) might be identical with the new provider, but the identifier will differ. A login then creates a second user with the same name and email, and a policy rule that names the user by email matches neither of them.
 
-At this time, you will need to manually update the `provider_identifier` column in the `users` table for each user with the appropriate value for the new provider. The identifier is built from the `iss` and `sub` claims of the OIDC ID token, for example `https://id.example.com/12340987`.
+Bind each existing user to its identity at the new provider with `headscale users bind <user> <provider-id>`. The identifier is built from the `iss` and `sub` claims of the OIDC ID token, for example `https://id.example.com/12340987`. The user keeps its ID, nodes and keys, and the next login with that identity lands on it. The same command binds a local user, created with `headscale users create` before OIDC was in use, to an identity. `headscale users unbind <user>` makes a user a local user again.

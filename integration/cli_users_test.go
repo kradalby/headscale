@@ -103,6 +103,39 @@ func TestUserCommand(t *testing.T) {
 		)
 	}, integrationutil.ScaledTimeout(20*time.Second), 1*time.Second)
 
+	// Bind the renamed user to an identity, and take it back.
+	var bound clientv0.User
+
+	err = executeAndUnmarshal(
+		headscale,
+		[]string{
+			"headscale",
+			"users",
+			"bind",
+			listUsers[1].Id,
+			"https://idp.example.com/newname",
+			"--output=json",
+		},
+		&bound,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "https://idp.example.com/newname", bound.ProviderId)
+
+	err = executeAndUnmarshal(
+		headscale,
+		[]string{
+			"headscale",
+			"users",
+			"unbind",
+			listUsers[1].Id,
+			"--force",
+			"--output=json",
+		},
+		&bound,
+	)
+	require.NoError(t, err)
+	require.Empty(t, bound.ProviderId)
+
 	var listByUsername []*clientv0.User
 
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {

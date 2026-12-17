@@ -989,6 +989,137 @@ func TestUsersSet(t *testing.T) {
 	runCases(t, people, usersSetCases)
 }
 
+func TestUsersBind(t *testing.T) {
+	t.Parallel()
+
+	runCases(t, people, []cliCase{
+		{
+			name:   "binds a local user",
+			args:   "users bind alice https://idp.example.com/8f3c1d",
+			stdout: "User 3 (alice) bound to https://idp.example.com/8f3c1d.\n",
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+
+				u := userOf(tb, f, 3)
+				require.Equal(
+					tb,
+					"https://idp.example.com/8f3c1d",
+					u.ProviderIdentifier.String,
+				)
+				require.Equal(
+					tb,
+					"oidc",
+					u.Provider,
+				)
+			},
+		},
+		{
+			name:   "by ID",
+			args:   "users bind 3 https://accounts.google.com/1234567890",
+			stdout: "User 3 (alice) bound to https://accounts.google.com/1234567890.\n",
+		},
+		{
+			name:     "unbind asks",
+			args:     "users unbind carol@example.com",
+			terminal: true,
+			stdin:    "y\n",
+			stderr: "Unbind User 5 (carol@example.com)? " +
+				"Its next OIDC login creates a new user. [y/N] ",
+			stdout: "User 5 (carol@example.com) unbound: a local user now.\n",
+		},
+		{
+			name: "-o json is the user after the change",
+			args: "users bind alice https://idp.example.com/alice -o json",
+			want: answer(usersPath + "/3/provider-id"),
+		},
+		{
+			name:   "an empty identifier is not an unbind",
+			args:   "users bind alice ''",
+			stderr: "Error: <provider-id> is empty. To clear it: headscale users unbind\n",
+			code:   1,
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+				require.False(tb, userOf(tb, f, 3).ProviderIdentifier.Valid)
+			},
+		},
+		{
+			name:     "rebinding a bound user asks",
+			args:     "users bind carol https://idp.example.com/mallory",
+			terminal: true,
+			stdin:    "n\n",
+			stderr: "Bind User 5 (carol@example.com)? Its identity " +
+				"https://idp.example.com/carol can no longer log in as it. " +
+				"[y/N] Aborted.\n",
+			code: 1,
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+				require.Equal(
+					tb,
+					"https://idp.example.com/carol",
+					userOf(tb, f, 5).ProviderIdentifier.String,
+				)
+			},
+		},
+		{
+			name:   "rebinding with --force asks nothing",
+			args:   "users bind 5 https://idp.example.com/carol2 --force",
+			stdout: "User 5 (carol@example.com) bound to https://idp.example.com/carol2.\n",
+		},
+		{
+			name:   "an identifier that is taken",
+			args:   "users bind alice https://idp.example.com/carol",
+			stderr: "Error: the provider identifier \"https://idp.example.com/carol\" belongs to User 5 (carol@example.com).\n",
+			code:   1,
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+				require.False(tb, userOf(tb, f, 3).ProviderIdentifier.Valid)
+			},
+		},
+		{
+			name:  "no token may",
+			setup: usersToken,
+			args:  "users bind alice https://idp.example.com/alice",
+			env: []string{
+				"HEADSCALE_CLI_ADDRESS={url}",
+				"HEADSCALE_CLI_API_KEY={token}",
+			},
+			stderr: "Error: this credential may not do that.\nAn OAuth access token cannot bind a user to an identity or unbind it: who logs in with the identity becomes the user. Use an API key.\n",
+			code:   1,
+		},
+		{
+			name:   "unbind with --force asks nothing",
+			args:   "users unbind 5 --force",
+			stdout: "User 5 (carol@example.com) unbound: a local user now.\n",
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+
+				u := userOf(tb, f, 5)
+				require.False(tb, u.ProviderIdentifier.Valid)
+				require.Empty(tb, u.Provider)
+			},
+		},
+		{
+			name:     "unbind asks, and no is not done",
+			args:     "users unbind carol",
+			terminal: true,
+			stdin:    "n\n",
+			stderr: "Unbind User 5 (carol@example.com)? " +
+				"Its next OIDC login creates a new user. [y/N] Aborted.\n",
+			code: 1,
+			check: func(tb testing.TB, f *fixture, _ result) {
+				tb.Helper()
+				require.True(tb, userOf(tb, f, 5).ProviderIdentifier.Valid)
+			},
+		},
+		{
+			name:   "unbind onto the name of a local user",
+			args:   "users unbind 9 --force",
+			stderr: "Error: the name \"debtquity\" belongs to User 8 (debtquity).\n",
+			code:   1,
+		},
+	})
+}
+
 // keyed is people with keys: bob (4) two auth keys and an API key, which
 // the case may call with (its secret in the var bobkey), alice (3) two
 // auth keys beside her three nodes.

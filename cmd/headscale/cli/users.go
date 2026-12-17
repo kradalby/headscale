@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -13,7 +14,15 @@ var usersGroup = command.Group{
 	Name:     "users",
 	Short:    "Manage users",
 	OldNames: []string{"user"},
-	Commands: []command.Node{usersList, usersGet, usersCreate, usersSet, usersDelete},
+	Commands: []command.Node{
+		usersList,
+		usersGet,
+		usersCreate,
+		usersSet,
+		usersBind,
+		usersUnbind,
+		usersDelete,
+	},
 }
 
 var userColumns = table.Columns[clientv0.User]{
@@ -255,6 +264,107 @@ func set(o command.Opt[string]) *string {
 	}
 
 	return &v
+}
+
+type usersBindIn struct {
+	User       clientv0.User `arg:"user"        help:"<user> is an ID, an email, a username or a provider identifier."`
+	ProviderID string        `arg:"provider-id" help:"<provider-id> is the issuer, a slash and the subject, as the provider-id column of a user that logged in shows it."`
+}
+
+var errEmptyProviderID = errors.New(
+	"<provider-id> is empty. To clear it: headscale users unbind",
+)
+
+var usersBind = command.New(command.Spec[usersBindIn, clientv0.User]{
+	Name:  "bind",
+	Short: "Bind a user to an identity of the identity provider",
+	Long: `Set the provider identifier of a user, so that the next OIDC login with
+that issuer and subject lands on this user. The user keeps its ID, its nodes
+and its keys; from that login on the identity provider owns its username,
+email and picture, and users set refuses it.
+
+Use it for a user that was created before OIDC was turned on, or after a
+change of identity provider. Whoever logs in with the identity becomes the
+user, so no OAuth access token may do this; an API key can.
+
+An identifier another user holds is refused: delete or unbind that user
+first. The server stores the identifier as a login would, which can escape
+characters of the subject.
+
+Binding a user that is bound already locks its current identity out of it,
+so the command asks first; --force does not ask.
+
+With -o json the command prints the user after the change.`,
+	Example: []string{
+		"headscale users bind alice https://idp.example.com/8f3c1d",
+		"headscale users bind 3 https://accounts.google.com/1234567890",
+	},
+	Confirm: func(_ command.Ctx, in usersBindIn) (command.Prompt, error) {
+		if in.User.ProviderId == "" {
+			return command.Prompt{}, nil
+		}
+
+		return command.Prompt{
+			Question: "Bind " + user(in.User) + "? Its identity " +
+				table.Visible(in.User.ProviderId, "") + " can no longer log in as it.",
+			Action: "bind " + user(in.User),
+		}, nil
+	},
+	Run: func(c command.Ctx, in usersBindIn) (clientv0.User, error) {
+		// The server reads an empty identifier as unbind, which asks first.
+		if strings.TrimSpace(in.ProviderID) == "" {
+			return clientv0.User{}, errEmptyProviderID
+		}
+
+		return setUserProviderID(c, in.User, in.ProviderID)
+	},
+	Done: func(_ usersBindIn, out clientv0.User, _ time.Time) string {
+		return user(out) + " bound to " + out.ProviderId + "."
+	},
+})
+
+type usersUnbindIn struct {
+	User clientv0.User `arg:"user" help:"<user> is an ID, an email, a username or a provider identifier."`
+}
+
+var usersUnbind = command.New(command.Spec[usersUnbindIn, clientv0.User]{
+	Name:  "unbind",
+	Short: "Make a user from OIDC a local user",
+	Long: `Clear the provider identifier of a user. The user is a local user from
+then on and keeps its ID, its nodes and its keys; users set can change it.
+A login with its old identity no longer finds it and creates a new user.
+The command asks first; --force does not ask.
+
+A user whose username another local user has is refused.
+
+With -o json the command prints the user after the change.`,
+	Example: []string{
+		"headscale users unbind carol@example.com",
+		"headscale users unbind 5 --force",
+	},
+	Confirm: func(_ command.Ctx, in usersUnbindIn) (command.Prompt, error) {
+		return command.Prompt{
+			Question: "Unbind " + user(in.User) +
+				"? Its next OIDC login creates a new user.",
+			Action: "unbind " + user(in.User),
+		}, nil
+	},
+	Run: func(c command.Ctx, in usersUnbindIn) (clientv0.User, error) {
+		return setUserProviderID(c, in.User, "")
+	},
+	Done: func(_ usersUnbindIn, out clientv0.User, _ time.Time) string {
+		return user(out) + " unbound: a local user now."
+	},
+})
+
+func setUserProviderID(c command.Ctx, u clientv0.User, id string) (clientv0.User, error) {
+	return clientv0.Got(c.API.SetUserProviderIdWithResponse(
+		c,
+		u.Id,
+		// The identity the question showed, or that it skipped asking for:
+		// a login that bound the user since is not replaced unasked.
+		clientv0.SetUserProviderIDBody{ProviderId: id, Expect: new(u.ProviderId)},
+	))
 }
 
 type usersDeleteIn struct {
