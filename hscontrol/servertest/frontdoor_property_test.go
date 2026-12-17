@@ -4608,13 +4608,44 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	nd := fd.nodes[n.ID]
 	dead, id := nd.Key, nd.keyID
 
+	// CHANGELOG: deleting an ephemeral key a node refers to revokes it,
+	// and the record stays; any other key is removed. A node refers to
+	// the key it joined with (v0 Node.authKeyId), which the model knows
+	// while its last registration was with the key.
+	var ref struct {
+		AuthKeyID *string `json:"authKeyId"`
+	}
+
+	fd.mustAPI(
+		at,
+		http.MethodGet,
+		fmt.Sprintf("/api/headscale/v0/nodes/%d", n.ID),
+		nil,
+		&ref,
+	)
+	refers := ref.AuthKeyID != nil && *ref.AuthKeyID == id
+
+	if _, joined := fd.firstUsed[dead]; joined &&
+		nd.Method == util.RegisterMethodAuthKey &&
+		!refers {
+		fd.t.Fatalf(
+			"%s: n%d registered with its key %s last, and refers to key %v",
+			at,
+			n.ID,
+			id,
+			ref.AuthKeyID,
+		)
+	}
+
+	what := "ephemeral"
+	if nd.Method != util.RegisterMethodAuthKey {
+		what += " after an interactive login"
+	}
+
 	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
 
 	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
 
-	// CHANGELOG: deleting an ephemeral key a node refers to revokes it,
-	// and the record stays; any other key is removed. A node refers to
-	// its key while its last registration was with it.
 	var k struct {
 		Revoked *time.Time `json:"revoked"`
 	}
@@ -4622,7 +4653,7 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	err := fd.api(http.MethodGet, "/api/headscale/v0/auth-keys/"+id, nil, &k)
 
 	switch {
-	case nd.keyEphemeral && nd.Method == util.RegisterMethodAuthKey:
+	case nd.keyEphemeral && refers:
 		if err != nil || k.Revoked == nil {
 			fd.t.Fatalf(
 				"%s: n%d's ephemeral key %s is deleted while n%d refers to it: want it revoked and kept, got %v (revoked %v)",
@@ -4635,11 +4666,11 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 			)
 		}
 
-		fd.made("Key deleted", "ephemeral, revoked")
-	case !nd.keyEphemeral:
-		if !refused(err) {
+		fd.made("Key deleted", what+", revoked")
+	default:
+		if !notFound(err) {
 			fd.t.Fatalf(
-				"%s: n%d's key %s is deleted: want it gone, got %v (revoked %v)",
+				"%s: n%d's key %s is deleted, referred to by no node or not ephemeral: want 404 not_found, got %v (revoked %v)",
 				at,
 				n.ID,
 				id,
@@ -4648,7 +4679,11 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 			)
 		}
 
-		fd.made("Key deleted", "removed")
+		if nd.keyEphemeral {
+			fd.made("Key deleted", what+", removed")
+		} else {
+			fd.made("Key deleted", "removed")
+		}
 	}
 
 	err = fd.keyLogin(n, dead)
@@ -5546,6 +5581,21 @@ func refused(err error) bool {
 	var r *fdRefusalError
 
 	return errors.As(err, &r) && r.status/100 == 4
+}
+
+// notFound reports whether err is v0's answer for a resource that does
+// not exist: 404 with problem code not_found.
+func notFound(err error) bool {
+	var r *fdRefusalError
+	if !errors.As(err, &r) || r.status != http.StatusNotFound {
+		return false
+	}
+
+	var p struct {
+		Code string `json:"code"`
+	}
+
+	return json.Unmarshal(r.msg, &p) == nil && p.Code == "not_found"
 }
 
 // answer holds an API answer to its class: the front door injects no
