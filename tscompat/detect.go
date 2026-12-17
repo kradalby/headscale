@@ -46,6 +46,57 @@ func policyValue(match func(string) bool, path ...string) Detector {
 	}
 }
 
+// selectorFields are, by section of the policy, the fields of its rules
+// that name users, devices or addresses; nil for a section that holds
+// nothing else. Other strings, such as those of app capabilities, are data a
+// selector detector must not read.
+var selectorFields = map[string][]string{
+	"acls":          {"src", "dst", "users", "ports"},
+	"grants":        {"src", "dst", "via"},
+	"ssh":           {"src", "dst", "users", "recorder"},
+	"nodeAttrs":     {"target"},
+	"tests":         {"src", "user", "accept", "allow", "deny"},
+	"sshTests":      {"src", "dst"},
+	"groups":        nil,
+	"tagOwners":     nil,
+	"autoApprovers": nil,
+	"ipsets":        nil,
+}
+
+// inSelector reports whether the policy at path is in a field of
+// selectorFields; keys match without case, as Headscale's decoder matches
+// them.
+func inSelector(path []string) bool {
+	for section, fields := range selectorFields {
+		if !strings.EqualFold(section, path[0]) {
+			continue
+		}
+
+		return fields == nil || len(path) > 2 && slices.ContainsFunc(
+			fields,
+			func(f string) bool { return strings.EqualFold(f, path[2]) },
+		)
+	}
+
+	return false
+}
+
+// selector finds the selectors of the policy that match.
+func selector(match func(string) bool) Detector {
+	return func(s *Snapshot) []Use {
+		var uses []Use
+
+		s.walkPolicy(func(at []string, v any) {
+			str, ok := v.(string)
+			if ok && match(str) && inSelector(at) {
+				uses = append(uses, Use{Where: policyWhere(at), What: str})
+			}
+		})
+
+		return uses
+	}
+}
+
 // anyOf finds what any of ds finds.
 func anyOf(ds ...Detector) Detector {
 	return func(s *Snapshot) []Use {
