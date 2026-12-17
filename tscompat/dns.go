@@ -7,16 +7,18 @@ import (
 )
 
 // dnsFeatures is the DNS of a tailnet. Headscale sets DNS in its
-// configuration file, so nothing here is carried: the admin writes it.
+// configuration file, so nothing here is carried: the admin writes it, and
+// a row with Set is reported when the server does not hold the value.
 var dnsFeatures = []Feature{
 	{
 		ID:        "dns.magicDNS",
 		Name:      "MagicDNS",
 		Tailscale: "dns preferences magicDNS",
-		Headscale: "dns.magic_dns, dns.base_domain",
+		Headscale: "dns.magic_dns",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      dns("magicDNS", func(d DNS) bool { return d.MagicDNS }),
+		Note:      "With MagicDNS on, choose a base domain too.",
+		Set:       preference("magicDNS"),
 	},
 	{
 		ID:        "dns.ts-net",
@@ -36,7 +38,7 @@ var dnsFeatures = []Feature{
 		Headscale: "dns.nameservers.global",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      dns("nameservers", func(d DNS) bool { return len(d.Nameservers) > 0 }),
+		Set:       func(s *Snapshot) any { return list(s.DNS.Nameservers) },
 	},
 	{
 		ID:        "dns.nextdns",
@@ -45,6 +47,7 @@ var dnsFeatures = []Feature{
 		Headscale: "dns.nameservers.global",
 		Status:    Supported,
 		Import:    ByHand,
+		Note:      "A NextDNS address is one of the global nameservers.",
 		Uses: dns("nameservers", func(d DNS) bool {
 			return slices.ContainsFunc(d.Nameservers, func(n string) bool {
 				return strings.Contains(n, "dns.nextdns.io")
@@ -58,11 +61,8 @@ var dnsFeatures = []Feature{
 		Headscale: "dns.override_local_dns",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses: dns("configuration.preferences.overrideLocalDNS", func(d DNS) bool {
-			p, _ := d.Configuration["preferences"].(map[string]any)
-
-			return p["overrideLocalDNS"] == true
-		}),
+		Note:      "Off, the global nameservers are only a fallback.",
+		Set:       preference("overrideLocalDNS"),
 	},
 	{
 		ID:        "dns.useWithExitNode",
@@ -80,7 +80,7 @@ var dnsFeatures = []Feature{
 		Headscale: "dns.nameservers.split",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      dns("splitDns", func(d DNS) bool { return len(d.SplitDNS) > 0 }),
+		Set:       splitDNS,
 	},
 	{
 		ID:        "dns.splitDNS-empty",
@@ -101,7 +101,7 @@ var dnsFeatures = []Feature{
 		Headscale: "dns.search_domains",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      dns("searchPaths", func(d DNS) bool { return len(d.SearchPaths) > 0 }),
+		Set:       func(s *Snapshot) any { return list(s.DNS.SearchPaths) },
 	},
 }
 
@@ -120,3 +120,18 @@ func usesExitNodeDNS(d DNS) bool {
 }
 
 func isEmpty(l []string) bool { return len(l) == 0 }
+
+// splitDNS is the split DNS of the tailnet as dns.nameservers.split takes
+// it: a domain without nameservers has an empty list.
+func splitDNS(s *Snapshot) any {
+	if s.DNS.SplitDNS == nil {
+		return nil
+	}
+
+	split := make(map[string][]string, len(s.DNS.SplitDNS))
+	for domain, servers := range s.DNS.SplitDNS {
+		split[domain] = orEmpty(servers)
+	}
+
+	return split
+}

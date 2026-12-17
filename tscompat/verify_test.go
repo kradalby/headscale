@@ -40,7 +40,7 @@ func ids(r Report, imp Import) []string {
 // TestVerifyLive: a tailnet shaped like the live test tailnet imports,
 // and reports exactly what it uses.
 func TestVerifyLive(t *testing.T) {
-	r := Verify(loadSnapshot(t, "live.json"))
+	r := Verify(loadSnapshot(t, "live.json"), defaults(t))
 
 	require.False(t, r.Blocked(), "%+v", r.Findings)
 
@@ -49,6 +49,9 @@ func TestVerifyLive(t *testing.T) {
 		"device.stable-id",
 		"device.subnet-routes",
 		"device.tags",
+		// Off in the tailnet, on in a Headscale until it is turned off.
+		"dns.magicDNS",
+		"dns.overrideLocalDNS",
 		"dns.ts-net",
 		"key.api",
 		"policy.autoApprovers.routes",
@@ -71,7 +74,7 @@ func TestVerifyLive(t *testing.T) {
 // TestVerifyNasty: a tailnet that uses what Headscale lacks is blocked by
 // exactly the rows that say so, the unknown key and the parser.
 func TestVerifyNasty(t *testing.T) {
-	r := Verify(loadSnapshot(t, "nasty.json"))
+	r := Verify(loadSnapshot(t, "nasty.json"), defaults(t))
 
 	require.True(t, r.Blocked())
 

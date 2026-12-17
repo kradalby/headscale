@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,9 +12,11 @@ import (
 	"github.com/juanfont/headscale/cmd/headscale/cli/command"
 	"github.com/juanfont/headscale/cmdline/table"
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/tscompat"
 	"github.com/juanfont/headscale/tscompat/crawl"
+	"go.yaml.in/yaml/v4"
 )
 
 var tailscaleGroup = command.Group{
@@ -41,17 +42,27 @@ type verifyOut struct {
 	tscompat.Report
 
 	Importable bool `json:"importable"`
+
+	// config is the settings the report asks for, as a part of Headscale's
+	// configuration file; the findings hold the same, key by key.
+	config string
 }
 
 var tailscaleVerify = command.New(command.Spec[verifyIn, verifyOut]{
 	Name:  "verify",
 	Short: "Report what of a tailnet this Headscale cannot carry over",
-	Long: `Read a whole tailnet through the Tailscale API and report every
-feature it uses: whether this Headscale supports it, and what an import does
-with it: carried, by-hand (Headscale has it and the admin sets it), lost, or
-blocks (import refuses to run). The policy is checked as the server checks a
-policy write, against the users and nodes an import makes. Nothing is
-written, and no Headscale server is needed.
+	Long: `Read a whole tailnet through the Tailscale API and print a checklist,
+in Markdown, of every feature it uses: what to fix in Tailscale before an
+import runs (blocks), what to set in Headscale by hand, with the
+configuration and the commands for it (by-hand), what is lost, and what is
+carried. Each item has the ID of its row in the compatibility reference, what
+to do, and every place the tailnet uses it; run verify again after a change
+and the item is gone. The policy is checked as the server checks a policy
+write, against the users and nodes an import makes.
+
+Nothing is written, and no Headscale server is needed: settings are compared
+with a Headscale at its defaults. tailscale import --dry-run compares them
+with the server.
 
 The API key is read from TAILSCALE_API_KEY, never from the command line;
 file:<path> reads it from a file. It needs to read devices, users and the
@@ -70,8 +81,20 @@ the report: importable, findings and unread.`,
 			return verifyOut{}, err
 		}
 
-		r := tscompat.Verify(s)
-		out := verifyOut{Importable: !r.Blocked(), Report: r}
+		d := config.Default()
+
+		server, err := config.GenerateExample(&d, config.ExampleOptions{})
+		if err != nil {
+			return verifyOut{}, err
+		}
+
+		tree := configTree(server)
+		r := tscompat.Verify(s, tree)
+		out := verifyOut{
+			Importable: !r.Blocked(),
+			Report:     r,
+			config:     configFragment(tscompat.Config(s, tree)),
+		}
 
 		if r.Blocked() {
 			return out, command.Failed(errBlocked)
@@ -79,8 +102,8 @@ the report: importable, findings and unread.`,
 
 		return out, nil
 	},
-	Done: func(_ verifyIn, out verifyOut, now time.Time) string {
-		return reportText(out.Report, now)
+	Done: func(_ verifyIn, out verifyOut, _ time.Time) string {
+		return checklist(out.Report, out.config)
 	},
 })
 
@@ -105,7 +128,8 @@ approved routes it has in Tailscale, so that its client, pointed at this
 server with an auth key of its owner, or a tagged auth key, comes back as
 that node, even one that switches without a restart.
 
-What is not carried over, by-hand or lost, is printed as warnings on stderr.
+What is not carried over, by-hand or lost, is printed as warnings on stderr;
+a setting is one only when this server holds another value than the tailnet.
 The server checks the whole import first; a node or a user that collides
 with one it holds is refused, by name, and nothing is written. The command
 asks before it writes; --force answers. --dry-run stops after the server's
@@ -127,7 +151,12 @@ the policy was set, and the nodes with their IDs.`,
 			return command.Prompt{}, err
 		}
 
-		warn(c.Stderr(), tscompat.Verify(s))
+		server, err := runningConfig(c, false)
+		if err != nil {
+			return command.Prompt{}, err
+		}
+
+		warn(c.Stderr(), tscompat.Verify(s, configTree(server)))
 
 		if in.DryRun {
 			return command.Prompt{}, nil
@@ -208,7 +237,8 @@ func importPlan(
 		return nil, clientv0.ImportBody{}, err
 	}
 
-	if r := tscompat.Verify(s); r.Blocked() {
+	// What blocks is of the tailnet alone, whatever the server is set to.
+	if r := tscompat.Verify(s, nil); r.Blocked() {
 		return nil, clientv0.ImportBody{}, blockedBy(r)
 	}
 
@@ -317,28 +347,33 @@ func warn(w io.Writer, r tscompat.Report) {
 	}
 }
 
-// places are the first uses of a finding, then how many more: a few
-// places, never a whole tailnet.
+// configTree is a configuration as the server prints it, as a tree. One
+// that does not parse is empty: every setting is then reported.
+func configTree(yml []byte) map[string]any {
+	var tree map[string]any
+
+	_ = yaml.Unmarshal(yml, &tree)
+
+	return tree
+}
+
+// place is a use of a finding in words.
+func place(u tscompat.Use) string {
+	if u.What == "" {
+		return u.Where
+	}
+
+	return u.Where + ": " + u.What
+}
+
+// places are all the uses of a finding, on one line.
 func places(uses []tscompat.Use) string {
-	const shown = 3
-
-	entries := make([]string, 0, shown)
-
-	for _, u := range uses[:min(len(uses), shown)] {
-		e := u.Where
-		if u.What != "" {
-			e += " " + u.What
-		}
-
-		entries = append(entries, e)
+	entries := make([]string, 0, len(uses))
+	for _, u := range uses {
+		entries = append(entries, place(u))
 	}
 
-	s := strings.Join(entries, ", ")
-	if more := len(uses) - shown; more > 0 {
-		s += " (+" + strconv.Itoa(more) + " more)"
-	}
-
-	return s
+	return strings.Join(entries, ", ")
 }
 
 func unread(us []tscompat.Unread) string {
@@ -350,66 +385,108 @@ func unread(us []tscompat.Unread) string {
 	return strings.Join(paths, ", ")
 }
 
-// findingRow is a finding as a line of verify's table.
-type findingRow struct {
-	Area    string `json:"area"`
-	Feature string `json:"feature"`
-	Status  string `json:"status"`
-	Import  string `json:"import"`
-	Where   string `json:"where"`
-	ToDo    string `json:"todo"`
+// sections are the parts of verify's checklist, what stops the import first.
+var sections = []struct {
+	imp   tscompat.Import
+	title string
+	box   string
+}{
+	{tscompat.Blocks, "Fix in Tailscale before the import", "[ ]"},
+	{tscompat.ByHand, "Set in Headscale after the import", "[ ]"},
+	{tscompat.Lost, "Lost: decide whether you can do without", "[ ]"},
+	{tscompat.Carried, "Carried over", "[x]"},
 }
 
-func findingColumns() table.Columns[findingRow] {
-	return table.Columns[findingRow]{
-		{Name: "area", Field: "area"},
-		{Name: "feature", Field: "feature"},
-		{Name: "status", Field: "status"},
-		{Name: "import", Field: "import"},
-		{Name: "where", Field: "where"},
-		{Name: "to-do", Field: "todo", Header: "TO DO"},
+// checklist is verify's report in Markdown: the verdict, then an item for
+// each finding with every place of it, so that a tailnet that was fixed
+// shows fewer items.
+func checklist(r tscompat.Report, config string) string {
+	var b strings.Builder
+
+	b.WriteString("# Tailnet import checklist\n\n")
+
+	if blocking := count(r, tscompat.Blocks); blocking > 0 {
+		b.WriteString("BLOCKED: " + table.Count(blocking, "finding") +
+			" must be fixed before the tailnet can be imported.\n")
+	} else {
+		b.WriteString("The tailnet can be imported.\n")
 	}
+
+	for _, sec := range sections {
+		if count(r, sec.imp) == 0 {
+			continue
+		}
+
+		b.WriteString("\n## " + sec.title + "\n\n")
+
+		if sec.imp == tscompat.ByHand {
+			b.WriteString(
+				"A setting is compared with a Headscale at its defaults; " +
+					"`headscale tailscale import --dry-run` compares it with the server.\n\n",
+			)
+		}
+
+		for _, f := range r.Findings {
+			if f.Import != sec.imp {
+				continue
+			}
+
+			b.WriteString("- " + sec.box + " `" + f.ID + "` " + f.Name)
+
+			if f.Note != "" {
+				b.WriteString(": " + f.Note)
+			}
+
+			b.WriteString("\n")
+
+			for _, u := range f.Uses {
+				b.WriteString("  - " + place(u) + "\n")
+			}
+		}
+
+		if sec.imp == tscompat.ByHand && config != "" {
+			b.WriteString(
+				"\nThe settings above, for the configuration file of the server:\n\n" +
+					"```yaml\n" + config + "```\n",
+			)
+		}
+	}
+
+	if len(r.Unread) > 0 {
+		b.WriteString("\n## Not checked: the API key could not read it\n\n")
+
+		for _, u := range r.Unread {
+			b.WriteString("- [ ] " + u.Path + " (" + strconv.Itoa(u.Status) + ")\n")
+		}
+	}
+
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// reportText is verify's table, what it could not read, and its verdict,
-// last, where a person looks.
-func reportText(r tscompat.Report, now time.Time) string {
-	rows := make([]findingRow, 0, len(r.Findings))
+func count(r tscompat.Report, imp tscompat.Import) int {
+	n := 0
+
 	for _, f := range r.Findings {
-		rows = append(rows, findingRow{
-			Area:    f.Area,
-			Feature: f.Name,
-			Status:  f.Status.String(),
-			Import:  f.Import.String(),
-			Where:   places(f.Uses),
-			ToDo:    f.Note,
-		})
+		if f.Import == imp {
+			n++
+		}
+	}
+
+	return n
+}
+
+// configFragment is tree as a part of Headscale's configuration file, ""
+// for none.
+func configFragment(tree map[string]any) string {
+	if len(tree) == 0 {
+		return ""
 	}
 
 	var b strings.Builder
 
-	_ = table.Render(&b, rows, findingColumns(), now, nil)
-
-	if len(r.Unread) > 0 {
-		b.WriteString("\nNot read, so not checked: " + unread(r.Unread) + ".\n")
-	}
-
-	blocking := slices.DeleteFunc(
-		slices.Clone(r.Findings),
-		func(f tscompat.Finding) bool { return f.Import != tscompat.Blocks },
-	)
-
-	switch {
-	case len(blocking) > 0:
-		b.WriteString("\nBLOCKED: " + table.Count(
-			len(blocking),
-			"finding",
-		) + " must be fixed before the tailnet can be imported.")
-	default:
-		b.WriteString(
-			"\nThe tailnet can be imported. What is not carried, an import leaves out or leaves to you.",
-		)
-	}
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	_ = enc.Encode(tree)
 
 	return b.String()
 }

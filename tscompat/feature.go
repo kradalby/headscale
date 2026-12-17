@@ -69,6 +69,12 @@ type Feature struct {
 	// cannot show it, or only the policy check can; the Note says which.
 	Uses Detector
 
+	// Set makes the row a key of Headscale's configuration file, the one
+	// Headscale names: it is the value the tailnet needs there, nil when
+	// the snapshot does not tell. The row is then used when the server
+	// holds another value, so it has no Uses.
+	Set func(*Snapshot) any
+
 	// Example is a policy that uses the feature. The matrix test loads it
 	// with Headscale's parser: it must load unless Refusal is set, and then
 	// it must fail with that error. This keeps Status true to the code.

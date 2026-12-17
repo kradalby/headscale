@@ -31,6 +31,14 @@ func TestPlanUser(t *testing.T) {
 			},
 		},
 		{
+			name: "an email that is no user name is the email, and named without the +",
+			in:   User{LoginName: "a+b@example.com"},
+			want: clientv0.ImportUserBody{
+				Name:  "a_b@example.com",
+				Email: "a+b@example.com",
+			},
+		},
+		{
 			name: "a GitHub login is no email",
 			in:   User{LoginName: "alice@github"},
 			want: clientv0.ImportUserBody{Name: "alice@github"},
@@ -154,7 +162,7 @@ func TestPlanLeavesOutWhatIsLost(t *testing.T) {
 			)
 
 			body := Plan(s)
-			r := Verify(s)
+			r := Verify(s, defaults(t))
 
 			lost := map[string]bool{}
 
@@ -200,6 +208,9 @@ func TestPlanPolicyResolves(t *testing.T) {
 			{LoginName: "alice@github"},
 			{LoginName: "bob@example.com"},
 			{LoginName: "carol@passkey"},
+			// No Headscale user name: named dave_ops@example.com, and found
+			// by the policy through its email.
+			{LoginName: "dave+ops@example.com"},
 		},
 		Devices: []Device{
 			{
@@ -218,6 +229,11 @@ func TestPlanPolicyResolves(t *testing.T) {
 				Addresses: []string{"100.64.0.3"},
 			},
 			{
+				Name:      "d.t.ts.net",
+				User:      "dave+ops@example.com",
+				Addresses: []string{"100.64.0.5"},
+			},
+			{
 				Name:      "srv.t.ts.net",
 				User:      "bob@example.com",
 				Tags:      []string{"tag:srv"},
@@ -227,8 +243,12 @@ func TestPlanPolicyResolves(t *testing.T) {
 		Policy: `{
 			"groups": {"group:devs": ["alice@github", "bob@example.com"]},
 			"tagOwners": {"tag:srv": ["carol@passkey"]},
-			"grants": [{"src": ["group:devs"], "dst": ["tag:srv"], "ip": ["tcp:22"]}],
+			"grants": [
+				{"src": ["group:devs"], "dst": ["tag:srv"], "ip": ["tcp:22"]},
+				{"src": ["dave+ops@example.com"], "dst": ["tag:srv"], "ip": ["tcp:80"]},
+			],
 			"tests": [
+				{"src": "dave+ops@example.com", "accept": ["tag:srv:80"], "deny": ["tag:srv:22"]},
 				{"src": "alice@github", "accept": ["tag:srv:22"]},
 				{"src": "bob@example.com", "accept": ["tag:srv:22"]},
 				{"src": "carol@passkey", "deny": ["tag:srv:22"]},
@@ -236,7 +256,7 @@ func TestPlanPolicyResolves(t *testing.T) {
 		}`,
 	}
 
-	r := Verify(s)
+	r := Verify(s, defaults(t))
 	require.False(t, r.Blocked(), "%+v", r.Findings)
 
 	// The same policy with a user the tailnet does not have fails its test.
@@ -245,7 +265,7 @@ func TestPlanPolicyResolves(t *testing.T) {
 		"grants": [{"src": ["dave@github"], "dst": ["tag:srv"], "ip": ["tcp:22"]}],
 		"tests": [{"src": "dave@github", "accept": ["tag:srv:22"]}],
 	}`
-	require.Contains(t, ids(Verify(s), Blocks), "policy.check")
+	require.Contains(t, ids(Verify(s, defaults(t)), Blocks), "policy.check")
 }
 
 // TestPlanUnownedTag: a device's tag the policy does not own blocks, as the
