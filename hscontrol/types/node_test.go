@@ -1989,3 +1989,44 @@ func TestNodeIDJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"ID": 7}`), &old))
 	assert.Equal(t, NodeID(7), old.ID)
 }
+
+func TestStableID(t *testing.T) {
+	tests := []struct {
+		id    string
+		valid bool
+	}{
+		{"nGQCKpWBxX11CNTRL", true},
+		{"n1", true},
+		{"1n", true},
+		{"", false},
+		// Reads as the decimal ID of a node.
+		{"42", false},
+		{"007", false},
+		// Past 64 bits, still only digits.
+		{"99999999999999999999999", false},
+		{"n-1", false},
+		{"n/1", false},
+		{"nø", false},
+		{strings.Repeat("n", 64), true},
+		{strings.Repeat("n", 65), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			err := ValidateStableID(tt.id)
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrStableIDInvalid)
+			}
+		})
+	}
+
+	node := Node{ID: 42}
+	assert.Equal(t, tailcfg.StableNodeID("42"), node.StableID())
+	assert.Equal(t, tailcfg.StableNodeID("42"), node.View().StableID())
+
+	node.StoredStableID = new("nGQCKpWBxX11CNTRL")
+	assert.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), node.StableID())
+	assert.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), node.View().StableID())
+}

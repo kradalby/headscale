@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 )
 
@@ -30,16 +29,6 @@ func parseID(rawID, subject string) (uint64, error) {
 	}
 
 	return id, nil
-}
-
-// parseNodeID parses a device id path segment into a [types.NodeID].
-func parseNodeID(rawID string) (types.NodeID, error) {
-	id, err := parseID(rawID, "device")
-	if err != nil {
-		return 0, err
-	}
-
-	return types.NodeID(id), nil
 }
 
 // timeOrZero dereferences a time pointer, returning the zero time for nil.

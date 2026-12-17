@@ -84,6 +84,32 @@ func TestTailNode(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "stored-stable-id",
+			node: &types.Node{
+				GivenName:      "kept",
+				Hostinfo:       &tailcfg.Hostinfo{},
+				StoredStableID: new("nGQCKpWBxX11CNTRL"),
+			},
+			baseDomain: "",
+			want: &tailcfg.Node{
+				Name:     "kept",
+				StableID: "nGQCKpWBxX11CNTRL",
+				HomeDERP: 0,
+				Hostinfo: hiview(tailcfg.Hostinfo{}),
+
+				CapMap: tailcfg.NodeCapMap{
+					nodecap.Admin:       []tailcfg.RawMessage{},
+					nodecap.SSH:         []tailcfg.RawMessage{},
+					nodecap.FileSharing: []tailcfg.RawMessage{},
+					nodecap.DefaultAutoUpdate: []tailcfg.RawMessage{
+						tailcfg.RawMessage("false"),
+					},
+					nodecap.SSHEnvironmentVariables: []tailcfg.RawMessage{},
+				},
+			},
+			wantErr: false,
+		},
+		{
 			name: "minimal-node",
 			node: &types.Node{
 				ID: 0,

@@ -1843,6 +1843,11 @@ func (s *State) GetNodeByID(nodeID types.NodeID) (types.NodeView, bool) {
 	return s.nodeStore.GetNode(nodeID)
 }
 
+// GetNodeByStableID retrieves a node by its ID in decimal or its stable ID.
+func (s *State) GetNodeByStableID(id tailcfg.StableNodeID) (types.NodeView, bool) {
+	return s.nodeStore.GetNodeByStableID(id)
+}
+
 // GetNodeByNodeKey retrieves a node by its Tailscale public key.
 // The bool indicates if the node exists or is available (like "err not found").
 // The NodeView might be invalid, so it must be checked with .Valid(), which must be used to ensure

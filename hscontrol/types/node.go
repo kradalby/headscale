@@ -20,6 +20,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog"
 	"go4.org/netipx"
+	"gorm.io/gorm"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
@@ -45,6 +46,9 @@ var (
 		"key expiry is outside the years 0 to 9999 in UTC",
 	)
 	ErrHostinfoTooLarge = errors.New("hostinfo too large")
+	ErrStableIDInvalid  = errors.New(
+		"stable ID is not 1 to 64 ASCII letters and digits with a letter among them",
+	)
 )
 
 // RouteFunc is a function that takes a node ID and returns a list of
@@ -143,6 +147,56 @@ func (id *NodeID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// maxStableID is far above what Tailscale hands out.
+const maxStableID = 64
+
+// ValidateStableID refuses a stable ID to store that is not letters and
+// digits, or is only digits: that one reads as the decimal ID of a node, and
+// would answer for it in a lookup.
+func ValidateStableID(id string) error {
+	if id == "" || len(id) > maxStableID {
+		return ErrStableIDInvalid
+	}
+
+	digits := true
+
+	for _, r := range id {
+		switch {
+		case '0' <= r && r <= '9':
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z':
+			digits = false
+		default:
+			return ErrStableIDInvalid
+		}
+	}
+
+	if digits {
+		return ErrStableIDInvalid
+	}
+
+	return nil
+}
+
+// StableID is the ID the node is known by to clients and API users for as
+// long as it exists: the stored one, else its ID in decimal.
+func (node *Node) StableID() tailcfg.StableNodeID {
+	if node.StoredStableID != nil {
+		return tailcfg.StableNodeID(*node.StoredStableID)
+	}
+
+	return node.ID.StableID()
+}
+
+// BeforeSave keeps a stable ID that [ValidateStableID] refuses out of the
+// database, whichever path writes the node.
+func (node *Node) BeforeSave(*gorm.DB) error {
+	if node.StoredStableID == nil {
+		return nil
+	}
+
+	return ValidateStableID(*node.StoredStableID)
+}
+
 func ParseNodeID(s string) (NodeID, error) {
 	id, err := strconv.ParseUint(s, util.Base10, 64)
 	return NodeID(id), err
@@ -160,6 +214,11 @@ func MustParseNodeID(s string) NodeID {
 // Node is a Headscale client.
 type Node struct {
 	ID NodeID `gorm:"primary_key"`
+
+	// StoredStableID is a stable ID given from outside, such as the one the
+	// node had on another control server, so what holds it keeps working;
+	// nil for the decimal of ID. Read it through [Node.StableID].
+	StoredStableID *string `gorm:"column:stable_id"`
 
 	MachineKey key.MachinePublic `gorm:"serializer:text"`
 	NodeKey    key.NodePublic    `gorm:"serializer:text"`
@@ -1195,6 +1254,11 @@ func (nv NodeView) RequestTagsSlice() views.Slice[string] {
 	return nv.Hostinfo().RequestTags()
 }
 
+// StableID is [Node.StableID].
+func (nv NodeView) StableID() tailcfg.StableNodeID {
+	return nv.ж.StableID()
+}
+
 // StringID returns the node's id as a decimal string, the form the HTTP APIs
 // render it as.
 func (nv NodeView) StringID() string {
@@ -1660,7 +1724,7 @@ func (nv NodeView) TailNode(
 	tNode := tailcfg.Node{
 		//nolint:gosec // G115: NodeID values are within int64 range
 		ID:       tailcfg.NodeID(nv.ID()),
-		StableID: nv.ID().StableID(),
+		StableID: nv.StableID(),
 		Name:     hostname,
 		Cap:      capVer,
 		CapMap:   capMap,

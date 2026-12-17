@@ -195,7 +195,15 @@ func (v *NodeView) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	return nil
 }
 
-func (v NodeView) ID() NodeID                             { return v.ж.ID }
+func (v NodeView) ID() NodeID { return v.ж.ID }
+
+// StoredStableID is a stable ID given from outside, such as the one the
+// node had on another control server, so what holds it keeps working;
+// nil for the decimal of ID. Read it through [Node.StableID].
+func (v NodeView) StoredStableID() views.ValuePointer[string] {
+	return views.ValuePointerOf(v.ж.StoredStableID)
+}
+
 func (v NodeView) MachineKey() key.MachinePublic          { return v.ж.MachineKey }
 func (v NodeView) NodeKey() key.NodePublic                { return v.ж.NodeKey }
 func (v NodeView) DiscoKey() key.DiscoPublic              { return v.ж.DiscoKey }
@@ -333,6 +341,7 @@ func (v NodeView) String() string                    { return v.ж.String() }
 // A compilation failure here means this code must be regenerated, with the command at the top of this file.
 var _NodeViewNeedsRegeneration = Node(struct {
 	ID                 NodeID
+	StoredStableID     *string
 	MachineKey         key.MachinePublic
 	NodeKey            key.NodePublic
 	DiscoKey           key.DiscoPublic

@@ -2354,6 +2354,7 @@ func TestRapidNodeStoreAdjacencyMatchesFullBuild(t *testing.T) {
 // across the write.
 var nodeFieldImpact = map[string]string{
 	"ID":                 "relation",
+	"StoredStableID":     "payload",
 	"IPv4":               "relation",
 	"IPv6":               "relation",
 	"UserID":             "relation",

@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 	"tailscale.com/util/dnsname"
@@ -1348,6 +1349,20 @@ func (s *NodeStore) GetNode(id types.NodeID) (types.NodeView, bool) {
 	return n.View(), true
 }
 
+// GetNodeByStableID is the node id names: by its ID in decimal, which every
+// node answers to, else by its stored stable ID. A stored one is never only
+// digits, so the two cannot name different nodes.
+func (s *NodeStore) GetNodeByStableID(id tailcfg.StableNodeID) (types.NodeView, bool) {
+	nodeID, err := types.ParseNodeID(string(id))
+	if err == nil {
+		return s.GetNode(nodeID)
+	}
+
+	nv, ok := s.Index().byStableID[id]
+
+	return nv, ok
+}
+
 // GetNodeByNodeKey retrieves a node by its [key.NodePublic].
 // The bool indicates if the node exists or is available (like "err not found").
 // The [types.NodeView] might be invalid, so it must be checked with .Valid(), which must
@@ -1534,6 +1549,8 @@ type SnapshotIndex struct {
 	byID  []types.NodeView
 	byTag map[string][]types.NodeView
 	tags  []string
+	// byStableID holds only the nodes with a stored stable ID.
+	byStableID map[tailcfg.StableNodeID]types.NodeView
 }
 
 // Index is the newest snapshot with its index.
@@ -1556,6 +1573,14 @@ func (s *NodeStore) Index() *SnapshotIndex {
 	for _, nv := range idx.byID {
 		for _, t := range nv.Tags().All() {
 			idx.byTag[t] = append(idx.byTag[t], nv)
+		}
+
+		if nv.StoredStableID().Valid() {
+			if idx.byStableID == nil {
+				idx.byStableID = map[tailcfg.StableNodeID]types.NodeView{}
+			}
+
+			idx.byStableID[nv.StableID()] = nv
 		}
 	}
 
