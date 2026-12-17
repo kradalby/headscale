@@ -378,7 +378,7 @@ func registerUsers(api huma.API, b Backend) {
 		Summary:     "Bind a user to an identity of the identity provider",
 		Description: "Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. " +
 			"The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. " +
-			"\"\" unbinds the user: it is a local user again, and a login with its old subject creates a new user. " +
+			"\"\" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. " +
 			"An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. " +
 			"No OAuth access token may call this.",
 		Tags:         []string{"Users"},

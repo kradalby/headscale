@@ -144,6 +144,37 @@ oidc:
   require_verified_email: false
 ```
 
+### Bind existing local users by email
+
+A user that was created before OIDC was in use, for example with `headscale users create`, is a local user with no
+identity at the provider. Its first OIDC login does not find it: Headscale creates a second user with the same email,
+the nodes stay with the first, and a policy rule that names the user by email matches neither of them.
+
+With `bind_local_users_by_email: true`, the first login of an identity takes over the local user that has its email
+address, with its nodes and keys. This happens once per user, as the login stores the identity on it. The option is off
+by default.
+
+!!! warning "Anyone the provider gives a verified address becomes that user"
+
+    The email address is the only proof of who logs in. Headscale binds a login only when:
+
+    - its `email_verified` claim is true, whatever `require_verified_email` is set to,
+    - exactly one user has that email address, compared exactly, and
+    - that user is not bound to an identity yet. A user that `headscale users unbind` made local again counts as
+      never bound.
+
+    Every other login creates a new user, as without the option. Turn the option on only for a provider that verifies
+    email addresses and does not let users choose their own, clear the email of local users that must stay local, and
+    turn it off again once your users have logged in.
+
+```yaml hl_lines="5"
+oidc:
+  issuer: "https://sso.example.com"
+  client_id: "headscale"
+  client_secret: "generated-secret"
+  bind_local_users_by_email: true
+```
+
 ### Customize node expiration
 
 The node expiration is the amount of time a node is authenticated with OpenID Connect until it expires and needs to

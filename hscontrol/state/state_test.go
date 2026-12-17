@@ -981,3 +981,55 @@ func TestPersistLockSurvivesAPanic(t *testing.T) {
 		}
 	}
 }
+
+// TestBindUserByEmailWaitsForRegistration: a node whose row is written for
+// the user, and that is not yet in the NodeStore, holds a bind by email
+// until it is; the bind then gives the node the user it made.
+func TestBindUserByEmailWaitsForRegistration(t *testing.T) {
+	s, err := NewState(t.Context(), persistTestConfig(t.TempDir()+"/headscale.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	user, _, err := s.CreateUser(types.User{Name: "alice", Email: "alice@example.com"})
+	require.NoError(t, err)
+
+	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+
+	s.SetNodeInsertedHookForTesting(func() {
+		s.SetNodeInsertedHookForTesting(nil)
+
+		go func() {
+			_, _, err := s.BindUserByEmail(
+				types.UserID(user.ID),
+				user.Email,
+				func(u *types.User) error {
+					u.Name = "bound"
+
+					return nil
+				},
+			)
+			done <- err
+		}()
+
+		// Until the bind waits for the lock, or, with no lock, ends.
+		for len(done) == 0 {
+			if !s.ownersMu.TryRLock() {
+				return
+			}
+
+			s.ownersMu.RUnlock()
+			runtime.Gosched()
+		}
+	})
+
+	node, err := registerWithKey(s, pak.Key)
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+
+	got, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.Equal(t, "bound", got.User().Name())
+}
