@@ -70,7 +70,7 @@ var devices = []Feature{
 		Status:    Supported,
 		Import:    Lost,
 		Note:      "Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.",
-		Uses:      device(ephemeralDevice),
+		Uses:      anyDevice(ephemeralDevice),
 	},
 	{
 		ID:        "device.subnet-routes",
@@ -136,7 +136,7 @@ var devices = []Feature{
 		Status:    Unsupported,
 		Import:    Lost,
 		Note:      "Headscale has one tailnet and no sharing: the device stays in its own tailnet.",
-		Uses:      device(externalDevice),
+		Uses:      anyDevice(externalDevice),
 	},
 	{
 		ID:        "device.sharing",
@@ -156,7 +156,7 @@ var devices = []Feature{
 			"that keeps the lock drops its peers. Found only by a device whose signature " +
 			"Tailscale reports as wrong; a locked tailnet with every device signed is not " +
 			"found. `tailscale lock status` on a device tells.",
-		Uses: device(func(d Device) bool { return d.TailnetLockError != "" }),
+		Uses: anyDevice(func(d Device) bool { return d.TailnetLockError != "" }),
 	},
 }
 
@@ -173,7 +173,7 @@ func isCustomAttr(k string) bool {
 func sharedRoutes(s *Snapshot) []Use {
 	by := make(map[string][]string)
 
-	for _, d := range s.Devices {
+	for _, d := range importedDevices(s) {
 		for _, p := range d.EnabledRoutes {
 			if isSubnet(p) {
 				by[p] = append(by[p], deviceName(d))

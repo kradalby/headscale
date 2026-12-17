@@ -167,8 +167,14 @@ func setting(key string, match func(any) bool) Detector {
 // sameValue compares by printed form: JSON gives float64 where a row says 180.
 func sameValue(a, b any) bool { return fmt.Sprint(a) == fmt.Sprint(b) }
 
-// device finds the devices for which used holds.
+// device finds the devices the import makes for which used holds: what
+// happens to one it leaves out is only that it is left out.
 func device(used func(Device) bool) Detector {
+	return anyDevice(func(d Device) bool { return importedDevice(d) && used(d) })
+}
+
+// anyDevice finds every device for which used holds.
+func anyDevice(used func(Device) bool) Detector {
 	return func(s *Snapshot) []Use {
 		var uses []Use
 
@@ -182,8 +188,13 @@ func device(used func(Device) bool) Detector {
 	}
 }
 
-// user finds the users for which used holds.
+// user finds the users the import makes for which used holds.
 func user(used func(User) bool) Detector {
+	return anyUser(func(u User) bool { return importedUser(u) && used(u) })
+}
+
+// anyUser finds every user for which used holds.
+func anyUser(used func(User) bool) Detector {
 	return func(s *Snapshot) []Use {
 		var uses []Use
 

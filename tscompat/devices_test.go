@@ -63,3 +63,36 @@ func TestSharedRoutes(t *testing.T) {
 		sharedRoutes(&s),
 	)
 }
+
+// TestLeftOutDevicesOnlyLost: a device the import leaves out is not said
+// to carry anything.
+func TestLeftOutDevicesOnlyLost(t *testing.T) {
+	s := &Snapshot{Devices: []Device{
+		{
+			Name:       "ext.other.ts.net",
+			ID:         "1",
+			NodeID:     "nEXT",
+			IsExternal: true,
+			Tags:       []string{"tag:x"},
+		},
+		{
+			Name:        "eph.tail.ts.net",
+			ID:          "2",
+			NodeID:      "nEPH",
+			IsEphemeral: true,
+			SSHEnabled:  true,
+		},
+	}}
+
+	var got []string
+
+	for _, a := range Matrix {
+		for _, f := range a.Features {
+			if f.Uses != nil && len(f.Uses(s)) > 0 {
+				got = append(got, f.ID)
+			}
+		}
+	}
+
+	require.Equal(t, []string{"device.ephemeral", "device.external"}, got)
+}

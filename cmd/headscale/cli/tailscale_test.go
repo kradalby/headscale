@@ -379,7 +379,7 @@ warning: lost: Devices shared in from other tailnets (device shared). Headscale 
 warning: lost: User roles (user alice@example.com, user bob@example.org). Headscale has no roles: every user is a member.
 warning: lost: Users shared in from other tailnets (user carol@example.net). Headscale has no sharing.
 warning: by-hand: MagicDNS (dns.magic_dns: true, the server has false). With MagicDNS on, choose a base domain too.
-warning: lost: Tailnet DNS name (device router, device laptop, device shared). Headscale cannot serve ts.net: every MagicDNS name changes to the base domain, and HTTPS certificates are issued again.
+warning: lost: Tailnet DNS name (device router). Headscale cannot serve ts.net: every MagicDNS name changes to the base domain, and HTTPS certificates are issued again.
 warning: by-hand: Global nameservers (dns.nameservers.global: ["192.0.2.53","2001:db8::53"], the server has []).
 warning: by-hand: Override local DNS (dns.override_local_dns: true, the server has false). Off, the global nameservers are only a fallback.
 warning: lost: Nameservers used with an exit node (dns: configuration useWithExitNode). Headscale has no such setting; a node using an exit node resolves through it.

@@ -24,20 +24,16 @@ func Plan(s *Snapshot) clientv0.ImportBody {
 		Nodes: []clientv0.ImportNodeBody{},
 	}
 
-	for _, u := range s.Users {
-		if !sharedUser(u) {
-			body.Users = append(body.Users, importUser(u))
-		}
+	for _, u := range importedUsers(s) {
+		body.Users = append(body.Users, importUser(u))
 	}
 
 	if strings.TrimSpace(s.Policy) != "" {
 		body.Policy = new(s.Policy)
 	}
 
-	for _, d := range s.Devices {
-		if !ephemeralDevice(d) && !externalDevice(d) {
-			body.Nodes = append(body.Nodes, importNode(d))
-		}
+	for _, d := range importedDevices(s) {
+		body.Nodes = append(body.Nodes, importNode(d))
 	}
 
 	return body
@@ -97,6 +93,27 @@ func ephemeralDevice(d Device) bool { return d.IsEphemeral }
 
 // externalDevice belongs to another tailnet: Headscale has no sharing.
 func externalDevice(d Device) bool { return d.IsExternal }
+
+func importedUser(u User) bool { return !sharedUser(u) }
+
+func importedDevice(d Device) bool { return !ephemeralDevice(d) && !externalDevice(d) }
+
+// importedUsers are the users of s the import makes, in the order of its body.
+func importedUsers(s *Snapshot) []User {
+	return slices.DeleteFunc(
+		slices.Clone(s.Users),
+		func(u User) bool { return !importedUser(u) },
+	)
+}
+
+// importedDevices are the devices of s the import makes, in the order of its
+// body.
+func importedDevices(s *Snapshot) []Device {
+	return slices.DeleteFunc(
+		slices.Clone(s.Devices),
+		func(d Device) bool { return !importedDevice(d) },
+	)
+}
 
 // providerLogin is a login of GitHub or a passkey, which looks like an email
 // and is none.
