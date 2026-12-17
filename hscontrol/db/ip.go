@@ -498,7 +498,7 @@ func (i *IPAllocator) Check(ip netip.Addr) error {
 }
 
 // Reserve hands out ips as given, all of them or none, so that [IPAllocator.Next]
-// never hands them out again. ips must not repeat an address.
+// never hands them out again. An address ips repeats is [ErrIPInUse].
 func (i *IPAllocator) Reserve(ips []netip.Addr) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -508,11 +508,19 @@ func (i *IPAllocator) Reserve(ips []netip.Addr) error {
 		return err
 	}
 
+	seen := make(map[netip.Addr]bool, len(ips))
+
 	for _, ip := range ips {
 		err := i.check(set, ip)
+		if err == nil && seen[ip] {
+			err = ErrIPInUse
+		}
+
 		if err != nil {
 			return fmt.Errorf("reserving %s: %w", ip, err)
 		}
+
+		seen[ip] = true
 	}
 
 	for _, ip := range ips {

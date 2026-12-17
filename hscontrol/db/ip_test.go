@@ -765,6 +765,11 @@ func TestIPAllocatorReserve(t *testing.T) {
 	require.ErrorIs(t, err, ErrIPInUse)
 	require.False(t, alloc.InUseForTesting(na("100.64.0.9")))
 
+	// Nor does an address given twice.
+	err = alloc.Reserve([]netip.Addr{na("100.64.0.9"), na("100.64.0.9")})
+	require.ErrorIs(t, err, ErrIPInUse)
+	require.False(t, alloc.InUseForTesting(na("100.64.0.9")))
+
 	require.NoError(
 		t,
 		alloc.Reserve([]netip.Addr{na("100.64.0.2"), na("fd7a:115c:a1e0::2")}),
