@@ -175,7 +175,12 @@ func newHeadscaleDatabase(
 			}
 		}
 
-		return addDeviceApproval(tx)
+		err = addDeviceApproval(tx)
+		if err != nil {
+			return err
+		}
+
+		return addNodeStableID(tx)
 	})
 
 	err = runMigrations(cfg.Database, dbConn, migrations)
@@ -1022,7 +1027,35 @@ WHERE tags IS NOT NULL AND tags != '[]' AND tags != '' AND tags != 'null'
 			Migrate:  addDeviceApproval,
 			Rollback: func(db *gorm.DB) error { return nil },
 		},
+		{
+			// A node can keep a stable ID given from outside. Existing rows
+			// stay NULL: their stable ID is their ID in decimal, as before.
+			ID:       "202612171200-node-stable-id",
+			Migrate:  addNodeStableID,
+			Rollback: func(db *gorm.DB) error { return nil },
+		},
 	}
+}
+
+// addNodeStableID adds nodes.stable_id, unique among the nodes that have one.
+func addNodeStableID(tx *gorm.DB) error {
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if !tx.Migrator().HasColumn(&types.Node{}, "stable_id") {
+			err := tx.Exec(`ALTER TABLE nodes ADD COLUMN stable_id text`).Error
+			if err != nil {
+				return fmt.Errorf("adding stable_id to nodes: %w", err)
+			}
+		}
+
+		err := tx.Exec(
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_stable_id ON nodes(stable_id) WHERE stable_id IS NOT NULL`,
+		).Error
+		if err != nil {
+			return fmt.Errorf("indexing stable_id of nodes: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // addCredentialFirstUsed adds credentials.first_used.

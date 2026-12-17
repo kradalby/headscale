@@ -777,3 +777,33 @@ func TestListNodes(t *testing.T) {
 	assert.Equal(t, "test1", nodes[0].Hostname)
 	assert.Equal(t, "test2", nodes[1].Hostname)
 }
+
+// TestNodeStableID: a stored stable ID survives the database, is held by one
+// node, and is never one that reads as a decimal node ID.
+func TestNodeStableID(t *testing.T) {
+	eachApprovalDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		user := db.CreateUserForTest("owner")
+		// Two nodes without one do not collide.
+		a := db.CreateRegisteredNodeForTest(user, "a")
+		b := db.CreateRegisteredNodeForTest(user, "b")
+
+		a.StoredStableID = new("nGQCKpWBxX11CNTRL")
+		require.NoError(t, db.DB.Save(a).Error)
+
+		got, err := db.GetNodeByID(a.ID)
+		require.NoError(t, err)
+		require.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), got.StableID())
+
+		got, err = db.GetNodeByID(b.ID)
+		require.NoError(t, err)
+		require.Equal(t, b.ID.StableID(), got.StableID())
+
+		b.StoredStableID = new("nGQCKpWBxX11CNTRL")
+		require.ErrorIs(t, db.DB.Save(b).Error, gorm.ErrDuplicatedKey)
+
+		b.StoredStableID = new(a.ID.String())
+		require.ErrorIs(t, db.DB.Save(b).Error, types.ErrStableIDInvalid)
+	})
+}
