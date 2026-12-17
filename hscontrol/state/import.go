@@ -701,6 +701,10 @@ func (s *State) importedTailnet(
 
 	for _, n := range in.Nodes {
 		standIn := s.importedNode(n, owners[n.User])
+		// A route serves only once announced. The router announces it when it
+		// reconnects; until then the policy is judged as it will be.
+		standIn.Hostinfo.RoutableIPs = n.ApprovedRoutes
+
 		if standIn.ID == 0 {
 			nextNode++
 			standIn.ID = nextNode

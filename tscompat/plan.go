@@ -9,6 +9,7 @@ import (
 
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"tailscale.com/tailcfg"
 )
 
 // Plan is the import of a tailnet: the body of `POST /import`, made field by
@@ -250,6 +251,10 @@ func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 				node.ApprovedRoutes = append(node.ApprovedRoutes, p)
 			}
 		}
+
+		// As the server judges it: a route serves once its router, back,
+		// announces it.
+		node.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: node.ApprovedRoutes}
 
 		if j := slices.IndexFunc(
 			users,
