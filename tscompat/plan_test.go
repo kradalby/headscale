@@ -1,7 +1,9 @@
 package tscompat
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,7 +215,7 @@ func TestPlanPolicyResolves(t *testing.T) {
 			// by the policy through its email.
 			{LoginName: "dave+ops@example.com"},
 		},
-		Devices: []Device{
+		Devices: keyed([]Device{
 			{
 				Name:      "a.t.ts.net",
 				User:      "alice@github",
@@ -240,7 +242,7 @@ func TestPlanPolicyResolves(t *testing.T) {
 				Tags:      []string{"tag:srv"},
 				Addresses: []string{"100.64.0.4"},
 			},
-		},
+		}),
 		Policy: `{
 			"groups": {"group:devs": ["alice@github", "bob@example.com"]},
 			"tagOwners": {"tag:srv": ["carol@passkey"]},
@@ -281,4 +283,93 @@ func TestPlanUnownedTag(t *testing.T) {
 	require.Len(t, fs, 1)
 	require.Equal(t, "device.tag-not-in-policy", fs[0].ID)
 	require.Equal(t, []Use{{Where: "device a", What: "tag:gone"}}, fs[0].Uses)
+}
+
+// keyed gives each device keys of its own, as the server takes them.
+func keyed(ds []Device) []Device {
+	for i := range ds {
+		hex := fmt.Sprintf("%064x", i+1)
+		ds[i].MachineKey = "mkey:" + hex
+		ds[i].NodeKey = "nodekey:" + hex
+	}
+
+	return ds
+}
+
+// TestRefused: what the server refuses of an import, before it reads its
+// own state, blocks verify, by the device or the user that holds it.
+func TestRefused(t *testing.T) {
+	s := &Snapshot{
+		Users: []User{
+			{LoginName: "alice@example.com", ProfilePicURL: "ftp://example.com/a.png"},
+			{LoginName: "carol@example.net", Type: "shared"},
+		},
+		Devices: keyed([]Device{
+			{
+				Name:      "ok",
+				User:      "alice@example.com",
+				Addresses: []string{"100.64.0.1"},
+			},
+			{
+				Name: "noaddr",
+				User: "alice@example.com",
+			},
+			// Shared in from carol's tailnet without isExternal: carol is
+			// not imported.
+			{
+				Name:      "carols",
+				User:      "carol@example.net",
+				Addresses: []string{"100.64.0.2"},
+			},
+			{
+				Name:      "huge",
+				ID:        "9223372036854775807",
+				User:      "alice@example.com",
+				Addresses: []string{"100.64.0.3"},
+				Created:   "yesterday",
+			},
+			// Shared in, left out: nothing of it is refused.
+			{
+				Name:       "ext",
+				IsExternal: true,
+			},
+		}),
+	}
+	s.Devices[0].MachineKey = "mkey:01"
+
+	r := Verify(s, defaults(t))
+	require.True(t, r.Blocked())
+
+	byID := map[string][]Use{}
+	for _, f := range r.Findings {
+		byID[f.ID] = f.Uses
+	}
+
+	require.Equal(
+		t,
+		[]Use{
+			{
+				Where: "user alice@example.com",
+				What:  "profilePicUrl is not an absolute http or https URL with a host and no user info",
+			},
+		},
+		byID["user.refused"],
+	)
+
+	where := make([]string, 0, len(byID["device.refused"]))
+	for _, u := range byID["device.refused"] {
+		where = append(where, u.Where+": "+strings.SplitN(u.What, " ", 2)[0])
+	}
+
+	require.Equal(
+		t,
+		[]string{
+			"device huge: created",
+			"device ok: machineKey",
+			"device noaddr: ipv4",
+			"device carols: user",
+			"device huge: id",
+		},
+		where,
+	)
 }
