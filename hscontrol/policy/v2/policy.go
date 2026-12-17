@@ -225,6 +225,30 @@ func ambiguousUsers(pol *Policy, users types.Users) iter.Seq2[*Username, types.U
 	}
 }
 
+// unknownUsers is every user token of pol that none of users matches,
+// sorted. Such a token matches nobody until that user exists, which a policy
+// may rely on (#2863): it is reported and never refused. `user:*@domain`
+// names a domain and no user, and without users nothing is known.
+func unknownUsers(pol *Policy, users types.Users) []string {
+	if pol == nil || len(users) == 0 {
+		return nil
+	}
+
+	var tokens []string
+
+	pol.walkUsernames(func(u *Username) bool {
+		if !strings.HasPrefix(string(*u), "user:*@") && len(u.matches(users)) == 0 {
+			tokens = append(tokens, string(*u))
+		}
+
+		return true
+	})
+
+	slices.Sort(tokens)
+
+	return slices.Compact(tokens)
+}
+
 // walkUsernames calls fn with every user token in pol that names users,
 // until fn returns false.
 func (pol *Policy) walkUsernames(fn func(*Username) bool) {
@@ -332,6 +356,10 @@ func NewPolicyManager(
 	err = validateUserReferences(policy, users)
 	if err != nil {
 		log.Error().Err(err).Msg("ambiguous policy users at boot")
+	}
+
+	if unknown := unknownUsers(policy, users); len(unknown) > 0 {
+		log.Warn().Strs(zf.Users, unknown).Msg("policy users that match no user at boot")
 	}
 
 	pm := PolicyManager{
