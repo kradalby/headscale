@@ -1,6 +1,7 @@
 package tscompat
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -13,7 +14,81 @@ import (
 )
 
 // The checks of Verify that are not rows: Headscale's own verdict on the
-// policy, and the keys no row knows.
+// policy, and the keys no row knows. Checks holds their text, which the
+// compatibility page shows beside the rows.
+
+// Checks are the findings of Verify that no row makes: what Headscale's
+// own checks find, which no detector can foresee.
+var Checks = []Feature{
+	{
+		ID:        "policy.check",
+		Name:      "Headscale refuses the policy",
+		Tailscale: "policy",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note:      "Headscale's policy check refuses the policy; fix each place it names.",
+	},
+	{
+		ID:        "policy.unknown",
+		Name:      "Policy keys unknown to this Headscale",
+		Tailscale: "policy",
+		Status:    Unverified,
+		Import:    Blocks,
+		Note:      "No row of the matrix knows these keys and Headscale refuses them.",
+	},
+	{
+		ID:        "policy.user-unknown",
+		Name:      "Users the policy names that the tailnet does not have",
+		Tailscale: "policy",
+		Status:    Partial,
+		Import:    ByHand,
+		Note: "Headscale takes the policy, but a rule matches nobody through such a " +
+			"name. Create the user, or correct the name in the policy.",
+	},
+	{
+		ID:        "policy.user-renamed",
+		Name:      "Policy users that would match a renamed login",
+		Tailscale: "policy",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "The policy names a user the tailnet does not have, and that name is the " +
+			"one the import gives a login that is no Headscale user name: the rule would " +
+			"then match that user. Correct the name in the policy.",
+	},
+	{
+		ID:        "device.tag-not-in-policy",
+		Name:      "Tags the policy does not declare",
+		Tailscale: "device tags",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note:      "Headscale refuses a node with a tag that is not in tagOwners; declare it or untag the device.",
+	},
+	{
+		ID:        "settings.unknown",
+		Name:      "Settings unknown to this Headscale",
+		Tailscale: "settings",
+		Status:    Unverified,
+		Import:    Lost,
+		Note:      "No row of the matrix knows these settings; check what they do by hand.",
+	},
+}
+
+// check is the finding of the check id of Checks at uses.
+func check(area, id string, uses []Use) Finding {
+	i := slices.IndexFunc(Checks, func(f Feature) bool { return f.ID == id })
+	f := Checks[i]
+
+	return Finding{
+		Area:      area,
+		ID:        f.ID,
+		Name:      f.Name,
+		Tailscale: f.Tailscale,
+		Status:    f.Status,
+		Import:    f.Import,
+		Note:      f.Note,
+		Uses:      uses,
+	}
+}
 
 // policyCheck is Headscale's check of a policy write on the tailnet's
 // policy, against the users and nodes the import makes ([Plan]), as the
@@ -37,7 +112,11 @@ func policyCheck(s *Snapshot) []Finding {
 
 		p, err = policyv2.PreparePolicy(b, users, nodes.ViewSlice())
 		if err == nil {
-			return append(unownedTags(body, p), unknownUsers(p, users)...)
+			return slices.Concat(
+				unownedTags(body, p),
+				unknownUsers(p, users),
+				renamedUsers(p, users),
+			)
 		}
 	}
 
@@ -69,18 +148,7 @@ func policyCheck(s *Snapshot) []Finding {
 		uses = append(uses, Use{Where: inPolicy, What: fmt.Sprintf("%d more", more)})
 	}
 
-	return []Finding{
-		{
-			Area:      "Policy",
-			ID:        "policy.check",
-			Name:      "Headscale refuses the policy",
-			Tailscale: "policy",
-			Status:    Unsupported,
-			Import:    Blocks,
-			Note:      "Headscale's policy check refuses the policy; fix each place it names.",
-			Uses:      uses,
-		},
-	}
+	return []Finding{check("Policy", "policy.check", uses)}
 }
 
 // unownedTags is the tags of the nodes of body that p does not declare.
@@ -99,18 +167,7 @@ func unownedTags(body clientv0.ImportBody, p *policyv2.PreparedPolicy) []Finding
 		return nil
 	}
 
-	return []Finding{
-		{
-			Area:      "Devices",
-			ID:        "device.tag-not-in-policy",
-			Name:      "Tags the policy does not declare",
-			Tailscale: "device tags",
-			Status:    Unsupported,
-			Import:    Blocks,
-			Note:      "Headscale refuses a node with a tag that is not in tagOwners; declare it or untag the device.",
-			Uses:      uses,
-		},
-	}
+	return []Finding{check("Devices", "device.tag-not-in-policy", uses)}
 }
 
 // unknownUsers is the users the policy names that the import does not
@@ -126,19 +183,35 @@ func unknownUsers(p *policyv2.PreparedPolicy, users types.Users) []Finding {
 		uses[i] = Use{Where: inPolicy, What: u}
 	}
 
-	return []Finding{
-		{
-			Area:      "Policy",
-			ID:        "policy.user-unknown",
-			Name:      "Users the policy names that the tailnet does not have",
-			Tailscale: "policy",
-			Status:    Partial,
-			Import:    ByHand,
-			Note: "Headscale takes the policy, but a rule matches nobody through such a " +
-				"name. Create the user, or correct the name in the policy.",
-			Uses: uses,
-		},
+	return []Finding{check("Policy", "policy.user-unknown", uses)}
+}
+
+// renamedUsers is the users the policy names that match a user only by the
+// name the import gave its login: on Tailscale they match nobody, here they
+// would grant what the rule grants to someone the policy did not name.
+func renamedUsers(p *policyv2.PreparedPolicy, users types.Users) []Finding {
+	// Each user as Tailscale knows it: by its login alone, which the import
+	// keeps as email, or as name when it is no email.
+	logins := make(types.Users, len(users))
+	for i, u := range users {
+		logins[i] = types.User{ID: u.ID, Name: cmp.Or(u.Email, u.Name)}
 	}
+
+	here := p.UnknownUsers(users)
+
+	var uses []Use
+
+	for _, name := range p.UnknownUsers(logins) {
+		if !slices.Contains(here, name) {
+			uses = append(uses, Use{Where: inPolicy, What: name})
+		}
+	}
+
+	if uses == nil {
+		return nil
+	}
+
+	return []Finding{check("Policy", "policy.user-renamed", uses)}
 }
 
 // inPolicy is where a finding is that has no line in the policy.
@@ -179,29 +252,11 @@ func unknownKeys(s *Snapshot) []Finding {
 	var fs []Finding
 
 	if len(policy) > 0 {
-		fs = append(fs, Finding{
-			Area:      "Policy",
-			Tailscale: "policy",
-			ID:        "policy.unknown",
-			Name:      "Policy keys unknown to this Headscale",
-			Status:    Unverified,
-			Import:    Blocks,
-			Note:      "No row of the matrix knows these keys and Headscale refuses them.",
-			Uses:      policy,
-		})
+		fs = append(fs, check("Policy", "policy.unknown", policy))
 	}
 
 	if len(sets) > 0 {
-		fs = append(fs, Finding{
-			Area:      "Settings",
-			Tailscale: "settings",
-			ID:        "settings.unknown",
-			Name:      "Settings unknown to this Headscale",
-			Status:    Unverified,
-			Import:    Lost,
-			Note:      "No row of the matrix knows these settings; check what they do by hand.",
-			Uses:      sets,
-		})
+		fs = append(fs, check("Settings", "settings.unknown", sets))
 	}
 
 	return fs

@@ -32,9 +32,9 @@ tailnet uses:
 - **Carried over**: what the import brings.
 - **Not checked**: what the API key could not read.
 
-Each item has the ID of its row in [Tailscale
-compatibility](../ref/tailscale-compat.md), what to do about it, and every
-place the tailnet uses it. Change the tailnet and run `verify` again: an item
+Each item has its ID in [Tailscale
+compatibility](../ref/tailscale-compat.md), a row of the tables or one of the
+checks after them, what to do about it, and every place the tailnet uses it. Change the tailnet and run `verify` again: an item
 that is fixed is gone.
 
 `verify` exits 1 when a finding blocks the import. `--tailnet` names another
@@ -71,8 +71,11 @@ taken.
   their name but can only log in again through a pre-auth key. An email login
   that is no valid Headscale user name, such as `alice+ops@example.com`, keeps
   the login as its email and gets it as name with `_` for each character a name
-  cannot hold (`alice_ops@example.com`); the import is blocked only when two
-  users would get one name, or when such a login is no email.
+  cannot hold, less any a name cannot start with (`alice_ops@example.com`); the
+  import is blocked when two users would get one name, when such a login is no
+  email, or when the policy names that new name for someone else. Headscale has
+  no user status: a suspended user, or one waiting for approval, blocks the
+  import until it is reinstated or removed.
 - **Policy**, as written: users in it are matched by the same login names,
   which Headscale finds by email first.
 - **Devices**, with their node ID, stable ID, machine and node keys, name,
