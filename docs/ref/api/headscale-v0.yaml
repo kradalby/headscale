@@ -783,7 +783,7 @@ components:
       additionalProperties: false
       properties:
         announcedRoutes:
-          description: "IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. Left out: judged as announcing its approved routes."
+          description: "IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. An exit prefix announces its family alone. Left out: judged as announcing its approved routes."
           items:
             type: string
           maxItems: 4096
@@ -1444,6 +1444,7 @@ components:
         - expiry_required
         - forbidden
         - import_refused
+        - import_unsettled
         - internal
         - invalid_field
         - invalid_page_token
@@ -4350,7 +4351,7 @@ paths:
         - unhealthy
   /api/headscale/v0/import:
     post:
-      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except an internal failure whose detail says it was written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
+      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except one answered import_unsettled. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
       operationId: importTailnet
       parameters:
         - description: Run every check, answer what the import would make, and write nothing.
@@ -4532,7 +4533,7 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: "Internal Server Error: internal"
+          description: "Internal Server Error: import_unsettled, internal"
           headers:
             Headscale-Commit:
               description: The short commit of the server, when the build knows it.
@@ -4568,6 +4569,7 @@ paths:
       x-problem-codes:
         - forbidden
         - import_refused
+        - import_unsettled
         - internal
         - invalid_field
         - invalid_request
