@@ -36,6 +36,9 @@ var (
 	ErrStatus = errors.New("unexpected status")
 	// ErrNoList is an answer without the list the crawl cannot do without.
 	ErrNoList = errors.New("the answer holds no list")
+	// ErrNoPolicy is a policy that is blank: an import would keep the
+	// destination's policy in force instead.
+	ErrNoPolicy = errors.New("the policy is empty")
 )
 
 // StatusError is a non-2xx answer that is not a 401.

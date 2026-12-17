@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/juanfont/headscale/tscompat"
 )
@@ -41,10 +45,17 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 		return nil, err
 	}
 
+	// A tailnet always has a policy; a source that serves a blank one, such
+	// as a Headscale with an empty policy file, would leave the
+	// destination's in force.
+	if strings.TrimSpace(string(policy)) == "" {
+		return nil, fmt.Errorf("GET %s/acl: %w", t, ErrNoPolicy)
+	}
+
 	snap.Policy = string(policy)
 
-	// The first refusal stands for every device: a server that does not
-	// serve attributes, or limits the rate, refuses the rest too.
+	// A device gone since the list is its own 404; any other refusal, such
+	// as a rate limit, stands for every device.
 	for i := range snap.Devices {
 		d := &snap.Devices[i]
 
@@ -60,10 +71,17 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			&d.PostureAttributes,
 		)
 		if status, ok := errors.AsType[*StatusError](err); ok {
-			c.unread = append(
-				c.unread,
-				tscompat.Unread{Path: "/device/{id}/attributes", Status: status.Code},
-			)
+			unread := tscompat.Unread{
+				Path:   "/device/{id}/attributes",
+				Status: status.Code,
+			}
+			if !slices.Contains(c.unread, unread) {
+				c.unread = append(c.unread, unread)
+			}
+
+			if status.Code == http.StatusNotFound {
+				continue
+			}
 
 			break
 		}

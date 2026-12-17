@@ -170,6 +170,22 @@ func TestTailnetUnread(t *testing.T) {
 			},
 		},
 		{
+			name: "a device gone since the list stops only its own",
+			status: map[string]int{
+				"/device/1002/attributes": http.StatusNotFound,
+			},
+			wantUnread: []tscompat.Unread{
+				{Path: "/device/{id}/attributes", Status: http.StatusNotFound},
+				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
+			},
+			check: func(t *testing.T, snap *tscompat.Snapshot) {
+				t.Helper()
+				require.NotNil(t, snap.Devices[0].PostureAttributes)
+				require.Nil(t, snap.Devices[1].PostureAttributes)
+				require.NotNil(t, snap.Devices[2].PostureAttributes)
+			},
+		},
+		{
 			name: "everything optional missing",
 			status: func() map[string]int {
 				m := map[string]int{}
@@ -250,6 +266,12 @@ func TestTailnetFatal(t *testing.T) {
 			name:    "policy forbidden",
 			status:  map[string]int{"/tailnet/-/acl": http.StatusForbidden},
 			wantErr: ErrStatus,
+			wantIn:  "GET /tailnet/-/acl",
+		},
+		{
+			name:    "policy blank",
+			body:    map[string]string{"/tailnet/-/acl": " \n"},
+			wantErr: ErrNoPolicy,
 			wantIn:  "GET /tailnet/-/acl",
 		},
 		{
