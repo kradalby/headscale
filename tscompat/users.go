@@ -2,7 +2,8 @@ package tscompat
 
 import (
 	"slices"
-	"strings"
+
+	"github.com/juanfont/headscale/hscontrol/types"
 )
 
 // users is what the users of a tailnet carry.
@@ -27,9 +28,20 @@ var users = []Feature{
 		Import:    ByHand,
 		Note: "Headscale logs users in with OIDC or auth keys; " +
 			"decide how each such user logs in after the move.",
+		Uses: user(func(u User) bool { return providerLogin(u.LoginName) }),
+	},
+	{
+		ID:        "user.login-name",
+		Name:      "Logins that are no Headscale user name",
+		Tailscale: "user loginName",
+		Headscale: "user name",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "The import names each user by login, so that the policy names them as before; " +
+			"a Headscale user name is letters, digits, '-', '.', '_' and one '@', " +
+			"starting with a letter or digit. Remove such users from the tailnet first.",
 		Uses: user(func(u User) bool {
-			return strings.HasSuffix(u.LoginName, "@github") ||
-				strings.HasSuffix(u.LoginName, "@passkey")
+			return !sharedUser(u) && types.ValidateUsername(u.LoginName) != nil
 		}),
 	},
 	{
@@ -48,7 +60,7 @@ var users = []Feature{
 		Status:    Unsupported,
 		Import:    Lost,
 		Note:      "Headscale has no sharing.",
-		Uses:      user(func(u User) bool { return u.Type == "shared" }),
+		Uses:      user(sharedUser),
 	},
 	{
 		ID:        "user.status",

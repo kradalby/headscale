@@ -1,0 +1,258 @@
+package tscompat
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPlanUser(t *testing.T) {
+	tests := []struct {
+		name string
+		in   User
+		want clientv0.ImportUserBody
+	}{
+		{
+			name: "an email login is the name and the email",
+			in: User{
+				LoginName:     "alice@example.com",
+				DisplayName:   "Alice",
+				ProfilePicURL: "https://example.com/a.png",
+			},
+			want: clientv0.ImportUserBody{
+				Name:          "alice@example.com",
+				DisplayName:   "Alice",
+				Email:         "alice@example.com",
+				ProfilePicUrl: "https://example.com/a.png",
+			},
+		},
+		{
+			name: "a GitHub login is no email",
+			in:   User{LoginName: "alice@github"},
+			want: clientv0.ImportUserBody{Name: "alice@github"},
+		},
+		{
+			name: "a passkey login is no email",
+			in:   User{LoginName: "alice@passkey"},
+			want: clientv0.ImportUserBody{Name: "alice@passkey"},
+		},
+		{
+			name: "a Headscale user name, crawled from Headscale, is no email",
+			in:   User{LoginName: "alice"},
+			want: clientv0.ImportUserBody{Name: "alice"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if diff := cmp.Diff(tt.want, importUser(tt.in)); diff != "" {
+				t.Errorf("importUser (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPlanNode(t *testing.T) {
+	const (
+		mkey = "mkey:1111111111111111111111111111111111111111111111111111111111111111"
+		nkey = "nodekey:2222222222222222222222222222222222222222222222222222222222222222"
+	)
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	expires := time.Date(2026, 7, 1, 3, 4, 5, 0, time.UTC)
+
+	tests := []struct {
+		name string
+		in   Device
+		want clientv0.ImportNodeBody
+	}{
+		{
+			name: "a user's device",
+			in: Device{
+				Name:          "laptop.tail1234.ts.net",
+				Hostname:      "kristoffers-macbook",
+				Addresses:     []string{"fd7a:115c:a1e0::1", "100.64.0.1"},
+				User:          "alice@example.com",
+				MachineKey:    mkey,
+				NodeKey:       nkey,
+				Created:       "2026-01-02T03:04:05Z",
+				Expires:       "2026-07-01T03:04:05Z",
+				Authorized:    true,
+				EnabledRoutes: []string{"10.0.0.0/24"},
+				// Advertised is what the client says; it says it again.
+				AdvertisedRoutes: []string{"10.0.0.0/24", "10.1.0.0/24"},
+			},
+			want: clientv0.ImportNodeBody{
+				MachineKey:     mkey,
+				NodeKey:        nkey,
+				Name:           "laptop",
+				Hostname:       "kristoffers-macbook",
+				Ipv4:           "100.64.0.1",
+				Ipv6:           "fd7a:115c:a1e0::1",
+				User:           "alice@example.com",
+				Tags:           []string{},
+				ApprovedRoutes: []string{"10.0.0.0/24"},
+				Expiry:         &expires,
+				Created:        created,
+				Approved:       true,
+			},
+		},
+		{
+			name: "a tagged device is owned by its tags, not its user",
+			in: Device{
+				Name:              "server.tail1234.ts.net",
+				Hostname:          "server",
+				Addresses:         []string{"100.64.0.2"},
+				User:              "alice@example.com",
+				Tags:              []string{"tag:server"},
+				Expires:           "0001-01-01T00:00:00Z",
+				KeyExpiryDisabled: true,
+			},
+			want: clientv0.ImportNodeBody{
+				Name:              "server",
+				Hostname:          "server",
+				Ipv4:              "100.64.0.2",
+				Tags:              []string{"tag:server"},
+				ApprovedRoutes:    []string{},
+				KeyExpiryDisabled: true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if diff := cmp.Diff(tt.want, importNode(tt.in)); diff != "" {
+				t.Errorf("importNode (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestPlanLeavesOutWhatIsLost: a device or a user the plan leaves out is
+// one a Lost finding names, so verify tells the admin of every one.
+func TestPlanLeavesOutWhatIsLost(t *testing.T) {
+	for _, name := range []string{"live.json", "nasty.json"} {
+		t.Run(name, func(t *testing.T) {
+			s := loadSnapshot(t, name)
+			s.Devices = append(
+				s.Devices,
+				Device{Name: "eph.tail.ts.net", IsEphemeral: true},
+				Device{Name: "ext.other.ts.net", IsExternal: true},
+			)
+			s.Users = append(
+				s.Users,
+				User{LoginName: "sh@example.com", Type: "shared"},
+			)
+
+			body := Plan(s)
+			r := Verify(s)
+
+			lost := map[string]bool{}
+
+			for _, f := range r.Findings {
+				if f.Import != Lost {
+					continue
+				}
+
+				for _, u := range f.Uses {
+					lost[u.Where] = true
+				}
+			}
+
+			for _, d := range s.Devices {
+				planned := slices.ContainsFunc(
+					body.Nodes,
+					func(n clientv0.ImportNodeBody) bool { return n.Name == label(d.Name) },
+				)
+				if !planned {
+					require.True(t, lost["device "+deviceName(d)], "device %s", d.Name)
+				}
+			}
+
+			for _, u := range s.Users {
+				planned := slices.ContainsFunc(
+					body.Users,
+					func(b clientv0.ImportUserBody) bool { return b.Name == u.LoginName },
+				)
+				if !planned {
+					require.True(t, lost["user "+u.LoginName], "user %s", u.LoginName)
+				}
+			}
+		})
+	}
+}
+
+// TestPlanPolicyResolves: the policy, as Tailscale wrote it, still names
+// the users the import makes, whatever form their login has. Its tests
+// fail, and so block, when a login does not resolve.
+func TestPlanPolicyResolves(t *testing.T) {
+	s := &Snapshot{
+		Users: []User{
+			{LoginName: "alice@github"},
+			{LoginName: "bob@example.com"},
+			{LoginName: "carol@passkey"},
+		},
+		Devices: []Device{
+			{
+				Name:      "a.t.ts.net",
+				User:      "alice@github",
+				Addresses: []string{"100.64.0.1"},
+			},
+			{
+				Name:      "b.t.ts.net",
+				User:      "bob@example.com",
+				Addresses: []string{"100.64.0.2"},
+			},
+			{
+				Name:      "c.t.ts.net",
+				User:      "carol@passkey",
+				Addresses: []string{"100.64.0.3"},
+			},
+			{
+				Name:      "srv.t.ts.net",
+				User:      "bob@example.com",
+				Tags:      []string{"tag:srv"},
+				Addresses: []string{"100.64.0.4"},
+			},
+		},
+		Policy: `{
+			"groups": {"group:devs": ["alice@github", "bob@example.com"]},
+			"tagOwners": {"tag:srv": ["carol@passkey"]},
+			"grants": [{"src": ["group:devs"], "dst": ["tag:srv"], "ip": ["tcp:22"]}],
+			"tests": [
+				{"src": "alice@github", "accept": ["tag:srv:22"]},
+				{"src": "bob@example.com", "accept": ["tag:srv:22"]},
+				{"src": "carol@passkey", "deny": ["tag:srv:22"]},
+			],
+		}`,
+	}
+
+	r := Verify(s)
+	require.False(t, r.Blocked(), "%+v", r.Findings)
+
+	// The same policy with a user the tailnet does not have fails its test.
+	s.Policy = `{
+		"tagOwners": {"tag:srv": ["carol@passkey"]},
+		"grants": [{"src": ["dave@github"], "dst": ["tag:srv"], "ip": ["tcp:22"]}],
+		"tests": [{"src": "dave@github", "accept": ["tag:srv:22"]}],
+	}`
+	require.Contains(t, ids(Verify(s), Blocks), "policy.check")
+}
+
+// TestPlanUnownedTag: a device's tag the policy does not own blocks, as the
+// server would refuse its node.
+func TestPlanUnownedTag(t *testing.T) {
+	s := &Snapshot{
+		Devices: []Device{{Name: "a.t.ts.net", Tags: []string{"tag:gone"}}},
+		Policy:  `{"tagOwners": {"tag:srv": []}}`,
+	}
+
+	fs := policyCheck(s)
+	require.Len(t, fs, 1)
+	require.Equal(t, "device.tag-not-in-policy", fs[0].ID)
+	require.Equal(t, []Use{{Where: "device a", What: "tag:gone"}}, fs[0].Uses)
+}

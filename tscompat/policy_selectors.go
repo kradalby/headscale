@@ -164,8 +164,8 @@ var policySelectors = []Feature{
 		Headscale: "user@github, user@passkey",
 		Status:    Partial,
 		Import:    Carried,
-		Note: "Loads, but matches only a Headscale user of that exact name or email; " +
-			"map such users when importing.",
+		Note: "Matches the Headscale user of that name, which the import names " +
+			"after the login; that user cannot log in with GitHub or a passkey.",
 		Uses:    policyValue(suffix("@github", "@passkey")),
 		Example: `{"grants": [{"src": ["alice@github"], "dst": ["*"], "ip": ["*"]}]}`,
 	},

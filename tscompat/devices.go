@@ -44,7 +44,7 @@ var devices = []Feature{
 		Status:    Supported,
 		Import:    Lost,
 		Note:      "Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.",
-		Uses:      device(func(d Device) bool { return d.IsEphemeral }),
+		Uses:      device(ephemeralDevice),
 	},
 	{
 		ID:        "device.subnet-routes",
@@ -108,7 +108,7 @@ var devices = []Feature{
 		Status:    Unsupported,
 		Import:    Lost,
 		Note:      "Headscale has one tailnet and no sharing: the device stays in its own tailnet.",
-		Uses:      device(func(d Device) bool { return d.IsExternal }),
+		Uses:      device(externalDevice),
 	},
 	{
 		ID:        "device.sharing",
