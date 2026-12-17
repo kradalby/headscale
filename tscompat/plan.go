@@ -35,8 +35,9 @@ func Plan(s *Snapshot) clientv0.ImportBody {
 		body.Policy = new(s.Policy)
 	}
 
+	owners := ownerNames(s)
 	for _, d := range importedDevices(s) {
-		body.Nodes = append(body.Nodes, importNode(d))
+		body.Nodes = append(body.Nodes, importNode(d, owners))
 	}
 
 	return body
@@ -55,8 +56,9 @@ func importUser(u User) clientv0.ImportUserBody {
 	}
 }
 
-// importNode is a Tailscale device as a Headscale node.
-func importNode(d Device) clientv0.ImportNodeBody {
+// importNode is a Tailscale device as a Headscale node, its owner named
+// by owners.
+func importNode(d Device, owners map[string]string) clientv0.ImportNodeBody {
 	ipv4, ipv6 := addresses(d.Addresses)
 
 	return clientv0.ImportNodeBody{
@@ -74,7 +76,7 @@ func importNode(d Device) clientv0.ImportNodeBody {
 		Ipv4:     ipv4,
 		Ipv6:     ipv6,
 		// A tagged device names the user who tagged it; tags own it.
-		User:           owner(d),
+		User:           owner(d, owners),
 		Tags:           orEmpty(d.Tags),
 		ApprovedRoutes: orEmpty(d.EnabledRoutes),
 		// Tailscale sends year 1 for "never"; Headscale reads none as never.
@@ -179,13 +181,29 @@ func stableID(id string) string {
 	return id
 }
 
-// owner is the name of the user that owns d, as [importUser] names it.
-func owner(d Device) string {
+// ownerNames are the names of the users the import makes, by login.
+func ownerNames(s *Snapshot) map[string]string {
+	names := map[string]string{}
+	for _, u := range importedUsers(s) {
+		names[u.LoginName] = userName(u.LoginName)
+	}
+
+	return names
+}
+
+// owner is the name of the user that owns d, as [importUser] names it. A
+// login the import makes no user of stays as it is, never renamed onto the
+// user another login is named as; [refused] blocks it.
+func owner(d Device, owners map[string]string) string {
 	if len(d.Tags) > 0 {
 		return ""
 	}
 
-	return userName(d.User)
+	if name, ok := owners[d.User]; ok {
+		return name
+	}
+
+	return d.User
 }
 
 func label(fqdn string) string {
@@ -316,8 +334,23 @@ func refused(users bool) Detector {
 		}
 
 		us, ds := importedUsers(s), importedDevices(s)
+		owners := ownerNames(s)
 
 		var uses []Use
+
+		// The server's error names a user of the body; this one, the login.
+		unowned := map[int]bool{}
+
+		for i, d := range ds {
+			if _, ok := owners[d.User]; !users && !ok && len(d.Tags) == 0 {
+				unowned[i] = true
+
+				uses = append(uses, Use{
+					Where: "device " + deviceName(d),
+					What:  "user " + d.User + " is no user the import makes",
+				})
+			}
+		}
 
 		if !users {
 			// The body holds a time, so the server never sees one that
@@ -350,7 +383,7 @@ func refused(users bool) Detector {
 			switch {
 			case users && m[1] == "users" && m[3] != "name" && i < len(us):
 				uses = append(uses, Use{Where: "user " + us[i].LoginName, What: what})
-			case !users && m[1] == "nodes" && i < len(ds):
+			case !users && m[1] == "nodes" && i < len(ds) && (!unowned[i] || m[3] != "user"):
 				uses = append(uses, Use{Where: "device " + deviceName(ds[i]), What: what})
 			}
 		}

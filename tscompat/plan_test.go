@@ -141,7 +141,13 @@ func TestPlanNode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if diff := cmp.Diff(tt.want, importNode(tt.in)); diff != "" {
+			if diff := cmp.Diff(
+				tt.want,
+				importNode(
+					tt.in,
+					map[string]string{"alice@example.com": "alice@example.com"},
+				),
+			); diff != "" {
 				t.Errorf("importNode (-want +got):\n%s", diff)
 			}
 		})
@@ -321,6 +327,12 @@ func TestRefused(t *testing.T) {
 				User:      "carol@example.net",
 				Addresses: []string{"100.64.0.2"},
 			},
+			// Its login would be renamed to alice's name; it is not alice.
+			{
+				Name:      "plus",
+				User:      "+alice@example.com",
+				Addresses: []string{"100.64.0.4"},
+			},
 			{
 				Name:      "huge",
 				ID:        "9223372036854775807",
@@ -364,10 +376,11 @@ func TestRefused(t *testing.T) {
 	require.Equal(
 		t,
 		[]string{
+			"device carols: user",
+			"device plus: user",
 			"device huge: created",
 			"device ok: machineKey",
 			"device noaddr: ipv4",
-			"device carols: user",
 			"device huge: id",
 		},
 		where,
