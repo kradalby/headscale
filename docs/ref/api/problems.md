@@ -57,6 +57,14 @@ registration.
     - `scopes`: every scope the token lacks; `[]` when a rule refused it
     - `rule`: a short word naming the token rule that refused it; `null` when a scope is missing
 
+## import_refused { #import_refused }
+
+- **Status:** 409
+- **Title:** The import collides with the server
+- **When:** `POST /import` with fields the server cannot take as they are: a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name or the email of a user that another user holds. Nothing is written, unless a write raced the import between its check and its nodes: then its users and its policy may be in, and the import sent again reuses those users.
+- **`details`:**
+    - `refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken` or `userEmailTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`
+
 ## internal { #internal }
 
 - **Status:** 500
@@ -138,7 +146,7 @@ registration.
 
 - **Status:** 409
 - **Title:** The policy is a file
-- **When:** `PUT /policy` while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run still checks the policy.
+- **When:** `PUT /policy`, or `POST /import` with a policy, while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run of `PUT /policy` still checks the policy.
 - **`details`:**
     - `path`: the policy file
 
