@@ -55,9 +55,9 @@ var tailscaleVerify = command.New(command.Spec[verifyIn, verifyOut]{
 in Markdown, of every feature it uses: what to fix in Tailscale before an
 import runs (blocks), what to set in Headscale by hand, with the
 configuration and the commands for it (by-hand), what is lost, and what is
-carried. Each item has the ID of its row in the compatibility reference, what
-to do, and every place the tailnet uses it; run verify again after a change
-and the item is gone. The policy is checked as the server checks a policy
+carried. Each item has its ID in the compatibility reference, what to do,
+and every place the tailnet uses it; run verify again after a change and the
+item is gone. The policy is checked as the server checks a policy
 write, against the users and nodes an import makes.
 
 Nothing is written, and no Headscale server is needed: settings are compared

@@ -109,3 +109,20 @@ func TestPolicyCheckReportsUnknownUsers(t *testing.T) {
 		t.Fatalf("uses: %+v", got[0].Uses)
 	}
 }
+
+// A policy name the tailnet does not have, which the import gives a login
+// that is no user name, blocks: on Tailscale the rule matched nobody, here
+// it would match that user.
+func TestPolicyCheckRenamedUser(t *testing.T) {
+	s := &Snapshot{
+		Users: []User{{LoginName: "alice+ops@example.com"}},
+		Policy: `{"grants":[{"src":["alice_ops@example.com"],"dst":["*"],"ip":["*"]}],
+			"groups":{"group:a":["alice+ops@example.com"]}}`,
+	}
+
+	got := policyCheck(s)
+	require.Len(t, got, 1, "%+v", got)
+	require.Equal(t, "policy.user-renamed", got[0].ID)
+	require.Equal(t, Blocks, got[0].Import)
+	require.Equal(t, []Use{{Where: inPolicy, What: "alice_ops@example.com"}}, got[0].Uses)
+}
