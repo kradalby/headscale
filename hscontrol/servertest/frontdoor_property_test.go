@@ -1432,6 +1432,57 @@ func (fd *frontDoor) setPending(at string, id types.NodeID, pending bool) {
 
 	fd.made("SetPending", "API")
 	fd.apply(policymodel.SetPending{ID: id, Pending: pending})
+
+	if fd.v2 {
+		fd.v2Devices(at)
+	}
+}
+
+// v2Devices lists the devices through v2, by approval or all of them, and
+// holds the list to the model: a device's `authorized` is its approval, and
+// `?authorized=` keeps the devices of that approval alone (the SaaS capture
+// device-approval-api).
+func (fd *frontDoor) v2Devices(at string) {
+	filter := []string{"", "true", "false"}[uniform(fd.t, 3, "v2 devices filter")]
+
+	path := "/api/v2/tailnet/-/devices"
+	if filter != "" {
+		path += "?authorized=" + filter
+	}
+
+	var out struct {
+		Devices []struct {
+			ID         string `json:"id"`
+			Authorized bool   `json:"authorized"`
+		} `json:"devices"`
+	}
+
+	err := fd.api2("devices read", http.MethodGet, path, nil, "", false, &out)
+	if err != nil {
+		fd.t.Fatalf("%s: GET %s: %v", at, path, err)
+	}
+
+	got, want := map[string]bool{}, map[string]bool{}
+
+	for _, d := range out.Devices {
+		got[d.ID] = d.Authorized
+	}
+
+	for _, n := range fd.w.Topology.Nodes {
+		if filter == "" || filter == strconv.FormatBool(!n.Pending) {
+			want[strconv.FormatUint(uint64(n.ID), 10)] = !n.Pending
+		}
+	}
+
+	if !maps.Equal(got, want) {
+		fd.t.Fatalf(
+			"%s: GET %s: devices (id: authorized) %v, want %v",
+			at,
+			path,
+			got,
+			want,
+		)
+	}
 }
 
 // oidcStep registers a node through the identity provider's real
@@ -6171,6 +6222,7 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	for _, kind := range []string{
 		"v2 write: tags", "v2 write: expired", "v2 write: key renewed",
 		"v2 write: routes", "v2 write: renamed", "v2 write: device deleted", "v2 write: policy",
+		"v2 write: devices read (done)",
 	} {
 		if t.steps[kind] == 0 {
 			tb.Errorf("no case wrote through the v2 form: %s", kind)
