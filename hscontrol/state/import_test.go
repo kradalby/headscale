@@ -683,8 +683,9 @@ func TestImportTailnetStableID(t *testing.T) {
 }
 
 // TestImportTailnetRacesRegistration: a registration has written its row and
-// the NodeStore has yet to learn of the node, so only the database knows the
-// ID is taken. The import onto that ID is refused as any ID in use is.
+// the NodeStore has yet to learn of the node when an import asks for its ID.
+// The import waits for the registration, is refused as any ID in use is,
+// and writes nothing: not its new user, not its policy.
 func TestImportTailnetRacesRegistration(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
@@ -728,26 +729,136 @@ func TestImportTailnetRacesRegistration(t *testing.T) {
 
 		laptop := importNode("laptop", 9)
 		laptop.ID = stored[0].ID
-		in := Import{Users: []ImportUser{{Name: "alice"}}, Nodes: []ImportNode{laptop}}
+		in := Import{
+			Users:  []ImportUser{{Name: "alice"}, {Name: "bob"}},
+			Policy: new(importPolicy),
+			Nodes:  []ImportNode{laptop},
+		}
+		before := traceOf(t, s, in)
 
-		_, _, err = s.ImportTailnet(t.Context(), in, false)
+		imported := make(chan error)
 
+		go func() {
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			imported <- err
+		}()
+
+		select {
+		case err := <-imported:
+			t.Fatalf("the import did not wait for the registration: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(release)
+		require.NoError(t, <-registered)
+
+		err = <-imported
 		refused, ok := errors.AsType[*ImportRefusedError](err)
 		require.True(t, ok, "%v", err)
 		require.Len(t, refused.Refusals, 1)
 		require.Equal(t, "nodes[0].id", refused.Refusals[0].Path)
 		require.Equal(t, ImportIDInUse, refused.Refusals[0].Reason)
-		require.False(
-			t,
-			s.ipAlloc.InUseForTesting(laptop.IPv4),
-			"its address is free again",
-		)
 
-		close(release)
-		require.NoError(t, <-registered)
+		before.Nodes, before.Stored = 1, 1
+		require.Equal(t, before, traceOf(t, s, in), "no user, policy or address")
 
 		desktop, ok := s.GetNodeByID(stored[0].ID)
 		require.True(t, ok)
 		require.Equal(t, "desktop", desktop.Hostname())
+	})
+}
+
+// TestImportTailnetRepeats: a field two nodes of one import ask for is
+// refused on the second, though no node holds it yet, as the API refuses
+// it; the allocator never hands one address to both.
+func TestImportTailnetRepeats(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		first, second := importNode("laptop", 1), importNode("Laptop", 2)
+		first.ID, second.ID = 7, 7
+		first.StableID, second.StableID = "s1", "s1"
+		second.MachineKey = first.MachineKey
+		second.NodeKey = first.NodeKey
+		second.IPv6 = first.IPv6
+
+		in := Import{
+			Users: []ImportUser{{Name: "alice"}},
+			Nodes: []ImportNode{first, second},
+		}
+		before := traceOf(t, s, in)
+
+		for _, dryRun := range []bool{true, false} {
+			_, _, err := s.ImportTailnet(t.Context(), in, dryRun)
+
+			refused, ok := errors.AsType[*ImportRefusedError](err)
+			require.True(t, ok, "%v", err)
+
+			var paths []string
+			for _, r := range refused.Refusals {
+				paths = append(paths, r.Path)
+				require.False(t, r.Node.Valid(), "no node holds %s", r.Path)
+			}
+
+			require.Equal(
+				t,
+				[]string{
+					"nodes[1].id",
+					"nodes[1].stableId",
+					"nodes[1].machineKey",
+					"nodes[1].nodeKey",
+					"nodes[1].ipv6",
+					"nodes[1].name",
+				},
+				paths,
+			)
+			require.Equal(
+				t,
+				before,
+				traceOf(t, s, in),
+			)
+		}
+	})
+}
+
+// TestImportTailnetAllOrNothing: a node that fails at its insert, after the
+// users and the policy were written in the same transaction, leaves none of
+// them, and holds no address or name; the import then goes through.
+func TestImportTailnetAllOrNothing(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		alice, _, err := s.CreateLocalUser(types.User{Name: "alice"})
+		require.NoError(t, err)
+
+		in := tailnetImport()
+		in.Users = append(in.Users, ImportUser{Name: "bob"})
+		in.Nodes[0].ID = 9
+
+		// A row only the database knows holds the laptop's ID.
+		ghost := types.Node{
+			ID:         in.Nodes[0].ID,
+			MachineKey: key.NewMachine().Public(),
+			NodeKey:    key.NewNode().Public(),
+			Hostname:   "ghost",
+			GivenName:  "ghost",
+			UserID:     &alice.ID,
+		}
+		require.NoError(t, s.db.DB.Create(&ghost).Error)
+
+		before := traceOf(t, s, in)
+
+		_, _, err = s.ImportTailnet(t.Context(), in, false)
+		require.Error(t, err)
+		require.Equal(t, before, traceOf(t, s, in))
+		require.False(t, s.polMan.TagExists("tag:server"))
+
+		require.NoError(t, s.db.DB.Unscoped().Delete(&ghost).Error)
+
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.Equal(t, "laptop", res.Nodes[0].GivenName(), "the name was given back")
+		require.Equal(t, "server", res.Nodes[1].GivenName())
+		require.True(t, s.polMan.TagExists("tag:server"))
 	})
 }

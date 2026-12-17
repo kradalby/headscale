@@ -153,15 +153,15 @@ type ImportedUser struct {
 	Created bool
 }
 
-// ImportTailnet creates in's users, then its policy, then its nodes, since
-// a node's tags must be in the policy and the policy may name the users.
-// Every part is checked before anything is written; a field that collides
-// with the server is refused, never merged or renamed. A dry run checks and
-// writes nothing.
+// ImportTailnet creates in's users, its policy and its nodes in one
+// transaction, and puts them in force only once it committed: an import
+// that is refused or fails wrote nothing. Every part is checked first; a
+// field that collides with the server is refused, never merged or renamed.
+// A dry run checks and writes nothing.
 //
-// The three writes commit one after the other. A write that races the
-// import between its check and its nodes refuses the nodes, after the users
-// and the policy committed; sent again, the import reuses those users.
+// The check and the write run under the locks a registration takes, the
+// policy lock exclusive, so no registration, policy write or other import
+// comes between them. Imports are rare; registrations wait for one.
 func (s *State) ImportTailnet(
 	ctx context.Context,
 	in Import,
@@ -171,6 +171,89 @@ func (s *State) ImportTailnet(
 		return nil, nil, ErrPolicyReadOnly
 	}
 
+	if dryRun {
+		reused, prep, err := s.checkImport(ctx, in)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		result := &ImportResult{PolicySet: prep != nil}
+		for _, u := range reused {
+			result.Users = append(result.Users, importedUser(u))
+		}
+
+		return result, nil, nil
+	}
+
+	var (
+		result        *ImportResult
+		changes       []change.Change
+		policyChanged bool
+	)
+
+	err := func() error {
+		defer s.lockImport(in.Nodes)()
+
+		_, prep, err := s.checkImport(ctx, in)
+		if err != nil {
+			return err
+		}
+
+		result, changes, policyChanged, err = s.applyImport(ctx, in, prep)
+
+		return err
+	}()
+
+	// Once policyMu is released; see policyInstalled.
+	if policyChanged {
+		s.policyInstalled()
+	}
+
+	return result, changes, err
+}
+
+// lockImport takes the locks of a registration for every machine of nodes,
+// in one order so two imports cannot wait on each other, with policyMu
+// exclusive and userUpdateMu, and returns their release.
+func (s *State) lockImport(nodes []ImportNode) func() {
+	machines := make([]key.MachinePublic, len(nodes))
+	for i, n := range nodes {
+		machines[i] = n.MachineKey
+	}
+
+	slices.SortFunc(machines, func(a, b key.MachinePublic) int {
+		return cmp.Compare(a.String(), b.String())
+	})
+
+	unlocks := make([]func(), 0, len(machines)+3)
+	for _, mk := range slices.Compact(machines) {
+		unlocks = append(unlocks, s.lockRegistration(mk))
+	}
+
+	s.policyMu.Lock()
+	s.ownersMu.RLock()
+	s.userUpdateMu.Lock()
+
+	unlocks = append(
+		unlocks,
+		s.policyMu.Unlock,
+		s.ownersMu.RUnlock,
+		s.userUpdateMu.Unlock,
+	)
+
+	return func() {
+		for _, unlock := range slices.Backward(unlocks) {
+			unlock()
+		}
+	}
+}
+
+// checkImport is every refusal of in, or the users it reuses, nil for one
+// to create, and its policy prepared, nil when it has none.
+func (s *State) checkImport(
+	ctx context.Context,
+	in Import,
+) ([]*types.User, *PreparedPolicy, error) {
 	existing, err := s.ListAllUsers()
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing users: %w", err)
@@ -206,69 +289,282 @@ func (s *State) ImportTailnet(
 		return nil, nil, &ImportRefusedError{Refusals: refusals}
 	}
 
-	if dryRun {
-		result := &ImportResult{PolicySet: prep != nil}
-		for _, u := range reused {
-			result.Users = append(result.Users, importedUser(u))
-		}
-
-		return result, nil, nil
-	}
-
-	return s.applyImport(ctx, in, prep)
+	return reused, prep, nil
 }
 
+// importWrite is what the transaction of an import stored.
+type importWrite struct {
+	users   []types.User
+	created []bool
+	policy  *types.Policy
+	nodes   []types.Node
+}
+
+// applyImport writes in, checked, with prep its policy, and then puts it in
+// force; the caller holds the locks of [State.lockImport]. It reports
+// whether the policy in force changed.
 func (s *State) applyImport(
 	ctx context.Context,
 	in Import,
 	prep *PreparedPolicy,
-) (*ImportResult, []change.Change, error) {
-	result := &ImportResult{}
+) (*ImportResult, []change.Change, bool, error) {
+	// Read before any NodeStore write below; see updatePolicyManagerNodes.
+	genBefore := s.polMan.NodesGeneration()
 
-	users, created, c, err := s.createImportUsers(in.Users)
-	changes := []change.Change{c}
+	names := make([]string, len(in.Nodes))
 
-	if err != nil {
-		return nil, changes, err
+	var ips []netip.Addr
+
+	for i, n := range in.Nodes {
+		names[i] = n.Name
+
+		for _, ip := range []netip.Addr{n.IPv4, n.IPv6} {
+			if ip.IsValid() {
+				ips = append(ips, ip)
+			}
+		}
 	}
 
-	for i, u := range users {
-		result.Users = append(
-			result.Users,
-			ImportedUser{ID: types.UserID(u.ID), Created: created[i]},
-		)
+	// A rename that the locks let through is refused from here on, and so
+	// no name of the import is bumped when its node is put.
+	taken := s.nodeStore.ReserveNames(names)
+	if len(taken) > 0 {
+		return nil, nil, false, &ImportRefusedError{
+			Refusals: s.nameRefusals(names, taken),
+		}
+	}
+
+	err := s.ipAlloc.Reserve(ips)
+	if err != nil {
+		s.nodeStore.ReleaseNames(names)
+
+		return nil, nil, false, err
+	}
+
+	stored, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (importWrite, error) {
+		return s.writeImport(tx, in, prep)
+	})
+	if err != nil {
+		s.ipAlloc.FreeIPs(ips)
+		s.nodeStore.ReleaseNames(names)
+
+		return nil, nil, false, err
+	}
+
+	// Committed: what follows puts it in force whatever fails.
+	return s.publishImport(ctx, stored, prep, genBefore)
+}
+
+// writeImport stores in tx: its users, checked again, its policy and its
+// nodes, with IDs.
+func (s *State) writeImport(
+	tx *gorm.DB,
+	in Import,
+	prep *PreparedPolicy,
+) (importWrite, error) {
+	w := importWrite{
+		users:   make([]types.User, len(in.Users)),
+		created: make([]bool, len(in.Users)),
+		nodes:   make([]types.Node, len(in.Nodes)),
+	}
+
+	var existing []types.User
+
+	err := tx.Find(&existing).Error
+	if err != nil {
+		return w, err
+	}
+
+	reused, refusals := importUsers(existing, in.Users)
+	if len(refusals) > 0 {
+		return w, &ImportRefusedError{Refusals: refusals}
+	}
+
+	owners := make(map[string]*types.User, len(in.Users))
+
+	for i, u := range in.Users {
+		if reused[i] != nil {
+			w.users[i] = *reused[i]
+		} else {
+			made, err := hsdb.CreateUser(tx, u.user())
+			if err != nil {
+				return w, err
+			}
+
+			w.users[i], w.created[i] = *made, true
+		}
+
+		owners[u.Name] = &w.users[i]
 	}
 
 	if prep != nil {
-		_, pc, err := s.writePolicyIf(ctx, prep, nil, nil)
-		changes = append(changes, pc...)
-
+		w.policy, err = hsdb.StorePolicy(tx, string(prep.data))
 		if err != nil {
-			return nil, changes, err
+			return w, fmt.Errorf("storing policy: %w", err)
+		}
+	}
+
+	// Nodes that keep their ID go first, so the server's own IDs start
+	// past theirs.
+	kept, picked := []*types.Node{}, []*types.Node{}
+
+	for i, n := range in.Nodes {
+		w.nodes[i] = s.importedNode(n, owners[n.User])
+
+		err := validateNodeOwnership(&w.nodes[i])
+		if err != nil {
+			return w, err
 		}
 
-		result.PolicySet = true
+		if n.ID != 0 {
+			kept = append(kept, &w.nodes[i])
+		} else {
+			picked = append(picked, &w.nodes[i])
+		}
 	}
 
-	owners := make(map[string]*types.User, len(users))
-	for i := range users {
-		owners[users[i].Name] = &users[i]
+	insert := func(batch []*types.Node) error {
+		if len(batch) == 0 {
+			return nil
+		}
+
+		// The users are rows already; only the nodes are written.
+		return tx.Omit(clause.Associations).CreateInBatches(&batch, importBatch).Error
 	}
 
-	result.Nodes, c, err = s.insertImportNodes(in.Nodes, owners)
-	changes = append(changes, c)
+	err = insert(kept)
+	if err == nil && len(kept) > 0 {
+		err = hsdb.ContinueNodeIDs(tx)
+	}
+
+	if err == nil {
+		err = insert(picked)
+	}
 
 	if err != nil {
-		return nil, changes, err
+		return w, fmt.Errorf("saving imported nodes: %w", err)
+	}
+
+	return w, nil
+}
+
+// publishImport puts what an import stored in force: its users in the
+// policy manager, then its policy, then its nodes in the NodeStore under the
+// names reserved for them. A failure is returned after the rest is done.
+func (s *State) publishImport(
+	ctx context.Context,
+	w importWrite,
+	prep *PreparedPolicy,
+	genBefore uint64,
+) (*ImportResult, []change.Change, bool, error) {
+	var (
+		changes       []change.Change
+		errs          []error
+		policyChanged bool
+	)
+
+	if slices.Contains(w.created, true) {
+		c, err := s.updatePolicyManagerUsers()
+		changes = append(changes, c)
+
+		if err != nil {
+			errs = append(errs, fmt.Errorf("updating policy manager users: %w", err))
+		}
+	}
+
+	if prep != nil {
+		changed, derpChanged, err := s.installLocked(
+			context.WithoutCancel(ctx),
+			prep,
+			func() (*PolicyDocument, error) {
+				return s.documentOf(prep.data, w.policy.UpdatedAt), nil
+			},
+		)
+		if err != nil {
+			// Checked against these users under the same locks; only a
+			// failed refresh of the users above gets here.
+			_ = s.keptRead(prep.data, err)
+
+			errs = append(errs, fmt.Errorf("installing the imported policy: %w", err))
+		}
+
+		policyChanged = changed
+		if changed {
+			changes = append(changes, change.PolicyChange())
+		}
+
+		if derpChanged {
+			changes = append(changes, change.DERPMap())
+		}
+	}
+
+	// Puts that wait together share a batch of the writer, and so one
+	// snapshot rebuild, rather than one each.
+	put := make([]types.NodeView, len(w.nodes))
+	ids := make([]types.NodeID, len(w.nodes))
+
+	var wg sync.WaitGroup
+
+	for i := range w.nodes {
+		ids[i] = w.nodes[i].ID
+
+		wg.Go(func() { put[i] = s.nodeStore.PutReserved(w.nodes[i]) })
+	}
+
+	wg.Wait()
+
+	nodesChange, err := s.updatePolicyManagerNodes(genBefore)
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	if len(ids) > 0 {
+		changes = append(
+			changes,
+			change.PeersChanged("nodes imported", ids...).Merge(nodesChange),
+		)
+	}
+
+	result := &ImportResult{PolicySet: prep != nil, Nodes: put}
+	for i, u := range w.users {
+		result.Users = append(
+			result.Users,
+			ImportedUser{ID: types.UserID(u.ID), Created: w.created[i]},
+		)
 	}
 
 	log.Info().
-		Int(zf.UserCount, len(users)).
-		Int(zf.NodeCount, len(result.Nodes)).
+		Int(zf.UserCount, len(w.users)).
+		Int(zf.NodeCount, len(put)).
 		Bool(zf.PolicyChanged, result.PolicySet).
 		Msg("tailnet imported")
 
-	return result, changes, nil
+	return result, changes, policyChanged, errors.Join(errs...)
+}
+
+// nameRefusals refuses each of names that is in taken, with the node that
+// holds it, if one does.
+func (s *State) nameRefusals(names, taken []string) []ImportRefusal {
+	byName := map[string]types.NodeView{}
+	for _, nv := range s.nodeStore.ListNodes().All() {
+		byName[strings.ToLower(nv.GivenName())] = nv
+	}
+
+	var refusals []ImportRefusal
+
+	for i, name := range names {
+		if slices.ContainsFunc(taken, func(t string) bool {
+			return strings.EqualFold(t, name)
+		}) {
+			refusals = append(refusals, ImportRefusal{
+				Path:   "nodes[" + strconv.Itoa(i) + "].name",
+				Reason: ImportNameTaken,
+				Node:   byName[strings.ToLower(name)],
+			})
+		}
+	}
+
+	return refusals
 }
 
 // importUsers resolves each user of in against existing: the user of the
@@ -502,6 +798,17 @@ func (s *State) importNodeRefusals(
 
 	byStableID := s.nodeStore.Index().byStableID
 
+	// What an earlier node of the import asks for is taken too: the API
+	// checks this, a caller of State may not.
+	earlier := map[[2]any]bool{}
+	again := func(field string, v any) bool {
+		k := [2]any{field, v}
+		seen := earlier[k]
+		earlier[k] = true
+
+		return seen
+	}
+
 	var refusals []ImportRefusal
 
 	for i, n := range nodes {
@@ -513,24 +820,33 @@ func (s *State) importNodeRefusals(
 			})
 		}
 
-		if holder, ok := s.nodeStore.GetNode(n.ID); n.ID != 0 && ok {
-			refuse("id", ImportIDInUse, holder)
+		taken := func(
+			field string,
+			v any,
+			reason ImportReason,
+			holder types.NodeView,
+			held bool,
+		) {
+			if again(field, v) || held {
+				refuse(field, reason, holder)
+			}
 		}
 
-		if holder, ok := byStableID[tailcfg.StableNodeID(n.StableID)]; n.StableID != "" &&
-			ok {
-			refuse("stableId", ImportStableIDInUse, holder)
+		if n.ID != 0 {
+			holder, ok := s.nodeStore.GetNode(n.ID)
+			taken("id", n.ID, ImportIDInUse, holder, ok)
 		}
 
-		if holder, ok := firstNode(
-			s.nodeStore.GetNodesByMachineKeyAllUsers(n.MachineKey),
-		); ok {
-			refuse("machineKey", ImportMachineKeyInUse, holder)
+		if n.StableID != "" {
+			holder, ok := byStableID[tailcfg.StableNodeID(n.StableID)]
+			taken("stableId", n.StableID, ImportStableIDInUse, holder, ok)
 		}
 
-		if holder, ok := s.nodeStore.GetNodeByNodeKey(n.NodeKey); ok {
-			refuse("nodeKey", ImportNodeKeyInUse, holder)
-		}
+		holder, ok := firstNode(s.nodeStore.GetNodesByMachineKeyAllUsers(n.MachineKey))
+		taken("machineKey", n.MachineKey, ImportMachineKeyInUse, holder, ok)
+
+		holder, ok = s.nodeStore.GetNodeByNodeKey(n.NodeKey)
+		taken("nodeKey", n.NodeKey, ImportNodeKeyInUse, holder, ok)
 
 		for _, a := range []struct {
 			field string
@@ -541,7 +857,7 @@ func (s *State) importNodeRefusals(
 				continue
 			}
 
-			if holder, ok := byAddr[ip]; ok {
+			if holder, ok := byAddr[ip]; ok || again("ip", ip) {
 				refuse(field, ImportAddressInUse, holder)
 
 				continue
@@ -559,10 +875,13 @@ func (s *State) importNodeRefusals(
 			}
 		}
 
-		switch holder, ok := byName[strings.ToLower(n.Name)]; {
+		lower := strings.ToLower(n.Name)
+		holder, ok = byName[lower]
+
+		switch {
 		case types.ValidateGivenName(n.Name, s.cfg.DNSConfig.BaseDomain) != nil:
 			refuse("name", ImportNameInvalid, types.NodeView{})
-		case ok:
+		case ok || again("name", lower):
 			refuse("name", ImportNameTaken, holder)
 		case s.nodeStore.reservedLabel != nil && s.nodeStore.reservedLabel(n.Name):
 			// An extra DNS record holds it.
@@ -583,63 +902,6 @@ func (s *State) importNodeRefusals(
 	return refusals
 }
 
-// storedRefusals is every ID and stable ID of nodes that a row of the
-// database holds. The holder is not valid while the NodeStore has yet to
-// learn of it.
-func (s *State) storedRefusals(nodes []ImportNode) ([]ImportRefusal, error) {
-	var refusals []ImportRefusal
-
-	for chunk := range slices.Chunk(nodes, importBatch) {
-		var (
-			ids     []types.NodeID
-			stables []string
-		)
-
-		for _, n := range chunk {
-			if n.ID != 0 {
-				ids = append(ids, n.ID)
-			}
-
-			if n.StableID != "" {
-				stables = append(stables, n.StableID)
-			}
-		}
-
-		var held []types.Node
-
-		err := s.db.DB.Select("id", "stable_id").
-			Where("id IN ? OR stable_id IN ?", ids, stables).
-			Find(&held).Error
-		if err != nil {
-			return nil, err
-		}
-
-		for _, h := range held {
-			holder, _ := s.nodeStore.GetNode(h.ID)
-
-			for i, n := range nodes {
-				if n.ID == h.ID {
-					refusals = append(refusals, ImportRefusal{
-						Path:   "nodes[" + strconv.Itoa(i) + "].id",
-						Reason: ImportIDInUse,
-						Node:   holder,
-					})
-				}
-
-				if h.StoredStableID != nil && n.StableID == *h.StoredStableID {
-					refusals = append(refusals, ImportRefusal{
-						Path:   "nodes[" + strconv.Itoa(i) + "].stableId",
-						Reason: ImportStableIDInUse,
-						Node:   holder,
-					})
-				}
-			}
-		}
-	}
-
-	return refusals, nil
-}
-
 // firstNode is the node of lowest ID in nodes.
 func firstNode(nodes map[types.UserID]types.NodeView) (types.NodeView, bool) {
 	var first types.NodeView
@@ -651,209 +913,4 @@ func firstNode(nodes map[types.UserID]types.NodeView) (types.NodeView, bool) {
 	}
 
 	return first, first.Valid()
-}
-
-// createImportUsers creates the users of in that do not exist, in one
-// transaction, and returns every user of in, in its order, with whether it
-// was created.
-func (s *State) createImportUsers(
-	in []ImportUser,
-) ([]types.User, []bool, change.Change, error) {
-	created := make([]bool, len(in))
-
-	s.userUpdateMu.Lock()
-	users, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.User, error) {
-		var existing []types.User
-
-		err := tx.Find(&existing).Error
-		if err != nil {
-			return nil, err
-		}
-
-		reused, refusals := importUsers(existing, in)
-		if len(refusals) > 0 {
-			return nil, &ImportRefusedError{Refusals: refusals}
-		}
-
-		users := make([]types.User, len(in))
-
-		for i, u := range in {
-			if reused[i] != nil {
-				users[i] = *reused[i]
-
-				continue
-			}
-
-			made, err := hsdb.CreateUser(tx, u.user())
-			if err != nil {
-				return nil, err
-			}
-
-			users[i], created[i] = *made, true
-		}
-
-		return users, nil
-	})
-	s.userUpdateMu.Unlock()
-
-	if err != nil || !slices.Contains(created, true) {
-		return users, created, change.Change{}, err
-	}
-
-	c, err := s.updatePolicyManagerUsers()
-	if err != nil {
-		return users, created, change.PolicyChange(), fmt.Errorf(
-			"updating policy manager users: %w",
-			err,
-		)
-	}
-
-	return users, created, c, nil
-}
-
-// insertImportNodes creates in's nodes in one transaction, owned by the
-// user owners names, after checking them again under the locks a
-// registration takes.
-func (s *State) insertImportNodes(
-	in []ImportNode,
-	owners map[string]*types.User,
-) ([]types.NodeView, change.Change, error) {
-	if len(in) == 0 {
-		return nil, change.Change{}, nil
-	}
-
-	// Read before any NodeStore write below; see updatePolicyManagerNodes.
-	genBefore := s.polMan.NodesGeneration()
-
-	// One order for every import, so two cannot wait on each other.
-	machines := make([]key.MachinePublic, len(in))
-	for i, n := range in {
-		machines[i] = n.MachineKey
-	}
-
-	slices.SortFunc(machines, func(a, b key.MachinePublic) int {
-		return cmp.Compare(a.String(), b.String())
-	})
-
-	unlocks := make([]func(), 0, len(machines))
-	for _, mk := range slices.Compact(machines) {
-		unlocks = append(unlocks, s.lockRegistration(mk))
-	}
-
-	defer func() {
-		for _, unlock := range slices.Backward(unlocks) {
-			unlock()
-		}
-	}()
-
-	// As a registration: tags are checked against the policy under its
-	// lock, and no user is deleted while it gains a node.
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-
-	s.ownersMu.RLock()
-	defer s.ownersMu.RUnlock()
-
-	refusals := s.importNodeRefusals(in, s.polMan.TagExists)
-	if len(refusals) > 0 {
-		return nil, change.Change{}, &ImportRefusedError{Refusals: refusals}
-	}
-
-	nodes := make([]types.Node, len(in))
-
-	var ips []netip.Addr
-
-	for i, n := range in {
-		nodes[i] = s.importedNode(n, owners[n.User])
-
-		err := validateNodeOwnership(&nodes[i])
-		if err != nil {
-			return nil, change.Change{}, err
-		}
-
-		ips = append(ips, nodes[i].IPs()...)
-	}
-
-	err := s.ipAlloc.Reserve(ips)
-	if err != nil {
-		return nil, change.Change{}, err
-	}
-
-	// Nodes that keep their ID go first, so the server's own IDs start
-	// past theirs.
-	kept, picked := []*types.Node{}, []*types.Node{}
-
-	for i := range nodes {
-		if nodes[i].ID != 0 {
-			kept = append(kept, &nodes[i])
-		} else {
-			picked = append(picked, &nodes[i])
-		}
-	}
-
-	_, err = hsdb.Write(s.db.DB, func(tx *gorm.DB) (struct{}, error) {
-		// The users are stored already; only the nodes are written.
-		insert := func(batch []*types.Node) error {
-			if len(batch) == 0 {
-				return nil
-			}
-
-			return tx.Omit(clause.Associations).CreateInBatches(&batch, importBatch).Error
-		}
-
-		err := insert(kept)
-		if err == nil && len(kept) > 0 {
-			err = hsdb.ContinueNodeIDs(tx)
-		}
-
-		if err == nil {
-			err = insert(picked)
-		}
-
-		return struct{}{}, err
-	})
-	if err != nil {
-		s.ipAlloc.FreeIPs(ips)
-
-		// A registration writes its row before the NodeStore, and so the
-		// check above, learns of the node.
-		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			refusals, rerr := s.storedRefusals(in)
-			if rerr == nil && len(refusals) > 0 {
-				return nil, change.Change{}, &ImportRefusedError{Refusals: refusals}
-			}
-		}
-
-		return nil, change.Change{}, fmt.Errorf("saving imported nodes: %w", err)
-	}
-
-	// Puts that wait together share a batch of the writer, and so one
-	// snapshot rebuild, rather than one each.
-	put := make([]types.NodeView, len(nodes))
-
-	var wg sync.WaitGroup
-	for i := range nodes {
-		wg.Go(func() { put[i] = s.nodeStore.PutNode(nodes[i]) })
-	}
-
-	wg.Wait()
-
-	ids := make([]types.NodeID, len(put))
-
-	for i, nv := range put {
-		ids[i] = nv.ID()
-
-		// A registration between the check and the put took the name, and
-		// the NodeStore bumped it; the row follows.
-		if nv.Valid() && nv.GivenName() != nodes[i].GivenName {
-			put[i], err = s.persistNode(nv)
-			if err != nil {
-				return put, change.PeersChanged("nodes imported", ids...), err
-			}
-		}
-	}
-
-	nodesChange, err := s.updatePolicyManagerNodes(genBefore)
-
-	return put, change.PeersChanged("nodes imported", ids...).Merge(nodesChange), err
 }

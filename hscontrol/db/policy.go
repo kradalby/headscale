@@ -22,24 +22,29 @@ func (hsdb *HSDatabase) SetPolicyContext(
 	policy string,
 ) (*types.Policy, error) {
 	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (*types.Policy, error) {
-		p := types.Policy{
-			Data: policy,
-		}
-
-		err := tx.Clauses(clause.Returning{}).Create(&p).Error
-		if err != nil {
-			return nil, err
-		}
-
-		// Unscoped: a soft delete would keep the data. Deleting by id
-		// never removes a newer row from a concurrent writer.
-		err = tx.Unscoped().Where("id < ?", p.ID).Delete(&types.Policy{}).Error
-		if err != nil {
-			return nil, err
-		}
-
-		return &p, nil
+		return StorePolicy(tx, policy)
 	})
+}
+
+// StorePolicy is [HSDatabase.SetPolicy] in tx.
+func StorePolicy(tx *gorm.DB, policy string) (*types.Policy, error) {
+	p := types.Policy{
+		Data: policy,
+	}
+
+	err := tx.Clauses(clause.Returning{}).Create(&p).Error
+	if err != nil {
+		return nil, err
+	}
+
+	// Unscoped: a soft delete would keep the data. Deleting by id
+	// never removes a newer row from a concurrent writer.
+	err = tx.Unscoped().Where("id < ?", p.ID).Delete(&types.Policy{}).Error
+	if err != nil {
+		return nil, err
+	}
+
+	return &p, nil
 }
 
 // GetPolicy returns the latest policy in the database.
