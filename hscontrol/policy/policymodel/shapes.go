@@ -223,6 +223,11 @@ func ruleChanged(b, a *View, ref RuleRef) bool {
 	return len(bl) == len(al) && ref.I < len(bl) && !reflect.DeepEqual(bl[ref.I], al[ref.I])
 }
 
+// sameLen reports whether ref's list kept its length across the step.
+func sameLen(b, a *View, ref RuleRef) bool {
+	return len(b.World.Policy.List(ref.Grant)) == len(a.World.Policy.List(ref.Grant))
+}
+
 // nodeMoved reports whether node id kept across the step changed by f.
 func nodeMoved(b, a *View, id types.NodeID, f func(was, is Node) bool) bool {
 	was, okb := b.World.Topology.Node(id)
@@ -341,6 +346,12 @@ func anchorMoved(b, a *View, st Step) bool {
 	return slices.ContainsFunc(b.anchors(), func(an anchor) bool {
 		n, ok := a.World.Topology.Node(an.recv)
 		if !ok || a.Eligible(n) || !slices.Contains(st.Reads, an.recv) {
+			return false
+		}
+
+		// A list that changed length moves every ref past the cut, so no
+		// ref names the same rule on both sides.
+		if !sameLen(b, a, an.between) || !sameLen(b, a, an.then) {
 			return false
 		}
 
