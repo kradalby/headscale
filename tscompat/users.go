@@ -20,7 +20,7 @@ var users = []Feature{
 			"and subject, which Tailscale does not give: bind each user first " +
 			"(`headscale users bind`, or the OIDC option that binds by email), or the login " +
 			"makes a second user with the same email and the policy matches neither.",
-		Uses: listed("users", func(s *Snapshot) int { return len(s.Users) }),
+		Uses: listed("users", func(s *Snapshot) int { return len(importedUsers(s)) }),
 	},
 	{
 		ID:        "user.provider",

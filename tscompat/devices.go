@@ -32,7 +32,22 @@ var devices = []Feature{
 		Import:    Carried,
 		Note: "An exit node a client picked and API clients that keep nodeId go on working. " +
 			"A stable ID another node of this server holds refuses the import.",
-		Uses: device(func(d Device) bool { return d.NodeID != "" && d.NodeID != d.ID }),
+		Uses: device(
+			func(d Device) bool { return stableID(d.NodeID) != "" && d.NodeID != d.ID },
+		),
+	},
+	{
+		ID:        "device.stable-id-lost",
+		Name:      "Stable node IDs Headscale cannot keep",
+		Tailscale: "device nodeId",
+		Headscale: "node stable ID",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note: "A stable ID Headscale keeps is letters and digits, not only digits; " +
+			"the node gets its ID in decimal instead.",
+		Uses: device(func(d Device) bool {
+			return d.NodeID != "" && d.NodeID != d.ID && stableID(d.NodeID) == ""
+		}),
 	},
 	{
 		ID:        "device.refused",
