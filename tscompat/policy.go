@@ -173,9 +173,11 @@ var policySections = []Feature{
 		Name:      "ACL tests",
 		Tailscale: "tests",
 		Headscale: "tests",
-		Status:    Supported,
+		Status:    Partial,
 		Import:    Carried,
-		Uses:      policyKey("tests"),
+		Note: "Unverified: a test through a via grant holds only for a router " +
+			"that exists and serves the route.",
+		Uses: policyKey("tests"),
 		Example: `{"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
 			"tests": [{"src": "alice@example.com", "accept": ["10.0.0.1:22"]}]}`,
 	},

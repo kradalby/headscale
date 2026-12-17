@@ -6,6 +6,11 @@ import (
 	"strings"
 )
 
+// approvalNote: the Tailscale API does not say which approvals were
+// automatic, and only those drop when the router withdraws the route.
+const approvalNote = "Approvals come over as an admin's: a route auto-approved " +
+	"on Tailscale stays approved after its router withdraws it."
+
 // devices is what the devices of a tailnet carry.
 var devices = []Feature{
 	{
@@ -72,8 +77,9 @@ var devices = []Feature{
 		Name:      "Subnet routes",
 		Tailscale: "device enabledRoutes",
 		Headscale: "node approved routes",
-		Status:    Supported,
+		Status:    Partial,
 		Import:    Carried,
+		Note:      approvalNote,
 		Uses: device(
 			func(d Device) bool { return slices.ContainsFunc(d.EnabledRoutes, isSubnet) },
 		),
@@ -83,8 +89,9 @@ var devices = []Feature{
 		Name:      "Exit nodes",
 		Tailscale: "device enabledRoutes 0.0.0.0/0, ::/0",
 		Headscale: "node approved routes 0.0.0.0/0, ::/0",
-		Status:    Supported,
+		Status:    Partial,
 		Import:    Carried,
+		Note:      approvalNote,
 		Uses: device(
 			func(d Device) bool { return slices.ContainsFunc(d.EnabledRoutes, isExit) },
 		),
