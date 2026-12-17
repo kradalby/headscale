@@ -248,6 +248,11 @@ func TestImportFromAnotherServer(t *testing.T) {
 	aliceA := a.CreateUser(t, "alice")
 	bobA := a.CreateUser(t, "bob")
 
+	// A deleted node moves A's IDs off those B hands out, as a tailnet of
+	// Tailscale's is, so an import that does not keep IDs shows.
+	_, err = stA.DeleteNode(a.CreateRegisteredNode(t, aliceA, "gone"))
+	require.NoError(t, err)
+
 	machines := map[string]key.MachinePrivate{
 		"laptop":  key.NewMachine(),
 		"desktop": key.NewMachine(),
@@ -351,6 +356,16 @@ func TestImportFromAnotherServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode(), string(resp.Body))
 
+	// The ID each peer had on A under its key, as a running tailscaled
+	// keeps it: its magicsock refuses a key that comes back under another
+	// ID.
+	knownA := map[key.NodePublic]tailcfg.NodeID{}
+	for _, p := range onA["laptop"].Netmap().Peers {
+		knownA[p.Key()] = p.ID()
+	}
+
+	require.NotEmpty(t, knownA)
+
 	for _, c := range onA {
 		c.Disconnect(t)
 	}
@@ -360,15 +375,24 @@ func TestImportFromAnotherServer(t *testing.T) {
 	bobB, err := stB.GetUserByName("bob")
 	require.NoError(t, err)
 
+	// The laptop moves first: its peers are still at their keys of A.
+	laptopB := servertest.NewClient(
+		t,
+		b,
+		"laptop",
+		servertest.WithUser(aliceB),
+		servertest.WithMachineKey(machines["laptop"]),
+		servertest.WithHostinfo(routes),
+	)
+
+	for _, p := range laptopB.Netmap().Peers {
+		id, ok := knownA[p.Key()]
+		require.True(t, ok, "%s is still at its key of A", p.Name())
+		require.Equal(t, id, p.ID(), "%s keeps its ID under its key", p.Name())
+	}
+
 	onB := map[string]*servertest.TestClient{
-		"laptop": servertest.NewClient(
-			t,
-			b,
-			"laptop",
-			servertest.WithUser(aliceB),
-			servertest.WithMachineKey(machines["laptop"]),
-			servertest.WithHostinfo(routes),
-		),
+		"laptop": laptopB,
 		"desktop": servertest.NewClient(
 			t,
 			b,
@@ -400,6 +424,12 @@ func TestImportFromAnotherServer(t *testing.T) {
 				ids[name],
 				strconv.FormatInt(int64(self.ID()), 10),
 				"the imported node",
+			)
+			require.Equal(
+				t,
+				was.ID(),
+				self.ID(),
+				"the node keeps its ID of A",
 			)
 			require.Equal(
 				t,

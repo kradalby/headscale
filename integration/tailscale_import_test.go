@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,14 +26,19 @@ const importPolicy = `{
 
 // TestTailscaleImport moves a tailnet from one Headscale to another through
 // the CLI: server A plays Tailscale, B reads its /api/v2 with tailscale
-// verify and tailscale import, and each client of A logs in to B with a key
-// of its owner and lands on its imported node, with the same addresses.
+// verify and tailscale import, and each running client of A switches to B
+// with a key of its owner, as `tailscale up --force-reauth` does, and lands
+// on its imported node, with the same ID and addresses, still alive.
 func TestTailscaleImport(t *testing.T) {
 	IntegrationSkip(t)
 
 	spec := ScenarioSpec{
 		NodesPerUser: 1,
 		Users:        []string{"user1", "user2"},
+		// The last unstable track that crashes on a peer key that moves
+		// between node IDs, which a client switching servers without a
+		// restart meets when IDs are not kept; later ones log it.
+		Versions: []string{"unstable-v1.105"},
 	}
 
 	scenario, err := NewScenario(spec)
@@ -44,7 +50,7 @@ func TestTailscaleImport(t *testing.T) {
 
 	// Without TLS: the CLI of B trusts the system roots, not A's test CA.
 	err = scenario.CreateHeadscaleEnv(
-		[]tsic.Option{},
+		[]tsic.Option{tsic.WithExtraLoginArgs([]string{"--force-reauth"})},
 		hsic.WithTestName("tsimport-a"),
 		hsic.WithoutTLS(),
 		database,
@@ -64,9 +70,23 @@ func TestTailscaleImport(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, scenario.WaitForTailscaleSync())
 
+	for _, c := range clients {
+		renumber(t, a, c)
+	}
+
+	require.NoError(t, scenario.WaitForTailscaleSync())
+
 	before := map[string]string{}
 	for _, c := range clients {
 		before[c.Hostname()] = addrs(t, c)
+	}
+
+	nodesA, err := a.ListNodes()
+	require.NoError(t, err)
+
+	idsA := map[string]string{}
+	for _, n := range nodesA {
+		idsA[n.Name] = n.Id
 	}
 
 	b, err := hsic.New(
@@ -164,13 +184,14 @@ func TestTailscaleImport(t *testing.T) {
 		require.NoError(t, err)
 
 		for _, c := range userClients {
-			require.NoError(t, c.Logout())
-			// By address: a logged-out client still asks MagicDNS of A for
-			// B's name, and after a failed dial it tries B on 443 alone.
+			// Not logged out: tailscaled keeps its peers of A while the
+			// netmap of B comes in. By address: the client still asks
+			// MagicDNS of A for B's name.
 			require.NoError(t, c.Login(b.GetIPEndpoint(), key.Key))
 
 			timeout := integrationutil.ScaledTimeout(30 * time.Second)
 			require.NoError(t, c.WaitForRunning(timeout))
+			requireNoPanic(t, c)
 
 			require.Equal(
 				t,
@@ -185,6 +206,63 @@ func TestTailscaleImport(t *testing.T) {
 	nodes, err := b.ListNodes()
 	require.NoError(t, err)
 	require.Len(t, nodes, len(clients), "each client landed on its imported node")
+
+	for _, n := range nodes {
+		require.Equal(t, idsA[n.Name], n.Id, "%s keeps its ID of A", n.Name)
+	}
+
+	all := make([]string, 0, 2*len(before))
+	for _, ips := range before {
+		all = append(all, strings.Fields(ips)...)
+	}
+
+	assertPingAll(t, clients, all)
+}
+
+// renumber deletes c's node on hs and logs c in again under a new ID. With
+// every client renumbered, no ID of A is one B would hand out, as with
+// Tailscale's IDs.
+func renumber(t *testing.T, hs ControlServer, c TailscaleClient) {
+	t.Helper()
+
+	nodes, err := hs.ListNodes()
+	require.NoError(t, err)
+
+	i := slices.IndexFunc(nodes, func(n *clientv0.Node) bool {
+		return n.Name == c.Hostname()
+	})
+	require.GreaterOrEqual(t, i, 0)
+
+	id, err := strconv.ParseUint(nodes[i].Id, 10, 64)
+	require.NoError(t, err)
+
+	uid, err := strconv.ParseUint(integrationutil.OwnerUser(nodes[i].Owner).Id, 10, 64)
+	require.NoError(t, err)
+
+	require.NoError(t, c.Logout())
+	require.NoError(t, hs.DeleteNode(id))
+
+	key, err := hs.CreateAuthKey(uid, false, false)
+	require.NoError(t, err)
+	// By address: by name, a logged-out client ends up dialling port 443.
+	require.NoError(t, c.Login(hs.GetIPEndpoint(), key.Key))
+	require.NoError(t, c.WaitForRunning(integrationutil.ScaledTimeout(30*time.Second)))
+}
+
+// requireNoPanic fails when tailscaled of c panicked: the container
+// restarts it, so only its log tells.
+func requireNoPanic(t *testing.T, c TailscaleClient) {
+	t.Helper()
+
+	var stdout, stderr strings.Builder
+	require.NoError(t, c.WriteLogs(&stdout, &stderr))
+	require.NotContains(
+		t,
+		stdout.String()+stderr.String(),
+		"panic:",
+		"%s stayed up",
+		c.Hostname(),
+	)
 }
 
 // addrs are the addresses of c, as one string to compare.
