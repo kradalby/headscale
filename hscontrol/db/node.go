@@ -254,6 +254,10 @@ DECLARE
 	seq  text := pg_get_serial_sequence('nodes', 'id');
 	want bigint;
 BEGIN
+	IF seq IS NULL THEN
+		RAISE EXCEPTION 'nodes.id has no sequence of its own; give it one (ALTER SEQUENCE ... OWNED BY nodes.id) to import nodes with their IDs';
+	END IF;
+
 	EXECUTE format('SELECT last_value + is_called::int FROM %s', seq) INTO want;
 	want := GREATEST(want, (SELECT MAX(id) + 1 FROM nodes));
 	EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, want);
