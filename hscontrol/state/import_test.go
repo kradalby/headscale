@@ -601,6 +601,24 @@ func TestImportTailnetPolicy(t *testing.T) {
 		})
 	})
 
+	t.Run("routes judged as announced", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			in := tailnetImport()
+			// The server routes 10.0.0.0/24, and serves it once it announces it.
+			in.Policy = new(`{
+				"tagOwners": {"tag:server": ["alice@"]},
+				"grants": [{"src": ["alice@"], "dst": ["10.0.0.0/24"], "ip": ["22"],
+					"via": ["tag:server"]}],
+				"tests": [{"src": "alice@", "accept": ["10.0.0.1:22"]}]
+			}`)
+
+			_, _, err := s.ImportTailnet(t.Context(), in, true)
+			require.NoError(t, err)
+		})
+	})
+
 	t.Run("file mode", func(t *testing.T) {
 		eachDatabaseWith(t, func(cfg *types.Config) {
 			cfg.Policy = types.PolicyConfig{Mode: types.PolicyModeFile}

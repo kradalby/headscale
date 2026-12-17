@@ -49,6 +49,24 @@ func TestPolicyCheck(t *testing.T) {
 	}
 }
 
+// TestPolicyCheckJudgesRoutesAnnounced: a router comes over with its routes
+// approved and announces them once back, so a via test through it holds.
+func TestPolicyCheckJudgesRoutesAnnounced(t *testing.T) {
+	router := Device{
+		ID:            "1",
+		Name:          "r.tail.ts.net",
+		Addresses:     []string{"100.64.0.1", "fd7a:115c:a1e0::1"},
+		Tags:          []string{"tag:r"},
+		EnabledRoutes: []string{"10.0.0.0/24"},
+	}
+	policy := `{"tagOwners": {"tag:r": []},
+		"grants": [{"src": ["tag:r"], "dst": ["10.0.0.0/24"], "ip": ["22"],
+			"via": ["tag:r"]}],
+		"tests": [{"src": "tag:r", "accept": ["10.0.0.1:22"]}]}`
+
+	require.Empty(t, policyCheck(&Snapshot{Policy: policy, Devices: []Device{router}}))
+}
+
 // TestUnknownKeys: a key Headscale's parser reads or a row names is known,
 // in any case; any other blocks in the policy and is only reported in the
 // settings.
