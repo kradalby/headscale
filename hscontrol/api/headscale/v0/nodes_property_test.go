@@ -42,28 +42,39 @@ func TestRapidNodeWireTime(t *testing.T) {
 
 		record.Approved = rapid.Bool().Draw(rt, "approved")
 
-		var routes, primaries, exits []netip.Prefix
+		// Approved routes are among the announced ones. The election
+		// passes its primaries whatever the device's approval: a waiting
+		// device serves none of them.
+		var announced, approved, primaries, exits []netip.Prefix
 		if rapid.Bool().Draw(rt, "subnet router") {
-			routes = append(routes, wireSubnet)
+			announced = append(announced, wireSubnet)
 
-			// The election picks among approved devices only.
-			if record.Approved && rapid.Bool().Draw(rt, "chosen") {
-				primaries = []netip.Prefix{wireSubnet}
+			if rapid.Bool().Draw(rt, "subnet approved") {
+				approved = append(approved, wireSubnet)
+
+				if rapid.Bool().Draw(rt, "chosen") {
+					primaries = []netip.Prefix{wireSubnet}
+				}
 			}
 		}
 
 		if rapid.Bool().Draw(rt, "exit node") {
-			exits = []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
-			routes = append(routes, exits...)
+			all := []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()}
+			announced = append(announced, all...)
+
+			if rapid.Bool().Draw(rt, "exit approved") {
+				exits = all
+				approved = append(approved, all...)
+			}
 		}
 
-		record.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: routes}
-		record.ApprovedRoutes = routes
+		record.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: announced}
+		record.ApprovedRoutes = approved
 
 		serving := []string{}
 
 		if record.Approved {
-			for _, r := range append(primaries, exits...) {
+			for _, r := range append(slices.Clone(primaries), exits...) {
 				serving = append(serving, r.String())
 			}
 		}
@@ -104,6 +115,16 @@ func TestRapidNodeWireTime(t *testing.T) {
 		err = json.Unmarshal(row["servingRoutes"], &got)
 		if err != nil {
 			fatalf(rt, "servingRoutes: %v", err)
+		}
+
+		// The schema's array: null is no empty list.
+		if got == nil {
+			fatalf(
+				rt,
+				"servingRoutes, approved %t: %s, not an array",
+				record.Approved,
+				row["servingRoutes"],
+			)
 		}
 
 		if !slices.Equal(
