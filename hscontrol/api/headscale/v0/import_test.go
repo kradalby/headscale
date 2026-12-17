@@ -317,6 +317,23 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 			},
 		},
 		{
+			name: "null for an optional field",
+			change: func(body map[string]any) {
+				body["policy"] = nil
+				nodeOf(body, 0)["announcedRoutes"] = nil
+			},
+			want: []FieldError{
+				{
+					Location: "body.policy",
+					Message:  "cannot be null; leave the field out",
+				},
+				{
+					Location: "body.nodes[0].announcedRoutes",
+					Message:  "cannot be null; leave the field out",
+				},
+			},
+		},
+		{
 			name: "held twice in another spelling",
 			change: func(body map[string]any) {
 				nk, _ := nodeOf(body, 0)["nodeKey"].(string)
@@ -430,12 +447,18 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := postJSON(api, Prefix+"/import", auth, importBody(t, tt.change))
+			body := importBody(t, tt.change)
+			rec := postJSON(api, Prefix+"/import", auth, body)
 			p := decodeProblem(t, rec, CodeInvalidField)
 
 			if diff := cmp.Diff(tt.want, p.Errors); diff != "" {
 				t.Errorf("errors (-want +got):\n%s", diff)
 			}
+
+			// A client sees them without the server.
+			checked, err := CheckImport([]byte(body))
+			require.NoError(t, err)
+			require.ElementsMatch(t, tt.want, checked)
 		})
 	}
 }

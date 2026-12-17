@@ -2,6 +2,7 @@ package tscompat
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -291,6 +292,27 @@ func TestPlanUnownedTag(t *testing.T) {
 	require.Equal(t, []Use{{Where: "device a", What: "tag:gone"}}, fs[0].Uses)
 }
 
+// TestRefusedTooLarge: a tailnet whose import is more than the server
+// takes in one request blocks.
+func TestRefusedTooLarge(t *testing.T) {
+	ds := make([]Device, 4000)
+	for i := range ds {
+		ds[i] = Device{
+			Name: fmt.Sprintf("d%d", i),
+			Tags: []string{"tag:a"},
+			Addresses: []string{
+				netip.AddrFrom4([4]byte{100, 64, byte(i >> 8), byte(i)}).String(),
+			},
+		}
+	}
+
+	uses := refused(false)(&Snapshot{Devices: keyed(ds)})
+	require.Contains(t, uses, Use{
+		Where: "import",
+		What:  "body is more than the 1048576 bytes the server takes",
+	})
+}
+
 // keyed gives each device keys of its own, as the server takes them.
 func keyed(ds []Device) []Device {
 	for i := range ds {
@@ -309,6 +331,8 @@ func TestRefused(t *testing.T) {
 		Users: []User{
 			{LoginName: "alice@example.com", ProfilePicURL: "ftp://example.com/a.png"},
 			{LoginName: "carol@example.net", Type: "shared"},
+			// Past the schema, which the server checks first.
+			{LoginName: "long@example.com", DisplayName: strings.Repeat("a", 129)},
 		},
 		Devices: keyed([]Device{
 			{
@@ -360,6 +384,10 @@ func TestRefused(t *testing.T) {
 	require.Equal(
 		t,
 		[]Use{
+			{
+				Where: "user long@example.com",
+				What:  "displayName expected length <= 128",
+			},
 			{
 				Where: "user alice@example.com",
 				What:  "profilePicUrl is not an absolute http or https URL with a host and no user info",

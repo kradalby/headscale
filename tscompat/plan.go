@@ -374,6 +374,14 @@ func refused(users bool) Detector {
 		for _, e := range errs {
 			m := importLocation.FindStringSubmatch(e.Location)
 			if m == nil {
+				// The whole body, or the policy, which policyCheck judges.
+				if !users && !strings.HasPrefix(e.Location, "body.policy") {
+					uses = append(uses, Use{
+						Where: "import",
+						What:  strings.TrimSpace(e.Location + " " + e.Message),
+					})
+				}
+
 				continue
 			}
 
