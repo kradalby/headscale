@@ -357,13 +357,14 @@ func configTree(yml []byte) map[string]any {
 	return tree
 }
 
-// place is a use of a finding in words.
+// place is a use of a finding in words. Both come from the tailnet, so
+// neither may end a line and forge the next.
 func place(u tscompat.Use) string {
 	if u.What == "" {
-		return u.Where
+		return table.Visible(u.Where, "")
 	}
 
-	return u.Where + ": " + u.What
+	return table.Visible(u.Where+": "+u.What, "")
 }
 
 // places are all the uses of a finding, on one line.
