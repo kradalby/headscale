@@ -7,28 +7,37 @@ import (
 	"slices"
 	"strings"
 
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 )
 
 // The checks of Verify that are not rows: Headscale's own verdict on the
 // policy, and the keys no row knows.
 
-// policyCheck is Headscale's parser on the tailnet's policy: whatever it
-// refuses blocks, whether or not a row explains it. The rows list every
-// unsupported construct; the parser stops at the first one it decodes.
+// policyCheck is Headscale's check of a policy write on the tailnet's
+// policy, against the users and nodes the import makes ([Plan]), as the
+// server's dry run checks it: whatever it refuses blocks, whether or not a
+// row explains it. The rows list every unsupported construct; the parser
+// stops at the first one it decodes. A device's tag that the policy does not
+// own blocks too: the server refuses the node.
 func policyCheck(s *Snapshot) []Finding {
 	if strings.TrimSpace(s.Policy) == "" {
 		return nil
 	}
 
 	b := []byte(s.Policy)
+	body := Plan(s)
 
-	// shortcut: CheckPolicy checks against stand-ins for the users and
-	// nodes; use policyv2.ValidatePolicy with the imported ones once the
-	// import builds them.
-	err := policyv2.CheckPolicy(b)
+	err := policyv2.CheckPolicyText(b)
 	if err == nil {
-		return nil
+		users, nodes := tailnetAfter(body)
+
+		var p *policyv2.PreparedPolicy
+
+		p, err = policyv2.PreparePolicy(b, users, nodes.ViewSlice())
+		if err == nil {
+			return unownedTags(body, p)
+		}
 	}
 
 	ex := policyv2.Explain(b, err)
@@ -68,6 +77,36 @@ func policyCheck(s *Snapshot) []Finding {
 			Status:    Unsupported,
 			Import:    Blocks,
 			Note:      "Headscale's policy check refuses the policy; fix each place it names.",
+			Uses:      uses,
+		},
+	}
+}
+
+// unownedTags is the tags of the nodes of body that p does not declare.
+func unownedTags(body clientv0.ImportBody, p *policyv2.PreparedPolicy) []Finding {
+	var uses []Use
+
+	for _, n := range body.Nodes {
+		for _, t := range n.Tags {
+			if !p.TagExists(t) {
+				uses = append(uses, Use{Where: "device " + n.Name, What: t})
+			}
+		}
+	}
+
+	if uses == nil {
+		return nil
+	}
+
+	return []Finding{
+		{
+			Area:      "Devices",
+			ID:        "device.tag-not-in-policy",
+			Name:      "Tags the policy does not declare",
+			Tailscale: "device tags",
+			Status:    Unsupported,
+			Import:    Blocks,
+			Note:      "Headscale refuses a node with a tag that is not in tagOwners; declare it or untag the device.",
 			Uses:      uses,
 		},
 	}

@@ -17,6 +17,9 @@ type Finding struct {
 // Report is what [Verify] found, in matrix order.
 type Report struct {
 	Findings []Finding `json:"findings"`
+	// Unread is what the crawl could not read, so what the findings cannot
+	// speak of.
+	Unread []Unread `json:"unread,omitempty"`
 }
 
 // Blocked reports whether a finding stops the import.
@@ -33,7 +36,7 @@ func (r Report) Blocked() bool {
 // Verify reports every feature of the matrix that the tailnet uses, the
 // keys no row knows, and whether Headscale's parser takes the policy.
 func Verify(s *Snapshot) Report {
-	var r Report
+	r := Report{Unread: s.Unread}
 
 	for _, area := range Matrix {
 		for _, f := range area.Features {

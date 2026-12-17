@@ -1,0 +1,218 @@
+package tscompat
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	"github.com/juanfont/headscale/hscontrol/types"
+)
+
+// Plan is the import of a tailnet: the body of `POST /import`, made field by
+// field from the snapshot. It is the one mapping from Tailscale to Headscale;
+// Verify checks the policy against the tailnet it leaves.
+//
+// What it leaves out, the matrix reports as Lost, by the same predicates:
+// shared users, and ephemeral and external devices.
+func Plan(s *Snapshot) clientv0.ImportBody {
+	body := clientv0.ImportBody{
+		Users: []clientv0.ImportUserBody{},
+		Nodes: []clientv0.ImportNodeBody{},
+	}
+
+	for _, u := range s.Users {
+		if !sharedUser(u) {
+			body.Users = append(body.Users, importUser(u))
+		}
+	}
+
+	if strings.TrimSpace(s.Policy) != "" {
+		body.Policy = new(s.Policy)
+	}
+
+	for _, d := range s.Devices {
+		if !ephemeralDevice(d) && !externalDevice(d) {
+			body.Nodes = append(body.Nodes, importNode(d))
+		}
+	}
+
+	return body
+}
+
+// importUser is a Tailscale user as a Headscale user. The policy names users
+// by login, and Headscale resolves `alice@example.com` by email, else by
+// name; with both the login, the policy resolves as it is written.
+func importUser(u User) clientv0.ImportUserBody {
+	return clientv0.ImportUserBody{
+		Name:          u.LoginName,
+		DisplayName:   u.DisplayName,
+		Email:         loginEmail(u.LoginName),
+		ProfilePicUrl: u.ProfilePicURL,
+	}
+}
+
+// importNode is a Tailscale device as a Headscale node.
+func importNode(d Device) clientv0.ImportNodeBody {
+	ipv4, ipv6 := addresses(d.Addresses)
+
+	return clientv0.ImportNodeBody{
+		MachineKey: d.MachineKey,
+		NodeKey:    d.NodeKey,
+		// name is the MagicDNS FQDN; Headscale keeps the label and adds its
+		// own base_domain.
+		Name:     label(d.Name),
+		Hostname: d.Hostname,
+		Ipv4:     ipv4,
+		Ipv6:     ipv6,
+		// A tagged device names the user who tagged it; tags own it.
+		User:           owner(d),
+		Tags:           orEmpty(d.Tags),
+		ApprovedRoutes: orEmpty(d.EnabledRoutes),
+		// Tailscale sends year 1 for "never"; Headscale reads none as never.
+		Expiry:            timeOrNil(d.Expires),
+		KeyExpiryDisabled: d.KeyExpiryDisabled,
+		Created:           timeOf(d.Created),
+		Approved:          d.Authorized,
+	}
+}
+
+// The users and devices an import leaves out. Their rows are Lost, and
+// TestPlanLeavesOutWhatIsLost holds the two together.
+
+// sharedUser is a user of another tailnet: Headscale has no sharing.
+func sharedUser(u User) bool { return u.Type == "shared" }
+
+// ephemeralDevice would be deleted by Headscale before its client returns.
+func ephemeralDevice(d Device) bool { return d.IsEphemeral }
+
+// externalDevice belongs to another tailnet: Headscale has no sharing.
+func externalDevice(d Device) bool { return d.IsExternal }
+
+// providerLogin is a login of GitHub or a passkey, which looks like an email
+// and is none.
+func providerLogin(login string) bool {
+	return strings.HasSuffix(login, "@github") || strings.HasSuffix(login, "@passkey")
+}
+
+// loginEmail is the login as an email address, or "" for a login that is
+// none: a provider login, or a Headscale user name crawled from Headscale.
+func loginEmail(login string) string {
+	if providerLogin(login) || types.ValidateEmail(login) != nil {
+		return ""
+	}
+
+	return login
+}
+
+func owner(d Device) string {
+	if len(d.Tags) > 0 {
+		return ""
+	}
+
+	return d.User
+}
+
+func label(fqdn string) string {
+	l, _, _ := strings.Cut(fqdn, ".")
+
+	return l
+}
+
+// addresses are the first IPv4 and IPv6 of addrs, "" when none.
+func addresses(addrs []string) (string, string) {
+	var v4, v6 string
+
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+
+		switch {
+		case err != nil:
+		case ip.Is4() && v4 == "":
+			v4 = a
+		case ip.Is6() && v6 == "":
+			v6 = a
+		}
+	}
+
+	return v4, v6
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+
+	return s
+}
+
+// timeOf is an RFC 3339 time of the API; the zero time when it is none.
+func timeOf(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+
+	return t
+}
+
+func timeOrNil(s string) *time.Time {
+	t := timeOf(s)
+	if t.Year() <= 1 {
+		return nil
+	}
+
+	return &t
+}
+
+// tailnetAfter is the users and nodes body makes, as the server makes them,
+// for a check of the policy without a server. A node owned by a user names
+// no user of body when the body is wrong; the server refuses that body.
+func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
+	users := make(types.Users, len(body.Users))
+	for i, u := range body.Users {
+		users[i] = types.User{
+			ID:          uint(i + 1), //nolint:gosec // bounded by the body
+			Name:        u.Name,
+			DisplayName: u.DisplayName,
+			Email:       u.Email,
+		}
+	}
+
+	nodes := make(types.Nodes, len(body.Nodes))
+	for i, n := range body.Nodes {
+		node := &types.Node{
+			ID:        types.NodeID(i + 1), //nolint:gosec // bounded by the body
+			Hostname:  n.Hostname,
+			GivenName: n.Name,
+			Tags:      n.Tags,
+		}
+
+		v4, err := netip.ParseAddr(n.Ipv4)
+		if err == nil {
+			node.IPv4 = &v4
+		}
+
+		v6, err := netip.ParseAddr(n.Ipv6)
+		if err == nil {
+			node.IPv6 = &v6
+		}
+
+		for _, r := range n.ApprovedRoutes {
+			p, err := netip.ParsePrefix(r)
+			if err == nil {
+				node.ApprovedRoutes = append(node.ApprovedRoutes, p)
+			}
+		}
+
+		if j := slices.IndexFunc(
+			users,
+			func(u types.User) bool { return u.Name == n.User },
+		); n.User != "" && j >= 0 {
+			node.User = &users[j]
+			node.UserID = &users[j].ID
+		}
+
+		nodes[i] = node
+	}
+
+	return users, nodes
+}
