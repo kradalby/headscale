@@ -358,13 +358,14 @@ func configTree(yml []byte) map[string]any {
 }
 
 // place is a use of a finding in words. Both come from the tailnet, so
-// neither may end a line and forge the next.
+// neither may end a line and forge the next. What keeps its backslashes:
+// it can be a command to copy, whose quoted words they belong to.
 func place(u tscompat.Use) string {
 	if u.What == "" {
 		return table.Visible(u.Where, "")
 	}
 
-	return table.Visible(u.Where+": "+u.What, "")
+	return table.Visible(u.Where, "") + ": " + table.Visible(u.What, `\`)
 }
 
 // places are all the uses of a finding, on one line.
