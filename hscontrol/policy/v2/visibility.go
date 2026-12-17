@@ -965,7 +965,6 @@ func UpdateSides(prev Sides, t *Templates, roles Roles, posts Postings, approval
 	ids := slices.Sorted(maps.Keys(l1))
 	u.refreshFacts(ids)
 	moved := u.moveCounts(ids)
-	u.retarget(ids, moved)
 	l3 := u.touchers(l1, ids, moved)
 	u.readdCovered(ids, l3)
 
@@ -1072,9 +1071,7 @@ func (u *sidesUpdate) reached(dirty []types.NodeID, approvalsMoved bool) map[typ
 	return l1
 }
 
-// refreshFacts recomputes the facts of l1. A router's targets read the
-// cover counts, which moveCounts brings up to date after it: retarget
-// computes them again.
+// refreshFacts recomputes the facts of l1.
 func (u *sidesUpdate) refreshFacts(l1 []types.NodeID) {
 	facts := u.prev.facts.Edit()
 
@@ -1183,49 +1180,6 @@ func (u *sidesUpdate) moveCounts(l1 []types.NodeID) map[netip.Prefix]struct{} {
 	n.cover = e.Done()
 
 	return moved
-}
-
-// retarget recomputes the via targets of the routers in l1 and of those
-// serving a route in moved, which read the counts. Both are among the
-// nodes whose side sets the update recomputes.
-func (u *sidesUpdate) retarget(l1 []types.NodeID, moved map[netip.Prefix]struct{}) {
-	n := &u.next
-
-	if len(n.plan.vias) == 0 {
-		return
-	}
-
-	var ids []types.NodeID
-
-	for _, id := range l1 {
-		if f, ok := n.facts.Get(id); ok && f.routed() {
-			ids = append(ids, id)
-		}
-	}
-
-	for p := range moved {
-		rs, _ := n.routers.Groups.Get(p)
-		ids = append(ids, rs...)
-	}
-
-	slices.Sort(ids)
-
-	e := n.facts.Edit()
-
-	for _, id := range slices.Compact(ids) {
-		f, ok := e.Get(id)
-		if !ok {
-			continue
-		}
-
-		if t := n.targetsOf(f); !slices.Equal(t, f.targets) {
-			g := *f
-			g.targets = t
-			e.Set(id, &g)
-		}
-	}
-
-	n.facts = e.Done()
 }
 
 // touchers returns l1 with the nodes whose side sets read what moved: those
