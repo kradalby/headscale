@@ -210,12 +210,15 @@ func (hsdb *HSDatabase) DeleteNode(node *types.Node) error {
 // DeleteNode deletes a [types.Node] from the database.
 // Caller is responsible for notifying all of change.
 // Returns [ErrNodeNotFound] when the row is already gone, so only the call
-// that removed it acts on the deletion.
+// that removed it acts on the deletion. An import can give a deleted node's
+// ID to another machine; the machine key keeps a late delete off that node.
 func DeleteNode(tx *gorm.DB,
 	node *types.Node,
 ) error {
 	// Unscoped causes the node to be fully removed from the database.
-	result := tx.Unscoped().Delete(&types.Node{}, node.ID)
+	result := tx.Unscoped().
+		Where("machine_key = ?", node.MachineKey.String()).
+		Delete(&types.Node{}, node.ID)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -237,7 +240,14 @@ func ContinueNodeIDs(tx *gorm.DB) error {
 		return nil
 	}
 
-	err := tx.Exec(`SELECT setval(pg_get_serial_sequence('nodes', 'id'), GREATEST(
+	// Until the commit, no insert takes an ID: one between the read of the
+	// sequence and setval would be handed out again.
+	err := tx.Exec("LOCK TABLE nodes IN SHARE ROW EXCLUSIVE MODE").Error
+	if err != nil {
+		return fmt.Errorf("locking nodes: %w", err)
+	}
+
+	err = tx.Exec(`SELECT setval(pg_get_serial_sequence('nodes', 'id'), GREATEST(
 	(SELECT MAX(id) FROM nodes),
 	COALESCE(pg_sequence_last_value(pg_get_serial_sequence('nodes', 'id')::regclass), 0)))`).
 		Error

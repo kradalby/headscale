@@ -63,6 +63,11 @@ func TestHardDeleteNode(t *testing.T) {
 	user := db.CreateUserForTest("test")
 	node := db.CreateNodeForTest(user, "testnode3")
 
+	// A view of another machine that once had the ID deletes nothing.
+	stale := *node
+	stale.MachineKey = key.NewMachine().Public()
+	require.ErrorIs(t, db.DeleteNode(&stale), ErrNodeNotFound)
+
 	err = db.DeleteNode(node)
 	require.NoError(t, err)
 
