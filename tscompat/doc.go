@@ -66,7 +66,9 @@ Each row is a Tailscale feature and what this version of Headscale does with it.
 }
 
 // text escapes what Markdown would read as emphasis, as mdformat does.
-func text(s string) string { return strings.ReplaceAll(s, "*", `\*`) }
+func text(s string) string { return emphasis.Replace(s) }
+
+var emphasis = strings.NewReplacer("*", `\*`, "_", `\_`)
 
 func code(s string) string {
 	if s == "" {

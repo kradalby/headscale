@@ -362,6 +362,7 @@ Policy                 Tag owners                             supported       ca
 Policy: Tailscale SSH  Tailscale SSH rules                    supported       carried  policy: ssh                                             -
 Policy: Tailscale SSH  SSH check mode                         supported       carried  policy: ssh[0].action check                             -
 Policy: selectors      autogroup:member                       supported       carried  policy: ssh[0].src[0] autogroup:member                  -
+Devices                Stable node IDs                        partial         lost     device router, device laptop, device shared             Headscale's stable ID is the node ID in decimal. Choose again an exit node a client picked by ID, and update API clients that keep nodeId.
 Devices                Tagged devices                         supported       carried  device router                                           A tagged device that logs in again interactively loses its tags; enrol it with a tagged auth key.
 Devices                Key expiry disabled                    supported       carried  device laptop                                           -
 Devices                Ephemeral devices                      supported       lost     device laptop                                           Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
@@ -397,7 +398,8 @@ The tailnet can be imported. What is not carried, an import leaves out or leaves
 
 // importWarnings is what an import of the fake's tailnet leaves out or
 // leaves to the admin.
-const importWarnings = `warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
+const importWarnings = `warning: lost: Stable node IDs (device router, device laptop, device shared). Headscale's stable ID is the node ID in decimal. Choose again an exit node a client picked by ID, and update API clients that keep nodeId.
+warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
 warning: lost: Custom posture attributes (device router). Headscale stores no posture attributes.
 warning: lost: Devices shared in from other tailnets (device shared). Headscale has one tailnet and no sharing: the device stays in its own tailnet.
 warning: lost: User roles (user alice@example.com, user bob@example.org). Headscale has no roles: every user is a member.

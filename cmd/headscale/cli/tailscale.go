@@ -100,9 +100,10 @@ var tailscaleImport = command.New(command.Spec[importIn, clientv0.ImportResult]{
 	Short: "Create the users, policy and nodes of a tailnet in this server",
 	Long: `Read a tailnet as tailscale verify does and, when nothing blocks,
 create its users, its policy and its nodes in this server. Each node keeps
-the machine key, the addresses, the name, the owner or tags and the approved
-routes it has in Tailscale, so that its client, pointed at this server with
-an auth key of its owner, or a tagged auth key, comes back as that node.
+the ID, the machine key, the addresses, the name, the owner or tags and the
+approved routes it has in Tailscale, so that its client, pointed at this
+server with an auth key of its owner, or a tagged auth key, comes back as
+that node, even one that switches without a restart.
 
 What is not carried over, by-hand or lost, is printed as warnings on stderr.
 The server checks the whole import first; a node or a user that collides
@@ -481,6 +482,8 @@ func importField(loc string, body clientv0.ImportBody) string {
 		n := body.Nodes[i]
 
 		switch field {
+		case "id":
+			field += " " + n.Id
 		case "ipv4":
 			field += " " + n.Ipv4
 		case "ipv6":
@@ -499,7 +502,8 @@ func importField(loc string, body clientv0.ImportBody) string {
 // does not know, as the server sent it.
 func refusalReason(r clientv0.ImportRefusalReason) string {
 	switch r {
-	case clientv0.ImportRefusalReasonMachineKeyInUse,
+	case clientv0.ImportRefusalReasonIdInUse,
+		clientv0.ImportRefusalReasonMachineKeyInUse,
 		clientv0.ImportRefusalReasonNodeKeyInUse,
 		clientv0.ImportRefusalReasonAddressInUse:
 		return "is held by another node"

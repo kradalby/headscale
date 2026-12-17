@@ -3,6 +3,7 @@ package tscompat
 import (
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,10 @@ func importNode(d Device) clientv0.ImportNodeBody {
 	ipv4, ipv6 := addresses(d.Addresses)
 
 	return clientv0.ImportNodeBody{
+		// A client that moves without a restart refuses a peer whose key
+		// it knows under another ID; a source without numeric IDs lets the
+		// server pick.
+		Id:         numericID(d.ID),
 		MachineKey: d.MachineKey,
 		NodeKey:    d.NodeKey,
 		// name is the MagicDNS FQDN; Headscale keeps the label and adds its
@@ -104,6 +109,16 @@ func loginEmail(login string) string {
 	}
 
 	return login
+}
+
+// numericID is id when it is a node ID as Headscale stores it, else "".
+func numericID(id string) string {
+	n, err := strconv.ParseUint(id, 10, 63)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != id {
+		return ""
+	}
+
+	return id
 }
 
 func owner(d Device) string {

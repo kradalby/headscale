@@ -73,6 +73,8 @@ func TestPlanNode(t *testing.T) {
 		{
 			name: "a user's device",
 			in: Device{
+				ID:            "4867598326464975",
+				NodeID:        "nL1Yo8ZY1f11CNTRL",
 				Name:          "laptop.tail1234.ts.net",
 				Hostname:      "kristoffers-macbook",
 				Addresses:     []string{"fd7a:115c:a1e0::1", "100.64.0.1"},
@@ -87,6 +89,7 @@ func TestPlanNode(t *testing.T) {
 				AdvertisedRoutes: []string{"10.0.0.0/24", "10.1.0.0/24"},
 			},
 			want: clientv0.ImportNodeBody{
+				Id:             "4867598326464975",
 				MachineKey:     mkey,
 				NodeKey:        nkey,
 				Name:           "laptop",
@@ -103,7 +106,9 @@ func TestPlanNode(t *testing.T) {
 		},
 		{
 			name: "a tagged device is owned by its tags, not its user",
+			// An ID the server could not store; it picks one.
 			in: Device{
+				ID:                "n1234",
 				Name:              "server.tail1234.ts.net",
 				Hostname:          "server",
 				Addresses:         []string{"100.64.0.2"},
