@@ -44,10 +44,11 @@ func Plan(s *Snapshot) clientv0.ImportBody {
 
 // importUser is a Tailscale user as a Headscale user. The policy names users
 // by login, and Headscale resolves `alice@example.com` by email, else by
-// name; with both the login, the policy resolves as it is written.
+// name; with the login as email, or as name when it is no email, the policy
+// resolves as it is written.
 func importUser(u User) clientv0.ImportUserBody {
 	return clientv0.ImportUserBody{
-		Name:          u.LoginName,
+		Name:          userName(u.LoginName),
 		DisplayName:   u.DisplayName,
 		Email:         loginEmail(u.LoginName),
 		ProfilePicUrl: u.ProfilePicURL,
@@ -111,6 +112,25 @@ func loginEmail(login string) string {
 	return login
 }
 
+// userName is the Headscale name of a login: the login, or for an email
+// that is no valid name, such as one with a '+', the login with '_' for
+// each character a name cannot hold. Two logins can get one name that way;
+// the row user.login-name-clash blocks those.
+func userName(login string) string {
+	if types.ValidateUsername(login) == nil || loginEmail(login) == "" {
+		return login
+	}
+
+	return strings.Map(func(r rune) rune {
+		// After a letter, a character is valid when the two are a name.
+		if types.ValidateUsername("a"+string(r)) != nil {
+			return '_'
+		}
+
+		return r
+	}, login)
+}
+
 // numericID is id when it is a node ID as Headscale stores it, else "".
 func numericID(id string) string {
 	n, err := strconv.ParseUint(id, 10, 63)
@@ -121,12 +141,13 @@ func numericID(id string) string {
 	return id
 }
 
+// owner is the name of the user that owns d, as [importUser] names it.
 func owner(d Device) string {
 	if len(d.Tags) > 0 {
 		return ""
 	}
 
-	return d.User
+	return userName(d.User)
 }
 
 func label(fqdn string) string {

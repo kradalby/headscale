@@ -2,6 +2,7 @@ package tscompat
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 )
@@ -15,8 +16,11 @@ var users = []Feature{
 		Headscale: "users",
 		Status:    Partial,
 		Import:    Carried,
-		Note: "Users come over by name and email; an OIDC login finds its user by " +
-			"issuer and subject, which Tailscale does not give, so it is not bound to them.",
+		Note: "Users come over by name and email. Log their devices in with auth keys: " +
+			"an OIDC login finds its user by issuer and subject, which Tailscale does not " +
+			"give, so it makes a second user with the same email, and the policy, which " +
+			"then finds two users for that email, matches neither. Delete that second " +
+			"user (`headscale users delete`) to repair it.",
 		Uses: listed("users", func(s *Snapshot) int { return len(s.Users) }),
 	},
 	{
@@ -32,17 +36,26 @@ var users = []Feature{
 	},
 	{
 		ID:        "user.login-name",
-		Name:      "Logins that are no Headscale user name",
+		Name:      "Email logins that are no Headscale user name",
+		Tailscale: "user loginName",
+		Headscale: "user name, user email",
+		Status:    Partial,
+		Import:    Carried,
+		Note: "A Headscale user name is letters, digits, '-', '.', '_' and one '@'. " +
+			"Such a user gets its login with '_' for every other character as name, " +
+			"and keeps the login as email: the policy and the CLI find it by email.",
+		Uses: renamed(false),
+	},
+	{
+		ID:        "user.login-name-clash",
+		Name:      "Logins the import cannot name",
 		Tailscale: "user loginName",
 		Headscale: "user name",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note: "The import names each user by login, so that the policy names them as before; " +
-			"a Headscale user name is letters, digits, '-', '.', '_' and one '@', " +
-			"starting with a letter or digit. Remove such users from the tailnet first.",
-		Uses: user(func(u User) bool {
-			return !sharedUser(u) && types.ValidateUsername(u.LoginName) != nil
-		}),
+		Note: "The login is no Headscale user name and no email, or the name it would get " +
+			"is that of another user. Rename or remove the user in the tailnet first.",
+		Uses: renamed(true),
 	},
 	{
 		ID:        "user.roles",
@@ -94,4 +107,37 @@ var users = []Feature{
 		Note: "Headscale cannot use OIDC groups in the policy. " +
 			"The snapshot does not show synced groups.",
 	},
+}
+
+// renamed finds the users whose login is not their Headscale name: with
+// clash those the import cannot name, without it those it names by
+// [userName]. Shared users are not imported.
+func renamed(clash bool) Detector {
+	return func(s *Snapshot) []Use {
+		named := make(map[string]int)
+
+		for _, u := range s.Users {
+			if !sharedUser(u) {
+				named[strings.ToLower(userName(u.LoginName))]++
+			}
+		}
+
+		var uses []Use
+
+		for _, u := range s.Users {
+			name := userName(u.LoginName)
+			unnamed := types.ValidateUsername(name) != nil ||
+				named[strings.ToLower(name)] > 1
+
+			if sharedUser(u) || name == u.LoginName && !unnamed {
+				continue
+			}
+
+			if unnamed == clash {
+				uses = append(uses, Use{Where: "user " + u.LoginName, What: name})
+			}
+		}
+
+		return uses
+	}
 }
