@@ -128,6 +128,22 @@ func TestImportTailnet(t *testing.T) {
 	require.Equal(t, []string{"0.0.0.0/0", "::/0"}, server.EnabledRoutes)
 }
 
+func TestImportTailnetProviderID(t *testing.T) {
+	b, api, auth := policyAPI(t)
+
+	rec := postJSON(api, Prefix+"/import", auth, importBody(t, func(body map[string]any) {
+		users, _ := body["users"].([]map[string]any)
+		users[0]["providerId"] = "https://idp.example.com/auth0|alice"
+	}))
+	res := decodeImport(t, rec.Code, rec.Body.Bytes())
+
+	// Stored as a login stores it, so the login finds the user.
+	claims := types.OIDCClaims{Iss: "https://idp.example.com", Sub: "auth0|alice"}
+	u, err := b.State.GetUserByOIDCIdentifier(claims.Identifier())
+	require.NoError(t, err)
+	require.Equal(t, res.Users[0].ID, strconv.FormatUint(uint64(u.ID), 10))
+}
+
 func TestImportTailnetFieldErrors(t *testing.T) {
 	_, api, auth := policyAPI(t)
 
@@ -304,6 +320,36 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				{
 					Location: "body.users[1].name",
 					Message:  "is also the name of users[0]",
+				},
+			},
+		},
+		{
+			name: "provider identifiers",
+			change: func(body map[string]any) {
+				user := func(name, id string) map[string]any {
+					return map[string]any{
+						"name":          name,
+						"displayName":   "",
+						"email":         "",
+						"profilePicUrl": "",
+						"providerId":    id,
+					}
+				}
+				body["users"] = []map[string]any{
+					user("alice", "https://idp.example.com/a|b"),
+					user("bob", "https://idp.example.com/a//b"),
+					// The same one once stored.
+					user("carol", "https://idp.example.com/a%7Cb"),
+				}
+			},
+			want: []FieldError{
+				{
+					Location: "body.users[1].providerId",
+					Message:  notProviderID,
+				},
+				{
+					Location: "body.users[2].providerId",
+					Message:  "is also the providerId of users[0]",
 				},
 			},
 		},

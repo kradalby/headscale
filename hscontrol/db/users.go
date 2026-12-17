@@ -123,6 +123,16 @@ func CheckProviderIdentifier(tx *gorm.DB, id types.UserID, identifier string) er
 		return err
 	}
 
+	return CheckUserProviderIdentifier(users, id, identifier)
+}
+
+// CheckUserProviderIdentifier is [CheckProviderIdentifier] against users,
+// for a caller that checks several users against one read.
+func CheckUserProviderIdentifier(
+	users []types.User,
+	id types.UserID,
+	identifier string,
+) error {
 	for _, u := range users {
 		if types.UserID(u.ID) == id {
 			continue

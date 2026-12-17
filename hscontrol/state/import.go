@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/change"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -50,13 +52,17 @@ type Import struct {
 	Nodes  []ImportNode
 }
 
-// ImportUser is a local user to create. A user of the same name that
-// exists is reused as it is, so an import that was refused can be sent again.
+// ImportUser is a user to create. A user of the same name that exists is
+// reused as it is, so an import that was refused can be sent again.
 type ImportUser struct {
 	Name          string
 	DisplayName   string
 	Email         string
 	ProfilePicURL string
+	// ProviderIdentifier binds the user to an identity of the identity
+	// provider, as [State.SetUserProviderIdentifier] does; "" makes a
+	// local user.
+	ProviderIdentifier string
 }
 
 // ImportNode is a node to create with the keys, addresses and owner it has
@@ -104,6 +110,7 @@ const (
 	ImportTagNotInPolicy         ImportReason = "tagNotInPolicy"
 	ImportUserNameTaken          ImportReason = "userNameTaken"
 	ImportUserEmailTaken         ImportReason = "userEmailTaken"
+	ImportUserProviderIDTaken    ImportReason = "userProviderIdTaken"
 )
 
 // ImportRefusal is one field an import refuses.
@@ -265,8 +272,9 @@ func (s *State) applyImport(
 }
 
 // importUsers resolves each user of in against existing: the user of the
-// same name, or nil for one to create. A name or an email another user holds
-// is refused, as [hsdb.CheckLocalUserTexts] refuses it.
+// same name, or nil for one to create. A name, an email or a provider
+// identifier another user holds is refused, as [hsdb.CheckLocalUserTexts]
+// and [hsdb.CheckProviderIdentifier] refuse it.
 func importUsers(
 	existing []types.User,
 	in []ImportUser,
@@ -282,9 +290,21 @@ func importUsers(
 
 		taken, ok := errors.AsType[*hsdb.UserTakenError](err)
 
+		// A user that is reused keeps the identity it has.
+		if err == nil && u.ProviderIdentifier != "" {
+			err = hsdb.CheckUserProviderIdentifier(known, 0, u.ProviderIdentifier)
+			taken, ok = errors.AsType[*hsdb.UserTakenError](err)
+		}
+
 		switch {
 		case err == nil:
-			known = append(known, types.User{Name: u.Name, Email: u.Email})
+			known = append(known, u.user())
+		case ok && errors.Is(taken, hsdb.ErrUserProviderTaken):
+			refusals = append(refusals, ImportRefusal{
+				Path:   "users[" + strconv.Itoa(i) + "].providerId",
+				Reason: ImportUserProviderIDTaken,
+				User:   taken.Holder.View(),
+			})
 		case ok && errors.Is(taken, hsdb.ErrUserNameTaken) &&
 			taken.Holder.Name == u.Name && taken.Holder.ID != 0:
 			reused[i] = &taken.Holder
@@ -374,12 +394,22 @@ func (s *State) importedTailnet(
 }
 
 func (u ImportUser) user() types.User {
-	return types.User{
+	user := types.User{
 		Name:          u.Name,
 		DisplayName:   u.DisplayName,
 		Email:         u.Email,
 		ProfilePicURL: u.ProfilePicURL,
 	}
+
+	if u.ProviderIdentifier != "" {
+		user.ProviderIdentifier = sql.NullString{
+			String: u.ProviderIdentifier,
+			Valid:  true,
+		}
+		user.Provider = util.RegisterMethodOIDC
+	}
+
+	return user
 }
 
 // importedNode is the node n makes, owned by owner, or by its tags when

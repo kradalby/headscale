@@ -27,10 +27,11 @@ type ImportBody struct {
 
 // ImportUserBody is a user of an import.
 type ImportUserBody struct {
-	Name          string `doc:"The username."                                 json:"name"          maxLength:"254"`
-	DisplayName   string `doc:"\"\" for none."                                json:"displayName"   maxLength:"128"`
-	Email         string `doc:"\"\" for none."                                json:"email"         maxLength:"254"`
-	ProfilePicURL string `doc:"An absolute http or https URL; \"\" for none." json:"profilePicUrl" maxLength:"2048"`
+	Name          string           `doc:"The username."                                                                                                                                                                                              json:"name"                maxLength:"254"`
+	DisplayName   string           `doc:"\"\" for none."                                                                                                                                                                                             json:"displayName"         maxLength:"128"`
+	Email         string           `doc:"\"\" for none."                                                                                                                                                                                             json:"email"               maxLength:"254"`
+	ProfilePicURL string           `doc:"An absolute http or https URL; \"\" for none."                                                                                                                                                              json:"profilePicUrl"       maxLength:"2048"`
+	ProviderID    Optional[string] `doc:"The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused keeps what it has." json:"providerId,omitzero" maxLength:"2048"`
 }
 
 // ImportNodeBody is a node of an import.
@@ -71,7 +72,7 @@ type ImportedUser struct {
 // details.refusals of import_refused.
 type ImportRefusal struct {
 	Location string         `doc:"The field, such as body.nodes[2].ipv4."                                    json:"location"`
-	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,stableIdInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken" json:"reason"`
+	Reason   string         `doc:"Why. A client must accept a reason it does not know."                      enum:"idInUse,stableIdInUse,machineKeyInUse,nodeKeyInUse,addressInUse,addressOutsidePrefixes,addressReserved,nameTaken,nameInvalid,tagNotInPolicy,userNameTaken,userEmailTaken,userProviderIdTaken" json:"reason"`
 	Holder   *ProblemObject `doc:"The node or user that holds what the field asks for; null when none does." json:"holder"`
 }
 
@@ -161,6 +162,8 @@ func (b *ImportBody) toImport() state.Import {
 			DisplayName:   u.DisplayName,
 			Email:         u.Email,
 			ProfilePicURL: u.ProfilePicURL,
+			// "" when left out.
+			ProviderIdentifier: types.CleanIdentifier(u.ProviderID.Value),
 		}
 	}
 
@@ -200,6 +203,7 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 	// By name without regard to case, as user names clash; an owner is
 	// named exactly.
 	users := map[string]string{}
+	identities := map[string]string{}
 	names := map[string]bool{}
 
 	for i, u := range b.Users {
@@ -224,6 +228,21 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 
 		if j, ok := users[strings.ToLower(u.Name)]; ok {
 			add(at+"name", "is also the name of "+j)
+		}
+
+		if u.ProviderID.Set {
+			id, valid := types.ProviderIdentifier(u.ProviderID.Value)
+
+			switch j, ok := identities[id]; {
+			case types.ValidateUserText(u.ProviderID.Value) != nil:
+				add(at+"providerId", hasControlCharacter)
+			case !valid:
+				add(at+"providerId", notProviderID)
+			case ok:
+				add(at+"providerId", "is also the providerId of "+j)
+			}
+
+			identities[id] = "users[" + strconv.Itoa(i) + "]"
 		}
 
 		users[strings.ToLower(u.Name)] = "users[" + strconv.Itoa(i) + "]"

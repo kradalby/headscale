@@ -11,6 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -376,6 +377,16 @@ func TestImportTailnetRefused(t *testing.T) {
 			},
 			holder: []holder{{user: true}},
 		},
+		{
+			name: "user provider identifier is another user's text",
+			change: func(in *Import, _ types.NodeView) {
+				in.Users[0].ProviderIdentifier = "bob@example.com"
+			},
+			want: []ImportRefusal{
+				{Path: "users[0].providerId", Reason: ImportUserProviderIDTaken},
+			},
+			holder: []holder{{user: true}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -461,6 +472,49 @@ func TestImportTailnetRefused(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A user imported with a provider identifier is the one a login with that
+// identity finds; sent again, the import reuses it.
+func TestImportTailnetProviderIdentifier(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		const identity = "https://idp.example.com/alice"
+
+		in := tailnetImport()
+		in.Nodes = nil
+		in.Users[0].ProviderIdentifier = identity
+		in.Users = append(in.Users, ImportUser{Name: "bob"})
+
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+
+		alice, err := s.GetUserByOIDCIdentifier(identity)
+		require.NoError(t, err)
+		require.Equal(t, res.Users[0].ID, types.UserID(alice.ID))
+		require.Equal(t, util.RegisterMethodOIDC, alice.Provider)
+
+		bob, err := s.GetUserByID(res.Users[1].ID)
+		require.NoError(t, err)
+		require.False(t, bob.FromIdentityProvider())
+
+		res, _, err = s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.Equal(
+			t,
+			[]ImportedUser{{ID: types.UserID(alice.ID)}, {ID: types.UserID(bob.ID)}},
+			res.Users,
+		)
+
+		// Another user with the identity is refused.
+		in.Users = []ImportUser{{Name: "carol", ProviderIdentifier: identity}}
+		_, _, err = s.ImportTailnet(t.Context(), in, false)
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Equal(t, ImportUserProviderIDTaken, refused.Refusals[0].Reason)
+		require.Equal(t, alice.ID, refused.Refusals[0].User.ID())
+	})
 }
 
 func TestImportTailnetDryRun(t *testing.T) {
