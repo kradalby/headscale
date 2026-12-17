@@ -3667,22 +3667,27 @@ func TestNodeCanApproveRoute(t *testing.T) {
 		{ID: 3, Name: "user3"},
 	}
 
+	// Approved devices: the compile holds approved devices only.
 	nodes := types.Nodes{
 		{
-			IPv4: ap("100.64.0.1"),
-			User: &users[0],
+			IPv4:     ap("100.64.0.1"),
+			User:     &users[0],
+			Approved: true,
 		},
 		{
-			IPv4: ap("100.64.0.2"),
-			User: &users[1],
+			IPv4:     ap("100.64.0.2"),
+			User:     &users[1],
+			Approved: true,
 		},
 		{
-			IPv4: ap("100.64.0.3"),
-			User: &users[2],
+			IPv4:     ap("100.64.0.3"),
+			User:     &users[2],
+			Approved: true,
 		},
 		{
-			IPv4: ap("100.64.0.4"),
-			Tags: []string{"tag:router"},
+			IPv4:     ap("100.64.0.4"),
+			Tags:     []string{"tag:router"},
+			Approved: true,
 		},
 	}
 
@@ -3783,6 +3788,62 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			want:  true,
 		},
 		{
+			name: "tag-exit-node-approval-ipv6",
+			policy: &Policy{
+				TagOwners: TagOwners{
+					Tag("tag:router"): Owners{new(Username("user1@"))},
+				},
+				AutoApprovers: AutoApproverPolicy{
+					ExitNode: AutoApprovers{new(Tag("tag:router"))},
+				},
+			},
+			node:  nodes[3],
+			route: tsaddr.AllIPv6(),
+			want:  true,
+		},
+		{
+			// A /0 route approver approves every route but an exit route.
+			name: "exit-route-not-approved-by-route-approver",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("0.0.0.0/0"): {new(Username("user1@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: tsaddr.AllIPv4(),
+			want:  false,
+		},
+		{
+			// No exact entry: the route is approved by a prefix holding it.
+			name: "contained-route-approval",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/16"): {new(Username("user1@"))},
+						mp("10.0.1.0/24"): {new(Username("user2@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: mp("10.0.1.0/24"),
+			want:  true,
+		},
+		{
+			name: "contained-route-no-approval",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/16"): {new(Username("user2@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: mp("10.0.1.0/24"),
+			want:  false,
+		},
+		{
 			name: "no-approval",
 			policy: &Policy{
 				AutoApprovers: AutoApproverPolicy{
@@ -3805,11 +3866,12 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			// A waiting device is outside the compile, yet the
 			// auto-approvers meet what it announces (Tailscale KB 1337).
 			for _, approved := range []bool{true, false} {
-				n := tt.node.Clone()
-				n.Approved = approved
+				n := tt.node
 
 				compiled := nodes
 				if !approved {
+					n = tt.node.Clone()
+					n.Approved = false
 					compiled = slices.DeleteFunc(
 						slices.Clone(nodes),
 						func(o *types.Node) bool { return o == tt.node },
