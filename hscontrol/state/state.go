@@ -3992,13 +3992,17 @@ func (s *State) findExistingNodeForPAK(
 	}
 
 	if pak.User != nil {
+		// Under its own node key the machine's tagged node is that node
+		// restarting, whatever key it sends (#3312), even beside a node of the
+		// key's user; pakReregister lets that key only wake it.
+		if hasTagged && tagged.NodeKey() == nodeKey {
+			return tagged, true, nil
+		}
+
 		node, ok := all[types.UserID(pak.User.ID)]
 		if !ok {
-			// The machine's tagged node, when the key speaks for it. Any other
-			// key under its own node key is the device restarting (#3312);
-			// pakReregister lets that key only wake it.
-			node, ok = tagged, hasTagged &&
-				canReuseTaggedNodeWithKey(tagged, pak, nodeKey)
+			// The machine's tagged node, when the key speaks for it.
+			node, ok = tagged, hasTagged && pak.CanReauthenticate(tagged)
 		}
 
 		return node, ok, nil
@@ -5006,14 +5010,6 @@ func setHostname(node *types.Node, hostname string) {
 	if autoDerived {
 		node.GivenName = dnsname.SanitizeHostname(hostname)
 	}
-}
-
-func canReuseTaggedNodeWithKey(
-	node types.NodeView,
-	pak *types.PreAuthKey,
-	nodeKey key.NodePublic,
-) bool {
-	return node.IsTagged() && (pak.CanReauthenticate(node) || node.NodeKey() == nodeKey)
 }
 
 func canClaimTaggedNode(node types.NodeView, userID types.UserID) bool {
