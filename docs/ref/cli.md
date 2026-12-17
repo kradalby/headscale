@@ -59,6 +59,8 @@ headscale
 │   ├── get <user>                  Show one user
 │   ├── create <name>               Create a local user
 │   ├── set <user>                  Change a local user
+│   ├── bind <user> <provider-id>   Bind a user to an identity of the identity provider
+│   ├── unbind <user>               Make a user from OIDC a local user
 │   └── delete <user>               Delete a user with its keys (alias: rm)
 ├── auth                            Authentication of nodes to headscale
 │   ├── register <auth-id> <user>   Register a node that waits to join
@@ -1104,6 +1106,74 @@ headscale users set alice --picture-url ""
 | `--picture-url`  |       | string |         | New profile picture URL; "" clears it |
 | `--output`       | `-o`  | string |         | Output format: json (the API object)  |
 | `--config`       | `-c`  | string |         | Config file                           |
+
+### headscale users bind
+
+Set the provider identifier of a user, so that the next OIDC login with that issuer and subject lands on this user. The user keeps its ID, its nodes and its keys; from that login on the identity provider owns its username, email and picture, and users set refuses it.
+
+Use it for a user that was created before OIDC was turned on, or after a change of identity provider. Whoever logs in with the identity becomes the user, so no OAuth access token may do this; an API key can.
+
+An identifier another user holds is refused: delete or unbind that user first. The server stores the identifier as a login would, which can escape characters of the subject.
+
+Binding a user that is bound already locks its current identity out of it, so the command asks first; `--force` does not ask.
+
+With `-o` json the command prints the user after the change.
+
+#### Usage { #headscale-users-bind-usage }
+
+```text
+headscale users bind <user> <provider-id> [flags]
+```
+
+`<user>` is an ID, an email, a username or a provider identifier.
+
+`<provider-id>` is the issuer, a slash and the subject, as the provider-id column of a user that logged in shows it.
+
+#### Examples { #headscale-users-bind-examples }
+
+```shell
+headscale users bind alice https://idp.example.com/8f3c1d
+headscale users bind 3 https://accounts.google.com/1234567890
+```
+
+#### Flags { #headscale-users-bind-flags }
+
+| Flag       | Short | Value  | Default | Description                          |
+| ---------- | ----- | ------ | ------- | ------------------------------------ |
+| `--output` | `-o`  | string |         | Output format: json (the API object) |
+| `--config` | `-c`  | string |         | Config file                          |
+| `--force`  |       |        |         | Do not ask                           |
+
+### headscale users unbind
+
+Clear the provider identifier of a user. The user is a local user from then on and keeps its ID, its nodes and its keys; users set can change it. A login with its old identity no longer finds it and creates a new user. The command asks first; `--force` does not ask.
+
+A user whose username another local user has is refused.
+
+With `-o` json the command prints the user after the change.
+
+#### Usage { #headscale-users-unbind-usage }
+
+```text
+headscale users unbind <user> [flags]
+```
+
+`<user>` is an ID, an email, a username or a provider identifier.
+
+#### Examples { #headscale-users-unbind-examples }
+
+```shell
+headscale users unbind carol@example.com
+headscale users unbind 5 --force
+```
+
+#### Flags { #headscale-users-unbind-flags }
+
+| Flag       | Short | Value  | Default | Description                          |
+| ---------- | ----- | ------ | ------- | ------------------------------------ |
+| `--output` | `-o`  | string |         | Output format: json (the API object) |
+| `--config` | `-c`  | string |         | Config file                          |
+| `--force`  |       |        |         | Do not ask                           |
 
 ### headscale users delete
 
