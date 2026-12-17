@@ -34,10 +34,12 @@ type pagingWorld struct {
 
 type pagingUser struct{ name, email string }
 
-// pagingOwned is a node or an auth key: one user, or tags (user 0).
+// pagingOwned is a node or an auth key: one user, or tags (user 0). A node
+// may be waiting for device approval.
 type pagingOwned struct {
-	user uint64
-	tags []string
+	user    uint64
+	tags    []string
+	waiting bool
 }
 
 func (o pagingOwned) has(tag string) bool { return slices.Contains(o.tags, tag) }
@@ -120,10 +122,14 @@ func filterID(f url.Values, name string) uint64 {
 	return id
 }
 
-// ownedBy is the documented user and tag filter of nodes and auth keys: a
-// tagged row never matches a user, and both filters must match.
+// ownedBy is the documented user, tag and approval filter of nodes and auth
+// keys: a tagged row never matches a user, and every filter must match.
 func ownedBy(f url.Values) func(pagingOwned) bool {
 	return func(o pagingOwned) bool {
+		if f.Has("approved") && f.Get("approved") != strconv.FormatBool(!o.waiting) {
+			return false
+		}
+
 		if f.Has("user") && (o.user == 0 || o.user != filterID(f, "user")) {
 			return false
 		}
@@ -140,8 +146,9 @@ var pagedLists = []pagedList{
 		member: "nodes",
 		key:    "id",
 		filters: map[string]func(*pagingWorld) []string{
-			"user": userIDs,
-			"tag":  allTags,
+			"user":     userIDs,
+			"tag":      allTags,
+			"approved": func(*pagingWorld) []string { return []string{"true", "false"} },
 		},
 		rows: func(w *pagingWorld, f url.Values) []string {
 			return ids(w.nodes, ownedBy(f))
@@ -391,7 +398,7 @@ var pagingWrites = []pagingWrite{
 			n := c.b.State.CreateRegisteredNodeForTest(u, "node"+strconv.Itoa(c.n))
 			n.CreatedByUserID = new(u.ID)
 			c.b.State.PutNodeInStoreForTest(*n)
-			c.w.nodes[uint64(n.ID)] = pagingOwned{user: id}
+			c.w.nodes[uint64(n.ID)] = pagingOwned{user: id, waiting: !n.Approved}
 			// The node joined with a key of its owner.
 			c.w.authKeys[*n.AuthKeyID] = pagingOwned{user: id}
 		},
@@ -408,7 +415,26 @@ var pagingWrites = []pagingWrite{
 
 			_, err := c.b.State.SetNodeTags(types.NodeID(id), tags)
 			if err == nil {
-				c.w.nodes[id] = pagingOwned{tags: tags}
+				c.w.nodes[id] = pagingOwned{tags: tags, waiting: c.w.nodes[id].waiting}
+			}
+		},
+	},
+	{
+		name: "set approval",
+		write: func(rt *rapid.T, c *pagingCase) {
+			id, ok := drawKey(rt, c.w.nodes, "node")
+			if !ok {
+				return
+			}
+
+			approved := rapid.Bool().Draw(rt, "approved")
+
+			// Each node here is its own device, so the decision is its alone.
+			_, err := c.b.State.SetNodeApproval(types.NodeID(id), "", approved)
+			if err == nil {
+				o := c.w.nodes[id]
+				o.waiting = !approved
+				c.w.nodes[id] = o
 			}
 		},
 	},
@@ -648,7 +674,7 @@ func (c *pagingCase) removeTag(rt *rapid.T, tag string) {
 
 		_, err := c.b.State.SetNodeTags(types.NodeID(id), rest)
 		if err == nil {
-			c.w.nodes[id] = pagingOwned{tags: rest}
+			c.w.nodes[id] = pagingOwned{tags: rest, waiting: o.waiting}
 		}
 	}
 
