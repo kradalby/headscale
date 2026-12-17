@@ -306,7 +306,8 @@ func importUsers(
 				User:   taken.Holder.View(),
 			})
 		case ok && errors.Is(taken, hsdb.ErrUserNameTaken) &&
-			taken.Holder.Name == u.Name && taken.Holder.ID != 0:
+			taken.Holder.Name == u.Name && taken.Holder.ID != 0 &&
+			reusable(known, taken.Holder, u):
 			reused[i] = &taken.Holder
 		case ok && errors.Is(taken, hsdb.ErrUserNameTaken):
 			refusals = append(refusals, ImportRefusal{
@@ -324,6 +325,28 @@ func importUsers(
 	}
 
 	return reused, refusals
+}
+
+// reusable reports whether holder, the user of u's name, is the user u
+// means: no other user has the name, and holder's email and provider
+// identifier are u's where both are set. Else the import could put u's
+// nodes under another person; it is refused as a taken name.
+func reusable(known []types.User, holder types.User, u ImportUser) bool {
+	same := 0
+
+	for _, k := range known {
+		if strings.EqualFold(k.Name, u.Name) {
+			same++
+		}
+	}
+
+	differ := func(have, want string) bool {
+		return have != "" && want != "" && !strings.EqualFold(have, want)
+	}
+
+	return same == 1 &&
+		!differ(holder.Email, u.Email) &&
+		!differ(holder.ProviderIdentifier.String, u.ProviderIdentifier)
 }
 
 func importedUser(u *types.User) ImportedUser {

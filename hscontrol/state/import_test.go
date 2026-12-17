@@ -378,6 +378,29 @@ func TestImportTailnetRefused(t *testing.T) {
 			holder: []holder{{user: true}},
 		},
 		{
+			name: "user of a held name with another email",
+			change: func(in *Import, _ types.NodeView) {
+				in.Users[0].Name = "bob"
+				in.Users[0].Email = "other@example.com"
+				in.Nodes[0].User = "bob"
+			},
+			want:   []ImportRefusal{{Path: "users[0].name", Reason: ImportUserNameTaken}},
+			holder: []holder{{user: true}},
+		},
+		{
+			name: "two users of the import with one email",
+			change: func(in *Import, _ types.NodeView) {
+				in.Users = append(
+					in.Users,
+					ImportUser{Name: "carol", Email: "ALICE@example.com"},
+				)
+			},
+			want: []ImportRefusal{
+				{Path: "users[1].email", Reason: ImportUserEmailTaken},
+			},
+			holder: []holder{{user: true}},
+		},
+		{
 			name: "user provider identifier is another user's text",
 			change: func(in *Import, _ types.NodeView) {
 				in.Users[0].ProviderIdentifier = "bob@example.com"

@@ -80,7 +80,8 @@ func CheckLocalUserTexts(tx *gorm.DB, id types.UserID, name, email string) error
 }
 
 // CheckUserTexts is [CheckLocalUserTexts] against users, for a caller that
-// checks several users against one read.
+// checks several users against one read. An id of 0 excludes nobody: users
+// yet to be written all have it.
 func CheckUserTexts(users []types.User, id types.UserID, name, email string) error {
 	if name == "" && email == "" {
 		return nil
@@ -95,7 +96,7 @@ func CheckUserTexts(users []types.User, id types.UserID, name, email string) err
 		}
 
 		for _, u := range users {
-			if types.UserID(u.ID) == id {
+			if id != 0 && types.UserID(u.ID) == id {
 				continue
 			}
 
@@ -127,14 +128,15 @@ func CheckProviderIdentifier(tx *gorm.DB, id types.UserID, identifier string) er
 }
 
 // CheckUserProviderIdentifier is [CheckProviderIdentifier] against users,
-// for a caller that checks several users against one read.
+// for a caller that checks several users against one read. An id of 0
+// excludes nobody, as in [CheckUserTexts].
 func CheckUserProviderIdentifier(
 	users []types.User,
 	id types.UserID,
 	identifier string,
 ) error {
 	for _, u := range users {
-		if types.UserID(u.ID) == id {
+		if id != 0 && types.UserID(u.ID) == id {
 			continue
 		}
 
