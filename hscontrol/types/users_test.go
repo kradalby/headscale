@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unicode"
@@ -832,6 +834,52 @@ func TestRapidUsernameDigits(t *testing.T) {
 
 		if err != nil {
 			rt.Fatal("digits after a letter are refused")
+		}
+	})
+}
+
+// TestRapidUsernameFollowsDocs: a name of any characters is accepted exactly
+// when docs/ref/oidc.md allows it: two characters at least, only letters,
+// digits, '-', '.', '_' and up to a single '@', and a letter or a digit 0-9
+// first.
+func TestRapidUsernameFollowsDocs(t *testing.T) {
+	// Each class the docs name is drawn alike, '@' too, so a name holds
+	// several of one class as often as one; half the names keep to them.
+	allowedChar := rapid.OneOf(
+		letter(),
+		rapid.RuneFrom([]rune("0٠"), unicode.Nd),
+		rapid.SampledFrom([]rune("-._")),
+		rapid.Just('@'),
+	)
+	anyChar := rapid.OneOf(allowedChar, rapid.SampledFrom([]rune(" +/\\!#")))
+
+	allowed := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) ||
+			strings.ContainsRune("-._@", r)
+	}
+
+	// A check judges several names: each is cheap, and a rule's edge needs
+	// many draws to meet.
+	rapid.Check(t, func(rt *rapid.T) {
+		for range 10 {
+			char := anyChar
+			if rapid.Bool().Draw(rt, "allowed characters only") {
+				char = allowedChar
+			}
+
+			n := rapid.IntRange(0, 8).Draw(rt, "length")
+			rs := rapid.SliceOfN(char, n, n).Draw(rt, "name")
+			name := string(rs)
+
+			want := len(rs) >= 2 &&
+				(unicode.IsLetter(rs[0]) || rs[0] >= '0' && rs[0] <= '9') &&
+				!slices.ContainsFunc(rs, func(r rune) bool { return !allowed(r) }) &&
+				strings.Count(name, "@") <= 1
+
+			err := ValidateUsername(name)
+			if want != (err == nil) {
+				rt.Fatalf("name %q: %v, want accepted=%v", name, err, want)
+			}
 		}
 	})
 }
