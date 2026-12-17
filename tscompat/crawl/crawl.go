@@ -3,6 +3,7 @@ package crawl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 
 	"github.com/juanfont/headscale/tscompat"
@@ -25,12 +26,12 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 	snap := &tscompat.Snapshot{}
 	t := "/tailnet/" + c.tailnet
 
-	err = c.read(ctx, t+"/devices?fields=all", "devices", &snap.Devices)
+	err = list(ctx, c, t+"/devices?fields=all", "devices", &snap.Devices)
 	if err != nil {
 		return nil, err
 	}
 
-	err = c.read(ctx, t+"/users?type=all", "users", &snap.Users)
+	err = list(ctx, c, t+"/users?type=all", "users", &snap.Users)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +43,8 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 
 	snap.Policy = string(policy)
 
+	// The first refusal stands for every device: a server that does not
+	// serve attributes, or limits the rate, refuses the rest too.
 	for i := range snap.Devices {
 		d := &snap.Devices[i]
 
@@ -50,9 +53,21 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			id = d.NodeID
 		}
 
-		attrs := "/device/" + url.PathEscape(id) + "/attributes"
+		err = c.read(
+			ctx,
+			"/device/"+url.PathEscape(id)+"/attributes",
+			"attributes",
+			&d.PostureAttributes,
+		)
+		if status, ok := errors.AsType[*StatusError](err); ok {
+			c.unread = append(
+				c.unread,
+				tscompat.Unread{Path: "/device/{id}/attributes", Status: status.Code},
+			)
 
-		err = c.optional(ctx, attrs, "attributes", &d.PostureAttributes)
+			break
+		}
+
 		if err != nil {
 			return nil, err
 		}
