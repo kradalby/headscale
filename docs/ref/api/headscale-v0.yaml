@@ -882,6 +882,7 @@ components:
             - tagNotInPolicy
             - userNameTaken
             - userEmailTaken
+            - userProviderIdTaken
           type: string
       required:
         - location
@@ -939,6 +940,10 @@ components:
           type: string
         profilePicUrl:
           description: An absolute http or https URL; "" for none.
+          maxLength: 2048
+          type: string
+        providerId:
+          description: "The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused keeps what it has."
           maxLength: 2048
           type: string
       required:
