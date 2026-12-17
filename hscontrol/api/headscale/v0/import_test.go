@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -586,7 +587,8 @@ func TestImportTailnetUnsettled(t *testing.T) {
 }
 
 // An announcedRoutes left out judges a node as announcing its approved
-// routes; an empty one as announcing none.
+// routes; an empty one as announcing none; a given one as it reads, where an
+// approval of one exit prefix approves both.
 func TestImportBodyAnnouncedRoutes(t *testing.T) {
 	b := ImportBody{Nodes: []ImportNodeBody{
 		{
@@ -605,5 +607,10 @@ func TestImportBodyAnnouncedRoutes(t *testing.T) {
 	require.Nil(t, imp.Nodes[0].AnnouncedRoutes)
 	require.NotNil(t, imp.Nodes[1].AnnouncedRoutes)
 	require.Empty(t, imp.Nodes[1].AnnouncedRoutes)
-	require.Len(t, imp.Nodes[2].AnnouncedRoutes, 2, "an exit route is both")
+	require.Equal(
+		t,
+		[]netip.Prefix{netip.MustParsePrefix("::/0")},
+		imp.Nodes[2].AnnouncedRoutes,
+		"an announced exit route is its family alone",
+	)
 }
