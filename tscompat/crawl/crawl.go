@@ -54,8 +54,12 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 
 	snap.Policy = string(policy)
 
-	// A device gone since the list is its own 404; any other refusal, such
-	// as a rate limit, stands for every device.
+	// A device gone since the list is left out, so the import does not bring
+	// back what the tailnet deleted. A 404 of the attributes alone does not
+	// say so: a source answers it for a key that may not read them. Any
+	// other refusal, such as a rate limit, stands for every device.
+	gone := map[int]bool{}
+
 	for i := range snap.Devices {
 		d := &snap.Devices[i]
 
@@ -75,6 +79,17 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 				Path:   "/device/{id}/attributes",
 				Status: status.Code,
 			}
+			if status.Code == http.StatusNotFound {
+				gone[i], err = c.gone(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+			}
+
+			if gone[i] {
+				unread.Path = "/device/{id}"
+			}
+
 			if !slices.Contains(c.unread, unread) {
 				c.unread = append(c.unread, unread)
 			}
@@ -90,6 +105,15 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			return nil, err
 		}
 	}
+
+	kept := snap.Devices[:0]
+	for i, d := range snap.Devices {
+		if !gone[i] {
+			kept = append(kept, d)
+		}
+	}
+
+	snap.Devices = kept
 
 	dns := &snap.DNS
 
@@ -137,4 +161,14 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 	snap.Unread = c.unread
 
 	return snap, nil
+}
+
+// gone reports whether the source no longer has the device.
+func (c *client) gone(ctx context.Context, id string) (bool, error) {
+	_, err := c.raw(ctx, "/device/"+url.PathEscape(id), "application/json")
+	if status, ok := errors.AsType[*StatusError](err); ok {
+		return status.Code == http.StatusNotFound, nil
+	}
+
+	return false, err
 }

@@ -129,6 +129,7 @@ func TestTailnetUnread(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     map[string]int
+		body       map[string]string
 		wantUnread []tscompat.Unread
 		check      func(t *testing.T, snap *tscompat.Snapshot)
 	}{
@@ -170,17 +171,36 @@ func TestTailnetUnread(t *testing.T) {
 			},
 		},
 		{
-			name: "a device gone since the list stops only its own",
+			name: "a device gone since the list is left out",
+			status: map[string]int{
+				"/device/1002":            http.StatusNotFound,
+				"/device/1002/attributes": http.StatusNotFound,
+			},
+			wantUnread: []tscompat.Unread{
+				{Path: "/device/{id}", Status: http.StatusNotFound},
+				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
+			},
+			check: func(t *testing.T, snap *tscompat.Snapshot) {
+				t.Helper()
+				require.Len(t, snap.Devices, 2)
+				require.NotEqual(t, "1002", snap.Devices[1].ID)
+				require.NotNil(t, snap.Devices[0].PostureAttributes)
+				require.NotNil(t, snap.Devices[1].PostureAttributes)
+			},
+		},
+		{
+			name: "attributes the key may not read keep the device",
 			status: map[string]int{
 				"/device/1002/attributes": http.StatusNotFound,
 			},
+			body: map[string]string{"/device/1002": "{}"},
 			wantUnread: []tscompat.Unread{
 				{Path: "/device/{id}/attributes", Status: http.StatusNotFound},
 				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
 			},
 			check: func(t *testing.T, snap *tscompat.Snapshot) {
 				t.Helper()
-				require.NotNil(t, snap.Devices[0].PostureAttributes)
+				require.Len(t, snap.Devices, 3)
 				require.Nil(t, snap.Devices[1].PostureAttributes)
 				require.NotNil(t, snap.Devices[2].PostureAttributes)
 			},
@@ -214,7 +234,7 @@ func TestTailnetUnread(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			snap, err := crawlFake(t, fakeAPI{status: tt.status})
+			snap, err := crawlFake(t, fakeAPI{status: tt.status, body: tt.body})
 			require.NoError(t, err)
 
 			if tt.wantUnread != nil {
