@@ -852,3 +852,22 @@ func TestContinueNodeIDsPostgres(t *testing.T) {
 	keep(500, true)
 	require.Equal(t, types.NodeID(1001), db.CreateNodeForTest(user, "after").ID)
 }
+
+// TestContinueNodeIDsPostgresUnownedSequence: a database migrated by hand,
+// whose sequence nodes.id does not own, gets a sentence, not a syntax error.
+func TestContinueNodeIDsPostgresUnownedSequence(t *testing.T) {
+	db := newPostgresTestDB(t)
+
+	var seq string
+	require.NoError(
+		t,
+		db.DB.Raw("SELECT pg_get_serial_sequence('nodes', 'id')").Scan(&seq).Error,
+	)
+	require.NoError(
+		t,
+		db.DB.Exec("ALTER SEQUENCE "+seq+" OWNED BY NONE").Error,
+	)
+
+	err := db.DB.Transaction(ContinueNodeIDs)
+	require.ErrorContains(t, err, "nodes.id has no sequence of its own")
+}
