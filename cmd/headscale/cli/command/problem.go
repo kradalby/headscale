@@ -710,6 +710,8 @@ func tokenRule(rule string, node bool) string {
 		return "An OAuth access token cannot register a node to a user; an API key can."
 	case "token_cannot_approve_ssh_check":
 		return "An OAuth access token cannot approve an SSH check; an API key can, and a token may reject one."
+	case "token_cannot_import":
+		return "An OAuth access token cannot import a tailnet: an import registers nodes to users. Use an API key."
 	case "token_cannot_create_key_for_user":
 		return "An OAuth access token makes only tagged keys; an API key may make a key for a user."
 	}
