@@ -1006,6 +1006,16 @@ func (p *PreparedPolicy) TagExists(tag string) bool {
 	return exists
 }
 
+// UnknownUsers is every user token of p that none of users matches, sorted,
+// as the boot warning of [NewPolicyManager] reports once p is in force.
+func (p *PreparedPolicy) UnknownUsers(users types.Users) []string {
+	if p == nil {
+		return nil
+	}
+
+	return unknownUsers(p.pol, users)
+}
+
 // PolicyInForce is the policy in force, for [PolicyManager.RestorePolicy];
 // nil inside is no policy.
 func (pm *PolicyManager) PolicyInForce() *PreparedPolicy {

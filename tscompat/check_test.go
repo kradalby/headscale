@@ -72,3 +72,22 @@ func TestUnknownKeys(t *testing.T) {
 	require.Equal(t, Lost, fs[1].Import)
 	require.Equal(t, []Use{{Where: "settings: futureSetting", What: "true"}}, fs[1].Uses)
 }
+
+// A policy that names a user the tailnet does not have is taken, and
+// reported: its rules match nobody through that name.
+func TestPolicyCheckReportsUnknownUsers(t *testing.T) {
+	s := &Snapshot{
+		Users: []User{{LoginName: "alice@example.com"}},
+		Policy: `{"grants":[{"src":["alice@example.com","bob@example.com"],` +
+			`"dst":["*"],"ip":["*"]}]}`,
+	}
+
+	got := policyCheck(s)
+	if len(got) != 1 || got[0].ID != "policy.user-unknown" || got[0].Import == Blocks {
+		t.Fatalf("findings: %+v", got)
+	}
+
+	if len(got[0].Uses) != 1 || got[0].Uses[0].What != "bob@example.com" {
+		t.Fatalf("uses: %+v", got[0].Uses)
+	}
+}

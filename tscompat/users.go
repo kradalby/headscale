@@ -16,11 +16,10 @@ var users = []Feature{
 		Headscale: "users",
 		Status:    Partial,
 		Import:    Carried,
-		Note: "Users come over by name and email. Log their devices in with auth keys: " +
-			"an OIDC login finds its user by issuer and subject, which Tailscale does not " +
-			"give, so it makes a second user with the same email, and the policy, which " +
-			"then finds two users for that email, matches neither. Delete that second " +
-			"user (`headscale users delete`) to repair it.",
+		Note: "Users come over by name and email. An OIDC login finds its user by issuer " +
+			"and subject, which Tailscale does not give: bind each user first " +
+			"(`headscale users bind`, or the OIDC option that binds by email), or the login " +
+			"makes a second user with the same email and the policy matches neither.",
 		Uses: listed("users", func(s *Snapshot) int { return len(s.Users) }),
 	},
 	{

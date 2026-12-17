@@ -596,7 +596,8 @@ func refusalReason(r clientv0.ImportRefusalReason) string {
 	case clientv0.ImportRefusalReasonTagNotInPolicy:
 		return "is not in tagOwners of the policy"
 	case clientv0.ImportRefusalReasonUserNameTaken,
-		clientv0.ImportRefusalReasonUserEmailTaken:
+		clientv0.ImportRefusalReasonUserEmailTaken,
+		clientv0.ImportRefusalReasonUserProviderIdTaken:
 		return "is held by another user"
 	}
 
