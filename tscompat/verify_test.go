@@ -89,6 +89,7 @@ func TestVerifyNasty(t *testing.T) {
 		"policy.src-posture",
 		"policy.ssh.recorder",
 		"policy.unknown",
+		"user.status",
 	}
 	if diff := cmp.Diff(want, ids(r, Blocks)); diff != "" {
 		t.Errorf("blocking findings (-want +got):\n%s", diff)
@@ -109,7 +110,6 @@ func TestVerifyNasty(t *testing.T) {
 		"settings.usersApprovalOn",
 		"user.roles",
 		"user.shared",
-		"user.status",
 	}
 	if diff := cmp.Diff(lost, ids(r, Lost)); diff != "" {
 		t.Errorf("lost findings (-want +got):\n%s", diff)

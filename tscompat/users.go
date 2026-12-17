@@ -79,8 +79,9 @@ var users = []Feature{
 		Name:      "Suspended or unapproved users",
 		Tailscale: "user status suspended, needs-approval, over-billing-limit",
 		Status:    Unsupported,
-		Import:    Lost,
-		Note:      "Headscale has no user status: the user comes over active, or remove it first.",
+		Import:    Blocks,
+		Note: "Headscale has no user status: the user and its approved devices would come " +
+			"over active. Reinstate or remove the user in the tailnet first.",
 		Uses: user(func(u User) bool {
 			return !slices.Contains([]string{"", "active", "idle"}, u.Status)
 		}),
