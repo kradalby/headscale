@@ -1938,7 +1938,7 @@ headscale tailscale verify --tailnet example.com -o json
 
 ### headscale tailscale import
 
-Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node.
+Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the ID, the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node, even one that switches without a restart.
 
 What is not carried over, by-hand or lost, is printed as warnings on stderr. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
 
