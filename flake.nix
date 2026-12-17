@@ -171,6 +171,11 @@
             # The reference page and the man page, compared with the tree.
             ./docs/ref/cli.md
             ./docs/ref/headscale.1
+            # The matrix page, compared with the matrix; snapshots and the
+            # fake Tailscale API of the crawl.
+            ./docs/ref/tailscale-compat.md
+            ./tscompat/testdata
+            ./tscompat/crawl/testdata
             # The heading MigrationGuide links to (TestMigrationGuideAnchor).
             ./CHANGELOG.md
           ];
