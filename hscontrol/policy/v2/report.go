@@ -397,6 +397,9 @@ func readPolicyText(b []byte) *policyText {
 		return pt
 	}
 
+	// Named as the decoder reads them, at their places in the text.
+	renameLegacyMembers(&ast)
+
 	pt.ast = ast
 
 	// The decoder is asked once for each name of each type.
@@ -724,6 +727,7 @@ func duplicatePlaced(b []byte, err error, ptr jsontext.Pointer, off int64) error
 	}
 
 	stripMetadataMembers(&decoded)
+	renameLegacyMembers(&decoded)
 	decoded.Standardize()
 
 	inDecoded, ok := objectAt(&decoded, ptr.Parent())
