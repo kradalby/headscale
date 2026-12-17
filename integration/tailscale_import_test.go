@@ -80,7 +80,7 @@ func TestTailscaleImport(t *testing.T) {
 	before := map[string]string{}
 	idsA := map[string]string{}
 
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		for _, c := range clients {
 			ips, err := addrs(c)
 			assert.NoError(ct, err)
@@ -94,20 +94,29 @@ func TestTailscaleImport(t *testing.T) {
 		for _, n := range nodesA {
 			idsA[n.Name] = n.Id
 		}
+
+		assert.Len(ct, before, len(clients))
+		assert.Len(ct, idsA, len(clients))
 	}, readTimeout, integrationutil.FastPoll, "reading the tailnet of A")
 
-	b, err := hsic.New(
-		scenario.Pool(),
-		scenario.Networks(),
-		hsic.WithTestName("tsimport-b"),
-		hsic.WithoutTLS(),
-		database,
-	)
+	optsB := []hsic.Option{hsic.WithTestName("tsimport-b"), hsic.WithoutTLS(), database}
+	// B is built by hand, so it does not get the PostgreSQL of the scenario.
+	if usePostgresForTest {
+		optsB = append(optsB, hsic.WithPostgres())
+	}
+
+	b, err := hsic.New(scenario.Pool(), scenario.Networks(), optsB...)
 	require.NoError(t, err)
 
 	defer func() { _, _, _ = b.Shutdown() }()
 
 	require.NoError(t, b.WaitForRunning())
+
+	if usePostgresForTest {
+		dbType, err := b.Execute([]string{"printenv", "HEADSCALE_DATABASE_TYPE"})
+		require.NoError(t, err)
+		require.Equal(t, "postgres", strings.TrimSpace(dbType))
+	}
 
 	apiKey, err := a.Execute(
 		[]string{"headscale", "api", "keys", "create", "--expiry", "1h"},
@@ -117,7 +126,7 @@ func TestTailscaleImport(t *testing.T) {
 	key, url := strings.TrimSpace(apiKey), a.GetEndpoint()
 
 	// The key goes in the environment, never on the command line.
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		out, err := b.Execute([]string{
 			"sh",
 			"-c",
@@ -145,7 +154,7 @@ func TestTailscaleImport(t *testing.T) {
 	})
 	require.NoError(t, err, out)
 
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		users, err := b.ListUsers()
 		assert.NoError(ct, err)
 		assert.Empty(ct, users, "a dry run writes nothing")
@@ -169,7 +178,7 @@ func TestTailscaleImport(t *testing.T) {
 
 	ids := map[string]uint64{}
 
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		var policyB clientv0.Policy
 		assert.NoError(ct, executeAndUnmarshal(
 			b,
@@ -186,6 +195,10 @@ func TestTailscaleImport(t *testing.T) {
 			assert.NoError(ct, err)
 
 			ids[u.Name] = id
+		}
+
+		for _, user := range spec.Users {
+			assert.Contains(ct, ids, user+"@test.no")
 		}
 	}, readTimeout, integrationutil.FastPoll, "policy and users of B")
 
@@ -206,7 +219,7 @@ func TestTailscaleImport(t *testing.T) {
 			require.NoError(t, c.WaitForRunning(timeout))
 			requireNoPanic(t, c)
 
-			assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
 				ips, err := addrs(c)
 				assert.NoError(ct, err)
 				assert.Equal(
@@ -220,7 +233,7 @@ func TestTailscaleImport(t *testing.T) {
 		}
 	}
 
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		nodes, err := b.ListNodes()
 		assert.NoError(ct, err)
 		assert.Len(ct, nodes, len(clients), "each client landed on its imported node")
@@ -246,7 +259,7 @@ func renumber(t *testing.T, hs ControlServer, c TailscaleClient) {
 
 	var id, uid uint64
 
-	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		nodes, err := hs.ListNodes()
 		assert.NoError(ct, err)
 
