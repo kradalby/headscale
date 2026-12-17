@@ -135,11 +135,11 @@ var policySelectors = []Feature{
 	{
 		ID:        "policy.selector.host-prefix",
 		Name:      "Hosts written as host:name",
-		Tailscale: "host:",
+		Tailscale: "host: in ipsets",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note: "Drop the host: prefix and write the bare host name. " +
-			"Unverified that Tailscale takes the prefix.",
+		Note: "Tailscale documents host:name inside ipsets only, which Headscale lacks: " +
+			"write the address of the host there. Anywhere else, write the bare host name.",
 		Uses: policyValue(prefix("host:")),
 		Example: `{"hosts": {"db": "10.0.0.5"},
 			"grants": [{"src": ["host:db"], "dst": ["*"], "ip": ["*"]}]}`,

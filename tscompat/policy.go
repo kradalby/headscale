@@ -76,8 +76,10 @@ var policySections = []Feature{
 		Tailscale: "acls[].srcPosture, grants[].srcPosture, ssh[].srcPosture",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note:      "Remove srcPosture; the rule then applies to every device of its src.",
-		Uses:      policyKey("*", "*", "srcPosture"),
+		Note: "Headscale checks no posture. Removing srcPosture widens access: the rule " +
+			"then allows every device of its src, compliant or not. Remove the whole rule " +
+			"to stay as strict, or remove srcPosture as a decision about security.",
+		Uses: policyKey("*", "*", "srcPosture"),
 		Example: `{"grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"],
 			"srcPosture": ["posture:x"]}]}`,
 		Refusal: policyv2.ErrUnknownField,
@@ -88,10 +90,11 @@ var policySections = []Feature{
 		Tailscale: "postures",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note:      "Remove postures and every srcPosture.",
-		Uses:      policyKey("postures"),
-		Example:   `{"postures": {"posture:x": ["node:os == 'linux'"]}}`,
-		Refusal:   policyv2.ErrUnknownField,
+		Note: "Remove postures; alone it changes nothing. " +
+			"Each srcPosture that names one is a finding of its own.",
+		Uses:    policyKey("postures"),
+		Example: `{"postures": {"posture:x": ["node:os == 'linux'"]}}`,
+		Refusal: policyv2.ErrUnknownField,
 	},
 	{
 		ID:        "policy.ipsets",
@@ -316,14 +319,14 @@ var policySSH = []Feature{
 	{
 		ID:        "policy.ssh.tagged-to-user",
 		Name:      "SSH from tagged devices to user devices",
-		Tailscale: "ssh[] with a tag in src and a user or autogroup:self in dst",
+		Tailscale: "ssh[] with autogroup:tagged in src and a user or autogroup:self in dst",
 		Status:    Unsupported,
 		Import:    Blocks,
-		Note: "Tailscale accepts the rule but gives it no effect; Headscale refuses it. " +
-			"Remove the tags from src. Only the policy check finds it.",
-		Example: `{"tagOwners": {"tag:s": ["alice@example.com"]},
-			"ssh": [{"action": "accept", "src": ["tag:s"], "dst": ["autogroup:self"],
-			"users": ["root"]}]}`,
+		Note: "Tailscale accepts the rule and gives it no effect, and refuses it itself " +
+			"with a tag: in src; Headscale refuses both. Remove the rule: it allowed " +
+			"nothing. Only the policy check finds it.",
+		Example: `{"ssh": [{"action": "accept", "src": ["autogroup:tagged"],
+			"dst": ["autogroup:self"], "users": ["root"]}]}`,
 		Refusal: policyv2.ErrSSHAutogroupSelfRequiresUserSource,
 	},
 }
@@ -382,11 +385,12 @@ var policyNodeAttrs = []Feature{
 		ID:        "policy.nodeAttrs.mullvad",
 		Name:      "Mullvad exit nodes",
 		Tailscale: `nodeAttrs[].attr "mullvad"`,
-		Status:    Silent,
+		Status:    NotApplicable,
 		Import:    Lost,
-		Note:      "The attr loads but Headscale offers no Mullvad exit nodes.",
-		Uses:      policyValue(equal("mullvad"), "nodeAttrs", "*", "attr"),
-		Example:   `{"nodeAttrs": [{"target": ["*"], "attr": ["mullvad"]}]}`,
+		Note: "Mullvad exit nodes are sold by Tailscale's service. " +
+			"The attr loads and does nothing.",
+		Uses:    policyValue(equal("mullvad"), "nodeAttrs", "*", "attr"),
+		Example: `{"nodeAttrs": [{"target": ["*"], "attr": ["mullvad"]}]}`,
 	},
 	{
 		ID:        "policy.nodeAttrs.nextdns",
