@@ -110,7 +110,7 @@ func registerImport(api huma.API, b Backend) {
 		Method:      http.MethodPost,
 		Path:        Prefix + "/import",
 		Summary:     "Create users, a policy and nodes as another control server holds them",
-		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except an internal failure whose detail says it was written. " +
+		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except one answered import_unsettled. " +
 			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
 		MaxBodyBytes: maxImportBody,
@@ -120,6 +120,7 @@ func registerImport(api huma.API, b Backend) {
 		{code: CodeImportRefused},
 		{code: CodePolicyInvalid},
 		{code: CodePolicyReadOnly},
+		{code: CodeImportUnsettled},
 	}, func(ctx context.Context, in *importInput) (*struct{ Body ImportResult }, error) {
 		res, changes, err := b.State.ImportTailnet(ctx, in.Body.toImport(), in.DryRun)
 		b.Change(changes...)
@@ -139,7 +140,7 @@ func registerImport(api huma.API, b Backend) {
 			return nil, b.importRefused(refused)
 		case errors.Is(err, state.ErrImportUnsettled):
 			return nil, newProblem(
-				CodeInternal,
+				CodeImportUnsettled,
 				"The import was written, or may have been, but is not all in force. Restart Headscale to load what the database holds, then list the users and nodes before sending it again.",
 			)
 		case err != nil:
