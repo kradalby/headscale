@@ -782,6 +782,19 @@ type OIDCConfig struct {
 	// provider that does not send `email_verified`.
 	RequireVerifiedEmail bool `koanf:"require_verified_email"`
 
+	// BindLocalUsersByEmail lets the first OIDC login of an identity take
+	// over a local user that has the same email address, with its nodes
+	// and keys, instead of creating a second user with that email. It
+	// happens once per user: the login stores the identity on it. A login
+	// binds only when its `email_verified` claim is true, whatever
+	// `oidc.require_verified_email` says, when exactly one user has the
+	// address, and when that user is bound to no identity. Whoever the
+	// provider says owns a verified address becomes that user, so turn it
+	// on only for a provider that verifies addresses and lets no user pick
+	// one, clear the email of every local user that must stay local, and
+	// turn it off again once the users have logged in.
+	BindLocalUsersByEmail bool `koanf:"bind_local_users_by_email"`
+
 	// UseExpiryFromToken expires an OIDC-registered node with its token,
 	// instead of `node.expiry`. Tokens are often short-lived, forcing
 	// frequent logins.

@@ -332,8 +332,12 @@ var usersUnbind = command.New(command.Spec[usersUnbindIn, clientv0.User]{
 	Short: "Make a user from OIDC a local user",
 	Long: `Clear the provider identifier of a user. The user is a local user from
 then on and keeps its ID, its nodes and its keys; users set can change it.
-A login with its old identity no longer finds it and creates a new user.
-The command asks first; --force does not ask.
+A login with its old identity no longer finds it and creates a new user,
+unless oidc.bind_local_users_by_email is on: then a login with the user's
+verified email, of any identity, takes it again. To keep it local, turn
+the option off until users set has cleared its email: the server refuses
+that edit while the user is bound. The command asks first; --force does
+not ask.
 
 A user whose username another local user has is refused.
 
@@ -345,7 +349,8 @@ With -o json the command prints the user after the change.`,
 	Confirm: func(_ command.Ctx, in usersUnbindIn) (command.Prompt, error) {
 		return command.Prompt{
 			Question: "Unbind " + user(in.User) +
-				"? Its next OIDC login creates a new user.",
+				"? Its next OIDC login creates a new user, unless " +
+				"oidc.bind_local_users_by_email binds it by its email.",
 			Action: "unbind " + user(in.User),
 		}, nil
 	},

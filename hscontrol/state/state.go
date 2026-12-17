@@ -849,6 +849,35 @@ func (s *State) CreateUser(user types.User) (*types.User, change.Change, error) 
 	return s.userCreated(user)
 }
 
+// CreateUserIf is [State.CreateUser] if check passes the users as the write
+// finds them, under the lock of every user write.
+func (s *State) CreateUserIf(
+	user types.User,
+	check func([]types.User) error,
+) (*types.User, change.Change, error) {
+	s.userUpdateMu.Lock()
+	defer s.userUpdateMu.Unlock()
+
+	created, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.User, error) {
+		users, err := hsdb.ListUsers(tx, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		err = check(users)
+		if err != nil {
+			return nil, err
+		}
+
+		return &user, tx.Save(&user).Error
+	})
+	if err != nil {
+		return nil, change.Change{}, fmt.Errorf("creating user: %w", err)
+	}
+
+	return s.userCreated(*created)
+}
+
 // CreateLocalUser creates a user that Headscale owns. Its name and email
 // must not equal a text of another user ([hsdb.CheckLocalUserTexts]); the
 // check and the insert run under the lock of every user write, as no unique
@@ -1296,10 +1325,49 @@ func (s *State) UpdateLocalUser(
 	})
 }
 
+// ErrUserEmailShared refuses a login's bind of a local user by an email
+// another user has too.
+var ErrUserEmailShared = errors.New("another user has the email too")
+
+// BindUserByEmail is [State.UpdateUser] for a login that takes a local user
+// by its email: [ErrUserEmailShared] when another user has email. The check
+// reads in the write's transaction, under the lock of every user write, so
+// no user that comes with the email between the login's lookup and the bind
+// is missed. It takes ownersMu exclusive, as [State.SetUserProviderIdentifier]
+// does: a registration of the user between its row and the NodeStore would
+// otherwise publish the user as it was before the bind.
+func (s *State) BindUserByEmail(
+	userID types.UserID,
+	email string,
+	updateFn func(*types.User) error,
+) (*types.User, change.Change, error) {
+	s.ownersMu.Lock()
+	defer s.ownersMu.Unlock()
+
+	return s.updateUser(userID, func(tx *gorm.DB, user *types.User) error {
+		var others int64
+
+		err := tx.Model(&types.User{}).
+			Where("email = ? AND id <> ?", email, user.ID).
+			Count(&others).
+			Error
+		if err != nil {
+			return err
+		}
+
+		if others > 0 {
+			return ErrUserEmailShared
+		}
+
+		return updateFn(user)
+	})
+}
+
 // SetUserProviderIdentifier binds the user to identifier, the iss and sub of
 // an identity provider as a login stores them, so that the next login with
 // them lands on this user and takes its nodes and keys along. "" unbinds:
-// the user is local again, and a login of its old subject makes a new user.
+// the user is local again, and a login of its old subject makes a new user,
+// unless oidc.bind_local_users_by_email binds a login with its email to it.
 // An identifier another user holds is refused
 // ([hsdb.CheckProviderIdentifier]), and so is an unbind onto the name of
 // another local user. It takes ownersMu exclusive: an OIDC login of the old

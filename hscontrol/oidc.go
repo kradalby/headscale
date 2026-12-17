@@ -22,6 +22,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
+	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/oauth2"
 	"tailscale.com/util/rands"
@@ -776,6 +777,17 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 		return nil, change.Change{}, fmt.Errorf("creating or updating user: %w", err)
 	}
 
+	var bound bool
+
+	if user == nil && a.cfg.BindLocalUsersByEmail {
+		user, err = a.localUserByVerifiedEmail(claims)
+		if err != nil {
+			return nil, change.Change{}, fmt.Errorf("creating or updating user: %w", err)
+		}
+
+		bound = user != nil
+	}
+
 	// if the user is still not found, create a new empty user.
 	// TODO(kradalby): This context is not inherited from the request, which is probably not ideal.
 	// However, we need a context to use the OIDC provider.
@@ -783,33 +795,67 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 		user = &types.User{}
 		user.FromClaim(claims, a.cfg.RequireVerifiedEmail)
 
-		user, c, err = a.h.state.CreateUser(*user)
+		user, c, err = a.createUser(*user, claims)
 		if err != nil {
 			return nil, change.Change{}, fmt.Errorf("creating user: %w", err)
 		}
 	} else {
-		user, c, err = a.h.state.UpdateUser(
-			types.UserID(user.ID),
-			a.updateFromClaims(*user, claims),
-		)
+		id, update := types.UserID(user.ID), a.updateFromClaims(*user, bound, claims)
+		if bound {
+			user, c, err = a.h.state.BindUserByEmail(id, claims.Email, update)
+		} else {
+			user, c, err = a.h.state.UpdateUser(id, update)
+		}
+
 		if err != nil {
 			return nil, change.Change{}, fmt.Errorf("updating user: %w", err)
 		}
 	}
 
+	if bound {
+		log.Info().
+			Uint(zf.UserID, user.ID).
+			Str(zf.UserEmail, claims.Email).
+			Str(zf.UserProviderID, user.ProviderIdentifier.String).
+			Msg("local user bound to an OIDC identity by its verified email")
+	}
+
 	return user, c, nil
+}
+
+// createUser stores the user of a first login that found none to bind. A
+// local user that came with the email since then is for the next login to
+// bind; creating a second holder of the email would shut it out for good.
+func (a *AuthProviderOIDC) createUser(
+	user types.User,
+	claims *types.OIDCClaims,
+) (*types.User, change.Change, error) {
+	if !a.cfg.BindLocalUsersByEmail {
+		return a.h.state.CreateUser(user)
+	}
+
+	return a.h.state.CreateUserIf(user, func(users []types.User) error {
+		if bindableByEmail(users, claims) != nil {
+			return errOIDCUserChanged
+		}
+
+		return nil
+	})
 }
 
 // updateFromClaims applies claims to the user as the write reads it, if it
 // still has the identity of judged, the user the login looked up. An admin
 // bind or unbind since then gave the user to another identity or took it
-// from this one; writing the old identity back would undo it.
+// from this one; writing the old identity back would undo it. A local user
+// the login binds by email must still have that email too.
 func (a *AuthProviderOIDC) updateFromClaims(
 	judged types.User,
+	bound bool,
 	claims *types.OIDCClaims,
 ) func(*types.User) error {
 	return func(u *types.User) error {
-		if u.ProviderIdentifier != judged.ProviderIdentifier {
+		if u.ProviderIdentifier != judged.ProviderIdentifier ||
+			bound && u.Email != judged.Email {
 			return errOIDCUserChanged
 		}
 
@@ -824,9 +870,10 @@ func (a *AuthProviderOIDC) updateFromClaims(
 var errOIDCUserChanged = errors.New("the user changed during the login")
 
 // userWriteError answers a failed user write of a login. A user that changed
-// hands during the login is a race the next login resolves, not a fault.
+// hands during the login, or took a second holder of the email it binds by,
+// is a race the next login resolves, not a fault.
 func userWriteError(err error) error {
-	if errors.Is(err, errOIDCUserChanged) {
+	if errors.Is(err, errOIDCUserChanged) || errors.Is(err, state.ErrUserEmailShared) {
 		return newHTTPUserError(
 			http.StatusConflict,
 			"user changed during the login",
@@ -840,6 +887,51 @@ func userWriteError(err error) error {
 		"could not create or update user",
 		err,
 	)
+}
+
+// localUserByVerifiedEmail is [bindableByEmail] of the stored users.
+func (a *AuthProviderOIDC) localUserByVerifiedEmail(
+	claims *types.OIDCClaims,
+) (*types.User, error) {
+	users, err := a.h.state.ListAllUsers()
+	if err != nil {
+		return nil, err
+	}
+
+	return bindableByEmail(users, claims), nil
+}
+
+// bindableByEmail is the local user of users a first login of claims takes
+// over under oidc.bind_local_users_by_email, or nil. The email is the only
+// proof of who logs in, so every doubt ends in a new user, as without the
+// option: the claim must say the address is verified, whatever
+// oidc.require_verified_email allows elsewhere; one user only may have the
+// address, compared exactly as the policy compares it; and that user must
+// be bound to no identity, which also makes the takeover happen once.
+func bindableByEmail(users []types.User, claims *types.OIDCClaims) *types.User {
+	if !claims.EmailVerified || claims.Email == "" {
+		return nil
+	}
+
+	var found *types.User
+
+	for i := range users {
+		if users[i].Email != claims.Email {
+			continue
+		}
+
+		if found != nil || users[i].FromIdentityProvider() {
+			log.Warn().
+				Str(zf.UserEmail, claims.Email).
+				Msg("not binding an OIDC login by email: more than one user has the address, or an identity holds it")
+
+			return nil
+		}
+
+		found = &users[i]
+	}
+
+	return found
 }
 
 // registerConfirmCSRFCookie is the cookie name used to bind the

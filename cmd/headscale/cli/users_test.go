@@ -1024,7 +1024,8 @@ func TestUsersBind(t *testing.T) {
 			terminal: true,
 			stdin:    "y\n",
 			stderr: "Unbind User 5 (carol@example.com)? " +
-				"Its next OIDC login creates a new user. [y/N] ",
+				"Its next OIDC login creates a new user, unless " +
+				"oidc.bind_local_users_by_email binds it by its email. [y/N] ",
 			stdout: "User 5 (carol@example.com) unbound: a local user now.\n",
 		},
 		{
@@ -1104,7 +1105,8 @@ func TestUsersBind(t *testing.T) {
 			terminal: true,
 			stdin:    "n\n",
 			stderr: "Unbind User 5 (carol@example.com)? " +
-				"Its next OIDC login creates a new user. [y/N] Aborted.\n",
+				"Its next OIDC login creates a new user, unless " +
+				"oidc.bind_local_users_by_email binds it by its email. [y/N] Aborted.\n",
 			code: 1,
 			check: func(tb testing.TB, f *fixture, _ result) {
 				tb.Helper()
