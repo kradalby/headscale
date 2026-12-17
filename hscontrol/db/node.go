@@ -227,6 +227,27 @@ func DeleteNode(tx *gorm.DB,
 	return nil
 }
 
+// ContinueNodeIDs moves the node ID sequence past every stored node, after
+// nodes were inserted with IDs of their own. SQLite's AUTOINCREMENT follows
+// an explicit ID by itself; a PostgreSQL sequence does not, and would hand
+// those IDs out again. The sequence never moves back, so a deleted node's
+// ID stays unused, as on SQLite.
+func ContinueNodeIDs(tx *gorm.DB) error {
+	if tx.Name() != string(types.DatabasePostgres) {
+		return nil
+	}
+
+	err := tx.Exec(`SELECT setval(pg_get_serial_sequence('nodes', 'id'), GREATEST(
+	(SELECT MAX(id) FROM nodes),
+	COALESCE(pg_sequence_last_value(pg_get_serial_sequence('nodes', 'id')::regclass), 0)))`).
+		Error
+	if err != nil {
+		return fmt.Errorf("advancing node id sequence: %w", err)
+	}
+
+	return nil
+}
+
 // RegisterNodeForTest is used only for testing purposes to register a node directly in the database.
 // Production code should use [state.State.HandleNodeFromAuthPath] or [state.State.HandleNodeFromPreAuthKey].
 func RegisterNodeForTest(

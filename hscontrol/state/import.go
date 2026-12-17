@@ -57,6 +57,10 @@ type ImportUser struct {
 // ImportNode is a node to create with the keys, addresses and owner it has
 // elsewhere. Its machine key is what a returning client is matched by.
 type ImportNode struct {
+	// ID is the node's ID elsewhere; 0 lets the server pick one. A client
+	// that moves without restarting refuses a peer whose key it knows under
+	// another ID, so a peer must keep its ID until it moves too.
+	ID         types.NodeID
 	MachineKey key.MachinePublic
 	NodeKey    key.NodePublic
 	// Name is the given name; Hostname what the client reports, so a name
@@ -80,6 +84,7 @@ type ImportNode struct {
 type ImportReason string
 
 const (
+	ImportIDInUse                ImportReason = "idInUse"
 	ImportMachineKeyInUse        ImportReason = "machineKeyInUse"
 	ImportNodeKeyInUse           ImportReason = "nodeKeyInUse"
 	ImportAddressInUse           ImportReason = "addressInUse"
@@ -343,10 +348,16 @@ func (s *State) importedTailnet(
 	}
 
 	for _, n := range in.Nodes {
-		nextNode++
+		nextNode = max(nextNode, n.ID)
+	}
 
+	for _, n := range in.Nodes {
 		standIn := s.importedNode(n, owners[n.User])
-		standIn.ID = nextNode
+		if standIn.ID == 0 {
+			nextNode++
+			standIn.ID = nextNode
+		}
+
 		nodes = append(nodes, standIn.View())
 	}
 
@@ -366,6 +377,7 @@ func (u ImportUser) user() types.User {
 // owner is nil.
 func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 	node := types.Node{
+		ID:                n.ID,
 		MachineKey:        n.MachineKey,
 		NodeKey:           n.NodeKey,
 		Hostname:          n.Hostname,
@@ -431,6 +443,10 @@ func (s *State) importNodeRefusals(
 				Reason: reason,
 				Node:   holder,
 			})
+		}
+
+		if holder, ok := s.nodeStore.GetNode(n.ID); n.ID != 0 && ok {
+			refuse("id", ImportIDInUse, holder)
 		}
 
 		if holder, ok := firstNode(
@@ -633,10 +649,38 @@ func (s *State) insertImportNodes(
 		return nil, change.Change{}, err
 	}
 
+	// Nodes that keep their ID go first, so the server's own IDs start
+	// past theirs.
+	kept, picked := []*types.Node{}, []*types.Node{}
+
+	for i := range nodes {
+		if nodes[i].ID != 0 {
+			kept = append(kept, &nodes[i])
+		} else {
+			picked = append(picked, &nodes[i])
+		}
+	}
+
 	_, err = hsdb.Write(s.db.DB, func(tx *gorm.DB) (struct{}, error) {
 		// The users are stored already; only the nodes are written.
-		return struct{}{}, tx.Omit(clause.Associations).
-			CreateInBatches(&nodes, importBatch).Error
+		insert := func(batch []*types.Node) error {
+			if len(batch) == 0 {
+				return nil
+			}
+
+			return tx.Omit(clause.Associations).CreateInBatches(&batch, importBatch).Error
+		}
+
+		err := insert(kept)
+		if err == nil && len(kept) > 0 {
+			err = hsdb.ContinueNodeIDs(tx)
+		}
+
+		if err == nil {
+			err = insert(picked)
+		}
+
+		return struct{}{}, err
 	})
 	if err != nil {
 		s.ipAlloc.FreeIPs(ips)

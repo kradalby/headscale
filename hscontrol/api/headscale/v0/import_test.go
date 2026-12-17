@@ -25,6 +25,7 @@ func importBody(t *testing.T, change func(body map[string]any)) string {
 
 	node := func(name string, n int) map[string]any {
 		return map[string]any{
+			"id":                "",
 			"machineKey":        key.NewMachine().Public().String(),
 			"nodeKey":           key.NewNode().Public().String(),
 			"name":              name,
@@ -40,6 +41,10 @@ func importBody(t *testing.T, change func(body map[string]any)) string {
 		}
 	}
 
+	// The laptop keeps an ID shaped like Tailscale's; the server gets one.
+	laptop := node("laptop", 1)
+	laptop["id"] = "4867598326464975"
+
 	server := node("server", 2)
 	server["user"] = ""
 	server["tags"] = []string{"tag:server"}
@@ -54,7 +59,7 @@ func importBody(t *testing.T, change func(body map[string]any)) string {
 		}},
 		"policy": importPolicy,
 		"nodes": []map[string]any{
-			node("laptop", 1),
+			laptop,
 			server,
 		},
 	}
@@ -109,6 +114,7 @@ func TestImportTailnet(t *testing.T) {
 	require.True(t, res.PolicySet)
 	require.True(t, res.Users[0].Created)
 	require.NotEmpty(t, res.Users[0].ID)
+	require.Equal(t, "4867598326464975", res.Nodes[0].ID)
 
 	rec = api.Get(Prefix+"/nodes/"+res.Nodes[1].ID, auth)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -129,6 +135,17 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 		change func(body map[string]any)
 		want   []FieldError
 	}{
+		{
+			name: "id",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["id"] = "nL1Yo8ZY1f11CNTRL"
+				nodeOf(body, 1)["id"] = "9223372036854775808"
+			},
+			want: []FieldError{
+				{Location: "body.nodes[0].id", Message: "is not a node ID"},
+				{Location: "body.nodes[1].id", Message: "is not a node ID"},
+			},
+		},
 		{
 			name: "keys",
 			change: func(body map[string]any) {
@@ -183,10 +200,15 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 		{
 			name: "held twice",
 			change: func(body map[string]any) {
+				nodeOf(body, 1)["id"] = nodeOf(body, 0)["id"]
 				nodeOf(body, 1)["machineKey"] = nodeOf(body, 0)["machineKey"]
 				nodeOf(body, 1)["name"] = "laptop"
 			},
 			want: []FieldError{
+				{
+					Location: "body.nodes[1].id",
+					Message:  "is also nodes[0].id",
+				},
 				{
 					Location: "body.nodes[1].machineKey",
 					Message:  "is also nodes[0].machineKey",
@@ -285,8 +307,9 @@ func TestImportTailnetRefused(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// The laptop sits at the addresses bob's laptop took first.
+	// The laptop sits at the ID and the addresses bob's laptop took first.
 	body := importBody(t, func(body map[string]any) {
+		nodeOf(body, 0)["id"] = strconv.FormatUint(held.ID().Uint64(), 10)
 		nodeOf(body, 1)["tags"] = []string{"tag:nope"}
 	})
 
@@ -302,6 +325,11 @@ func TestImportTailnetRefused(t *testing.T) {
 		require.Equal(
 			t,
 			[]any{
+				map[string]any{
+					"location": "body.nodes[0].id",
+					"reason":   "idInUse",
+					"holder":   holder,
+				},
 				map[string]any{
 					"location": "body.nodes[0].ipv4",
 					"reason":   "addressInUse",

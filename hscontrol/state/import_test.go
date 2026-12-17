@@ -45,12 +45,17 @@ func tailnetImport() Import {
 	server.Expiry = time.Time{}
 	server.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
 
+	// The laptop keeps an ID shaped like Tailscale's; the server has none
+	// and gets one of this server.
+	laptop := importNode("laptop", 1)
+	laptop.ID = 4867598326464975
+
 	return Import{
 		Users: []ImportUser{
 			{Name: "alice", DisplayName: "Alice", Email: "alice@example.com"},
 		},
 		Policy: new(importPolicy),
-		Nodes:  []ImportNode{importNode("laptop", 1), server},
+		Nodes:  []ImportNode{laptop, server},
 	}
 }
 
@@ -214,7 +219,16 @@ func TestImportTailnet(t *testing.T) {
 
 		require.True(t, s.polMan.TagExists("tag:server"))
 
-		// The next node gets addresses of its own, not the imported ones.
+		require.Equal(t, in.Nodes[0].ID, res.Nodes[0].ID(), "the ID is kept")
+		require.Greater(
+			t,
+			res.Nodes[1].ID(),
+			in.Nodes[0].ID,
+			"a picked ID comes after the kept ones",
+		)
+
+		// The next node gets addresses of its own, not the imported ones,
+		// and an ID past them all.
 		fresh := registerAt(
 			t,
 			s,
@@ -227,6 +241,8 @@ func TestImportTailnet(t *testing.T) {
 			require.NotContains(t, fresh.IPs(), n.IPv4)
 			require.NotContains(t, fresh.IPs(), n.IPv6)
 		}
+
+		require.Greater(t, fresh.ID(), res.Nodes[1].ID())
 
 		// Sent again, the import reuses alice and refuses every node.
 		_, _, err = s.ImportTailnet(t.Context(), in, false)
@@ -257,6 +273,14 @@ func TestImportTailnetRefused(t *testing.T) {
 		want   []ImportRefusal
 		holder []holder
 	}{
+		{
+			name: "id",
+			change: func(in *Import, held types.NodeView) {
+				in.Nodes[0].ID = held.ID()
+			},
+			want:   []ImportRefusal{{Path: "nodes[0].id", Reason: ImportIDInUse}},
+			holder: []holder{{node: true}},
+		},
 		{
 			name: "machine key",
 			change: func(in *Import, held types.NodeView) {
