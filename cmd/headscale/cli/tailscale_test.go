@@ -297,6 +297,15 @@ var tailscaleCases = []cliCase{
 			"The key needs to read devices, users and the policy file.\n",
 		code: 1,
 	},
+	{
+		name:  "a tailnet without a policy",
+		args:  "tailscale verify",
+		env:   withKey,
+		setup: serving(map[string]string{"tailnet/-/acl": " "}),
+		stderr: "Error: the tailnet at https://api.tailscale.com has no policy; an import " +
+			"would leave this server's in force. Give it the policy it should have first.\n",
+		code: 1,
+	},
 
 	// import
 	{

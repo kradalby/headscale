@@ -23,15 +23,24 @@ var Checks = []Feature{
 	{
 		ID:        "policy.check",
 		Name:      "Headscale refuses the policy",
-		Tailscale: "policy",
+		Tailscale: inPolicy,
 		Status:    Unsupported,
 		Import:    Blocks,
 		Note:      "Headscale's policy check refuses the policy; fix each place it names.",
 	},
 	{
+		ID:        "policy.empty",
+		Name:      "No policy",
+		Tailscale: inPolicy,
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "A tailnet always has a policy; without one the import would leave " +
+			"Headscale's own in force. Give the source a policy first.",
+	},
+	{
 		ID:        "policy.unknown",
 		Name:      "Policy keys unknown to this Headscale",
-		Tailscale: "policy",
+		Tailscale: inPolicy,
 		Status:    Unverified,
 		Import:    Blocks,
 		Note:      "No row of the matrix knows these keys and Headscale refuses them.",
@@ -39,7 +48,7 @@ var Checks = []Feature{
 	{
 		ID:        "policy.user-unknown",
 		Name:      "Users the policy names that the tailnet does not have",
-		Tailscale: "policy",
+		Tailscale: inPolicy,
 		Status:    Partial,
 		Import:    ByHand,
 		Note: "Headscale takes the policy, but a rule matches nobody through such a " +
@@ -48,7 +57,7 @@ var Checks = []Feature{
 	{
 		ID:        "policy.user-renamed",
 		Name:      "Policy users that would match a renamed login",
-		Tailscale: "policy",
+		Tailscale: inPolicy,
 		Status:    Unsupported,
 		Import:    Blocks,
 		Note: "The policy names a user the tailnet does not have, and that name is the " +
@@ -98,7 +107,7 @@ func check(area, id string, uses []Use) Finding {
 // own blocks too: the server refuses the node.
 func policyCheck(s *Snapshot) []Finding {
 	if strings.TrimSpace(s.Policy) == "" {
-		return nil
+		return []Finding{check("Policy", "policy.empty", []Use{{Where: inPolicy}})}
 	}
 
 	b := []byte(s.Policy)

@@ -29,6 +29,7 @@ func defaults(t *testing.T) map[string]any {
 // holds another value than the tailnet.
 func TestConfigAgainstServer(t *testing.T) {
 	s := &Snapshot{
+		Policy: "{}",
 		DNS: DNS{
 			Nameservers: []string{"192.0.2.53"},
 			SearchPaths: []string{},
