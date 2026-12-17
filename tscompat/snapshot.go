@@ -81,14 +81,15 @@ type User struct {
 // Key is an auth key, API key, OAuth client or federated identity as
 // `GET /tailnet/-/keys?all=true` gives it. The secret is never part of it.
 type Key struct {
-	ID           string          `json:"id"`
-	KeyType      string          `json:"keyType"`
-	Description  string          `json:"description"`
-	UserID       string          `json:"userId"`
-	Scopes       []string        `json:"scopes"`
-	Tags         []string        `json:"tags"`
-	Invalid      bool            `json:"invalid"`
-	Capabilities json.RawMessage `json:"capabilities,omitempty"`
+	ID            string          `json:"id"`
+	KeyType       string          `json:"keyType"`
+	Description   string          `json:"description"`
+	UserID        string          `json:"userId"`
+	Scopes        []string        `json:"scopes"`
+	Tags          []string        `json:"tags"`
+	Invalid       bool            `json:"invalid"`
+	ExpirySeconds int             `json:"expirySeconds,omitempty"`
+	Capabilities  json.RawMessage `json:"capabilities,omitempty"`
 }
 
 // DNS is the tailnet's DNS configuration, `GET /tailnet/-/dns/*`.

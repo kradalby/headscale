@@ -1,5 +1,12 @@
 package tscompat
 
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
 // keyTriggers is a tailnet for each key row that uses its feature.
 var keyTriggers = map[string]Snapshot{
 	"key.auth": {
@@ -19,4 +26,109 @@ var keyTriggers = map[string]Snapshot{
 	"key.federated": {
 		Keys: []Key{{ID: "k1", KeyType: "federated"}},
 	},
+}
+
+// TestKeyCommands: each key that works is reported with the command that
+// makes it again; TestTailscaleKeyCommands of the CLI runs such commands.
+func TestKeyCommands(t *testing.T) {
+	create := func(c string) json.RawMessage {
+		return json.RawMessage(`{"devices": {"create": ` + c + `}}`)
+	}
+
+	s := &Snapshot{
+		Users: []User{{ID: "u1", LoginName: "alice@example.com"}},
+		Keys: []Key{
+			{
+				ID:            "tagged",
+				KeyType:       "auth",
+				ExpirySeconds: 7776000,
+				Description:   "it's for ci",
+				UserID:        "u1",
+				Capabilities: create(`{"reusable": true, "ephemeral": true,
+					"preauthorized": true, "tags": ["tag:ci", "tag:prod"]}`),
+			},
+			{
+				ID:            "plain",
+				KeyType:       "auth",
+				ExpirySeconds: 5400,
+				UserID:        "u1",
+			},
+			{
+				ID:      "orphan",
+				KeyType: "auth",
+				UserID:  "gone",
+			},
+			{
+				ID:      "revoked",
+				KeyType: "auth",
+				UserID:  "u1",
+				Invalid: true,
+			},
+			{
+				ID:            "token",
+				KeyType:       "api",
+				ExpirySeconds: 3600,
+				UserID:        "u1",
+			},
+			{
+				ID:      "expired",
+				KeyType: "api",
+				UserID:  "u1",
+				Invalid: true,
+			},
+			{
+				ID:          "client",
+				KeyType:     "client",
+				Scopes:      []string{"devices:core", "webhooks", "auth_keys"},
+				Tags:        []string{"tag:ci"},
+				Description: "operator",
+			},
+			{
+				ID:      "hooks",
+				KeyType: "client",
+				Scopes:  []string{"webhooks"},
+			},
+		},
+	}
+
+	want := map[string][]Use{
+		"key.auth": {
+			{
+				Where: "key tagged",
+				What: "headscale auth keys create tag:ci,tag:prod --reusable --ephemeral " +
+					`--preapproved --expiry 90d --description 'it'\''s for ci'`,
+			},
+			{
+				Where: "key plain",
+				What:  "headscale auth keys create alice@example.com --expiry 90m",
+			},
+			{
+				Where: "key orphan",
+				What:  "headscale auth keys create '<owner>'",
+			},
+		},
+		"key.api": {{
+			Where: "key token",
+			What:  "headscale api keys create --user alice@example.com --expiry 1h",
+		}},
+		"key.oauth": {
+			{
+				Where: "key client",
+				What: "headscale api oauth-clients create devices:core,auth_keys " +
+					"--tags tag:ci --description operator",
+			},
+			{
+				Where: "key hooks",
+				What:  "no scope of it exists in Headscale",
+			},
+		},
+		"key.oauth-scopes": {
+			{Where: "key client", What: "webhooks"},
+			{Where: "key hooks", What: "webhooks"},
+		},
+	}
+
+	for _, f := range keys {
+		require.Equal(t, want[f.ID], f.Uses(s), f.ID)
+	}
 }

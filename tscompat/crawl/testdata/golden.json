@@ -125,7 +125,8 @@
       "userId": "uAAAAAAAA11CNTRL",
       "scopes": ["all", "all:read"],
       "tags": null,
-      "invalid": false
+      "invalid": false,
+      "expirySeconds": 7776000
     },
     {
       "id": "kBBBBBBBB11CNTRL",
@@ -135,6 +136,7 @@
       "scopes": null,
       "tags": null,
       "invalid": true,
+      "expirySeconds": 3600,
       "capabilities": {
         "devices": {
           "create": {
@@ -142,6 +144,25 @@
             "ephemeral": false,
             "preauthorized": true,
             "tags": ["tag:router"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kDDDDDDDD11CNTRL",
+      "keyType": "auth",
+      "description": "ci runners",
+      "userId": "uBBBBBBBB11CNTRL",
+      "scopes": null,
+      "tags": null,
+      "invalid": false,
+      "expirySeconds": 7776000,
+      "capabilities": {
+        "devices": {
+          "create": {
+            "reusable": true,
+            "ephemeral": true,
+            "preauthorized": false
           }
         }
       }

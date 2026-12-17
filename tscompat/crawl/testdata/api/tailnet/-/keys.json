@@ -32,6 +32,24 @@
       }
     },
     {
+      "id": "kDDDDDDDD11CNTRL",
+      "keyType": "auth",
+      "expirySeconds": 7776000,
+      "created": "2026-01-02T00:00:00Z",
+      "expires": "2026-04-02T00:00:00Z",
+      "description": "ci runners",
+      "userId": "uBBBBBBBB11CNTRL",
+      "capabilities": {
+        "devices": {
+          "create": {
+            "reusable": true,
+            "ephemeral": true,
+            "preauthorized": false
+          }
+        }
+      }
+    },
+    {
       "id": "kCCCCCCCC11CNTRL",
       "keyType": "client",
       "created": "2026-01-03T00:00:00Z",

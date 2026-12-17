@@ -146,14 +146,20 @@ func user(used func(User) bool) Detector {
 	}
 }
 
-// key finds the keys for which used holds.
-func key(used func(Key) bool) Detector {
+// key finds the keys of a type that still work, each with what says of
+// it; a key of which what says nothing is not found. A revoked or expired
+// key is in no use.
+func key(keyType string, what func(*Snapshot, Key) string) Detector {
 	return func(s *Snapshot) []Use {
 		var uses []Use
 
 		for _, k := range s.Keys {
-			if used(k) {
-				uses = append(uses, Use{Where: "key " + k.ID, What: k.KeyType})
+			if k.KeyType != keyType || k.Invalid {
+				continue
+			}
+
+			if w := what(s, k); w != "" {
+				uses = append(uses, Use{Where: "key " + k.ID, What: w})
 			}
 		}
 
