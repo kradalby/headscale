@@ -373,8 +373,7 @@ func verifyText(tb testing.TB, _ *fixture, _ result) string {
 
 // importWarnings is what an import of the fake's tailnet leaves out or
 // leaves to the admin.
-const importWarnings = `warning: lost: Stable node IDs (device router, device laptop, device shared). Headscale's stable ID is the node ID in decimal. Choose again an exit node a client picked by ID, and update API clients that keep nodeId.
-warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
+const importWarnings = `warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
 warning: lost: Custom posture attributes (device router). Headscale stores no posture attributes.
 warning: lost: Devices shared in from other tailnets (device shared). Headscale has one tailnet and no sharing: the device stays in its own tailnet.
 warning: lost: User roles (user alice@example.com, user bob@example.org). Headscale has no roles: every user is a member.

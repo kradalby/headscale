@@ -75,13 +75,12 @@ taken.
   users would get one name, or when such a login is no email.
 - **Policy**, as written: users in it are matched by the same login names,
   which Headscale finds by email first.
-- **Devices**, with their node ID, machine and node keys, name, addresses,
-  owner or tags, approved routes, key expiry and approval. Keeping the ID lets a
-  running client switch servers without a restart: it knows the peers that have
-  not moved yet by the same ID and key. The stable ID (`nodeId`, such as
-  `nL1Yo8ZY1f11CNTRL`) does not come over: Headscale's is the node ID in
-  decimal. Choose again an exit node a client picked by ID, and update API
-  clients that keep `nodeId`.
+- **Devices**, with their node ID, stable ID, machine and node keys, name,
+  addresses, owner or tags, approved routes, key expiry and approval. Keeping
+  the ID lets a running client switch servers without a restart: it knows the
+  peers that have not moved yet by the same ID and key. Keeping the stable ID
+  (`nodeId`, such as `nL1Yo8ZY1f11CNTRL`) keeps an exit node a client picked,
+  and API clients that hold `nodeId`, working.
 
 What does not come over, and why, is in the "lost" and "by-hand" rows of
 [Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral

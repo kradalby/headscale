@@ -64,6 +64,7 @@ func importNode(d Device) clientv0.ImportNodeBody {
 		// it knows under another ID; a source without numeric IDs lets the
 		// server pick.
 		Id:         numericID(d.ID),
+		StableId:   stableID(d.NodeID),
 		MachineKey: d.MachineKey,
 		NodeKey:    d.NodeKey,
 		// name is the MagicDNS FQDN; Headscale keeps the label and adds its
@@ -135,6 +136,17 @@ func userName(login string) string {
 func numericID(id string) string {
 	n, err := strconv.ParseUint(id, 10, 63)
 	if err != nil || n == 0 || strconv.FormatUint(n, 10) != id {
+		return ""
+	}
+
+	return id
+}
+
+// stableID is id when Headscale can keep it, else "": one of only digits
+// reads as a node ID, and a Headscale source gives its node ID, which the
+// node keeps as its ID.
+func stableID(id string) string {
+	if types.ValidateStableID(id) != nil {
 		return ""
 	}
 

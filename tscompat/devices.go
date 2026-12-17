@@ -22,11 +22,11 @@ var devices = []Feature{
 		ID:        "device.stable-id",
 		Name:      "Stable node IDs",
 		Tailscale: "device nodeId",
-		Headscale: "node ID, in decimal",
-		Status:    Partial,
-		Import:    Lost,
-		Note: "Headscale's stable ID is the node ID in decimal. Choose again an exit node " +
-			"a client picked by ID, and update API clients that keep nodeId.",
+		Headscale: "node stable ID",
+		Status:    Supported,
+		Import:    Carried,
+		Note: "An exit node a client picked and API clients that keep nodeId go on working. " +
+			"A stable ID another node of this server holds refuses the import.",
 		Uses: device(func(d Device) bool { return d.NodeID != "" && d.NodeID != d.ID }),
 	},
 	{

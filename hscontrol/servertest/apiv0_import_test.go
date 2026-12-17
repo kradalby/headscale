@@ -1,6 +1,7 @@
 package servertest_test
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/netip"
@@ -66,9 +67,12 @@ func TestAPIv0ImportRelogin(t *testing.T) {
 	laptop := newDevice("laptop", "kristoffers-macbook", 1)
 	laptop.body.ApprovedRoutes = []string{subnet.String()}
 
+	laptop.body.StableId = "nLaptop11CNTRL"
+
 	server := newDevice("server", "server", 2)
 	server.body.User, server.body.Tags = "", []string{"tag:server"}
 	server.body.KeyExpiryDisabled = true
+	server.body.StableId = "nServer11CNTRL"
 
 	desktop := newDevice("desktop", "desktop", 3)
 
@@ -176,6 +180,27 @@ func TestAPIv0ImportRelogin(t *testing.T) {
 				require.Equal(t, alice.ID, node.UserID().Get())
 			}
 		})
+	}
+
+	// A client holds its exit node by stable ID: every node is known by the
+	// one it had, to itself and to its peers; the desktop had none given.
+	stable := map[tailcfg.NodeID]tailcfg.StableNodeID{}
+	for _, d := range devices {
+		stable[imported[d.body.Name]] = cmp.Or(
+			tailcfg.StableNodeID(d.body.StableId),
+			ids[d.body.Name].StableID(),
+		)
+	}
+
+	for name, c := range clients {
+		c.WaitForPeerCount(t, len(devices)-1, 15*time.Second)
+
+		nm := c.Netmap()
+		require.Equal(t, stable[imported[name]], nm.SelfNode.StableID(), name)
+
+		for _, p := range nm.Peers {
+			require.Equal(t, stable[p.ID()], p.StableID(), "%s sees %s", name, p.Name())
+		}
 	}
 
 	node, _ := st.GetNodeByID(ids["laptop"])
@@ -360,8 +385,11 @@ func TestImportFromAnotherServer(t *testing.T) {
 	// keeps it: its magicsock refuses a key that comes back under another
 	// ID.
 	knownA := map[key.NodePublic]tailcfg.NodeID{}
+	stableA := map[key.NodePublic]tailcfg.StableNodeID{}
+
 	for _, p := range onA["laptop"].Netmap().Peers {
 		knownA[p.Key()] = p.ID()
+		stableA[p.Key()] = p.StableID()
 	}
 
 	require.NotEmpty(t, knownA)
@@ -389,6 +417,13 @@ func TestImportFromAnotherServer(t *testing.T) {
 		id, ok := knownA[p.Key()]
 		require.True(t, ok, "%s is still at its key of A", p.Name())
 		require.Equal(t, id, p.ID(), "%s keeps its ID under its key", p.Name())
+		require.Equal(
+			t,
+			stableA[p.Key()],
+			p.StableID(),
+			"%s keeps its stable ID",
+			p.Name(),
+		)
 	}
 
 	onB := map[string]*servertest.TestClient{

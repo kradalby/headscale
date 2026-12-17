@@ -580,6 +580,7 @@ func importField(loc string, body clientv0.ImportBody) string {
 func refusalReason(r clientv0.ImportRefusalReason) string {
 	switch r {
 	case clientv0.ImportRefusalReasonIdInUse,
+		clientv0.ImportRefusalReasonStableIdInUse,
 		clientv0.ImportRefusalReasonMachineKeyInUse,
 		clientv0.ImportRefusalReasonNodeKeyInUse,
 		clientv0.ImportRefusalReasonAddressInUse:
