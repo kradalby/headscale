@@ -13,6 +13,7 @@ func TestPolicyDetectors(t *testing.T) {
 		"ACLs": [{"action": "accept", "src": ["*"], "dst": ["autogroup:self:22"]}],
 		"autoApprovers": {"routes": {"10.0.0.0/8": ["autogroup:member"]}},
 		"ssh": [{"action": "accept", "recorder": ["tag:rec"]}],
+		"grants": [{"src": ["*"], "dst": ["*"], "app": {"example.com/cap/x": [{"note": "host:db"}]}}],
 	}`
 
 	tests := []struct {
@@ -55,6 +56,15 @@ func TestPolicyDetectors(t *testing.T) {
 		{
 			name: "metadata is skipped",
 			d:    policyValue(prefix("svc:")),
+		},
+		{
+			name: "selector in a field that takes one",
+			d:    selector(alias("autogroup:self")),
+			want: []Use{{Where: "policy: ACLs[0].dst[0]", What: "autogroup:self:22"}},
+		},
+		{
+			name: "app capability is data, not a selector",
+			d:    selector(prefix("host:")),
 		},
 		{
 			name: "anyOf",
