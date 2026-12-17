@@ -49,7 +49,7 @@ type ImportNodeBody struct {
 	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                                                                                   json:"user"                     maxLength:"254"`
 	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                                                                                      json:"tags"                     maxItems:"64"   nullable:"false"`
 	ApprovedRoutes    []string            `doc:"IP prefixes; one exit prefix approves both."                                                                                                                                  json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
-	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. Left out: judged as announcing its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
+	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. An exit prefix announces its family alone. Left out: judged as announcing its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
 	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                                                                                 json:"expiry,omitzero"`
 	KeyExpiryDisabled bool                `json:"keyExpiryDisabled"`
 	Created           time.Time           `json:"created"`
@@ -199,7 +199,14 @@ func (b *ImportBody) toImport() state.Import {
 			Approved:          n.Approved,
 		}
 		if n.AnnouncedRoutes.Set {
-			node.AnnouncedRoutes = approvedRoutes(n.AnnouncedRoutes.Value)
+			// As the node sent them: one exit prefix announces one family.
+			node.AnnouncedRoutes = make([]netip.Prefix, 0, len(n.AnnouncedRoutes.Value))
+			for _, r := range n.AnnouncedRoutes.Value {
+				node.AnnouncedRoutes = append(
+					node.AnnouncedRoutes,
+					netip.MustParsePrefix(r),
+				)
+			}
 		}
 
 		node.ID, _ = pathID[types.NodeID](n.ID)
