@@ -1069,6 +1069,18 @@ func TestImportTailnetRetiredID(t *testing.T) {
 			require.Equal(t, ImportIDRetired, r.Reason)
 			require.False(t, r.Node.Valid())
 		}
+
+		// A client may hold the stable ID as its exit node.
+		in.Nodes[0].ID, in.Nodes[1].ID = 0, 0
+		in.Nodes[0].StableID = string(gone.StableID())
+
+		_, _, err = s.ImportTailnet(t.Context(), in, true)
+
+		refused, ok = errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Len(t, refused.Refusals, 1)
+		require.Equal(t, "nodes[0].stableId", refused.Refusals[0].Path)
+		require.Equal(t, ImportIDRetired, refused.Refusals[0].Reason)
 	})
 }
 

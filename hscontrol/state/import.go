@@ -980,8 +980,15 @@ func (s *State) importNodeRefusals(nodes []ImportNode) []ImportRefusal {
 		}
 
 		if n.StableID != "" {
-			holder, ok := byStableID[tailcfg.StableNodeID(n.StableID)]
-			taken("stableId", n.StableID, ImportStableIDInUse, holder, ok)
+			sid := tailcfg.StableNodeID(n.StableID)
+
+			holder, ok := byStableID[sid]
+			if !ok && s.nodeStore.RetiredStableID(sid) {
+				again("stableId", n.StableID)
+				refuse("stableId", ImportIDRetired, types.NodeView{})
+			} else {
+				taken("stableId", n.StableID, ImportStableIDInUse, holder, ok)
+			}
 		}
 
 		holder, ok := firstNode(s.nodeStore.GetNodesByMachineKeyAllUsers(n.MachineKey))
