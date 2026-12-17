@@ -234,6 +234,48 @@ func (e HealthMessageCode) Valid() bool {
 	}
 }
 
+// Defines values for ImportRefusalReason.
+const (
+	ImportRefusalReasonAddressInUse           ImportRefusalReason = "addressInUse"
+	ImportRefusalReasonAddressOutsidePrefixes ImportRefusalReason = "addressOutsidePrefixes"
+	ImportRefusalReasonAddressReserved        ImportRefusalReason = "addressReserved"
+	ImportRefusalReasonMachineKeyInUse        ImportRefusalReason = "machineKeyInUse"
+	ImportRefusalReasonNameInvalid            ImportRefusalReason = "nameInvalid"
+	ImportRefusalReasonNameTaken              ImportRefusalReason = "nameTaken"
+	ImportRefusalReasonNodeKeyInUse           ImportRefusalReason = "nodeKeyInUse"
+	ImportRefusalReasonTagNotInPolicy         ImportRefusalReason = "tagNotInPolicy"
+	ImportRefusalReasonUserEmailTaken         ImportRefusalReason = "userEmailTaken"
+	ImportRefusalReasonUserNameTaken          ImportRefusalReason = "userNameTaken"
+)
+
+// Valid indicates whether the value is a known member of the ImportRefusalReason enum.
+func (e ImportRefusalReason) Valid() bool {
+	switch e {
+	case ImportRefusalReasonAddressInUse:
+		return true
+	case ImportRefusalReasonAddressOutsidePrefixes:
+		return true
+	case ImportRefusalReasonAddressReserved:
+		return true
+	case ImportRefusalReasonMachineKeyInUse:
+		return true
+	case ImportRefusalReasonNameInvalid:
+		return true
+	case ImportRefusalReasonNameTaken:
+		return true
+	case ImportRefusalReasonNodeKeyInUse:
+		return true
+	case ImportRefusalReasonTagNotInPolicy:
+		return true
+	case ImportRefusalReasonUserEmailTaken:
+		return true
+	case ImportRefusalReasonUserNameTaken:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeRegisterMethod.
 const (
 	NodeRegisterMethodAuthKey NodeRegisterMethod = "authKey"
@@ -329,6 +371,7 @@ const (
 	ProblemCodeExpiryInPast         ProblemCode = "expiry_in_past"
 	ProblemCodeExpiryRequired       ProblemCode = "expiry_required"
 	ProblemCodeForbidden            ProblemCode = "forbidden"
+	ProblemCodeImportRefused        ProblemCode = "import_refused"
 	ProblemCodeInternal             ProblemCode = "internal"
 	ProblemCodeInvalidField         ProblemCode = "invalid_field"
 	ProblemCodeInvalidPageToken     ProblemCode = "invalid_page_token"
@@ -373,6 +416,8 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodeExpiryRequired:
 		return true
 	case ProblemCodeForbidden:
+		return true
+	case ProblemCodeImportRefused:
 		return true
 	case ProblemCodeInternal:
 		return true
@@ -964,6 +1009,116 @@ type Identity struct {
 	Subject string `json:"subject"`
 }
 
+// ImportBody defines model for ImportBody.
+type ImportBody struct {
+	// Nodes Nodes to create, each with its keys and addresses.
+	Nodes []ImportNodeBody `json:"nodes"`
+
+	// Policy The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only.
+	Policy *string `json:"policy,omitempty"`
+
+	// Users Users to create. A user of the same name that exists is reused as it is.
+	Users []ImportUserBody `json:"users"`
+}
+
+// ImportNodeBody defines model for ImportNodeBody.
+type ImportNodeBody struct {
+	// Approved Whether the device may join the tailnet, as device approval decides.
+	Approved bool `json:"approved"`
+
+	// ApprovedRoutes IP prefixes; one exit prefix approves both.
+	ApprovedRoutes []string  `json:"approvedRoutes"`
+	Created        time.Time `json:"created"`
+
+	// Expiry Left out: the default node expiry, unless keyExpiryDisabled.
+	Expiry *time.Time `json:"expiry,omitempty"`
+
+	// Hostname What the node reports. A name made from it follows it when the client reports another.
+	Hostname string `json:"hostname"`
+
+	// Ipv4 "" for none; one of ipv4 and ipv6 is needed.
+	Ipv4 string `json:"ipv4"`
+
+	// Ipv6 "" for none.
+	Ipv6              string `json:"ipv6"`
+	KeyExpiryDisabled bool   `json:"keyExpiryDisabled"`
+
+	// MachineKey mkey:…, the key a client that logs in again is known by.
+	MachineKey string `json:"machineKey"`
+
+	// Name The name, a DNS label.
+	Name string `json:"name"`
+
+	// NodeKey nodekey:…
+	NodeKey string `json:"nodeKey"`
+
+	// Tags The tags that own the node, each in tagOwners of the policy; [] for a node a user owns.
+	Tags []string `json:"tags"`
+
+	// User The name of the owner among users; "" for a tagged node.
+	User string `json:"user"`
+}
+
+// ImportRefusal defines model for ImportRefusal.
+type ImportRefusal struct {
+	// Holder The node or user that holds what the field asks for; null when none does.
+	Holder nullable.Nullable[ProblemObject] `json:"holder"`
+
+	// Location The field, such as body.nodes[2].ipv4.
+	Location string `json:"location"`
+
+	// Reason Why. A client must accept a reason it does not know.
+	Reason ImportRefusalReason `json:"reason"`
+}
+
+// ImportRefusalReason Why. A client must accept a reason it does not know.
+type ImportRefusalReason string
+
+// ImportRefusedDetails defines model for ImportRefusedDetails.
+type ImportRefusedDetails struct {
+	Refusals []ImportRefusal `json:"refusals"`
+}
+
+// ImportResult defines model for ImportResult.
+type ImportResult struct {
+	// DryRun Nothing was written.
+	DryRun bool `json:"dryRun"`
+
+	// Nodes Each node of the request, in its order; in a dry run each with id "".
+	Nodes []NodeReference `json:"nodes"`
+
+	// PolicySet The policy was replaced, or in a dry run would be.
+	PolicySet bool `json:"policySet"`
+
+	// Users Each user of the request, in its order.
+	Users []ImportedUser `json:"users"`
+}
+
+// ImportUserBody defines model for ImportUserBody.
+type ImportUserBody struct {
+	// DisplayName "" for none.
+	DisplayName string `json:"displayName"`
+
+	// Email "" for none.
+	Email string `json:"email"`
+
+	// Name The username.
+	Name string `json:"name"`
+
+	// ProfilePicUrl An absolute http or https URL; "" for none.
+	ProfilePicUrl string `json:"profilePicUrl"`
+}
+
+// ImportedUser defines model for ImportedUser.
+type ImportedUser struct {
+	// Created false for a user that existed and was reused.
+	Created bool `json:"created"`
+
+	// Id "" for a user a dry run would create.
+	Id   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // Me defines model for Me.
 type Me struct {
 	Authorization Authorization                 `json:"authorization"`
@@ -1472,6 +1627,7 @@ var responseOptions = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
 	nullableResponse[UserReference](),
 	nullableResponse[OAuthClientReference](),
 	nullableResponse[Owner](),
+	nullableResponse[ProblemObject](),
 	nullableResponse[Credential](),
 	nullableResponse[UserReference](),
 	nullableResponse[UserReference](),
@@ -1498,6 +1654,7 @@ var pageOptions = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
 	nullableResponse[UserReference](),
 	nullableResponse[OAuthClientReference](),
 	nullableResponse[Owner](),
+	nullableResponse[ProblemObject](),
 	nullableResponse[Credential](),
 	nullableResponse[UserReference](),
 	nullableResponse[UserReference](),
@@ -1589,6 +1746,12 @@ type ListAuthKeysParams struct {
 type GetConfigParams struct {
 	// Docs Put the documentation of each key above it, as comments.
 	Docs *bool `form:"docs,omitempty" json:"docs,omitempty"`
+}
+
+// ImportTailnetParams defines parameters for ImportTailnet.
+type ImportTailnetParams struct {
+	// DryRun Run every check, answer what the import would make, and write nothing.
+	DryRun *bool `form:"dryRun,omitempty" json:"dryRun,omitempty"`
 }
 
 // ListNodesParams defines parameters for ListNodes.
@@ -1713,6 +1876,9 @@ type RegisterAuthRequestJSONRequestBody = RegisterAuthRequestBody
 
 // CreateDebugNodeJSONRequestBody defines body for CreateDebugNode for application/json ContentType.
 type CreateDebugNodeJSONRequestBody = CreateDebugNodeBody
+
+// ImportTailnetJSONRequestBody defines body for ImportTailnet for application/json ContentType.
+type ImportTailnetJSONRequestBody = ImportBody
 
 // UpdateNodeJSONRequestBody defines body for UpdateNode for application/json ContentType.
 type UpdateNodeJSONRequestBody = UpdateNodeBody
@@ -1967,6 +2133,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/headscale/v0/health (the `GetHealth` operationId).
 	GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportTailnetWithBody Create users, a policy and nodes as another control server holds them
+	//
+	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+	ImportTailnetWithBody(ctx context.Context, params *ImportTailnetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportTailnet Create users, a policy and nodes as another control server holds them
+	//
+	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+	ImportTailnet(ctx context.Context, params *ImportTailnetParams, body ImportTailnetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetMe Who makes this request, how it is authenticated, and what it may do
 	//
@@ -2578,6 +2762,44 @@ func (c *Client) CreateDebugNode(ctx context.Context, body CreateDebugNodeJSONRe
 // Corresponds with GET /api/headscale/v0/health (the `GetHealth` operationId).
 func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetHealthRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportTailnetWithBody Create users, a policy and nodes as another control server holds them
+//
+// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+func (c *Client) ImportTailnetWithBody(ctx context.Context, params *ImportTailnetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportTailnetRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportTailnet Create users, a policy and nodes as another control server holds them
+//
+// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+func (c *Client) ImportTailnet(ctx context.Context, params *ImportTailnetParams, body ImportTailnetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportTailnetRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3880,6 +4102,73 @@ func NewGetHealthRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewImportTailnetRequest calls the generic ImportTailnet builder with application/json body
+func NewImportTailnetRequest(server string, params *ImportTailnetParams, body ImportTailnetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportTailnetRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewImportTailnetRequestWithBody constructs an http.Request for the ImportTailnet method, with any body, and a specified content type
+func NewImportTailnetRequestWithBody(server string, params *ImportTailnetParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/headscale/v0/import")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.DryRun != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "dryRun", *params.DryRun, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -5419,6 +5708,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/headscale/v0/health (the `GetHealth` operationId).
 	GetHealthWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetHealthResponse, error)
+
+	// ImportTailnetWithBodyWithResponse Create users, a policy and nodes as another control server holds them
+	//
+	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+	ImportTailnetWithBodyWithResponse(ctx context.Context, params *ImportTailnetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportTailnetResponse, error)
+
+	// ImportTailnetWithResponse Create users, a policy and nodes as another control server holds them
+	//
+	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+	ImportTailnetWithResponse(ctx context.Context, params *ImportTailnetParams, body ImportTailnetJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportTailnetResponse, error)
 
 	// GetMeWithResponse Who makes this request, how it is authenticated, and what it may do
 	//
@@ -8278,6 +8585,229 @@ func (r GetHealthResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetHealthResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ImportTailnetResponse200Headers the declared response headers of an HTTP 200 response for ImportTailnet
+type ImportTailnetResponse200Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse400Headers the declared response headers of an HTTP 400 response for ImportTailnet
+type ImportTailnetResponse400Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse401Headers the declared response headers of an HTTP 401 response for ImportTailnet
+type ImportTailnetResponse401Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse403Headers the declared response headers of an HTTP 403 response for ImportTailnet
+type ImportTailnetResponse403Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse408Headers the declared response headers of an HTTP 408 response for ImportTailnet
+type ImportTailnetResponse408Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse409Headers the declared response headers of an HTTP 409 response for ImportTailnet
+type ImportTailnetResponse409Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse413Headers the declared response headers of an HTTP 413 response for ImportTailnet
+type ImportTailnetResponse413Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse415Headers the declared response headers of an HTTP 415 response for ImportTailnet
+type ImportTailnetResponse415Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse422Headers the declared response headers of an HTTP 422 response for ImportTailnet
+type ImportTailnetResponse422Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse429Headers the declared response headers of an HTTP 429 response for ImportTailnet
+type ImportTailnetResponse429Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse500Headers the declared response headers of an HTTP 500 response for ImportTailnet
+type ImportTailnetResponse500Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// ImportTailnetResponse503Headers the declared response headers of an HTTP 503 response for ImportTailnet
+type ImportTailnetResponse503Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+type ImportTailnetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ImportResult
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *Problem
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Problem
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Problem
+	// ApplicationproblemJSON408 the response for an HTTP 408 `application/problem+json` response
+	ApplicationproblemJSON408 *Problem
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Problem
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *Problem
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *Problem
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Problem
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *Problem
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Problem
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Problem
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ImportTailnetResponse200Headers
+	// Headers400 the parsed response headers for an HTTP 400 response
+	Headers400 *ImportTailnetResponse400Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *ImportTailnetResponse401Headers
+	// Headers403 the parsed response headers for an HTTP 403 response
+	Headers403 *ImportTailnetResponse403Headers
+	// Headers408 the parsed response headers for an HTTP 408 response
+	Headers408 *ImportTailnetResponse408Headers
+	// Headers409 the parsed response headers for an HTTP 409 response
+	Headers409 *ImportTailnetResponse409Headers
+	// Headers413 the parsed response headers for an HTTP 413 response
+	Headers413 *ImportTailnetResponse413Headers
+	// Headers415 the parsed response headers for an HTTP 415 response
+	Headers415 *ImportTailnetResponse415Headers
+	// Headers422 the parsed response headers for an HTTP 422 response
+	Headers422 *ImportTailnetResponse422Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ImportTailnetResponse429Headers
+	// Headers500 the parsed response headers for an HTTP 500 response
+	Headers500 *ImportTailnetResponse500Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ImportTailnetResponse503Headers
+}
+
+// decodedSuccess is the success r holds, as read, with its bytes; nil for
+// none.
+func (r *ImportTailnetResponse) decodedSuccess() (any, []byte) {
+	if r.JSON200 != nil {
+		return r.JSON200, r.Body
+	}
+	return nil, nil
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ImportTailnetResponse) GetJSON200() *ImportResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON400() *Problem {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON401() *Problem {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON403() *Problem {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON408 returns the response for an HTTP 408 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON408() *Problem {
+	return r.ApplicationproblemJSON408
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON409() *Problem {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON413() *Problem {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON415() *Problem {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON422() *Problem {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON429() *Problem {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON500() *Problem {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ImportTailnetResponse) GetApplicationproblemJSON503() *Problem {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ImportTailnetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ImportTailnetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ImportTailnetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ImportTailnetResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -13193,6 +13723,38 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 	return told(ctx, r, err)
 }
 
+// ImportTailnetWithBodyWithResponse Create users, a policy and nodes as another control server holds them
+//
+// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+func (c *ClientWithResponses) ImportTailnetWithBodyWithResponse(ctx context.Context, params *ImportTailnetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportTailnetResponse, error) {
+	rsp, err := c.ImportTailnetWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ParseImportTailnetResponse(rsp)
+	return told(ctx, r, err)
+}
+
+// ImportTailnetWithResponse Create users, a policy and nodes as another control server holds them
+//
+// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/headscale/v0/import (the `ImportTailnet` operationId).
+func (c *ClientWithResponses) ImportTailnetWithResponse(ctx context.Context, params *ImportTailnetParams, body ImportTailnetJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportTailnetResponse, error) {
+	rsp, err := c.ImportTailnet(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ParseImportTailnetResponse(rsp)
+	return told(ctx, r, err)
+}
+
 // GetMeWithResponse Who makes this request, how it is authenticated, and what it may do
 //
 // Returns a wrapper object for the known response body format(s).
@@ -17684,6 +18246,361 @@ func ParseGetHealthResponse(rsp *http.Response) (*GetHealthResponse, error) {
 		response.Headers500 = &headers
 	case rsp.StatusCode == 503:
 		var headers GetHealthResponse503Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseImportTailnetResponse parses an HTTP response from a ImportTailnetWithResponse call
+func ParseImportTailnetResponse(rsp *http.Response) (*ImportTailnetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ImportTailnetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	// json reads the body by the exact member names (DecodeResponse): it
+	// shadows encoding/json for the unmarshal generated below.
+	json := exactJSON{rsp: rsp, page: false}
+	_ = json
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ImportResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 408:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON408 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	if rsp.StatusCode == 200 && response.JSON200 == nil {
+		var dest ImportResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+	}
+	if rsp.StatusCode == 400 {
+		response.ApplicationproblemJSON400 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 401 {
+		response.ApplicationproblemJSON401 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 403 {
+		response.ApplicationproblemJSON403 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 408 {
+		response.ApplicationproblemJSON408 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 409 {
+		response.ApplicationproblemJSON409 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 413 {
+		response.ApplicationproblemJSON413 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 415 {
+		response.ApplicationproblemJSON415 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 422 {
+		response.ApplicationproblemJSON422 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 429 {
+		response.ApplicationproblemJSON429 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 500 {
+		response.ApplicationproblemJSON500 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 503 {
+		response.ApplicationproblemJSON503 = problemIn(bodyBytes)
+	}
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ImportTailnetResponse200Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 400:
+		var headers ImportTailnetResponse400Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers400 = &headers
+	case rsp.StatusCode == 401:
+		var headers ImportTailnetResponse401Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 403:
+		var headers ImportTailnetResponse403Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers403 = &headers
+	case rsp.StatusCode == 408:
+		var headers ImportTailnetResponse408Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers408 = &headers
+	case rsp.StatusCode == 409:
+		var headers ImportTailnetResponse409Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers409 = &headers
+	case rsp.StatusCode == 413:
+		var headers ImportTailnetResponse413Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers413 = &headers
+	case rsp.StatusCode == 415:
+		var headers ImportTailnetResponse415Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers415 = &headers
+	case rsp.StatusCode == 422:
+		var headers ImportTailnetResponse422Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers422 = &headers
+	case rsp.StatusCode == 429:
+		var headers ImportTailnetResponse429Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 500:
+		var headers ImportTailnetResponse500Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers500 = &headers
+	case rsp.StatusCode == 503:
+		var headers ImportTailnetResponse503Headers
 		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -25171,6 +26088,20 @@ func (r *CreateDebugNodeResponse) Result() (*AuthRequest, error) {
 // Result is the 200 answer of GetHealth, or the answer as an error:
 // a *ResponseError, or an *AnswerError.
 func (r *GetHealthResponse) Result() (*Health, error) {
+	if r.JSON200 != nil {
+		return r.JSON200, nil
+	}
+	if err := answerOf(r.HTTPResponse, r.Body, []int{200}); err != nil {
+		return nil, err
+	}
+	// A documented success is always read by Parse; this is one made by
+	// hand.
+	return nil, &AnswerError{Response: r.HTTPResponse, Body: r.Body, Err: ErrStatus}
+}
+
+// Result is the 200 answer of ImportTailnet, or the answer as an error:
+// a *ResponseError, or an *AnswerError.
+func (r *ImportTailnetResponse) Result() (*ImportResult, error) {
 	if r.JSON200 != nil {
 		return r.JSON200, nil
 	}
