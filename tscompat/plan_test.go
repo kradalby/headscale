@@ -98,6 +98,7 @@ func TestPlanNode(t *testing.T) {
 			},
 			want: clientv0.ImportNodeBody{
 				Id:             "4867598326464975",
+				StableId:       "nL1Yo8ZY1f11CNTRL",
 				MachineKey:     mkey,
 				NodeKey:        nkey,
 				Name:           "laptop",

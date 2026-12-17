@@ -48,10 +48,6 @@ node:
 
 ## Lost: decide whether you can do without
 
-- [ ] `device.stable-id` Stable node IDs: Headscale's stable ID is the node ID in decimal. Choose again an exit node a client picked by ID, and update API clients that keep nodeId.
-  - device router
-  - device laptop
-  - device shared
 - [ ] `device.ephemeral` Ephemeral devices: Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
   - device laptop
 - [ ] `device.posture-attributes` Custom posture attributes: Headscale stores no posture attributes.
@@ -90,6 +86,10 @@ node:
   - policy: ssh[0].action: check
 - [x] `policy.autogroup.member` autogroup:member
   - policy: ssh[0].src[0]: autogroup:member
+- [x] `device.stable-id` Stable node IDs: An exit node a client picked and API clients that keep nodeId go on working. A stable ID another node of this server holds refuses the import.
+  - device router
+  - device laptop
+  - device shared
 - [x] `device.tags` Tagged devices: A tagged device that logs in again interactively loses its tags; enrol it with a tagged auth key.
   - device router
 - [x] `device.keyExpiryDisabled` Key expiry disabled
