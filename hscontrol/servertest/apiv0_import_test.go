@@ -416,7 +416,13 @@ func TestImportFromAnotherServer(t *testing.T) {
 	for _, p := range laptopB.Netmap().Peers {
 		id, ok := knownA[p.Key()]
 		require.True(t, ok, "%s is still at its key of A", p.Name())
-		require.Equal(t, id, p.ID(), "%s keeps its ID under its key", p.Name())
+		require.Equal(
+			t,
+			id,
+			p.ID(),
+			"%s keeps its ID under its key",
+			p.Name(),
+		)
 		require.Equal(
 			t,
 			stableA[p.Key()],
