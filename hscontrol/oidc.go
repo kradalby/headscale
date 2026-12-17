@@ -462,11 +462,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 
 	user, userChange, err := a.createOrUpdateUserFromClaim(&claims)
 	if err != nil {
-		httpUserError(writer, NewHTTPError(
-			http.StatusInternalServerError,
-			"could not create or update user",
-			err,
-		))
+		httpUserError(writer, userWriteError(err))
 
 		return
 	}
@@ -767,10 +763,9 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 	claims *types.OIDCClaims,
 ) (*types.User, change.Change, error) {
 	var (
-		user    *types.User
-		err     error
-		newUser bool
-		c       change.Change
+		user *types.User
+		err  error
+		c    change.Change
 	)
 
 	a.userMu.Lock()
@@ -785,24 +780,17 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 	// TODO(kradalby): This context is not inherited from the request, which is probably not ideal.
 	// However, we need a context to use the OIDC provider.
 	if user == nil {
-		newUser = true
 		user = &types.User{}
-	}
+		user.FromClaim(claims, a.cfg.RequireVerifiedEmail)
 
-	user.FromClaim(claims, a.cfg.RequireVerifiedEmail)
-
-	if newUser {
 		user, c, err = a.h.state.CreateUser(*user)
 		if err != nil {
 			return nil, change.Change{}, fmt.Errorf("creating user: %w", err)
 		}
 	} else {
-		_, c, err = a.h.state.UpdateUser(
+		user, c, err = a.h.state.UpdateUser(
 			types.UserID(user.ID),
-			func(u *types.User) error {
-				*u = *user
-				return nil
-			},
+			a.updateFromClaims(*user, claims),
 		)
 		if err != nil {
 			return nil, change.Change{}, fmt.Errorf("updating user: %w", err)
@@ -810,6 +798,48 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 	}
 
 	return user, c, nil
+}
+
+// updateFromClaims applies claims to the user as the write reads it, if it
+// still has the identity of judged, the user the login looked up. An admin
+// bind or unbind since then gave the user to another identity or took it
+// from this one; writing the old identity back would undo it.
+func (a *AuthProviderOIDC) updateFromClaims(
+	judged types.User,
+	claims *types.OIDCClaims,
+) func(*types.User) error {
+	return func(u *types.User) error {
+		if u.ProviderIdentifier != judged.ProviderIdentifier {
+			return errOIDCUserChanged
+		}
+
+		u.FromClaim(claims, a.cfg.RequireVerifiedEmail)
+
+		return nil
+	}
+}
+
+// errOIDCUserChanged fails a login whose user changed hands during it; the
+// next login looks the user up again.
+var errOIDCUserChanged = errors.New("the user changed during the login")
+
+// userWriteError answers a failed user write of a login. A user that changed
+// hands during the login is a race the next login resolves, not a fault.
+func userWriteError(err error) error {
+	if errors.Is(err, errOIDCUserChanged) {
+		return newHTTPUserError(
+			http.StatusConflict,
+			"user changed during the login",
+			"Your account changed while you logged in. Start the login again.",
+			err,
+		)
+	}
+
+	return NewHTTPError(
+		http.StatusInternalServerError,
+		"could not create or update user",
+		err,
+	)
 }
 
 // registerConfirmCSRFCookie is the cookie name used to bind the
@@ -1011,9 +1041,10 @@ func (a *AuthProviderOIDC) beginConfirmation(
 	csrf := rands.HexString(32)
 
 	authReq.SetPendingConfirmation(&types.PendingRegistrationConfirmation{
-		UserID:     user.ID,
-		NodeExpiry: nodeExpiry,
-		CSRF:       csrf,
+		UserID:             user.ID,
+		ProviderIdentifier: user.ProviderIdentifier.String,
+		NodeExpiry:         nodeExpiry,
+		CSRF:               csrf,
 	})
 
 	a.setRegisterConfirmCookie(
@@ -1028,6 +1059,35 @@ func (a *AuthProviderOIDC) beginConfirmation(
 	// confirmation page and leaves the code-bearing URL behind as a
 	// transient hop rather than a history entry it can return to.
 	http.Redirect(writer, req, a.registerConfirmURL(authID), http.StatusSeeOther)
+}
+
+// pendingUser is the user of pending while it has the identity that logged
+// in. An admin bind or unbind since gave the user to another identity, or
+// took it from this one, so the login no longer speaks for the user.
+func (a *AuthProviderOIDC) pendingUser(
+	pending *types.PendingRegistrationConfirmation,
+) (*types.User, error) {
+	user, err := a.h.state.GetUserByID(types.UserID(pending.UserID))
+	if err != nil {
+		return nil, fmt.Errorf("looking up user: %w", err)
+	}
+
+	if user.ProviderIdentifier.String != pending.ProviderIdentifier {
+		return nil, loginVoided(state.ErrLoginIdentityChanged)
+	}
+
+	return user, nil
+}
+
+// loginVoided is the answer to a login whose user an admin bound to another
+// identity since; State checks again as it acts ([state.ErrLoginIdentityChanged]).
+func loginVoided(err error) error {
+	return newHTTPUserError(
+		http.StatusForbidden,
+		"user bound to another identity since the login",
+		"Your account changed since you logged in. Start the login again.",
+		err,
+	)
 }
 
 // RegisterConfirmGetHandler renders the OIDC registration or SSH confirmation
@@ -1091,9 +1151,9 @@ func (a *AuthProviderOIDC) RegisterConfirmGetHandler(
 		return
 	}
 
-	user, err := a.h.state.GetUserByID(types.UserID(pending.UserID))
+	user, err := a.pendingUser(pending)
 	if err != nil {
-		httpUserError(writer, fmt.Errorf("looking up user: %w", err))
+		httpUserError(writer, err)
 
 		return
 	}
@@ -1241,9 +1301,9 @@ func (a *AuthProviderOIDC) RegisterConfirmHandler(
 		return
 	}
 
-	user, err := a.h.state.GetUserByID(types.UserID(pending.UserID))
+	user, err := a.pendingUser(pending)
 	if err != nil {
-		httpUserError(writer, fmt.Errorf("looking up user: %w", err))
+		httpUserError(writer, err)
 
 		return
 	}
@@ -1260,14 +1320,17 @@ func (a *AuthProviderOIDC) RegisterConfirmHandler(
 
 		// The page says what the machine was told: an answer that came
 		// first leaves this one spent.
-		err = a.h.state.AnswerAuthRequest(req.Context(), authID, authReq, true)
+		err = a.h.state.ApproveSSHCheckAs(req.Context(), authID, authReq, pending)
 		if err != nil {
 			if requestEnded(req, err) {
 				return
 			}
 
-			if errors.Is(err, db.ErrNodeNotFoundRegistrationCache) {
+			switch {
+			case errors.Is(err, db.ErrNodeNotFoundRegistrationCache):
 				err = errRegistrationLinkSpent
+			case errors.Is(err, state.ErrLoginIdentityChanged):
+				err = loginVoided(err)
 			}
 
 			httpUserError(writer, err)
@@ -1288,6 +1351,7 @@ func (a *AuthProviderOIDC) RegisterConfirmHandler(
 			authID,
 			authReq,
 			pending.NodeExpiry,
+			pending,
 		)
 		if err != nil {
 			if requestEnded(req, err) {
@@ -1341,6 +1405,7 @@ func (a *AuthProviderOIDC) handleRegistration(
 	registrationID types.AuthID,
 	authReq *types.AuthRequest,
 	expiry *time.Time,
+	login *types.PendingRegistrationConfirmation,
 ) (types.NodeView, error) {
 	node, _, nodeChange, err := a.h.state.HandleNodeFromAuthPathBy(
 		ctx,
@@ -1349,10 +1414,15 @@ func (a *AuthProviderOIDC) handleRegistration(
 		types.UserID(user.ID),
 		expiry,
 		util.RegisterMethodOIDC,
+		login,
 	)
 	a.h.Change(nodeChange)
 
 	if err != nil {
+		if errors.Is(err, state.ErrLoginIdentityChanged) {
+			return types.NodeView{}, loginVoided(err)
+		}
+
 		if errors.Is(err, types.ErrHostinfoTooLarge) {
 			return types.NodeView{}, newHTTPUserError(
 				http.StatusBadRequest,

@@ -2501,7 +2501,14 @@ func TestOIDCRegistrationRejectsOversizedMergedHostinfo(t *testing.T) {
 	)
 
 	provider := &AuthProviderOIDC{h: app}
-	registered, err := provider.handleRegistration(t.Context(), user, authID, nil, nil)
+	registered, err := provider.handleRegistration(
+		t.Context(),
+		user,
+		authID,
+		nil,
+		nil,
+		nil,
+	)
 	require.ErrorIs(t, err, types.ErrHostinfoTooLarge)
 
 	var httpErr HTTPError
@@ -2543,7 +2550,14 @@ func TestOIDCRegistrationAnswersRefusedTagsWithReason(t *testing.T) {
 	)
 
 	provider := &AuthProviderOIDC{h: app}
-	registered, err := provider.handleRegistration(t.Context(), user, authID, nil, nil)
+	registered, err := provider.handleRegistration(
+		t.Context(),
+		user,
+		authID,
+		nil,
+		nil,
+		nil,
+	)
 	require.ErrorIs(t, err, state.ErrRequestedTagsInvalidOrNotPermitted)
 
 	// The person who just authenticated is told the reason, not that the
@@ -3134,6 +3148,96 @@ func TestOIDCConfirmWhoseBrowserLeft(t *testing.T) {
 
 			_, ok = b.app.state.AuthRequest(id)
 			require.True(t, ok, "the request still waits")
+		})
+	}
+}
+
+// aliceRule is a policy that names a user by email: two users with the
+// email make the token match nobody.
+const aliceRule = `{"acls":[{"action":"accept","src":["alice@example.com"],"dst":["alice@example.com:*"]}]}`
+
+// A user an admin bound to an identity is the one its login lands on, so
+// no second user with the same email appears to break the policy.
+func TestOIDCLoginLandsOnBoundUser(t *testing.T) {
+	app := createTestApp(t)
+	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+	local, _, err := app.state.CreateLocalUser(types.User{
+		Name: "alice@example.com", Email: "alice@example.com",
+	})
+	require.NoError(t, err)
+
+	_, err = app.state.SetPolicy([]byte(aliceRule))
+	require.NoError(t, err)
+
+	claims := &types.OIDCClaims{
+		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+
+	_, _, err = app.state.SetUserProviderIdentifier(
+		types.UserID(local.ID),
+		claims.Identifier(),
+	)
+	require.NoError(t, err)
+
+	got, _, err := provider.createOrUpdateUserFromClaim(claims)
+	require.NoError(t, err)
+	assert.Equal(t, local.ID, got.ID)
+	assert.Equal(t, "alice", got.Name)
+
+	users, err := app.state.ListAllUsers()
+	require.NoError(t, err)
+	assert.Len(t, users, 1)
+	assert.Empty(t, app.state.AmbiguousPolicyUsers())
+}
+
+// A login that looked its user up before an admin bound the user to another
+// identity, or unbound it, fails instead of writing the old identity back.
+func TestOIDCLoginLosesToAdminBind(t *testing.T) {
+	claims := &types.OIDCClaims{
+		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+
+	for name, rebind := range map[string]string{
+		"rebound": "https://idp.example.com/bob",
+		"unbound": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := createTestApp(t)
+			provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+			looked, _, err := provider.createOrUpdateUserFromClaim(claims)
+			require.NoError(t, err)
+
+			// The admin writes between the login's lookup and its write.
+			_, _, err = app.state.SetUserProviderIdentifier(
+				types.UserID(looked.ID),
+				rebind,
+			)
+			require.NoError(t, err)
+
+			_, _, err = app.state.UpdateUser(
+				types.UserID(looked.ID),
+				provider.updateFromClaims(*looked, claims),
+			)
+			require.ErrorIs(t, err, errOIDCUserChanged)
+
+			// A race the next login resolves, not a server fault.
+			rec := httptest.NewRecorder()
+			httpUserError(rec, userWriteError(err))
+			assert.Equal(t, http.StatusConflict, rec.Code)
+			assert.Contains(t, rec.Body.String(), "Start the login again")
+
+			stored, err := app.state.GetUserByID(types.UserID(looked.ID))
+			require.NoError(t, err)
+			assert.Equal(t, rebind, stored.ProviderIdentifier.String)
+
+			// The next login judges again: no user has the subject now.
+			again, _, err := provider.createOrUpdateUserFromClaim(claims)
+			require.NoError(t, err)
+			assert.NotEqual(t, looked.ID, again.ID)
 		})
 	}
 }

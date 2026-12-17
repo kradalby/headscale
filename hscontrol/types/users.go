@@ -485,6 +485,50 @@ func (c *OIDCClaims) IdentifierKeepsSubject() bool {
 		(&url.URL{Path: c.Sub, RawPath: c.Sub}).EscapedPath()
 }
 
+// ProviderIdentifier is id as a login of an http or https issuer stores it,
+// or false when no login stores it. It refuses an id that [CleanIdentifier]
+// changes beyond escaping: the result belongs to another subject, as
+// "https://idp/a//b" is stored for no subject and "https://idp/a/b" for a/b.
+func ProviderIdentifier(id string) (string, bool) {
+	// The URL parser drops an empty fragment, which would store the
+	// identifier of "a" for "a#"; no issuer or kept subject has a '#'.
+	if strings.Contains(id, "#") {
+		return "", false
+	}
+
+	in, err := url.Parse(id)
+	if err != nil || in.Scheme != "http" && in.Scheme != "https" || in.Host == "" {
+		return "", false
+	}
+
+	clean := CleanIdentifier(id)
+
+	out, err := url.Parse(clean)
+	if err != nil || out.Path != in.Path {
+		return "", false
+	}
+
+	// Some split of the escaped path into issuer and subject must give
+	// clean back: an issuer keeps escapes, like %2F, a subject would not.
+	segs := strings.Split(strings.TrimPrefix(out.EscapedPath(), "/"), "/")
+	for k := range segs {
+		sub, err := url.PathUnescape(strings.Join(segs[k:], "/"))
+		if err != nil || sub == "" {
+			continue
+		}
+
+		login := OIDCClaims{
+			Iss: out.Scheme + "://" + out.Host + "/" + strings.Join(segs[:k], "/"),
+			Sub: sub,
+		}
+		if login.IdentifierKeepsSubject() && login.Identifier() == clean {
+			return clean, true
+		}
+	}
+
+	return "", false
+}
+
 // CleanIdentifier cleans a potentially malformed identifier by removing double slashes
 // while preserving protocol specifications like http://. This function will:
 // - Trim all whitespace from the beginning and end of the identifier

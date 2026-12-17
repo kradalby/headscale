@@ -80,6 +80,47 @@ type UpdateUserBody struct {
 	ProfilePicURL Optional[string] `doc:"An absolute http or https URL; \"\" clears it." json:"profilePicUrl,omitzero" maxLength:"2048"`
 }
 
+// SetUserProviderIDBody is the body of PUT /users/{id}/provider-id. Expect
+// is a stored text, which escaping made longer than the one that was sent or
+// that a login gave; the limit of the body holds it.
+type SetUserProviderIDBody struct {
+	ProviderID string           `doc:"The issuer, a slash and the subject, as the providerId of a user that logged in shows it; \"\" unbinds the user."                                        json:"providerId"      maxLength:"2048"`
+	Expect     Optional[string] `doc:"The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write." json:"expect,omitzero" maxLength:"16384"`
+}
+
+// notProviderID refuses an identifier no login stores, as
+// [types.ProviderIdentifier] judges it.
+const notProviderID = "is not an http or https issuer, a slash and a subject, " +
+	"as a login stores them"
+
+// Resolve refuses an identifier a login could never store.
+func (in *setUserProviderIDInput) Resolve(_ huma.Context) []error {
+	id := in.Body.ProviderID
+
+	var message string
+
+	switch {
+	case id == "":
+		return nil
+	case types.ValidateUserText(id) != nil:
+		message = hasControlCharacter
+	default:
+		if _, ok := types.ProviderIdentifier(id); ok {
+			return nil
+		}
+
+		message = notProviderID
+	}
+
+	e := FieldError{Location: "body.providerId", Message: message}
+
+	return []error{&huma.ErrorDetail{
+		Location: e.Location,
+		Message:  e.Message,
+		Value:    userFieldError{FieldError: e},
+	}}
+}
+
 // Resolve reports user checks alongside schema errors for other fields.
 func (in *createUserInput) Resolve(_ huma.Context) []error {
 	return checkUserFields(in.RawBody, false)
@@ -107,6 +148,14 @@ var tokenCannotChangeUserNameOrEmail = tokenRule{
 	},
 }
 
+// tokenCannotSetUserProviderID keeps a token from taking a user over: who
+// logs in with the identifier gets the user's nodes and keys.
+var tokenCannotSetUserProviderID = tokenRule{
+	name:       "token_cannot_set_user_provider_id",
+	why:        "An OAuth access token cannot bind a user to an identity of the identity provider, whatever its scopes: who logs in with it becomes the user. Use an API key or the unix socket.",
+	everyToken: true,
+}
+
 type (
 	listUsersInput struct {
 		PageQuery
@@ -128,6 +177,11 @@ type (
 		RawBody []byte
 		ID      string `doc:"The ID of the user." path:"id"`
 		Body    UpdateUserBody
+	}
+
+	setUserProviderIDInput struct {
+		ID   string `doc:"The ID of the user." path:"id"`
+		Body SetUserProviderIDBody
 	}
 
 	deleteUserInput struct {
@@ -316,6 +370,79 @@ func registerUsers(api huma.API, b Backend) {
 				Msg("api v0: after a user update")
 		case errors.Is(err, db.ErrUserNameTaken) || errors.Is(err, db.ErrUserEmailTaken) || errors.Is(err, gorm.ErrDuplicatedKey):
 			return nil, takenBy(err, body.Name.Value, body.Email.Value)
+		case err != nil:
+			return nil, about(err, userObject(id, b.userView(id)))
+		}
+
+		return &userOutput{Body: b.user(u.View())}, nil
+	})
+
+	register(api, huma.Operation{
+		OperationID: "setUserProviderId",
+		Method:      http.MethodPut,
+		Path:        Prefix + "/users/{id}/provider-id",
+		Summary:     "Bind a user to an identity of the identity provider",
+		Description: "Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. " +
+			"The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. " +
+			"\"\" unbinds the user: it is a local user again, and a login with its old subject creates a new user. " +
+			"An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. " +
+			"No OAuth access token may call this.",
+		Tags:         []string{"Users"},
+		MaxBodyBytes: maxUserBody,
+	}, needs(scope.Users).withTokenRules(&tokenCannotSetUserProviderID), []answer{
+		userNotFound,
+		onError(
+			db.ErrUserProviderTaken,
+			CodeProviderIDTaken,
+			"The provider identifier equals a text of another user; object names it.",
+		),
+		onError(
+			db.ErrUserNameTaken,
+			CodeNameTaken,
+			"An unbind of a user whose name another local user has; object names it.",
+		),
+		onError(
+			state.ErrUserProviderChanged,
+			CodeUserChanged,
+			"The user has another provider identifier than expect; nothing changed.",
+		),
+	}, func(ctx context.Context, in *setUserProviderIDInput) (*userOutput, error) {
+		id, err := pathID[types.UserID](in.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		var expect []string
+		if in.Body.Expect.Set {
+			expect = append(expect, in.Body.Expect.Value)
+		}
+
+		u, c, err := b.State.SetUserProviderIdentifier(
+			id,
+			types.CleanIdentifier(in.Body.ProviderID),
+			expect...,
+		)
+		b.Change(c)
+
+		te, taken := errors.AsType[*db.UserTakenError](err)
+
+		switch {
+		case err != nil && u != nil:
+			// The user is stored; what failed came after.
+			log.Error().
+				Err(err).
+				Str(zf.RequestID, middleware.GetReqID(ctx)).
+				Msg("api v0: after a user provider identifier change")
+		case taken:
+			details := map[string]any{"providerId": in.Body.ProviderID}
+			if errors.Is(err, db.ErrUserNameTaken) {
+				details = map[string]any{"name": te.Holder.Name}
+			}
+
+			return nil, about(
+				&detailsError{err: err, details: details},
+				userObject(types.UserID(te.Holder.ID), te.Holder.View()),
+			)
 		case err != nil:
 			return nil, about(err, userObject(id, b.userView(id)))
 		}
