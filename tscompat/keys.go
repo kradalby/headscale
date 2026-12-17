@@ -89,14 +89,11 @@ func authKeyCommand(s *Snapshot, k Key) string {
 	_ = json.Unmarshal(k.Capabilities, &c)
 	create := c.Devices.Create
 
-	owner := strings.Join(create.Tags, ",")
-	if owner == "" {
-		owner = quote(cmp.Or(login(s, k.UserID), "<owner>"))
-	}
+	owner := cmp.Or(strings.Join(create.Tags, ","), login(s, k.UserID), "<owner>")
 
 	return command(
 		"headscale auth keys create",
-		owner,
+		quote(owner),
 		flag("--reusable", create.Reusable),
 		flag("--ephemeral", create.Ephemeral),
 		flag("--preapproved", create.Preauthorized),

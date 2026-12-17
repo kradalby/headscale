@@ -59,6 +59,12 @@ func TestKeyCommands(t *testing.T) {
 				UserID:  "gone",
 			},
 			{
+				// Tailscale checks tags; a snapshot of another server may not.
+				ID:           "hostile",
+				KeyType:      "auth",
+				Capabilities: create(`{"tags": ["tag:a; rm -rf ~"]}`),
+			},
+			{
 				ID:      "revoked",
 				KeyType: "auth",
 				UserID:  "u1",
@@ -105,6 +111,10 @@ func TestKeyCommands(t *testing.T) {
 			{
 				Where: "key orphan",
 				What:  "headscale auth keys create '<owner>'",
+			},
+			{
+				Where: "key hostile",
+				What:  "headscale auth keys create 'tag:a; rm -rf ~'",
 			},
 		},
 		"key.api": {{
