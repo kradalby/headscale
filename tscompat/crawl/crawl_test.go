@@ -26,6 +26,8 @@ type fakeAPI struct {
 	key string
 	// status forces an answer for a path (query left out).
 	status map[string]int
+	// body forces the body of a 200 for a path (query left out).
+	body map[string]string
 	// onRequest sees every authenticated request.
 	onRequest func(path string)
 }
@@ -57,6 +59,12 @@ func (f fakeAPI) start(t *testing.T) *httptest.Server {
 
 			if code, forced := f.status[p]; forced {
 				http.Error(w, `{"message":"forced"}`, code)
+
+				return
+			}
+
+			if b, forced := f.body[p]; forced {
+				_, _ = w.Write([]byte(b))
 
 				return
 			}
@@ -146,18 +154,19 @@ func TestTailnetUnread(t *testing.T) {
 			},
 		},
 		{
-			name: "one device without attributes",
+			name: "attributes refused stop at the first device",
 			status: map[string]int{
-				"/device/1002/attributes": http.StatusNotFound,
+				"/device/1002/attributes": http.StatusTooManyRequests,
 			},
 			wantUnread: []tscompat.Unread{
-				{Path: "/device/1002/attributes", Status: http.StatusNotFound},
+				{Path: "/device/{id}/attributes", Status: http.StatusTooManyRequests},
 				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
 			},
 			check: func(t *testing.T, snap *tscompat.Snapshot) {
 				t.Helper()
-				require.Nil(t, snap.Devices[1].PostureAttributes)
 				require.NotNil(t, snap.Devices[0].PostureAttributes)
+				require.Nil(t, snap.Devices[1].PostureAttributes)
+				require.Nil(t, snap.Devices[2].PostureAttributes)
 			},
 		},
 		{
@@ -209,9 +218,22 @@ func TestTailnetFatal(t *testing.T) {
 	tests := []struct {
 		name    string
 		status  map[string]int
+		body    map[string]string
 		wantErr error
 		wantIn  string
 	}{
+		{
+			name:    "devices not in the answer",
+			body:    map[string]string{"/tailnet/-/devices": `{}`},
+			wantErr: ErrNoList,
+			wantIn:  "GET /tailnet/-/devices",
+		},
+		{
+			name:    "users null",
+			body:    map[string]string{"/tailnet/-/users": `{"users": null}`},
+			wantErr: ErrNoList,
+			wantIn:  "GET /tailnet/-/users",
+		},
 		{
 			name:    "devices fail",
 			status:  map[string]int{"/tailnet/-/devices": http.StatusInternalServerError},
@@ -246,13 +268,24 @@ func TestTailnetFatal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			snap, err := crawlFake(t, fakeAPI{status: tt.status})
+			snap, err := crawlFake(t, fakeAPI{status: tt.status, body: tt.body})
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Nil(t, snap)
 			require.ErrorContains(t, err, tt.wantIn)
 			require.NotContains(t, err.Error(), testKey)
 		})
 	}
+}
+
+// An empty tailnet says so with empty lists, which the crawl takes.
+func TestTailnetEmptyLists(t *testing.T) {
+	snap, err := crawlFake(t, fakeAPI{body: map[string]string{
+		"/tailnet/-/devices": `{"devices": []}`,
+		"/tailnet/-/users":   `{"users": []}`,
+	}})
+	require.NoError(t, err)
+	require.Empty(t, snap.Devices)
+	require.Empty(t, snap.Users)
 }
 
 func TestTailnetWrongKey(t *testing.T) {

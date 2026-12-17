@@ -34,6 +34,8 @@ var (
 	ErrUnauthorized = errors.New("API key not accepted")
 	// ErrStatus is any other refusal, see [StatusError].
 	ErrStatus = errors.New("unexpected status")
+	// ErrNoList is an answer without the list the crawl cannot do without.
+	ErrNoList = errors.New("the answer holds no list")
 )
 
 // StatusError is a non-2xx answer that is not a 401.
@@ -154,6 +156,22 @@ func (c *client) read(ctx context.Context, path, key string, out any) error {
 	}
 
 	return wrapDecode(path, json.Unmarshal(body, out))
+}
+
+// list reads the list member key of path into out, which must be nil: an
+// answer without it, or with null, is an error, so that a tailnet is never
+// read as empty when the server answered something else.
+func list[T any](ctx context.Context, c *client, path, key string, out *[]T) error {
+	err := c.read(ctx, path, key, out)
+	if err != nil {
+		return err
+	}
+
+	if *out == nil {
+		return fmt.Errorf("GET %s: %q: %w", path, key, ErrNoList)
+	}
+
+	return nil
 }
 
 func wrapDecode(path string, err error) error {
