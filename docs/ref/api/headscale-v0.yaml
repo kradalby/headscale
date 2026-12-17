@@ -4343,7 +4343,7 @@ paths:
         - unhealthy
   /api/headscale/v0/import:
     post:
-      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
+      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
       operationId: importTailnet
       parameters:
         - description: Run every check, answer what the import would make, and write nothing.
@@ -4577,6 +4577,8 @@ paths:
           $ref: "#/components/schemas/ImportRefusedDetails"
         policy_invalid:
           $ref: "#/components/schemas/PolicyInvalidDetails"
+      x-token-rules:
+        - token_cannot_import
   /api/headscale/v0/me:
     get:
       operationId: getMe
