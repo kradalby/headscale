@@ -1,10 +1,13 @@
 package state
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -398,7 +402,8 @@ func TestImportTailnetRefused(t *testing.T) {
 			want: []ImportRefusal{
 				{Path: "users[1].email", Reason: ImportUserEmailTaken},
 			},
-			holder: []holder{{user: true}},
+			// alice has no ID yet to point at.
+			holder: []holder{{}},
 		},
 		{
 			name: "user provider identifier is another user's text",
@@ -846,7 +851,9 @@ func TestImportTailnetAllOrNothing(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
 
-		alice, _, err := s.CreateLocalUser(types.User{Name: "alice"})
+		alice, _, err := s.CreateLocalUser(
+			types.User{Name: "alice", Email: "alice@example.com"},
+		)
 		require.NoError(t, err)
 
 		in := tailnetImport()
@@ -878,5 +885,250 @@ func TestImportTailnetAllOrNothing(t *testing.T) {
 		require.Equal(t, "laptop", res.Nodes[0].GivenName(), "the name was given back")
 		require.Equal(t, "server", res.Nodes[1].GivenName())
 		require.True(t, s.polMan.TagExists("tag:server"))
+	})
+}
+
+// TestImportTailnetReusesTheSameUser: a user of a held name is reused only
+// when every identity the import gives is that user's, a provider
+// identifier exactly; an identity another user holds is refused.
+func TestImportTailnetReusesTheSameUser(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		_, _, err := s.CreateLocalUser(types.User{Name: "bob", Email: "bob@example.com"})
+		require.NoError(t, err)
+
+		dave, _, err := s.CreateLocalUser(types.User{Name: "dave"})
+		require.NoError(t, err)
+
+		erin, _, err := s.CreateUser(types.User{
+			Name:  "erin",
+			Email: "erin@example.com",
+			ProviderIdentifier: sql.NullString{
+				String: "https://idp.example.com/Erin",
+				Valid:  true,
+			},
+			Provider: util.RegisterMethodOIDC,
+		})
+		require.NoError(t, err)
+
+		refusals := []struct {
+			user   ImportUser
+			path   string
+			reason ImportReason
+			holder string
+		}{
+			{
+				ImportUser{Name: "dave", Email: "bob@example.com"},
+				"users[0].email",
+				ImportUserEmailTaken,
+				"bob",
+			},
+			{
+				ImportUser{Name: "dave", Email: "dave@example.com"},
+				"users[0].name",
+				ImportUserNameTaken,
+				"dave",
+			},
+			{
+				ImportUser{
+					Name:               "dave",
+					ProviderIdentifier: "https://idp.example.com/dave",
+				},
+				"users[0].name",
+				ImportUserNameTaken,
+				"dave",
+			},
+			{
+				ImportUser{
+					Name:               "dave",
+					ProviderIdentifier: "https://idp.example.com/Erin",
+				},
+				"users[0].providerId",
+				ImportUserProviderIDTaken,
+				"erin",
+			},
+			{
+				ImportUser{
+					Name:               "erin",
+					ProviderIdentifier: "https://idp.example.com/erin",
+				},
+				"users[0].name",
+				ImportUserNameTaken,
+				"erin",
+			},
+		}
+
+		for _, r := range refusals {
+			_, _, err := s.ImportTailnet(
+				t.Context(),
+				Import{Users: []ImportUser{r.user}},
+				false,
+			)
+
+			refused, ok := errors.AsType[*ImportRefusedError](err)
+			require.True(t, ok, "%+v: %v", r.user, err)
+			require.Len(t, refused.Refusals, 1, "%+v", r.user)
+			require.Equal(t, r.path, refused.Refusals[0].Path, "%+v", r.user)
+			require.Equal(t, r.reason, refused.Refusals[0].Reason, "%+v", r.user)
+			require.Equal(t, r.holder, refused.Refusals[0].User.Name(), "%+v", r.user)
+		}
+
+		res, _, err := s.ImportTailnet(
+			t.Context(),
+			Import{Users: []ImportUser{
+				{Name: "dave"},
+				{Name: "erin", Email: "ERIN@example.com"},
+			}},
+			false,
+		)
+		require.NoError(t, err)
+		require.Equal(
+			t,
+			[]ImportedUser{{ID: types.UserID(dave.ID)}, {ID: types.UserID(erin.ID)}},
+			res.Users,
+		)
+
+		res, _, err = s.ImportTailnet(
+			t.Context(),
+			Import{Users: []ImportUser{
+				{Name: "erin", ProviderIdentifier: "https://idp.example.com/Erin"},
+			}},
+			false,
+		)
+		require.NoError(t, err)
+		require.Equal(t, []ImportedUser{{ID: types.UserID(erin.ID)}}, res.Users)
+	})
+}
+
+// TestImportTailnetRetiredID: the ID of a node deleted since the start is
+// refused: a session or an SSH check of the deleted node would pass to the
+// new one.
+func TestImportTailnetRetiredID(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		bob, _, err := s.CreateLocalUser(types.User{Name: "bob"})
+		require.NoError(t, err)
+
+		gone := registerAt(
+			t,
+			s,
+			bob,
+			key.NewMachine().Public(),
+			key.NewNode().Public(),
+			"gone",
+		)
+		_, err = s.DeleteNode(gone)
+		require.NoError(t, err)
+
+		in := tailnetImport()
+		in.Nodes[0].ID = gone.ID()
+		in.Nodes[0].IPv4 = netip.MustParseAddr("100.64.1.1")
+		in.Nodes[1].IPv4 = netip.MustParseAddr("100.64.1.2")
+		in.Nodes[0].IPv6 = netip.MustParseAddr("fd7a:115c:a1e0::1:1")
+		in.Nodes[1].IPv6 = netip.MustParseAddr("fd7a:115c:a1e0::1:2")
+
+		_, _, err = s.ImportTailnet(t.Context(), in, true)
+
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Len(t, refused.Refusals, 1)
+		require.Equal(t, "nodes[0].id", refused.Refusals[0].Path)
+		require.Equal(t, ImportIDRetired, refused.Refusals[0].Reason)
+		require.False(t, refused.Refusals[0].Node.Valid())
+	})
+}
+
+// TestImportTailnetCanceled: a caller that left while the import waited
+// for its locks gets nothing written.
+func TestImportTailnetCanceled(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		in.Policy = nil
+		in.Nodes = in.Nodes[:1]
+		before := traceOf(t, s, in)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, _, err := s.ImportTailnet(ctx, in, false)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, before, traceOf(t, s, in))
+	})
+}
+
+var errImportRead = errors.New("injected read failure")
+
+// TestImportTailnetUnsettled: an import that fails once written, or that
+// may have been, says so, and holds the addresses it may have stored.
+func TestImportTailnetUnsettled(t *testing.T) {
+	// afterNodes runs fn once the nodes of the import are inserted.
+	afterNodes := func(t *testing.T, s *State, fn func()) {
+		t.Helper()
+
+		require.NoError(t, s.db.DB.Callback().Create().After("gorm:create").
+			Register("test:after_nodes", func(db *gorm.DB) {
+				if db.Statement.Table == "nodes" {
+					fn()
+				}
+			}))
+	}
+
+	t.Run("failure after the commit", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			// The first read after the commit, of the users it created,
+			// fails.
+			var armed atomic.Bool
+
+			afterNodes(t, s, func() { armed.Store(true) })
+			require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").
+				Register("test:fail", func(db *gorm.DB) {
+					if armed.CompareAndSwap(true, false) {
+						_ = db.AddError(errImportRead)
+					}
+				}))
+
+			in := tailnetImport()
+			res, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.ErrorIs(t, err, ErrImportUnsettled)
+			require.NotErrorIs(t, err, ErrImportRefused)
+			require.NotNil(t, res)
+			require.Len(t, res.Nodes, len(in.Nodes))
+
+			tr := traceOf(t, s, in)
+			require.Equal(t, len(in.Nodes), tr.Stored)
+			require.Equal(t, len(in.Nodes), tr.Nodes, "put in force all the same")
+		})
+	})
+
+	t.Run("commit that may have failed", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			afterNodes(t, s, cancel)
+
+			in := tailnetImport()
+			in.Policy = nil
+
+			for i := range in.Nodes {
+				// One insert, so the cancel comes after every node.
+				in.Nodes[i].ID = 0
+				in.Nodes[i].User, in.Nodes[i].Tags = "alice", nil
+			}
+
+			_, _, err := s.ImportTailnet(ctx, in, false)
+			require.ErrorIs(t, err, ErrImportUnsettled)
+
+			tr := traceOf(t, s, in)
+			require.Equal(t, []bool{true, true}, tr.Held, "addresses stay held")
+		})
 	})
 }

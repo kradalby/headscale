@@ -30,6 +30,10 @@ import (
 // as an [*ImportRefusedError]. Nothing was written.
 var ErrImportRefused = errors.New("import refused")
 
+// ErrImportUnsettled is an import that was committed, or may have been,
+// but is not all in force. A restart loads what the database holds.
+var ErrImportUnsettled = errors.New("import written but not all in force")
+
 // ErrPolicyReadOnly is a policy write while the policy is read from a file.
 var ErrPolicyReadOnly = errors.New("the policy is read from a file")
 
@@ -53,7 +57,8 @@ type Import struct {
 }
 
 // ImportUser is a user to create. A user of the same name that exists is
-// reused as it is, so an import that was refused can be sent again.
+// reused as it is, so an import that was refused can be sent again; an
+// email or a provider identifier given must then be that user's.
 type ImportUser struct {
 	Name          string
 	DisplayName   string
@@ -99,6 +104,7 @@ type ImportReason string
 
 const (
 	ImportIDInUse                ImportReason = "idInUse"
+	ImportIDRetired              ImportReason = "idRetired"
 	ImportStableIDInUse          ImportReason = "stableIdInUse"
 	ImportMachineKeyInUse        ImportReason = "machineKeyInUse"
 	ImportNodeKeyInUse           ImportReason = "nodeKeyInUse"
@@ -155,8 +161,9 @@ type ImportedUser struct {
 
 // ImportTailnet creates in's users, its policy and its nodes in one
 // transaction, and puts them in force only once it committed: an import
-// that is refused or fails wrote nothing. Every part is checked first; a
-// field that collides with the server is refused, never merged or renamed.
+// that is refused or fails wrote nothing, unless the error is
+// [ErrImportUnsettled]. Every part is checked first; a field that collides
+// with the server is refused, never merged or renamed.
 // A dry run checks and writes nothing.
 //
 // The check and the write run under the locks a registration takes, the
@@ -207,6 +214,10 @@ func (s *State) ImportTailnet(
 	// Once policyMu is released; see policyInstalled.
 	if policyChanged {
 		s.policyInstalled()
+	}
+
+	if errors.Is(err, ErrImportUnsettled) {
+		log.Error().Err(err).Msg("tailnet import written but not all in force")
 	}
 
 	return result, changes, err
@@ -260,6 +271,11 @@ func (s *State) checkImport(
 	}
 
 	reused, refusals := importUsers(existing, in.Users)
+	if len(refusals) > 0 {
+		// The policy would be judged against a stand-in beside the user
+		// it collides with; the refusal is the answer.
+		return nil, nil, &ImportRefusedError{Refusals: refusals}
+	}
 
 	tagExists := s.polMan.TagExists
 
@@ -284,7 +300,7 @@ func (s *State) checkImport(
 		tagExists = prep.p.TagExists
 	}
 
-	refusals = append(refusals, s.importNodeRefusals(in.Nodes, tagExists)...)
+	refusals = s.importNodeRefusals(in.Nodes, tagExists)
 	if len(refusals) > 0 {
 		return nil, nil, &ImportRefusedError{Refusals: refusals}
 	}
@@ -308,6 +324,12 @@ func (s *State) applyImport(
 	in Import,
 	prep *PreparedPolicy,
 ) (*ImportResult, []change.Change, bool, error) {
+	// The locks may have taken long; a caller that left gets nothing written.
+	err := ctx.Err()
+	if err != nil {
+		return nil, nil, false, err
+	}
+
 	// Read before any NodeStore write below; see updatePolicyManagerNodes.
 	genBefore := s.polMan.NodesGeneration()
 
@@ -334,17 +356,33 @@ func (s *State) applyImport(
 		}
 	}
 
-	err := s.ipAlloc.Reserve(ips)
+	err = s.ipAlloc.Reserve(ips)
 	if err != nil {
 		s.nodeStore.ReleaseNames(names)
 
 		return nil, nil, false, err
 	}
 
-	stored, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (importWrite, error) {
-		return s.writeImport(tx, in, prep)
-	})
-	if err != nil {
+	// wrote tells a failed commit, which may have committed all the same,
+	// from a write that failed and was rolled back.
+	var wrote bool
+
+	stored, err := hsdb.Write(
+		s.db.DB.WithContext(ctx),
+		func(tx *gorm.DB) (importWrite, error) {
+			w, err := s.writeImport(tx, in, prep)
+			wrote = err == nil
+
+			return w, err
+		},
+	)
+
+	switch {
+	case err != nil && wrote:
+		// The rows may be stored: their names and addresses stay held, or
+		// another node could take them, until a restart reads what is.
+		return nil, nil, false, fmt.Errorf("%w: committing: %w", ErrImportUnsettled, err)
+	case err != nil:
 		s.ipAlloc.FreeIPs(ips)
 		s.nodeStore.ReleaseNames(names)
 
@@ -539,7 +577,15 @@ func (s *State) publishImport(
 		Bool(zf.PolicyChanged, result.PolicySet).
 		Msg("tailnet imported")
 
-	return result, changes, policyChanged, errors.Join(errs...)
+	if len(errs) > 0 {
+		return result, changes, policyChanged, fmt.Errorf(
+			"%w: %w",
+			ErrImportUnsettled,
+			errors.Join(errs...),
+		)
+	}
+
+	return result, changes, policyChanged, nil
 }
 
 // nameRefusals refuses each of names that is in taken, with the node that
@@ -582,67 +628,67 @@ func importUsers(
 	var refusals []ImportRefusal
 
 	for i, u := range in {
-		err := hsdb.CheckUserTexts(known, 0, u.Name, u.Email)
+		refuse := func(field string, reason ImportReason, holder types.User) {
+			r := ImportRefusal{
+				Path:   "users[" + strconv.Itoa(i) + "]." + field,
+				Reason: reason,
+			}
+			// A user earlier in the import has no ID to point at yet.
+			if holder.ID != 0 {
+				r.User = holder.View()
+			}
 
-		taken, ok := errors.AsType[*hsdb.UserTakenError](err)
-
-		// A user that is reused keeps the identity it has.
-		if err == nil && u.ProviderIdentifier != "" {
-			err = hsdb.CheckUserProviderIdentifier(known, 0, u.ProviderIdentifier)
-			taken, ok = errors.AsType[*hsdb.UserTakenError](err)
+			refusals = append(refusals, r)
 		}
 
+		// The user of the name is not "another user" to the texts of u.
+		var holder *types.User
+
+		var except types.UserID
+
+		if j := slices.IndexFunc(known, func(k types.User) bool {
+			return k.ID != 0 && k.Name == u.Name
+		}); j >= 0 {
+			holder = &known[j]
+			except = types.UserID(holder.ID)
+		}
+
+		err := hsdb.CheckUserTexts(known, except, u.Name, u.Email)
+		if err == nil && u.ProviderIdentifier != "" {
+			err = hsdb.CheckUserProviderIdentifier(known, except, u.ProviderIdentifier)
+		}
+
+		taken, _ := errors.AsType[*hsdb.UserTakenError](err)
+
 		switch {
-		case err == nil:
+		case taken == nil && holder != nil && sameUser(*holder, u):
+			reused[i] = new(*holder)
+		case taken == nil && holder != nil:
+			refuse("name", ImportUserNameTaken, *holder)
+		case taken == nil:
 			known = append(known, u.user())
-		case ok && errors.Is(taken, hsdb.ErrUserProviderTaken):
-			refusals = append(refusals, ImportRefusal{
-				Path:   "users[" + strconv.Itoa(i) + "].providerId",
-				Reason: ImportUserProviderIDTaken,
-				User:   taken.Holder.View(),
-			})
-		case ok && errors.Is(taken, hsdb.ErrUserNameTaken) &&
-			taken.Holder.Name == u.Name && taken.Holder.ID != 0 &&
-			reusable(known, taken.Holder, u):
-			reused[i] = &taken.Holder
-		case ok && errors.Is(taken, hsdb.ErrUserNameTaken):
-			refusals = append(refusals, ImportRefusal{
-				Path:   "users[" + strconv.Itoa(i) + "].name",
-				Reason: ImportUserNameTaken,
-				User:   taken.Holder.View(),
-			})
-		case ok:
-			refusals = append(refusals, ImportRefusal{
-				Path:   "users[" + strconv.Itoa(i) + "].email",
-				Reason: ImportUserEmailTaken,
-				User:   taken.Holder.View(),
-			})
+		case errors.Is(taken, hsdb.ErrUserProviderTaken):
+			refuse("providerId", ImportUserProviderIDTaken, taken.Holder)
+		case errors.Is(taken, hsdb.ErrUserNameTaken):
+			refuse("name", ImportUserNameTaken, taken.Holder)
+		default:
+			refuse("email", ImportUserEmailTaken, taken.Holder)
 		}
 	}
 
 	return reused, refusals
 }
 
-// reusable reports whether holder, the user of u's name, is the user u
-// means: no other user has the name, and holder's email and provider
-// identifier are u's where both are set. Else the import could put u's
-// nodes under another person; it is refused as a taken name.
-func reusable(known []types.User, holder types.User, u ImportUser) bool {
-	same := 0
-
-	for _, k := range known {
-		if strings.EqualFold(k.Name, u.Name) {
-			same++
-		}
-	}
-
-	differ := func(have, want string) bool {
-		return have != "" && want != "" && !strings.EqualFold(have, want)
-	}
-
-	return same == 1 &&
-		!differ(holder.Email, u.Email) &&
-		!differ(holder.ProviderIdentifier.String, u.ProviderIdentifier)
+// sameUser reports whether holder, the user of u's name, is the user u
+// means: every identity u gives is holder's, a provider identifier exactly,
+// as a login compares it. Else the import could put u's nodes under
+// another person, or drop an identity it asked for; it is refused as a
+// taken name.
+func sameUser(holder types.User, u ImportUser) bool {
+	return (u.Email == "" || strings.EqualFold(holder.Email, u.Email)) &&
+		(u.ProviderIdentifier == "" ||
+			holder.ProviderIdentifier.Valid &&
+				holder.ProviderIdentifier.String == u.ProviderIdentifier)
 }
 
 func importedUser(u *types.User) ImportedUser {
@@ -839,6 +885,10 @@ func (s *State) importNodeRefusals(
 		if n.ID != 0 {
 			holder, ok := s.nodeStore.GetNode(n.ID)
 			taken("id", n.ID, ImportIDInUse, holder, ok)
+
+			if !ok && s.nodeStore.Retired(n.ID) {
+				refuse("id", ImportIDRetired, types.NodeView{})
+			}
 		}
 
 		if n.StableID != "" {
