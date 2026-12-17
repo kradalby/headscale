@@ -106,6 +106,10 @@ type PolicyManager struct {
 	// go through it; pol itself is what is hashed.
 	resolvedPol *Policy
 
+	// ipv4Held is whether a node without IPv6 holds disable-ipv4 back, so
+	// the warning comes once per change, not once per compile.
+	ipv4Held bool
+
 	filterHash deephash.Sum
 	filter     []tailcfg.FilterRule
 	matchers   []matcher.Match
@@ -409,6 +413,7 @@ func (pm *PolicyManager) updateLocked() (bool, error) {
 	refreshNodeAttrs := pm.pol == nil ||
 		len(pm.pol.NodeAttrs) > 0 ||
 		pm.pol.RandomizeClientPort ||
+		pm.pol.DisableIPv4 ||
 		len(pm.nodeAttrsHashes) > 0
 
 	var nodeAttrs map[types.NodeID]tailcfg.NodeCapMap
@@ -421,6 +426,29 @@ func (pm *PolicyManager) updateLocked() (bool, error) {
 
 	pm.resolvedPol = pol
 	pm.compiledGrants = grants
+
+	// disable-ipv4 is dropped for the whole tailnet while one node lacks
+	// IPv6; the policy took, so only the log tells why IPv4 stays.
+	var ipv4Holder types.NodeView
+
+	if pm.pol.asksDisableIPv4() {
+		for _, n := range pm.nodes.All() {
+			if !slices.ContainsFunc(n.IPs(), netip.Addr.Is6) {
+				ipv4Holder = n
+
+				break
+			}
+		}
+	}
+
+	if ipv4Holder.Valid() && !pm.ipv4Held {
+		log.Warn().
+			Uint64(zf.NodeID, ipv4Holder.ID().Uint64()).
+			Str(zf.NodeName, ipv4Holder.GivenName()).
+			Msg("policy disableIPv4 not applied: a node has no IPv6 address")
+	}
+
+	pm.ipv4Held = ipv4Holder.Valid()
 	pm.userNodeIdx = buildUserNodeIndex(pm.nodes)
 	pm.ownerIdx = buildOwnerIndex(pm.userNodeIdx)
 	precomputeSelfRules(pm.compiledGrants, pm.userNodeIdx)
