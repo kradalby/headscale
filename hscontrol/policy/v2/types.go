@@ -1068,6 +1068,12 @@ func (ag *AutoGroup) CanBeTagOwner() bool {
 	return ag.Is(AutoGroupMember) || ag.Is(AutoGroupTagged)
 }
 
+// CanBeAutoApprover reports whether ag can approve routes. Tailscale also
+// takes the user-role autogroups, which Headscale does not have.
+func (ag *AutoGroup) CanBeAutoApprover() bool {
+	return ag.Is(AutoGroupMember) || ag.Is(AutoGroupTagged)
+}
+
 func (ag *AutoGroup) String() string {
 	return string(*ag)
 }
@@ -1548,6 +1554,11 @@ func parseAutoApprover(s string) (AutoApprover, error) {
 		return new(Group(s)), nil
 	case isTag(s):
 		return new(Tag(s)), nil
+	case isAutoGroup(s):
+		ag := AutoGroup(s)
+		if ag.CanBeAutoApprover() {
+			return &ag, nil
+		}
 	}
 
 	return nil, fmt.Errorf("%w: %q", ErrInvalidAutoApprover, s)
@@ -2464,7 +2475,6 @@ func (pol *Policy) withResolvedGroups(
 }
 
 var (
-	// TODO(kradalby): Add these checks for tagOwners and autoApprovers.
 	autogroupForSrc = []AutoGroup{
 		AutoGroupMember,
 		AutoGroupTagged,
