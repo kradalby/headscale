@@ -3687,3 +3687,24 @@ func TestNodeStoreReserveNames(t *testing.T) {
 	_, err = store.SetGivenName(1, "c")
 	require.NoError(t, err, "released")
 }
+
+// TestNodeStorePutReservedKeepsName: an extra record that takes a reserved
+// name before its node is put leaves the node the name its row has.
+func TestNodeStorePutReservedKeepsName(t *testing.T) {
+	store := NewNodeStore(nil, allowAllPeersFunc, TestBatchSize, TestBatchTimeout)
+
+	var recorded atomic.Bool
+
+	store.reservedLabel = func(label string) bool {
+		return recorded.Load() && label == "web"
+	}
+
+	store.Start()
+	defer store.Stop()
+
+	require.Empty(t, store.ReserveNames([]string{"web"}))
+	recorded.Store(true)
+
+	imported := createTestNode(1, 1, "alice", "web")
+	assert.Equal(t, "web", store.PutReserved(imported).GivenName())
+}

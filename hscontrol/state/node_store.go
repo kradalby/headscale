@@ -921,10 +921,20 @@ func (s *NodeStore) applyBatch(batch []work) {
 		case put:
 			n := w.node
 			if w.reserved {
+				// Its row has the name: it is kept exactly. No node took
+				// it meanwhile; an extra record that did is warned of, as
+				// one added over any node is.
 				delete(s.reserved, strings.ToLower(n.GivenName))
-			}
 
-			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
+				if s.labelHeld(n.GivenName) {
+					log.Warn().
+						Uint64(zf.NodeID, n.ID.Uint64()).
+						Str(zf.NodeName, n.GivenName).
+						Msg("node keeps a name that is also an extra DNS record")
+				}
+			} else {
+				n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
+			}
 
 			nodes[w.nodeID] = n
 			if w.nodeResult != nil {
