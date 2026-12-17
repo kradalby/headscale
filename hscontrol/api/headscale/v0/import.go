@@ -107,7 +107,7 @@ func registerImport(api huma.API, b Backend) {
 		Method:      http.MethodPost,
 		Path:        Prefix + "/import",
 		Summary:     "Create users, a policy and nodes as another control server holds them",
-		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. " +
+		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing. " +
 			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
 		MaxBodyBytes: maxImportBody,
@@ -401,6 +401,7 @@ func (b *ImportBody) fieldErrors() []FieldError {
 		if !nk.IsZero() {
 			hold(at, "nodeKey", nk.String())
 		}
+
 		hold(at, "name", n.Name)
 	}
 
