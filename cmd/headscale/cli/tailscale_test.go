@@ -434,6 +434,7 @@ var plusLogin = map[string]string{
 		"user": "dave+ops@example.com", "authorized": true,
 		"machineKey": "mkey:8888888888888888888888888888888888888888888888888888888888888888",
 		"nodeKey": "nodekey:9999999999999999999999999999999999999999999999999999999999999999"}]}`,
+	"device/1004/attributes": `{"attributes": {}}`,
 	"tailnet/-/acl": `{
 		"grants": [{"src": ["dave+ops@example.com"], "dst": ["*"], "ip": ["*"]}],
 		"tests": [{"src": "dave+ops@example.com", "accept": ["100.64.0.4:22"]}],

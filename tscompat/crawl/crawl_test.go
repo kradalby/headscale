@@ -170,19 +170,20 @@ func TestTailnetUnread(t *testing.T) {
 			},
 		},
 		{
-			name: "a device gone since the list stops only its own",
+			name: "a device gone since the list is left out",
 			status: map[string]int{
 				"/device/1002/attributes": http.StatusNotFound,
 			},
 			wantUnread: []tscompat.Unread{
-				{Path: "/device/{id}/attributes", Status: http.StatusNotFound},
+				{Path: "/device/{id}", Status: http.StatusNotFound},
 				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
 			},
 			check: func(t *testing.T, snap *tscompat.Snapshot) {
 				t.Helper()
+				require.Len(t, snap.Devices, 2)
+				require.NotEqual(t, "1002", snap.Devices[1].ID)
 				require.NotNil(t, snap.Devices[0].PostureAttributes)
-				require.Nil(t, snap.Devices[1].PostureAttributes)
-				require.NotNil(t, snap.Devices[2].PostureAttributes)
+				require.NotNil(t, snap.Devices[1].PostureAttributes)
 			},
 		},
 		{
