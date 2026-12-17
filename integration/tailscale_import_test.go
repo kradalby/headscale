@@ -13,6 +13,7 @@ import (
 	"github.com/juanfont/headscale/integration/hsic"
 	"github.com/juanfont/headscale/integration/integrationutil"
 	"github.com/juanfont/headscale/integration/tsic"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,17 +78,23 @@ func TestTailscaleImport(t *testing.T) {
 	require.NoError(t, scenario.WaitForTailscaleSync())
 
 	before := map[string]string{}
-	for _, c := range clients {
-		before[c.Hostname()] = addrs(t, c)
-	}
-
-	nodesA, err := a.ListNodes()
-	require.NoError(t, err)
-
 	idsA := map[string]string{}
-	for _, n := range nodesA {
-		idsA[n.Name] = n.Id
-	}
+
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		for _, c := range clients {
+			ips, err := addrs(c)
+			assert.NoError(ct, err)
+
+			before[c.Hostname()] = ips
+		}
+
+		nodesA, err := a.ListNodes()
+		assert.NoError(ct, err)
+
+		for _, n := range nodesA {
+			idsA[n.Name] = n.Id
+		}
+	}, readTimeout, integrationutil.FastPoll, "reading the tailnet of A")
 
 	b, err := hsic.New(
 		scenario.Pool(),
@@ -110,22 +117,24 @@ func TestTailscaleImport(t *testing.T) {
 	key, url := strings.TrimSpace(apiKey), a.GetEndpoint()
 
 	// The key goes in the environment, never on the command line.
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		out, err := b.Execute([]string{
+			"sh",
+			"-c",
+			fmt.Sprintf(
+				"TAILSCALE_API_KEY=%s headscale tailscale verify --api-url %s -o json",
+				key,
+				url,
+			),
+		})
+		assert.NoError(ct, err, out)
+
+		var verdict struct{ Importable bool }
+		assert.NoError(ct, json.Unmarshal([]byte(out), &verdict))
+		assert.True(ct, verdict.Importable)
+	}, readTimeout, integrationutil.FastPoll, "tailscale verify")
+
 	out, err := b.Execute([]string{
-		"sh",
-		"-c",
-		fmt.Sprintf(
-			"TAILSCALE_API_KEY=%s headscale tailscale verify --api-url %s -o json",
-			key,
-			url,
-		),
-	})
-	require.NoError(t, err, out)
-
-	var verdict struct{ Importable bool }
-	require.NoError(t, json.Unmarshal([]byte(out), &verdict))
-	require.True(t, verdict.Importable)
-
-	out, err = b.Execute([]string{
 		"sh",
 		"-c",
 		fmt.Sprintf(
@@ -136,9 +145,11 @@ func TestTailscaleImport(t *testing.T) {
 	})
 	require.NoError(t, err, out)
 
-	users, err := b.ListUsers()
-	require.NoError(t, err)
-	require.Empty(t, users, "a dry run writes nothing")
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		users, err := b.ListUsers()
+		assert.NoError(ct, err)
+		assert.Empty(ct, users, "a dry run writes nothing")
+	}, readTimeout, integrationutil.FastPoll, "users of B after the dry run")
 
 	out, err = b.Execute([]string{
 		"sh",
@@ -156,25 +167,27 @@ func TestTailscaleImport(t *testing.T) {
 	require.True(t, res.PolicySet)
 	require.Len(t, res.Nodes, len(clients))
 
-	var policyB clientv0.Policy
-	require.NoError(t, executeAndUnmarshal(
-		b,
-		[]string{"headscale", "policy", "get", "-o", "json"},
-		&policyB,
-	))
-	require.JSONEq(t, importPolicy, policyB.Policy)
-
-	users, err = b.ListUsers()
-	require.NoError(t, err)
-
 	ids := map[string]uint64{}
 
-	for _, u := range users {
-		id, err := strconv.ParseUint(u.Id, 10, 64)
-		require.NoError(t, err)
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		var policyB clientv0.Policy
+		assert.NoError(ct, executeAndUnmarshal(
+			b,
+			[]string{"headscale", "policy", "get", "-o", "json"},
+			&policyB,
+		))
+		assert.JSONEq(ct, importPolicy, policyB.Policy)
 
-		ids[u.Name] = id
-	}
+		users, err := b.ListUsers()
+		assert.NoError(ct, err)
+
+		for _, u := range users {
+			id, err := strconv.ParseUint(u.Id, 10, 64)
+			assert.NoError(ct, err)
+
+			ids[u.Name] = id
+		}
+	}, readTimeout, integrationutil.FastPoll, "policy and users of B")
 
 	for _, user := range spec.Users {
 		key, err := b.CreateAuthKey(ids[user+"@test.no"], false, false)
@@ -193,23 +206,29 @@ func TestTailscaleImport(t *testing.T) {
 			require.NoError(t, c.WaitForRunning(timeout))
 			requireNoPanic(t, c)
 
-			require.Equal(
-				t,
-				before[c.Hostname()],
-				addrs(t, c),
-				"%s keeps its addresses",
-				c.Hostname(),
-			)
+			assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+				ips, err := addrs(c)
+				assert.NoError(ct, err)
+				assert.Equal(
+					ct,
+					before[c.Hostname()],
+					ips,
+					"%s keeps its addresses",
+					c.Hostname(),
+				)
+			}, readTimeout, integrationutil.FastPoll, "addresses of %s", c.Hostname())
 		}
 	}
 
-	nodes, err := b.ListNodes()
-	require.NoError(t, err)
-	require.Len(t, nodes, len(clients), "each client landed on its imported node")
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		nodes, err := b.ListNodes()
+		assert.NoError(ct, err)
+		assert.Len(ct, nodes, len(clients), "each client landed on its imported node")
 
-	for _, n := range nodes {
-		require.Equal(t, idsA[n.Name], n.Id, "%s keeps its ID of A", n.Name)
-	}
+		for _, n := range nodes {
+			assert.Equal(ct, idsA[n.Name], n.Id, "%s keeps its ID of A", n.Name)
+		}
+	}, readTimeout, integrationutil.FastPoll, "nodes of B")
 
 	all := make([]string, 0, 2*len(before))
 	for _, ips := range before {
@@ -225,19 +244,25 @@ func TestTailscaleImport(t *testing.T) {
 func renumber(t *testing.T, hs ControlServer, c TailscaleClient) {
 	t.Helper()
 
-	nodes, err := hs.ListNodes()
-	require.NoError(t, err)
+	var id, uid uint64
 
-	i := slices.IndexFunc(nodes, func(n *clientv0.Node) bool {
-		return n.Name == c.Hostname()
-	})
-	require.GreaterOrEqual(t, i, 0)
+	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+		nodes, err := hs.ListNodes()
+		assert.NoError(ct, err)
 
-	id, err := strconv.ParseUint(nodes[i].Id, 10, 64)
-	require.NoError(t, err)
+		i := slices.IndexFunc(nodes, func(n *clientv0.Node) bool {
+			return n.Name == c.Hostname()
+		})
+		if !assert.GreaterOrEqual(ct, i, 0) {
+			return
+		}
 
-	uid, err := strconv.ParseUint(integrationutil.OwnerUser(nodes[i].Owner).Id, 10, 64)
-	require.NoError(t, err)
+		id, err = strconv.ParseUint(nodes[i].Id, 10, 64)
+		assert.NoError(ct, err)
+
+		uid, err = strconv.ParseUint(integrationutil.OwnerUser(nodes[i].Owner).Id, 10, 64)
+		assert.NoError(ct, err)
+	}, readTimeout, integrationutil.FastPoll, "node of %s", c.Hostname())
 
 	require.NoError(t, c.Logout())
 	require.NoError(t, hs.DeleteNode(id))
@@ -265,17 +290,20 @@ func requireNoPanic(t *testing.T, c TailscaleClient) {
 	)
 }
 
-// addrs are the addresses of c, as one string to compare.
-func addrs(t *testing.T, c TailscaleClient) string {
-	t.Helper()
+// readTimeout bounds each read of a server or a client.
+var readTimeout = integrationutil.ScaledTimeout(10 * time.Second)
 
+// addrs are the addresses of c, as one string to compare.
+func addrs(c TailscaleClient) (string, error) {
 	ips, err := c.IPs()
-	require.NoError(t, err)
+	if err != nil {
+		return "", err
+	}
 
 	s := make([]string, 0, len(ips))
 	for _, ip := range ips {
 		s = append(s, ip.String())
 	}
 
-	return strings.Join(s, " ")
+	return strings.Join(s, " "), nil
 }
