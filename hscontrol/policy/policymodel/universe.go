@@ -51,7 +51,7 @@ var UserRefs = []string{
 	"bob@example.com",
 	"carol@example.org",
 	"dave@",
-	"user:*@example.com",
+	"user:*@Example.com",
 	providerPrefix + "3@",
 }
 
@@ -87,7 +87,7 @@ var (
 	userNames  = []string{"erin", "alice", "bob", "carol", "dave"}
 	userEmails = []string{
 		"",
-		"erin@example.com",
+		"erin@EXAMPLE.com",
 		"bob@example.com",
 		"carol@example.org",
 		"dave@example.com",
