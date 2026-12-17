@@ -802,6 +802,10 @@ components:
           description: What the node reports. A name made from it follows it when the client reports another.
           maxLength: 255
           type: string
+        id:
+          description: The ID it has elsewhere; "" for one this server picks.
+          maxLength: 20
+          type: string
         ipv4:
           description: "\"\" for none; one of ipv4 and ipv6 is needed."
           maxLength: 15
@@ -835,6 +839,7 @@ components:
           maxLength: 254
           type: string
       required:
+        - id
         - machineKey
         - nodeKey
         - name
@@ -860,6 +865,7 @@ components:
         reason:
           description: Why. A client must accept a reason it does not know.
           enum:
+            - idInUse
             - machineKeyInUse
             - nodeKeyInUse
             - addressInUse
@@ -4326,7 +4332,7 @@ paths:
         - unhealthy
   /api/headscale/v0/import:
     post:
-      description: "Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
+      description: "Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
       operationId: importTailnet
       parameters:
         - description: Run every check, answer what the import would make, and write nothing.

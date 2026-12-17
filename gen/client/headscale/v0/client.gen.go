@@ -239,6 +239,7 @@ const (
 	ImportRefusalReasonAddressInUse           ImportRefusalReason = "addressInUse"
 	ImportRefusalReasonAddressOutsidePrefixes ImportRefusalReason = "addressOutsidePrefixes"
 	ImportRefusalReasonAddressReserved        ImportRefusalReason = "addressReserved"
+	ImportRefusalReasonIdInUse                ImportRefusalReason = "idInUse"
 	ImportRefusalReasonMachineKeyInUse        ImportRefusalReason = "machineKeyInUse"
 	ImportRefusalReasonNameInvalid            ImportRefusalReason = "nameInvalid"
 	ImportRefusalReasonNameTaken              ImportRefusalReason = "nameTaken"
@@ -256,6 +257,8 @@ func (e ImportRefusalReason) Valid() bool {
 	case ImportRefusalReasonAddressOutsidePrefixes:
 		return true
 	case ImportRefusalReasonAddressReserved:
+		return true
+	case ImportRefusalReasonIdInUse:
 		return true
 	case ImportRefusalReasonMachineKeyInUse:
 		return true
@@ -1035,6 +1038,9 @@ type ImportNodeBody struct {
 
 	// Hostname What the node reports. A name made from it follows it when the client reports another.
 	Hostname string `json:"hostname"`
+
+	// Id The ID it has elsewhere; "" for one this server picks.
+	Id string `json:"id"`
 
 	// Ipv4 "" for none; one of ipv4 and ipv6 is needed.
 	Ipv4 string `json:"ipv4"`
@@ -2136,7 +2142,7 @@ type ClientInterface interface {
 
 	// ImportTailnetWithBody Create users, a policy and nodes as another control server holds them
 	//
-	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2145,7 +2151,7 @@ type ClientInterface interface {
 
 	// ImportTailnet Create users, a policy and nodes as another control server holds them
 	//
-	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2774,7 +2780,7 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // ImportTailnetWithBody Create users, a policy and nodes as another control server holds them
 //
-// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2793,7 +2799,7 @@ func (c *Client) ImportTailnetWithBody(ctx context.Context, params *ImportTailne
 
 // ImportTailnet Create users, a policy and nodes as another control server holds them
 //
-// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5711,7 +5717,7 @@ type ClientWithResponsesInterface interface {
 
 	// ImportTailnetWithBodyWithResponse Create users, a policy and nodes as another control server holds them
 	//
-	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5720,7 +5726,7 @@ type ClientWithResponsesInterface interface {
 
 	// ImportTailnetWithResponse Create users, a policy and nodes as another control server holds them
 	//
-	// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+	// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -13725,7 +13731,7 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 
 // ImportTailnetWithBodyWithResponse Create users, a policy and nodes as another control server holds them
 //
-// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -13741,7 +13747,7 @@ func (c *ClientWithResponses) ImportTailnetWithBodyWithResponse(ctx context.Cont
 
 // ImportTailnetWithResponse Create users, a policy and nodes as another control server holds them
 //
-// Makes the users, then the policy, then the nodes, each node with the keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
+// Makes the users, then the policy, then the nodes, each node with the ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked before anything is written. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
