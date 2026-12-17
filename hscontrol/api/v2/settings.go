@@ -122,6 +122,7 @@ func currentSettings(b Backend) TailnetSettings {
 		// File-mode policy is genuinely externally managed (read-only via API).
 		ACLsExternallyManagedOn: cfg.Policy.Mode == types.PolicyModeFile,
 		DevicesApprovalOn:       b.State.DeviceApproval(),
+		DevicesAutoUpdatesOn:    cfg.AutoUpdate.Enabled,
 		DevicesKeyDurationDays:  int(cfg.Node.Expiry / (24 * time.Hour)),
 		// Tailscale's toggle for node certificates, not headscale's own TLS.
 		HTTPSEnabled:                           cfg.DNSConfig.Certificates.Enabled,
