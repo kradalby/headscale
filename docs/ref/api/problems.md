@@ -156,6 +156,14 @@ registration.
 - **When:** `If-Match` does not match: the resource changed since it was read, such as a node since its `revision` was read, or the policy since its `ETag` was. Nothing was written; read it again.
 - **`details`:** `{}`
 
+## provider_id_taken { #provider_id_taken }
+
+- **Status:** 409
+- **Title:** The provider identifier is taken
+- **When:** The provider identifier belongs to another user, or equals its name or email without regard to case. `object` is that user; delete or unbind it first.
+- **`details`:**
+    - `providerId`: the identifier that is taken, as the request sent it
+
 ## rate_limited { #rate_limited }
 
 - **Status:** 429
@@ -243,7 +251,7 @@ registration.
 
 - **Status:** 409
 - **Title:** The user changed
-- **When:** A delete of a user with `expect`, when a node or a key of the user came or went since the dry run. Nothing is removed; run the dry run again. `object` is the user.
+- **When:** A delete of a user with `expect`, when a node or a key of the user came or went since the dry run: nothing is removed; run the dry run again. Or a bind or unbind with `expect`, when the user has another provider identifier: nothing changes. `object` is the user.
 - **`details`:** `{}`
 
 ## user_has_nodes { #user_has_nodes }
@@ -284,6 +292,10 @@ An OAuth access token can make an auth key for tags only, never for a user (user
 ### token_cannot_register_node_to_user { #token_cannot_register_node_to_user }
 
 An OAuth access token cannot register a node to a user, whatever its scopes. Use an API key or the unix socket.
+
+### token_cannot_set_user_provider_id { #token_cannot_set_user_provider_id }
+
+An OAuth access token cannot bind a user to an identity of the identity provider, whatever its scopes: who logs in with it becomes the user. Use an API key or the unix socket.
 
 ### token_must_hold_scopes { #token_must_hold_scopes }
 

@@ -342,6 +342,7 @@ const (
 	ProblemCodePolicyReadOnly       ProblemCode = "policy_read_only"
 	ProblemCodePolicySourceChanging ProblemCode = "policy_source_changing"
 	ProblemCodePreconditionFailed   ProblemCode = "precondition_failed"
+	ProblemCodeProviderIdTaken      ProblemCode = "provider_id_taken"
 	ProblemCodeRateLimited          ProblemCode = "rate_limited"
 	ProblemCodeRegistrationRefused  ProblemCode = "registration_refused"
 	ProblemCodeRequestTimeout       ProblemCode = "request_timeout"
@@ -398,6 +399,8 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodePolicySourceChanging:
 		return true
 	case ProblemCodePreconditionFailed:
+		return true
+	case ProblemCodeProviderIdTaken:
 		return true
 	case ProblemCodeRateLimited:
 		return true
@@ -1266,6 +1269,15 @@ type SetPolicyBody struct {
 	Policy string `json:"policy"`
 }
 
+// SetUserProviderIDBody defines model for SetUserProviderIDBody.
+type SetUserProviderIDBody struct {
+	// Expect The providerId the caller saw the user with, "" for a local user: refuse with user_changed and change nothing when the user has another by the write.
+	Expect *string `json:"expect,omitempty"`
+
+	// ProviderId The issuer, a slash and the subject, as the providerId of a user that logged in shows it; "" unbinds the user.
+	ProviderId string `json:"providerId"`
+}
+
 // Tag defines model for Tag.
 type Tag struct {
 	// InPolicy The tag is in tagOwners of the policy; false for a tag nodes still have that the policy no longer names.
@@ -1728,6 +1740,9 @@ type UpdateUserJSONRequestBody = UpdateUserBody
 
 // UpdateUserApplicationMergePatchPlusJSONRequestBody defines body for UpdateUser for application/merge-patch+json ContentType.
 type UpdateUserApplicationMergePatchPlusJSONRequestBody = UpdateUserBody
+
+// SetUserProviderIdJSONRequestBody defines body for SetUserProviderId for application/json ContentType.
+type SetUserProviderIdJSONRequestBody = SetUserProviderIDBody
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2208,6 +2223,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with PATCH /api/headscale/v0/users/{id} (the `UpdateUser` operationId).
 	UpdateUserWithApplicationMergePatchPlusJSONBody(ctx context.Context, id string, body UpdateUserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserProviderIdWithBody Bind a user to an identity of the identity provider
+	//
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+	SetUserProviderIdWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserProviderId Bind a user to an identity of the identity provider
+	//
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+	SetUserProviderId(ctx context.Context, id string, body SetUserProviderIdJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetVersion The version of the server
 	//
@@ -3131,6 +3164,44 @@ func (c *Client) UpdateUser(ctx context.Context, id string, body UpdateUserJSONR
 // Corresponds with PATCH /api/headscale/v0/users/{id} (the `UpdateUser` operationId).
 func (c *Client) UpdateUserWithApplicationMergePatchPlusJSONBody(ctx context.Context, id string, body UpdateUserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateUserRequestWithApplicationMergePatchPlusJSONBody(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserProviderIdWithBody Bind a user to an identity of the identity provider
+//
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+func (c *Client) SetUserProviderIdWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserProviderIdRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserProviderId Bind a user to an identity of the identity provider
+//
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+func (c *Client) SetUserProviderId(ctx context.Context, id string, body SetUserProviderIdJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserProviderIdRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5059,6 +5130,53 @@ func NewUpdateUserRequestWithBody(server string, id string, contentType string, 
 	return req, nil
 }
 
+// NewSetUserProviderIdRequest calls the generic SetUserProviderId builder with application/json body
+func NewSetUserProviderIdRequest(server string, id string, body SetUserProviderIdJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetUserProviderIdRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewSetUserProviderIdRequestWithBody constructs an http.Request for the SetUserProviderId method, with any body, and a specified content type
+func NewSetUserProviderIdRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/headscale/v0/users/" + pathParam0 + "/provider-id"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetVersionRequest constructs an http.Request for the GetVersion method
 func NewGetVersionRequest(server string) (*http.Request, error) {
 	var err error
@@ -5587,6 +5705,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PATCH /api/headscale/v0/users/{id} (the `UpdateUser` operationId).
 	UpdateUserWithApplicationMergePatchPlusJSONBodyWithResponse(ctx context.Context, id string, body UpdateUserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateUserResponse, error)
+
+	// SetUserProviderIdWithBodyWithResponse Bind a user to an identity of the identity provider
+	//
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+	SetUserProviderIdWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserProviderIdResponse, error)
+
+	// SetUserProviderIdWithResponse Bind a user to an identity of the identity provider
+	//
+	// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+	SetUserProviderIdWithResponse(ctx context.Context, id string, body SetUserProviderIdJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserProviderIdResponse, error)
 
 	// GetVersionWithResponse The version of the server
 	//
@@ -12411,6 +12547,244 @@ func (r UpdateUserResponse) ContentType() string {
 	return ""
 }
 
+// SetUserProviderIdResponse200Headers the declared response headers of an HTTP 200 response for SetUserProviderId
+type SetUserProviderIdResponse200Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse400Headers the declared response headers of an HTTP 400 response for SetUserProviderId
+type SetUserProviderIdResponse400Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse401Headers the declared response headers of an HTTP 401 response for SetUserProviderId
+type SetUserProviderIdResponse401Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse403Headers the declared response headers of an HTTP 403 response for SetUserProviderId
+type SetUserProviderIdResponse403Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse404Headers the declared response headers of an HTTP 404 response for SetUserProviderId
+type SetUserProviderIdResponse404Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse408Headers the declared response headers of an HTTP 408 response for SetUserProviderId
+type SetUserProviderIdResponse408Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse409Headers the declared response headers of an HTTP 409 response for SetUserProviderId
+type SetUserProviderIdResponse409Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse413Headers the declared response headers of an HTTP 413 response for SetUserProviderId
+type SetUserProviderIdResponse413Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse415Headers the declared response headers of an HTTP 415 response for SetUserProviderId
+type SetUserProviderIdResponse415Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse422Headers the declared response headers of an HTTP 422 response for SetUserProviderId
+type SetUserProviderIdResponse422Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse429Headers the declared response headers of an HTTP 429 response for SetUserProviderId
+type SetUserProviderIdResponse429Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse500Headers the declared response headers of an HTTP 500 response for SetUserProviderId
+type SetUserProviderIdResponse500Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+// SetUserProviderIdResponse503Headers the declared response headers of an HTTP 503 response for SetUserProviderId
+type SetUserProviderIdResponse503Headers struct {
+	HeadscaleCommit  *string
+	HeadscaleVersion string
+}
+
+type SetUserProviderIdResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *User
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *Problem
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Problem
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Problem
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *Problem
+	// ApplicationproblemJSON408 the response for an HTTP 408 `application/problem+json` response
+	ApplicationproblemJSON408 *Problem
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Problem
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *Problem
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *Problem
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Problem
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *Problem
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Problem
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Problem
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *SetUserProviderIdResponse200Headers
+	// Headers400 the parsed response headers for an HTTP 400 response
+	Headers400 *SetUserProviderIdResponse400Headers
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *SetUserProviderIdResponse401Headers
+	// Headers403 the parsed response headers for an HTTP 403 response
+	Headers403 *SetUserProviderIdResponse403Headers
+	// Headers404 the parsed response headers for an HTTP 404 response
+	Headers404 *SetUserProviderIdResponse404Headers
+	// Headers408 the parsed response headers for an HTTP 408 response
+	Headers408 *SetUserProviderIdResponse408Headers
+	// Headers409 the parsed response headers for an HTTP 409 response
+	Headers409 *SetUserProviderIdResponse409Headers
+	// Headers413 the parsed response headers for an HTTP 413 response
+	Headers413 *SetUserProviderIdResponse413Headers
+	// Headers415 the parsed response headers for an HTTP 415 response
+	Headers415 *SetUserProviderIdResponse415Headers
+	// Headers422 the parsed response headers for an HTTP 422 response
+	Headers422 *SetUserProviderIdResponse422Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *SetUserProviderIdResponse429Headers
+	// Headers500 the parsed response headers for an HTTP 500 response
+	Headers500 *SetUserProviderIdResponse500Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *SetUserProviderIdResponse503Headers
+}
+
+// decodedSuccess is the success r holds, as read, with its bytes; nil for
+// none.
+func (r *SetUserProviderIdResponse) decodedSuccess() (any, []byte) {
+	if r.JSON200 != nil {
+		return r.JSON200, r.Body
+	}
+	return nil, nil
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetUserProviderIdResponse) GetJSON200() *User {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON400() *Problem {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON401() *Problem {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON403() *Problem {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON404() *Problem {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON408 returns the response for an HTTP 408 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON408() *Problem {
+	return r.ApplicationproblemJSON408
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON409() *Problem {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON413() *Problem {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON415() *Problem {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON422() *Problem {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON429() *Problem {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON500() *Problem {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SetUserProviderIdResponse) GetApplicationproblemJSON503() *Problem {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r SetUserProviderIdResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetUserProviderIdResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetUserProviderIdResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetUserProviderIdResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetVersionResponse200Headers the declared response headers of an HTTP 200 response for GetVersion
 type GetVersionResponse200Headers struct {
 	HeadscaleCommit  *string
@@ -13333,6 +13707,38 @@ func (c *ClientWithResponses) UpdateUserWithApplicationMergePatchPlusJSONBodyWit
 		return nil, err
 	}
 	r, err := ParseUpdateUserResponse(rsp)
+	return told(ctx, r, err)
+}
+
+// SetUserProviderIdWithBodyWithResponse Bind a user to an identity of the identity provider
+//
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+func (c *ClientWithResponses) SetUserProviderIdWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserProviderIdResponse, error) {
+	rsp, err := c.SetUserProviderIdWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ParseSetUserProviderIdResponse(rsp)
+	return told(ctx, r, err)
+}
+
+// SetUserProviderIdWithResponse Bind a user to an identity of the identity provider
+//
+// Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. "" unbinds the user: it is a local user again, and a login with its old subject creates a new user. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/headscale/v0/users/{id}/provider-id (the `SetUserProviderId` operationId).
+func (c *ClientWithResponses) SetUserProviderIdWithResponse(ctx context.Context, id string, body SetUserProviderIdJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserProviderIdResponse, error) {
+	rsp, err := c.SetUserProviderId(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ParseSetUserProviderIdResponse(rsp)
 	return told(ctx, r, err)
 }
 
@@ -21260,6 +21666,289 @@ func ParseUpdateUserResponse(rsp *http.Response) (*UpdateUserResponse, error) {
 	return response, nil
 }
 
+// ParseSetUserProviderIdResponse parses an HTTP response from a SetUserProviderIdWithResponse call
+func ParseSetUserProviderIdResponse(rsp *http.Response) (*SetUserProviderIdResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetUserProviderIdResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+	if rsp.StatusCode == 200 {
+		var dest User
+		decoder := exactJSON{rsp: rsp, page: false}
+		if err := decoder.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+	}
+	if rsp.StatusCode == 400 {
+		response.ApplicationproblemJSON400 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 401 {
+		response.ApplicationproblemJSON401 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 403 {
+		response.ApplicationproblemJSON403 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 404 {
+		response.ApplicationproblemJSON404 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 408 {
+		response.ApplicationproblemJSON408 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 409 {
+		response.ApplicationproblemJSON409 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 413 {
+		response.ApplicationproblemJSON413 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 415 {
+		response.ApplicationproblemJSON415 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 422 {
+		response.ApplicationproblemJSON422 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 429 {
+		response.ApplicationproblemJSON429 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 500 {
+		response.ApplicationproblemJSON500 = problemIn(bodyBytes)
+	}
+	if rsp.StatusCode == 503 {
+		response.ApplicationproblemJSON503 = problemIn(bodyBytes)
+	}
+	switch {
+	case rsp.StatusCode == 200:
+		var headers SetUserProviderIdResponse200Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 400:
+		var headers SetUserProviderIdResponse400Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers400 = &headers
+	case rsp.StatusCode == 401:
+		var headers SetUserProviderIdResponse401Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 403:
+		var headers SetUserProviderIdResponse403Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers403 = &headers
+	case rsp.StatusCode == 404:
+		var headers SetUserProviderIdResponse404Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers404 = &headers
+	case rsp.StatusCode == 408:
+		var headers SetUserProviderIdResponse408Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers408 = &headers
+	case rsp.StatusCode == 409:
+		var headers SetUserProviderIdResponse409Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers409 = &headers
+	case rsp.StatusCode == 413:
+		var headers SetUserProviderIdResponse413Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers413 = &headers
+	case rsp.StatusCode == 415:
+		var headers SetUserProviderIdResponse415Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers415 = &headers
+	case rsp.StatusCode == 422:
+		var headers SetUserProviderIdResponse422Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers422 = &headers
+	case rsp.StatusCode == 429:
+		var headers SetUserProviderIdResponse429Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 500:
+		var headers SetUserProviderIdResponse500Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers500 = &headers
+	case rsp.StatusCode == 503:
+		var headers SetUserProviderIdResponse503Headers
+		if values := rsp.Header.Values("Headscale-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleCommit = &value
+		}
+		if values := rsp.Header.Values("Headscale-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Headscale-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.HeadscaleVersion = value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetVersionResponse parses an HTTP response from a GetVersionWithResponse call
 func ParseGetVersionResponse(rsp *http.Response) (*GetVersionResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -21933,6 +22622,20 @@ func (r *GetUserResponse) Result() (*User, error) {
 // Result is the 200 answer of UpdateUser, or the answer as an error:
 // a *ResponseError, or an *AnswerError.
 func (r *UpdateUserResponse) Result() (*User, error) {
+	if r.JSON200 != nil {
+		return r.JSON200, nil
+	}
+	if err := answerOf(r.HTTPResponse, r.Body, []int{200}); err != nil {
+		return nil, err
+	}
+	// A documented success is always read by Parse; this is one made by
+	// hand.
+	return nil, &AnswerError{Response: r.HTTPResponse, Body: r.Body, Err: ErrStatus}
+}
+
+// Result is the 200 answer of SetUserProviderId, or the answer as an error:
+// a *ResponseError, or an *AnswerError.
+func (r *SetUserProviderIdResponse) Result() (*User, error) {
 	if r.JSON200 != nil {
 		return r.JSON200, nil
 	}
