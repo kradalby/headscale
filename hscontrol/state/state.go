@@ -2969,6 +2969,12 @@ func (s *State) BackfillNodeIPs() ([]string, []change.Change, error) {
 //
 // TODO(0.33): remove with /api/v1, with BackfillNodeIPs, its only caller.
 func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
+	// An import holds policyMu from its commit until its nodes are in the
+	// NodeStore; a backfill in between would address rows the update below
+	// misses, and a later persist would write the import's addresses back.
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
