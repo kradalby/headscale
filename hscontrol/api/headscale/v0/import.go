@@ -257,9 +257,14 @@ func (b *ImportBody) fieldErrors() []FieldError {
 	for i, n := range b.Nodes {
 		at := "body.nodes[" + strconv.Itoa(i) + "]."
 
-		_, err := pathID[types.NodeID](n.ID)
-		if n.ID != "" && err != nil {
+		id, err := pathID[types.NodeID](n.ID)
+
+		switch {
+		case n.ID == "":
+		case err != nil:
 			add(at+"id", "is not a node ID")
+		case id > state.MaxImportNodeID:
+			add(at+"id", "is too high: it would leave no IDs for the nodes after it")
 		}
 
 		if n.StableID != "" && types.ValidateStableID(n.StableID) != nil {

@@ -148,6 +148,20 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 			},
 		},
 		{
+			// The database could hand out no ID after it.
+			name: "id at the end of the IDs",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["id"] = "4611686018427387904"
+				nodeOf(body, 1)["id"] = "9223372036854775807"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[1].id",
+					Message:  "is too high: it would leave no IDs for the nodes after it",
+				},
+			},
+		},
+		{
 			name: "stable id",
 			change: func(body map[string]any) {
 				// Would answer for the node of that ID.
