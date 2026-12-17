@@ -35,16 +35,16 @@ func (r Report) Blocked() bool {
 
 // Verify reports every feature of the matrix that the tailnet uses, the
 // keys no row knows, and whether Headscale's parser takes the policy.
-func Verify(s *Snapshot) Report {
+//
+// server is the configuration of the Headscale the tailnet moves to, as
+// `headscale generate config` prints it: a setting that server already has
+// as the tailnet has it is no finding. [Config] is the settings it reports.
+func Verify(s *Snapshot, server map[string]any) Report {
 	r := Report{Unread: s.Unread}
 
 	for _, area := range Matrix {
 		for _, f := range area.Features {
-			if f.Uses == nil {
-				continue
-			}
-
-			uses := f.Uses(s)
+			uses := f.uses(s, server)
 			if len(uses) == 0 {
 				continue
 			}

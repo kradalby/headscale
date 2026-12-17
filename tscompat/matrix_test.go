@@ -38,7 +38,7 @@ func TestMatrixRowsComplete(t *testing.T) {
 				f.ID,
 			)
 
-			if f.Status != Supported || f.Uses == nil {
+			if f.Status != Supported || f.Uses == nil && f.Set == nil {
 				require.NotEmpty(t, f.Note, "%s needs a Note", f.ID)
 			}
 		}
@@ -99,9 +99,11 @@ func TestMatrixDetectors(t *testing.T) {
 		maps.Copy(all, m)
 	}
 
+	server := defaults(t)
+
 	for _, a := range Matrix {
 		for _, f := range a.Features {
-			if f.Uses == nil {
+			if f.Uses == nil && f.Set == nil {
 				require.NotContains(
 					t,
 					all,
@@ -121,8 +123,8 @@ func TestMatrixDetectors(t *testing.T) {
 					s = Snapshot{Policy: f.Example}
 				}
 
-				require.NotEmpty(t, f.Uses(&s), "the trigger is not found")
-				require.Empty(t, f.Uses(&Snapshot{}), "an empty tailnet is found")
+				require.NotEmpty(t, f.uses(&s, server), "the trigger is not found")
+				require.Empty(t, f.uses(&Snapshot{}, server), "an empty tailnet is found")
 			})
 		}
 	}

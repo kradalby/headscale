@@ -95,19 +95,9 @@ and needs a server; the rest needs none.`,
 	Run: func(c command.Ctx, in generateConfigIn) (command.Text, error) {
 		if in.Running {
 			// A text is printed as the server wrote it.
-			resp, err := c.API.GetConfigWithResponse(
-				c,
-				&clientv0.GetConfigParams{Docs: new(!in.NoDocs)},
-			)
-			if err == nil {
-				err = resp.Err()
-			}
+			out, err := runningConfig(c, !in.NoDocs)
 
-			if err != nil {
-				return "", err
-			}
-
-			return command.Text(resp.Body), nil
+			return command.Text(out), err
 		}
 
 		d := config.Default()
@@ -184,3 +174,17 @@ committed page is stale.`,
 		return command.Text(c.Man()), nil
 	},
 })
+
+// runningConfig is the configuration the server runs with, as YAML.
+func runningConfig(c command.Ctx, docs bool) ([]byte, error) {
+	resp, err := c.API.GetConfigWithResponse(c, &clientv0.GetConfigParams{Docs: &docs})
+	if err == nil {
+		err = resp.Err()
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return resp.Body, nil
+}

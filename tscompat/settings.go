@@ -1,17 +1,22 @@
 package tscompat
 
+import "strconv"
+
 // settings are the tailnet settings, `GET /tailnet/-/settings`. Headscale
-// sets them in its configuration file, so what it has the admin writes.
+// sets them in its configuration file, so what it has the admin writes, and
+// a row with Set is reported when the server does not hold the value.
 var settings = []Feature{
 	{
 		ID:        "settings.aclsExternallyManagedOn",
 		Name:      "Policy managed outside the admin console",
 		Tailscale: "aclsExternallyManagedOn",
-		Headscale: "policy.mode: file",
+		Headscale: "policy.mode",
 		Status:    Partial,
 		Import:    ByHand,
-		Note:      "Headscale reads the policy from a file instead; there is no link to the source.",
-		Uses:      settingIs("aclsExternallyManagedOn", true),
+		Note: "Import with policy.mode: database, which the import needs. To keep the " +
+			"policy in a file after, save `headscale policy get` and set policy.mode: file " +
+			"and policy.path; Headscale has no link to a repository.",
+		Uses: settingIs("aclsExternallyManagedOn", true),
 	},
 	{
 		ID:        "settings.devicesApprovalOn",
@@ -20,7 +25,7 @@ var settings = []Feature{
 		Headscale: "node.device_approval",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      settingIs("devicesApprovalOn", true),
+		Set:       settingOn("devicesApprovalOn"),
 	},
 	{
 		ID:        "settings.devicesAutoUpdatesOn",
@@ -29,7 +34,7 @@ var settings = []Feature{
 		Headscale: "auto_update.enabled",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      settingIs("devicesAutoUpdatesOn", true),
+		Set:       settingOn("devicesAutoUpdatesOn"),
 	},
 	{
 		ID:        "settings.devicesKeyDurationDays",
@@ -38,7 +43,9 @@ var settings = []Feature{
 		Headscale: "node.expiry",
 		Status:    Supported,
 		Import:    ByHand,
-		Uses:      settingIsNot("devicesKeyDurationDays", 0),
+		Note: "Set it before the clients log in to Headscale: a device that logs in " +
+			"again takes its expiry from node.expiry, and 0s is never.",
+		Set: keyDuration,
 	},
 	{
 		ID:        "settings.httpsEnabled",
@@ -115,4 +122,14 @@ var settings = []Feature{
 		Import:    Lost,
 		Note:      "Headscale has no admin console. Not reported.",
 	},
+}
+
+// keyDuration is the key expiry of the tailnet as node.expiry takes it.
+func keyDuration(s *Snapshot) any {
+	days, ok := s.Settings["devicesKeyDurationDays"].(float64)
+	if !ok {
+		return nil
+	}
+
+	return strconv.Itoa(int(days)*24) + "h"
 }

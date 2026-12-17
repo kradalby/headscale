@@ -312,7 +312,7 @@ func TestImportFromAnotherServer(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	report := tscompat.Verify(snap)
+	report := tscompat.Verify(snap, nil)
 	require.False(t, report.Blocked(), "%+v", report.Findings)
 
 	// What Headscale's /api/v2 does not serve, and so a Headscale source
