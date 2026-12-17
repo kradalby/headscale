@@ -241,16 +241,23 @@ func ContinueNodeIDs(tx *gorm.DB) error {
 	}
 
 	// Until the commit, no insert takes an ID: one between the read of the
-	// sequence and setval would be handed out again.
+	// sequence and its move would be handed out again.
 	err := tx.Exec("LOCK TABLE nodes IN SHARE ROW EXCLUSIVE MODE").Error
 	if err != nil {
 		return fmt.Errorf("locking nodes: %w", err)
 	}
 
-	err = tx.Exec(`SELECT setval(pg_get_serial_sequence('nodes', 'id'), GREATEST(
-	(SELECT MAX(id) FROM nodes),
-	COALESCE(pg_sequence_last_value(pg_get_serial_sequence('nodes', 'id')::regclass), 0)))`).
-		Error
+	// ALTER SEQUENCE, unlike setval, rolls back with the transaction, so a
+	// failed import does not leave the IDs past the ones it asked for.
+	err = tx.Exec(`DO $$
+DECLARE
+	seq  text := pg_get_serial_sequence('nodes', 'id');
+	want bigint;
+BEGIN
+	EXECUTE format('SELECT last_value + is_called::int FROM %s', seq) INTO want;
+	want := GREATEST(want, (SELECT MAX(id) + 1 FROM nodes));
+	EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, want);
+END $$`).Error
 	if err != nil {
 		return fmt.Errorf("advancing node id sequence: %w", err)
 	}

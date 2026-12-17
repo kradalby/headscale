@@ -812,3 +812,43 @@ func TestNodeStableID(t *testing.T) {
 		require.ErrorIs(t, db.DB.Save(b).Error, types.ErrStableIDInvalid)
 	})
 }
+
+// ContinueNodeIDs moves the sequence past a node inserted with its own ID,
+// rolls back with its transaction, and never hands out a deleted node's ID.
+func TestContinueNodeIDsPostgres(t *testing.T) {
+	db := newPostgresTestDB(t)
+	user := db.CreateUserForTest("test")
+
+	keep := func(id types.NodeID, commit bool) {
+		t.Helper()
+
+		tx := db.DB.Begin()
+		require.NoError(t, tx.Create(&types.Node{
+			ID:         id,
+			MachineKey: key.NewMachine().Public(),
+			NodeKey:    key.NewNode().Public(),
+			DiscoKey:   key.NewDisco().Public(),
+			Hostname:   "kept",
+			UserID:     &user.ID,
+		}).Error)
+		require.NoError(t, ContinueNodeIDs(tx))
+
+		if commit {
+			require.NoError(t, tx.Commit().Error)
+		} else {
+			require.NoError(t, tx.Rollback().Error)
+		}
+	}
+
+	first := db.CreateNodeForTest(user, "first")
+
+	keep(1000, false)
+	require.Equal(t, first.ID+1, db.CreateNodeForTest(user, "after-rollback").ID)
+
+	keep(1000, true)
+	require.NoError(t, db.DB.Delete(&types.Node{}, 1000).Error)
+
+	// The sequence was moved, not called: what it holds still counts.
+	keep(500, true)
+	require.Equal(t, types.NodeID(1001), db.CreateNodeForTest(user, "after").ID)
+}
