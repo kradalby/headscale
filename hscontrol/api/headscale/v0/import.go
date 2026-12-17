@@ -92,6 +92,15 @@ type importInput struct {
 	Body   ImportBody
 }
 
+// tokenCannotImport keeps a token from importing: an import puts machines
+// into users' tailnets and can give users identities of the identity
+// provider, both of which a token may never do on their own operations.
+var tokenCannotImport = tokenRule{
+	name:       "token_cannot_import",
+	why:        "An OAuth access token cannot import a tailnet, whatever its scopes: an import registers nodes to users and can bind users to identities of the identity provider. Use an API key or the unix socket.",
+	everyToken: true,
+}
+
 func registerImport(api huma.API, b Backend) {
 	op := huma.Operation{
 		OperationID: "importTailnet",
@@ -104,7 +113,7 @@ func registerImport(api huma.API, b Backend) {
 		MaxBodyBytes: maxImportBody,
 	}
 
-	register(api, op, needs(scope.All), []answer{
+	register(api, op, needs(scope.All).withTokenRules(&tokenCannotImport), []answer{
 		{code: CodeImportRefused},
 		{code: CodePolicyInvalid},
 		{code: CodePolicyReadOnly},
@@ -252,6 +261,50 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 	return errs, names
 }
 
+// ownerAndTimeErrors checks who owns n, its routes and its times.
+func (n *ImportNodeBody) ownerAndTimeErrors(
+	at string,
+	names map[string]bool,
+) []FieldError {
+	var errs []FieldError
+
+	add := func(loc, msg string) {
+		errs = append(errs, FieldError{Location: loc, Message: msg})
+	}
+
+	switch {
+	case (n.User == "") == (len(n.Tags) == 0):
+		add(
+			at+"user",
+			"is set with tags, or neither is; a node is owned by one user or by tags",
+		)
+	case n.User != "" && !names[n.User]:
+		add(at+"user", "names no user of users")
+	}
+
+	for j, t := range n.Tags {
+		if !strings.HasPrefix(t, "tag:") {
+			add(at+"tags["+strconv.Itoa(j)+"]", "is not a tag, tag: and a name")
+		}
+	}
+
+	errs = append(errs, routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...)
+
+	// An offset can carry a time past the year 9999 in UTC, which the
+	// map to the client cannot hold.
+	_, expiryErr := types.ValidateExpiry(n.Expiry.Value)
+	if n.Expiry.Set && expiryErr != nil {
+		add(at+"expiry", "is not a time between the years 0 and 9999")
+	}
+
+	_, createdErr := types.ValidateExpiry(n.Created)
+	if createdErr != nil {
+		add(at+"created", "is not a time between the years 0 and 9999")
+	}
+
+	return errs
+}
+
 func (b *ImportBody) fieldErrors() []FieldError {
 	errs, names := b.userFieldErrors()
 
@@ -325,36 +378,29 @@ func (b *ImportBody) fieldErrors() []FieldError {
 			if a.text != "" && (err != nil || ip.Is4() != a.is4 || ip.Zone() != "") {
 				add(at+a.field, "is not an "+a.family+" address")
 			}
+
+			// One address has many spellings; two nodes must not share it.
+			if err == nil && ip.Is4() == a.is4 {
+				hold(at, a.field, ip.String())
+			}
 		}
 
 		if n.IPv4 == "" && n.IPv6 == "" {
 			add(at+"ipv4", "is empty, and so is ipv6; a node needs an address")
 		}
 
-		switch {
-		case (n.User == "") == (len(n.Tags) == 0):
-			add(
-				at+"user",
-				"is set with tags, or neither is; a node is owned by one user or by tags",
-			)
-		case n.User != "" && !names[n.User]:
-			add(at+"user", "names no user of users")
-		}
-
-		for j, t := range n.Tags {
-			if !strings.HasPrefix(t, "tag:") {
-				add(at+"tags["+strconv.Itoa(j)+"]", "is not a tag, tag: and a name")
-			}
-		}
-
-		errs = append(errs, routeErrors(at+"approvedRoutes", n.ApprovedRoutes)...)
+		errs = append(errs, n.ownerAndTimeErrors(at, names)...)
 
 		hold(at, "id", n.ID)
 		hold(at, "stableId", n.StableID)
-		hold(at, "machineKey", n.MachineKey)
-		hold(at, "nodeKey", n.NodeKey)
-		hold(at, "ipv4", n.IPv4)
-		hold(at, "ipv6", n.IPv6)
+		// Keys are held as parsed: hex in either case is one key.
+		if !mk.IsZero() {
+			hold(at, "machineKey", mk.String())
+		}
+
+		if !nk.IsZero() {
+			hold(at, "nodeKey", nk.String())
+		}
 		hold(at, "name", n.Name)
 	}
 

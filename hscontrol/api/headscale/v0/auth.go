@@ -209,6 +209,7 @@ var tokenRules = []*tokenRule{
 	&tokenMustHoldScopes,
 	&tokenCannotRegisterNodeToUser,
 	&tokenCannotApproveSSHCheck,
+	&tokenCannotImport,
 }
 
 // ruleRefusal is the problem of the first rule of a that refuses in, when

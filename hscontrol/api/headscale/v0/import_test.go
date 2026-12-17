@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -126,6 +128,35 @@ func TestImportTailnet(t *testing.T) {
 	require.Equal(t, []string{"100.64.0.2", "fd7a:115c:a1e0::2"}, server.Addresses)
 	require.Equal(t, []string{"tag:server"}, server.Owner.Tags)
 	require.Equal(t, []string{"0.0.0.0/0", "::/0"}, server.EnabledRoutes)
+}
+
+func TestImportTailnetRefusesTokens(t *testing.T) {
+	b, api, _ := policyAPI(t)
+
+	_, client, err := b.State.CreateOAuthClient(
+		[]string{"all"},
+		[]string{"tag:server"},
+		"",
+		nil,
+	)
+	require.NoError(t, err)
+
+	token, _, err := b.State.MintAccessToken(
+		client.ClientID,
+		[]string{"all"},
+		[]string{"tag:server"},
+		new(time.Now().Add(time.Hour)),
+	)
+	require.NoError(t, err)
+
+	rec := postJSON(
+		api,
+		Prefix+"/import?dryRun=true",
+		"Authorization: Bearer "+token,
+		importBody(t, nil),
+	)
+	p := decodeProblem(t, rec, CodeForbidden)
+	require.Equal(t, "token_cannot_import", p.Details["rule"])
 }
 
 func TestImportTailnetProviderID(t *testing.T) {
@@ -265,6 +296,43 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				{
 					Location: "body.nodes[1].name",
 					Message:  "is also nodes[0].name",
+				},
+			},
+		},
+		{
+			name: "times past the year 9999 in UTC",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["created"] = "9999-12-31T23:59:59-01:00"
+				nodeOf(body, 0)["expiry"] = "9999-12-31T23:59:59-01:00"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[0].expiry",
+					Message:  "is not a time between the years 0 and 9999",
+				},
+				{
+					Location: "body.nodes[0].created",
+					Message:  "is not a time between the years 0 and 9999",
+				},
+			},
+		},
+		{
+			name: "held twice in another spelling",
+			change: func(body map[string]any) {
+				nk, _ := nodeOf(body, 0)["nodeKey"].(string)
+				nodeOf(body, 1)["nodeKey"] = "nodekey:" + strings.ToUpper(
+					strings.TrimPrefix(nk, "nodekey:"),
+				)
+				nodeOf(body, 1)["ipv6"] = "fd7a:115c:a1e0:0:0:0:0:1"
+			},
+			want: []FieldError{
+				{
+					Location: "body.nodes[1].ipv6",
+					Message:  "is also nodes[0].ipv6",
+				},
+				{
+					Location: "body.nodes[1].nodeKey",
+					Message:  "is also nodes[0].nodeKey",
 				},
 			},
 		},
