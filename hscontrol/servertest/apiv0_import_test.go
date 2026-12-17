@@ -11,6 +11,8 @@ import (
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/tscompat"
+	"github.com/juanfont/headscale/tscompat/crawl"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -134,7 +136,7 @@ func TestAPIv0ImportRelogin(t *testing.T) {
 			servertest.WithTags("tag:server"),
 			servertest.WithMachineKey(server.machine),
 		),
-		// An admin's `headscale auth register --user alice`.
+		// An admin registers it to alice, as `auth register` does.
 		"desktop": servertest.NewClient(
 			t,
 			srv,
@@ -202,4 +204,241 @@ func TestAPIv0ImportRelogin(t *testing.T) {
 
 	require.Equal(t, len(devices)+1, st.ListNodes().Len())
 	stranger.WaitForPeerCount(t, len(devices), 15*time.Second)
+}
+
+// TestImportFromAnotherServer moves a tailnet the whole way the CLI does:
+// server A plays Tailscale, with real clients, a policy with grants and an
+// SSH rule, a tagged node and an approved route. Its /api/v2 is read by the
+// real crawl, checked by verify, mapped by Plan and imported into server B
+// through the v0 client. The same machines then log in to B with a key of
+// their owner, or a tagged key, and each lands on its imported node.
+//
+//nolint:tparallel // the subtests read what the steps before made
+func TestImportFromAnotherServer(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+
+	subnet := netip.MustParsePrefix("10.33.0.0/24")
+
+	// Users are named by Headscale user name: A's /api/v2 gives the email
+	// as loginName when a user has one, and a policy naming "alice@" would
+	// then not find the imported user.
+	const policy = `{
+	"groups": {"group:devs": ["alice@", "bob@"]},
+	"tagOwners": {"tag:server": ["alice@"]},
+	"grants": [
+		{"src": ["group:devs"], "dst": ["tag:server"], "ip": ["tcp:22"]},
+		{"src": ["alice@"], "dst": ["10.33.0.0/24"], "ip": ["*"]},
+	],
+	"ssh": [
+		{"action": "accept", "src": ["group:devs"], "dst": ["tag:server"], "users": ["root"]},
+	],
+}`
+
+	a := servertest.NewServer(t)
+	stA := a.State()
+
+	_, err := stA.SetPolicyInDB(policy)
+	require.NoError(t, err)
+	_, err = stA.SetPolicy([]byte(policy))
+	require.NoError(t, err)
+
+	aliceA := a.CreateUser(t, "alice")
+	bobA := a.CreateUser(t, "bob")
+
+	machines := map[string]key.MachinePrivate{
+		"laptop":  key.NewMachine(),
+		"desktop": key.NewMachine(),
+		"server":  key.NewMachine(),
+	}
+
+	routes := &tailcfg.Hostinfo{
+		BackendLogID: "servertest-laptop",
+		Hostname:     "laptop",
+		RoutableIPs:  []netip.Prefix{subnet},
+	}
+
+	onA := map[string]*servertest.TestClient{
+		"laptop": servertest.NewClient(
+			t,
+			a,
+			"laptop",
+			servertest.WithUser(aliceA),
+			servertest.WithMachineKey(machines["laptop"]),
+			servertest.WithHostinfo(routes),
+		),
+		"desktop": servertest.NewClient(
+			t,
+			a,
+			"desktop",
+			servertest.WithUser(bobA),
+			servertest.WithMachineKey(machines["desktop"]),
+		),
+		"server": servertest.NewClient(
+			t,
+			a,
+			"server",
+			servertest.WithUser(aliceA),
+			servertest.WithTags("tag:server"),
+			servertest.WithMachineKey(machines["server"]),
+		),
+	}
+
+	before := map[string]tailcfg.NodeView{}
+	for name, c := range onA {
+		before[name] = c.Netmap().SelfNode
+	}
+
+	//nolint:gosec // a node ID is positive
+	laptopA := types.NodeID(before["laptop"].ID())
+
+	_, _, err = stA.SetApprovedRoutes(laptopA, []netip.Prefix{subnet})
+	require.NoError(t, err)
+
+	// What the CLI does: crawl, verify, plan, import.
+	snap, err := crawl.Tailnet(ctx, crawl.Config{
+		BaseURL: a.URL,
+		APIKey:  a.CreateAPIKey(t, nil),
+		Client: &http.Client{
+			Transport: &http.Transport{DialContext: a.MemNet().Dial},
+		},
+	})
+	require.NoError(t, err)
+
+	report := tscompat.Verify(snap)
+	require.False(t, report.Blocked(), "%+v", report.Findings)
+
+	// What Headscale's /api/v2 does not serve, and so a Headscale source
+	// does not give: DNS settings, contacts, webhooks, services, invites,
+	// posture integrations and log streams.
+	unread := make([]string, 0, len(snap.Unread))
+	for _, u := range snap.Unread {
+		unread = append(unread, u.Path)
+	}
+
+	require.ElementsMatch(
+		t,
+		[]string{
+			"/tailnet/-/dns/nameservers",
+			"/tailnet/-/dns/searchpaths",
+			"/tailnet/-/dns/split-dns",
+			"/tailnet/-/dns/preferences",
+			"/tailnet/-/dns/configuration",
+			"/tailnet/-/contacts",
+			"/tailnet/-/webhooks",
+			"/tailnet/-/services",
+			"/tailnet/-/user-invites",
+			"/tailnet/-/posture/integrations",
+			"/tailnet/-/logging/configuration/stream",
+			"/tailnet/-/logging/network/stream",
+		},
+		unread,
+	)
+
+	body := tscompat.Plan(snap)
+	require.Len(t, body.Nodes, len(machines))
+
+	b := servertest.NewServer(t)
+	stB := b.State()
+
+	resp, err := v0Client(t, b).ImportTailnetWithResponse(
+		ctx,
+		&clientv0.ImportTailnetParams{},
+		body,
+	)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode(), string(resp.Body))
+
+	for _, c := range onA {
+		c.Disconnect(t)
+	}
+
+	aliceB, err := stB.GetUserByName("alice")
+	require.NoError(t, err)
+	bobB, err := stB.GetUserByName("bob")
+	require.NoError(t, err)
+
+	onB := map[string]*servertest.TestClient{
+		"laptop": servertest.NewClient(
+			t,
+			b,
+			"laptop",
+			servertest.WithUser(aliceB),
+			servertest.WithMachineKey(machines["laptop"]),
+			servertest.WithHostinfo(routes),
+		),
+		"desktop": servertest.NewClient(
+			t,
+			b,
+			"desktop",
+			servertest.WithUser(bobB),
+			servertest.WithMachineKey(machines["desktop"]),
+		),
+		"server": servertest.NewClient(
+			t,
+			b,
+			"server",
+			servertest.WithUser(aliceB),
+			servertest.WithTags("tag:server"),
+			servertest.WithMachineKey(machines["server"]),
+		),
+	}
+
+	ids := map[string]string{}
+	for _, n := range resp.JSON200.Nodes {
+		ids[n.Name] = n.Id
+	}
+
+	for name, c := range onB {
+		t.Run(name, func(t *testing.T) {
+			was, self := before[name], c.Netmap().SelfNode
+
+			require.Equal(
+				t,
+				ids[name],
+				strconv.FormatInt(int64(self.ID()), 10),
+				"the imported node",
+			)
+			require.Equal(
+				t,
+				was.Addresses().AsSlice(),
+				self.Addresses().AsSlice(),
+			)
+
+			//nolint:gosec // a node ID is positive
+			node, ok := stB.GetNodeByID(types.NodeID(self.ID()))
+			require.True(t, ok)
+
+			//nolint:gosec // a node ID is positive
+			nodeA, ok := stA.GetNodeByID(types.NodeID(was.ID()))
+			require.True(t, ok)
+
+			require.Equal(t, nodeA.GivenName(), node.GivenName())
+			require.Equal(t, nodeA.Tags().AsSlice(), node.Tags().AsSlice())
+			require.Equal(t, nodeA.IsTagged(), node.IsTagged())
+
+			if !nodeA.IsTagged() {
+				require.Equal(t, nodeA.Owner().Name(), node.Owner().Name())
+			}
+
+			require.ElementsMatch(
+				t,
+				nodeA.ApprovedRoutes().AsSlice(),
+				node.ApprovedRoutes().AsSlice(),
+			)
+		})
+	}
+
+	onB["laptop"].WaitForCondition(t, "the laptop serves its subnet on B", 15*time.Second,
+		func(nm *netmap.NetworkMap) bool {
+			return views.SliceContains(nm.SelfNode.PrimaryRoutes(), subnet)
+		})
+
+	polA, err := stA.GetPolicy()
+	require.NoError(t, err)
+	polB, err := stB.GetPolicy()
+	require.NoError(t, err)
+	require.Equal(t, polA.Data, polB.Data)
 }
