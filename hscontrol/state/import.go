@@ -236,7 +236,8 @@ func (s *State) ImportTailnet(
 }
 
 // malformed is the first node of in that is neither a user's of in nor
-// tagged, or has an address of the wrong family, as [ErrImportMalformed].
+// tagged, has no address or one of the wrong family, a zero key or an ID
+// past [MaxImportNodeID], as [ErrImportMalformed].
 func (in Import) malformed() error {
 	users := make(map[string]bool, len(in.Users))
 	for _, u := range in.Users {
@@ -253,6 +254,13 @@ func (in Import) malformed() error {
 			why = "names a user the import does not have"
 		case n.IPv4.IsValid() && !n.IPv4.Is4(), n.IPv6.IsValid() && !n.IPv6.Is6():
 			why = "has an address of the other family"
+		case !n.IPv4.IsValid() && !n.IPv6.IsValid():
+			// The server refuses to start with such a node.
+			why = "has no address"
+		case n.MachineKey.IsZero(), n.NodeKey.IsZero():
+			why = "has a zero key"
+		case n.ID > MaxImportNodeID:
+			why = "has an ID past " + strconv.FormatUint(MaxImportNodeID.Uint64(), 10)
 		default:
 			continue
 		}
@@ -311,11 +319,7 @@ func (s *State) checkImport(
 	}
 
 	reused, refusals := importUsers(existing, in.Users)
-	if len(refusals) > 0 {
-		// The policy would be judged against a stand-in beside the user
-		// it collides with; the refusal is the answer.
-		return nil, nil, &ImportRefusedError{Refusals: refusals}
-	}
+	refusals = append(refusals, s.importNodeRefusals(in.Nodes)...)
 
 	tagExists := s.polMan.TagExists
 
@@ -333,14 +337,20 @@ func (s *State) checkImport(
 				return users, nodes, nil
 			},
 		)
-		if err != nil {
+
+		switch {
+		case err != nil && len(refusals) > 0:
+			// The policy was judged with stand-ins beside the users and
+			// nodes they collide with; the refusals are the answer.
+			return nil, nil, &ImportRefusedError{Refusals: refusals}
+		case err != nil:
 			return nil, nil, err
 		}
 
 		tagExists = prep.p.TagExists
 	}
 
-	refusals = s.importNodeRefusals(in.Nodes, tagExists)
+	refusals = append(refusals, importTagRefusals(in.Nodes, tagExists)...)
 	if len(refusals) > 0 {
 		return nil, nil, &ImportRefusedError{Refusals: refusals}
 	}
@@ -730,12 +740,12 @@ func importUsers(
 }
 
 // sameUser reports whether holder, the user of u's name, is the user u
-// means: every identity u gives is holder's, a provider identifier exactly,
-// as a login compares it. Else the import could put u's nodes under
-// another person, or drop an identity it asked for; it is refused as a
+// means: every identity u gives is holder's exactly, as the policy and a
+// login compare it. Else the import could put u's nodes under another
+// person, or leave a policy token of u matching no one; it is refused as a
 // taken name.
 func sameUser(holder types.User, u ImportUser) bool {
-	return (u.Email == "" || strings.EqualFold(holder.Email, u.Email)) &&
+	return (u.Email == "" || holder.Email == u.Email) &&
 		(u.ProviderIdentifier == "" ||
 			holder.ProviderIdentifier.Valid &&
 				holder.ProviderIdentifier.String == u.ProviderIdentifier)
@@ -882,12 +892,8 @@ func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 	return node
 }
 
-// importNodeRefusals is every field of nodes that collides with the server,
-// or names a tag tagExists does not know.
-func (s *State) importNodeRefusals(
-	nodes []ImportNode,
-	tagExists func(string) bool,
-) []ImportRefusal {
+// importNodeRefusals is every field of nodes that collides with the server.
+func (s *State) importNodeRefusals(nodes []ImportNode) []ImportRefusal {
 	byAddr := map[netip.Addr]types.NodeView{}
 	byName := map[string]types.NodeView{}
 
@@ -937,10 +943,11 @@ func (s *State) importNodeRefusals(
 
 		if n.ID != 0 {
 			holder, ok := s.nodeStore.GetNode(n.ID)
-			taken("id", n.ID, ImportIDInUse, holder, ok)
-
 			if !ok && s.nodeStore.Retired(n.ID) {
+				again("id", n.ID)
 				refuse("id", ImportIDRetired, types.NodeView{})
+			} else {
+				taken("id", n.ID, ImportIDInUse, holder, ok)
 			}
 		}
 
@@ -994,14 +1001,26 @@ func (s *State) importNodeRefusals(
 			// An extra DNS record holds it.
 			refuse("name", ImportNameTaken, types.NodeView{})
 		}
+	}
 
+	return refusals
+}
+
+// importTagRefusals is every tag of nodes that tagExists does not know.
+func importTagRefusals(nodes []ImportNode, tagExists func(string) bool) []ImportRefusal {
+	var refusals []ImportRefusal
+
+	for i, n := range nodes {
 		for j, tag := range n.Tags {
 			if !tagExists(tag) {
-				refuse(
-					"tags["+strconv.Itoa(j)+"]",
-					ImportTagNotInPolicy,
-					types.NodeView{},
-				)
+				refusals = append(refusals, ImportRefusal{
+					Path: "nodes[" + strconv.Itoa(
+						i,
+					) + "].tags[" + strconv.Itoa(
+						j,
+					) + "]",
+					Reason: ImportTagNotInPolicy,
+				})
 			}
 		}
 	}

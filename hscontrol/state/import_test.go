@@ -977,6 +977,13 @@ func TestImportTailnetReusesTheSameUser(t *testing.T) {
 				ImportUserNameTaken,
 				"erin",
 			},
+			{
+				// The policy and a login compare emails exactly.
+				ImportUser{Name: "erin", Email: "ERIN@example.com"},
+				"users[0].name",
+				ImportUserNameTaken,
+				"erin",
+			},
 		}
 
 		for _, r := range refusals {
@@ -998,7 +1005,7 @@ func TestImportTailnetReusesTheSameUser(t *testing.T) {
 			t.Context(),
 			Import{Users: []ImportUser{
 				{Name: "dave"},
-				{Name: "erin", Email: "ERIN@example.com"},
+				{Name: "erin", Email: "erin@example.com"},
 			}},
 			false,
 		)
@@ -1044,6 +1051,7 @@ func TestImportTailnetRetiredID(t *testing.T) {
 
 		in := tailnetImport()
 		in.Nodes[0].ID = gone.ID()
+		in.Nodes[1].ID = gone.ID()
 		in.Nodes[0].IPv4 = netip.MustParseAddr("100.64.1.1")
 		in.Nodes[1].IPv4 = netip.MustParseAddr("100.64.1.2")
 		in.Nodes[0].IPv6 = netip.MustParseAddr("fd7a:115c:a1e0::1:1")
@@ -1053,10 +1061,53 @@ func TestImportTailnetRetiredID(t *testing.T) {
 
 		refused, ok := errors.AsType[*ImportRefusedError](err)
 		require.True(t, ok, "%v", err)
-		require.Len(t, refused.Refusals, 1)
-		require.Equal(t, "nodes[0].id", refused.Refusals[0].Path)
-		require.Equal(t, ImportIDRetired, refused.Refusals[0].Reason)
-		require.False(t, refused.Refusals[0].Node.Valid())
+		// One reason per field, the retirement, for the second too.
+		require.Len(t, refused.Refusals, 2)
+
+		for i, r := range refused.Refusals {
+			require.Equal(t, "nodes["+strconv.Itoa(i)+"].id", r.Path)
+			require.Equal(t, ImportIDRetired, r.Reason)
+			require.False(t, r.Node.Valid())
+		}
+	})
+}
+
+// TestImportTailnetRefusalBeforePolicy: a node that collides is refused as
+// such, not as the failure of a policy judged with it in the tailnet.
+func TestImportTailnetRefusalBeforePolicy(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		bob, _, err := s.CreateLocalUser(types.User{Name: "bob"})
+		require.NoError(t, err)
+
+		in := tailnetImport()
+		held := registerAt(
+			t,
+			s,
+			bob,
+			in.Nodes[0].MachineKey,
+			key.NewNode().Public(),
+			"held",
+		)
+		in.Policy = new(`{
+			"tagOwners": {"tag:server": ["alice@example.com"]},
+			"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}],
+			"tests": [{"src": "alice@example.com", "deny": ["tag:server:22"]}]
+		}`)
+
+		_, _, err = s.ImportTailnet(t.Context(), in, true)
+
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		// The registration took the laptop's addresses too.
+		require.Equal(t, "nodes[0].machineKey", refused.Refusals[0].Path)
+		require.Equal(t, held.ID(), refused.Refusals[0].Node.ID())
+
+		_, err = s.DeleteNode(held)
+		require.NoError(t, err)
+		_, _, err = s.ImportTailnet(t.Context(), in, true)
+		require.ErrorIs(t, err, ErrInvalidPolicy, "control: the policy fails alone")
 	})
 }
 
@@ -1165,12 +1216,18 @@ func TestImportTailnetMalformed(t *testing.T) {
 			"no owner":       func(n *ImportNode) { n.User = "" },
 			"IPv4 as IPv6":   func(n *ImportNode) { n.IPv6 = netip.MustParseAddr("100.64.0.9") },
 			"unknown tagged": func(n *ImportNode) { n.User, n.Tags = "nobody", []string{"tag:server"} },
+			"no address":     func(n *ImportNode) { n.IPv4, n.IPv6 = netip.Addr{}, netip.Addr{} },
+			"zero machine":   func(n *ImportNode) { n.MachineKey = key.MachinePublic{} },
+			"zero node key":  func(n *ImportNode) { n.NodeKey = key.NodePublic{} },
+			"ID too high":    func(n *ImportNode) { n.ID = MaxImportNodeID + 1 },
 		} {
-			in := tailnetImport()
-			change(&in.Nodes[0])
+			for _, dryRun := range []bool{true, false} {
+				in := tailnetImport()
+				change(&in.Nodes[0])
 
-			_, _, err := s.ImportTailnet(t.Context(), in, false)
-			require.ErrorIs(t, err, ErrImportMalformed, name)
+				_, _, err := s.ImportTailnet(t.Context(), in, dryRun)
+				require.ErrorIs(t, err, ErrImportMalformed, name)
+			}
 		}
 	})
 }
