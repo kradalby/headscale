@@ -3646,3 +3646,44 @@ func TestIndexDoesNotPinOldSnapshot(t *testing.T) {
 		return old.Value() == nil
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+// TestNodeStoreReserveNames: a reserved name is held against every other
+// write until the node it is for is put under it, and a reservation that
+// collides reserves nothing.
+func TestNodeStoreReserveNames(t *testing.T) {
+	a := createTestNode(1, 1, "alice", "a")
+	store := NewNodeStore(
+		types.Nodes{&a},
+		allowAllPeersFunc,
+		TestBatchSize,
+		TestBatchTimeout,
+	)
+
+	store.Start()
+	defer store.Stop()
+
+	assert.Equal(t, []string{"A"}, store.ReserveNames([]string{"b", "A"}))
+	assert.Equal(t, []string{"B"}, store.ReserveNames([]string{"b", "B"}), "twice")
+
+	_, err := store.SetGivenName(1, "b")
+	require.NoError(t, err, "a refused reservation holds nothing")
+
+	_, err = store.SetGivenName(1, "a")
+	require.NoError(t, err)
+
+	require.Empty(t, store.ReserveNames([]string{"b", "c"}))
+
+	_, err = store.SetGivenName(1, "B")
+	require.ErrorIs(t, err, ErrGivenNameTaken)
+
+	other := createTestNode(2, 1, "alice", "b")
+	assert.Equal(t, "b-1", store.PutNode(other).GivenName(), "bumped off it")
+
+	imported := createTestNode(3, 1, "alice", "b")
+	assert.Equal(t, "b", store.PutReserved(imported).GivenName())
+
+	store.ReleaseNames([]string{"c"})
+
+	_, err = store.SetGivenName(1, "c")
+	require.NoError(t, err, "released")
+}

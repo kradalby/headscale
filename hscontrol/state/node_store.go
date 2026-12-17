@@ -54,6 +54,8 @@ const (
 	beginDelIf      = 8
 	cancelDel       = 9
 	delMulti        = 10
+	reserveNames    = 11
+	releaseNames    = 12
 )
 
 const prometheusNamespace = "headscale"
@@ -156,6 +158,9 @@ type NodeStore struct {
 	// deleting holds the nodes a guarded delete has claimed while their
 	// rows are deleted; only the writer goroutine touches it.
 	deleting map[types.NodeID]struct{}
+	// reserved holds, lowered, the names [NodeStore.ReserveNames] keeps for
+	// nodes yet to be put; only the writer goroutine touches it.
+	reserved map[string]struct{}
 }
 
 func NewNodeStore(
@@ -174,6 +179,7 @@ func NewNodeStore(
 		batchTimeout: batchTimeout,
 		stopped:      make(chan struct{}),
 		deleting:     map[types.NodeID]struct{}{},
+		reserved:     map[string]struct{}{},
 	}
 	store.data.Store(snap)
 
@@ -303,6 +309,12 @@ type work struct {
 	// For updateIf: a name the check sets is bumped when taken, as a
 	// registration's is, rather than refused.
 	bumpName bool
+	// For reserveNames and releaseNames: the names; for reserveNames, taken
+	// receives those held already. For put: the node takes its reserved
+	// name.
+	names    []string
+	taken    *[]string
+	reserved bool
 }
 
 // updateChanges reports whether an in-place update moved a peer-visibility
@@ -650,6 +662,103 @@ func (s *NodeStore) CancelDelete(id types.NodeID) {
 	_, _ = s.writeIf(work{op: cancelDel, nodeID: id})
 }
 
+// ReserveNames keeps names for nodes that [NodeStore.PutReserved] puts
+// later, so that no other node takes one meanwhile and the put never bumps
+// it. It reserves all or none: it returns the names a node, a label of the
+// server, another reservation or an earlier name of names holds, and then
+// reserves nothing.
+func (s *NodeStore) ReserveNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+
+	var taken []string
+
+	s.queue(work{op: reserveNames, names: names, taken: &taken})
+
+	return taken
+}
+
+// ReleaseNames gives back names [NodeStore.ReserveNames] kept for nodes
+// that will not be put.
+func (s *NodeStore) ReleaseNames(names []string) {
+	s.queue(work{op: releaseNames, names: names})
+}
+
+// PutReserved is [NodeStore.PutNode] for a node whose name
+// [NodeStore.ReserveNames] keeps; the node takes it.
+func (s *NodeStore) PutReserved(n types.Node) types.NodeView {
+	w := work{
+		op:         put,
+		nodeID:     n.ID,
+		node:       n,
+		reserved:   true,
+		nodeResult: make(chan types.NodeView, 1),
+	}
+
+	s.queue(w)
+
+	return <-w.nodeResult
+}
+
+// queue sends w to the writer and waits for its batch.
+func (s *NodeStore) queue(w work) {
+	w.result = make(chan struct{})
+
+	nodeStoreQueueDepth.Inc()
+	defer nodeStoreQueueDepth.Dec()
+
+	select {
+	case s.writeQueue <- w:
+	case <-s.stopped:
+		if w.nodeResult != nil {
+			w.nodeResult <- types.NodeView{}
+		}
+
+		return
+	}
+
+	<-w.result
+}
+
+// reserveNames is the reserveNames op in the writer, on nodes.
+func (s *NodeStore) reserveNames(
+	nodes map[types.NodeID]types.Node,
+	names []string,
+) []string {
+	held := make(map[string]struct{}, len(nodes)+len(names))
+	for _, n := range nodes {
+		held[strings.ToLower(n.GivenName)] = struct{}{}
+	}
+
+	var taken []string
+
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if _, ok := held[lower]; ok || s.labelHeld(name) {
+			taken = append(taken, name)
+		}
+
+		held[lower] = struct{}{}
+	}
+
+	if len(taken) == 0 {
+		for _, name := range names {
+			s.reserved[strings.ToLower(name)] = struct{}{}
+		}
+	}
+
+	return taken
+}
+
+// labelHeld reports a label held outside the nodes: by the server or by a
+// reservation. Only the writer goroutine calls it.
+func (s *NodeStore) labelHeld(label string) bool {
+	_, ok := s.reserved[strings.ToLower(label)]
+
+	return ok || (s.reservedLabel != nil && s.reservedLabel(label))
+}
+
 // writeIfLabel is the operation label of w in the metrics. An unguarded
 // write keeps the label it had before guards existed, so dashboards keep
 // their series.
@@ -811,7 +920,11 @@ func (s *NodeStore) applyBatch(batch []work) {
 		switch w.op {
 		case put:
 			n := w.node
-			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+			if w.reserved {
+				delete(s.reserved, strings.ToLower(n.GivenName))
+			}
+
+			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
 
 			nodes[w.nodeID] = n
 			if w.nodeResult != nil {
@@ -864,7 +977,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 				continue
 			}
 
-			if resolveGivenName(nodes, w.nodeID, w.name, s.reservedLabel) != w.name {
+			if resolveGivenName(nodes, w.nodeID, w.name, s.labelHeld) != w.name {
 				setErrResults[w] = ErrGivenNameTaken
 				nodeResultRequests[w.nodeID] = append(nodeResultRequests[w.nodeID], w)
 
@@ -885,6 +998,12 @@ func (s *NodeStore) applyBatch(batch []work) {
 				&relationChanged,
 				&electionChanged,
 			)
+		case reserveNames:
+			*w.taken = s.reserveNames(nodes, w.names)
+		case releaseNames:
+			for _, name := range w.names {
+				delete(s.reserved, strings.ToLower(name))
+			}
 		case rebuildPeerMaps:
 			// rebuildPeerMaps doesn't modify nodes, it just forces the snapshot rebuild
 			// below to recalculate peer relationships using the current peersFunc
@@ -967,7 +1086,7 @@ func (s *NodeStore) applyUpdates(
 		fn(&n)
 
 		if n.GivenName != oldGivenName {
-			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
 		}
 
 		nodes[id] = n
@@ -1027,7 +1146,7 @@ func (s *NodeStore) applyGuarded(
 	}
 
 	if n.GivenName != pre.GivenName {
-		resolved := resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+		resolved := resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
 		if resolved != n.GivenName && !w.bumpName {
 			return ErrGivenNameTaken
 		}
