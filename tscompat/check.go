@@ -106,7 +106,7 @@ func policyCheck(s *Snapshot) []Finding {
 
 	err := policyv2.CheckPolicyText(b)
 	if err == nil {
-		users, nodes := tailnetAfter(body, importedDevices(s))
+		users, nodes := tailnetAfter(body)
 
 		var p *policyv2.PreparedPolicy
 

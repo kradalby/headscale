@@ -260,10 +260,9 @@ func timeOrNil(s string) *time.Time {
 }
 
 // tailnetAfter is the users and nodes body makes, as the server makes them,
-// for a check of the policy without a server; devices are those of the
-// body's nodes, in order. A node owned by a user names no user of body when
-// the body is wrong; the server refuses that body.
-func tailnetAfter(body clientv0.ImportBody, devices []Device) (types.Users, types.Nodes) {
+// for a check of the policy without a server. A node owned by a user names
+// no user of body when the body is wrong; the server refuses that body.
+func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 	users := make(types.Users, len(body.Users))
 	for i, u := range body.Users {
 		users[i] = types.User{
@@ -307,10 +306,14 @@ func tailnetAfter(body clientv0.ImportBody, devices []Device) (types.Users, type
 
 		// A route serves once its router, back, announces it again, as it
 		// did on the tailnet; an approval it no longer announces serves
-		// nothing.
-		node.Hostinfo = &tailcfg.Hostinfo{
-			RoutableIPs: routes(devices[i].AdvertisedRoutes),
+		// nothing. As the server reads them: announcements as given, and
+		// left out, the approvals.
+		announced := node.ApprovedRoutes
+		if n.AnnouncedRoutes != nil {
+			announced = routes(*n.AnnouncedRoutes)
 		}
+
+		node.Hostinfo = &tailcfg.Hostinfo{RoutableIPs: announced}
 
 		if j := slices.IndexFunc(
 			users,
