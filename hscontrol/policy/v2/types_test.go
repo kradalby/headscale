@@ -7320,20 +7320,24 @@ func TestMemberTagOwner(t *testing.T) {
 	// First registration has no IP in the resolved owner set.
 	joining := &types.Node{User: &users[1], UserID: &users[1].ID}
 	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
-	_, _, err = pm.SetUsers(users)
+	// The graph builds a manager per user set where main calls SetUsers.
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
 	require.NoError(t, err)
 	require.True(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
 	require.True(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(types.TaggedDevices.View(), "tag:service"))
 	require.False(t, pm.TagOwnedByTags("tag:service", []string{"tag:other"}))
 
-	_, _, err = pm.SetUsers(users[1:])
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users[1:], nodes.ViewSlice())
 	require.NoError(t, err)
 	require.False(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
-	_, _, err = pm.SetUsers(users)
-	require.NoError(t, err)
 
-	_, err = pm.SetPolicy([]byte(`{"tagOwners":{"tag:service":["alice@"]}}`))
+	pm, err = NewPolicyManagerFrom(
+		pm,
+		[]byte(`{"tagOwners":{"tag:service":["alice@"]}}`),
+		users,
+		nodes.ViewSlice(),
+	)
 	require.NoError(t, err)
 	require.False(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
 	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))

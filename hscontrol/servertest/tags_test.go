@@ -140,16 +140,15 @@ func TestAdminTagReplacement(t *testing.T) {
 	requireDeviceTags(t, srv, cl, id, "tag:one")
 
 	for _, tags := range [][]string{nil, {"missing-prefix"}, {"tag:missing"}} {
-		_, _, err := srv.State().SetNodeTags(id, tags)
+		_, err := srv.State().SetNodeTags(id, tags)
 		require.Error(t, err)
 		requireDeviceTags(t, srv, cl, id, "tag:one")
 	}
 
 	// Administrators may assign a tag the registering user cannot request.
 	for _, tag := range []string{"tag:two", "tag:other"} {
-		_, change, err := srv.State().SetNodeTags(id, []string{tag})
+		_, err := srv.State().SetNodeTags(id, []string{tag})
 		require.NoError(t, err)
-		srv.App.Change(change)
 		requireDeviceTags(t, srv, cl, id, tag)
 	}
 
@@ -334,9 +333,8 @@ func TestTagRequestsWithoutReauth(t *testing.T) {
 			request("add", []string{"tag:two"}, initial)
 
 			admin := []string{"tag:one", "tag:two"}
-			_, change, err := srv.State().SetNodeTags(id, admin)
+			_, err := srv.State().SetNodeTags(id, admin)
 			require.NoError(t, err)
-			srv.App.Change(change)
 			requireDeviceTags(t, srv, cl, id, admin...)
 			request("reduce", []string{"tag:one"}, admin)
 			request("clear", nil, admin)
