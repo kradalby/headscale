@@ -1177,7 +1177,7 @@ func TestImportTailnetUnsettled(t *testing.T) {
 		})
 	})
 
-	t.Run("commit that may have failed", func(t *testing.T) {
+	t.Run("caller left before the commit", func(t *testing.T) {
 		eachDatabase(t, func(t *testing.T, s *State) {
 			t.Helper()
 
@@ -1195,13 +1195,70 @@ func TestImportTailnetUnsettled(t *testing.T) {
 				in.Nodes[i].User, in.Nodes[i].Tags = "alice", nil
 			}
 
-			_, _, err := s.ImportTailnet(ctx, in, false)
-			require.ErrorIs(t, err, ErrImportUnsettled)
+			before := traceOf(t, s, in)
 
-			tr := traceOf(t, s, in)
-			require.Equal(t, []bool{true, true}, tr.Held, "addresses stay held")
+			_, _, err := s.ImportTailnet(ctx, in, false)
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotErrorIs(t, err, ErrImportUnsettled)
+			require.Equal(t, before, traceOf(t, s, in), "rolled back, all given back")
+
+			require.NoError(t, s.db.DB.Callback().Create().Remove("test:after_nodes"))
+
+			_, _, err = s.ImportTailnet(t.Context(), in, false)
+			require.NoError(t, err)
 		})
 	})
+
+	t.Run("commit whose reply was lost", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, s *State) {
+			t.Helper()
+
+			s.importCommitted = func() error { return errImportRead }
+
+			in := tailnetImport()
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.ErrorIs(t, err, ErrImportUnsettled)
+
+			s.importCommitted = nil
+
+			tr := traceOf(t, s, in)
+			require.Equal(t, len(in.Nodes), tr.Stored)
+			require.Zero(t, tr.Nodes, "in the database, not in force")
+			require.Equal(t, []bool{true, true}, tr.Held, "addresses stay held")
+
+			// A returning client would get a second row of its machine.
+			alice, err := s.GetUserByName("alice")
+			require.NoError(t, err)
+
+			pak, err := s.CreatePreAuthKey(alice.TypedID(), false, false, nil, nil)
+			require.NoError(t, err)
+
+			_, _, err = s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey:  in.Nodes[0].NodeKey,
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "laptop"},
+				},
+				in.Nodes[0].MachineKey,
+			)
+			require.ErrorIs(t, err, errMachineUnsettled)
+
+			_, _, err = s.ImportTailnet(t.Context(), in, true)
+			refused, ok := errors.AsType[*ImportRefusedError](err)
+			require.True(t, ok, "%v", err)
+			require.Contains(t, refusalPaths(refused), "nodes[0].machineKey")
+			require.Equal(t, len(in.Nodes), traceOf(t, s, in).Stored)
+		})
+	})
+}
+
+func refusalPaths(e *ImportRefusedError) []string {
+	paths := make([]string, len(e.Refusals))
+	for i, r := range e.Refusals {
+		paths[i] = r.Path
+	}
+
+	return paths
 }
 
 // TestImportTailnetMalformed: what the API refuses in a body, State refuses
