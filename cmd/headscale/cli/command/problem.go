@@ -177,12 +177,10 @@ func (e *ProblemError) text() string {
 		if s, ok := e.notFound(); ok {
 			return s
 		}
-	case clientv0.ProblemCodeNameTaken:
-		if s, ok := taken(p, "name"); ok {
-			return s
-		}
-	case clientv0.ProblemCodeEmailTaken:
-		if s, ok := taken(p, "email"); ok {
+	case clientv0.ProblemCodeNameTaken,
+		clientv0.ProblemCodeEmailTaken,
+		clientv0.ProblemCodeProviderIdTaken:
+		if s, ok := taken(p); ok {
 			return s
 		}
 	case clientv0.ProblemCodePreconditionFailed,
@@ -702,6 +700,8 @@ func tokenRule(rule string, node bool) string {
 	switch rule {
 	case "token_cannot_change_user_name_or_email":
 		return "An OAuth access token cannot change the name or the email of a user; an API key can."
+	case "token_cannot_set_user_provider_id":
+		return "An OAuth access token cannot bind a user to an identity or unbind it: who logs in with the identity becomes the user. Use an API key."
 	case "token_must_hold_scopes":
 		return "An OAuth access token makes an OAuth client with only scopes it holds itself."
 	case "token_cannot_create_api_key":
@@ -726,10 +726,10 @@ func listed(one, many string, list []string) string {
 	return many + strings.Join(list, ", ")
 }
 
-// taken is the sentence of name_taken or email_taken, whose details hold
+// taken is the sentence of name_taken, email_taken or provider_id_taken, whose details hold
 // the text under key: the object names the holder as messages do, which
 // for a user can be its email, not the text that is taken.
-func taken(p clientv0.Problem, key string) (string, bool) {
+func taken(p clientv0.Problem) (string, bool) {
 	o, err := p.Object.Get()
 	if err != nil {
 		return "", false
@@ -737,11 +737,20 @@ func taken(p clientv0.Problem, key string) (string, bool) {
 
 	holder := table.Entity(string(o.Kind), o.Id, o.Name) + "."
 
-	if text, _ := p.Details[key].(string); text != "" {
-		return "the " + key + " " + strconv.Quote(text) + " belongs to " + holder, true
+	key, word := "name", "name"
+
+	switch p.Code { //nolint:exhaustive // the caller passes only the taken codes
+	case clientv0.ProblemCodeEmailTaken:
+		key, word = "email", "email"
+	case clientv0.ProblemCodeProviderIdTaken:
+		key, word = "providerId", "provider identifier"
 	}
 
-	return "the " + key + " belongs to " + holder, true
+	if text, _ := p.Details[key].(string); text != "" {
+		return "the " + word + " " + strconv.Quote(text) + " belongs to " + holder, true
+	}
+
+	return "the " + word + " belongs to " + holder, true
 }
 
 // messages lists the message of each {code, message, details} entry, one

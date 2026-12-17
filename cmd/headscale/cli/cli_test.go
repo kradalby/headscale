@@ -1170,6 +1170,8 @@ Server commands:
   users get <user>   Show one user
   users create <name>   Create a local user
   users set <user>   Change a local user
+  users bind <user> <provider-id>   Bind a user to an identity of the identity provider
+  users unbind <user>   Make a user from OIDC a local user
   users delete <user>   Delete a user with its keys (alias: rm)
   auth register <auth-id> <user>   Register a node that waits to join
   auth approve <auth-id>   Let an SSH check pass

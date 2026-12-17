@@ -2716,6 +2716,8 @@ var beyondKit = []string{
 	"users get",
 	"users create",
 	"users set",
+	"users bind",
+	"users unbind",
 	"nodes get",
 	"nodes expire",
 	"nodes approve",

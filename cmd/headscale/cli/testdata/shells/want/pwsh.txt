@@ -55,7 +55,7 @@ LINE: headscale version --bogus --|
 LINE: headscale completion bash -c|
   (none)
 LINE: headscale users |
-  [create  (Create a local user)] [delete  (Delete a user with its keys)] [get     (Show one user)] [list    (List the users)] [set     (Change a local user)]
+  [bind    (Bind a user to an identity of the identity provider)] [create  (Create a local user)] [delete  (Delete a user with its keys)] [get     (Show one user)] [list    (List the users)] [set     (Change a local user)] [unbind  (Make a user from OIDC a local user)]
 LINE: headscale users list --|
   [--columns       (Column names, '*' for all, or +name and -name to amend defaults)] [--config        (Config file)] [--filter        (Keep the rows that match; may be repeated)] [--help          (Show this help)] [--list-columns  (List the columns, the API field behind each, and exit)] [--output        (Output format: json (the API object))] [--sort          (Column to sort by; -name sorts in reverse)]
 LINE: headscale users list --columns id,na|
