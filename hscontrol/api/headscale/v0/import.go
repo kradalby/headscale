@@ -200,6 +200,20 @@ func (b *ImportBody) toImport() state.Import {
 	return imp
 }
 
+// CheckImport is every field of body, an import as JSON, that POST /import
+// refuses before it reads the server: a client that plans an import checks
+// it here, so that the server refuses nothing the client could have seen.
+func CheckImport(body []byte) ([]FieldError, error) {
+	var b ImportBody
+
+	err := bodyFormat.Unmarshal(body, &b)
+	if err != nil {
+		return nil, err
+	}
+
+	return b.fieldErrors(), nil
+}
+
 // userFieldErrors is what is wrong with the users, and the names an owner
 // can be named by.
 func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {

@@ -26,6 +26,9 @@ var userTriggers = map[string]Snapshot{
 	"user.shared": {
 		Users: []User{{LoginName: "a@example.com", Type: "shared"}},
 	},
+	"user.refused": {
+		Users: []User{{LoginName: "a@example.com", DisplayName: "A\nB"}},
+	},
 	"user.status": {
 		Users: []User{{LoginName: "a@example.com", Status: "suspended"}},
 	},

@@ -35,6 +35,18 @@ var devices = []Feature{
 		Uses: device(func(d Device) bool { return d.NodeID != "" && d.NodeID != d.ID }),
 	},
 	{
+		ID:        "device.refused",
+		Name:      "Devices Headscale refuses",
+		Tailscale: "device",
+		Headscale: "node",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "The API gives a field Headscale refuses for a node, such as a key that is " +
+			"no key, no address, or an owner the import does not make; each place names " +
+			"it. Correct or remove the device in the tailnet.",
+		Uses: refused(false),
+	},
+	{
 		ID:        "device.tags",
 		Name:      "Tagged devices",
 		Tailscale: "device tags",

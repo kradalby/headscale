@@ -57,6 +57,18 @@ var users = []Feature{
 		Uses: renamed(true),
 	},
 	{
+		ID:        "user.refused",
+		Name:      "Users Headscale refuses",
+		Tailscale: "user",
+		Headscale: "user",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "The API gives a field Headscale refuses for a user, such as a control " +
+			"character or a picture URL that is not http or https; each place names it. " +
+			"Correct the user in the tailnet.",
+		Uses: refused(true),
+	},
+	{
 		ID:        "user.roles",
 		Name:      "User roles",
 		Tailscale: "user role owner, admin, it-admin, network-admin, billing-admin, auditor",

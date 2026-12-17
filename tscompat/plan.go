@@ -1,13 +1,16 @@
 package tscompat
 
 import (
+	"encoding/json"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/tailcfg"
 )
@@ -285,4 +288,68 @@ func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 	}
 
 	return users, nodes
+}
+
+// importLocation is a field of an import as the server names it:
+// body.nodes[2].ipv4.
+var importLocation = regexp.MustCompile(`^body\.(nodes|users)\[(\d+)\]\.?(.*)$`)
+
+// refused finds the fields of the import of s that the server refuses
+// before it reads its own state, of the users or else of the nodes, by the
+// server's own check: verify then blocks what the import would. A user's
+// name is user.login-name-clash's, which says why.
+func refused(users bool) Detector {
+	return func(s *Snapshot) []Use {
+		b, err := json.Marshal(Plan(s))
+		if err != nil {
+			return []Use{{Where: "import", What: err.Error()}}
+		}
+
+		errs, err := apiv0.CheckImport(b)
+		if err != nil {
+			return []Use{{Where: "import", What: err.Error()}}
+		}
+
+		us, ds := importedUsers(s), importedDevices(s)
+
+		var uses []Use
+
+		if !users {
+			// The body holds a time, so the server never sees one that
+			// does not parse.
+			for _, d := range ds {
+				for _, t := range []struct{ field, value string }{
+					{"created", d.Created},
+					{"expires", d.Expires},
+				} {
+					_, err := time.Parse(time.RFC3339, t.value)
+					if t.value != "" && err != nil {
+						uses = append(uses, Use{
+							Where: "device " + deviceName(d),
+							What:  t.field + " " + t.value + " is not an RFC 3339 time",
+						})
+					}
+				}
+			}
+		}
+
+		for _, e := range errs {
+			m := importLocation.FindStringSubmatch(e.Location)
+			if m == nil {
+				continue
+			}
+
+			i, _ := strconv.Atoi(m[2])
+			what := m[3] + " " + e.Message
+
+			switch {
+			case users && m[1] == "users" && m[3] != "name" && i < len(us):
+				uses = append(uses, Use{Where: "user " + us[i].LoginName, What: what})
+			case !users && m[1] == "nodes" && i < len(ds):
+				uses = append(uses, Use{Where: "device " + deviceName(ds[i]), What: what})
+			}
+		}
+
+		return uses
+	}
 }
