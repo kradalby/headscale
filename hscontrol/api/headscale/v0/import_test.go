@@ -342,6 +342,7 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				nodeOf(body, 0)["name"] = "Laptop"
 				nodeOf(body, 1)["tags"] = []string{"server"}
 				nodeOf(body, 1)["approvedRoutes"] = []string{"10.0.0.1/24"}
+				nodeOf(body, 1)["announcedRoutes"] = []string{"10.0.0.0/33"}
 			},
 			want: []FieldError{
 				{
@@ -354,6 +355,10 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				},
 				{
 					Location: "body.nodes[1].approvedRoutes[0]",
+					Message:  "is not an IP prefix with no host bits",
+				},
+				{
+					Location: "body.nodes[1].announcedRoutes[0]",
 					Message:  "is not an IP prefix with no host bits",
 				},
 			},
@@ -545,4 +550,27 @@ func TestImportTailnetPolicyProblems(t *testing.T) {
 		p = decodeProblem(t, rec, CodeImportRefused)
 		require.Len(t, p.Details["refusals"], 1)
 	})
+}
+
+// An announcedRoutes left out judges a node as announcing its approved
+// routes; an empty one as announcing none.
+func TestImportBodyAnnouncedRoutes(t *testing.T) {
+	b := ImportBody{Nodes: []ImportNodeBody{
+		{
+			ApprovedRoutes: []string{"10.0.0.0/24"},
+		},
+		{
+			ApprovedRoutes:  []string{"10.0.0.0/24"},
+			AnnouncedRoutes: Optional[[]string]{Set: true, Value: []string{}},
+		},
+		{
+			AnnouncedRoutes: Optional[[]string]{Set: true, Value: []string{"::/0"}},
+		},
+	}}
+
+	imp := b.toImport()
+	require.Nil(t, imp.Nodes[0].AnnouncedRoutes)
+	require.NotNil(t, imp.Nodes[1].AnnouncedRoutes)
+	require.Empty(t, imp.Nodes[1].AnnouncedRoutes)
+	require.Len(t, imp.Nodes[2].AnnouncedRoutes, 2, "an exit route is both")
 }
