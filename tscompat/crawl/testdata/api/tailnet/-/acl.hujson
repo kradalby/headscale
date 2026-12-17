@@ -1,0 +1,11 @@
+// Anonymised policy: comments and trailing commas are the point.
+{
+	"groups": {"group:admins": ["alice@example.com"]},
+	"tagOwners": {"tag:router": ["group:admins"]},
+	"grants": [
+		{"src": ["*"], "dst": ["*"], "ip": ["*"]},
+	],
+	"ssh": [
+		{"action": "check", "src": ["autogroup:member"], "dst": ["tag:router"], "users": ["root"]},
+	],
+}

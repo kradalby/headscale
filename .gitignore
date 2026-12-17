@@ -32,6 +32,7 @@ derp.yaml
 *.hujson
 !hscontrol/policy/v2/testdata/**/*.hujson
 !hscontrol/servertest/testdata/*/*.hujson
+!tscompat/crawl/testdata/**/*.hujson
 *.key
 /db.sqlite
 *.sqlite3
