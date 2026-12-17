@@ -41,7 +41,8 @@ var users = []Feature{
 		Status:    Partial,
 		Import:    Carried,
 		Note: "A Headscale user name is letters, digits, '-', '.', '_' and one '@'. " +
-			"Such a user gets its login with '_' for every other character as name, " +
+			"Such a user gets its login with '_' for every other character, less any " +
+			"it cannot start with, as name, " +
 			"and keeps the login as email: the policy and the CLI find it by email.",
 		Uses: renamed(false),
 	},

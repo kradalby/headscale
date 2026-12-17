@@ -53,7 +53,11 @@ func TestRenamed(t *testing.T) {
 
 	require.Equal(
 		t,
-		[]Use{{Where: "user a+b@example.com", What: "a_b@example.com"}},
+		[]Use{
+			{Where: "user a+b@example.com", What: "a_b@example.com"},
+			// A name cannot start with '_'.
+			{Where: "user +e@example.com", What: "e@example.com"},
+		},
 		renamed(false)(s),
 	)
 	require.Equal(
@@ -61,7 +65,6 @@ func TestRenamed(t *testing.T) {
 		[]Use{
 			{Where: "user c+d@example.com", What: "c_d@example.com"},
 			{Where: "user C_D@example.com", What: "C_D@example.com"},
-			{Where: "user +e@example.com", What: "_e@example.com"},
 			{Where: "user no name", What: "no name"},
 		},
 		renamed(true)(s),

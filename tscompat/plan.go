@@ -136,14 +136,15 @@ func loginEmail(login string) string {
 
 // userName is the Headscale name of a login: the login, or for an email
 // that is no valid name, such as one with a '+', the login with '_' for
-// each character a name cannot hold. Two logins can get one name that way;
-// the row user.login-name-clash blocks those.
+// each character a name cannot hold, less those a name cannot start with.
+// Two logins can get one name that way; the row user.login-name-clash
+// blocks those.
 func userName(login string) string {
 	if types.ValidateUsername(login) == nil || loginEmail(login) == "" {
 		return login
 	}
 
-	return strings.Map(func(r rune) rune {
+	name := strings.Map(func(r rune) rune {
 		// After a letter, a character is valid when the two are a name.
 		if types.ValidateUsername("a"+string(r)) != nil {
 			return '_'
@@ -151,6 +152,10 @@ func userName(login string) string {
 
 		return r
 	}, login)
+
+	return strings.TrimLeftFunc(name, func(r rune) bool {
+		return types.ValidateUsername(string(r)+"a") != nil
+	})
 }
 
 // numericID is id when it is a node ID as Headscale stores it, else "".
