@@ -2615,6 +2615,7 @@ Login through an OpenID Connect provider. Setting [`oidc.issuer`](#oidc.issuer) 
       allowed_emails: []
       allowed_groups: []
       require_verified_email: true
+      bind_local_users_by_email: false
       use_expiry_from_token: false
       pkce:
         enabled: false
@@ -2922,6 +2923,33 @@ Trusts an email only when the provider marks it verified: an unverified one fail
     ```
 
 Replaces `oidc.email_verified_required` ([removed](#oidc.email_verified_required)).
+
+### `oidc.bind_local_users_by_email` { #oidc.bind_local_users_by_email data-toc-label="bind_local_users_by_email" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_OIDC_BIND_LOCAL_USERS_BY_EMAIL`
+
+Lets the first OIDC login of an identity take over a local user that has the same email address, with its nodes and keys, instead of creating a second user with that email. It happens once per user: the login stores the identity on it. A login binds only when its `email_verified` claim is true, whatever [`oidc.require_verified_email`](#oidc.require_verified_email) says, when exactly one user has the address, and when that user is bound to no identity. Whoever the provider says owns a verified address becomes that user, so turn it on only for a provider that verifies addresses and lets no user pick one, clear the email of every local user that must stay local, and turn it off again once the users have logged in.
+
+=== "YAML"
+
+    ```yaml
+    oidc:
+      bind_local_users_by_email: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_OIDC_BIND_LOCAL_USERS_BY_EMAIL=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.oidc.bind_local_users_by_email = true;
+    ```
 
 ### `oidc.use_expiry_from_token` { #oidc.use_expiry_from_token data-toc-label="use_expiry_from_token" }
 
