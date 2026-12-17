@@ -55,6 +55,8 @@ headscale
 |   |\-\- get <user>                  Show one user
 |   |\-\- create <name>               Create a local user
 |   |\-\- set <user>                  Change a local user
+|   |\-\- bind <user> <provider\-id>   Bind a user to an identity of the identity provider
+|   |\-\- unbind <user>               Make a user from OIDC a local user
 |   \(ga\-\- delete <user>               Delete a user with its keys (alias: rm)
 |\-\- auth                            Authentication of nodes to headscale
 |   |\-\- register <auth\-id> <user>   Register a node that waits to join
@@ -1449,6 +1451,92 @@ Output format: json (the API object)
 .TP
 \fB\-c\fR, \fB\-\-config\fR \fIstring\fR
 Config file
+.SS "headscale users bind"
+Set the provider identifier of a user, so that the next OIDC login with that
+issuer and subject lands on this user. The user keeps its ID, its nodes and its
+keys; from that login on the identity provider owns its username, email and
+picture, and users set refuses it.
+.PP
+Use it for a user that was created before OIDC was turned on, or after a change
+of identity provider. Whoever logs in with the identity becomes the user, so no
+OAuth access token may do this; an API key can.
+.PP
+An identifier another user holds is refused: delete or unbind that user first.
+The server stores the identifier as a login would, which can escape characters
+of the subject.
+.PP
+Binding a user that is bound already locks its current identity out of it, so
+the command asks first; \-\-force does not ask.
+.PP
+With \-o json the command prints the user after the change.
+.PP
+.B Usage
+.RS 4
+.nf
+headscale users bind <user> <provider\-id> [flags]
+.fi
+.RE
+.PP
+<user> is an ID, an email, a username or a provider identifier.
+.PP
+<provider\-id> is the issuer, a slash and the subject, as the provider\-id
+column of a user that logged in shows it.
+.PP
+.B Examples
+.RS 4
+.nf
+headscale users bind alice https://idp.example.com/8f3c1d
+headscale users bind 3 https://accounts.google.com/1234567890
+.fi
+.RE
+.PP
+.B Flags
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIstring\fR
+Output format: json (the API object)
+.TP
+\fB\-c\fR, \fB\-\-config\fR \fIstring\fR
+Config file
+.TP
+\fB\-\-force\fR
+Do not ask
+.SS "headscale users unbind"
+Clear the provider identifier of a user. The user is a local user from then on
+and keeps its ID, its nodes and its keys; users set can change it. A login with
+its old identity no longer finds it and creates a new user. The command asks
+first; \-\-force does not ask.
+.PP
+A user whose username another local user has is refused.
+.PP
+With \-o json the command prints the user after the change.
+.PP
+.B Usage
+.RS 4
+.nf
+headscale users unbind <user> [flags]
+.fi
+.RE
+.PP
+<user> is an ID, an email, a username or a provider identifier.
+.PP
+.B Examples
+.RS 4
+.nf
+headscale users unbind carol@example.com
+headscale users unbind 5 \-\-force
+.fi
+.RE
+.PP
+.B Flags
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIstring\fR
+Output format: json (the API object)
+.TP
+\fB\-c\fR, \fB\-\-config\fR \fIstring\fR
+Config file
+.TP
+\fB\-\-force\fR
+Do not ask
 .SS "headscale users delete"
 Delete a user together with its auth keys and its API keys, revoked and expired
 ones too, so the counts may be more than the lists show by default. Tagged keys
