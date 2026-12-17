@@ -1,5 +1,11 @@
 package tscompat
 
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
 // dnsTriggers is a tailnet for each DNS row that uses its feature.
 var dnsTriggers = map[string]Snapshot{
 	// Headscale has both preferences on until they are turned off.
@@ -32,4 +38,20 @@ var dnsTriggers = map[string]Snapshot{
 	"dns.searchPaths": {
 		DNS: DNS{SearchPaths: []string{"corp.example.com"}},
 	},
+}
+
+// TestMagicDNS: dns/preferences says whether MagicDNS is on, also when
+// dns/configuration was not read.
+func TestMagicDNS(t *testing.T) {
+	on, off := true, false
+
+	require.Nil(t, magicDNS(&Snapshot{}))
+	require.Equal(t, true, magicDNS(&Snapshot{DNS: DNS{MagicDNS: &on}}))
+	require.Equal(t, false, magicDNS(&Snapshot{DNS: DNS{
+		MagicDNS:      &off,
+		Configuration: map[string]any{"preferences": map[string]any{"magicDNS": true}},
+	}}))
+	require.Equal(t, false, magicDNS(&Snapshot{DNS: DNS{
+		Configuration: map[string]any{"preferences": map[string]any{}},
+	}}))
 }

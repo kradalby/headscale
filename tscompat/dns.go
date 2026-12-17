@@ -18,7 +18,7 @@ var dnsFeatures = []Feature{
 		Status:    Supported,
 		Import:    ByHand,
 		Note:      "With MagicDNS on, choose a base domain too.",
-		Set:       preference("magicDNS"),
+		Set:       magicDNS,
 	},
 	{
 		ID:        "dns.ts-net",
@@ -117,6 +117,15 @@ func usesExitNodeDNS(d DNS) bool {
 	})
 
 	return found
+}
+
+// magicDNS is dns/preferences, which holds only it; else dns/configuration.
+func magicDNS(s *Snapshot) any {
+	if s.DNS.MagicDNS != nil {
+		return *s.DNS.MagicDNS
+	}
+
+	return preference("magicDNS")(s)
 }
 
 func isEmpty(l []string) bool { return len(l) == 0 }

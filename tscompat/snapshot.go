@@ -97,7 +97,8 @@ type DNS struct {
 	Nameservers []string            `json:"nameservers"`
 	SearchPaths []string            `json:"searchPaths"`
 	SplitDNS    map[string][]string `json:"splitDns"`
-	MagicDNS    bool                `json:"magicDNS"`
+	// MagicDNS is `dns/preferences`; nil when it was not read.
+	MagicDNS *bool `json:"magicDNS"`
 	// Configuration is `dns/configuration`, the one place that holds
 	// overrideLocalDNS and useWithExitNode.
 	Configuration map[string]any `json:"configuration,omitempty"`
