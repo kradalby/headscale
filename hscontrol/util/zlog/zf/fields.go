@@ -57,8 +57,11 @@ const (
 const (
 	UserID           = "user.id"
 	UserName         = "user.name"
+	UserEmail        = "user.email"
 	UserDisplay      = "user.display"
 	UserProvider     = "user.provider"
+	UserProviderID   = "user.provider_id"
+	OldProviderID    = "old.user.provider_id"
 	UserCount        = "user.count"
 	UserNodeCount    = "user.node_count"
 	UserAuthKeyCount = "user.auth_key_count"
