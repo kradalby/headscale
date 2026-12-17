@@ -190,7 +190,7 @@ func TestPlanLeavesOutWhatIsLost(t *testing.T) {
 			for _, u := range s.Users {
 				planned := slices.ContainsFunc(
 					body.Users,
-					func(b clientv0.ImportUserBody) bool { return b.Name == u.LoginName },
+					func(b clientv0.ImportUserBody) bool { return b.Name == userName(u.LoginName) },
 				)
 				if !planned {
 					require.True(t, lost["user "+u.LoginName], "user %s", u.LoginName)

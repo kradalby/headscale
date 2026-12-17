@@ -72,7 +72,7 @@ var users = []Feature{
 		Status:    Unsupported,
 		Import:    Lost,
 		Note:      "Headscale has no sharing.",
-		Uses:      user(sharedUser),
+		Uses:      anyUser(sharedUser),
 	},
 	{
 		ID:        "user.status",
