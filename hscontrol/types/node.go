@@ -121,6 +121,28 @@ func (node *Node) StringID() string {
 	return node.ID.String()
 }
 
+// MarshalJSON writes the ID as a decimal string: a JSON number above 2^53
+// loses digits in JavaScript and jq.
+func (id NodeID) MarshalJSON() ([]byte, error) {
+	return strconv.AppendQuote(nil, id.String()), nil
+}
+
+// UnmarshalJSON reads the ID as a decimal string or a number.
+func (id *NodeID) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+
+	parsed, err := ParseNodeID(strings.Trim(string(b), `"`))
+	if err != nil {
+		return fmt.Errorf("parsing node ID %s: %w", b, err)
+	}
+
+	*id = parsed
+
+	return nil
+}
+
 func ParseNodeID(s string) (NodeID, error) {
 	id, err := strconv.ParseUint(s, util.Base10, 64)
 	return NodeID(id), err

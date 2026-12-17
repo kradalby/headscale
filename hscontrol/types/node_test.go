@@ -1957,3 +1957,35 @@ func TestNodeViewAnnouncedRoutesIsolated(t *testing.T) {
 
 	assert.Equal(t, want, node.Hostinfo.RoutableIPs)
 }
+
+func TestNodeIDJSON(t *testing.T) {
+	// Past 2^53, where a JSON number no longer round-trips through a float.
+	const big = NodeID(1<<60 + 1)
+
+	in := DebugRoutes{
+		AvailableRoutes: map[NodeID][]netip.Prefix{big: nil},
+		PrimaryRoutes:   map[string]NodeID{"10.0.0.0/24": big},
+		UnhealthyNodes:  []NodeID{big},
+	}
+
+	b, err := json.Marshal(in)
+	require.NoError(t, err)
+	assert.JSONEq(
+		t,
+		`{
+			"available_routes": {"1152921504606846977": null},
+			"primary_routes": {"10.0.0.0/24": "1152921504606846977"},
+			"unhealthy_nodes": ["1152921504606846977"]
+		}`,
+		string(b),
+	)
+
+	var out DebugRoutes
+	require.NoError(t, json.Unmarshal(b, &out))
+	assert.Equal(t, in, out)
+
+	// Output of a server from before the IDs were strings.
+	var old struct{ ID NodeID }
+	require.NoError(t, json.Unmarshal([]byte(`{"ID": 7}`), &old))
+	assert.Equal(t, NodeID(7), old.ID)
+}
