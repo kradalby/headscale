@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -339,5 +340,72 @@ func TestFromStdin(t *testing.T) {
 		parsed, err := tree.parser.Parse(strings.Fields(line))
 		require.NoError(t, err, line)
 		require.Equal(t, want, fromStdin(parsed), line)
+	}
+}
+
+var errTestBad = errors.New("bad")
+
+// TestFailed: a Local command's own result is printed, as text or JSON,
+// before the error that fails the run; a command that may talk to a server
+// prints the error alone, which may be the server's.
+func TestFailed(t *testing.T) {
+	t.Parallel()
+
+	failing := func(needsServer func(NoInput) bool) *Tree {
+		tree, err := testBuild("prog", "A program", New(Spec[testS, NoInput, item]{
+			Name:        "get",
+			Short:       "S",
+			Long:        "S.",
+			Example:     []string{"prog get"},
+			Local:       true,
+			NeedsServer: needsServer,
+			Run: func(Ctx[testS], NoInput) (item, error) {
+				return item{ID: "1", Name: "a"}, Failed(errTestBad)
+			},
+			Done: func(NoInput, item, time.Time) string { return "report" },
+		}))
+		require.NoError(t, err)
+
+		return tree
+	}
+
+	tests := []struct {
+		name        string
+		needsServer func(NoInput) bool
+		args        []string
+		stdout      string
+	}{
+		{
+			name:   "text",
+			args:   []string{"get"},
+			stdout: "report\n",
+		},
+		{
+			name:   "json",
+			args:   []string{"get", "-o", "json"},
+			stdout: "{\n  \"id\": \"1\",\n  \"name\": \"a\"\n}\n",
+		},
+		{
+			name:        "a command that may talk to a server",
+			needsServer: func(NoInput) bool { return false },
+			args:        []string{"get"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			code := Run(
+				failing(tt.needsServer),
+				tt.args,
+				Env{Stdout: &stdout, Stderr: &stderr},
+			)
+			require.Equal(t, 1, code)
+			require.Equal(t, tt.stdout, stdout.String())
+			require.Contains(t, stderr.String(), "bad")
+		})
 	}
 }

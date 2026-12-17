@@ -319,9 +319,10 @@ func New[S, In, Out any](s Spec[S, In, Out]) Node {
 					return s.Done(in, out, c.Now())
 				}
 
-				// A text to print with the error, such as a report with a line
-				// that failed. Only a Local spec has a Text, and no Secret one.
-				if f, ok := errors.AsType[*failure](err); ok && text {
+				// A result to print with the error, such as a report with a line
+				// that failed: the command's own, so never a server's answer
+				// or a secret.
+				if f, ok := errors.AsType[*failure](err); ok && l.own && s.Secret == nil {
 					return cmp.Or(
 						printOne(c.run, out, s.Columns, s.Blocks, done),
 						exitOf(
