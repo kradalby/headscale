@@ -103,13 +103,15 @@ var policySelectors = []Feature{
 		ID:        "policy.autoApprovers.autogroup",
 		Name:      "Autogroups as auto approvers",
 		Tailscale: "autoApprovers with autogroup:member or autogroup:tagged",
-		Status:    Unsupported,
-		Import:    Blocks,
-		Note: "Name the users, groups or tags that may approve instead. " +
-			"Unverified that Tailscale takes autogroups here.",
-		Uses:    policyValue(prefix("autogroup:"), "autoApprovers"),
+		Headscale: "autoApprovers",
+		Status:    Supported,
+		Import:    Carried,
+		Note:      "The user-role autogroups are refused here as everywhere.",
+		Uses: policyValue(
+			alias("autogroup:member", "autogroup:tagged"),
+			"autoApprovers",
+		),
 		Example: `{"autoApprovers": {"exitNode": ["autogroup:member"]}}`,
-		Refusal: policyv2.ErrInvalidAutoApprover,
 	},
 	{
 		ID:        "policy.selector.svc",
