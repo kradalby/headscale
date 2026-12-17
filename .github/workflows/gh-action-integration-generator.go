@@ -132,6 +132,7 @@ func main() {
 		"TestEphemeral2006DeletedTooQuickly",
 		"TestPingAllByIPManyUpDown",
 		"TestSubnetRouterMultiNetwork",
+		"TestTailscaleImport",
 	}
 
 	quotedPostgresTests := make([]string, len(postgresTestNames))
