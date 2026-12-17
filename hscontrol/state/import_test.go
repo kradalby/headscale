@@ -604,3 +604,73 @@ func TestImportTailnetStableID(t *testing.T) {
 		}
 	})
 }
+
+// TestImportTailnetRacesRegistration: a registration has written its row and
+// the NodeStore has yet to learn of the node, so only the database knows the
+// ID is taken. The import onto that ID is refused as any ID in use is.
+func TestImportTailnetRacesRegistration(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		alice, _, err := s.CreateLocalUser(
+			types.User{Name: "alice", Email: "alice@example.com"},
+		)
+		require.NoError(t, err)
+
+		inserted, release := make(chan struct{}), make(chan struct{})
+
+		s.SetNodeInsertedHookForTesting(func() {
+			close(inserted)
+			<-release
+		})
+
+		pak, err := s.CreatePreAuthKey(alice.TypedID(), false, false, nil, nil)
+		require.NoError(t, err)
+
+		registered := make(chan error)
+
+		go func() {
+			_, _, err := s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+					NodeKey:  key.NewNode().Public(),
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "desktop"},
+				},
+				key.NewMachine().Public(),
+			)
+			registered <- err
+		}()
+
+		<-inserted
+		s.SetNodeInsertedHookForTesting(nil)
+
+		stored, err := s.db.ListNodes()
+		require.NoError(t, err)
+		require.Len(t, stored, 1)
+		require.Zero(t, s.ListNodes().Len(), "the NodeStore has yet to learn of it")
+
+		laptop := importNode("laptop", 9)
+		laptop.ID = stored[0].ID
+		in := Import{Users: []ImportUser{{Name: "alice"}}, Nodes: []ImportNode{laptop}}
+
+		_, _, err = s.ImportTailnet(t.Context(), in, false)
+
+		refused, ok := errors.AsType[*ImportRefusedError](err)
+		require.True(t, ok, "%v", err)
+		require.Len(t, refused.Refusals, 1)
+		require.Equal(t, "nodes[0].id", refused.Refusals[0].Path)
+		require.Equal(t, ImportIDInUse, refused.Refusals[0].Reason)
+		require.False(
+			t,
+			s.ipAlloc.InUseForTesting(laptop.IPv4),
+			"its address is free again",
+		)
+
+		close(release)
+		require.NoError(t, <-registered)
+
+		desktop, ok := s.GetNodeByID(stored[0].ID)
+		require.True(t, ok)
+		require.Equal(t, "desktop", desktop.Hostname())
+	})
+}

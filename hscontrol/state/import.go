@@ -35,6 +35,11 @@ var ErrPolicyReadOnly = errors.New("the policy is read from a file")
 // parameter, and SQLite and PostgreSQL cap how many one statement takes.
 const importBatch = 100
 
+// MaxImportNodeID is the highest ID a node can keep. The database hands out
+// IDs past the highest it holds, in 63 bits; a node kept at their end would
+// leave none for the nodes registered after it.
+const MaxImportNodeID types.NodeID = 1 << 62
+
 // Import is a tailnet to create as it was on another control server: its
 // users, its policy and its nodes, which come back as the same nodes when
 // their clients log in again.
@@ -525,6 +530,63 @@ func (s *State) importNodeRefusals(
 	return refusals
 }
 
+// storedRefusals is every ID and stable ID of nodes that a row of the
+// database holds. The holder is not valid while the NodeStore has yet to
+// learn of it.
+func (s *State) storedRefusals(nodes []ImportNode) ([]ImportRefusal, error) {
+	var refusals []ImportRefusal
+
+	for chunk := range slices.Chunk(nodes, importBatch) {
+		var (
+			ids     []types.NodeID
+			stables []string
+		)
+
+		for _, n := range chunk {
+			if n.ID != 0 {
+				ids = append(ids, n.ID)
+			}
+
+			if n.StableID != "" {
+				stables = append(stables, n.StableID)
+			}
+		}
+
+		var held []types.Node
+
+		err := s.db.DB.Select("id", "stable_id").
+			Where("id IN ? OR stable_id IN ?", ids, stables).
+			Find(&held).Error
+		if err != nil {
+			return nil, err
+		}
+
+		for _, h := range held {
+			holder, _ := s.nodeStore.GetNode(h.ID)
+
+			for i, n := range nodes {
+				if n.ID == h.ID {
+					refusals = append(refusals, ImportRefusal{
+						Path:   "nodes[" + strconv.Itoa(i) + "].id",
+						Reason: ImportIDInUse,
+						Node:   holder,
+					})
+				}
+
+				if h.StoredStableID != nil && n.StableID == *h.StoredStableID {
+					refusals = append(refusals, ImportRefusal{
+						Path:   "nodes[" + strconv.Itoa(i) + "].stableId",
+						Reason: ImportStableIDInUse,
+						Node:   holder,
+					})
+				}
+			}
+		}
+	}
+
+	return refusals, nil
+}
+
 // firstNode is the node of lowest ID in nodes.
 func firstNode(nodes map[types.UserID]types.NodeView) (types.NodeView, bool) {
 	var first types.NodeView
@@ -699,6 +761,15 @@ func (s *State) insertImportNodes(
 	})
 	if err != nil {
 		s.ipAlloc.FreeIPs(ips)
+
+		// A registration writes its row before the NodeStore, and so the
+		// check above, learns of the node.
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			refusals, rerr := s.storedRefusals(in)
+			if rerr == nil && len(refusals) > 0 {
+				return nil, change.Change{}, &ImportRefusedError{Refusals: refusals}
+			}
+		}
 
 		return nil, change.Change{}, fmt.Errorf("saving imported nodes: %w", err)
 	}
