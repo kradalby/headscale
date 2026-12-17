@@ -94,7 +94,7 @@ node:
   - device router
 - [x] `device.keyExpiryDisabled` Key expiry disabled
   - device laptop
-- [x] `device.subnet-routes` Subnet routes
+- [x] `device.subnet-routes` Subnet routes: Approvals come over as an admin's: a route auto-approved on Tailscale stays approved after its router withdraws it.
   - device router
 - [x] `device.ssh` Tailscale SSH server
   - device router
