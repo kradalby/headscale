@@ -18,6 +18,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/tailcfg"
 )
 
 // tagWriteAttempts is how often a token's tag write of a device is checked
@@ -157,11 +158,11 @@ type (
 
 type (
 	deviceByIDInput struct {
-		DeviceID string `doc:"Device id (the decimal node id)." path:"id"`
+		DeviceID string `doc:"Device id or nodeId."             path:"id"`
 		Fields   string `doc:"Set to \"all\" for route fields." query:"fields"`
 	}
 	deviceAttributesInput struct {
-		DeviceID string `doc:"Device id (the decimal node id)." path:"id"`
+		DeviceID string `doc:"Device id or nodeId." path:"id"`
 	}
 	listDevicesInput struct {
 		Tailnet    string `doc:"Tailnet; must be \"-\"." path:"tailnet"`
@@ -758,15 +759,11 @@ func deleteDevice(b Backend, id string) (*emptyOutput, error) {
 	return &emptyOutput{}, nil
 }
 
-// lookupNode resolves a device id to its NodeView, mapping a malformed or
-// unknown id to 404 (the Tailscale SDK keys IsNotFound off the status code).
+// lookupNode resolves a device id or nodeId to its NodeView, as Tailscale
+// takes either, mapping an unknown one to 404 (the Tailscale SDK keys
+// IsNotFound off the status code).
 func lookupNode(b Backend, rawID string) (types.NodeView, error) {
-	nodeID, err := parseNodeID(rawID)
-	if err != nil {
-		return types.NodeView{}, err
-	}
-
-	node, ok := b.State.GetNodeByID(nodeID)
+	node, ok := b.State.GetNodeByStableID(tailcfg.StableNodeID(rawID))
 	if !ok {
 		return types.NodeView{}, huma.Error404NotFound(
 			"no manageable device matching this ID found",
@@ -820,7 +817,7 @@ func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Devi
 		Addresses:          emptyIfNil(view.IPsAsString()),
 		Name:               name,
 		ID:                 id,
-		NodeID:             id,
+		NodeID:             string(view.StableID()),
 		Authorized:         view.Approved(),
 		User:               deviceUser(view),
 		Tags:               emptyIfNil(view.Tags().AsSlice()),

@@ -63,6 +63,11 @@ func TestHardDeleteNode(t *testing.T) {
 	user := db.CreateUserForTest("test")
 	node := db.CreateNodeForTest(user, "testnode3")
 
+	// A view of another machine that once had the ID deletes nothing.
+	stale := *node
+	stale.MachineKey = key.NewMachine().Public()
+	require.ErrorIs(t, db.DeleteNode(&stale), ErrNodeNotFound)
+
 	err = db.DeleteNode(node)
 	require.NoError(t, err)
 
@@ -776,4 +781,93 @@ func TestListNodes(t *testing.T) {
 	assert.Len(t, nodes, 2)
 	assert.Equal(t, "test1", nodes[0].Hostname)
 	assert.Equal(t, "test2", nodes[1].Hostname)
+}
+
+// TestNodeStableID: a stored stable ID survives the database, is held by one
+// node, and is never one that reads as a decimal node ID.
+func TestNodeStableID(t *testing.T) {
+	eachApprovalDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		user := db.CreateUserForTest("owner")
+		// Two nodes without one do not collide.
+		a := db.CreateRegisteredNodeForTest(user, "a")
+		b := db.CreateRegisteredNodeForTest(user, "b")
+
+		a.StoredStableID = new("nGQCKpWBxX11CNTRL")
+		require.NoError(t, db.DB.Save(a).Error)
+
+		got, err := db.GetNodeByID(a.ID)
+		require.NoError(t, err)
+		require.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), got.StableID())
+
+		got, err = db.GetNodeByID(b.ID)
+		require.NoError(t, err)
+		require.Equal(t, b.ID.StableID(), got.StableID())
+
+		b.StoredStableID = new("nGQCKpWBxX11CNTRL")
+		require.ErrorIs(t, db.DB.Save(b).Error, gorm.ErrDuplicatedKey)
+
+		b.StoredStableID = new(a.ID.String())
+		require.ErrorIs(t, db.DB.Save(b).Error, types.ErrStableIDInvalid)
+	})
+}
+
+// ContinueNodeIDs moves the sequence past a node inserted with its own ID,
+// rolls back with its transaction, and never hands out a deleted node's ID.
+func TestContinueNodeIDsPostgres(t *testing.T) {
+	db := newPostgresTestDB(t)
+	user := db.CreateUserForTest("test")
+
+	keep := func(id types.NodeID, commit bool) {
+		t.Helper()
+
+		tx := db.DB.Begin()
+		require.NoError(t, tx.Create(&types.Node{
+			ID:         id,
+			MachineKey: key.NewMachine().Public(),
+			NodeKey:    key.NewNode().Public(),
+			DiscoKey:   key.NewDisco().Public(),
+			Hostname:   "kept",
+			UserID:     &user.ID,
+		}).Error)
+		require.NoError(t, ContinueNodeIDs(tx))
+
+		if commit {
+			require.NoError(t, tx.Commit().Error)
+		} else {
+			require.NoError(t, tx.Rollback().Error)
+		}
+	}
+
+	first := db.CreateNodeForTest(user, "first")
+
+	keep(1000, false)
+	require.Equal(t, first.ID+1, db.CreateNodeForTest(user, "after-rollback").ID)
+
+	keep(1000, true)
+	require.NoError(t, db.DB.Delete(&types.Node{}, 1000).Error)
+
+	// The sequence was moved, not called: what it holds still counts.
+	keep(500, true)
+	require.Equal(t, types.NodeID(1001), db.CreateNodeForTest(user, "after").ID)
+}
+
+// TestContinueNodeIDsPostgresUnownedSequence: a database migrated by hand,
+// whose sequence nodes.id does not own, gets a sentence, not a syntax error.
+func TestContinueNodeIDsPostgresUnownedSequence(t *testing.T) {
+	db := newPostgresTestDB(t)
+
+	var seq string
+	require.NoError(
+		t,
+		db.DB.Raw("SELECT pg_get_serial_sequence('nodes', 'id')").Scan(&seq).Error,
+	)
+	require.NoError(
+		t,
+		db.DB.Exec("ALTER SEQUENCE "+seq+" OWNED BY NONE").Error,
+	)
+
+	err := db.DB.Transaction(ContinueNodeIDs)
+	require.ErrorContains(t, err, "nodes.id has no sequence of its own")
 }

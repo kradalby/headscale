@@ -57,6 +57,21 @@ registration.
     - `scopes`: every scope the token lacks; `[]` when a rule refused it
     - `rule`: a short word naming the token rule that refused it; `null` when a scope is missing
 
+## import_refused { #import_refused }
+
+- **Status:** 409
+- **Title:** The import collides with the server
+- **When:** `POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name, the email or the provider identifier of a user that another user holds. Nothing is written.
+- **`details`:**
+    - `refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `idRetired` (a node deleted since Headscale started had the ID or stable ID; a restart frees it), `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken`, `userEmailTaken` or `userProviderIdTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`
+
+## import_unsettled { #import_unsettled }
+
+- **Status:** 500
+- **Title:** The import may be written but is not all in force
+- **When:** `POST /import` that committed, or may have, and then failed. What the database holds comes in force at the next start; until then the machines of the import cannot register. Restart Headscale, then list the users and nodes before sending the import again.
+- **`details`:** `{}`
+
 ## internal { #internal }
 
 - **Status:** 500
@@ -138,7 +153,7 @@ registration.
 
 - **Status:** 409
 - **Title:** The policy is a file
-- **When:** `PUT /policy` while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run still checks the policy.
+- **When:** `PUT /policy`, or `POST /import` with a policy, while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run of `PUT /policy` still checks the policy.
 - **`details`:**
     - `path`: the policy file
 
@@ -155,6 +170,14 @@ registration.
 - **Title:** The resource changed
 - **When:** `If-Match` does not match: the resource changed since it was read, such as a node since its `revision` was read, or the policy since its `ETag` was. Nothing was written; read it again.
 - **`details`:** `{}`
+
+## provider_id_taken { #provider_id_taken }
+
+- **Status:** 409
+- **Title:** The provider identifier is taken
+- **When:** The provider identifier belongs to another user, or equals its name or email without regard to case. `object` is that user; delete or unbind it first.
+- **`details`:**
+    - `providerId`: the identifier that is taken, as the request sent it
 
 ## rate_limited { #rate_limited }
 
@@ -243,7 +266,7 @@ registration.
 
 - **Status:** 409
 - **Title:** The user changed
-- **When:** A delete of a user with `expect`, when a node or a key of the user came or went since the dry run. Nothing is removed; run the dry run again. `object` is the user.
+- **When:** A delete of a user with `expect`, when a node or a key of the user came or went since the dry run: nothing is removed; run the dry run again. Or a bind or unbind with `expect`, when the user has another provider identifier: nothing changes. `object` is the user.
 - **`details`:** `{}`
 
 ## user_has_nodes { #user_has_nodes }
@@ -281,9 +304,17 @@ An OAuth access token cannot make an API key, whatever its scopes: an API key ma
 
 An OAuth access token can make an auth key for tags only, never for a user (userId). Use an API key.
 
+### token_cannot_import { #token_cannot_import }
+
+An OAuth access token cannot import a tailnet, whatever its scopes: an import registers nodes to users and can bind users to identities of the identity provider. Use an API key or the unix socket.
+
 ### token_cannot_register_node_to_user { #token_cannot_register_node_to_user }
 
 An OAuth access token cannot register a node to a user, whatever its scopes. Use an API key or the unix socket.
+
+### token_cannot_set_user_provider_id { #token_cannot_set_user_provider_id }
+
+An OAuth access token cannot bind a user to an identity of the identity provider, whatever its scopes: who logs in with it becomes the user. Use an API key or the unix socket.
 
 ### token_must_hold_scopes { #token_must_hold_scopes }
 

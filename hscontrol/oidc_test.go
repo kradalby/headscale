@@ -3,6 +3,7 @@ package hscontrol
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1949,6 +1950,250 @@ func TestOIDCLoginClearsUnverifiedEmail(t *testing.T) {
 	assert.Empty(t, stored.Email)
 }
 
+// A login that judged a local user by its email fails when an admin changes
+// the email or binds the user before the login writes: the row is no
+// longer the one judged.
+func TestOIDCBindLocalUserChangedDuringLogin(t *testing.T) {
+	claims := &types.OIDCClaims{
+		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+
+	for name, admin := range map[string]func(*Headscale, types.UserID) error{
+		"email changed": func(app *Headscale, id types.UserID) error {
+			_, _, err := app.state.UpdateLocalUser(id, func(u *types.User) {
+				u.Email = "eve@example.com"
+			})
+
+			return err
+		},
+		"bound": func(app *Headscale, id types.UserID) error {
+			_, _, err := app.state.SetUserProviderIdentifier(
+				id,
+				"https://idp.example.com/bob",
+			)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := createTestApp(t)
+			provider := &AuthProviderOIDC{
+				h:   app,
+				cfg: &types.OIDCConfig{BindLocalUsersByEmail: true},
+			}
+
+			local, _, err := app.state.CreateLocalUser(types.User{
+				Name: "alice@example.com", Email: "alice@example.com",
+			})
+			require.NoError(t, err)
+
+			judged, err := provider.localUserByVerifiedEmail(claims)
+			require.NoError(t, err)
+			require.Equal(t, local.ID, judged.ID)
+
+			id := types.UserID(local.ID)
+			require.NoError(t, admin(app, id))
+
+			_, _, err = app.state.UpdateUser(
+				id,
+				provider.updateFromClaims(*judged, true, claims),
+			)
+			require.ErrorIs(t, err, errOIDCUserChanged)
+
+			stored, err := app.state.GetUserByID(id)
+			require.NoError(t, err)
+			assert.NotEqual(t, claims.Identifier(), stored.ProviderIdentifier.String)
+		})
+	}
+}
+
+// A login takes a local user over by email only under the option, with a
+// verified claim, and when exactly one user, bound to no identity, has the
+// address; every other login makes a new user, as without the option.
+func TestOIDCBindLocalUserByEmail(t *testing.T) {
+	const (
+		idp = "https://idp.example.com"
+		// Names a user by email: two users with it make it match nobody.
+		policy = `{"acls":[{"action":"accept","src":["alice@example.com"],"dst":["alice@example.com:*"]}]}`
+	)
+
+	local := types.User{Name: "alice@example.com", Email: "alice@example.com"}
+	verified := types.OIDCClaims{
+		Iss: idp, Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+	unverified := verified
+	unverified.EmailVerified = false
+
+	tests := []struct {
+		name   string
+		cfg    types.OIDCConfig
+		users  []types.User
+		claims types.OIDCClaims
+		bound  bool
+	}{
+		{
+			name:   "binds",
+			cfg:    types.OIDCConfig{BindLocalUsersByEmail: true},
+			users:  []types.User{local},
+			claims: verified,
+			bound:  true,
+		},
+		{
+			name:   "off by default",
+			users:  []types.User{local},
+			claims: verified,
+		},
+		{
+			name:   "an unverified email, even when unverified emails are stored",
+			cfg:    types.OIDCConfig{BindLocalUsersByEmail: true},
+			users:  []types.User{local},
+			claims: unverified,
+		},
+		{
+			name: "a user bound to an identity",
+			cfg:  types.OIDCConfig{BindLocalUsersByEmail: true},
+			users: []types.User{{
+				Name:               "alice",
+				Email:              "alice@example.com",
+				ProviderIdentifier: sql.NullString{String: idp + "/other", Valid: true},
+			}},
+			claims: verified,
+		},
+		{
+			name: "two users with the email, one bound",
+			cfg:  types.OIDCConfig{BindLocalUsersByEmail: true},
+			users: []types.User{
+				local,
+				{
+					Name:  "alice",
+					Email: "alice@example.com",
+					ProviderIdentifier: sql.NullString{
+						String: idp + "/other",
+						Valid:  true,
+					},
+				},
+			},
+			claims: verified,
+		},
+		{
+			name: "two local users with the email",
+			cfg:  types.OIDCConfig{BindLocalUsersByEmail: true},
+			users: []types.User{
+				local,
+				{Name: "alice2", Email: "alice@example.com"},
+			},
+			claims: verified,
+		},
+		{
+			name:   "an email in another case",
+			cfg:    types.OIDCConfig{BindLocalUsersByEmail: true},
+			users:  []types.User{{Name: "alice", Email: "Alice@example.com"}},
+			claims: verified,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := createTestApp(t)
+			provider := &AuthProviderOIDC{h: app, cfg: &tt.cfg}
+
+			// Before the users: a policy write refuses the clashes under test.
+			_, err := app.state.SetPolicy([]byte(policy))
+			require.NoError(t, err)
+
+			var before []types.User
+
+			for _, u := range tt.users {
+				// Not CreateLocalUser, which refuses them too.
+				created, _, err := app.state.CreateUser(u)
+				require.NoError(t, err)
+
+				before = append(before, *created)
+			}
+
+			got, _, err := provider.createOrUpdateUserFromClaim(&tt.claims)
+			require.NoError(t, err)
+			assert.Equal(t, idp+"/alice", got.ProviderIdentifier.String)
+
+			users, err := app.state.ListAllUsers()
+			require.NoError(t, err)
+
+			if !tt.bound {
+				assert.Len(t, users, len(before)+1)
+
+				for _, u := range before {
+					assert.NotEqual(t, u.ID, got.ID)
+
+					stored, err := app.state.GetUserByID(types.UserID(u.ID))
+					require.NoError(t, err)
+					assert.Equal(t, u.ProviderIdentifier, stored.ProviderIdentifier)
+					assert.Equal(t, u.Name, stored.Name)
+				}
+
+				return
+			}
+
+			assert.Equal(t, before[0].ID, got.ID)
+			assert.Len(t, users, 1)
+			assert.Empty(t, app.state.AmbiguousPolicyUsers())
+
+			// Once: the user has an identity now, so the same email under
+			// another subject no longer reaches it.
+			other := tt.claims
+			other.Sub = "mallory"
+
+			second, _, err := provider.createOrUpdateUserFromClaim(&other)
+			require.NoError(t, err)
+			assert.NotEqual(t, got.ID, second.ID)
+
+			stored, err := app.state.GetUserByID(types.UserID(got.ID))
+			require.NoError(t, err)
+			assert.Equal(t, idp+"/alice", stored.ProviderIdentifier.String)
+		})
+	}
+}
+
+// A bind by email finds the email's one owner when it writes, not only when
+// the login looked: a user that came with the email meanwhile voids it.
+func TestBindUserByEmailRechecksOwner(t *testing.T) {
+	app := createTestApp(t)
+	email := "alice@example.com"
+
+	alice, _, err := app.state.CreateUser(types.User{Name: "alice", Email: email})
+	require.NoError(t, err)
+
+	rename := func(u *types.User) error {
+		u.Name = "bound"
+
+		return nil
+	}
+
+	// Not CreateLocalUser, which refuses the shared email.
+	_, _, err = app.state.CreateUser(types.User{Name: "alice2", Email: email})
+	require.NoError(t, err)
+
+	_, _, err = app.state.BindUserByEmail(types.UserID(alice.ID), email, rename)
+	require.ErrorIs(t, err, state.ErrUserEmailShared)
+
+	// A race the next login resolves, not a server fault.
+	rec := httptest.NewRecorder()
+	httpUserError(rec, userWriteError(fmt.Errorf("updating user: %w", err)))
+	assert.Equal(t, http.StatusConflict, rec.Code)
+
+	stored, err := app.state.GetUserByID(types.UserID(alice.ID))
+	require.NoError(t, err)
+	assert.Equal(t, "alice", stored.Name)
+
+	_, _, err = app.state.BindUserByEmail(
+		types.UserID(alice.ID),
+		"other@example.com",
+		rename,
+	)
+	require.NoError(t, err, "control: an email no other user has")
+}
+
 // Clients of a new OIDC user often log in at once; every callback must land
 // on the one user instead of failing on the unique provider identifier.
 func TestOIDCConcurrentFirstLoginCreatesOneUser(t *testing.T) {
@@ -2501,7 +2746,14 @@ func TestOIDCRegistrationRejectsOversizedMergedHostinfo(t *testing.T) {
 	)
 
 	provider := &AuthProviderOIDC{h: app}
-	registered, err := provider.handleRegistration(t.Context(), user, authID, nil, nil)
+	registered, err := provider.handleRegistration(
+		t.Context(),
+		user,
+		authID,
+		nil,
+		nil,
+		nil,
+	)
 	require.ErrorIs(t, err, types.ErrHostinfoTooLarge)
 
 	var httpErr HTTPError
@@ -2543,7 +2795,14 @@ func TestOIDCRegistrationAnswersRefusedTagsWithReason(t *testing.T) {
 	)
 
 	provider := &AuthProviderOIDC{h: app}
-	registered, err := provider.handleRegistration(t.Context(), user, authID, nil, nil)
+	registered, err := provider.handleRegistration(
+		t.Context(),
+		user,
+		authID,
+		nil,
+		nil,
+		nil,
+	)
 	require.ErrorIs(t, err, state.ErrRequestedTagsInvalidOrNotPermitted)
 
 	// The person who just authenticated is told the reason, not that the
@@ -3134,6 +3393,96 @@ func TestOIDCConfirmWhoseBrowserLeft(t *testing.T) {
 
 			_, ok = b.app.state.AuthRequest(id)
 			require.True(t, ok, "the request still waits")
+		})
+	}
+}
+
+// aliceRule is a policy that names a user by email: two users with the
+// email make the token match nobody.
+const aliceRule = `{"acls":[{"action":"accept","src":["alice@example.com"],"dst":["alice@example.com:*"]}]}`
+
+// A user an admin bound to an identity is the one its login lands on, so
+// no second user with the same email appears to break the policy.
+func TestOIDCLoginLandsOnBoundUser(t *testing.T) {
+	app := createTestApp(t)
+	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+	local, _, err := app.state.CreateLocalUser(types.User{
+		Name: "alice@example.com", Email: "alice@example.com",
+	})
+	require.NoError(t, err)
+
+	_, err = app.state.SetPolicy([]byte(aliceRule))
+	require.NoError(t, err)
+
+	claims := &types.OIDCClaims{
+		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+
+	_, _, err = app.state.SetUserProviderIdentifier(
+		types.UserID(local.ID),
+		claims.Identifier(),
+	)
+	require.NoError(t, err)
+
+	got, _, err := provider.createOrUpdateUserFromClaim(claims)
+	require.NoError(t, err)
+	assert.Equal(t, local.ID, got.ID)
+	assert.Equal(t, "alice", got.Name)
+
+	users, err := app.state.ListAllUsers()
+	require.NoError(t, err)
+	assert.Len(t, users, 1)
+	assert.Empty(t, app.state.AmbiguousPolicyUsers())
+}
+
+// A login that looked its user up before an admin bound the user to another
+// identity, or unbound it, fails instead of writing the old identity back.
+func TestOIDCLoginLosesToAdminBind(t *testing.T) {
+	claims := &types.OIDCClaims{
+		Iss: "https://idp.example.com", Sub: "alice", Username: "alice",
+		Email: "alice@example.com", EmailVerified: true,
+	}
+
+	for name, rebind := range map[string]string{
+		"rebound": "https://idp.example.com/bob",
+		"unbound": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := createTestApp(t)
+			provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+			looked, _, err := provider.createOrUpdateUserFromClaim(claims)
+			require.NoError(t, err)
+
+			// The admin writes between the login's lookup and its write.
+			_, _, err = app.state.SetUserProviderIdentifier(
+				types.UserID(looked.ID),
+				rebind,
+			)
+			require.NoError(t, err)
+
+			_, _, err = app.state.UpdateUser(
+				types.UserID(looked.ID),
+				provider.updateFromClaims(*looked, false, claims),
+			)
+			require.ErrorIs(t, err, errOIDCUserChanged)
+
+			// A race the next login resolves, not a server fault.
+			rec := httptest.NewRecorder()
+			httpUserError(rec, userWriteError(err))
+			assert.Equal(t, http.StatusConflict, rec.Code)
+			assert.Contains(t, rec.Body.String(), "Start the login again")
+
+			stored, err := app.state.GetUserByID(types.UserID(looked.ID))
+			require.NoError(t, err)
+			assert.Equal(t, rebind, stored.ProviderIdentifier.String)
+
+			// The next login judges again: no user has the subject now.
+			again, _, err := provider.createOrUpdateUserFromClaim(claims)
+			require.NoError(t, err)
+			assert.NotEqual(t, looked.ID, again.ID)
 		})
 	}
 }

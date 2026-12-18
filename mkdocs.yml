@@ -175,6 +175,7 @@ nav:
           - Build from source: setup/install/source.md
           - Development builds: setup/install/main.md
       - Upgrade: setup/upgrade.md
+      - Move from Tailscale: setup/tailscale-import.md
   - Usage:
       - Getting started: usage/getting-started.md
       - Connect a node:
@@ -195,6 +196,7 @@ nav:
       - Command line: ref/cli.md
       - Tags: ref/tags.md
       - Debug: ref/debug.md
+      - Tailscale compatibility: ref/tailscale-compat.md
       - Integration:
           - Reverse proxy: ref/integration/reverse-proxy.md
           - Web UI: ref/integration/web-ui.md

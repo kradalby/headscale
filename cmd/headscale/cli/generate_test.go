@@ -278,6 +278,6 @@ func TestReferenceNamesEveryCommand(t *testing.T) {
 	require.Contains(
 		t,
 		string(ref),
-		"| every server command except `debug create-node`; also `version` ",
+		"| every server command except `debug create-node`; also `version`, `tailscale verify` ",
 	)
 }

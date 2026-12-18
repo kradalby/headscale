@@ -45,6 +45,9 @@ func (src *Node) Clone() *Node {
 	}
 	dst := new(Node)
 	*dst = *src
+	if dst.StoredStableID != nil {
+		dst.StoredStableID = new(*src.StoredStableID)
+	}
 	dst.Endpoints = append(src.Endpoints[:0:0], src.Endpoints...)
 	dst.Hostinfo = src.Hostinfo.Clone()
 	if dst.IPv4 != nil {
@@ -90,6 +93,7 @@ func (src *Node) Clone() *Node {
 // A compilation failure here means this code must be regenerated, with the command at the top of this file.
 var _NodeCloneNeedsRegeneration = Node(struct {
 	ID                 NodeID
+	StoredStableID     *string
 	MachineKey         key.MachinePublic
 	NodeKey            key.NodePublic
 	DiscoKey           key.DiscoPublic

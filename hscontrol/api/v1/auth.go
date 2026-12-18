@@ -91,6 +91,7 @@ func registerAuth(api huma.API, b Backend) {
 			types.UserID(user.ID),
 			nil,
 			util.RegisterMethodCLI,
+			nil,
 		)
 		b.Change(nodeChange)
 

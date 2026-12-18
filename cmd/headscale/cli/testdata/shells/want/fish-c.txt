@@ -8,6 +8,7 @@ LINE: headscale |
   nodes	Manage nodes
   policy	Read, check and replace the policy
   serve	Run the control server
+  tailscale	Check a tailnet of Tailscale's service, and import it
   users	Manage users
   version	Print the version
 LINE: headscale ve|
@@ -80,6 +81,7 @@ LINE: headscale -c -o |
   nodes	Manage nodes
   policy	Read, check and replace the policy
   serve	Run the control server
+  tailscale	Check a tailnet of Tailscale's service, and import it
   users	Manage users
   version	Print the version
 LINE: headscale -c x ve|
@@ -94,6 +96,7 @@ LINE: headscale nodez |
   nodes	Manage nodes
   policy	Read, check and replace the policy
   serve	Run the control server
+  tailscale	Check a tailnet of Tailscale's service, and import it
   users	Manage users
   version	Print the version
 LINE: headscale versoin --|
@@ -108,11 +111,13 @@ LINE: headscale version --bogus --|
 LINE: headscale completion bash -c|
   (none)
 LINE: headscale users |
+  bind	Bind a user to an identity of the identity provider
   create	Create a local user
   delete	Delete a user with its keys
   get	Show one user
   list	List the users
   set	Change a local user
+  unbind	Make a user from OIDC a local user
 LINE: headscale users list --|
   --columns	Columns to show: a list, or +name and -name to change the default
   --config	Config file
@@ -152,6 +157,7 @@ LINE: headscale --version |
   nodes	Manage nodes
   policy	Read, check and replace the policy
   serve	Run the control server
+  tailscale	Check a tailnet of Tailscale's service, and import it
   users	Manage users
   version	Print the version
 LINE: headscale no|

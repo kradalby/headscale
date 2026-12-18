@@ -1,0 +1,46 @@
+{
+  "users": [
+    {
+      "id": "uAAAAAAAA11CNTRL",
+      "displayName": "Alice",
+      "loginName": "alice@example.com",
+      "profilePicUrl": "https://example.com/alice.png",
+      "tailnetId": "1234567",
+      "created": "2026-01-01T00:00:00Z",
+      "type": "member",
+      "role": "owner",
+      "status": "active",
+      "deviceCount": 1,
+      "lastSeen": "2026-01-05T00:00:00Z",
+      "currentlyConnected": true
+    },
+    {
+      "id": "uBBBBBBBB11CNTRL",
+      "displayName": "Bob",
+      "loginName": "bob@example.org",
+      "profilePicUrl": "",
+      "tailnetId": "1234567",
+      "created": "2026-01-02T00:00:00Z",
+      "type": "member",
+      "role": "network-admin",
+      "status": "idle",
+      "deviceCount": 1,
+      "lastSeen": "2026-01-04T00:00:00Z",
+      "currentlyConnected": false
+    },
+    {
+      "id": "uCCCCCCCC11CNTRL",
+      "displayName": "Carol",
+      "loginName": "carol@example.net",
+      "profilePicUrl": "",
+      "tailnetId": "9999999",
+      "created": "2026-01-03T00:00:00Z",
+      "type": "shared",
+      "role": "member",
+      "status": "active",
+      "deviceCount": 1,
+      "lastSeen": "2026-01-03T00:00:00Z",
+      "currentlyConnected": false
+    }
+  ]
+}

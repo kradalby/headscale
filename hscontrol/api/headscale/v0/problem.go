@@ -37,6 +37,7 @@ const (
 	CodeEmptyPatch           Code = "empty_patch"
 	CodeNameTaken            Code = "name_taken"
 	CodeEmailTaken           Code = "email_taken"
+	CodeProviderIDTaken      Code = "provider_id_taken"
 	CodeUserManagedByOIDC    Code = "user_managed_by_oidc"
 	CodeUserHasNodes         Code = "user_has_nodes"
 	CodeUserChanged          Code = "user_changed"
@@ -53,6 +54,8 @@ const (
 	CodePolicyInvalid        Code = "policy_invalid"
 	CodePolicyReadOnly       Code = "policy_read_only"
 	CodePolicySourceChanging Code = "policy_source_changing"
+	CodeImportRefused        Code = "import_refused"
+	CodeImportUnsettled      Code = "import_unsettled"
 	CodePreconditionFailed   Code = "precondition_failed"
 	CodeUnhealthy            Code = "unhealthy"
 	CodeRateLimited          Code = "rate_limited"
@@ -153,6 +156,12 @@ var codes = map[Code]codeInfo{
 		"The email of a local user equals the name, the email or the provider identifier of another user, without regard to case. A policy names a user by these texts. `object` is that user.",
 		[]string{"`email`: the email that is taken, as the request sent it"},
 	},
+	CodeProviderIDTaken: {
+		http.StatusConflict,
+		"The provider identifier is taken",
+		"The provider identifier belongs to another user, or equals its name or email without regard to case. `object` is that user; delete or unbind it first.",
+		[]string{"`providerId`: the identifier that is taken, as the request sent it"},
+	},
 	CodeUserManagedByOIDC: {
 		http.StatusConflict,
 		"The identity provider owns this user",
@@ -168,7 +177,7 @@ var codes = map[Code]codeInfo{
 	CodeUserChanged: {
 		http.StatusConflict,
 		"The user changed",
-		"A delete of a user with `expect`, when a node or a key of the user came or went since the dry run. Nothing is removed; run the dry run again. `object` is the user.",
+		"A delete of a user with `expect`, when a node or a key of the user came or went since the dry run: nothing is removed; run the dry run again. Or a bind or unbind with `expect`, when the user has another provider identifier: nothing changes. `object` is the user.",
 		nil,
 	},
 	CodeOwnerConflict: {
@@ -253,13 +262,27 @@ var codes = map[Code]codeInfo{
 	CodePolicyReadOnly: {
 		http.StatusConflict,
 		"The policy is a file",
-		"`PUT /policy` while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run still checks the policy.",
+		"`PUT /policy`, or `POST /import` with a policy, while the policy is read from a file. Edit the file; the server reloads it when it is saved. A dry run of `PUT /policy` still checks the policy.",
 		[]string{"`path`: the policy file"},
 	},
 	CodePolicySourceChanging: {
 		http.StatusConflict,
 		"The policy changed while it was read",
 		"`POST /policy/reload` when the policy file, or the stored policy, changed between two reads that both worked, and the reload ran out of tries, as while something writes it. Nothing changed; the policy in force stays. Reload again.",
+		nil,
+	},
+	CodeImportRefused: {
+		http.StatusConflict,
+		"The import collides with the server",
+		"`POST /import` with fields the server cannot take as they are: an ID, a key, an address or a name another node holds, an address outside the prefixes or reserved, a tag the policy does not name, or the name, the email or the provider identifier of a user that another user holds. Nothing is written.",
+		[]string{
+			"`refusals`: one entry per field, schema `ImportRefusal` (`{location, reason, holder}`): `location` such as `body.nodes[2].ipv4`; `reason` `idInUse`, `idRetired` (a node deleted since Headscale started had the ID or stable ID; a restart frees it), `stableIdInUse`, `machineKeyInUse`, `nodeKeyInUse`, `addressInUse`, `addressOutsidePrefixes`, `addressReserved`, `nameTaken`, `nameInvalid`, `tagNotInPolicy`, `userNameTaken`, `userEmailTaken` or `userProviderIdTaken`, and a client must accept a reason it does not know; `holder` the node or the user that holds what the field asks for, as `object` names it, or `null`",
+		},
+	},
+	CodeImportUnsettled: {
+		http.StatusInternalServerError,
+		"The import may be written but is not all in force",
+		"`POST /import` that committed, or may have, and then failed. What the database holds comes in force at the next start; until then the machines of the import cannot register. Restart Headscale, then list the users and nodes before sending the import again.",
 		nil,
 	},
 	CodePreconditionFailed: {

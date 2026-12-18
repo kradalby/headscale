@@ -1,0 +1,135 @@
+# Move from Tailscale
+
+Headscale can read a tailnet of Tailscale's service through its API and create
+the same users, policy and nodes. Each device keeps its name and its Tailscale
+IP addresses, so peers, policy and firewall rules that name them keep working.
+
+Both commands need an API key of the tailnet, made in the admin console under
+**Settings > Keys**. Give it in the environment, as the key itself or as
+`file:` and the path of a file that holds it; the commands refuse it on the
+command line, and print no part of it beyond `tskey-api-`.
+
+## Check
+
+`verify` reads the tailnet and prints a checklist in Markdown. It needs no
+running server.
+
+```console
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify > checklist.md
+```
+
+The checklist has a part for each thing an import does with a feature the
+tailnet uses:
+
+- **Fix in Tailscale before the import**: what blocks. The import refuses to
+  run until the tailnet stops using it.
+- **Set in Headscale after the import**: what Headscale has and the import
+  cannot set. DNS and the tailnet settings come as a part of the configuration
+  file, ready to paste, and each auth key, API key and OAuth client that still
+  works comes as the command that makes it again. The secrets are new: hand
+  them out again.
+- **Lost**: what Headscale has no place for.
+- **Carried over**: what the import brings.
+- **Not checked**: what the API key could not read.
+
+Each item has its ID in [Tailscale
+compatibility](../ref/tailscale-compat.md), a row of the tables or one of the
+checks after them, what to do about it, and every place the tailnet uses it. Change the tailnet and run `verify` again: an item
+that is fixed is gone.
+
+`verify` exits 1 when a finding blocks the import. `--tailnet` names another
+tailnet than the key's own, and `-o json` prints the report for a script.
+
+Without a server, `verify` compares the settings of the tailnet with a
+Headscale at its defaults, which are not Tailscale's: MagicDNS and "override
+local DNS" are on in Headscale until they are turned off, and keys never
+expire (`node.expiry: 0s`) where Tailscale's expire after 180 days. `import`
+compares with the running server, and warns only of what that server holds
+otherwise.
+
+## Import
+
+`import` runs the same check against the running server, stops when anything
+blocks, and otherwise asks the server for a dry run, shows what it would create,
+and asks to go on. The server writes everything or nothing.
+
+```console
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import --dry-run
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import
+```
+
+Run it on a server whose policy is stored in the database
+(`policy.mode: database`): the import sets the policy. Users that already
+exist with the same name are reused. The server refuses the import, naming each
+device or user, when an ID, an address, a machine key or a name is already
+taken.
+
+## What comes over
+
+- **Users**, by login name. A login that is an email address also becomes the
+  user's email. GitHub (`name@github`) and passkey (`name@passkey`) logins keep
+  their name but can only log in again through a pre-auth key. An email login
+  that is no valid Headscale user name, such as `alice+ops@example.com`, keeps
+  the login as its email and gets it as name with `_` for each character a name
+  cannot hold, less any a name cannot start with (`alice_ops@example.com`); the
+  import is blocked when two users would get one name, when such a login is no
+  email, or when the policy names that new name for someone else. Headscale has
+  no user status: a suspended user, or one waiting for approval, blocks the
+  import until it is reinstated or removed.
+- **Policy**, as written: users in it are matched by the same login names,
+  which Headscale finds by email first.
+- **Devices**, with their node ID, stable ID, machine and node keys, name,
+  addresses, owner or tags, approved routes, key expiry and approval. Keeping
+  the ID lets a running client switch servers without a restart: it knows the
+  peers that have not moved yet by the same ID and key. Keeping the stable ID
+  (`nodeId`, such as `nL1Yo8ZY1f11CNTRL`) keeps an exit node a client picked,
+  and API clients that hold `nodeId`, working.
+
+What does not come over, and why, is in the "lost" and "by-hand" rows of
+[Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral
+devices, devices and users shared in from other tailnets, roles, DNS settings,
+keys, webhooks and log streams. Set DNS and the other by-hand settings in the
+configuration file before clients connect; the checklist of `verify` holds
+them. `node.expiry` matters most: a device that logs in to Headscale takes its
+new key expiry from it, and the default is never.
+
+## Point clients at Headscale
+
+An imported node is waiting for its device. Log each device in to Headscale
+with a pre-auth key of its owner; it lands on its node by machine key and keeps
+its addresses:
+
+```console
+headscale auth keys create alice@example.com
+tailscale up --login-server https://headscale.example.com --authkey <key> --force-reauth
+```
+
+A tagged device needs a tagged key, with the same tags:
+
+```console
+headscale auth keys create tag:server
+```
+
+### OpenID Connect
+
+!!! warning "Bind imported users before they log in with OpenID Connect"
+
+    Headscale finds the user of an OpenID Connect login by issuer and subject,
+    which Tailscale's API does not give. A login of an imported user that is
+    not bound therefore creates a second user with the same email. The policy
+    then finds two users for that email and matches neither: every rule that
+    names the user stops working, for the imported devices too.
+
+Bind each imported user to its identity before it logs in, in one of two ways:
+
+- `headscale users bind <user> <provider-id>` for each user, with the provider
+  identifier (issuer and subject) the user has at your provider.
+- [`oidc.bind_local_users_by_email`](../ref/oidc.md) for the time of the move:
+  the first login with a verified email takes over the one local user that has
+  that email. Read its warning first, and turn it off when the users have
+  logged in.
+
+When a second user was made anyway: delete the node the login made
+(`headscale nodes delete`), then the second user (`headscale users delete`;
+`headscale users list` shows two users with one email, the one to delete has a
+provider), bind the imported user, and log the device in again.

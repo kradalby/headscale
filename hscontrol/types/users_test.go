@@ -597,6 +597,53 @@ func TestOIDCClaimsIdentifierKeepsSubject(t *testing.T) {
 	}
 }
 
+// An admin's identifier is taken only as a login stores it: a cleaning that
+// drops a character hands the user to another subject.
+func TestProviderIdentifier(t *testing.T) {
+	for _, issuer := range []string{
+		"https://sso.example.com",
+		"https://login.microsoftonline.com/tenant/v2.0",
+	} {
+		for _, subject := range []string{
+			"c8872e9e-9a4f-4b8f-b111-c6191595d450", "auth0|12345",
+			"ab/cd+ef==", "alice@example.com", "élise", "alice smith",
+		} {
+			stored := (&OIDCClaims{Iss: issuer, Sub: subject}).Identifier()
+
+			got, ok := ProviderIdentifier(stored)
+			assert.True(t, ok, "%q", stored)
+			assert.Equal(t, stored, got)
+		}
+	}
+
+	// An escape the issuer keeps is no subject's.
+	stored := (&OIDCClaims{Iss: "https://sso.example.com/a%2Fb", Sub: "alice"}).Identifier()
+	got, ok := ProviderIdentifier(stored)
+	assert.True(t, ok)
+	assert.Equal(t, "https://sso.example.com/a%2Fb/alice", got)
+
+	// Escaping is the one change: the answer shows it.
+	got, ok = ProviderIdentifier("https://sso.example.com/auth0|12345")
+	assert.True(t, ok)
+	assert.Equal(t, "https://sso.example.com/auth0%7C12345", got)
+
+	for _, id := range []string{
+		"", "//", "alice", "alice@example.com", "oidc/alice",
+		"https://sso.example.com", "https://sso.example.com/",
+		"https://sso.example.com/alice//smith", "https://sso.example.com//alice",
+		"https://sso.example.com/alice/", " https://sso.example.com/alice",
+		"https://sso.example.com/alice ", "https://sso.example.com/ alice",
+		"https://sso.example.com/alice?x", "https://sso.example.com/alice#x",
+		"https://sso.example.com/alice#", "https://sso.example.com/#/alice",
+		"https://sso.example.com/alice%2Fsmith", "https://sso.example.com/%61",
+		"https://bob@sso.example.com/alice", "ftp://sso.example.com/alice",
+		"https://sso.example.com/a\tb",
+	} {
+		_, ok := ProviderIdentifier(id)
+		assert.False(t, ok, "%q", id)
+	}
+}
+
 func TestFromClaimReplacesEmail(t *testing.T) {
 	for _, tt := range []struct {
 		name     string

@@ -167,6 +167,7 @@ func TestAPIv2User_List_Filters(t *testing.T) {
 		{name: "type member", query: "?type=member", wantEmpty: false},
 		{name: "role member", query: "?role=member", wantEmpty: false},
 		{name: "member and member", query: "?type=member&role=member", wantEmpty: false},
+		{name: "type and role all", query: "?type=all&role=all", wantEmpty: false},
 		{name: "type shared", query: "?type=shared", wantEmpty: true},
 		{name: "role admin", query: "?role=admin", wantEmpty: true},
 	}

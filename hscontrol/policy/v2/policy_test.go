@@ -5479,6 +5479,11 @@ func TestNodeCapMapsForPeersConcurrentPolicy(t *testing.T) {
 	for _, k := range []int{3, 8} {
 		t.Run(fmt.Sprintf("K%d", k), func(t *testing.T) {
 			users, nodes := benchNodes(8)
+			// disable-ipv4 is given only to a node with IPv6.
+			for i, n := range nodes {
+				n.IPv6 = new(netip.AddrFrom16([16]byte{0xfd, 15: byte(i)}))
+			}
+
 			policies := []string{
 				`{"nodeAttrs":[{"target":["*"],"attr":["disable-ipv4"]}]}`,
 				`{"nodeAttrs":[{"target":["*"],"attr":["randomize-client-port"]}]}`,

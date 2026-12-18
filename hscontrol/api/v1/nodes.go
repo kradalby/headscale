@@ -681,6 +681,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			types.UserID(user.ID),
 			nil,
 			util.RegisterMethodCLI,
+			nil,
 		)
 		// Empty changes are ignored by the change sink.
 		b.Change(nodeChange)

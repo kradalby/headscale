@@ -18,6 +18,7 @@ var commands = []command.Node{
 	authGroup,
 	apiGroup,
 	policyGroup,
+	tailscaleGroup,
 	debugGroup,
 }
 

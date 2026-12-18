@@ -254,6 +254,8 @@ configuration and attributes. At least the following node attributes are current
   resolver at 100.100.100.100.
 - `disable-ipv4`: Selectively disable IPv4 for specific nodes. This may be useful to work around [CGNat
   conflicts](https://tailscale.com/docs/reference/troubleshooting/network-configuration/cgnat-conflicts).
+  A node with it reaches its peers over IPv6 only, so Headscale gives it to no node while any node lacks an IPv6
+  address. The top-level `"disableIPv4": true` gives it to every node.
 - `randomize-client-port`: Allocate a [random port for WireGuard
   traffic](https://tailscale.com/docs/reference/syntax/policy-file#randomizeclientport) instead of the static default
   port 41641.

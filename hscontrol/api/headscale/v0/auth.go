@@ -202,12 +202,14 @@ type tokenRule struct {
 // refuses a rule that is not here.
 var tokenRules = []*tokenRule{
 	&tokenCannotChangeUserNameOrEmail,
+	&tokenCannotSetUserProviderID,
 	&tokenMustOwnTags,
 	&tokenCannotCreateKeyForUser,
 	&tokenCannotCreateAPIKey,
 	&tokenMustHoldScopes,
 	&tokenCannotRegisterNodeToUser,
 	&tokenCannotApproveSSHCheck,
+	&tokenCannotImport,
 }
 
 // ruleRefusal is the problem of the first rule of a that refuses in, when

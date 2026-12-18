@@ -52,6 +52,7 @@ func TestAPIv2SettingsComputedFields(t *testing.T) {
 		wantKeyDurationDays int
 		wantACLsExtManaged  bool
 		wantApproval        bool
+		wantAutoUpdates     bool
 	}{
 		{
 			name: "defaults",
@@ -106,6 +107,13 @@ func TestAPIv2SettingsComputedFields(t *testing.T) {
 			wantApproval: true,
 		},
 		{
+			name: "auto-updates by default",
+			cfg: types.Config{
+				AutoUpdate: types.AutoUpdateConfig{Enabled: true},
+			},
+			wantAutoUpdates: true,
+		},
+		{
 			name: "acls db mode",
 			cfg:  types.Config{Policy: types.PolicyConfig{Mode: types.PolicyModeDB}},
 		},
@@ -119,6 +127,7 @@ func TestAPIv2SettingsComputedFields(t *testing.T) {
 			assert.Equal(t, tt.wantKeyDurationDays, s.DevicesKeyDurationDays)
 			assert.Equal(t, tt.wantACLsExtManaged, s.ACLsExternallyManagedOn)
 			assert.Equal(t, tt.wantApproval, s.DevicesApprovalOn)
+			assert.Equal(t, tt.wantAutoUpdates, s.DevicesAutoUpdatesOn)
 			assert.Equal(t, "none", s.UsersRoleAllowedToJoinExternalTailnets)
 		})
 	}
@@ -128,10 +137,13 @@ func TestAPIv2SettingsComputedFields(t *testing.T) {
 // even with every config knob set, they must not pick up signal.
 func TestAPIv2SettingsConstantOffFields(t *testing.T) {
 	cfg := types.Config{
-		TLS:       types.TLSConfig{CertPath: "/x/cert.pem"},
-		DNSConfig: types.DNSConfig{Certificates: types.CertificatesConfig{Enabled: true}},
-		Node:      types.NodeConfig{Expiry: 90 * 24 * time.Hour, DeviceApproval: true},
-		Policy:    types.PolicyConfig{Mode: types.PolicyModeFile},
+		TLS: types.TLSConfig{CertPath: "/x/cert.pem"},
+		DNSConfig: types.DNSConfig{
+			Certificates: types.CertificatesConfig{Enabled: true},
+		},
+		Node:       types.NodeConfig{Expiry: 90 * 24 * time.Hour, DeviceApproval: true},
+		Policy:     types.PolicyConfig{Mode: types.PolicyModeFile},
+		AutoUpdate: types.AutoUpdateConfig{Enabled: true},
 	}
 
 	s := getSettings(t, settingsAPIWithConfig(t, &cfg))
@@ -140,6 +152,7 @@ func TestAPIv2SettingsConstantOffFields(t *testing.T) {
 	want := apiv2.TailnetSettings{
 		ACLsExternallyManagedOn:                true,
 		DevicesApprovalOn:                      true,
+		DevicesAutoUpdatesOn:                   true,
 		DevicesKeyDurationDays:                 90,
 		HTTPSEnabled:                           true,
 		UsersRoleAllowedToJoinExternalTailnets: "none",

@@ -24,6 +24,9 @@ var (
 	ErrUserNotUnique     = errors.New("expected exactly one user")
 	ErrUserNameTaken     = errors.New("the name equals a text of another user")
 	ErrUserEmailTaken    = errors.New("the email equals a text of another user")
+	ErrUserProviderTaken = errors.New(
+		"the provider identifier equals a text of another user",
+	)
 )
 
 // UserTakenError refuses a text of a local user that another user holds.
@@ -50,11 +53,13 @@ func (e *UserTakenError) Unwrap() error { return e.Err }
 // [state.State.CreateLocalUser] and [state.State.UpdateLocalUser]. /api/v2
 // has no operation that sets a user's name or email; TestNoUncheckedUserWrite
 // in api/v2 checks that its source names none of the writers that skip the
-// check, not a write it might delegate elsewhere. Two writers skip it, on
+// check, not a write it might delegate elsewhere. Three writers skip it, on
 // purpose: a user of an identity provider takes its texts from the
-// provider, and a clash must not lock its owner out of login; and /api/v1
-// is frozen, answers as it did, and is removed in 0.33. Both write
-// through [state.State.CreateUser] and [state.State.UpdateUser].
+// provider, and a clash must not lock its owner out of login; /api/v1 is
+// frozen, answers as it did, and is removed in 0.33; both write through
+// [state.State.CreateUser] and [state.State.UpdateUser]. And an unbind
+// ([state.State.SetUserProviderIdentifier]) keeps the texts the provider
+// gave, as a clash there must not keep the user bound.
 //
 // shortcut: reads every user, as the policy manager holds them all anyway;
 // move to an indexed query if a server has users in the hundreds of
@@ -71,6 +76,17 @@ func CheckLocalUserTexts(tx *gorm.DB, id types.UserID, name, email string) error
 		return err
 	}
 
+	return CheckUserTexts(users, id, name, email)
+}
+
+// CheckUserTexts is [CheckLocalUserTexts] against users, for a caller that
+// checks several users against one read. An id of 0 excludes nobody: users
+// yet to be written all have it.
+func CheckUserTexts(users []types.User, id types.UserID, name, email string) error {
+	if name == "" && email == "" {
+		return nil
+	}
+
 	for _, field := range []struct {
 		text string
 		err  error
@@ -80,7 +96,7 @@ func CheckLocalUserTexts(tx *gorm.DB, id types.UserID, name, email string) error
 		}
 
 		for _, u := range users {
-			if types.UserID(u.ID) == id {
+			if id != 0 && types.UserID(u.ID) == id {
 				continue
 			}
 
@@ -89,6 +105,45 @@ func CheckLocalUserTexts(tx *gorm.DB, id types.UserID, name, email string) error
 				(u.ProviderIdentifier.Valid && strings.EqualFold(u.ProviderIdentifier.String, field.text)) {
 				return &UserTakenError{Err: field.err, Holder: u}
 			}
+		}
+	}
+
+	return nil
+}
+
+// CheckProviderIdentifier refuses identifier for the user id when another
+// user holds it, or has it as name or email: a login must land on one user
+// and a policy token must name one. Identifiers compare exactly, as a
+// provider's subjects do; a name or an email without regard to case, as in
+// [CheckUserTexts].
+func CheckProviderIdentifier(tx *gorm.DB, id types.UserID, identifier string) error {
+	var users []types.User
+
+	err := tx.Find(&users).Error
+	if err != nil {
+		return err
+	}
+
+	return CheckUserProviderIdentifier(users, id, identifier)
+}
+
+// CheckUserProviderIdentifier is [CheckProviderIdentifier] against users,
+// for a caller that checks several users against one read. An id of 0
+// excludes nobody, as in [CheckUserTexts].
+func CheckUserProviderIdentifier(
+	users []types.User,
+	id types.UserID,
+	identifier string,
+) error {
+	for _, u := range users {
+		if id != 0 && types.UserID(u.ID) == id {
+			continue
+		}
+
+		if u.ProviderIdentifier.Valid && u.ProviderIdentifier.String == identifier ||
+			strings.EqualFold(u.Name, identifier) ||
+			strings.EqualFold(u.Email, identifier) {
+			return &UserTakenError{Err: ErrUserProviderTaken, Holder: u}
 		}
 	}
 

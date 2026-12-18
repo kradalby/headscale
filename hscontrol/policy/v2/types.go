@@ -1068,6 +1068,12 @@ func (ag *AutoGroup) CanBeTagOwner() bool {
 	return ag.Is(AutoGroupMember) || ag.Is(AutoGroupTagged)
 }
 
+// CanBeAutoApprover reports whether ag can approve routes. Tailscale also
+// takes the user-role autogroups, which Headscale does not have.
+func (ag *AutoGroup) CanBeAutoApprover() bool {
+	return ag.Is(AutoGroupMember) || ag.Is(AutoGroupTagged)
+}
+
 func (ag *AutoGroup) String() string {
 	return string(*ag)
 }
@@ -1548,6 +1554,11 @@ func parseAutoApprover(s string) (AutoApprover, error) {
 		return new(Group(s)), nil
 	case isTag(s):
 		return new(Tag(s)), nil
+	case isAutoGroup(s):
+		ag := AutoGroup(s)
+		if ag.CanBeAutoApprover() {
+			return &ag, nil
+		}
 	}
 
 	return nil, fmt.Errorf("%w: %q", ErrInvalidAutoApprover, s)
@@ -2393,6 +2404,11 @@ type Policy struct {
 	SSHTests            []SSHPolicyTest    `json:"sshTests,omitempty"`
 	RandomizeClientPort bool               `json:"randomizeClientPort,omitempty"`
 
+	// DisableIPv4 is Tailscale's older, tailnet-wide form of the
+	// disable-ipv4 node attribute: it acts as that attribute on every node.
+	// https://tailscale.com/kb/1337/policy-syntax#disableipv4
+	DisableIPv4 bool `json:"disableIPv4,omitempty"`
+
 	// DERPMap changes the DERP map served to every node, as a Tailscale
 	// policy's derpMap does; see [validateDERPMap].
 	DERPMap *tailcfg.DERPMap `json:"derpMap,omitempty"`
@@ -2464,7 +2480,6 @@ func (pol *Policy) withResolvedGroups(
 }
 
 var (
-	// TODO(kradalby): Add these checks for tagOwners and autoApprovers.
 	autogroupForSrc = []AutoGroup{
 		AutoGroupMember,
 		AutoGroupTagged,
@@ -3807,6 +3822,57 @@ func stripMetadataMembers(v *hujson.Value) {
 	}
 }
 
+// legacyMembers are the member names Tailscale still takes for an older
+// spelling, by the block whose entries have them:
+// https://tailscale.com/kb/1337/policy-syntax#acls and #tests, and
+// ACLRow and ACLTest in tailscale.com/client/tailscale.
+var legacyMembers = map[string]map[string]string{
+	"acls":  {"users": "src", "ports": "dst"},
+	"tests": {"user": "src", "allow": "accept"},
+}
+
+// renameLegacyMembers gives the [legacyMembers] of the policy AST their
+// current name, so the decoder knows one spelling only. An entry that has
+// both spellings keeps them, and the decoder refuses the legacy one as
+// unknown. Offsets are left as parsed, so places in the text still hold.
+func renameLegacyMembers(v *hujson.Value) {
+	root, ok := v.Value.(*hujson.Object)
+	if !ok {
+		return
+	}
+
+	for i := range root.Members {
+		block, _ := root.Members[i].Name.Value.(hujson.Literal)
+		entries, _ := root.Members[i].Value.Value.(*hujson.Array)
+
+		renames := legacyMembers[strings.ToLower(block.String())]
+		if renames == nil || entries == nil {
+			continue
+		}
+
+		for j := range entries.Elements {
+			entry, ok := entries.Elements[j].Value.(*hujson.Object)
+			if !ok {
+				continue
+			}
+
+			named := func(name string) int {
+				return slices.IndexFunc(entry.Members, func(m hujson.ObjectMember) bool {
+					lit, _ := m.Name.Value.(hujson.Literal)
+
+					return strings.EqualFold(lit.String(), name)
+				})
+			}
+
+			for legacy, current := range renames {
+				if at := named(legacy); at >= 0 && named(current) < 0 {
+					entry.Members[at].Name.Value = hujson.String(current)
+				}
+			}
+		}
+	}
+}
+
 // ParsePolicy parses and validates a policy without users or nodes: syntax,
 // shape and cross-reference checks only. Empty input returns nil, nil.
 func ParsePolicy(b []byte) (*Policy, error) {
@@ -3831,6 +3897,7 @@ func unmarshalPolicy(b []byte) (*Policy, error) {
 	}
 
 	stripMetadataMembers(&ast)
+	renameLegacyMembers(&ast)
 	ast.Standardize()
 
 	//nolint:noinlineerr

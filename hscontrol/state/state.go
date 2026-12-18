@@ -13,6 +13,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -179,6 +180,22 @@ var ErrAuthRequestKind = errors.New("auth request is of another kind")
 // ErrAuthRequestRejected is the verdict of a rejected auth request.
 var ErrAuthRequestRejected = errors.New("auth request rejected")
 
+// ErrLoginIdentityChanged refuses what an OIDC login asked for once an
+// admin bound its user to another identity, or unbound it.
+var ErrLoginIdentityChanged = errors.New("user bound to another identity since the login")
+
+// loginHolds refuses login, the OIDC login an answer acts for, when user no
+// longer has its identity; nil acts for no login. Called under ownersMu,
+// which a bind takes exclusive, so the answer completes before any bind.
+func loginHolds(login *types.PendingRegistrationConfirmation, user *types.User) error {
+	if login != nil && (login.UserID != user.ID ||
+		login.ProviderIdentifier != user.ProviderIdentifier.String) {
+		return ErrLoginIdentityChanged
+	}
+
+	return nil
+}
+
 // ErrNodeKeyExpired is returned when an expired node logs in again under its
 // old node key; the client answers it by rotating the key.
 var ErrNodeKeyExpired = errors.New("node key expired")
@@ -342,7 +359,8 @@ type State struct {
 
 	// ownersMu orders every write that gives a user a node or takes one from
 	// it (a registration, the delete of a node, a tag write) against the
-	// delete of a user, which takes it exclusive for one transaction and one
+	// delete of a user and the bind of one ([State.SetUserProviderIdentifier]),
+	// which take it exclusive. A delete holds it for one transaction and one
 	// NodeStore write: what the delete reads, removes from the database and
 	// then from the NodeStore stays the user's whole while it runs, and no
 	// node joins a user that is gone. Without it a tag write could commit
@@ -357,12 +375,16 @@ type State struct {
 	// [State.SetNodeInsertedHookForTesting].
 	nodeInserted func()
 
+	// importCommitted, when set in a test, runs once an import committed;
+	// its error stands for a commit whose reply was lost.
+	importCommitted func() error
+
 	// deviceApproval is node.device_approval, held apart from cfg so a test
 	// can change it under load; see [State.SetDeviceApprovalForTesting].
 	deviceApproval atomic.Bool
 
 	// authRequestClaimed, when set, runs in [State.HandleNodeFromAuthPath]
-	// right after it claimed the request; see
+	// and in an answer of an SSH check right after they claimed the request; see
 	// [State.SetAuthRequestClaimedHookForTesting].
 	authRequestClaimed func()
 
@@ -392,9 +414,30 @@ type State struct {
 	// chooses the machine key.
 	registerLocks *xsync.Map[key.MachinePublic, *registerLock]
 
+	// unsettledMachines are the machines of an import whose commit may
+	// have stored them without the NodeStore knowing: until a restart
+	// loads what is, they may not register; see [errMachineUnsettled].
+	unsettledMachines *xsync.Map[key.MachinePublic, struct{}]
+
 	// singleUseKeyLocks orders first uses across machines without retaining
 	// a lock for every key.
 	singleUseKeyLocks [64]sync.Mutex
+}
+
+// errMachineUnsettled refuses a registration of a machine an import may
+// have stored without putting it in force.
+var errMachineUnsettled = errors.New(
+	"the machine may be stored by an unsettled import; restart the server",
+)
+
+// machineSettled is [errMachineUnsettled] for a machine of
+// [State.unsettledMachines]; the caller holds its registration lock.
+func (s *State) machineSettled(machineKey key.MachinePublic) error {
+	if _, ok := s.unsettledMachines.Load(machineKey); ok {
+		return fmt.Errorf("%w: %s", errMachineUnsettled, machineKey.ShortString())
+	}
+
+	return nil
 }
 
 // registerLock is the registration lock of one machine key. refs counts the
@@ -685,9 +728,10 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		nodeStore:           nodeStore,
 		pings:               newPingTracker(),
 
-		sshCheckAuth:  make(map[sshCheckPair]sshCheckAuthRecord),
-		publishing:    make(map[types.NodeID]UpdateNodeFunc),
-		registerLocks: xsync.NewMap[key.MachinePublic, *registerLock](),
+		sshCheckAuth:      make(map[sshCheckPair]sshCheckAuthRecord),
+		publishing:        make(map[types.NodeID]UpdateNodeFunc),
+		registerLocks:     xsync.NewMap[key.MachinePublic, *registerLock](),
+		unsettledMachines: xsync.NewMap[key.MachinePublic, struct{}](),
 
 		policyFileRetry: make(chan struct{}, 1),
 		policyCheck:     make(chan struct{}, 1),
@@ -1278,6 +1322,117 @@ func (s *State) UpdateLocalUser(
 	})
 }
 
+// ErrUserEmailShared refuses a login's bind of a local user by an email
+// another user has too.
+var ErrUserEmailShared = errors.New("another user has the email too")
+
+// BindUserByEmail is [State.UpdateUser] for a login that takes a local user
+// by its email: [ErrUserEmailShared] when another user has email. The check
+// reads in the write's transaction, under the lock of every user write, so
+// no user that comes with the email between the login's lookup and the bind
+// is missed. It takes ownersMu exclusive, as [State.SetUserProviderIdentifier]
+// does: a registration of the user between its row and the NodeStore would
+// otherwise publish the user as it was before the bind.
+func (s *State) BindUserByEmail(
+	userID types.UserID,
+	email string,
+	updateFn func(*types.User) error,
+) (*types.User, change.Change, error) {
+	s.ownersMu.Lock()
+	defer s.ownersMu.Unlock()
+
+	return s.updateUser(userID, func(tx *gorm.DB, user *types.User) error {
+		var others int64
+
+		err := tx.Model(&types.User{}).
+			Where("email = ? AND id <> ?", email, user.ID).
+			Count(&others).
+			Error
+		if err != nil {
+			return err
+		}
+
+		if others > 0 {
+			return ErrUserEmailShared
+		}
+
+		return updateFn(user)
+	})
+}
+
+// SetUserProviderIdentifier binds the user to identifier, the iss and sub of
+// an identity provider as a login stores them, so that the next login with
+// them lands on this user and takes its nodes and keys along. "" unbinds:
+// the user is local again, and a login of its old subject makes a new user,
+// unless oidc.bind_local_users_by_email binds a login with its email to it.
+// An identifier another user holds is refused
+// ([hsdb.CheckProviderIdentifier]), and so is an unbind onto the name of
+// another local user. It takes ownersMu exclusive: an OIDC login of the old
+// identity registering a node or approving an SSH check finishes first, or
+// sees the new one ([loginHolds]). An expect given is the identifier the
+// caller saw, "" for none: [ErrUserProviderChanged] when the user has
+// another by the write, so a confirmation never replaces an identity its
+// caller did not see.
+func (s *State) SetUserProviderIdentifier(
+	userID types.UserID,
+	identifier string,
+	expect ...string,
+) (*types.User, change.Change, error) {
+	s.ownersMu.Lock()
+	defer s.ownersMu.Unlock()
+
+	var before string
+
+	user, c, err := s.updateUser(userID, func(tx *gorm.DB, user *types.User) error {
+		before = user.ProviderIdentifier.String
+
+		if len(expect) > 0 && expect[0] != before {
+			return ErrUserProviderChanged
+		}
+
+		if identifier == "" {
+			user.ProviderIdentifier = sql.NullString{}
+			user.Provider = ""
+
+			// The unique index on the names of local users would refuse
+			// it too, without the holder.
+			var holder types.User
+
+			err := tx.Where("name = ? AND provider_identifier IS NULL AND id <> ?", user.Name, user.ID).
+				Take(&holder).
+				Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+
+			if err != nil {
+				return err
+			}
+
+			return &hsdb.UserTakenError{Err: hsdb.ErrUserNameTaken, Holder: holder}
+		}
+
+		user.ProviderIdentifier = sql.NullString{String: identifier, Valid: true}
+		user.Provider = util.RegisterMethodOIDC
+
+		return hsdb.CheckProviderIdentifier(tx, userID, identifier)
+	})
+	if user != nil {
+		// Who may log in as the user changed: leave a trace of it.
+		log.Info().
+			Uint(zf.UserID, user.ID).
+			Str(zf.OldProviderID, before).
+			Str(zf.UserProviderID, identifier).
+			Msg("provider identifier of a user set by an admin")
+	}
+
+	return user, c, err
+}
+
+// ErrUserProviderChanged refuses a bind or unbind of a user whose provider
+// identifier is no longer the one its caller saw.
+var ErrUserProviderChanged = errors.New("the provider identifier of the user changed")
+
 // GetUserByID retrieves a user by ID.
 func (s *State) GetUserByID(userID types.UserID) (*types.User, error) {
 	return s.db.GetUserByID(userID)
@@ -1841,6 +1996,11 @@ func (s *State) Disconnect(id types.NodeID, epoch uint64) ([]change.Change, erro
 // it isn't an invalid node (this is more of a node error or node is broken).
 func (s *State) GetNodeByID(nodeID types.NodeID) (types.NodeView, bool) {
 	return s.nodeStore.GetNode(nodeID)
+}
+
+// GetNodeByStableID retrieves a node by its ID in decimal or its stable ID.
+func (s *State) GetNodeByStableID(id tailcfg.StableNodeID) (types.NodeView, bool) {
+	return s.nodeStore.GetNodeByStableID(id)
 }
 
 // GetNodeByNodeKey retrieves a node by its Tailscale public key.
@@ -2806,6 +2966,12 @@ func (s *State) BackfillNodeIPs() ([]string, []change.Change, error) {
 //
 // TODO(0.33): remove with /api/v1, with BackfillNodeIPs, its only caller.
 func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
+	// An import holds policyMu from its commit until its nodes are in the
+	// NodeStore; a backfill in between would address rows the update below
+	// misses, and a later persist would write the import's addresses back.
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
@@ -3936,6 +4102,28 @@ func (s *State) AnswerAuthRequest(
 	req *types.AuthRequest,
 	approve bool,
 ) error {
+	return s.answerAuthRequest(ctx, id, req, approve, nil)
+}
+
+// ApproveSSHCheckAs is [State.AnswerAuthRequest] approving for login, the
+// OIDC login pending on the request: [ErrLoginIdentityChanged] once its user
+// has another identity.
+func (s *State) ApproveSSHCheckAs(
+	ctx context.Context,
+	id types.AuthID,
+	req *types.AuthRequest,
+	login *types.PendingRegistrationConfirmation,
+) error {
+	return s.answerAuthRequest(ctx, id, req, true, login)
+}
+
+func (s *State) answerAuthRequest(
+	ctx context.Context,
+	id types.AuthID,
+	req *types.AuthRequest,
+	approve bool,
+	login *types.PendingRegistrationConfirmation,
+) error {
 	req, err := s.claimAuthRequest(ctx, id, req)
 	if err != nil {
 		return err
@@ -3945,6 +4133,26 @@ func (s *State) AnswerAuthRequest(
 		s.releaseAuthRequest(id, req)
 
 		return ErrAuthRequestKind
+	}
+
+	if s.authRequestClaimed != nil {
+		s.authRequestClaimed()
+	}
+
+	if login != nil {
+		s.ownersMu.RLock()
+		defer s.ownersMu.RUnlock()
+
+		user, err := s.db.GetUserByID(types.UserID(login.UserID))
+		if err == nil {
+			err = loginHolds(login, user)
+		}
+
+		if err != nil {
+			s.releaseAuthRequest(id, req)
+
+			return err
+		}
 	}
 
 	verdict := types.AuthVerdict{}
@@ -4771,6 +4979,7 @@ func (s *State) HandleNodeFromAuthPath(
 		userID,
 		expiry,
 		registrationMethod,
+		nil,
 	)
 
 	return nv, c, err
@@ -4784,7 +4993,8 @@ func (s *State) HandleNodeFromAuthPath(
 // for another answer's claim, see [State.claimAuthRequest]. A failure before
 // the node is made is the registration's own error, and leaves the verdict to
 // another answer or to the timeout; one after it returns the node with the
-// error, and the machine is told the node.
+// error, and the machine is told the node. login is the OIDC login the
+// registration is for, nil for none: see [loginHolds].
 func (s *State) HandleNodeFromAuthPathBy(
 	ctx context.Context,
 	authID types.AuthID,
@@ -4792,6 +5002,7 @@ func (s *State) HandleNodeFromAuthPathBy(
 	userID types.UserID,
 	expiry *time.Time,
 	registrationMethod string,
+	login *types.PendingRegistrationConfirmation,
 ) (types.NodeView, types.UserView, change.Change, error) {
 	// An OIDC token's expiry arrives here without passing handleRegister.
 	if expiry != nil {
@@ -4818,6 +5029,7 @@ func (s *State) HandleNodeFromAuthPathBy(
 		userID,
 		expiry,
 		registrationMethod,
+		login,
 		&by,
 	)
 
@@ -4832,6 +5044,7 @@ func (s *State) registerAuthRequest(
 	userID types.UserID,
 	expiry *time.Time,
 	registrationMethod string,
+	login *types.PendingRegistrationConfirmation,
 	by **types.User,
 ) (types.NodeView, change.Change, error) {
 	// An administrator who registers a device by hand has reviewed it.
@@ -4877,6 +5090,11 @@ func (s *State) registerAuthRequest(
 	// resolve to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
 
+	err := s.machineSettled(machineKey)
+	if err != nil {
+		return types.NodeView{}, change.Change{}, err
+	}
+
 	waited := s.deviceWaits(machineKey)
 
 	// The tags a node asks for are checked against the policy, and written,
@@ -4897,6 +5115,11 @@ func (s *State) registerAuthRequest(
 				"finding user: %w",
 				err,
 			)
+	}
+
+	err = loginHolds(login, user)
+	if err != nil {
+		return types.NodeView{}, s.policyChangeSince(genBefore), err
 	}
 
 	*by = user
@@ -5344,6 +5567,11 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// Serialise registration for this machine so concurrent restarts resolve
 	// to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
+
+	err := s.machineSettled(machineKey)
+	if err != nil {
+		return types.NodeView{}, change.Change{}, err
+	}
 
 	waited := s.deviceWaits(machineKey)
 
@@ -6054,8 +6282,8 @@ func (s *State) SetAuthEvictionHookForTesting(fn func()) {
 }
 
 // SetAuthRequestClaimedHookForTesting runs fn in
-// [State.HandleNodeFromAuthPath] right after it claimed its request; nil
-// removes it.
+// [State.HandleNodeFromAuthPath] and [State.AnswerAuthRequest] right after
+// they claimed their request; nil removes it.
 func (s *State) SetAuthRequestClaimedHookForTesting(fn func()) {
 	s.authRequestClaimed = fn
 }

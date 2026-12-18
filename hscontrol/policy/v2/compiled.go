@@ -247,8 +247,18 @@ func nodeHasUserIdentity(node types.NodeView) bool {
 	return !node.IsTagged() && node.User().Valid()
 }
 
+// asksDisableIPv4 is whether pol gives any node disable-ipv4, top-level or
+// as a node attribute.
+func (pol *Policy) asksDisableIPv4() bool {
+	return pol != nil && (pol.DisableIPv4 ||
+		slices.ContainsFunc(pol.NodeAttrs, func(na NodeAttrGrant) bool {
+			return slices.Contains(na.Attrs, types.NodeAttrDisableIPv4)
+		}))
+}
+
 // compileNodeAttrs returns the per-node CapMap derived from policy
-// nodeAttrs plus the tailnet-wide [Policy.RandomizeClientPort] flag.
+// nodeAttrs plus the tailnet-wide [Policy.RandomizeClientPort] and
+// [Policy.DisableIPv4] flags.
 //
 // Returns an error when a target alias fails to resolve so the caller
 // surfaces a corrupt policy instead of silently granting a partial set
@@ -263,26 +273,8 @@ func (pol *Policy) compileNodeAttrs(
 		return empty, nil
 	}
 
-	if len(pol.NodeAttrs) == 0 && !pol.RandomizeClientPort {
+	if len(pol.NodeAttrs) == 0 && !pol.RandomizeClientPort && !pol.DisableIPv4 {
 		return empty, nil
-	}
-
-	result := make(map[types.NodeID]tailcfg.NodeCapMap)
-	stamp := func(id types.NodeID, attr nodecap.Cap) {
-		capMap, ok := result[id]
-		if !ok {
-			capMap = tailcfg.NodeCapMap{}
-			result[id] = capMap
-		}
-
-		// nil [tailcfg.RawMessage] matches the wire format from a
-		// Tailscale-hosted control plane: capabilities without companion
-		// data marshal as null rather than []. Storing nil keeps the
-		// merge stable and lets the compat test diff cleanly against
-		// captured netmaps.
-		if _, exists := capMap[attr]; !exists {
-			capMap[attr] = nil
-		}
 	}
 
 	// Cache each node's IPs once per call. Without the cache, the
@@ -299,9 +291,43 @@ func (pol *Policy) compileNodeAttrs(
 		nodeList = append(nodeList, nodeIPs{id: n.ID(), ips: n.IPs()})
 	}
 
+	// A holder of disable-ipv4 reaches its peers over IPv6 only, so one
+	// node without IPv6 would be cut off from every holder.
+	ipv4Needed := slices.ContainsFunc(nodeList, func(ni nodeIPs) bool {
+		return !slices.ContainsFunc(ni.ips, netip.Addr.Is6)
+	})
+
+	result := make(map[types.NodeID]tailcfg.NodeCapMap)
+	stamp := func(ni nodeIPs, attr nodecap.Cap) {
+		if attr == types.NodeAttrDisableIPv4 && ipv4Needed {
+			return
+		}
+
+		capMap, ok := result[ni.id]
+		if !ok {
+			capMap = tailcfg.NodeCapMap{}
+			result[ni.id] = capMap
+		}
+
+		// nil [tailcfg.RawMessage] matches the wire format from a
+		// Tailscale-hosted control plane: capabilities without companion
+		// data marshal as null rather than []. Storing nil keeps the
+		// merge stable and lets the compat test diff cleanly against
+		// captured netmaps.
+		if _, exists := capMap[attr]; !exists {
+			capMap[attr] = nil
+		}
+	}
+
 	if pol.RandomizeClientPort {
 		for _, ni := range nodeList {
-			stamp(ni.id, nodecap.RandomizeClientPort)
+			stamp(ni, nodecap.RandomizeClientPort)
+		}
+	}
+
+	if pol.DisableIPv4 {
+		for _, ni := range nodeList {
+			stamp(ni, types.NodeAttrDisableIPv4)
 		}
 	}
 
@@ -325,7 +351,7 @@ func (pol *Policy) compileNodeAttrs(
 			}
 
 			for _, attr := range na.Attrs {
-				stamp(ni.id, attr)
+				stamp(ni, attr)
 			}
 		}
 	}
