@@ -95,13 +95,6 @@ func ParseDoc(b []byte) (Doc, error) {
 		}
 	}
 
-	if raw.ACLs == nil && raw.Grants == nil {
-		doc, err := ParseDoc([]byte(`{"acls": [{"src": ["*"], "dst": ["*:*"]}]}`))
-		doc.Groups, doc.SSH = raw.Groups, raw.SSH
-
-		return doc, err
-	}
-
 	doc := Doc{Groups: raw.Groups, Hosts: map[string]netip.Prefix{}, SSH: raw.SSH}
 
 	for name, h := range raw.Hosts {
@@ -111,6 +104,13 @@ func ParseDoc(b []byte) (Doc, error) {
 		}
 
 		doc.Hosts[name] = p
+	}
+
+	if raw.ACLs == nil && raw.Grants == nil {
+		all, err := ParseDoc([]byte(`{"acls": [{"src": ["*"], "dst": ["*:*"]}]}`))
+		doc.Rules = all.Rules
+
+		return doc, err
 	}
 
 	for _, acl := range deref(raw.ACLs) {
