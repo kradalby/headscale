@@ -147,6 +147,24 @@ func TestAuthKeyExpiredAtTheCheck(t *testing.T) {
 	}
 }
 
+// TestAuthKeyOlderSchemaRows: rows an older schema wrote, which no claim
+// writes today, still read as what they are.
+func TestAuthKeyOlderSchemaRows(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	// Older schemas set used on a reusable key; it stays valid.
+	reusable := types.PreAuthKey{Reusable: true, Used: true}
+	a := authKeyFromView(reusable.View(), false, now, 0)
+	require.True(t, a.Used)
+	require.Equal(t, AuthKeyValid, a.State)
+
+	// A key a node refers to reads used without firstUsed or used.
+	var bare types.PreAuthKey
+	require.True(t, authKeyFromView(bare.View(), true, now, 0).Used)
+}
+
 func TestCreateAuthKey(t *testing.T) {
 	b, api, auth, alice, bob := authKeysAPI(t)
 
