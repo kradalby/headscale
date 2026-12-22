@@ -3985,8 +3985,18 @@ func (s *State) findExistingNodeForPAK(
 ) (types.NodeView, bool, error) {
 	snap := s.Snapshot()
 	all := snap.GetNodesByMachineKeyAllUsers(machineKey)
+	resolved, hasResolved := snap.GetNodeByNodeKey(nodeKey)
+	// A node key two nodes share speaks only for the node it resolves to; the
+	// other, woken under it, would answer for a client the map path serves as
+	// its sibling.
 	tagged, hasTagged := machineTaggedNode(
-		snap.GetTaggedNodesByMachineKey(machineKey),
+		slices.DeleteFunc(
+			snap.GetTaggedNodesByMachineKey(machineKey),
+			func(n types.NodeView) bool {
+				return n.NodeKey() == nodeKey &&
+					(!hasResolved || n.ID() != resolved.ID())
+			},
+		),
 		nodeKey,
 		oldNodeKey,
 	)
@@ -4028,9 +4038,9 @@ func (s *State) findExistingNodeForPAK(
 		// restarting, whatever key it sends (#3312), even beside a node of the
 		// key's user; pakReregister lets that key only wake it. A key two of
 		// the machine's nodes share is the node the map path resolves it to.
-		if n, ok := snap.GetNodeByNodeKey(nodeKey); ok &&
-			n.MachineKey() == machineKey && n.IsTagged() {
-			return n, true, nil
+		if hasResolved && resolved.MachineKey() == machineKey &&
+			resolved.IsTagged() {
+			return resolved, true, nil
 		}
 
 		node, ok := all[types.UserID(pak.User.ID)]
