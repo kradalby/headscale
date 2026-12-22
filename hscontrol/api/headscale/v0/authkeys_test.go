@@ -675,13 +675,23 @@ func TestListAuthKeys(t *testing.T) {
 			authKeyFromView(stored.View(), false, time.Now(), 0).State,
 		)
 
-		// CHANGELOG, v1 to v0: a revoked key reads revoked, expired or not.
+		// CHANGELOG, v1 to v0: a revoked key reads revoked, expired or not,
+		// used or not. These rows hold the serializer, not a round trip.
 		stored.Revoked = new(time.Now())
 
 		require.Equal(
 			t,
 			AuthKeyRevoked,
 			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+		)
+
+		stored.Used = false
+
+		require.Equal(
+			t,
+			AuthKeyRevoked,
+			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+			"revoked, expired and never used",
 		)
 	})
 
