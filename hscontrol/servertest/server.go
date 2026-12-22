@@ -90,6 +90,7 @@ type serverConfig struct {
 	filterChunks          bool
 	deviceApproval        bool
 	idp                   *MockIDP
+	oidcSet               []func(*types.OIDCConfig)
 }
 
 func defaultServerConfig() *serverConfig {
@@ -208,9 +209,10 @@ func WithLogTailEnabled() ServerOption {
 // WithOIDC turns the server's interactive registrations into the real
 // OIDC flow against idp: the register page redirects to the provider,
 // and the callback exchanges the code for the claims. The provider must
-// stay open for the server's lifetime.
-func WithOIDC(idp *MockIDP) ServerOption {
-	return func(c *serverConfig) { c.idp = idp }
+// stay open for the server's lifetime. set changes the oidc section
+// after the provider's own settings.
+func WithOIDC(idp *MockIDP, set ...func(*types.OIDCConfig)) ServerOption {
+	return func(c *serverConfig) { c.idp, c.oidcSet = idp, set }
 }
 
 // NewServer creates and starts a Headscale test server.
@@ -305,6 +307,10 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 			Scope:                    []string{"openid", "profile", "email"},
 			PKCE:                     types.PKCEConfig{Method: types.PKCEMethodS256},
 			RequireProviderAtStartup: true,
+		}
+
+		for _, set := range sc.oidcSet {
+			set(&cfg.OIDC)
 		}
 	}
 

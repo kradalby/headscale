@@ -21,19 +21,21 @@ import (
 // run against: a discovery document, one RSA signing key on a JWKS
 // endpoint, an authorization endpoint that issues codes, and a token
 // endpoint that answers them with an ID token carrying the claims set
-// by the test.
+// by the test, and a userinfo endpoint answering the claims set for it.
 //
 // What it deliberately does not implement, so a test cannot come to
-// rely on it: signature rotation, expiry or revocation, the userinfo
-// endpoint (headscale reads the claims from the ID token), the
-// end-session flow, and any validation of the redirect URI, the scopes
-// or PKCE — headscale sends them, the mock takes them.
+// rely on it: signature rotation, expiry or revocation, the end-session
+// flow, any check of the access token userinfo is asked with, and any
+// validation of the redirect URI, the scopes or PKCE — headscale sends
+// them, the mock takes them.
 type MockIDP struct {
 	URL string
 
 	mu     sync.Mutex
 	key    *rsa.PrivateKey
 	claims map[string]any
+	// userinfo is what the userinfo endpoint answers; nil answers 404.
+	userinfo map[string]any
 	// nonces are the nonces the authorization requests carried, by the
 	// code they were issued with, so the ID token can carry them back.
 	nonces map[string]string
@@ -65,6 +67,7 @@ func NewMockIDP() *MockIDP {
 	mux.HandleFunc("/authorize", idp.authorize)
 	mux.HandleFunc("/token", idp.token)
 	mux.HandleFunc("/jwks.json", idp.jwks)
+	mux.HandleFunc("/userinfo", idp.userInfo)
 
 	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -84,12 +87,35 @@ func (idp *MockIDP) Close() {
 	_ = idp.server.Close()
 }
 
-// SetClaims sets the claims the next ID token carries.
+// SetClaims sets the claims the next ID token carries. An "exp" claim
+// is kept; without one the token expires in an hour.
 func (idp *MockIDP) SetClaims(claims map[string]any) {
 	idp.mu.Lock()
 	defer idp.mu.Unlock()
 
 	idp.claims = claims
+}
+
+// SetUserInfo sets what the userinfo endpoint answers; nil answers 404.
+func (idp *MockIDP) SetUserInfo(claims map[string]any) {
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+
+	idp.userinfo = claims
+}
+
+func (idp *MockIDP) userInfo(w http.ResponseWriter, r *http.Request) {
+	idp.mu.Lock()
+	claims := maps.Clone(idp.userinfo)
+	idp.mu.Unlock()
+
+	if claims == nil {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	writeJSON(w, claims)
 }
 
 func (idp *MockIDP) discovery(w http.ResponseWriter, _ *http.Request) {
@@ -98,6 +124,7 @@ func (idp *MockIDP) discovery(w http.ResponseWriter, _ *http.Request) {
 		"authorization_endpoint":                idp.URL + "/authorize",
 		"token_endpoint":                        idp.URL + "/token",
 		"jwks_uri":                              idp.URL + "/jwks.json",
+		"userinfo_endpoint":                     idp.URL + "/userinfo",
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
@@ -163,7 +190,9 @@ func (idp *MockIDP) token(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	claims["iat"] = now.Unix()
-	claims["exp"] = now.Add(time.Hour).Unix()
+	if _, ok := claims["exp"]; !ok {
+		claims["exp"] = now.Add(time.Hour).Unix()
+	}
 	claims["iss"] = idp.URL
 	claims["aud"] = "headscale"
 
