@@ -171,6 +171,11 @@ type fdNode struct {
 	// same device's keys, polling beside tc until the step or the case
 	// ends them.
 	extras []*TestClient
+	// host is the hostname its client reports, fixed at its join: a
+	// hostname changed outside a login is an open decision (PBT.md).
+	// name is its MagicDNS label: the hostname's, numbered past the names
+	// other nodes hold (CHANGELOG #3202), or the one an admin gave it.
+	host, name string
 }
 
 // fdArm is what last re-armed a node's collector timer, as far as the
@@ -184,6 +189,18 @@ type fdArm struct {
 	regs    int
 	live    bool
 }
+
+// fdKey is an auth key the case made: by an OAuth token, its user (none
+// for a tagged key), whether a node joined with it, and whether it was
+// deleted, with its user or by an admin.
+type fdKey struct {
+	token, reusable, used, gone bool
+	user                        uint
+}
+
+// valid reports whether k still lets a node join (v0 AuthKeyState
+// valid): not deleted or revoked, and not a single-use key spent.
+func (k *fdKey) valid() bool { return !k.gone && (k.reusable || !k.used) }
 
 // fdKeys is a node's tunnel keys as its client last registered with.
 type fdKeys struct {
@@ -295,8 +312,8 @@ type frontDoor struct {
 	// the oidc step, consumed by the first interactive login after it.
 	oidcClaims map[string]any
 	// verifiedOnly is oidc.require_verified_email, and tokenExpiry
-	// oidc.use_expiry_from_token; oidcExpiry is the node expiry the last
-	// callback login's ID token gave, until the model takes it.
+	// oidc.use_expiry_from_token; oidcExpiry is the expiry of the last
+	// callback login's ID token, until the node is held to it.
 	verifiedOnly, tokenExpiry bool
 	oidcExpiry                time.Time
 	// unheld are the subnet routes a burst or a race left with no router
@@ -311,6 +328,11 @@ type frontDoor struct {
 	keys map[types.NodeID]fdKeys
 	// firstUsed is each key's first use as first read, by its secret.
 	firstUsed map[string]time.Time
+	// authKeys is every auth key the case made, by its ID; keyToken is
+	// the bearer of an OAuth client that makes keys, minted at its
+	// first key.
+	authKeys map[string]*fdKey
+	keyToken string
 
 	// stacks is reused by every quiet wait.
 	stacks []byte
@@ -438,6 +460,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		unheld:    map[netip.Prefix]bool{},
 		keys:      map[types.NodeID]fdKeys{},
 		firstUsed: map[string]time.Time{},
+		authKeys:  map[string]*fdKey{},
 		stacks:    make([]byte, 1<<20),
 	}
 
@@ -733,11 +756,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 
 	if fd.magicDNS {
 		fd.certs, fd.published = &dnstest.Provider{}, map[types.NodeID]map[string]bool{}
-		srvOpts = append(
-			srvOpts,
-			WithMagicDNS("frontdoor.example"),
-			WithCertificates(fd.certs),
-		)
+		srvOpts = append(srvOpts, WithMagicDNS(fdBaseDomain), WithCertificates(fd.certs))
 	}
 
 	if fd.approval {
@@ -1049,6 +1068,14 @@ func (fd *frontDoor) deleteUser(at, kind string, e policymodel.DeleteUser) {
 	fd.made(kind, "API")
 	fd.apply(e)
 
+	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool { return id == e.ID })
+
+	for _, k := range fd.authKeys {
+		if k.user == e.ID {
+			k.gone = true
+		}
+	}
+
 	// The user's own pre-auth keys went with it: a node it tagged away
 	// can no longer present one. Tagged keys it made stay, their tags'.
 	var keys struct {
@@ -1350,6 +1377,10 @@ func (fd *frontDoor) hostinfo(n policymodel.Node, routes bool) *tailcfg.Hostinfo
 	hi := fd.w.Topology.BuildNode(n).Hostinfo.Clone()
 	hi.BackendLogID = fmt.Sprintf("frontdoor-%d", n.ID)
 
+	if nd := fd.nodes[n.ID]; nd != nil && nd.host != "" {
+		hi.Hostname = nd.host
+	}
+
 	if !routes {
 		hi.RoutableIPs = nil
 	}
@@ -1560,7 +1591,7 @@ func (fd *frontDoor) oidcStep(at string) {
 		// claims, carrying the same identity, are what makes the
 		// server's. No node: no claim, and no claims left set for a
 		// later login to pick up.
-		n, ok := fd.pickOIDCNode()
+		n, ok := fd.pickOIDCNode(u)
 		if !ok {
 			fd.oidcClaims = nil
 
@@ -1581,7 +1612,7 @@ func (fd *frontDoor) oidcStep(at string) {
 
 		node, _ := fd.w.Topology.Node(n)
 		fd.apply(policymodel.SetOnline{ID: n, Online: fd.login(at, n, u, node)})
-		fd.takeTokenExpiry(n)
+		fd.takeTokenExpiry(at, n)
 		// The changed e-mail can bring the owner under an auto-approver.
 		fd.autoApprove(n)
 
@@ -1592,9 +1623,9 @@ func (fd *frontDoor) oidcStep(at string) {
 
 	u, _ = fd.w.Topology.User(fd.oidcUsers[sub])
 
-	// A node to claim before anything else: no node, no model edits, and
-	// no claims left set for a later login to pick up.
-	node, ok := fd.pickOIDCNode()
+	// A node u can claim before anything else: no node, no model edits,
+	// and no claims left set for a later login to pick up.
+	node, ok := fd.pickOIDCNode(u)
 	if !ok {
 		fd.oidcClaims = nil
 
@@ -1630,14 +1661,14 @@ func (fd *frontDoor) oidcStep(at string) {
 
 // oidcLogin sets what the next callback login carries for sub, who
 // logs in as name with e-mail, and returns the e-mail the user must then
-// hold. The profile comes from the ID token or the provider's userinfo
+// hold. The address comes from the ID token or the provider's userinfo
 // answer, which a login reads besides (docs/ref/oidc.md, "Supported OIDC
-// claims"), each address verified or not; userinfo answering for another
-// subject must not be used (OIDC Core 5.3.2), and a verification flag
-// speaks for its own address only (OIDC Core 5.1, `email_verified`). With
-// require_verified_email an address unverified is not kept (docs/ref/oidc.md,
-// "Control email verification"). The token's expiry is drawn, the node's
-// with use_expiry_from_token.
+// claims"), verified or not; userinfo answering for another subject must
+// not be used (OIDC Core 5.3.2). Which source wins when both carry an
+// address is open (PBT.md), so one carries it. With require_verified_email
+// an address unverified is not kept (docs/ref/oidc.md, "Control email
+// verification"). The token's expiry is drawn, the node's with
+// use_expiry_from_token.
 func (fd *frontDoor) oidcLogin(sub, name, email string) string {
 	verified := rapid.Bool().Draw(fd.t, "oidc-email-verified")
 	token := map[string]any{
@@ -1654,9 +1685,7 @@ func (fd *frontDoor) oidcLogin(sub, name, email string) string {
 
 	switch uniform(fd.t, 4, "oidc-userinfo") {
 	case 1:
-		// The profile from userinfo; the token may carry another
-		// address, verified or not. Userinfo with no address leaves
-		// the token's.
+		// The address from userinfo alone.
 		info = map[string]any{
 			"sub":                sub,
 			"preferred_username": name,
@@ -1664,14 +1693,10 @@ func (fd *frontDoor) oidcLogin(sub, name, email string) string {
 			"email_verified":     verified,
 		}
 
-		if email != "" {
-			token["email"] = fd.drawEmail("oidc-token-email")
-			token["email_verified"] = rapid.Bool().Draw(fd.t, "oidc-token-email-verified")
-			verified = verified ||
-				token["email"] == email && token["email_verified"] == true
-		}
+		delete(token, "email")
+		delete(token, "email_verified")
 
-		fd.run.tally.steps[stepNames[stepOIDC]+": the profile from userinfo"]++
+		fd.run.tally.steps[stepNames[stepOIDC]+": the address from userinfo"]++
 	case 2:
 		info = map[string]any{
 			"sub": sub + "x", "preferred_username": fd.drawName("oidc-other-name"),
@@ -1679,6 +1704,7 @@ func (fd *frontDoor) oidcLogin(sub, name, email string) string {
 		}
 		fd.run.tally.steps[stepNames[stepOIDC]+": userinfo of another subject"]++
 	case 3:
+		// Userinfo with no address: the token's.
 		info = map[string]any{"sub": sub}
 	}
 
@@ -1692,26 +1718,54 @@ func (fd *frontDoor) oidcLogin(sub, name, email string) string {
 	return email
 }
 
-// takeTokenExpiry gives id the expiry the callback login's ID token set
-// (use_expiry_from_token); no such login, none.
-func (fd *frontDoor) takeTokenExpiry(id types.NodeID) {
-	at := fd.oidcExpiry
+// takeTokenExpiry holds id, after a callback login, to the expiry of the
+// login's ID token with use_expiry_from_token, and to none without: the
+// case sets no node.expiry (`oidc.use_expiry_from_token`: "instead of
+// node.expiry"; `node.expiry`: zero disables the default). The model
+// takes the token's. No such login, nothing.
+func (fd *frontDoor) takeTokenExpiry(at string, id types.NodeID) {
+	exp := fd.oidcExpiry
 	fd.oidcExpiry = time.Time{}
 
-	if !at.IsZero() {
+	if exp.IsZero() {
+		return
+	}
+
+	got := fd.expiryOf(at, id)
+
+	switch {
+	case fd.tokenExpiry && (got == nil || !got.Equal(exp)):
+		fd.t.Fatalf(
+			"%s: n%d logged in with an ID token expiring at %v, and expires at %v",
+			at,
+			id,
+			exp,
+			got,
+		)
+	case !fd.tokenExpiry && got != nil:
+		fd.t.Fatalf(
+			"%s: n%d logged in, its token's expiry unused and no default, and expires at %v",
+			at,
+			id,
+			*got,
+		)
+	case fd.tokenExpiry:
 		fd.run.tally.steps[stepNames[stepOIDC]+": the node expires with the token"]++
-		fd.apply(policymodel.SetDeadline{ID: id, At: at})
+		fd.apply(policymodel.SetDeadline{ID: id, At: exp})
+	default:
+		fd.run.tally.steps[stepNames[stepOIDC]+": the token's expiry unused"]++
 	}
 }
 
-// pickOIDCNode is a node the next claims login can claim: tagged, live,
-// and claimable by any user, which a claims user is. It reports the
-// node's ID.
-func (fd *frontDoor) pickOIDCNode() (types.NodeID, bool) {
+// pickOIDCNode is a node u's claims login can claim: tagged, live, and
+// claimable by any user, and u holds no node of its device ([claims]).
+// It reports the node's ID.
+func (fd *frontDoor) pickOIDCNode(u policymodel.User) (types.NodeID, bool) {
 	n, ok := fd.pick("oidc-claimed", func(n policymodel.Node, nd *fdNode) bool {
 		return n.Tagged() && !n.Offline && !n.Expired && !nd.loggedOut &&
 			nd.tc.Polling() &&
-			nd.Method != util.RegisterMethodAuthKey
+			nd.Method != util.RegisterMethodAuthKey &&
+			fd.claims(n, u)
 	})
 	if !ok {
 		fd.run.tally.steps[stepNames[stepOIDC]+" (no node)"]++
@@ -1736,7 +1790,7 @@ func (fd *frontDoor) loginApprover(as policymodel.User) func(authID string) erro
 
 	fd.idp.SetClaims(claims)
 
-	if exp, ok := claims["exp"].(int64); ok && fd.tokenExpiry {
+	if exp, ok := claims["exp"].(int64); ok {
 		fd.oidcExpiry = time.Unix(exp, 0)
 	}
 
@@ -1851,11 +1905,12 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	admitted := policymodel.Without(n.Approved, n.AutoApproved)
 	full := kind != joinLoginTagged && len(admitted) == 0
 
-	nd := &fdNode{Ephemeral: kind == joinEphemeral}
+	hi := fd.hostinfo(n, full)
+	nd := &fdNode{Ephemeral: kind == joinEphemeral, host: hi.Hostname}
 
 	opts := []ClientOption{
 		WithHostinfo(
-			fd.hostinfo(n, full),
+			hi,
 		),
 		WithUnknownClient(),
 		WithUser(&types.User{}),
@@ -1918,6 +1973,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		}
 
 		nd.Key, nd.keyID, nd.keyEphemeral, nd.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, nd.Ephemeral, time.Now()
+		fd.minted(nd)
 		opts = append(opts, WithAuthKey(fd.pasted(nd.Key)))
 	}
 
@@ -1986,6 +2042,7 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	want := n
 	want.ID, want.V4, want.V6 = nv.ID(), v4, v6
 	fd.nodes[want.ID] = nd
+	nd.name = fd.uniqueName(want.ID, nd.host)
 	fd.keyFirstUsed(at, want.ID)
 
 	reg := want
@@ -2086,9 +2143,9 @@ func (fd *frontDoor) makeKeyV0(at string, body map[string]any) (string, string) 
 		v0["expiry"] = time.Now().Add(-ago)
 
 		err := fd.api(http.MethodPost, "/api/headscale/v0/auth-keys", v0, nil)
-		if !refused(err) || !strings.Contains(err.Error(), "expiry_in_past") {
+		if !isProblem(err, http.StatusUnprocessableEntity, "expiry_in_past") {
 			fd.t.Fatalf(
-				"%s: a v0 key expiring %s ago is not refused as expiry_in_past: %v",
+				"%s: a v0 key expiring %s ago is not refused 422 expiry_in_past: %v",
 				at,
 				ago,
 				err,
@@ -2351,6 +2408,9 @@ func (fd *frontDoor) untag(at string, e policymodel.Retag) {
 	if n, _ := fd.w.Topology.Node(e.ID); !fd.claims(n, u) {
 		fd.made("Login", "left out (a login it cannot claim)")
 
+		// No callback: no claims or token expiry left for a later login.
+		fd.oidcClaims, fd.oidcExpiry = nil, time.Time{}
+
 		return
 	}
 
@@ -2359,7 +2419,7 @@ func (fd *frontDoor) untag(at string, e policymodel.Retag) {
 	fd.made("Login", "interactive login")
 	fd.apply(e)
 	fd.apply(policymodel.SetOnline{ID: e.ID, Online: polls})
-	fd.takeTokenExpiry(e.ID)
+	fd.takeTokenExpiry(at, e.ID)
 }
 
 // autoApprove has the model run auto-approval on id, as the server does
@@ -3652,14 +3712,7 @@ func (fd *frontDoor) rename(at string) {
 	fd.run.tally.steps[stepNames[stepRename]]++
 
 	name := fdNames[rapid.IntRange(0, len(fdNames)-1).Draw(fd.t, "name")]
-
-	holder := types.NodeID(0)
-
-	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
-		if nv.GivenName() == name {
-			holder = nv.ID()
-		}
-	}
+	holder := fd.nameHolder(name)
 
 	err := fd.api(
 		http.MethodPost,
@@ -3679,8 +3732,40 @@ func (fd *frontDoor) rename(at string) {
 		)
 	case holder != 0 && holder != n.ID && err == nil:
 		fd.t.Fatalf("%s: n%d is renamed %q, which n%d holds", at, n.ID, name, holder)
+	case err == nil:
+		fd.nodes[n.ID].name = name
 	}
 }
+
+// nameHolder is the node whose MagicDNS label is name, or zero.
+func (fd *frontDoor) nameHolder(name string) types.NodeID {
+	for _, o := range fd.w.Topology.Nodes {
+		if nd := fd.nodes[o.ID]; nd != nil && nd.name == name {
+			return o.ID
+		}
+	}
+
+	return 0
+}
+
+// uniqueName is the label id gets from hostname: the hostname, else the
+// first of hostname-1, hostname-2, … no other node holds (CHANGELOG
+// #3202, as Tailscale SaaS). The front door's hostnames are labels
+// already.
+func (fd *frontDoor) uniqueName(id types.NodeID, hostname string) string {
+	name := hostname
+
+	for i := 1; ; i++ {
+		if h := fd.nameHolder(name); h == 0 || h == id {
+			return name
+		}
+
+		name = fmt.Sprintf("%s-%d", hostname, i)
+	}
+}
+
+// fdBaseDomain is the domain MagicDNS names live under.
+const fdBaseDomain = "frontdoor.example"
 
 // fdNames are names an admin gives nodes; two nodes may be given one.
 var fdNames = []string{"web", "db", "n1"}
@@ -3705,9 +3790,10 @@ var fdEndpoints = [][]tailcfg.Endpoint{
 // logout logs a client out, as `tailscale logout` does: its node expires,
 // an ephemeral one is deleted, and its session ends.
 func (fd *frontDoor) logout(at string) {
-	n, ok := fd.pick("logs-out", func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Expired && !nd.loggedOut
-	})
+	n, ok := fd.pick(
+		"logs-out",
+		func(_ policymodel.Node, nd *fdNode) bool { return !nd.loggedOut },
+	)
 	if !ok {
 		fd.run.tally.steps[stepNames[stepLogout]+" (no node)"]++
 
@@ -3717,10 +3803,17 @@ func (fd *frontDoor) logout(at string) {
 	fd.run.tally.steps[stepNames[stepLogout]]++
 
 	nd := fd.nodes[n.ID]
-	start, due := time.Now(), fd.expired(n)
+	due := fd.expired(n)
+
+	var before *time.Time
+	if due {
+		before = fd.expiryOf(at, n.ID)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
+
+	start := time.Now()
 
 	err := nd.tc.LogoutAndDisconnect(ctx)
 	if err != nil {
@@ -3736,35 +3829,54 @@ func (fd *frontDoor) logout(at string) {
 
 	nd.loggedOut = true
 
-	// The client sends the sentinel 1970 as its logout's expiry; the server
-	// stores a time of the logout, as SaaS does (capture expiry,
-	// D5-logout-tagged: a day before it), which peers then show. A key
-	// already due keeps its expiry.
-	var v struct {
-		Expiry *time.Time `json:"expiry"`
-	}
+	// The client sends the sentinel 1970 as its logout's expiry; headscale
+	// stores the logout's time instead (hscontrol/auth.go), which peers
+	// then show. SaaS backdates a tagged node's by about a day (capture
+	// expiry, D5-logout-tagged), an open decision (PBT.md). A key already
+	// expired or due keeps its expiry (capture expiry, D3, D4). v0
+	// answers times to the microsecond, truncated.
+	got := fd.expiryOf(at, n.ID)
+	lo, hi := start.UTC().
+		Truncate(time.Microsecond),
+		time.Now().
+			UTC().
+			Truncate(time.Microsecond)
 
-	fd.mustAPI(
-		at,
-		http.MethodGet,
-		fmt.Sprintf("/api/headscale/v0/nodes/%d", n.ID),
-		nil,
-		&v,
-	)
-
-	if !due &&
-		(v.Expiry == nil || v.Expiry.Before(start.Add(-24*time.Hour)) || v.Expiry.After(time.Now())) {
+	switch {
+	case due && (got == nil || before == nil || !got.Equal(*before)):
 		fd.t.Fatalf(
-			"%s: n%d logged out at %v, and its expiry is %v",
+			"%s: n%d, its key expired at %v, logged out, and its expiry is %v",
 			at,
 			n.ID,
-			start,
-			v.Expiry,
+			before,
+			got,
+		)
+	case due:
+		fd.made("Logout", "an expired key's expiry kept")
+	case got == nil || got.Before(lo) || got.After(hi):
+		fd.t.Fatalf(
+			"%s: n%d logged out between %v and %v, and its expiry is %v",
+			at,
+			n.ID,
+			lo,
+			hi,
+			got,
 		)
 	}
 
 	fd.apply(policymodel.SetExpired{ID: n.ID, Expired: true})
 	fd.apply(policymodel.SetOnline{ID: n.ID, Online: false})
+}
+
+// expiryOf is id's key expiry as v0 reads it.
+func (fd *frontDoor) expiryOf(at string, id types.NodeID) *time.Time {
+	var v struct {
+		Expiry *time.Time `json:"expiry"`
+	}
+
+	fd.mustAPI(at, http.MethodGet, fmt.Sprintf("/api/headscale/v0/nodes/%d", id), nil, &v)
+
+	return v.Expiry
 }
 
 // relogin renews a node whose client logged out or whose key expired: it
@@ -3942,14 +4054,15 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 		return
 	}
 
+	fd.authKeys[nd.keyID].used = true
+
 	var k struct {
 		FirstUsed *time.Time `json:"firstUsed"`
 		State     string     `json:"state"`
 		Owner     struct {
-			User *struct {
-				ID string `json:"id"`
-			} `json:"user"`
-			Tags []string `json:"tags"`
+			// User is raw: a tagged key's is present and null.
+			User json.RawMessage `json:"user"`
+			Tags []string        `json:"tags"`
 		} `json:"owner"`
 	}
 
@@ -3975,24 +4088,32 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 
 	// v0 AuthKey.owner: "The user, or the tags, that a node joining with
 	// the key gets; for a tagged key user is null."
+	var user struct {
+		ID string `json:"id"`
+	}
+
+	userErr := json.Unmarshal(k.Owner.User, &user)
+
 	switch {
-	case nd.Tagged && (k.Owner.User != nil || !slices.Equal(slices.Sorted(slices.Values(k.Owner.Tags)), slices.Sorted(slices.Values(tagNames(nd.keyTags))))):
+	case nd.Tagged && (string(k.Owner.User) != "null" || !slices.Equal(slices.Sorted(slices.Values(k.Owner.Tags)), slices.Sorted(slices.Values(tagNames(nd.keyTags))))):
 		fd.t.Fatalf(
-			"%s: n%d's tagged key %s (tags %v) reports owner %s",
+			"%s: n%d's tagged key %s (tags %v) reports owner user %q, tags %v",
 			at,
 			id,
 			nd.keyID,
 			tagNames(nd.keyTags),
-			policymodel.JSON(k.Owner),
+			string(k.Owner.User),
+			k.Owner.Tags,
 		)
-	case !nd.Tagged && (k.Owner.User == nil || k.Owner.User.ID != strconv.FormatUint(uint64(nd.KeyUser), 10) || len(k.Owner.Tags) > 0):
+	case !nd.Tagged && (userErr != nil || user.ID != strconv.FormatUint(uint64(nd.KeyUser), 10) || len(k.Owner.Tags) > 0):
 		fd.t.Fatalf(
-			"%s: n%d's key %s of u%d reports owner %s",
+			"%s: n%d's key %s of u%d reports owner user %q, tags %v",
 			at,
 			id,
 			nd.keyID,
 			nd.KeyUser,
-			policymodel.JSON(k.Owner),
+			string(k.Owner.User),
+			k.Owner.Tags,
 		)
 	}
 
@@ -4041,39 +4162,146 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 	}
 }
 
-// v2Keys lists auth keys with the case's OAuth token, which sees only the
-// keys a token made (SaaS capture key-list, L-untagged): the case makes
-// its keys with its API key, so none.
-func (fd *frontDoor) v2Keys(at string) {
-	var out struct {
-		Keys []struct {
-			ID      string `json:"id"`
-			KeyType string `json:"keyType"`
-		} `json:"keys"`
+// minted records nd's key, just made with the case's API key.
+func (fd *frontDoor) minted(nd *fdNode) {
+	k := &fdKey{reusable: nd.reusable}
+	if !nd.Tagged {
+		k.user = nd.KeyUser
 	}
 
-	err := fd.api2(
-		"keys read",
-		http.MethodGet,
+	fd.authKeys[nd.keyID] = k
+}
+
+// v2Keys lists auth keys with the case's OAuth token, which sees the
+// valid keys tokens made, and with all=true every valid key (SaaS capture
+// key-list, L-untagged). The case makes its keys with its API key; a
+// token of another client makes one now and then.
+func (fd *frontDoor) v2Keys(at string) {
+	if t, ok := fd.definedTag(); ok &&
+		rapid.IntRange(0, 2).Draw(fd.t, "v2-key-by-token") == 0 {
+		fd.tokenKey(at, t)
+	}
+
+	for _, all := range []bool{false, true} {
+		path := "/api/v2/tailnet/-/keys"
+		if all {
+			path += "?all=true"
+		}
+
+		var raw json.RawMessage
+
+		err := fd.api2("keys read", http.MethodGet, path, nil, "", false, &raw)
+		if err != nil {
+			fd.t.Fatalf("%s: the OAuth token lists keys: %v", at, err)
+		}
+
+		// The envelope holds keys alone; a token that reads no client
+		// lists auth keys alone.
+		var env map[string]json.RawMessage
+
+		var keys []struct {
+			ID      string `json:"id"`
+			KeyType string `json:"keyType"`
+		}
+
+		err = json.Unmarshal(raw, &env)
+		if err == nil {
+			err = json.Unmarshal(env["keys"], &keys)
+		}
+
+		if err != nil || len(env) != 1 || keys == nil {
+			fd.t.Fatalf("%s: GET %s answers %s: %v", at, path, raw, err)
+		}
+
+		got := make([]string, 0, len(keys))
+
+		var want []string
+
+		for _, k := range keys {
+			if k.KeyType != "auth" {
+				fd.t.Fatalf("%s: GET %s lists %s of type %q", at, path, k.ID, k.KeyType)
+			}
+
+			got = append(got, k.ID)
+		}
+
+		for id, k := range fd.authKeys {
+			if k.valid() && (all || k.token) {
+				want = append(want, id)
+			}
+		}
+
+		slices.Sort(got)
+		slices.Sort(want)
+
+		if !slices.Equal(got, want) {
+			fd.t.Fatalf(
+				"%s: GET %s with the OAuth token lists %v, want %v",
+				at,
+				path,
+				got,
+				want,
+			)
+		}
+	}
+}
+
+// definedTag draws a tag the policy defines.
+func (fd *frontDoor) definedTag() (int, bool) {
+	var defined []int
+
+	for t := range policymodel.Tags {
+		if fd.w.Policy.DefinesTag(t) {
+			defined = append(defined, t)
+		}
+	}
+
+	if len(defined) == 0 {
+		return 0, false
+	}
+
+	return defined[uniform(fd.t, len(defined), "token-key-tag")], true
+}
+
+// tokenKey makes a key tagged t with the token of an OAuth client that
+// may make keys and holds the policy's tags.
+func (fd *frontDoor) tokenKey(at string, t int) {
+	if fd.keyToken == "" {
+		fd.keyToken = fd.oauthToken([]string{"auth_keys"}, tagNames([]int{0, 1, 2}))
+	}
+
+	reusable := rapid.Bool().Draw(fd.t, "token-key-reusable")
+	body := map[string]any{
+		"capabilities": map[string]any{"devices": map[string]any{"create": map[string]any{
+			"reusable": reusable, "ephemeral": false, "tags": tagNames([]int{t}),
+		}}},
+	}
+
+	var out struct {
+		ID string `json:"id"`
+	}
+
+	err := fd.apiBearer(
+		fd.keyToken,
+		"key made by a token",
+		http.MethodPost,
 		"/api/v2/tailnet/-/keys",
-		nil,
+		body,
 		"",
 		false,
 		&out,
 	)
-	if err != nil {
-		fd.t.Fatalf("%s: the OAuth token lists keys: %v", at, err)
+	if err != nil || out.ID == "" {
+		fd.t.Fatalf(
+			"%s: a token makes a key tagged %s: %v (id %q)",
+			at,
+			policymodel.Tags[t],
+			err,
+			out.ID,
+		)
 	}
 
-	for _, k := range out.Keys {
-		if k.KeyType == "auth" {
-			fd.t.Fatalf(
-				"%s: the OAuth token lists auth key %s, which an API key made",
-				at,
-				k.ID,
-			)
-		}
-	}
+	fd.authKeys[out.ID] = &fdKey{token: true, reusable: reusable}
 }
 
 // keySpeaksFor reports whether n's key still speaks for n, as production
@@ -4394,6 +4622,7 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 
 	nd := fd.nodes[m.ID]
 	nd.Key, nd.keyID, nd.reusable, nd.KeyUser, nd.Tagged, nd.keyTags = out.PreAuthKey.Key, out.PreAuthKey.ID, true, m.User, false, nil
+	fd.minted(nd)
 	nd.keyEphemeral, nd.keyMinted = false, time.Now()
 
 	n, _ := fd.w.Topology.Node(m.ID)
@@ -4946,10 +5175,12 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
 
 	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
+	fd.authKeys[id].gone = true
 
 	var k struct {
 		Revoked *time.Time `json:"revoked"`
-		Removal *time.Time `json:"removal"`
+		// Removal is raw: present and null differ from absent.
+		Removal json.RawMessage `json:"removal"`
 	}
 
 	err := fd.api(http.MethodGet, "/api/headscale/v0/auth-keys/"+id, nil, &k)
@@ -4957,16 +5188,16 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	switch {
 	case nd.keyEphemeral && refers:
 		// v0 AuthKey.removal: null while a node still refers to the key.
-		if err != nil || k.Revoked == nil || k.Removal != nil {
+		if err != nil || k.Revoked == nil || string(k.Removal) != "null" {
 			fd.t.Fatalf(
-				"%s: n%d's ephemeral key %s is deleted while n%d refers to it: want it revoked and kept, got %v (revoked %v, removal %v)",
+				"%s: n%d's ephemeral key %s is deleted while n%d refers to it: want it revoked and kept, got %v (revoked %v, removal %q)",
 				at,
 				n.ID,
 				id,
 				n.ID,
 				err,
 				k.Revoked,
-				k.Removal,
+				string(k.Removal),
 			)
 		}
 
@@ -5636,6 +5867,7 @@ func (fd *frontDoor) profileStep(at string) {
 		&out,
 	)
 	nd.Key, nd.keyID, nd.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, time.Now()
+	fd.minted(nd)
 
 	guess := policymodel.Node{
 		ID: slices.MaxFunc(
@@ -5645,15 +5877,16 @@ func (fd *frontDoor) profileStep(at string) {
 		User: u.ID,
 	}
 
+	hi := fd.hostinfo(guess, false)
+	nd.host = hi.Hostname
+
 	tc, err := TryNewClient(
 		fd.tb,
 		fd.srv,
 		fmt.Sprintf("n%d", guess.ID),
-		WithMachineOf(
-			fd.nodes[n.ID].tc,
-		),
+		WithMachineOf(fd.nodes[n.ID].tc),
 		WithAuthKey(nd.Key),
-		WithHostinfo(fd.hostinfo(guess, false)),
+		WithHostinfo(hi),
 		WithUnknownClient(),
 		WithUser(&types.User{}),
 		WithoutNetmapHistory(),
@@ -5692,6 +5925,7 @@ func (fd *frontDoor) profileStep(at string) {
 	}
 
 	fd.nodes[reg.ID] = nd
+	nd.name = fd.uniqueName(reg.ID, nd.host)
 	fd.keyFirstUsed(at, reg.ID)
 	fd.apply(policymodel.Join{Node: reg})
 	fd.made("Join", "another profile of a device")
@@ -5907,9 +6141,13 @@ func refused(err error) bool {
 
 // notFound reports whether err is v0's answer for a resource that does
 // not exist: 404 with problem code not_found.
-func notFound(err error) bool {
+func notFound(err error) bool { return isProblem(err, http.StatusNotFound, "not_found") }
+
+// isProblem reports whether err is a v0 problem of status and code
+// (docs/ref/api/problems.md).
+func isProblem(err error, status int, code string) bool {
 	var r *fdRefusalError
-	if !errors.As(err, &r) || r.status != http.StatusNotFound {
+	if !errors.As(err, &r) || r.status != status {
 		return false
 	}
 
@@ -5917,7 +6155,7 @@ func notFound(err error) bool {
 		Code string `json:"code"`
 	}
 
-	return json.Unmarshal(r.msg, &p) == nil && p.Code == "not_found"
+	return json.Unmarshal(r.msg, &p) == nil && p.Code == code
 }
 
 // answer holds an API answer to its class: the front door injects no
@@ -6123,6 +6361,17 @@ func (fd *frontDoor) api2(
 	raw bool,
 	out any,
 ) error {
+	return fd.apiBearer(fd.v2Token(), kind, method, path, body, ctype, raw, out)
+}
+
+// apiBearer is [frontDoor.api2] with token.
+func (fd *frontDoor) apiBearer(
+	token, kind, method, path string,
+	body any,
+	ctype string,
+	raw bool,
+	out any,
+) error {
 	var r io.Reader
 
 	if raw {
@@ -6145,7 +6394,7 @@ func (fd *frontDoor) api2(
 		return err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+fd.v2Token())
+	req.Header.Set("Authorization", "Bearer "+token)
 
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
@@ -6188,12 +6437,19 @@ func (fd *frontDoor) api2(
 func (fd *frontDoor) v2Token() string {
 	fd.tb.Helper()
 
-	if fd.v2token != "" {
-		return fd.v2token
+	if fd.v2token == "" {
+		fd.v2token = fd.oauthToken(fdV2Scopes, tagNames(fd.v2tags))
 	}
 
-	secret, _, err := fd.srv.State().
-		CreateOAuthClient(fdV2Scopes, tagNames(fd.v2tags), "front door", nil)
+	return fd.v2token
+}
+
+// oauthToken mints an OAuth client of scopes and tags in process and
+// returns its token.
+func (fd *frontDoor) oauthToken(scopes, tags []string) string {
+	fd.tb.Helper()
+
+	secret, _, err := fd.srv.State().CreateOAuthClient(scopes, tags, "front door", nil)
 	if err != nil {
 		fd.t.Fatalf("minting the v2 OAuth client: %v", err)
 	}
@@ -6234,9 +6490,7 @@ func (fd *frontDoor) v2Token() string {
 		fd.t.Fatal("the v2 token is empty")
 	}
 
-	fd.v2token = tok.AccessToken
-
-	return fd.v2token
+	return tok.AccessToken
 }
 
 // mustAPI is api, failing the case on an error.

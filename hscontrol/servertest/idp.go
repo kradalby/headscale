@@ -19,15 +19,16 @@ import (
 
 // MockIDP is the smallest identity provider headscale's OIDC flow can
 // run against: a discovery document, one RSA signing key on a JWKS
-// endpoint, an authorization endpoint that issues codes, and a token
-// endpoint that answers them with an ID token carrying the claims set
-// by the test, and a userinfo endpoint answering the claims set for it.
+// endpoint, an authorization endpoint that issues codes, a token endpoint
+// answering them with an ID token of the claims the test set (expiring at
+// their "exp", else in an hour), and a userinfo endpoint answering the
+// claims set for it.
 //
 // What it deliberately does not implement, so a test cannot come to
-// rely on it: signature rotation, expiry or revocation, the end-session
-// flow, any check of the access token userinfo is asked with, and any
-// validation of the redirect URI, the scopes or PKCE — headscale sends
-// them, the mock takes them.
+// rely on it: signature rotation, refusing an expired code, token or
+// session, revocation, the end-session flow, any check of the access
+// token userinfo is asked with, and any validation of the redirect URI,
+// the scopes or PKCE — headscale sends them, the mock takes them.
 type MockIDP struct {
 	URL string
 
