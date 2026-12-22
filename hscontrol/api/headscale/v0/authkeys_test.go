@@ -656,6 +656,15 @@ func TestListAuthKeys(t *testing.T) {
 			AuthKeyUsed,
 			authKeyFromView(stored.View(), false, time.Now(), 0).State,
 		)
+
+		// CHANGELOG, v1 to v0: a revoked key reads revoked, expired or not.
+		stored.Revoked = new(time.Now())
+
+		require.Equal(
+			t,
+			AuthKeyRevoked,
+			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+		)
 	})
 
 	t.Run("no answer but the create has a secret", func(t *testing.T) {
