@@ -189,6 +189,17 @@ func (fd *frontDoor) sshPoll(
 		got = "refuse"
 	}
 
+	// The collector deletes a collectible source, never restores one: a
+	// source gone after the poll may have been gone during it, which no
+	// check rule then covers (`SSHCheckParams` finds no source).
+	if got == "refuse" && want != "refuse" && fd.collectible(src) {
+		if _, stored := fd.srv.State().GetNodeByID(src); !stored {
+			fd.run.tally.steps[stepNames[stepSSHCheck]+": "+what+" of a collected source"]++
+
+			return action
+		}
+	}
+
 	if got == "" || (want != "" && got != want) {
 		fd.t.Fatalf(
 			"%s: n%d's %s of n%d as %s answers %q, the approvals want %q (period %v, approvals %v): %+v",
@@ -303,7 +314,8 @@ func (fd *frontDoor) recheck(
 	// checking a tagged node, which any user's source may reach, moves to
 	// another owner two times in three; a source checking another node,
 	// whose expiry only its own side clears, expires and is renewed a
-	// quarter of the time; else the server restarts a fifth of the time.
+	// quarter of the time, unless the collector may have taken it, which
+	// leaves both writes out; else the server restarts a fifth of the time.
 	d, _ := fd.w.Topology.Node(dst)
 
 	switch {
@@ -311,7 +323,7 @@ func (fd *frontDoor) recheck(
 		between = sshWait
 	case fd.nodes[p.src.ID].Method != util.RegisterMethodAuthKey && d.Tagged() && uniform(fd.t, 3, "ssh-move") != 0:
 		between = sshMove
-	case p.src.ID != dst && uniform(fd.t, 4, "ssh-expire") == 0:
+	case p.src.ID != dst && !fd.collectible(p.src.ID) && uniform(fd.t, 4, "ssh-expire") == 0:
 		between = sshExpire
 	case uniform(fd.t, 5, "ssh-restart") == 0:
 		between = sshRestart
