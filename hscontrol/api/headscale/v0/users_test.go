@@ -22,6 +22,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"tailscale.com/types/views"
 )
 
 // usersAPI is v0 on a fresh server, with the header of an API key.
@@ -58,6 +59,22 @@ func decodeUser(t *testing.T, body []byte) User {
 	require.NoError(t, json.Unmarshal(body, &u), string(body))
 
 	return u
+}
+
+// TestUserProviderWithEmail: an OIDC user reads provider oidc whether or not
+// its provider sent an email.
+func TestUserProviderWithEmail(t *testing.T) {
+	t.Parallel()
+
+	u := types.User{
+		Email:              "dana@corp.com",
+		ProviderIdentifier: sql.NullString{String: "/dana", Valid: true},
+	}
+	require.Equal(
+		t,
+		"oidc",
+		userFromView(u.View(), views.Slice[types.NodeView]{}).Provider,
+	)
 }
 
 func TestListUsers(t *testing.T) {
