@@ -95,6 +95,7 @@ func Renderings(p Policy) *rapid.Generator[string] {
 				if v.object {
 					extra(fmt.Sprintf("name %d.%d", at, i))
 
+					//nolint:errchkjson // a string always marshals
 					key, _ := json.Marshal(v.keys[i])
 					b.Write(key)
 					b.WriteByte(':')

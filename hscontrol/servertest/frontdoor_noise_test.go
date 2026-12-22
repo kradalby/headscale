@@ -181,6 +181,8 @@ func (fd *frontDoor) certName(id types.NodeID) string {
 // to log in again first, of the tunnel's machine; anything else is refused
 // and reaches no provider. The name the client advertises in its netmap
 // is n's while n may have it.
+//
+//nolint:gocyclo // one branch per refusal the contract names
 func (fd *frontDoor) setDNS(at string, n policymodel.Node) {
 	eligible := func(n policymodel.Node) bool { return !n.Pending && !fd.expired(n) }
 

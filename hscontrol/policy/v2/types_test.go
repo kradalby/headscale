@@ -3869,6 +3869,7 @@ func TestNodeCanApproveRoute(t *testing.T) {
 				n := tt.node
 
 				compiled := nodes
+
 				if !approved {
 					n = tt.node.Clone()
 					n.Approved = false

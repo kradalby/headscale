@@ -190,10 +190,12 @@ func (idp *MockIDP) token(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
+
 	claims["iat"] = now.Unix()
 	if _, ok := claims["exp"]; !ok {
 		claims["exp"] = now.Add(time.Hour).Unix()
 	}
+
 	claims["iss"] = idp.URL
 	claims["aud"] = "headscale"
 

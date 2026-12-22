@@ -851,7 +851,10 @@ func TestRapidUsernameFollowsDocs(t *testing.T) {
 		rapid.SampledFrom([]rune("-._")),
 		rapid.Just('@'),
 	)
-	anyChar := rapid.OneOf(allowedChar, rapid.SampledFrom([]rune(" +/\\!#")))
+	anyChar := rapid.OneOf(
+		allowedChar,
+		rapid.SampledFrom([]rune(" +/\\!#")),
+	)
 
 	allowed := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) ||

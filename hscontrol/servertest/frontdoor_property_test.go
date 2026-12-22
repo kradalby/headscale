@@ -1891,6 +1891,8 @@ func (fd *frontDoor) joinKind(
 // announces, so that auto-approval then adds what the model counts as its
 // own; an admin's expiry; the first map session. It returns n as
 // registered.
+//
+//nolint:gocyclo // one branch per step of a join the model allows
 func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	users := fd.w.Topology.Users
 	logins := slices.DeleteFunc(
@@ -4273,7 +4275,9 @@ func (fd *frontDoor) tokenKey(at string, t int) {
 	reusable := rapid.Bool().Draw(fd.t, "token-key-reusable")
 	body := map[string]any{
 		"capabilities": map[string]any{"devices": map[string]any{"create": map[string]any{
-			"reusable": reusable, "ephemeral": false, "tags": tagNames([]int{t}),
+			"reusable":  reusable,
+			"ephemeral": false,
+			"tags":      tagNames([]int{t}),
 		}}},
 	}
 
