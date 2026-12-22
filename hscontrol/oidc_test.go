@@ -58,6 +58,20 @@ func TestDoOIDCAuthorization(t *testing.T) {
 			},
 		},
 		{
+			name:    "email domain matches in any case",
+			wantErr: false,
+			cfg: &types.OIDCConfig{
+				RequireVerifiedEmail: true,
+				AllowedDomains:       []string{"Test.com"},
+				AllowedEmails:        []string{},
+				AllowedGroups:        []string{},
+			},
+			claims: &types.OIDCClaims{
+				Email:         "user@TEST.COM",
+				EmailVerified: true,
+			},
+		},
+		{
 			name:    "verified email user",
 			wantErr: false,
 			cfg: &types.OIDCConfig{

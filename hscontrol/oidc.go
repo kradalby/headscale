@@ -614,8 +614,11 @@ func validateOIDCAllowedDomains(
 	claims *types.OIDCClaims,
 ) error {
 	if len(allowedDomains) > 0 {
+		// Domain names are case-insensitive (RFC 4343).
 		if _, domain, found := strings.CutLast(claims.Email, "@"); !found ||
-			!slices.Contains(allowedDomains, domain) {
+			!slices.ContainsFunc(allowedDomains, func(d string) bool {
+				return strings.EqualFold(d, domain)
+			}) {
 			return NewHTTPError(
 				http.StatusUnauthorized,
 				"unauthorised domain",
