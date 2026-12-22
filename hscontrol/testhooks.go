@@ -88,3 +88,10 @@ func (h *Headscale) StartPolicyWatchForTest(tb testing.TB) {
 
 	tb.Cleanup(stop)
 }
+
+// CloseChallengesForTest removes the pending ACME challenge records when tb
+// ends, as [Headscale.Serve] does when it returns.
+func (h *Headscale) CloseChallengesForTest(tb testing.TB) {
+	tb.Helper()
+	tb.Cleanup(func() { h.closeChallenges(context.Background()) })
+}

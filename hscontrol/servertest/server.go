@@ -406,6 +406,7 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 		}
 	})
 	app.CloseOIDCForTest(stb)
+	app.CloseChallengesForTest(stb)
 
 	// Set a minimal DERP map so MapResponse generation works.
 	app.GetState().SetDERPMap(&tailcfg.DERPMap{
