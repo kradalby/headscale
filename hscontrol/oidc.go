@@ -614,10 +614,9 @@ func validateOIDCAllowedDomains(
 	claims *types.OIDCClaims,
 ) error {
 	if len(allowedDomains) > 0 {
-		// Domain names are case-insensitive (RFC 4343).
 		if _, domain, found := strings.CutLast(claims.Email, "@"); !found ||
 			!slices.ContainsFunc(allowedDomains, func(d string) bool {
-				return strings.EqualFold(d, domain)
+				return domainEqual(d, domain)
 			}) {
 			return NewHTTPError(
 				http.StatusUnauthorized,
@@ -628,6 +627,31 @@ func validateOIDCAllowedDomains(
 	}
 
 	return nil
+}
+
+// domainEqual folds ASCII letters only, as DNS does (RFC 4343).
+// strings.EqualFold would also fold Unicode lookalikes such as
+// U+017F onto "s" and widen the allowlist.
+func domainEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range len(a) {
+		if asciiLower(a[i]) != asciiLower(b[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func asciiLower(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+
+	return c
 }
 
 // validateOIDCAllowedGroups checks if AllowedGroups is provided,
