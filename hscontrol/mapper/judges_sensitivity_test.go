@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state"
@@ -18,7 +19,8 @@ import (
 	"tailscale.com/types/persist"
 )
 
-// frontDoorOnly are the stored fields this level cannot say ([lifeUnsaid]);
+// frontDoorOnly are the stored fields this level cannot say, in full or at
+// the present time ([lifeUnsaid]);
 // the front door holds all of them to its own judge
 // ([servertest.TestRapidFrontDoorClientsFollowTheModel]).
 var frontDoorOnly = []string{
@@ -26,6 +28,7 @@ var frontDoorOnly = []string{
 	"GivenName",
 	"LastSeen",
 	"OfflineSince",
+	"SessionStart",
 	"Unhealthy",
 }
 
@@ -130,7 +133,7 @@ func TestJudgesSeeEveryField(t *testing.T) {
 		assert.Equal(
 			t,
 			frontDoorOnly,
-			statemodel.StoredBlind(p, n.ID),
+			statemodel.StoredBlind(p, n.ID, time.Now()),
 			"n%d stored: fields that change with no judge objecting",
 			n.ID,
 		)

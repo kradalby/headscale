@@ -292,7 +292,7 @@ func rowDiff(row, n *types.Node) string { return rowFields.Diff(row, n) }
 
 // StoredBlind are the fields of node id and of its user, as the State holds
 // them, that could change with [Stored] silent.
-func StoredBlind(l Level, id types.NodeID) []string {
+func StoredBlind(l Level, id types.NodeID, now time.Time) []string {
 	w := l.Model()
 	nv, _ := l.State().Snapshot().GetNode(id)
 	n, _ := w.Topology.Node(id)
@@ -308,7 +308,7 @@ func StoredBlind(l Level, id types.NodeID) []string {
 		want.ended = &e
 	}
 
-	return nodeFields.Blind(nv.AsStruct(), want)
+	return nodeFields.Blind(nv.AsStruct(), want, now)
 }
 
 // ElectionNodes is what the documented election reads of each node snap

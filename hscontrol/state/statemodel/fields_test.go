@@ -69,7 +69,7 @@ func TestUserJudgeSeesEveryField(t *testing.T) {
 
 	w := userWant{built: &built, now: time.Now()}
 	assert.Empty(t, userFields.Diff(u, w))
-	assert.Empty(t, userFields.Blind(u, w))
+	assert.Empty(t, userFields.Blind(u, w, w.now))
 }
 
 func runtimeOnly() []string {

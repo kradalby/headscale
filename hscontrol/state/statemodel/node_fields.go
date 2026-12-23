@@ -363,17 +363,21 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 				d := same("sessions", n.ActiveSessions, w.life.Sessions)
 
 				// The run of sessions it says began since the node joined, and
-				// not in the future.
-				since := n.SessionStart
+				// not in the future, nor after its client was last heard.
+				since, last := n.SessionStart, w.now
+				if w.life.Sessions == 0 && w.says("Contact") {
+					last = w.life.Contact.To
+				}
+
 				if n.ActiveSessions > 0 && since.IsZero() ||
 					!since.IsZero() &&
-						(since.Before(w.life.Created.From) || since.After(w.now)) {
+						(since.Before(w.life.Created.From) || since.After(last)) {
 					d = all(
 						d,
 						differs(
 							"sessions since",
 							since,
-							"a time since it joined up to "+w.now.String(),
+							"a time since it joined up to "+last.String(),
 						),
 					)
 				}

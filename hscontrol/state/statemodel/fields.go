@@ -140,22 +140,58 @@ func (f *Fields[H, W]) Diff(have H, want W) string {
 
 // Blind are the fields f says it judges, or holds empty, that can change
 // under have, which want accepts, with no rule objecting: a judge that does
-// not look.
-func (f *Fields[H, W]) Blind(have H, want W) []string {
+// not look. A time is changed to now too, unless that is zero: what a write or an
+// answer that takes its own clock for the time it should tell leaves.
+func (f *Fields[H, W]) Blind(have H, want W, now time.Time) []string {
 	var out []string
 
 	for _, n := range append(f.Judged(), f.Empty...) {
-		v := reflect.New(structOf[H]())
-		v.Elem().Set(reflect.Indirect(reflect.ValueOf(have)))
-		Perturb(v.Elem().FieldByName(n))
+		for _, change := range []func(reflect.Value, time.Time) bool{perturb, toNow} {
+			v := reflect.New(structOf[H]())
+			v.Elem().Set(reflect.Indirect(reflect.ValueOf(have)))
 
-		h, _ := reflect.TypeAssert[H](v)
-		if f.Diff(h, want) == "" {
-			out = append(out, n)
+			if !change(v.Elem().FieldByName(n), now) {
+				continue
+			}
+
+			h, _ := reflect.TypeAssert[H](v)
+			if f.Diff(h, want) == "" {
+				out = append(out, n)
+
+				break
+			}
 		}
 	}
 
 	return out
+}
+
+func perturb(v reflect.Value, _ time.Time) bool {
+	Perturb(v)
+
+	return true
+}
+
+// toNow sets a time v holds to now; false when it holds none.
+func toNow(v reflect.Value, now time.Time) bool {
+	if now.IsZero() {
+		return false
+	}
+
+	switch v.Interface().(type) {
+	case time.Time:
+		v.Set(reflect.ValueOf(now))
+	case *time.Time:
+		if v.IsNil() {
+			return false
+		}
+
+		v.Set(reflect.ValueOf(new(now)))
+	default:
+		return false
+	}
+
+	return true
 }
 
 // Perturb sets v to another value of its type, sharing nothing it changes

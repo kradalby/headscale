@@ -726,7 +726,9 @@ func (fd *frontDoor) judgeAPI(at string) {
 		if !fd.run.seen["node"] {
 			fd.sees(
 				"node",
-				append(apiNodeFields.Blind(a, want), statemodel.StoredBlind(fd, n.ID)...),
+				append(
+					apiNodeFields.Blind(a, want, time.Time{}),
+					statemodel.StoredBlind(fd, n.ID, time.Time{})...),
 			)
 		}
 
@@ -754,7 +756,7 @@ func (fd *frontDoor) judgeAPI(at string) {
 		}
 
 		if want.created != nil && !fd.run.seen["user"] {
-			fd.sees("user", apiUserFields.Blind(a, want))
+			fd.sees("user", apiUserFields.Blind(a, want, time.Time{}))
 		}
 
 		fd.userMade[u.ID] = a.Created
@@ -800,7 +802,7 @@ func (fd *frontDoor) judgeAPIKeys(
 		}
 
 		if !fd.run.seen["auth key"] {
-			fd.sees("auth key", apiKeyFields.Blind(&keys[i], want))
+			fd.sees("auth key", apiKeyFields.Blind(&keys[i], want, time.Time{}))
 		}
 	}
 

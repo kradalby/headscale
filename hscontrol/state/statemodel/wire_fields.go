@@ -690,13 +690,16 @@ func ServedBlind(l Level, cfg *types.Config, e *tailcfg.Node, self bool) []strin
 	return entryFields.Blind(
 		e,
 		entryWant{l: l, cfg: cfg, dns: snap.DNS(), nv: nv, self: self},
+		time.Now(),
 	)
 }
 
 // FirstMapBlind are the fields of m and of its DNS configuration that could
 // change with [FirstMap] silent.
 func FirstMapBlind(m *tailcfg.MapResponse, w MapWant) []string {
-	return append(mapFields.Blind(m, w), dnsFields.Blind(m.DNSConfig, w)...)
+	return append(
+		mapFields.Blind(m, w, time.Time{}),
+		dnsFields.Blind(m.DNSConfig, w, time.Time{})...)
 }
 
 func nonEmpty(s []string) []string {
