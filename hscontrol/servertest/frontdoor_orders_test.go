@@ -68,6 +68,20 @@ func (o *op) ends() { o.at.To, o.answered = time.Now(), o.turn.Add(1) }
 // that o did.
 func (o *op) before(p *op) bool { return o.answered < p.sent }
 
+// raceKinds are the operations a race draws, by [op.kind].
+var raceKinds = []string{
+	"a login with a key", "a login with a tagged key", "a login in a browser",
+	"a login asking for tags", "a rejected login", "a logout", "a stale logout",
+	"a reconnect", "a report", "tags", "routes", "a rename", "an expiry",
+	"no expiry", "a deadline", "a deletion", "a decision on the device",
+	"a key's end", "a user's end", "a user's rename", "a policy",
+	"the expiry sweep", "the collector", "an approved ssh check",
+}
+
+// raceRare are those a deep run may miss, for all that is known: it says so,
+// and does not fail.
+var raceRare = []string{"an expiry", "the expiry sweep"}
+
 // orderLimit bounds the operations at once: every order of them is tried.
 const orderLimit = 4
 
