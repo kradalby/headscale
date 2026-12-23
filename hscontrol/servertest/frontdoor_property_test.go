@@ -179,6 +179,8 @@ type fdNode struct {
 	// life is what else the model holds of the node
 	// ([frontDoor.Life]).
 	life statemodel.Life
+	// maps is how many maps the client had been sent at the last settle.
+	maps int
 }
 
 // fdArm is what last re-armed a node's collector timer, as far as the
@@ -6859,8 +6861,7 @@ func (fd *frontDoor) collectible(id types.NodeID) bool {
 //
 // A client that connects and leaves in one step may be gone before the
 // server took its request. No session opened then, so the last one to end
-// is still the one before. Whether one opened is read from the server's
-// session start, as [frontDoor.elect] reads who connected when.
+// is still the one before ([frontDoor.opened]).
 func (fd *frontDoor) ledger() {
 	now := time.Now()
 
@@ -6871,14 +6872,24 @@ func (fd *frontDoor) ledger() {
 
 		fd.live[n.ID] = !n.Offline
 		fd.held[n.ID] = !n.Offline
+
+		if nd := fd.nodes[n.ID]; nd != nil {
+			nd.maps = nd.tc.UpdateCount()
+		}
 	}
 
 	fd.settled = now
 }
 
 // opened reports whether id, offline at the last settle, had a session
-// open since.
+// open since. A client that was sent a map had one, whatever the server
+// recorded; of one that left before its first map only the server knows,
+// by its session start, as [frontDoor.elect] reads who connected when.
 func (fd *frontDoor) opened(id types.NodeID) bool {
+	if nd := fd.nodes[id]; nd != nil && nd.tc.UpdateCount() != nd.maps {
+		return true
+	}
+
 	nv, ok := fd.srv.State().GetNodeByID(id)
 
 	return ok && !nv.SessionStart().Before(fd.settled)

@@ -58,16 +58,17 @@ func TestLedgerNeedsASession(t *testing.T) {
 	srv := NewServer(t)
 	st := srv.State()
 
-	nv, ok := st.GetNodeByNodeKey(
-		NewClient(t, srv, "n", WithoutPoll()).Persist().PrivateNodeKey.Public(),
-	)
+	tc := NewClient(t, srv, "n", WithoutPoll())
+	nv, ok := st.GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
 	require.True(t, ok)
 
 	id := nv.ID()
 
 	before := statemodel.Window{To: time.Now()}
+	nd := &fdNode{tc: tc}
 	fd := &frontDoor{
-		srv: srv,
+		srv:   srv,
+		nodes: map[types.NodeID]*fdNode{id: nd},
 		w: policymodel.World{
 			Topology: policymodel.Topology{
 				Nodes: []policymodel.Node{{ID: id, Offline: true}},
@@ -86,6 +87,13 @@ func TestLedgerNeedsASession(t *testing.T) {
 	fd.live[id] = true
 
 	require.NoError(t, st.Disconnect(id, st.Connect(id)))
+	fd.ledger()
+	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
+
+	// A client sent a map since had a session, whatever the server says.
+	from = fd.settled
+	fd.live[id], nd.maps = true, -1
+
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
 }
