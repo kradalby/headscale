@@ -94,6 +94,9 @@ Each `main` commit that fixes a bug with a test:
   shrink, not on the bug: the yield scheduler's draws follow which
   goroutines reach a point, so the failfile's bitstream overruns. The
   check's seed still builds the case, and may fail on every run.
+- Seeds given by hand are large and random. Check number i of a run, from 0,
+  runs on seed + i(i+1)/2, so runs on small neighbouring seeds share checks:
+  21 and 44 both reach 99, and one failure looks like two.
 - rapid replays every `testdata/rapid/<Test>/*.fail` before it generates.
   Delete that directory between native replays, or every seed reruns the
   last failure.
