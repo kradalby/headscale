@@ -51,6 +51,8 @@ type op struct {
 	// which is no device's.
 	key    string
 	policy bool
+	// user is whose login it is, or whom it renames or deletes.
+	user uint
 
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
@@ -235,8 +237,10 @@ func (fd *frontDoor) collided(ops []*op) {
 				on = "one key"
 			case o.node != 0 && o.node == p.node:
 				on = "one node"
-			case o.machine == p.machine:
+			case o.machine != 0 && o.machine == p.machine:
 				on = "one device"
+			case o.user != 0 && o.user == p.user:
+				on = "one user"
 			}
 
 			when := "at once"
@@ -368,6 +372,12 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 	}
 
 	fd.nodes, fd.authKeys, fd.keys, fd.approvals = m.nodes, m.authKeys, m.keys, m.approvals
+
+	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
+		_, there := m.w.Topology.User(id)
+
+		return !there
+	})
 
 	for id := range fd.idle {
 		if m.nodes[id] == nil {
@@ -735,6 +745,9 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
+	l.op.user = l.user.ID
+	fd.raceUsers = append(fd.raceUsers, l.user)
+
 	if l.key != nil {
 		l.op.key = l.key.keyID
 	}
@@ -744,11 +757,16 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 
 // mint makes an auth key of u, tagged or not, and what it makes of a node.
 func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
-	k := &fdNode{reusable: rapid.Bool().Draw(fd.t, "reusable"), keyTags: tags}
+	k := &fdNode{
+		reusable:     rapid.Bool().Draw(fd.t, "reusable"),
+		keyEphemeral: rapid.IntRange(0, 3).Draw(fd.t, "ephemeral key") == 3,
+		keyTags:      tags,
+	}
 	k.Method, k.KeyUser, k.Tagged = util.RegisterMethodAuthKey, u.ID, len(tags) > 0
 
 	body := map[string]any{
-		"reusable": k.reusable, "user": strconv.FormatUint(uint64(u.ID), 10),
+		"reusable": k.reusable, "ephemeral": k.keyEphemeral,
+		"user": strconv.FormatUint(uint64(u.ID), 10),
 	}
 	if k.Tagged {
 		body["aclTags"] = tagNames(tags)
@@ -761,9 +779,30 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 		} `json:"preAuthKey"`
 	}
 
-	fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", body, &out)
+	// Only v0 makes a pre-approved key, and of no maker when it is tagged.
+	preapproved := !k.Tagged && rapid.IntRange(0, 3).Draw(fd.t, "preapproved key") == 3
+	if preapproved {
+		fd.keyExpiry = time.Now().Add(24 * time.Hour)
+		fd.mustAPI(
+			at,
+			http.MethodPost,
+			"/api/headscale/v0/auth-keys",
+			map[string]any{
+				"userId":      body["user"],
+				"reusable":    k.reusable,
+				"ephemeral":   k.keyEphemeral,
+				"preapproved": true,
+				"expiry":      fd.keyExpiry,
+			},
+			&out.PreAuthKey,
+		)
+	} else {
+		fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", body, &out)
+	}
+
 	k.Key, k.keyID, k.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, time.Now()
 	fd.minted(k)
+	fd.authKeys[k.keyID].preapproved = preapproved
 	fd.raceKeys = append(fd.raceKeys, k)
 
 	return k
@@ -844,7 +883,15 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		k = m.authKeys[l.key.keyID]
 	}
 
-	out := m.loginOutcome(machine, l.user, k, l.tags)
+	// Who the login is of may be gone by now, or have another name.
+	u, there := m.w.Topology.User(l.user.ID)
+	gone := l.key == nil && (!there || !u.OIDC() && u.Name != l.user.Name)
+
+	out := loginOutcome{refused: true}
+	if !gone {
+		out = m.loginOutcome(machine, l.user, k, l.tags)
+	}
+
 	if out.refused {
 		return func(*frontDoor) string { return l.judgeRefused() }
 	}
@@ -927,7 +974,13 @@ func (fd *frontDoor) sibling(tc *TestClient, p persist.Persist) *TestClient {
 
 // byHand reports whether the login is an administrator's doing, which approves
 // its device.
-func (l *loginOp) byHand() bool { return l.key == nil && !l.user.OIDC() }
+func (l *loginOp) byHand() bool {
+	if l.key != nil {
+		return l.fd.authKeys[l.key.keyID].preapproved
+	}
+
+	return !l.user.OIDC()
+}
 
 // login is the login as the life of a node takes it: from n, tagged before or
 // not.
@@ -1048,7 +1101,7 @@ func (l *loginOp) renew(m *frontDoor, near policymodel.Node, out loginOutcome) {
 	case l.key != nil:
 		nd.Key, nd.KeyUser, nd.Tagged = l.key.Key, l.user.ID, l.key.Tagged
 		nd.keyID, nd.reusable, nd.keyTags = l.key.keyID, l.key.reusable, l.key.keyTags
-		nd.keyMinted, nd.keyEphemeral = l.key.keyMinted, false
+		nd.keyMinted, nd.keyEphemeral = l.key.keyMinted, l.key.keyEphemeral
 	case wasTagged:
 		nd.Key, nd.KeyUser, nd.Tagged = "", 0, false
 		nd.keyID, nd.reusable, nd.keyTags = "", false, nil
@@ -1171,6 +1224,57 @@ func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
 	return ""
 }
 
+// userOp renames or deletes u: "delete" refuses a user who has nodes.
+func (fd *frontDoor) userOp(u policymodel.User) *op {
+	path := fmt.Sprintf("/api/v1/user/%d", u.ID)
+
+	var o *op
+
+	if !u.OIDC() && rapid.Bool().Draw(fd.t, "renamed") {
+		name := fmt.Sprintf("raced%d", rapid.IntRange(0, 2).Draw(fd.t, "raced name"))
+
+		o = fd.admin("a user's rename", func() error {
+			return fd.send(http.MethodPost, path+"/rename/"+name, nil, nil)
+		}, func(m *frontDoor) bool {
+			_, there := m.w.Topology.User(u.ID)
+
+			return there && !slices.ContainsFunc(
+				m.w.Topology.Users,
+				func(o policymodel.User) bool {
+					return !o.OIDC() && o.ID != u.ID && o.Name == name
+				},
+			)
+		}, func(m *frontDoor, _ statemodel.Window) {
+			m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
+		})
+	} else {
+		o = fd.admin("a user's end", func() error {
+			return fd.send(http.MethodDelete, path, nil, nil)
+		}, func(m *frontDoor) bool {
+			_, there := m.w.Topology.User(u.ID)
+
+			return there && !slices.ContainsFunc(
+				m.w.Topology.Nodes,
+				func(n policymodel.Node) bool { return !n.Tagged() && n.User == u.ID },
+			)
+		}, func(m *frontDoor, _ statemodel.Window) {
+			m.editModel(policymodel.DeleteUser{ID: u.ID})
+			m.userRemoved(u.ID)
+
+			// Its own keys went with it.
+			for _, nd := range m.nodes {
+				if nd.KeyUser == u.ID && !nd.Tagged {
+					nd.Key = ""
+				}
+			}
+		})
+	}
+
+	o.user = u.ID
+
+	return o
+}
+
 // policyOp writes the whole policy, with one edit against the one in force
 // before the race.
 func (fd *frontDoor) policyOp() *op {
@@ -1232,7 +1336,7 @@ func (fd *frontDoor) race(at string) {
 		return
 	}
 
-	fd.raceKeys = nil
+	fd.raceKeys, fd.raceUsers = nil, nil
 
 	var ops []*op
 
@@ -1279,7 +1383,7 @@ func (fd *frontDoor) race(at string) {
 			continue
 		}
 
-		if !o.policy {
+		if !o.policy && (o.user == 0 || o.key != "" || o.client != nil) {
 			o.machine, o.node = n.Machine(), n.ID
 		}
 
@@ -1360,6 +1464,15 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 
 	if uniform(fd.t, 6, "the policy") == 0 {
 		return fd.policyOp()
+	}
+
+	if us := fd.w.Topology.Users; len(us) > 0 && uniform(fd.t, 6, "a user") == 0 {
+		if len(fd.raceUsers) > 0 &&
+			rapid.IntRange(0, 3).Draw(fd.t, "a user who logs in") > 0 {
+			us = fd.raceUsers
+		}
+
+		return fd.userOp(us[uniform(fd.t, len(us), "user")])
 	}
 
 	ops := fd.nodeOps(n)

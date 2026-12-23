@@ -537,6 +537,7 @@ var v2KeyFields = statemodel.Fields[*apiv2.Key, v1KeyWant]{
 
 			caps.Devices.Create.Reusable = w.k.reusable
 			caps.Devices.Create.Ephemeral = w.k.ephemeral
+			caps.Devices.Create.Preauthorized = w.k.preapproved
 			caps.Devices.Create.Tags = w.tags()
 
 			var tags []string

@@ -208,6 +208,7 @@ type fdArm struct {
 // deleted, with its user or by an admin.
 type fdKey struct {
 	token, reusable, used, gone bool
+	preapproved                 bool
 	user                        uint
 	// maker is the user a login with it acts for, a tagged key's maker
 	// too, 0 for none. secret and ephemeral are the key's, tags its tags.
@@ -303,6 +304,8 @@ type frontDoor struct {
 	new []types.NodeID
 	// raceKeys are the auth keys made for the logins of a race.
 	raceKeys []*fdNode
+	// raceUsers are the users its logins are of.
+	raceUsers []policymodel.User
 	// watch looks at a fork after each operation done to it.
 	watch []func()
 	// spoke are the nodes whose clients were heard since the server was last

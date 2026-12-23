@@ -533,11 +533,10 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 		{
 			Fields: []string{"Reusable", "Ephemeral", "Preapproved"},
 			Diff: func(a *apiv0.AuthKey, w apiKey) string {
-				// No case makes a preapproved key: reach.
 				return join(
 					sameJSON("reusable", a.Reusable, w.k.reusable),
 					sameJSON("ephemeral", a.Ephemeral, w.k.ephemeral),
-					sameJSON("preapproved", a.Preapproved, false),
+					sameJSON("preapproved", a.Preapproved, w.k.preapproved),
 				)
 			},
 		},
@@ -861,6 +860,7 @@ var credentialFields = statemodel.Fields[*types.Credential, struct{}]{
 		"Tags":            "v0 AuthKey.owner",
 		"Reusable":        "v0 AuthKey",
 		"Ephemeral":       "v0 AuthKey",
+		"Preapproved":     "v0 AuthKey",
 		"Used":            "v0 AuthKey.state",
 		"FirstUsed":       "v0 AuthKey",
 		"CreatedAt":       "v0 AuthKey",
@@ -872,10 +872,9 @@ var credentialFields = statemodel.Fields[*types.Credential, struct{}]{
 		"CreatedByToken":  "frontDoor.v2Keys: a token lists the keys tokens made",
 	},
 	Open: map[string]string{
-		"Preapproved": "no case makes a preapproved key: reach",
-		"Scopes":      "an OAuth client's: no property reads one back in a history",
-		"ClientID":    "an access token's: no property reads one back in a history",
-		"LastSeen":    "an API key's last use: nobody judges it",
+		"Scopes":   "an OAuth client's: no property reads one back in a history",
+		"ClientID": "an access token's: no property reads one back in a history",
+		"LastSeen": "an API key's last use: nobody judges it",
 	},
 }
 
