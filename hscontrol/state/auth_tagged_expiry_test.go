@@ -3068,7 +3068,7 @@ func registerForPAKRereg(t *testing.T, s *State, k *types.PreAuthKeyNew) pakRere
 }
 
 // lookup runs the lookup half of a re-registration with keyStr, as
-// HandleNodeFromPreAuthKey does, and requires that it skips key validation.
+// HandleNodeFromPreAuthKey does, and requires that it only wakes the node.
 // The returned view and key row go stale once the caller writes concurrently.
 func (c pakReregCase) lookup(
 	t *testing.T,
@@ -3086,15 +3086,11 @@ func (c pakReregCase) lookup(
 		c.regReq.OldNodeKey,
 	)
 	require.NoError(t, err)
-	require.True(
-		t,
-		ok,
-	)
-	require.True(
-		t,
-		pakSkipsValidation(view, pak, c.regReq.NodeKey, time.Now()),
-		"precondition: the lookup skips key validation",
-	)
+	require.True(t, ok)
+
+	reauth, err := pakReregister(view, pak, c.regReq.NodeKey, time.Now())
+	require.NoError(t, err)
+	require.False(t, reauth, "precondition: the lookup wakes the node")
 
 	return view, pak
 }
@@ -5903,7 +5899,18 @@ func TestPAKRestartWakesTaggedNodeBesideKeyUsersNode(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			before := s.ListNodes().Len()
+			// The user's node and n6, and the kept tagged node.
+			want := 2
+			if tt.keepOther {
+				want = 3
+			}
+
+			require.Equal(
+				t,
+				want,
+				s.ListNodes().Len(),
+				"precondition: the fixture's nodes",
+			)
 
 			n6, ok := s.GetNodeByID(n6.ID())
 			require.True(t, ok)
@@ -5942,7 +5949,7 @@ func TestPAKRestartWakesTaggedNodeBesideKeyUsersNode(t *testing.T) {
 				require.True(t, after.IsTagged())
 			}
 
-			assert.Equal(t, before, s.ListNodes().Len())
+			assert.Equal(t, want, s.ListNodes().Len())
 		})
 	}
 }

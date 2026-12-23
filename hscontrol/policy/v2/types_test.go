@@ -7457,6 +7457,11 @@ func TestMemberTagOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
 
+	// Restore alice on her own, then change only the policy.
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
+	require.NoError(t, err)
+	require.True(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
+
 	pm, err = NewPolicyManagerFrom(
 		pm,
 		[]byte(`{"tagOwners":{"tag:service":["alice@"]}}`),
