@@ -13,6 +13,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 )
 
 // TestQuietWaitsForCommands holds a command whose output is still to come
@@ -21,8 +22,9 @@ func TestQuietWaitsForCommands(t *testing.T) {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	// The shell exits at once; what it left behind holds its output open.
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "cat <&3 &")
+	// The shell exits at once; what it left behind holds its output open. It
+	// runs no program: a VM the tests run in has the shell alone.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "read -r _ <&3 &")
 	cmd.ExtraFiles = []*os.File{r}
 	cmd.Stdout = struct{ io.Writer }{io.Discard}
 
@@ -50,6 +52,47 @@ func TestQuietWaitsForCommands(t *testing.T) {
 
 	require.NoError(t, w.Close())
 	require.NoError(t, <-done)
+}
+
+// TestQuietWaitsForTheFirstMap holds a stream without a map to be work,
+// though every goroutine on its way is parked.
+func TestQuietWaitsForTheFirstMap(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "n", WithoutPoll())
+	nv, ok := srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	require.True(t, ok)
+
+	fd := &frontDoor{
+		run:    &fdRun{},
+		stacks: make([]byte, 1<<20),
+		nodes:  map[types.NodeID]*fdNode{nv.ID(): {tc: tc}},
+	}
+	waits := func() bool {
+		return strings.Contains(strings.Join(fd.busy(), "\n"), "waits for its first map")
+	}
+
+	arrived, release := make(chan struct{}), make(chan struct{})
+
+	srv.App.SetBeforeMapRequestForTest(t, func(_ types.NodeID, req tailcfg.MapRequest) {
+		if req.Stream {
+			close(arrived)
+			<-release
+		}
+	})
+
+	require.False(t, waits(), "a client that does not poll")
+
+	tc.startPoll(t)
+	<-arrived
+	require.True(t, waits(), "a stream the server holds")
+
+	close(release)
+	require.Eventually(
+		t,
+		func() bool { return !waits() },
+		10*time.Second,
+		time.Millisecond,
+	)
 }
 
 // TestLedgerNeedsASession holds the ledger to sessions the server opened:

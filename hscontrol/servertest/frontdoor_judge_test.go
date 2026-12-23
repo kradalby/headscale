@@ -38,6 +38,9 @@ import (
 // change in flight always shows as a goroutine that is not parked.
 // The one wait outside the process is a client running a command, whose
 // output is on its way with every goroutine parked.
+// A parked goroutine may also wait for the kernel or a timer, which its state
+// does not tell, so a client says itself that its stream delivered: one that
+// polls without a map is work, however still the process is.
 // Timers that fire later (keep-alives, the hub's history sweep, the
 // ephemeral collector's hour) change no map.
 
@@ -197,7 +200,21 @@ func (fd *frontDoor) dump() string {
 
 // busy lists the goroutines at work, each with why.
 func (fd *frontDoor) busy() []string {
-	return pending(goroutines(fd.dump()), fd.run.loopLine)
+	dump := fd.dump()
+	out := pending(goroutines(dump), fd.run.loopLine)
+
+	for _, id := range slices.Sorted(maps.Keys(fd.nodes)) {
+		for _, tc := range append([]*TestClient{fd.nodes[id].tc}, fd.nodes[id].extras...) {
+			if _, got := tc.Stream(); tc.Polling() && got == 0 {
+				out = append(
+					out,
+					fmt.Sprintf("n%d's client waits for its first map:\n%s", id, dump),
+				)
+			}
+		}
+	}
+
+	return out
 }
 
 // goroutine is one goroutine of a dump: its state, the first function
