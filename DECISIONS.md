@@ -61,6 +61,13 @@ leaves the change served and unstored until the node's next stored write or
 a restart. A refused write stores nothing, so no reader and no restart sees
 it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
+The one exception is a PostgreSQL connection that breaks at COMMIT while the
+database cannot say, within a few seconds or at all, how the write ended
+(`db.ErrCommitUnknown`). The row can then be ahead of memory until a restart.
+A join keeps its addresses in that case, and a repeated decision on a device
+publishes what the row holds. The callers do not tell it from a failed write
+otherwise.
+
 ### Maps follow the expiry sweep
 
 A key that expires without a write is rendered unexpired, with its
