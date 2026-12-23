@@ -203,6 +203,13 @@ func (d *device) run(o *devOp) bool {
 	}
 
 	nd.life.LoggedIn(in)
+
+	// node.expiry is for "a node that registers without one", a tagged node
+	// that keeps its lack of one too; a key that keeps it registers nothing.
+	if o.how == devBrowser && !nd.life.Expiry.Set {
+		nd.life.Expiry = in.Expiry
+	}
+
 	n.User, n.Tags = o.u.ID, o.tags
 
 	d.release(id)
