@@ -295,10 +295,10 @@ type frontDoor struct {
 	// door can tell: between the settle before the step that took it
 	// offline and the settle after; live is who the model had online
 	// since the last settle, settled when: a session a step opens and
-	// ends ends inside it.
-	ended   map[types.NodeID]statemodel.Window
-	live    map[types.NodeID]bool
-	settled time.Time
+	// ends ends inside it. held is who it had online at that settle.
+	ended      map[types.NodeID]statemodel.Window
+	live, held map[types.NodeID]bool
+	settled    time.Time
 	// settling is set while a settled step is judged: the ledger is whole.
 	settling bool
 	// derp is whether the policy the server holds names a DERP region the
@@ -501,6 +501,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		elections: policymodel.NewElections(),
 		ended:     map[types.NodeID]statemodel.Window{},
 		live:      map[types.NodeID]bool{},
+		held:      map[types.NodeID]bool{},
 		unheld:    map[netip.Prefix]bool{},
 		keys:      map[types.NodeID]fdKeys{},
 		firstUsed: map[string]time.Time{},
@@ -6854,18 +6855,32 @@ func (fd *frontDoor) collectible(id types.NodeID) bool {
 
 // ledger notes the sessions the step just settled ended: a node the model
 // took offline since the last settle.
+//
+// A client that connects and leaves in one step may be gone before the
+// server took its request. No session opened then, so the last one to end
+// is still the one before. Whether one opened is read from the server's
+// session start, as [frontDoor.elect] reads who connected when.
 func (fd *frontDoor) ledger() {
 	now := time.Now()
 
 	for _, n := range fd.w.Topology.Nodes {
-		if n.Offline && fd.live[n.ID] {
+		if n.Offline && fd.live[n.ID] && (fd.held[n.ID] || fd.opened(n.ID)) {
 			fd.ended[n.ID] = statemodel.Window{From: fd.settled, To: now}
 		}
 
 		fd.live[n.ID] = !n.Offline
+		fd.held[n.ID] = !n.Offline
 	}
 
 	fd.settled = now
+}
+
+// opened reports whether id, offline at the last settle, had a session
+// open since.
+func (fd *frontDoor) opened(id types.NodeID) bool {
+	nv, ok := fd.srv.State().GetNodeByID(id)
+
+	return ok && !nv.SessionStart().Before(fd.settled)
 }
 
 // caseTB is the outer test as one rapid case uses it: what the case

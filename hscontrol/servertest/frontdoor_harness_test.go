@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/state/statemodel"
+	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,4 +50,42 @@ func TestQuietWaitsForCommands(t *testing.T) {
 
 	require.NoError(t, w.Close())
 	require.NoError(t, <-done)
+}
+
+// TestLedgerNeedsASession holds the ledger to sessions the server opened:
+// a client gone before the server took its request ended none.
+func TestLedgerNeedsASession(t *testing.T) {
+	srv := NewServer(t)
+	st := srv.State()
+
+	nv, ok := st.GetNodeByNodeKey(
+		NewClient(t, srv, "n", WithoutPoll()).Persist().PrivateNodeKey.Public(),
+	)
+	require.True(t, ok)
+
+	id := nv.ID()
+
+	before := statemodel.Window{To: time.Now()}
+	fd := &frontDoor{
+		srv: srv,
+		w: policymodel.World{
+			Topology: policymodel.Topology{
+				Nodes: []policymodel.Node{{ID: id, Offline: true}},
+			},
+		},
+		ended:   map[types.NodeID]statemodel.Window{id: before},
+		live:    map[types.NodeID]bool{id: true},
+		held:    map[types.NodeID]bool{},
+		settled: time.Now(),
+	}
+
+	fd.ledger()
+	require.Equal(t, before, fd.ended[id])
+
+	from := fd.settled
+	fd.live[id] = true
+
+	require.NoError(t, st.Disconnect(id, st.Connect(id)))
+	fd.ledger()
+	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
 }
