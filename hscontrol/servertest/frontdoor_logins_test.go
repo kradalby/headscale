@@ -219,14 +219,10 @@ func TestRapidLoginsAtOnce(t *testing.T) {
 			start := policymodel.Worlds().Draw(rt, "start")
 			start.Topology.Nodes = nil
 
-			// A login overtakes another where both can take one node, which a
-			// tag its user may ask for makes: few policies drawn give one.
-			if rapid.IntRange(0, 3).Draw(rt, "members own a tag") > 0 {
-				start = start.Apply(policymodel.SetTagOwners{
-					Tag:     0,
-					Defined: true,
-					Owners:  []policymodel.Sel{{Kind: policymodel.SelMember}},
-				})
+			// Who owns a tag, is in a group, or has routes approved is what a
+			// login asks of the policy; few policies drawn say much of it.
+			for range rapid.IntRange(0, 3).Draw(rt, "access edits") {
+				start = start.Apply(policymodel.DrawPolicyEdit(rt, start, true))
 			}
 
 			fd.boot(opts, false)

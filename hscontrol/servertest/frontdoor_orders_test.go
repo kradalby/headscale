@@ -517,6 +517,13 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 // editModel applies e to this model alone.
 func (fd *frontDoor) editModel(e policymodel.Edit) { fd.w = fd.w.Apply(e) }
 
+// refusal is why an administrator's write is refused though what it names is
+// there, and the status that says so.
+type refusal struct {
+	when   func(m *frontDoor) bool
+	status int
+}
+
 // admin is an administrator's request on a resource present says is there: it
 // is refused as unknown once that is gone, and apply says what it does.
 func (fd *frontDoor) admin(
@@ -524,19 +531,40 @@ func (fd *frontDoor) admin(
 	send func() error,
 	present func(m *frontDoor) bool,
 	apply func(m *frontDoor, during statemodel.Window),
+	refusals ...refusal,
 ) *op {
 	var err error
 
 	o := &op{name: name, run: func() { err = send() }}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		there := present(m)
-		if there {
+		// What it answers: 404 for an object that is gone, unless the operation
+		// says which other reason comes first.
+		want := http.StatusOK
+
+		if present(m) {
 			apply(m, o.at)
+		} else {
+			want = http.StatusNotFound
+
+			for _, r := range refusals {
+				if r.when(m) {
+					want = r.status
+
+					break
+				}
+			}
 		}
 
 		return func(*frontDoor) string {
-			if (err == nil) != there || err != nil && !refused(err) {
-				return fmt.Sprintf("%s answers %v, its object there %t", name, err, there)
+			got := http.StatusOK
+			if r, ok := errors.AsType[*fdRefusalError](err); ok {
+				got = r.status
+			} else if err != nil {
+				return fmt.Sprintf("%s fails: %v", name, err)
+			}
+
+			if got != want {
+				return fmt.Sprintf("%s answers %d, not %d: %v", name, got, want, err)
 			}
 
 			return ""
@@ -592,7 +620,8 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				holder := m.nameHolder(name)
 
 				return present(m) && (holder == 0 || holder == id)
-			}, func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name })
+			}, func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
+				refusal{present, http.StatusBadRequest})
 		},
 		func() *op {
 			return fd.admin("no expiry", func() error {
@@ -643,7 +672,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				return present(m) && m.w.Policy.DefinesTag(t)
 			}, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.Retag{ID: id, Tags: []int{t}})
-			})
+			}, refusal{present, http.StatusBadRequest})
 		})
 	}
 
@@ -744,7 +773,9 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 		}
 
 		return func(*frontDoor) string {
-			if err != nil || deleted && (!may || live && !*ends) {
+			// With nobody else about, an idle ephemeral node goes.
+			if err != nil || deleted && (!may || live && !*ends) ||
+				!deleted && may && !live && !*ends {
 				return fmt.Sprintf(
 					"the collector deletes n%d %t, in session before %t: %v",
 					n.ID,
@@ -765,15 +796,42 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 func (fd *frontDoor) sweepOp() *op {
 	last := fd.lastSweep
 
+	var swept bool
+
 	o := &op{name: "the expiry sweep", all: true, run: func() {
-		_, _ = fd.srv.State().ExpireExpiredNodes(last)
+		_, swept = fd.srv.State().ExpireExpiredNodes(last)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		// As of when it ran: the clock went on since.
 		m.w.Now = o.at.To
+
+		// It takes the keys that expired since the last one, by a deadline
+		// that came or by a write that says now.
+		due, sure := false, false
+
+		for _, n := range m.w.Topology.Nodes {
+			e := m.nodes[n.ID].life.Expiry
+			if !e.Set || m.nodes[n.ID].life.NoExpiry || e.At.To.Before(last) {
+				continue
+			}
+
+			due = due || !e.At.From.After(o.at.To)
+			sure = sure || e.At.To.Before(o.at.From)
+		}
+
 		m.w = m.w.Apply(policymodel.Sweep{})
 
-		return func(*frontDoor) string { return "" }
+		return func(*frontDoor) string {
+			if swept && !due || !swept && sure {
+				return fmt.Sprintf(
+					"the expiry sweep took a node: %t, one was due: %t",
+					swept,
+					due,
+				)
+			}
+
+			return ""
+		}
 	}
 
 	return o
@@ -857,7 +915,7 @@ func (fd *frontDoor) reportOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 
 // logoutOp is a logout under node key k: it expires the node, an ephemeral one
 // is deleted, expired or not (DECISIONS.md); one of a node gone or no longer
-// under that key changes nothing and succeeds.
+// under that key changes nothing, and is told that its key expired.
 func (fd *frontDoor) logoutOp(
 	name string,
 	id types.NodeID,
@@ -866,15 +924,31 @@ func (fd *frontDoor) logoutOp(
 ) *op {
 	own := fd.nodes[id].tc == tc
 
-	var err error
+	var (
+		err  error
+		said registerAnswer
+	)
 
 	o := &op{name: name, client: tc, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
+		before := len(tc.RegisterAttempts())
 		err = tc.LogoutAndDisconnect(ctx)
+		said = answeredSince(tc, before)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		// Of a key nobody holds it says that it expired (DECISIONS.md, "A stale
+		// logout answers its key expired"), and nothing of the machine.
+		want := registerAnswer{expired: true}
+		atOnce := false
+
+		if n, there := m.w.Topology.Node(id); there && m.holds(id, k) {
+			want.authorized = !n.Pending
+			// The key expires as it is asked, and works at that instant.
+			atOnce = !m.nodes[id].Ephemeral
+		}
+
 		if m.holds(id, k) {
 			nd := m.nodes[id]
 			n, _ := m.w.Topology.Node(id)
@@ -898,11 +972,33 @@ func (fd *frontDoor) logoutOp(
 				return name + " fails: " + err.Error()
 			}
 
+			if said != want && (!atOnce || said.authorized != want.authorized) {
+				return fmt.Sprintf("%s answers %v, not %v", name, said, want)
+			}
+
 			return ""
 		}
 	}
 
 	return o
+}
+
+// registerAnswer is what a registration was answered of the node key and the
+// device; none that no answer came.
+type registerAnswer struct{ expired, authorized, none bool }
+
+// answeredSince is the last answer tc's registrations had after the first n.
+func answeredSince(tc *TestClient, n int) registerAnswer {
+	for _, r := range slices.Backward(tc.RegisterAttempts()[n:]) {
+		if r.NodeKeyExpired != nil && r.MachineAuthorized != nil {
+			return registerAnswer{
+				expired:    *r.NodeKeyExpired,
+				authorized: *r.MachineAuthorized,
+			}
+		}
+	}
+
+	return registerAnswer{none: true}
 }
 
 // loginOp is a login on a device: of node from's client, or of a client the
@@ -931,6 +1027,7 @@ type loginOp struct {
 	rejects bool
 
 	told *persist.Persist
+	said registerAnswer
 	err  error
 }
 
@@ -1101,6 +1198,8 @@ func (l *loginOp) run() {
 		}
 	}
 
+	attempts := len(l.client.RegisterAttempts())
+
 	if l.key == nil {
 		l.client.onTold = func() {
 			l.op.ends()
@@ -1122,6 +1221,7 @@ func (l *loginOp) run() {
 		false,
 	)
 	l.told = l.client.told
+	l.said = answeredSince(l.client, attempts)
 }
 
 // approveAs completes the login authID as u, as [frontDoor.approveNow] does
@@ -1160,6 +1260,13 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	u, there := m.w.Topology.User(l.user.ID)
 	l.as = u.ID
 	gone := l.key == nil && (!there || !u.OIDC() && u.Name != l.user.Name)
+
+	// The administrator who approves names a user, whom the server looks up
+	// first: a rename that was not over by then leaves them who they are.
+	if o := m.renamed[l.user.ID]; gone && there && o != nil && !o.before(l.op) &&
+		l.told != nil {
+		gone = false
+	}
 
 	out := loginOutcome{refused: true}
 	if !gone && !l.rejects {
@@ -1220,20 +1327,40 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 	nd.tc = l.client
 
-	// It is answered at some moment after it took the node, with what the node
-	// is by then: tagged, if another operation tagged it while it was its own.
-	tagged := false
+	// It is answered at some moment after it took the node, all at once, with
+	// what the node is by then, while it is its own.
+	var was []loginAnswer
 
 	m.watch = append(m.watch, func() {
-		if n, ok := m.w.Topology.Node(id); ok && n.Tagged() && l.told != nil &&
-			m.holds(id, l.told.PrivateNodeKey.Public()) {
-			tagged = true
+		n, ok := m.w.Topology.Node(id)
+		if !ok || l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public()) {
+			return
+		}
+
+		a := loginAnswer{
+			user:       n.User,
+			authorized: !n.Pending,
+		}
+
+		if n.Tagged() {
+			a.user = types.TaggedDevices.ID
+		}
+
+		// A key works at the instant it expires, where the clock may stand.
+		e := m.nodes[id].life.Expiry
+		if !m.expired(n) || e.Set && !e.At.To.Before(l.op.at.From) {
+			was = append(was, a)
+		}
+
+		if m.expired(n) {
+			a.expired = true
+			was = append(was, a)
 		}
 	})
 
 	l.op.node = id
 
-	return func(m *frontDoor) string { return l.judge(m, id, tagged) }
+	return func(m *frontDoor) string { return l.judge(m, id, was) }
 }
 
 // sibling is another client of tc's device, which holds the login p.
@@ -1463,9 +1590,9 @@ func (l *loginOp) judgeRefused() string {
 
 // judge holds what the client was told to the login it made, which took or
 // made node id: whom it is logged in as, or, once another operation took the
-// node or its key, that it must start over. tagged is whether the node was
-// tagged at some time while it was this client's.
-func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
+// node or its key, that it must start over. was is what it could be told, by the
+// moments at which the node was this client's.
+func (l *loginOp) judge(m *frontDoor, id types.NodeID, was []loginAnswer) string {
 	overtaken := l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public())
 	name := fmt.Sprintf("%s as u%d", l.op.name, l.user.ID)
 
@@ -1482,22 +1609,21 @@ func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
 		return fmt.Sprintf("%s is let in and then turned away: %v", name, l.err)
 	}
 
-	want := l.user.ID
-	if len(l.tags) > 0 || l.key != nil && l.key.Tagged {
-		want = types.TaggedDevices.ID
-	}
-
-	now := want
-	if tagged {
-		now = types.TaggedDevices.ID
-	}
-
 	//nolint:gosec // small
-	if got := uint(l.told.UserProfile.ID); got != want && got != now {
-		return fmt.Sprintf("%s is told it is user %d, not %d", name, got, want)
+	got := loginAnswer{registerAnswer: l.said, user: uint(l.told.UserProfile.ID)}
+	if !slices.Contains(was, got) {
+		return fmt.Sprintf("%s is told %+v, and its node was %+v", name, got, was)
 	}
 
 	return ""
+}
+
+// loginAnswer is what a login is told: of the node, and as which user it is
+// logged in.
+type loginAnswer struct {
+	registerAnswer
+
+	user uint
 }
 
 // checkAnswer is what a says of a connection.
@@ -1666,6 +1792,12 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 func (fd *frontDoor) userOp(u policymodel.User) *op {
 	path := fmt.Sprintf("/api/v1/user/%d", u.ID)
 
+	exists := func(m *frontDoor) bool {
+		_, there := m.w.Topology.User(u.ID)
+
+		return there
+	}
+
 	var o *op
 
 	if !u.OIDC() && rapid.Bool().Draw(fd.t, "renamed") {
@@ -1684,7 +1816,13 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 			)
 		}, func(m *frontDoor, _ statemodel.Window) {
 			m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
-		})
+
+			if m.renamed == nil {
+				m.renamed = map[uint]*op{}
+			}
+
+			m.renamed[u.ID] = o
+		}, refusal{exists, http.StatusConflict})
 	} else {
 		o = fd.admin("a user's end", func() error {
 			return fd.send(http.MethodDelete, path, nil, nil)
@@ -1705,7 +1843,7 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 					nd.Key = ""
 				}
 			}
-		})
+		}, refusal{exists, http.StatusBadRequest})
 	}
 
 	o.user = u.ID
@@ -1817,6 +1955,20 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	if n, ok := fd.pick("collected", func(_ policymodel.Node, nd *fdNode) bool {
 		return nd.Ephemeral
 	}); ok && uniform(fd.t, 4, "the collector comes") == 0 {
+		// Its client goes away first, half the time, if the case waits for it.
+		if fd.patient && !n.Offline && !n.Expired && n.Deadline.IsZero() &&
+			fd.nodes[n.ID].tc.Polling() && rapid.Bool().Draw(fd.t, "its client goes") {
+			fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: false})
+			fd.quiet(at)
+			fd.model()
+
+			n, ok = fd.w.Topology.Node(n.ID)
+		}
+
+		if !ok {
+			return nil, focus
+		}
+
 		ops, focus = append(ops, fd.collectorOp(n, &collected)), n
 	}
 

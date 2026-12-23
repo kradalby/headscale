@@ -310,6 +310,8 @@ type frontDoor struct {
 	raceKeys []*fdNode
 	// raceUsers are the users its logins are of.
 	raceUsers []policymodel.User
+	// renamed are the operations of a race that renamed a user, by user.
+	renamed map[uint]*op
 	// watch looks at a fork after each operation done to it.
 	watch []func()
 	// spoke are the nodes whose clients were heard since the server was last
