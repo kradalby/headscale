@@ -1367,6 +1367,102 @@ func BenchmarkRolePeersBuild(b *testing.B) {
 	}
 }
 
+// TestSidesFollowDocumentEdits pins that an edit moving no side keeps the
+// sides, computing none, and that one moving who is on a side does not. The
+// kept or new sides equal those built from scratch either way.
+func TestSidesFollowDocumentEdits(t *testing.T) {
+	user := &types.User{ID: 1, Name: "u1"}
+	users := types.Users{*user}
+	nodes := types.Nodes{
+		sideNode(1, user, "100.64.0.1", "", nil),
+		sideNode(2, nil, "100.64.0.2", "", []string{"tag:a"}),
+		sideNode(3, nil, "100.64.0.3", "", []string{"tag:b"}, "10.0.0.0/24"),
+	}
+
+	doc := func(grants string) []byte {
+		return []byte(
+			`{"tagOwners": {"tag:a": [], "tag:b": []}, "grants": [` + grants + `]}`,
+		)
+	}
+
+	const (
+		ssh  = `{"src": ["u1@"], "dst": ["tag:a"], "ip": ["22"]}`
+		back = `{"src": ["tag:b"], "dst": ["tag:a"], "ip": ["22"]}`
+		via  = `{"src": ["u1@"], "dst": ["10.0.0.0/24"], "ip": ["22"], "via": ["tag:b"]}`
+	)
+
+	for _, tt := range []struct {
+		name, was, now string
+		kept           bool
+	}{
+		{
+			name: "port",
+			was:  ssh + "," + back,
+			now:  strings.Replace(ssh, "22", "443", 1) + "," + back,
+			kept: true,
+		},
+		{
+			name: "port of a via grant",
+			was:  ssh + "," + via,
+			now:  ssh + "," + strings.Replace(via, "22", "443", 1),
+			kept: true,
+		},
+		{
+			name: "ports become an app",
+			was:  ssh + "," + back,
+			now:  strings.Replace(ssh, `"ip": ["22"]`, `"app": {"example.com/c": []}`, 1) + "," + back,
+		},
+		{
+			name: "source and destination swap",
+			was:  ssh + "," + back,
+			now:  `{"src": ["tag:a"], "dst": ["u1@"], "ip": ["22"]},` + back,
+		},
+		{
+			name: "source moves between grants",
+			was:  ssh + "," + back,
+			now:  `{"src": ["u1@", "tag:b"], "dst": ["tag:a"], "ip": ["22"]}`,
+		},
+		{
+			name: "order",
+			was:  ssh + "," + back,
+			now:  back + "," + ssh,
+		},
+		{
+			name: "via is dropped",
+			was:  ssh + "," + via + "," + back,
+			now:  ssh + "," + strings.Replace(via, `, "via": ["tag:b"]`, "", 1) + "," + back,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pm, err := NewPolicyManager(doc(tt.was), users, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			m := newSideModel(t, pm, users, nodes)
+			was := m.sides
+
+			m.pm, err = NewPolicyManager(doc(tt.now), users, nodes.ViewSlice())
+			require.NoError(t, err)
+
+			sel := SelectorsFor(m.t.sel, m.pm)
+			require.Same(t, m.t.sel.table, sel.table, "the edit names nothing new")
+
+			m.t = BuildTemplates(m.t, sel)
+			m.step(t, NewUserSets(nil, sel, users), nodes)
+
+			assert.Equal(t, tt.kept, m.sides.Same(was), "sides kept")
+
+			if tt.kept {
+				_, before := was.Computed()
+				_, after := m.sides.Computed()
+				assert.Equal(t, before, after, "side sets computed")
+			}
+
+			_, err = m.audit()
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestSidesIncremental moves, one write at a time, the shapes whose side
 // sets an update reaches only through another node: an approval that puts
 // an address inside "*"; a UserID that leaves the clique; a route that

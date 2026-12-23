@@ -761,7 +761,7 @@ type sidesState struct {
 }
 
 // Same reports whether a and b give every node the same side facts and
-// sets, from the same templates and approvals.
+// sets, from templates that say the same about sides, and the same approvals.
 func (s Sides) Same(o Sides) bool { return s.sidesState == o.sidesState }
 
 // Of returns node id's side set.
@@ -934,13 +934,13 @@ func (s Sides) RouteRules(via *ViaPlan) RouteRules {
 // viewer, peer and cover: the same rules, by content, as a document edit
 // builds new ones even where it changes none.
 func (r RouteRules) Same(o RouteRules) bool {
-	return r.plan.sameRoutes(o.plan) && r.via.sameRoutes(o.via)
+	return r.plan.same(o.plan) && r.via.sameRoutes(o.via)
 }
 
-// sameRoutes reports whether p and o hold the same rules for route access
-// and via steering: each grant's sides, the self and via grants, the
-// steering grants and the literals.
-func (p *sidePlan) sameRoutes(o *sidePlan) bool {
+// same reports whether p and o say the same about sides, route access and via
+// steering. Every field is compared, so one added later is too; of the
+// templates, which differ by document, a plan reads the literals.
+func (p *sidePlan) same(o *sidePlan) bool {
 	if p == o {
 		return true
 	}
@@ -949,16 +949,10 @@ func (p *sidePlan) sameRoutes(o *sidePlan) bool {
 		return false
 	}
 
-	return reflect.DeepEqual(p.grants, o.grants) &&
-		reflect.DeepEqual(p.selfPort, o.selfPort) &&
-		reflect.DeepEqual(p.selfApp, o.selfApp) &&
-		slices.Equal(p.vias, o.vias) &&
-		p.hasVia == o.hasVia &&
-		reflect.DeepEqual(p.steer, o.steer) &&
-		slices.Equal(p.viaReads, o.viaReads) &&
-		reflect.DeepEqual(p.lit, o.lit) &&
-		slices.Equal(p.litInet, o.litInet) &&
-		reflect.DeepEqual(p.t.literals, o.t.literals)
+	a, b := *p, *o
+	a.t, b.t = nil, nil
+
+	return reflect.DeepEqual(a, b) && reflect.DeepEqual(p.t.literals, o.t.literals)
 }
 
 // sameRoutes reports whether v and o steer alike: the same rules and the
@@ -968,7 +962,7 @@ func (v *ViaPlan) sameRoutes(o *ViaPlan) bool {
 		return true
 	}
 
-	return v != nil && o != nil && v.plan.sameRoutes(o.plan) && v.sameContent(o)
+	return v != nil && o != nil && v.plan.same(o.plan) && v.sameContent(o)
 }
 
 // UpdateSides returns the sides of nodes under t, with roles and posts the
@@ -983,6 +977,13 @@ func UpdateSides(
 	nodes *NodeMap,
 ) Sides {
 	plan := t.sidePlan()
+
+	// A document edit builds a new plan even where it moves no side, as one
+	// of a rule's ports does. The old plan then stands in for the new, and all
+	// that was built from it stays.
+	if prev.sidesState != nil && prev.plan.same(plan) {
+		plan = prev.plan
+	}
 
 	if prev.sidesState == nil || prev.plan != plan || prev.from == nil ||
 		prev.roles.users == nil ||
@@ -3504,6 +3505,10 @@ func AuditSides(a SidesAudit) (SidesReport, error) {
 	}
 
 	fresh := buildSides(a.Templates.sidePlan(), a.Roles, a.Postings, a.Approvals, a.Nodes)
+
+	if !a.Sides.plan.same(fresh.plan) {
+		return rep, fmt.Errorf("%w: sides follow another document", errSidesAudit)
+	}
 
 	err := sameSides(a.Sides, fresh)
 	if err != nil {

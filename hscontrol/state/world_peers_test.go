@@ -280,8 +280,7 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 				6: {3},
 			},
 		},
-		// The same selectors: every side set again, every view equal and
-		// kept.
+		// The same rules but for a port: no side reads one.
 		{
 			"port edit",
 			func() {
@@ -291,15 +290,7 @@ func TestWorldSidesCostFollowsChange(t *testing.T) {
 				)
 				require.NoError(t, err)
 			},
-			moves{
-				sides:    true,
-				peers:    true,
-				via:      true,
-				computed: 6,
-				views:    4,
-				viaBuilt: true,
-				kept:     []types.NodeID{1, 2, 3, 4, 5, 6},
-			},
+			moves{kept: []types.NodeID{1, 2, 3, 4, 5, 6}},
 			nil,
 		},
 		// A new selector re-identifies every side set: everything again.
