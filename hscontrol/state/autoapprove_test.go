@@ -591,6 +591,8 @@ func TestLoginApprovesInItsOwnWrite(t *testing.T) {
 
 				var retag sync.Once
 
+				changeUserUnseen(t, s, types.UserID(alice.ID))
+
 				// Runs once the login has published its node.
 				s.beforeUsersPublish = func() {
 					retag.Do(func() {

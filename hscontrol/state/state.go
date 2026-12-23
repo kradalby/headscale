@@ -3021,8 +3021,11 @@ func preserveNetInfo(
 // newNodeParams contains parameters for creating a new node.
 type newNodeParams struct {
 	// Approve approves the device whatever the setting says.
-	Approve        bool
-	User           types.User
+	Approve bool
+	User    types.User
+	// LoginUser is the login's copy of its user, nil without one; see
+	// [State.writeLogin].
+	LoginUser      *types.User
 	MachineKey     key.MachinePublic
 	NodeKey        key.NodePublic
 	DiscoKey       key.DiscoPublic
@@ -3278,7 +3281,7 @@ func (s *State) applyAuthNodeUpdate(
 		updateColumns = append(updateColumns, "AuthKeyID")
 	}
 
-	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+	siblings, err := s.writeLogin(params.User, func(tx *gorm.DB) ([]types.NodeID, error) {
 		result := tx.Select(updateColumns).Updates(nodeRow(candidate, prior))
 		if result.Error != nil {
 			return nil, fmt.Errorf("saving node: %w", result.Error)
@@ -3608,40 +3611,43 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// New node - database first to get ID, then memory
-	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
-		approve := params.Approve ||
-			(params.PreAuthKey != nil && params.PreAuthKey.Preapproved)
+	siblings, err := s.writeLogin(
+		params.LoginUser,
+		func(tx *gorm.DB) ([]types.NodeID, error) {
+			approve := params.Approve ||
+				(params.PreAuthKey != nil && params.PreAuthKey.Preapproved)
 
-		siblings, err := s.admit(tx, &nodeToRegister, approve)
-		if err != nil {
-			return nil, fmt.Errorf("deciding device approval: %w", err)
-		}
-
-		// Omit the AuthKey association: only auth_key_id is persisted here, the
-		// credential row is owned by the credential CRUD and must not be
-		// upserted from this node's (possibly stale) in-memory copy (#2862).
-		err = tx.Omit("AuthKey").Save(&nodeToRegister).Error
-		if err != nil {
-			return nil, fmt.Errorf("saving node: %w", err)
-		}
-
-		if params.PreAuthKey != nil {
-			err := hsdb.ClaimPreAuthKey(
-				tx,
-				params.PreAuthKey,
-				!params.PreAuthKey.Reusable,
-			)
+			siblings, err := s.admit(tx, &nodeToRegister, approve)
 			if err != nil {
-				return nil, fmt.Errorf("using pre auth key: %w", err)
+				return nil, fmt.Errorf("deciding device approval: %w", err)
 			}
 
-			// UsePreAuthKey marked the key used; refresh the node's in-memory
-			// AuthKey so it matches the database.
-			nodeToRegister.AuthKey = params.PreAuthKey.AsCredential()
-		}
+			// Omit the AuthKey association: only auth_key_id is persisted here, the
+			// credential row is owned by the credential CRUD and must not be
+			// upserted from this node's (possibly stale) in-memory copy (#2862).
+			err = tx.Omit("AuthKey").Save(&nodeToRegister).Error
+			if err != nil {
+				return nil, fmt.Errorf("saving node: %w", err)
+			}
 
-		return siblings, nil
-	})
+			if params.PreAuthKey != nil {
+				err := hsdb.ClaimPreAuthKey(
+					tx,
+					params.PreAuthKey,
+					!params.PreAuthKey.Reusable,
+				)
+				if err != nil {
+					return nil, fmt.Errorf("using pre auth key: %w", err)
+				}
+
+				// UsePreAuthKey marked the key used; refresh the node's in-memory
+				// AuthKey so it matches the database.
+				nodeToRegister.AuthKey = params.PreAuthKey.AsCredential()
+			}
+
+			return siblings, nil
+		},
+	)
 	if err != nil {
 		// The graph never had the node, and its row is rolled back. If it may
 		// be there it holds its addresses, and a server does not start with two
@@ -3955,7 +3961,7 @@ func (s *State) registerAuthRequest(
 	delivered = true
 
 	// The login may have created the user (OIDC), which the policy must see.
-	s.refreshUsersAfterRegistration(finalNode, types.UserID(user.ID))
+	s.refreshUsersAfterRegistration(finalNode, user)
 
 	return finalNode, err
 }
@@ -3965,11 +3971,26 @@ func (s *State) registerAuthRequest(
 // node exists, so failing the request would have the client retry a
 // registration that already happened (D29). The next user change refreshes
 // again.
+//
+// user is what the login's own write read last ([State.writeLogin]). While the
+// world lists the same content, as for nearly every login, there is nothing to
+// publish, and no login waits here for the others' reads. The node took its copy
+// from that list as it was committed, and whoever changes the user later
+// publishes that.
 func (s *State) refreshUsersAfterRegistration(
 	node types.NodeView,
-	userID types.UserID,
+	user *types.User,
 ) {
-	err := s.refreshUser(userID)
+	if !s.policyUsersStale.Load() && slices.ContainsFunc(
+		s.Snapshot().Users(),
+		func(listed types.User) bool {
+			return listed.ID == user.ID && sameUserForNodes(listed, *user)
+		},
+	) {
+		return
+	}
+
+	err := s.refreshUser(types.UserID(user.ID))
 	if err != nil {
 		s.policyUsersStale.Store(true)
 		log.Error().
@@ -3977,6 +3998,33 @@ func (s *State) refreshUsersAfterRegistration(
 			EmbedObject(node).
 			Msg("refreshing policy users after registration; the policy sees the new user on the next user change")
 	}
+}
+
+// writeLogin is [hsdb.Write] for the write of a login, which then reads user, the
+// login's copy, again in the same transaction: a change that committed since the
+// login began is seen, though its writer may not have published it yet.
+func (s *State) writeLogin(
+	user *types.User,
+	write func(tx *gorm.DB) ([]types.NodeID, error),
+) ([]types.NodeID, error) {
+	return hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+		siblings, err := write(tx)
+		if err != nil || user == nil {
+			return siblings, err
+		}
+
+		stored, err := hsdb.GetUserByID(tx, types.UserID(user.ID))
+		if err != nil {
+			// No reason to undo the login: the refresh after it asks again.
+			s.policyUsersStale.Store(true)
+
+			return siblings, nil //nolint:nilerr // see above
+		}
+
+		*user = *stored
+
+		return siblings, nil
+	})
 }
 
 // createNewNodeFromAuth creates a new node during auth callback.
@@ -4000,6 +4048,7 @@ func (s *State) createNewNodeFromAuth(
 	return s.createAndSaveNewNode(newNodeParams{
 		Approve:                approve,
 		User:                   *user,
+		LoginUser:              user,
 		MachineKey:             regData.MachineKey,
 		NodeKey:                regData.NodeKey,
 		DiscoKey:               regData.DiscoKey,
@@ -4103,7 +4152,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 	unlockOwners()
 
 	if pak.User != nil {
-		s.refreshUsersAfterRegistration(finalNode, types.UserID(pak.User.ID))
+		s.refreshUsersAfterRegistration(finalNode, pak.User)
 	}
 
 	return finalNode, nil
@@ -4207,6 +4256,7 @@ func (s *State) registerNodeWithPAK(
 
 	node, err := s.createAndSaveNewNode(newNodeParams{
 		User:       pakUser,
+		LoginUser:  pak.User,
 		MachineKey: machineKey,
 		NodeKey:    regReq.NodeKey,
 		// DiscoKey not available in RegisterRequest
@@ -4453,7 +4503,7 @@ func (s *State) persistPAKReregistration(
 	pak *types.PreAuthKey,
 	reauth bool,
 ) ([]types.NodeID, error) {
-	return hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+	return s.writeLogin(pak.User, func(tx *gorm.DB) ([]types.NodeID, error) {
 		// Explicitly select all node columns so GORM includes nil/zero-value fields
 		// (see nodeUpdateColumns comment). AuthKeyID is excluded on MapRequest
 		// so a deleted key's stale reference is not persisted, but

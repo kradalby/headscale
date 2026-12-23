@@ -4424,6 +4424,93 @@ func TestRegistrationUserAmbiguity(t *testing.T) {
 	}
 }
 
+// changeUserUnseen changes user id in the database alone, as a write of it that
+// has committed and is not published yet, so the next login of the user has
+// something to publish.
+func changeUserUnseen(t *testing.T, s *State, id types.UserID) {
+	t.Helper()
+
+	require.NoError(t, s.db.DB.Model(&types.User{}).Where("id = ?", id).
+		Update("display_name", "unseen").Error)
+}
+
+// TestLoginLeavesAnUnchangedUserAlone: a login of a user the world lists as they
+// are reads and publishes no user, and one of a user it lists otherwise does.
+func TestLoginLeavesAnUnchangedUserAlone(t *testing.T) {
+	for _, browser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("browser=%t", browser), func(t *testing.T) {
+			_, s, nodeID := persistTestSetup(t)
+			t.Cleanup(func() { _ = s.Close() })
+
+			node, ok := s.GetNodeByID(nodeID)
+			require.True(t, ok)
+
+			userID := node.TypedUserID()
+			pak, err := s.CreatePreAuthKey(&userID, true, false, nil, nil)
+			require.NoError(t, err)
+
+			published := 0
+			s.beforeUsersPublish = func() { published++ }
+
+			login := func() {
+				t.Helper()
+
+				nodeKey := key.NewNode().Public()
+
+				if !browser {
+					_, err := s.HandleNodeFromPreAuthKey(
+						tailcfg.RegisterRequest{
+							Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+							NodeKey:  nodeKey,
+							Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+						},
+						node.MachineKey(),
+					)
+					require.NoError(t, err)
+
+					return
+				}
+
+				id := types.MustAuthID()
+				require.NoError(t, s.SetAuthCacheEntry(
+					id,
+					types.NewRegisterAuthRequest(&types.RegistrationData{
+						MachineKey: node.MachineKey(),
+						NodeKey:    nodeKey,
+						Hostname:   "device",
+						Hostinfo:   &tailcfg.Hostinfo{Hostname: "device"},
+					}),
+				))
+
+				_, err := s.HandleNodeFromAuthPath(
+					id,
+					userID,
+					nil,
+					util.RegisterMethodOIDC,
+				)
+				require.NoError(t, err)
+			}
+
+			login()
+			require.Zero(t, published)
+
+			changeUserUnseen(t, s, userID)
+			login()
+			require.Equal(t, 1, published)
+			require.Equal(t, "unseen", s.Snapshot().Users()[0].DisplayName)
+
+			node, ok = s.GetNodeByID(nodeID)
+			require.True(t, ok)
+			require.Equal(t, "unseen", node.User().DisplayName())
+
+			// A refresh that failed leaves the rest to the next one.
+			s.policyUsersStale.Store(true)
+			login()
+			require.Equal(t, 2, published)
+		})
+	}
+}
+
 func TestRegistrationUserPublicationOrder(t *testing.T) {
 	for _, mutation := range []string{"rename", "create", "delete"} {
 		t.Run(mutation, func(t *testing.T) {
@@ -4436,6 +4523,8 @@ func TestRegistrationUserPublicationOrder(t *testing.T) {
 			userID := node.TypedUserID()
 			pak, err := s.CreatePreAuthKey(&userID, true, false, nil, nil)
 			require.NoError(t, err)
+
+			changeUserUnseen(t, s, userID)
 
 			resume := make(chan struct{})
 
@@ -4669,9 +4758,9 @@ func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
 		require.True(t, node.Valid())
 		assert.EqualValues(
 			t,
-			1,
+			2,
 			failed.Load(),
-			"the postcommit refresh must exercise its error path",
+			"the read in the login's own write fails, and so does the refresh after it",
 		)
 
 		stored, ok := s.GetNodeByNodeKey(nodeKey)
@@ -4712,9 +4801,9 @@ func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
 		require.True(t, node.Valid())
 		assert.EqualValues(
 			t,
-			1,
+			2,
 			failed.Load(),
-			"the postcommit refresh must exercise its error path",
+			"the read in the login's own write fails, and so does the refresh after it",
 		)
 
 		stored, ok := s.GetNodeByNodeKey(nodeKey)
