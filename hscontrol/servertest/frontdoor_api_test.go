@@ -3,8 +3,11 @@ package servertest
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -851,4 +854,77 @@ var credentialFields = statemodel.Fields[*types.Credential, struct{}]{
 		"ClientID":    "an access token's: no property reads one back in a history",
 		"LastSeen":    "an API key's last use: nobody judges it",
 	},
+}
+
+// fdPages are the pages the server answers without a credential, each with a
+// text it must hold: the docs' status and version (docs/ref/debug.md,
+// docs/ref/api.md) and the clients' setup pages. /admin is left out, whose
+// answer follows a setting.
+var fdPages = map[string]string{
+	"/health":  `"status":"pass"`,
+	"/version": `"version"`,
+	"/apple":   "tailscale login --login-server ",
+	"/windows": "tailscale login --login-server ",
+}
+
+// judgePages holds the pages to what they must answer: /admin shows how to
+// approve a device while node.device_approval is on, and is 404 while it is
+// off, whatever device waits (docs/ref/registration.md).
+func (fd *frontDoor) judgePages(at string) {
+	if !fd.run.slice.Judges("api") {
+		return
+	}
+
+	pages := maps.Clone(fdPages)
+	pages["/admin"] = ""
+
+	if fd.approval {
+		pages["/admin"] = "headscale nodes approve"
+	}
+
+	for _, path := range slices.Sorted(maps.Keys(pages)) {
+		status, body := fd.page(path)
+
+		want := http.StatusOK
+		if pages[path] == "" {
+			want = http.StatusNotFound
+		}
+
+		if status != want || !strings.Contains(body, pages[path]) {
+			fd.t.Fatalf(
+				"%s: GET %s: %d, want %d with %q; device approval on: %t; %.200s",
+				at,
+				path,
+				status,
+				want,
+				pages[path],
+				fd.approval,
+				body,
+			)
+		}
+	}
+}
+
+// page is the answer to a GET of path without a credential.
+func (fd *frontDoor) page(path string) (int, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fd.srv.URL+path, nil)
+	if err != nil {
+		fd.t.Fatal(err)
+	}
+
+	resp, err := fd.http.Do(req)
+	if err != nil {
+		fd.t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fd.t.Fatalf("GET %s: %v", path, err)
+	}
+
+	return resp.StatusCode, string(body)
 }

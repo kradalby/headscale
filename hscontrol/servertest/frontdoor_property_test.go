@@ -6690,6 +6690,7 @@ func (fd *frontDoor) settle(at string) {
 	fd.requireStored(at)
 	fd.judgeClients(at)
 	fd.judgeAPI(at)
+	fd.judgePages(at)
 	fd.met()
 }
 
