@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
 )
 
@@ -265,37 +264,6 @@ func viaDstPorts(cg *compiledGrant, nodes views.Slice[types.NodeView]) int64 {
 		}
 
 		n += dsts * ports
-	}
-
-	return n
-}
-
-// compiledDstPorts counts the destination entries of compiled grants on
-// nodes, as [Policy.checkResolvedDstPorts] estimates them.
-func compiledDstPorts(grants []compiledGrant, nodes views.Slice[types.NodeView]) int64 {
-	var n int64
-
-	count := func(rules []tailcfg.FilterRule) {
-		for _, r := range rules {
-			n += int64(len(r.DstPorts))
-			for _, c := range r.CapGrant {
-				n += int64(len(c.Dsts))
-			}
-		}
-	}
-
-	for _, g := range grants {
-		count(g.rules)
-
-		if g.via != nil {
-			n += viaDstPorts(&g, nodes)
-		}
-
-		if g.self != nil {
-			for _, kr := range g.self.byUser {
-				count(kr.rules)
-			}
-		}
 	}
 
 	return n

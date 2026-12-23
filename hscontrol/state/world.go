@@ -412,6 +412,9 @@ type world struct {
 	// filters serves every node's packet filter, expanded from the
 	// templates and postings when a session first reads it.
 	filters graph.Derived[*policyv2.Filters]
+	// dstEntries counts the destination entries the filters hold, to warn
+	// once a tailnet outgrows the limit a policy write may set.
+	dstEntries graph.Derived[int64]
 
 	// Who sees whom, which routes a viewer may use and via steering, from
 	// the templates and roles: each node's side set, the peer classes
@@ -915,6 +918,26 @@ func newWorldMode(
 				s.Get(w.policyNodes).list,
 				s.Get(w.sides),
 			)
+		})
+	// Counted at every commit that moves the filters, from the last count:
+	// it costs what moved, and builds no filter.
+	w.dstEntries = graph.NewDerived(g, "dst-entries", graph.Same[int64],
+		func(s *graph.Snapshot, prev int64) int64 {
+			n, err := s.Get(w.filters).DstEntries()
+			if err != nil {
+				return prev
+			}
+
+			// A write past the limit is refused; this is the tailnet
+			// outgrowing a policy in force, which keeps applying.
+			if policyv2.PastResolvedLimit(prev, n) {
+				log.Warn().
+					Int64("entries", n).
+					Int64("limit", policyv2.MaxResolvedDstPorts()).
+					Msg("policy destinations resolve past the limit a policy write may set")
+			}
+
+			return n
 		})
 	w.peers = graph.NewDerived(g, "peers", (*policyv2.PeerClasses).SameKeyed,
 		func(s *graph.Snapshot, prev *policyv2.PeerClasses) *policyv2.PeerClasses {
@@ -4002,6 +4025,10 @@ func (s *Snapshot) RoutersMovedSince(c policyv2.RouteCover) []types.NodeID {
 func (s *Snapshot) ViewerFacts(id types.NodeID) policyv2.ViewerFacts {
 	return s.s.Get(s.w.sides).ViewerFacts(id)
 }
+
+// DstEntries is the destination entries of the rules the filters are cut
+// from, kept from commit to commit: what a growing tailnet is warned by.
+func (s *Snapshot) DstEntries() int64 { return s.s.Get(s.w.dstEntries) }
 
 // FiltersRev is the revision of the latest change to what packet filters
 // are expanded from.

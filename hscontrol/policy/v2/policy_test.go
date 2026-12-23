@@ -4360,7 +4360,7 @@ func BenchmarkReplaceNodes(b *testing.B) {
 }
 
 // BenchmarkPolicyWrite measures a policy write: the resolved destination
-// check, then the compile and its entry count.
+// check, then the compile and its tests.
 func BenchmarkPolicyWrite(b *testing.B) {
 	for _, pol := range benchPolicies {
 		b.Run(fmt.Sprintf("%s/n=%d", pol.name, 617), func(b *testing.B) {

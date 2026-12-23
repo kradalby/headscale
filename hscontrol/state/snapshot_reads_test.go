@@ -29,6 +29,13 @@ type readPair struct {
 // snapshotReadsExcluded fails TestSnapshotReadsAllJudged, so a new read
 // is judged from the day it is served.
 var snapshotReads = map[string]func(p readPair) string{
+	"DstEntries": func(p readPair) string {
+		if got, want := p.inc.DstEntries(), p.scr.DstEntries(); got != want {
+			return fmt.Sprintf("incremental %d entries, from scratch %d", got, want)
+		}
+
+		return ""
+	},
 	"Uncached": func(p readPair) string {
 		ui := p.inc.Uncached()
 

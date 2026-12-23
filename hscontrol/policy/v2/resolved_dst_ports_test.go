@@ -1,12 +1,15 @@
 package v2
 
 import (
+	"cmp"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
@@ -158,6 +161,24 @@ func compiledDstPortsOf(pm *PolicyManager) int64 {
 	return n
 }
 
+// filtersOf builds the filters of pm's document on users and nodes, as the
+// world's cells do.
+func filtersOf(pm *PolicyManager, users types.Users, nodes types.Nodes) *Filters {
+	nodes = slices.Clone(nodes)
+	slices.SortFunc(nodes, func(a, b *types.Node) int { return cmp.Compare(a.ID, b.ID) })
+
+	sel := SelectorsFor(nil, pm)
+	nm := nodeMapOf(nodes)
+	roles := Roles{}.Update(NewUserSets(nil, sel, users), nm, nil)
+
+	return NewFilters(
+		BuildTemplates(nil, sel),
+		Postings{}.Update(roles),
+		SubnetApprovals{}.Update(nm),
+		nodes.ViewSlice(),
+	)
+}
+
 // TestRapidPolicyWritesHoldResolvedDstLimit: a policy write whose
 // destinations, ACLs and grants alike, resolve on the tailnet's nodes to
 // more entries than the limit is refused for its size (CHANGELOG: each
@@ -193,6 +214,19 @@ func TestRapidPolicyWritesHoldResolvedDstLimit(t *testing.T) {
 		}
 
 		entries := compiledDstPortsOf(pm)
+
+		// What a growing tailnet is warned by counts the same, from the
+		// filters' inputs.
+		counted, err := filtersOf(pm, users, nodes).DstEntries()
+		if err != nil || counted != entries {
+			t.Fatalf(
+				"the filters count %d entries (%v), the compile %d\n%s",
+				counted,
+				err,
+				entries,
+				w.Policy.HuJSON(),
+			)
+		}
 
 		over := entries > 0 && rapid.Bool().Draw(t, "over")
 		if over {

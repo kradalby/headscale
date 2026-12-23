@@ -957,6 +957,14 @@ type Filters struct {
 	censusErr  error
 	censusFrom *censusBase
 	counted    atomic.Pointer[censusCount]
+
+	// dst is [Filters.DstEntries], counted once: from dstFrom when set,
+	// else in full. dstCounted is its count, for the filters that follow.
+	dstOnce    sync.Once
+	dst        int64
+	dstErr     error
+	dstFrom    *dstBase
+	dstCounted atomic.Pointer[dstCount]
 }
 
 // cutFilters are filters cut for some nodes, carried from one Filters to
@@ -1028,7 +1036,7 @@ func FollowFiltersFor(
 	f := NewFiltersFor(mode, t, posts, approvals, nodes)
 	f.sides, f.hasSides = sides, true
 
-	if mode == CapabilitySources && prev != nil && prev.hasSides &&
+	if prev != nil && prev.hasSides &&
 		prev.sides.from != nil &&
 		sides.from != nil &&
 		prev.t.table() == t.table() {
@@ -1037,8 +1045,14 @@ func FollowFiltersFor(
 			graph.Changes(prev.sides.from, sides.from),
 			graph.Changes(prev.posts.byRole.In, posts.byRole.In),
 		)
+		slices.Sort(moved)
+		moved = slices.Compact(moved)
 
-		f.followCensus(prev, moved)
+		if mode == CapabilitySources {
+			f.followCensus(prev, moved)
+		}
+
+		f.followDsts(prev, moved)
 	}
 
 	if prev != nil {
