@@ -37,6 +37,7 @@ declare -A PKG=(
 	[model]=hscontrol/policy/policymodel [scope]=hscontrol/scope [types]=hscontrol/types
 	[matcher]=hscontrol/policy/matcher [servertest]=hscontrol/servertest
 	[graph]=hscontrol/graph [hscontrol]=hscontrol [apiv0]=hscontrol/api/headscale/v0
+	[config]=hscontrol/config [dns]=hscontrol/dns [derp]=hscontrol/derp
 )
 # Cases per run: by package, unless the test is named. Cheap properties get more.
 declare -A DEPTH=([mapper]=2000 [v2]=5000 [state]=5000 [servertest]=1000 [hscontrol]=2000)
