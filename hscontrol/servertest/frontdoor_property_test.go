@@ -115,6 +115,7 @@ const (
 	stepPass
 	stepProfile
 	stepNoise
+	stepPolicyTests
 	numSteps
 )
 
@@ -146,6 +147,7 @@ var stepNames = [numSteps]string{
 	"time passes",
 	"another profile",
 	"noise requests",
+	"policy with tests",
 }
 
 // fdNode is a model node's client and how it joined, which a login, a
@@ -577,6 +579,8 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 			fd.profileStep(at)
 		case stepNoise:
 			fd.noiseStep(at)
+		case stepPolicyTests:
+			fd.policyTestsStep(at)
 		}
 
 		fd.settle(at)
@@ -716,6 +720,7 @@ var fdStepWeights = [numSteps]int{
 	stepPass:          1,
 	stepProfile:       4,
 	stepNoise:         6,
+	stepPolicyTests:   2,
 }
 
 // drawStepSwarm weighs one case's steps (swarm testing): each as usual,

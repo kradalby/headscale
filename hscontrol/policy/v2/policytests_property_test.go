@@ -125,7 +125,11 @@ func TestRapidPolicyTestsFollowReference(t *testing.T) {
 				refused = cmp.Or(
 					refused,
 					refusedEarly(doc, err, entries),
-					entriesNamed(Explain(doc, err), places, []entryAt{{kind, index}}),
+					entriesNamed(
+						Explain(doc, err),
+						places,
+						[]policymodel.TestEntry{{Kind: kind, Index: index}},
+					),
 				)
 			}
 		case tag != "":
@@ -387,56 +391,22 @@ func sharedNamesDiffer(doc []byte, err error, tokens []string) string {
 	return ""
 }
 
-// entryAt is an entry of a block, by kind and index.
-type entryAt struct {
-	kind  string
-	index int
-}
-
 // entriesNamed holds e's problems to be of exactly entries, each at its place.
 func entriesNamed(
 	e Explanation,
 	places map[string][]policymodel.Place,
-	entries []entryAt,
+	entries []policymodel.TestEntry,
 ) string {
-	named := map[entryAt]bool{}
+	return policymodel.EntriesNamed(problemsOf(e), places, entries)
+}
 
-	for _, p := range e.Errors {
-		var (
-			at entryAt
-			ok bool
-		)
-
-		for kind, block := range map[string]string{"acl": testsBlock, "ssh": sshTestsBlock} {
-			_, err := fmt.Sscanf(p.Message, block+"[%d]: ", &at.index)
-			if err == nil {
-				at.kind, ok = kind, true
-			}
-		}
-
-		if !ok || !slices.Contains(entries, at) {
-			return fmt.Sprintf("%q is no problem of %v", p.Message, entries)
-		}
-
-		if where := (policymodel.Place{Line: p.Line, Column: p.Column}); where != places[at.kind][at.index] {
-			return fmt.Sprintf(
-				"%q is placed at %+v, the entry is at %+v",
-				p.Message,
-				where,
-				places[at.kind][at.index],
-			)
-		}
-
-		named[at] = true
+func problemsOf(e Explanation) []policymodel.PolicyProblem {
+	out := make([]policymodel.PolicyProblem, len(e.Errors))
+	for i, p := range e.Errors {
+		out[i] = policymodel.PolicyProblem(p)
 	}
 
-	for _, at := range entries {
-		if !named[at] {
-			return fmt.Sprintf("%v cannot be tested and is not named: %+v", at, e.Errors)
-		}
-	}
-
-	return ""
+	return out
 }
 
 // testsDiffer holds err, what running the tests of doc gave, to want.
@@ -455,87 +425,16 @@ func testsDiffer(
 		return fmt.Sprintf("the error %v is explained as %+v", err, e)
 	}
 
-	var (
-		untestable []entryAt
-		expected   = map[FailedTest]policymodel.Assertion{}
-		times      = map[FailedTest]int{}
-	)
-
-	for _, a := range want {
-		if at := (entryAt{a.Kind, a.Index}); a.Untestable &&
-			!slices.Contains(untestable, at) {
-			untestable = append(untestable, at)
-		}
-
-		at := places[a.Kind][a.Index]
-		key := FailedTest{
-			Kind:   a.Kind,
-			Index:  a.Index,
-			Src:    a.Src,
-			Dst:    a.Dst,
-			User:   a.User,
-			Want:   a.Want,
-			Line:   at.Line,
-			Column: at.Column,
-		}
-		expected[key] = a
-		times[key]++
-	}
-
-	if msg := entriesNamed(e, places, untestable); msg != "" {
-		return msg
-	}
-
-	got := map[FailedTest]int{}
-
-	for _, f := range e.FailedTests {
-		key := f
-		key.Got = ""
-		got[key]++
-
-		a, ok := expected[key]
-
-		switch {
-		case !ok:
-			return fmt.Sprintf("%+v is no assertion of the policy", f)
-		case f.Got == f.Want || a.Open == "" && !slices.Contains(a.Got, f.Got):
-			return fmt.Sprintf("%+v is reported, the policy gives %v", f, a)
-		case !failureRendered(err.Error(), f):
+	failed := make([]policymodel.FailedAssertion, len(e.FailedTests))
+	for i, f := range e.FailedTests {
+		if !failureRendered(err.Error(), f) {
 			return fmt.Sprintf("%+v is not in the text:\n%s", f, err)
 		}
+
+		failed[i] = policymodel.FailedAssertion(f)
 	}
 
-	keys := slices.SortedFunc(maps.Keys(expected), func(a, b FailedTest) int {
-		return cmp.Or(
-			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(a.Index, b.Index),
-			cmp.Compare(a.Dst, b.Dst),
-			cmp.Compare(a.User, b.User),
-			cmp.Compare(a.Want, b.Want),
-		)
-	})
-
-	for _, key := range keys {
-		a, n := expected[key], got[key]
-
-		switch {
-		case a.Open != "" && !a.Untestable:
-			if n != 0 && n != times[key] {
-				return fmt.Sprintf("%v is reported %d of %d times", a, n, times[key])
-			}
-		case !a.Untestable && a.Fails() && n != times[key]:
-			return fmt.Sprintf(
-				"%v fails and is reported %d of %d times",
-				a,
-				n,
-				times[key],
-			)
-		case (a.Untestable || !a.Fails()) && n != 0:
-			return fmt.Sprintf("%v is reported as failed", a)
-		}
-	}
-
-	return ""
+	return policymodel.AssertionsDiffer(problemsOf(e), failed, places, want)
 }
 
 // failureRendered reports whether text has a line saying f.

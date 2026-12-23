@@ -8,6 +8,7 @@ package policymodel
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -1184,4 +1185,162 @@ func (pt PolicyTests) UsersOnlyDenied(p Policy) []string {
 		denied,
 		func(n string) bool { return !slices.Contains(UserRefs, n) || slices.Contains(named, n) },
 	)
+}
+
+// TestEntry is an entry of a block, by kind and index.
+type TestEntry struct {
+	Kind  string
+	Index int
+}
+
+// PolicyProblem is a problem a refused policy has, FailedAssertion an
+// assertion of its tests that did not hold, both as the server reports them.
+type (
+	PolicyProblem struct {
+		Message      string
+		Line, Column int
+	}
+	FailedAssertion struct {
+		Kind         string
+		Index        int
+		Src, Dst     string
+		User         string
+		Want, Got    string
+		Line, Column int
+	}
+)
+
+// EntriesNamed holds problems to be of exactly entries, each at its place.
+func EntriesNamed(
+	problems []PolicyProblem,
+	places map[string][]Place,
+	entries []TestEntry,
+) string {
+	named := map[TestEntry]bool{}
+
+	for _, p := range problems {
+		var (
+			at TestEntry
+			ok bool
+		)
+
+		for kind, block := range map[string]string{"acl": "tests", "ssh": "sshTests"} {
+			_, err := fmt.Sscanf(p.Message, block+"[%d]: ", &at.Index)
+			if err == nil {
+				at.Kind, ok = kind, true
+			}
+		}
+
+		if !ok || !slices.Contains(entries, at) {
+			return fmt.Sprintf("%q is no problem of %v", p.Message, entries)
+		}
+
+		if where := (Place{Line: p.Line, Column: p.Column}); where != places[at.Kind][at.Index] {
+			return fmt.Sprintf(
+				"%q is placed at %+v, the entry is at %+v",
+				p.Message,
+				where,
+				places[at.Kind][at.Index],
+			)
+		}
+
+		named[at] = true
+	}
+
+	for _, at := range entries {
+		if !named[at] {
+			return fmt.Sprintf("%v cannot be tested and is not named: %+v", at, problems)
+		}
+	}
+
+	return ""
+}
+
+// AssertionsDiffer holds what a run of tests reported, problems and failed, to
+// want.
+func AssertionsDiffer(
+	problems []PolicyProblem,
+	failed []FailedAssertion,
+	places map[string][]Place,
+	want []Assertion,
+) string {
+	var (
+		untestable []TestEntry
+		expected   = map[FailedAssertion]Assertion{}
+		times      = map[FailedAssertion]int{}
+	)
+
+	for _, a := range want {
+		if at := (TestEntry{a.Kind, a.Index}); a.Untestable &&
+			!slices.Contains(untestable, at) {
+			untestable = append(untestable, at)
+		}
+
+		at := places[a.Kind][a.Index]
+		key := FailedAssertion{
+			Kind:   a.Kind,
+			Index:  a.Index,
+			Src:    a.Src,
+			Dst:    a.Dst,
+			User:   a.User,
+			Want:   a.Want,
+			Line:   at.Line,
+			Column: at.Column,
+		}
+		expected[key] = a
+		times[key]++
+	}
+
+	if msg := EntriesNamed(problems, places, untestable); msg != "" {
+		return msg
+	}
+
+	got := map[FailedAssertion]int{}
+
+	for _, f := range failed {
+		key := f
+		key.Got = ""
+		got[key]++
+
+		a, ok := expected[key]
+
+		switch {
+		case !ok:
+			return fmt.Sprintf("%+v is no assertion of the policy", f)
+		case f.Got == f.Want || a.Open == "" && !slices.Contains(a.Got, f.Got):
+			return fmt.Sprintf("%+v is reported, the policy gives %v", f, a)
+		}
+	}
+
+	keys := slices.SortedFunc(maps.Keys(expected), func(a, b FailedAssertion) int {
+		return cmp.Or(
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Index, b.Index),
+			cmp.Compare(a.Dst, b.Dst),
+			cmp.Compare(a.User, b.User),
+			cmp.Compare(a.Want, b.Want),
+		)
+	})
+
+	for _, key := range keys {
+		a, n := expected[key], got[key]
+
+		switch {
+		case a.Open != "" && !a.Untestable:
+			if n != 0 && n != times[key] {
+				return fmt.Sprintf("%v is reported %d of %d times", a, n, times[key])
+			}
+		case !a.Untestable && a.Fails() && n != times[key]:
+			return fmt.Sprintf(
+				"%v fails and is reported %d of %d times",
+				a,
+				n,
+				times[key],
+			)
+		case (a.Untestable || !a.Fails()) && n != 0:
+			return fmt.Sprintf("%v is reported as failed", a)
+		}
+	}
+
+	return ""
 }
