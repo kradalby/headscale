@@ -1936,6 +1936,85 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	)
 }
 
+// TestEphemeralGCSparesAWokenNode: a delete whose timer ran out before the client
+// was back does not take the node that the client was just given for a full
+// timeout, though it has opened no session yet.
+func TestEphemeralGCSparesAWokenNode(t *testing.T) {
+	t.Parallel()
+
+	for _, by := range []string{"restart", "key", "during a login"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t)
+			app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
+			app.StartEphemeralGCForTest(t)
+
+			user := app.state.CreateUserForTest("eph-wake-user")
+			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
+			require.NoError(t, err)
+
+			machine := key.NewMachine().Public()
+			req := tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "eph-wake"},
+			}
+			_, err = app.handleRegister(t.Context(), req, machine)
+			require.NoError(t, err)
+
+			node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+			require.True(t, ok)
+
+			// The timer ran out, and its delete is on its way.
+			app.ephemeralGC.Cancel(node.ID())
+
+			type outcome struct {
+				deleted bool
+				err     error
+			}
+
+			result := make(chan outcome, 1)
+			collect := func() {
+				deleted, err := app.state.DeleteEphemeralNode(node.ID())
+				result <- outcome{deleted, err}
+			}
+
+			switch by {
+			case "restart":
+				req.Auth = nil
+			case "during a login":
+				req.NodeKey = key.NewNode().Public()
+
+				var once sync.Once
+
+				require.NoError(
+					t,
+					app.state.DB().DB.Callback().Update().
+						Before("gorm:update").
+						Register("collect", func(*gorm.DB) { once.Do(func() { go collect() }) }),
+				)
+			}
+
+			_, err = app.handleRegister(t.Context(), req, machine)
+			require.NoError(t, err)
+
+			if by != "during a login" {
+				go collect()
+			}
+
+			got := <-result
+			require.NoError(t, got.err)
+			assert.False(t, got.deleted)
+
+			_, ok = app.state.GetNodeByID(node.ID())
+			assert.True(t, ok)
+			assert.True(t, app.ephemeralGC.IsScheduled(node.ID()))
+		})
+	}
+}
+
 // TestEphemeralGCDeletesTakenOverNode: a node a user took over with a key of
 // their own that is not ephemeral is deleted when it stays offline, as it
 // joined ephemeral. The takeover gives it a full timeout.

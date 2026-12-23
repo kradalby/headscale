@@ -242,6 +242,12 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	// A deleted node's inactivity timer has nothing left to collect.
 	app.state.OnNodeDeleted(ephemeralGC.Cancel)
+	app.state.UseEphemeralTimers(state.EphemeralTimers{
+		Arm: func(id types.NodeID) {
+			ephemeralGC.Schedule(id, cfg.Node.Ephemeral.InactivityTimeout)
+		},
+		Armed: ephemeralGC.IsScheduled,
+	})
 
 	app.authProvider, err = app.newAuthProvider(ctx, oidcClientSecret)
 	if err != nil {

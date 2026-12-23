@@ -280,6 +280,10 @@ type State struct {
 	// onNodeDeleted runs after a node deletion; see [State.OnNodeDeleted].
 	onNodeDeleted atomic.Pointer[func(types.NodeID)]
 
+	// ephemeralTimers are the timers that delete idle ephemeral nodes; see
+	// [State.UseEphemeralTimers].
+	ephemeralTimers atomic.Pointer[EphemeralTimers]
+
 	// cfg holds the current Headscale configuration
 	cfg *types.Config
 
@@ -1516,6 +1520,11 @@ func (s *State) deleteEphemeralRow(
 		return deleteRefused, types.NodeView{}, nil
 	}
 
+	// The timer behind this delete is spent: one that runs is newer.
+	if timers := s.ephemeralTimers.Load(); timers != nil && timers.Armed(node.ID()) {
+		return deleteRefused, types.NodeView{}, nil
+	}
+
 	err := s.db.DeleteNode(node.AsStruct())
 	if err != nil {
 		// Both spellings mean another delete already dropped the row.
@@ -1536,6 +1545,21 @@ func (s *State) finishNodeDeletion(node types.NodeView) {
 	if fn := s.onNodeDeleted.Load(); fn != nil {
 		(*fn)(node.ID())
 	}
+}
+
+// EphemeralTimers are the timers that delete idle ephemeral nodes.
+type EphemeralTimers struct {
+	// Arm gives a node a full timeout to open its first session.
+	Arm func(types.NodeID)
+	// Armed reports whether a node has a timer running.
+	Armed func(types.NodeID) bool
+}
+
+// UseEphemeralTimers sets the timers behind [State.DeleteEphemeralNode]. A login
+// arms the node's under the lock of its row, so a delete whose own timer ran out
+// before the login finds the new one and spares the node.
+func (s *State) UseEphemeralTimers(timers EphemeralTimers) {
+	s.ephemeralTimers.Store(&timers)
 }
 
 // OnNodeDeleted sets fn to run after each node deletion, with the deleted
@@ -3395,6 +3419,10 @@ func (s *State) publishRegistration(
 			ErrNodeNotInNodeStore,
 			prior.ID,
 		)
+	}
+
+	if timers := s.ephemeralTimers.Load(); timers != nil && node.IsEphemeral() {
+		timers.Arm(node.ID())
 	}
 
 	// The graph settles what the row could not know: a suffix for a name that
