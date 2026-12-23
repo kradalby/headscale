@@ -98,6 +98,8 @@ type TestClient struct {
 	silent bool
 	// reported is whether the client reported of itself since its last login.
 	reported bool
+	// onTold, if set, runs between a login's answer and the report after it.
+	onTold func()
 	// triedLogin is when its last login began.
 	triedLogin time.Time
 
@@ -708,6 +710,10 @@ func (c *TestClient) tryLogin(
 
 	told := c.Persist()
 	c.told = &told
+
+	if c.onTold != nil {
+		c.onTold()
+	}
 
 	if c.silent {
 		return nil

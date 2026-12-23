@@ -3,6 +3,7 @@ package policymodel
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing/synctest"
@@ -12,10 +13,14 @@ import (
 
 // scheduleSteps bounds the choices one Run draws; past it the points pass,
 // so a goroutine that keeps returning to a point cannot spin the draws out.
-const scheduleSteps = 64
+const scheduleSteps = 192
 
 // rankedSteps is the bound of a ranked Run, whose choices are not drawn.
 const rankedSteps = 512
+
+// parkedSteps bounds the point a parked Run stops its goroutine at: about as
+// many as a login has.
+const parkedSteps = 32
 
 // Schedule orders the goroutines of a [ClockCase] bubble at their yield
 // points ([Schedule.Yield], the hook the code under test calls) by draw, never by sleep: while a Run is on, a
@@ -89,12 +94,16 @@ type opDone struct {
 // to its next point; or, ranked, it draws a rank for each goroutine and op
 // once, and the lowest rank goes on whenever it can. Choices drawn one by one
 // hardly ever keep one goroutine waiting while another runs through all its
-// points, which is what a read overtaken by a whole request takes. idle, when given, runs at each idle moment: where a
+// points, which is what a read overtaken by a whole request takes. Ranks put
+// one before another, never inside it. So half of the runs are parked: the ops
+// go on one by one, to their ends, but the goroutine at a drawn step, which
+// waits there until nothing else can go on. idle, when given, runs at each idle moment: where a
 // property observes the system between steps of the interleaving. An op's
 // panic, which is how rapid fails, is raised again on the caller's
 // goroutine once every op ended.
 func (s *Schedule) Run(label string, idle func(), ops ...func()) {
-	on := rapid.Bool().Draw(s.t, label+": scheduled")
+	// Off, no two ops overlap: rarely, as the shrinker finds 0 whatever its share.
+	on := rapid.IntRange(0, 7).Draw(s.t, label+": scheduled") > 0
 
 	done := make(chan opDone, len(ops))
 	running := 0
@@ -146,8 +155,20 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	// ranks are the drawn ranks by goroutine; nil when choices are drawn.
 	var ranks map[string]int
 
-	if on && rapid.Bool().Draw(s.t, label+": ranked") {
-		ranks, limit = map[string]int{}, rankedSteps
+	// parkAt is the step whose goroutine parks, parked its release.
+	parkAt := -1
+
+	var parked chan struct{}
+
+	if on {
+		switch rapid.IntRange(0, 3).Draw(s.t, label+": mode") {
+		case 0:
+		case 1:
+			ranks, limit = map[string]int{}, rankedSteps
+		default:
+			parkAt = rapid.IntRange(0, parkedSteps-1).Draw(s.t, label+": parks at")
+			limit = rankedSteps
+		}
 	}
 
 	rank := func(name string) int {
@@ -233,9 +254,25 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		// the ops started first and the held released oldest first.
 		i := 0
 
-		if ranks == nil {
+		switch {
+		case parkAt >= 0:
+			if parked == nil && len(held) > 0 && steps > parkAt {
+				parked = held[0].release
+
+				s.t.Logf("%s: park %s", label, held[0].point)
+			}
+
+			i = slices.IndexFunc(held, func(h hold) bool { return h.release != parked })
+
+			switch {
+			case i < 0:
+				i = 0 // the next op, or the parked goroutine
+			case next < len(ops):
+				i++
+			}
+		case ranks == nil:
 			i = rapid.IntRange(0, choices-1).Draw(s.t, label)
-		} else {
+		default:
 			var names []string
 			if next < len(ops) {
 				names = append(names, fmt.Sprintf("op %d", next))

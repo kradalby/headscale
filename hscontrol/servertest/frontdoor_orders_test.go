@@ -51,23 +51,20 @@ type op struct {
 	// which is no device's.
 	key    string
 	policy bool
+
+	// then is what its client does next of its own accord, nil for nothing.
+	then *op
+	// turn counts the race's requests and answers.
+	turn *atomic.Int64
 }
+
+func (o *op) starts() { o.at.From, o.sent = time.Now(), o.turn.Add(1) }
+
+func (o *op) ends() { o.at.To, o.answered = time.Now(), o.turn.Add(1) }
 
 // before reports whether o was answered before p was sent, so that p saw all
 // that o did.
 func (o *op) before(p *op) bool { return o.answered < p.sent }
-
-// inTime reports whether order puts no operation before one that had its
-// answer when it was sent.
-func inTime(order []*op) bool {
-	for i, o := range order {
-		if slices.ContainsFunc(order[i+1:], func(p *op) bool { return p.before(o) }) {
-			return false
-		}
-	}
-
-	return true
-}
 
 // orderLimit bounds the operations at once: every order of them is tried.
 const orderLimit = 4
@@ -92,11 +89,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	for _, o := range ops {
 		fns = append(fns, func() {
-			o.at.From, o.sent = time.Now(), turn.Add(1)
-
+			o.turn = &turn
+			o.starts()
 			o.run()
 
-			o.at.To, o.answered = time.Now(), turn.Add(1)
+			if o.then != nil {
+				o = o.then
+			}
+
+			o.ends()
 		})
 	}
 
@@ -139,11 +140,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		won   *frontDoor
 	)
 
-	for _, order := range permutations(ops) {
-		if !inTime(order) {
-			continue
-		}
+	all := slices.Clone(ops)
 
+	for _, o := range ops {
+		if o.then != nil {
+			all = append(all, o.then)
+		}
+	}
+
+	for _, order := range permutations(all) {
 		m := before.fork()
 		m.new = slices.Clone(made)
 
@@ -263,18 +268,23 @@ func orderName(order []*op) string {
 	return strings.Join(names, ", then ")
 }
 
-// permutations are the orders of ops.
+// permutations are the orders of ops that real time allows: none has an
+// operation after one that was sent once it had its answer.
 func permutations(ops []*op) [][]*op {
-	if len(ops) <= 1 {
-		return [][]*op{ops}
+	if len(ops) == 0 {
+		return [][]*op{nil}
 	}
 
 	var out [][]*op
 
-	for i := range ops {
+	for i, o := range ops {
+		if slices.ContainsFunc(ops, func(p *op) bool { return p.before(o) }) {
+			continue
+		}
+
 		rest := append(slices.Clone(ops[:i]), ops[i+1:]...)
 		for _, p := range permutations(rest) {
-			out = append(out, append([]*op{ops[i]}, p...))
+			out = append(out, append([]*op{o}, p...))
 		}
 	}
 
@@ -563,9 +573,9 @@ func (fd *frontDoor) reportOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 		there := m.holds(id, k)
 		if there {
 			nd := m.nodes[id]
-			nd.life.Endpoints, nd.mapped = addrPorts(eps), true
-			nd.life.CapVer = tailcfg.CurrentCapabilityVersion
-			m.spoke[id] = true
+			nd.life.Endpoints = addrPorts(eps)
+
+			m.heardOf(id)
 		}
 
 		return func(*frontDoor) string {
@@ -656,8 +666,8 @@ type loginOp struct {
 	err  error
 }
 
-// loginDraw draws a login on n's device.
-func (fd *frontDoor) loginDraw(at string, n policymodel.Node) *op {
+// loginDraw draws a login on n's device, with key k unless it is nil.
+func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	us := fd.w.Topology.Users
 	if len(us) == 0 {
 		return nil
@@ -698,12 +708,12 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node) *op {
 	t, defined := fd.definedTag()
 
 	switch how := rapid.IntRange(0, 2).Draw(fd.t, "login how"); {
-	case how > 0 && len(fd.raceKeys) > 0 && rapid.Bool().Draw(fd.t, "login with the same key"):
-		l.key = fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")]
-		l.user, _ = fd.w.Topology.User(l.key.KeyUser)
+	case k != nil:
+		l.key = k
+		l.user, _ = fd.w.Topology.User(k.KeyUser)
 
 		name = "a login with a key"
-		if l.key.Tagged {
+		if k.Tagged {
 			name = "a login with a tagged key"
 		}
 	case how == 0 && fd.loginUser(l.user):
@@ -779,6 +789,17 @@ func (l *loginOp) run() {
 		approve = func(authID string) error { return fd.approveAs(l.user, authID) }
 	}
 
+	if l.key == nil {
+		l.client.onTold = func() {
+			l.op.ends()
+			l.op.then = &op{
+				name: "its report", client: l.client, apply: l.reports, turn: l.op.turn,
+			}
+			l.op.then.starts()
+		}
+		defer func() { l.client.onTold = nil }()
+	}
+
 	l.err = l.client.login(
 		ctx,
 		l.client.Persist(),
@@ -850,9 +871,11 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	}
 
 	nd := m.nodes[id]
-	nd.loggedOut, nd.mapped = false, true
-	nd.life.CapVer = tailcfg.CurrentCapabilityVersion
-	m.spoke[id] = true
+	nd.loggedOut = false
+
+	if l.key != nil {
+		m.heardOf(id)
+	}
 
 	// Its own stream ended with the login, and the node it was before is
 	// nobody's client now.
@@ -923,21 +946,32 @@ func (l *loginOp) join(
 	near policymodel.Node,
 	out loginOutcome,
 ) types.NodeID {
-	id := m.new[0]
-	m.new = m.new[1:]
+	// The server numbers two new nodes in one order and may show them in the
+	// other, so which is this client's its node key says.
+	i := 0
+
+	if l.told != nil {
+		nv, ok := l.fd.srv.State().
+			GetNodeByNodeKey(l.told.PrivateNodeKey.Public())
+		if ok {
+			i = max(0, slices.Index(m.new, nv.ID()))
+		}
+	}
+
+	id := m.new[i]
+	m.new = slices.Delete(slices.Clone(m.new), i, i+1)
 
 	nd := &fdNode{tc: l.client, host: l.host}
 	n := policymodel.Node{
-		ID:        id,
-		Offline:   true,
-		Device:    near.Machine(),
-		Client:    near.Client,
-		User:      l.user.ID,
-		Tags:      out.tags,
-		Announced: slices.Clone(near.Announced),
+		ID:      id,
+		Offline: true,
+		Device:  near.Machine(),
+		User:    l.user.ID,
+		Tags:    out.tags,
 	}
 
 	if l.key != nil {
+		n.Client, n.Announced = near.Client, slices.Clone(near.Announced)
 		c := *l.key
 		c.tc, c.host = nd.tc, nd.host
 		nd = &c
@@ -1033,19 +1067,61 @@ func (l *loginOp) renew(m *frontDoor, near policymodel.Node, out loginOutcome) {
 		}
 	}
 
-	if n, _ = m.w.Topology.Node(id); n.Client != near.Client {
-		m.editModel(policymodel.SetClient{ID: id, Client: near.Client})
+	if l.key != nil {
+		l.describes(m, id)
 	}
-
-	m.editModel(policymodel.Announce{
-		ID:        id,
-		Routes:    near.Announced,
-		Withdrawn: policymodel.Without(n.Announced, near.Announced),
-	})
 
 	if l.byHand() {
 		m.editModel(policymodel.SetPending{ID: id, Pending: false})
 	}
+}
+
+// describes has the client say to m of node id what near's does.
+func (l *loginOp) describes(m *frontDoor, id types.NodeID) {
+	n, _ := m.w.Topology.Node(id)
+	if n.Client != l.near.Client {
+		m.editModel(policymodel.SetClient{ID: id, Client: l.near.Client})
+	}
+
+	m.editModel(policymodel.Announce{
+		ID:        id,
+		Routes:    l.near.Announced,
+		Withdrawn: policymodel.Without(n.Announced, l.near.Announced),
+	})
+}
+
+// reports is the client's report after a login in a browser, which tells the
+// server its host name, system and tags alone: the rest comes only now, and
+// only while the node is still this client's.
+func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
+	id := l.op.node
+
+	held := m.holds(id, l.told.PrivateNodeKey.Public())
+	if held {
+		l.describes(m, id)
+		m.heardOf(id)
+	}
+
+	return func(*frontDoor) string {
+		if (l.err == nil) != held ||
+			l.err != nil && !strings.Contains(l.err.Error(), "404") {
+			return fmt.Sprintf(
+				"%s: its report answers %v, its node there %t",
+				l.op.name,
+				l.err,
+				held,
+			)
+		}
+
+		return ""
+	}
+}
+
+// heardOf notes a map request of node id's client.
+func (fd *frontDoor) heardOf(id types.NodeID) {
+	nd := fd.nodes[id]
+	nd.mapped, nd.life.CapVer = true, tailcfg.CurrentCapabilityVersion
+	fd.spoke[id] = true
 }
 
 func (l *loginOp) judgeRefused() string {
@@ -1073,7 +1149,7 @@ func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
 		return ""
 	case l.told == nil:
 		return fmt.Sprintf("%s fails: %v", name, l.err)
-	case l.err != nil && !overtaken:
+	case l.err != nil && !overtaken && l.op.then == nil:
 		return fmt.Sprintf("%s is let in and then turned away: %v", name, l.err)
 	}
 
@@ -1163,19 +1239,39 @@ func (fd *frontDoor) race(at string) {
 	for range rapid.IntRange(2, orderLimit).Draw(fd.t, "ops at once") {
 		n := focus
 
-		switch uniform(fd.t, 4, "op on") {
+		// Most are on the device of the race: apart they seldom meet.
+		switch uniform(fd.t, 8, "op on") {
 		case 0:
 			n, _ = fd.pick(
 				"another",
 				func(policymodel.Node, *fdNode) bool { return true },
 			)
-		case 1:
+		case 1, 2:
 			n, _ = fd.pick("a sibling", func(o policymodel.Node, _ *fdNode) bool {
 				return o.Machine() == focus.Machine()
 			})
 		}
 
-		o := fd.opDraw(at, n)
+		var o *op
+
+		// One key for several devices, as `reusable` is for; a single-use
+		// one lets in one of them.
+		if len(fd.raceKeys) > 0 && uniform(fd.t, 3, "a key again") == 0 {
+			if rapid.Bool().Draw(fd.t, "on any device") {
+				n, _ = fd.pick(
+					"key on", func(policymodel.Node, *fdNode) bool { return true },
+				)
+			}
+
+			o = fd.loginDraw(
+				at,
+				n,
+				fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")],
+			)
+		} else {
+			o = fd.opDraw(at, n)
+		}
+
 		if o == nil || o.client != nil &&
 			slices.ContainsFunc(ops, func(p *op) bool { return p.client == o.client }) {
 			fd.run.tally.steps[stepNames[stepRace]+": left out"]++
@@ -1250,7 +1346,7 @@ func (fd *frontDoor) race(at string) {
 // opDraw draws an operation of any kind on n, its device or a key.
 func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	if rapid.Bool().Draw(fd.t, "a login races") {
-		return fd.loginDraw(at, n)
+		return fd.loginDraw(at, n, nil)
 	}
 
 	if k := fd.nodes[n.ID]; k.keyID != "" && k.Key != "" &&
@@ -1281,9 +1377,7 @@ func TestOrdersKeepRealTime(t *testing.T) {
 	var got []string
 
 	for _, order := range permutations([]*op{beside, second, first}) {
-		if inTime(order) {
-			got = append(got, orderName(order))
-		}
+		got = append(got, orderName(order))
 	}
 
 	assert.ElementsMatch(
