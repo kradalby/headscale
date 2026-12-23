@@ -5330,7 +5330,7 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 
 	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
 
-	nd.Key, nd.keyID, nd.KeyUser = "", "", 0
+	nd.Key, nd.keyID = "", ""
 	fd.authKeys[id].gone = true
 	removed := statemodel.Window{From: fd.sent, To: time.Now()}
 
@@ -5391,6 +5391,10 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 		}
 
 		fd.keyRemoved(id)
+
+		// Only a record that is gone forgets whose key it was: its user's
+		// login still takes the node of a revoked one back.
+		nd.KeyUser = 0
 
 		if nd.keyEphemeral {
 			fd.made("Key deleted", what+", removed")
@@ -6139,8 +6143,14 @@ func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel
 		)
 	}
 
-	if nv.ID() == n.ID {
-		fd.t.Fatalf("%s: u%d's login on n%d's device took n%d over", at, u.ID, n.ID, n.ID)
+	if _, held := fd.w.Topology.Node(nv.ID()); held {
+		fd.t.Fatalf(
+			"%s: u%d's login on n%d's device took n%d over",
+			at,
+			u.ID,
+			n.ID,
+			nv.ID(),
+		)
 	}
 
 	fd.answered(at, nv.ID(), tc)
