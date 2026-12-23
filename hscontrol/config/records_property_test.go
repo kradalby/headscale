@@ -31,7 +31,8 @@ func TestRapidExtraRecordsAreCheckedAtStart(t *testing.T) {
 
 		data, err := json.Marshal(file)
 		if err != nil {
-			t.Fatal(err)
+			t.Log(err)
+			t.Fatal("the drawn configuration does not marshal")
 		}
 
 		l, err := LoadData("config", ".json", data, env)
@@ -40,7 +41,8 @@ func TestRapidExtraRecordsAreCheckedAtStart(t *testing.T) {
 		}
 
 		if (err == nil) != good {
-			t.Fatalf("a configuration with records %s: %v; valid: %t", list, err, good)
+			t.Logf("records %s: %v; valid: %t", list, err, good)
+			t.Fatal("a configuration's records are judged wrong")
 		}
 
 		ext := rapid.SampledFrom(policymodel.RecordsExts).Draw(t, "format")
@@ -48,7 +50,8 @@ func TestRapidExtraRecordsAreCheckedAtStart(t *testing.T) {
 
 		err = CheckExtraRecordsData("records"+ext, ext, []byte(f.Text))
 		if (err == nil) != f.Valid {
-			t.Fatalf("a records file %q: %v; valid: %t", f.Text, err, f.Valid)
+			t.Logf("file %q: %v; valid: %t", f.Text, err, f.Valid)
+			t.Fatal("a records file is judged wrong")
 		}
 	})
 }
