@@ -5663,6 +5663,8 @@ var (
 		"carol@example.org",
 		"dave@example.com",
 		"alice@example.org",
+		// Capitals are kept, as a provider writes them.
+		"Frank@Example.com",
 	}
 )
 
@@ -5959,6 +5961,8 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		nd.life.Restarted()
 	}
 
+	fd.requireLoaded(at, stale)
+
 	// The new server remembers no sessions, no one who held a route, and
 	// no SSH approval.
 	fd.elections = policymodel.NewElections()
@@ -6081,6 +6085,29 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
 		fd.apply(policymodel.SetOnline{ID: id, Online: false})
 	}
+}
+
+// requireLoaded holds what a server just started serves to the model with every
+// node offline: what it loaded, before a client's return writes over it. ended
+// are the streams the old server held.
+func (fd *frontDoor) requireLoaded(at string, ended map[types.NodeID]chan struct{}) {
+	for id, done := range ended {
+		select {
+		case <-done:
+		case <-time.After(fdHang):
+			fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
+		}
+	}
+
+	was := fd.w
+
+	defer func() { fd.w = was }()
+
+	for _, n := range was.Topology.Nodes {
+		fd.w = fd.w.Apply(policymodel.SetOnline{ID: n.ID, Online: false})
+	}
+
+	fd.requireStored(at + ": as the restarted server loaded it")
 }
 
 // profileStep logs another user in on a known node's machine: another

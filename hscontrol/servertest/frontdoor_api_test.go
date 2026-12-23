@@ -325,6 +325,12 @@ func wantOwner(tags []int, u policymodel.User) *apiv0.UserOrTags {
 // servingDiff holds servingRoutes: "approved, offered, and with this node
 // chosen to serve them; exit routes too"; none for a device that waits.
 func servingDiff(a *apiv0.Node, w apiNode) string {
+	return w.servingDiff("servingRoutes", a.ServingRoutes)
+}
+
+// servingDiff is how the routes an API says the node serves differ from those
+// it serves, or "".
+func (w apiNode) servingDiff(what string, routes []string) string {
 	want := slices.Clone(w.serving)
 
 	for _, r := range w.built.ApprovedRoutes {
@@ -337,18 +343,18 @@ func servingDiff(a *apiv0.Node, w apiNode) string {
 		want = nil
 	}
 
-	have := slices.DeleteFunc(slices.Clone(a.ServingRoutes), func(r string) bool {
+	have := slices.DeleteFunc(slices.Clone(routes), func(r string) bool {
 		return slices.ContainsFunc(
 			w.unjudged,
 			func(p netip.Prefix) bool { return p.String() == r },
 		)
 	})
 
-	if a.ServingRoutes == nil {
-		return "servingRoutes null"
+	if routes == nil {
+		return what + " null"
 	}
 
-	return sameJSON("servingRoutes", append([]string{}, have...), routeList(want))
+	return sameJSON(what, append([]string{}, have...), routeList(want))
 }
 
 // apiUser is what a v0 user is held to.
@@ -660,6 +666,8 @@ func (fd *frontDoor) judgeAPI(at string) {
 		asked = statemodel.Window{From: time.Now()}
 	)
 
+	all := map[string]apiNode{}
+
 	fd.list(at, "nodes", &nodes)
 
 	asked.To = time.Now()
@@ -719,6 +727,8 @@ func (fd *frontDoor) judgeAPI(at string) {
 		}
 
 		a := &nodes.Nodes[i]
+		all[n.ID.String()] = want
+
 		if d := join(apiNodeFields.Diff(a, want), fd.revised(n.ID, a)); d != "" {
 			fd.t.Fatalf("%s: v0 answers n%d: %s", at, n.ID, d)
 		}
@@ -769,6 +779,7 @@ func (fd *frontDoor) judgeAPI(at string) {
 	}
 
 	fd.judgeAPIKeys(at, keys.AuthKeys, referred)
+	fd.judgeOldAPIs(at, all)
 	fd.run.tally.step("api: every node, user and key read")
 }
 
