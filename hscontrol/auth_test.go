@@ -6658,7 +6658,12 @@ func TestDelayedLogoutKeepsReregisteredNode(t *testing.T) {
 			before := app.state.Snapshot().Rev()
 			resp, err := app.handleLogout(stale, logout, machine)
 			require.NoError(t, err)
-			require.True(t, resp.NodeKeyExpired, "the logged-out key is not current")
+			require.Equal(
+				t,
+				&tailcfg.RegisterResponse{NodeKeyExpired: true},
+				resp,
+				"the logged-out key is not current, and says nothing of the machine",
+			)
 			assert.Equal(
 				t,
 				before,

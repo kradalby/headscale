@@ -54,6 +54,11 @@ type op struct {
 	// user is whose login it is, or whom it renames or deletes.
 	user uint
 
+	// other accepts a second answer of an administrator's write, where
+	// otherWhen holds.
+	other     func(status int, msg string) bool
+	otherWhen func(m *frontDoor) bool
+
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
 
@@ -64,6 +69,17 @@ type op struct {
 }
 
 func (o *op) starts() { o.at.From, o.sent = time.Now(), o.turn.Add(1) }
+
+// orAnswers has o take another answer too, which other accepts, where when holds
+// of the model at its place.
+func (o *op) orAnswers(
+	other func(status int, msg string) bool,
+	when func(m *frontDoor) bool,
+) *op {
+	o.other, o.otherWhen = other, when
+
+	return o
+}
 
 func (o *op) ends() { o.at.To, o.answered = time.Now(), o.turn.Add(1) }
 
@@ -541,6 +557,8 @@ func (fd *frontDoor) admin(
 		// says which other reason comes first.
 		want := http.StatusOK
 
+		other := o.otherWhen != nil && o.otherWhen(m)
+
 		if present(m) {
 			apply(m, o.at)
 		} else {
@@ -563,7 +581,7 @@ func (fd *frontDoor) admin(
 				return fmt.Sprintf("%s fails: %v", name, err)
 			}
 
-			if got != want {
+			if got != want && (!other || err == nil || !o.other(got, err.Error())) {
 				return fmt.Sprintf("%s answers %d, not %d: %v", name, got, want, err)
 			}
 
@@ -672,7 +690,14 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				return present(m) && m.w.Policy.DefinesTag(t)
 			}, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.Retag{ID: id, Tags: []int{t}})
-			}, refusal{present, http.StatusBadRequest})
+			}, refusal{present, http.StatusBadRequest}).
+				// As main's v1 does, and so v1's contract: it answers 400 for
+				// any error of the write, also of a node deleted under it.
+				orAnswers(func(status int, msg string) bool {
+					return status == http.StatusBadRequest &&
+						(strings.Contains(msg, "node not found") ||
+							strings.Contains(msg, "node no longer exists"))
+				}, func(m *frontDoor) bool { return !present(m) })
 		})
 	}
 
@@ -762,7 +787,7 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 	)
 
 	o := &op{name: "the collector", node: n.ID, machine: n.Machine(), run: func() {
-		deleted, err = fd.srv.State().DeleteEphemeralNode(n.ID)
+		deleted, err = fd.srv.App.CollectEphemeralForTest(n.ID)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		nd := m.nodes[n.ID]
