@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
+	"github.com/stretchr/testify/assert"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
@@ -36,8 +39,30 @@ type op struct {
 	// differs from what the world that all the operations left wants of it.
 	apply func(m *frontDoor) func(m *frontDoor) string
 
-	// at is when it ran.
-	at statemodel.Window
+	// at is when it ran. sent and answered count the requests sent and answers
+	// had by then: a bubble's clock may stand still between two.
+	at             statemodel.Window
+	sent, answered int64
+
+	// machine is the device it is on; node the node it writes, 0 for none, as
+	// the last model it was applied to has it.
+	machine, node types.NodeID
+}
+
+// before reports whether o was answered before p was sent, so that p saw all
+// that o did.
+func (o *op) before(p *op) bool { return o.answered < p.sent }
+
+// inTime reports whether order puts no operation before one that had its
+// answer when it was sent.
+func inTime(order []*op) bool {
+	for i, o := range order {
+		if slices.ContainsFunc(order[i+1:], func(p *op) bool { return p.before(o) }) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // orderLimit bounds the operations at once: every order of them is tried.
@@ -59,13 +84,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fns := make([]func(), 0, len(ops)+1)
 
+	var turn atomic.Int64
+
 	for _, o := range ops {
 		fns = append(fns, func() {
-			o.at.From = time.Now()
+			o.at.From, o.sent = time.Now(), turn.Add(1)
 
 			o.run()
 
-			o.at.To = time.Now()
+			o.at.To, o.answered = time.Now(), turn.Add(1)
 		})
 	}
 
@@ -109,6 +136,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	)
 
 	for _, order := range permutations(ops) {
+		if !inTime(order) {
+			continue
+		}
+
 		m := before.fork()
 		m.new = slices.Clone(made)
 
@@ -138,6 +169,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 			won = m
 
 			fd.run.tally.step("orders: " + orderName(order))
+			fd.collided(ops)
 		} else {
 			diffs = append(diffs, orderName(order)+": "+diff[:min(len(diff), 200)])
 		}
@@ -179,6 +211,40 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// holds routes the history never saw it take.
 	fd.strand()
 }
+
+// collided tallies each pair of ops by what both were on, as the order that won
+// has it: a pair on two devices says little of a race.
+func (fd *frontDoor) collided(ops []*op) {
+	for i, o := range ops {
+		for _, p := range ops[i+1:] {
+			on := "apart"
+
+			switch {
+			case o.node != 0 && o.node == p.node:
+				on = "one node"
+			case o.machine == p.machine:
+				on = "one device"
+			}
+
+			when := "at once"
+			if o.before(p) || p.before(o) {
+				when = "in turn"
+			}
+
+			names := []string{o.kind(), p.kind()}
+			slices.Sort(names)
+			fd.run.tally.step(fmt.Sprintf(
+				"pair, %s, %s: %s",
+				on,
+				when,
+				strings.Join(names, " × "),
+			))
+		}
+	}
+}
+
+// kind is o's name without whose client makes it.
+func (o *op) kind() string { return strings.TrimSuffix(o.name, " of a new profile") }
 
 func orderName(order []*op) string {
 	names := make([]string, len(order))
@@ -788,6 +854,8 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		}
 	})
 
+	l.op.node = id
+
 	return func(m *frontDoor) string { return l.judge(m, id, tagged) }
 }
 
@@ -1053,6 +1121,7 @@ func (fd *frontDoor) race(at string) {
 			continue
 		}
 
+		o.machine, o.node = n.Machine(), n.ID
 		ops = append(ops, o)
 	}
 
@@ -1127,4 +1196,28 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	ops := fd.nodeOps(n)
 
 	return ops[uniform(fd.t, len(ops), "op")]()
+}
+
+// TestOrdersKeepRealTime: an operation that had its answer before another was
+// sent comes first in every order.
+func TestOrdersKeepRealTime(t *testing.T) {
+	first := &op{name: "first", sent: 1, answered: 2}
+	second := &op{name: "second", sent: 3, answered: 5}
+	beside := &op{name: "beside", sent: 4, answered: 6}
+
+	var got []string
+
+	for _, order := range permutations([]*op{beside, second, first}) {
+		if inTime(order) {
+			got = append(got, orderName(order))
+		}
+	}
+
+	assert.ElementsMatch(
+		t,
+		[]string{
+			"first, then second, then beside", "first, then beside, then second",
+		},
+		got,
+	)
 }
