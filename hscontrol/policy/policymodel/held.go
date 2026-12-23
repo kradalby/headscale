@@ -400,7 +400,7 @@ func (j *HeldJudge) At(m Moment) *Held {
 func (h *Held) Client(id types.NodeID, nm *netmap.NetworkMap, capSources bool) string {
 	h.j.Clients++
 
-	for _, judge := range []func(types.NodeID, *netmap.NetworkMap, bool) string{h.device, h.peers, h.routes, h.filter, h.stamps, h.flags, h.baseline, h.entry, h.ssh} {
+	for _, judge := range []func(types.NodeID, *netmap.NetworkMap, bool) string{h.device, h.peers, h.routes, h.filter, h.stamps, h.flags, h.baseline, h.entry, h.own, h.ssh} {
 		if d := judge(id, nm, capSources); d != "" {
 			return d
 		}

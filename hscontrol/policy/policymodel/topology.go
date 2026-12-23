@@ -35,6 +35,8 @@ type User struct {
 	// DisplayName is the name profiles show, "" for none: set at creation
 	// or later, through the API or an identity provider's name claim.
 	DisplayName string
+	// Picture is the URL of the user's profile picture, "" for none.
+	Picture string
 	// Provider is the provider identifier of a user who logged in through
 	// OIDC, and "" for one created through the API. API users' names are
 	// unique among themselves; OIDC users' names and e-mails are whatever
@@ -322,7 +324,12 @@ var expiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 func (t Topology) Build() (types.Users, types.Nodes) {
 	users := make(types.Users, len(t.Users))
 	for i, u := range t.Users {
-		users[i] = types.User{Name: u.Name, Email: u.Email, DisplayName: u.DisplayName}
+		users[i] = types.User{
+			Name:          u.Name,
+			Email:         u.Email,
+			DisplayName:   u.DisplayName,
+			ProfilePicURL: u.Picture,
+		}
 		users[i].ID = u.ID
 
 		if u.OIDC() {
@@ -444,6 +451,10 @@ func (u User) String() string {
 
 	if u.DisplayName != "" {
 		s += fmt.Sprintf(" display=%q", u.DisplayName)
+	}
+
+	if u.Picture != "" {
+		s += " picture=" + u.Picture
 	}
 
 	if u.OIDC() {

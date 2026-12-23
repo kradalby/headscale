@@ -928,6 +928,28 @@ func (e SetDisplayName) undo(w World) (Edit, bool) {
 
 func (e SetDisplayName) String() string { return fmt.Sprintf("u%d display=%q", e.ID, e.Name) }
 
+// SetPicture sets a user's profile picture, an OIDC user's at a login with
+// a new picture claim. No generator draws it: a level that has the login
+// does.
+type SetPicture struct {
+	ID  uint
+	URL string
+}
+
+func (e SetPicture) apply(w *World) {
+	if u := userIn(w, e.ID); u != nil {
+		u.Picture = e.URL
+	}
+}
+
+func (e SetPicture) undo(w World) (Edit, bool) {
+	u, _ := w.Topology.User(e.ID)
+
+	return SetPicture{e.ID, u.Picture}, true
+}
+
+func (e SetPicture) String() string { return fmt.Sprintf("u%d picture=%s", e.ID, e.URL) }
+
 // Policy edits. Each writes a document headscale's policy write accepts:
 // it parses, compiles, and holds no user token two users answer to.
 
