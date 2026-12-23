@@ -3062,9 +3062,9 @@ func (s *State) applyAuthNodeUpdate(
 
 	// Tags are authorised when staging below, against the current policy.
 	// A later policy change does not undo that authorisation, as with a new
-	// registration. A tag-owned node carries no user and its IP is not in
-	// any tag owner's set, so checking the node alone rejects every tag on
-	// re-auth (#3374); the authenticating user is checked too.
+	// registration. Each tag is checked against the node or the
+	// authenticating user: a tagged device can match autogroup:tagged while
+	// the user owns other requested tags (#3374).
 
 	// Stage without editing the graph: a failed row write must never expose
 	// a provisional identity to readers or wake map streams.
@@ -3643,8 +3643,8 @@ func (s *State) processReauthTags(
 	}
 
 	// Non-empty RequestTags: validate and apply. Authorise each tag against the
-	// node OR the authenticating user: a tag-owned node (#3374) carries no
-	// user, so the node half alone rejects every tag.
+	// node OR the authenticating user: a tagged device can match
+	// autogroup:tagged while the user owns other requested tags (#3374).
 	authUser := user.View()
 	pm := s.policyManager()
 
