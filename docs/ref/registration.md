@@ -102,10 +102,9 @@ used, expired, revoked or different key. This wakes the existing identity withou
 Changing those fields requires fresh authorized reauthentication with a new node key. A node's ephemeral lifetime is
 fixed when it is created; reauthentication does not change it. An expired node, including an admin-expired tagged node,
 requires fresh authorization and cannot use the unchanged-key wake path.
-A logout or registration update that still resolves to its node after a reauthentication replaced the node key is
-rejected instead of modifying the newer registration: the logout reaches the client as an error in
-`RegisterResponse.Error`, a non-streaming map request as HTTP 404. A logout whose node key no longer resolves at all
-starts a fresh interactive registration and gets a new `AuthURL`.
+A logout whose node key a reauthentication replaced, or that no node holds any more, changes nothing and is answered with
+the key expired (`NodeKeyExpired`); it starts no registration and spends no auth key. A non-streaming map request from a
+replaced node key is rejected with HTTP 404 instead of modifying the newer registration.
 
 === "Personal devices"
 
@@ -159,7 +158,9 @@ over an existing node instead of adding one if the user of the login:
 - owns every tag of that node in [`tagOwners`](https://tailscale.com/docs/reference/syntax/policy-file#tag-owners). A tag
   that owns a tag does not count.
 
-If several nodes qualify, the login takes the oldest one. If none does, it adds a new node and leaves the others alone.
+If several nodes qualify, the login takes the oldest one, also when that is a node of the user and a younger one is a
+tagged node the user could take over: the tagged node then stays tagged. If none qualifies, the login adds a new node
+and leaves the others alone.
 The node keeps its ID, its addresses and whether it is ephemeral: a node that joined with an ephemeral auth key is still
 deleted when it goes offline, whoever takes it over. It then belongs to the user, or to the tags of the auth key or
 `--advertise-tags`. Tags an administrator set before the login are gone, also when the login uses the auth key the node
@@ -221,8 +222,8 @@ off; existing keys are not pre-approved.
 headscale auth keys create <OWNER> --preapproved
 ```
 
-Approval belongs to the device, not to the node. Each user who logs in on a device gets a node of their own; approving
-or unapproving one of them changes all of them, and a later login on a device keeps the decision the device has. Two
+Approval belongs to the device, not to the node: approving or unapproving any node of a device changes every node the
+device holds, and a later login on the device, whichever node it takes over or adds, keeps the decision the device has. Two
 logins approve a device again: `headscale auth register`, and a new login with a pre-approved key. Revoke the key
 before you unapprove a device that holds one. The decision is stored with the nodes of the device; a device whose
 nodes are all deleted is a new device when it comes back.

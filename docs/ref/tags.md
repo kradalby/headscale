@@ -54,8 +54,8 @@ your Headscale server and it also prints the Auth ID required to approve the nod
 headscale auth register <AUTH_ID> <USER>
 ```
 
-All previously assigned tags get removed and the node is now owned by the user specified in the above command.
-
-The user must own every tag of the node in `tagOwners`, or be the last user who logged the node in. For any other user the
-login adds a new node and leaves the tagged one as it is, see
+The login turns the tagged node into a node of the user in the above command, without its tags, only if the login takes
+over that node: the user must own every tag of the node in `tagOwners`, or be the last user who logged the node in, and
+no older node on the device may qualify, such as an older node of the same user. Otherwise the login takes the older
+node, or adds a new node, and leaves the tagged one as it is, see
 [log in again on the same device](registration.md#log-in-again-on-the-same-device).

@@ -92,6 +92,14 @@ left; back before then, it never went offline. An expired or deleted node goes
 offline at once. The v0 `connectedToControl` field documents this as "a short
 grace".
 
+### Every browser login follows the member rule
+
+On Tailscale, a browser login by an owner or admin of the tailnet may take
+over nodes a member's login may not. Headscale has no roles: every browser
+login, an administrator's too, takes over only a node its user last logged
+in or owns every tag of (`docs/ref/registration.md`, "Log in again on the
+same device").
+
 ## Working decisions
 
 ### Policy writes
