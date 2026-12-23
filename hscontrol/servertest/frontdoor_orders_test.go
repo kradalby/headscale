@@ -1651,6 +1651,23 @@ type loginAnswer struct {
 	user uint
 }
 
+// checkRight reports whether got answers a check of which the model wants want.
+// itsOwn: its source has the owner and login it had; atOnce: its key expired at
+// the instant it was asked, at which a key works.
+func checkRight(got, want string, itsOwn, atOnce bool) bool {
+	switch {
+	case got == want:
+		return true
+	case itsOwn:
+		return atOnce && got == "accept" && want == "hold"
+	}
+
+	// The server reads the rule and then the source, which may have left the
+	// rule by the write that gave it another owner, or took it: a person is
+	// asked again, and nobody is let in.
+	return got == "hold" && want == "refuse"
+}
+
 // checkAnswer is what a says of a connection.
 func checkAnswer(a *tailcfg.SSHAction) string {
 	switch {
@@ -1661,6 +1678,26 @@ func checkAnswer(a *tailcfg.SSHAction) string {
 	}
 
 	return "refuse"
+}
+
+// openCheck has dst ask for a check of p, and leaves it open. It reports false if
+// nobody has to be asked.
+func (fd *frontDoor) openCheck(
+	at string,
+	p sshPair,
+	dst types.NodeID,
+) (types.AuthID, bool) {
+	asked := fd.sshPoll(at, p.src.ID, dst, p.login, "check before a race")
+	if asked.HoldAndDelegate == "" {
+		return "", false
+	}
+
+	auth, err := authIDOfHoldURL(asked.HoldAndDelegate)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d's check of n%d: %v", at, p.src.ID, dst, err)
+	}
+
+	return auth, true
 }
 
 // checkable draws a source and a destination whose check rule holds the one's
@@ -1706,14 +1743,9 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 		return nil, none
 	}
 
-	asked := fd.sshPoll(at, p.src.ID, dst.ID, p.login, "check before a race")
-	if asked.HoldAndDelegate == "" {
+	auth, ok := fd.openCheck(at, p, dst.ID)
+	if !ok {
 		return nil, none
-	}
-
-	auth, err := authIDOfHoldURL(asked.HoldAndDelegate)
-	if err != nil {
-		fd.t.Fatalf("%s: n%d's check of n%d: %v", at, p.src.ID, dst.ID, err)
 	}
 
 	var (
@@ -1795,14 +1827,7 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 			}
 
 			got := checkAnswer(action)
-
-			same := itsOwn && atOnce && got == "accept" && want == "hold"
-
-			// The server reads the rule and then the source. One that another
-			// owner has by then, or that is gone, may have left the rule by the
-			// same write: a person is asked again, and nobody is let in.
-			same = same || !itsOwn && got == "hold" && want == "refuse"
-			if got != want && !same {
+			if !checkRight(got, want, itsOwn, atOnce) {
 				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
 			}
 
