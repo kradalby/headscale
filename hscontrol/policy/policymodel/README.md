@@ -105,6 +105,7 @@ policy or state, by design.
 - **Interleavings**: inside a `ClockCase`, make a `NewSchedule`, install
   its `Yield` with `util.SetYield`, and run concurrent ops through
   `Schedule.Run`: goroutines stop at `util.Yield` points and go on by draw,
+  each stop drawn or, ranked, each goroutine once,
   and an idle hook observes each stop. A point must hold no lock. The front
   door does, for a node's map streams
   (`TestRapidFrontDoorClientsFollowTheModel`).

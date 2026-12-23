@@ -1,6 +1,7 @@
 package policymodel
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,6 +13,9 @@ import (
 // scheduleSteps bounds the choices one Run draws; past it the points pass,
 // so a goroutine that keeps returning to a point cannot spin the draws out.
 const scheduleSteps = 64
+
+// rankedSteps is the bound of a ranked Run, whose choices are not drawn.
+const rankedSteps = 512
 
 // Schedule orders the goroutines of a [ClockCase] bubble at their yield
 // points ([Schedule.Yield], the hook the code under test calls) by draw, never by sleep: while a Run is on, a
@@ -37,7 +41,9 @@ type Schedule struct {
 }
 
 type hold struct {
-	point   string
+	point string
+	// by names the goroutine held.
+	by      string
 	release chan struct{}
 }
 
@@ -57,7 +63,7 @@ func (s *Schedule) Yield(point string) {
 		return
 	}
 
-	h := hold{point: point, release: make(chan struct{})}
+	h := hold{point: point, by: goroutineName(), release: make(chan struct{})}
 	s.held = append(s.held, h)
 	s.mu.Unlock()
 
@@ -80,7 +86,10 @@ type opDone struct {
 // first, so shrinking can turn it off: then the ops start in order, each
 // once the bubble is idle, and points pass. On, at every idle moment it
 // draws whether to start the next op or which held goroutine to release
-// to its next point. idle, when given, runs at each idle moment: where a
+// to its next point; or, ranked, it draws a rank for each goroutine and op
+// once, and the lowest rank goes on whenever it can. Choices drawn one by one
+// hardly ever keep one goroutine waiting while another runs through all its
+// points, which is what a read overtaken by a whole request takes. idle, when given, runs at each idle moment: where a
 // property observes the system between steps of the interleaving. An op's
 // panic, which is how rapid fails, is raised again on the caller's
 // goroutine once every op ended.
@@ -132,7 +141,24 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 	}()
 
-	next, steps := 0, 0
+	next, steps, limit := 0, 0, scheduleSteps
+
+	// ranks are the drawn ranks by goroutine; nil when choices are drawn.
+	var ranks map[string]int
+
+	if on && rapid.Bool().Draw(s.t, label+": ranked") {
+		ranks, limit = map[string]int{}, rankedSteps
+	}
+
+	rank := func(name string) int {
+		r, ok := ranks[name]
+		if !ok {
+			r = rapid.IntRange(0, 7).Draw(s.t, label+": rank")
+			ranks[name] = r
+		}
+
+		return r
+	}
 
 	for {
 		locked := s.settle()
@@ -154,7 +180,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		held := s.held
 		s.mu.Unlock()
 
-		if !on || steps >= scheduleSteps {
+		if !on || steps >= limit {
 			// off released what was held; the copy above is stale.
 			s.off()
 
@@ -203,7 +229,27 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 
 		// Starting the next op is choice 0, so a schedule shrinks toward
 		// the ops started first and the held released oldest first.
-		i := rapid.IntRange(0, choices-1).Draw(s.t, label)
+		i := 0
+
+		if ranks == nil {
+			i = rapid.IntRange(0, choices-1).Draw(s.t, label)
+		} else {
+			var names []string
+			if next < len(ops) {
+				names = append(names, fmt.Sprintf("op %d", next))
+			}
+
+			for _, h := range held {
+				names = append(names, h.by)
+			}
+
+			for j, name := range names {
+				if rank(name) < rank(names[i]) {
+					i = j
+				}
+			}
+		}
+
 		if next < len(ops) {
 			if i == 0 {
 				s.t.Logf("%s: start op %d", label, next)
@@ -224,6 +270,14 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.t.Logf("%s: release %s", label, h.point)
 		close(h.release)
 	}
+}
+
+// goroutineName is the name of the calling goroutine in a stack dump.
+func goroutineName() string {
+	buf := make([]byte, 64)
+	name, _, _ := strings.Cut(string(buf[:runtime.Stack(buf, false)]), " [")
+
+	return name
 }
 
 // observe runs idle with the points passing.
