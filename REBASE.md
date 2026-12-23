@@ -80,9 +80,9 @@ A pass on an earlier commit is not evidence.
 - **Wire**: status codes, bodies and config output match main, or carry a
   `DECISIONS.md` entry and a `CHANGELOG.md` line.
 - **Performance**: `-benchtime=1x` smoke of every benchmark on both sides.
-  Paired `benchstat`, `-count=6`, for the `AGENTS.md` set; compare only
-  identical bodies; allocs first, time second. Explain any regression over
-  5%.
+  Paired `benchstat`, `-count=6`, for the `AGENTS.md` set and
+  `BenchmarkMembershipWrites` (`hscontrol/mapper`); compare only identical
+  bodies; allocs first, time second. Explain any regression over 5%.
 - **Deps**: `go mod tidy -diff` prints nothing. After a `flakehashes.json`
   conflict, blank its `goModSum` before `vendorhash update`: a carried-over
   fingerprint skips the recompute and leaves a stale `sri`. `nix build` passes.
@@ -101,6 +101,23 @@ as a map, never as proof. Each finding is checked by two refuters.
 - **D. Executed**: tests, parity and benchmarks run, not read.
 
 Each finding: fix on graph, or upstream first if main has it too.
+
+## Mechanics
+
+- Turn rerere off (`git -c rerere.enabled=false`): its cached resolutions
+  are from older rebases.
+- When main reformats the tree, rebuild each graph commit by tree: main's
+  blob where graph left a file alone, else graph's blob through main's
+  formatter. Hold the result to the pre-format tip by token comparison.
+  Commits written before the reformat are applied as cherry-picks of
+  formatted copies; a conflict whose sides differ only in layout takes the
+  incoming side.
+- A clean cherry-pick runs no hooks: commit picks with hooks on.
+- Regenerate generated files at the tip; intermediate commits may not
+  compile.
+- Keep `TMPDIR` short: unix socket tests fail on long paths. Warm the lint
+  cache before committing under a low `GOMAXPROCS`, or the hook times out.
+- No `Co-Authored-By` lines naming Claude; a rewrite drops them.
 
 ## After
 

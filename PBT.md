@@ -26,6 +26,11 @@ source, widens it, so a long soak finds bugs nobody anticipated.
   A new property inherits all of them without opting in.
 - **P5 Captures are tests.** A SaaS behaviour becomes a capture, then a
   rule in the reference model the generators are judged against.
+- **P6 One world.** One property sees the whole world, built from the small
+  parts of P4, and judges every state it can end in: every field stored,
+  served or answered, under every interleaving it draws. A field no judge
+  reads fails the field guards. Every change from main arrives with that
+  coverage.
 
 ## Every bug
 
