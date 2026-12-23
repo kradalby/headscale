@@ -47,10 +47,10 @@ type op struct {
 	// machine is the device it is on; node the node it writes, 0 for none, as
 	// the last model it was applied to has it.
 	machine, node types.NodeID
-	// key is the auth key it uses or ends; policy that it writes the policy,
-	// which is no device's.
-	key    string
-	policy bool
+	// key is the auth key it uses or ends; all that it is on every device, as
+	// a write of the policy.
+	key string
+	all bool
 	// user is whose login it is, or whom it renames or deletes.
 	user uint
 
@@ -231,8 +231,8 @@ func (fd *frontDoor) collided(ops []*op) {
 			on := "apart"
 
 			switch {
-			case o.policy || p.policy:
-				on = "with the policy"
+			case o.all || p.all:
+				on = "with every device"
 			case o.key != "" && o.key == p.key:
 				on = "one key"
 			case o.node != 0 && o.node == p.node:
@@ -541,7 +541,9 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			})
 		},
 		func() *op {
-			at := time.Now().Add(time.Hour)
+			at := time.Now().Add(rapid.SampledFrom([]time.Duration{
+				time.Hour, -time.Minute,
+			}).Draw(fd.t, "raced deadline"))
 
 			return fd.admin("a deadline", func() error {
 				return fd.send(
@@ -553,6 +555,10 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			}, present, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.SetDeadline{ID: id, At: at})
 				m.nodes[id].life.Expired(statemodel.Window{From: at, To: at})
+
+				if !at.After(time.Now()) {
+					m.sshDoubt(id)
+				}
 			})
 		},
 	)
@@ -579,6 +585,10 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	}
 
 	held := fd.keys[id].node
+
+	if nd.tc.Polling() {
+		out = append(out, func() *op { return fd.reconnectOp(id, nd.tc, held) })
+	}
 
 	out = append(out,
 		func() *op { return fd.reportOp(id, nd.tc, held) },
@@ -607,6 +617,61 @@ func (fd *frontDoor) holds(id types.NodeID, k key.NodePublic) bool {
 	_, ok := fd.w.Topology.Node(id)
 
 	return ok && fd.keys[id].node == k
+}
+
+// reconnectOp ends tc's stream and opens another under node key k. Its request
+// goes on after the op, so what became of it is asked once all is quiet: the
+// client has a stream while the node is its own, and its key lives.
+func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
+	var err error
+
+	o := &op{name: "a reconnect", client: tc, run: func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
+
+		err = tc.RestartPoll(ctx)
+	}}
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		if m.holds(id, k) {
+			m.heardOf(id)
+		}
+
+		return func(m *frontDoor) string {
+			n, _ := m.w.Topology.Node(id)
+
+			switch {
+			case err != nil:
+				return fmt.Sprintf("a reconnect fails: %v", err)
+			case m.holds(id, k) && !m.expired(n) && !m.nodes[id].loggedOut && !tc.Polling():
+				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
+			case !m.holds(id, k) && tc.Polling():
+				return fmt.Sprintf(
+					"n%d is not its client's now, whose stream goes on",
+					id,
+				)
+			}
+
+			return ""
+		}
+	}
+
+	return o
+}
+
+// sweepOp is the server's look for keys that came due.
+func (fd *frontDoor) sweepOp() *op {
+	last := fd.lastSweep
+
+	o := &op{name: "the expiry sweep", all: true, run: func() {
+		_, _ = fd.srv.State().ExpireExpiredNodes(last)
+	}}
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		m.settleClock()
+
+		return func(*frontDoor) string { return "" }
+	}
+
+	return o
 }
 
 // routesOp sets the approved routes of n, the whole list, to some of those it
@@ -1553,7 +1618,7 @@ func (fd *frontDoor) policyOp() *op {
 		m.w.Policy = next
 		m.policyWritten(doc)
 	})
-	o.policy = true
+	o.all = true
 
 	return o
 }
@@ -1646,7 +1711,7 @@ func (fd *frontDoor) race(at string) {
 			continue
 		}
 
-		if !o.policy && (o.user == 0 || o.key != "" || o.client != nil) {
+		if !o.all && (o.user == 0 || o.key != "" || o.client != nil) {
 			o.machine, o.node = n.Machine(), n.ID
 		}
 
@@ -1727,6 +1792,10 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 
 	if uniform(fd.t, 6, "the policy") == 0 {
 		return fd.policyOp()
+	}
+
+	if uniform(fd.t, 12, "the sweep") == 0 {
+		return fd.sweepOp()
 	}
 
 	if us := fd.w.Topology.Users; len(us) > 0 && uniform(fd.t, 6, "a user") == 0 {
