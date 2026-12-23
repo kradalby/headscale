@@ -464,6 +464,76 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	assert.False(t, held.Approved(), "in memory")
 }
 
+// TestUnknownLoginIsNotWrittenOver: a login whose outcome the server missed is
+// not written over by the session before it. The first write of the node's row
+// after the database is back takes the login over instead.
+func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
+	t.Parallel()
+
+	for _, by := range []string{"report", "expiry"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, _ := lostCommitState(t, nil)
+			l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			machine := key.NewMachine().Public()
+			before, err := l.join(machine, l.key(true))
+			require.NoError(t, err)
+
+			single := l.key(false)
+
+			p.fault(commitFault{down: true})
+
+			_, err = l.join(machine, single)
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+
+			write := func() error {
+				if by == "expiry" {
+					_, err := s.SetNodeKeyExpiryDisabled(before.ID(), true)
+
+					return err
+				}
+
+				return s.UpdateNodeFromMapRequest(
+					t.Context(),
+					before.ID(),
+					tailcfg.MapRequest{
+						NodeKey:  before.NodeKey(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "device", OS: "linux"},
+					},
+				)
+			}
+			require.Error(t, write(), "the database is still away")
+
+			p.reach(true)
+			require.NoError(t, write())
+
+			row, err := s.db.GetNodeByID(before.ID())
+			require.NoError(t, err)
+			assert.NotEqual(t, before.NodeKey(), row.NodeKey, "the login stands")
+
+			held, ok := s.GetNodeByID(before.ID())
+			require.True(t, ok)
+			assert.Equal(t, row.NodeKey, held.NodeKey())
+			require.True(t, held.AuthKeyID().Valid())
+			assert.Equal(t, *row.AuthKeyID, held.AuthKeyID().Get())
+			assert.NotEqual(t, before.AuthKeyID().Get(), held.AuthKeyID().Get())
+
+			if by == "expiry" {
+				assert.True(t, held.KeyExpiryDisabled())
+				assert.True(t, row.KeyExpiryDisabled)
+			} else {
+				assert.Equal(t, "linux", held.Hostinfo().OS())
+				assert.Equal(t, "linux", row.Hostinfo.OS)
+			}
+		})
+	}
+}
+
 // lostCommitLogins logs devices of user in on s.
 type lostCommitLogins struct {
 	t    *testing.T

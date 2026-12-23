@@ -63,10 +63,14 @@ it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
 The one exception is a PostgreSQL connection that breaks at COMMIT while the
 database cannot say, within a few seconds or at all, how the write ended
-(`db.ErrCommitUnknown`). The row can then be ahead of memory until a restart.
-A join keeps its addresses in that case, and a repeated decision on a device
-publishes what the row holds. The callers do not tell it from a failed write
-otherwise.
+(`db.ErrCommitUnknown`). The row can then be ahead of memory:
+
+- a login on a known node: the next write of its row takes the login over
+  first, and fails while the row cannot be read (`State.lockRow`)
+- a decision on a device: repeating it publishes what the rows hold
+- a new node: it keeps its addresses, and is served after a restart
+- a deletion: repeating it takes the node out of memory
+- a change of a user: the next refresh of the users reads it
 
 ### Maps follow the expiry sweep
 
