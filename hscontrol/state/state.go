@@ -3378,11 +3378,19 @@ func (s *State) publishRegistration(
 	// another node holds, and routes that a report announced since.
 	if node.GivenName() != candidate.GivenName ||
 		!slices.Equal(node.ApprovedRoutes().AsSlice(), candidate.ApprovedRoutes) {
-		var err error
+		settled, err := s.persistNodeLocked(node)
 
-		node, err = s.persistNodeLocked(node)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrNodeNotInNodeStore):
 			return types.NodeView{}, err
+		case err != nil:
+			// The login is stored and in force, so it did not fail. The next
+			// report of the node writes what its row lacks.
+			s.forgetDurable(node.ID())
+			log.Error().Err(err).EmbedObject(node).
+				Msg("storing the name or routes that a login got")
+		default:
+			node = settled
 		}
 	}
 

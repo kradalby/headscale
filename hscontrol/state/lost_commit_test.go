@@ -451,6 +451,7 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	p.fault(commitFault{})
 
 	_, err = s.SetNodeApproval(node.ID(), "", false)
+
 	require.True(t, p.happened())
 	require.True(t, errorIsUnknown(err), "%v", err)
 

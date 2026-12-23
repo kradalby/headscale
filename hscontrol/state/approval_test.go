@@ -993,3 +993,61 @@ func TestApprovalOfADeviceThatIsGone(t *testing.T) {
 	_, err = s.SetNodeApproval(node.ID(), "", false)
 	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
 }
+
+// TestLoginWhoseNameIsNotStored: a login is stored before the graph gives it a
+// name of its own. A failure to store that name does not undo the login, nor
+// the approval it gave the other profiles of the device.
+func TestLoginWhoseNameIsNotStored(t *testing.T) {
+	s, alice, bob := loginState(t)
+	s.SetDeviceApprovalForTesting(true)
+
+	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+	_, err = s.RenameNode(holder.ID(), "taken")
+	require.NoError(t, err)
+
+	mk := key.NewMachine().Public()
+	mine, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+	theirs, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+	require.False(t, theirs.Approved())
+
+	_, made, err := s.CreateAuthKeyIf(
+		hsdb.NewPreAuthKey{User: alice.TypedID(), Preapproved: true},
+		func(TagPolicy) error { return nil },
+	)
+	require.NoError(t, err)
+
+	// The login writes the row, then the name.
+	var writes atomic.Int32
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").Register(
+		"fail",
+		func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" &&
+				slices.Contains(tx.Statement.Selects, "GivenName") &&
+				writes.Add(1) == 2 {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		},
+	))
+
+	nodeKey := key.NewNode().Public()
+	got, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  nodeKey,
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "taken"},
+		},
+		mk,
+	)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, writes.Load(), "precondition: the name was written again")
+	assert.Equal(t, mine.ID(), got.ID())
+	assert.True(t, got.Approved())
+
+	other, ok := s.GetNodeByID(theirs.ID())
+	require.True(t, ok)
+	assert.True(t, other.Approved(), "the approval is for the device")
+}
