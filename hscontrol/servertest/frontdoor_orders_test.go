@@ -514,6 +514,49 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		},
 	}
 
+	out = append(out,
+		func() *op { return fd.routesOp(n, path, present) },
+		func() *op {
+			name := fdNames[uniform(fd.t, len(fdNames), "raced node name")]
+
+			return fd.admin("a rename", func() error {
+				return fd.send(http.MethodPost, path+"/rename/"+name, nil, nil)
+			}, func(m *frontDoor) bool {
+				holder := m.nameHolder(name)
+
+				return present(m) && (holder == 0 || holder == id)
+			}, func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name })
+		},
+		func() *op {
+			return fd.admin("no expiry", func() error {
+				return fd.send(
+					http.MethodPost,
+					path+"/expire",
+					map[string]any{"disableExpiry": true},
+					nil,
+				)
+			}, present, func(m *frontDoor, _ statemodel.Window) {
+				m.editModel(policymodel.SetExpired{ID: id, Expired: false})
+				m.nodes[id].life.NeverExpires()
+			})
+		},
+		func() *op {
+			at := time.Now().Add(time.Hour)
+
+			return fd.admin("a deadline", func() error {
+				return fd.send(
+					http.MethodPost,
+					path+"/expire",
+					map[string]any{"expiry": at},
+					nil,
+				)
+			}, present, func(m *frontDoor, _ statemodel.Window) {
+				m.editModel(policymodel.SetDeadline{ID: id, At: at})
+				m.nodes[id].life.Expired(statemodel.Window{From: at, To: at})
+			})
+		},
+	)
+
 	if t, ok := fd.definedTag(); ok {
 		out = append(out, func() *op {
 			return fd.admin("tags", func() error {
@@ -564,6 +607,46 @@ func (fd *frontDoor) holds(id types.NodeID, k key.NodePublic) bool {
 	_, ok := fd.w.Topology.Node(id)
 
 	return ok && fd.keys[id].node == k
+}
+
+// routesOp sets the approved routes of n, the whole list, to some of those it
+// announces; of the two exit routes the API takes both or none.
+func (fd *frontDoor) routesOp(
+	n policymodel.Node,
+	path string,
+	present func(*frontDoor) bool,
+) *op {
+	exits := []int{exitRoute(4), exitRoute(6)}
+	want, routes := []int{}, []string{}
+
+	for _, r := range n.Announced {
+		if !slices.Contains(want, r) && rapid.Bool().Draw(fd.t, "raced route") {
+			add := []int{r}
+			if slices.Contains(exits, r) {
+				add = exits
+			}
+
+			for _, r := range add {
+				want = append(want, r)
+				routes = append(routes, policymodel.Prefixes[r].String())
+			}
+		}
+	}
+
+	return fd.admin("routes", func() error {
+		return fd.send(
+			http.MethodPost,
+			path+"/approve_routes",
+			map[string]any{"routes": routes},
+			nil,
+		)
+	}, present, func(m *frontDoor, _ statemodel.Window) {
+		was, _ := m.w.Topology.Node(n.ID)
+		m.editModel(policymodel.Unapprove{
+			ID: n.ID, Routes: policymodel.Without(was.Approved, want),
+		})
+		m.editModel(policymodel.Approve{ID: n.ID, Routes: want})
+	})
 }
 
 // reportOp is a client's report of its endpoints under node key k.
