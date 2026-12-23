@@ -377,9 +377,10 @@ func (x *Expansion) grantDsts(
 // port range for each source naming one of them, and for a capability
 // those addresses and the companions over the named ones.
 func (x *Expansion) selfDsts(uid uint) int64 {
-	var nodes []types.NodeView
+	ids := x.posts.Nodes(OwnerRole(uid))
+	nodes := make([]types.NodeView, 0, len(ids))
 
-	for _, id := range x.posts.Nodes(OwnerRole(uid)) {
+	for _, id := range ids {
 		if n, ok := x.node(id); ok {
 			nodes = append(nodes, n)
 		}
@@ -406,6 +407,13 @@ func (x *Expansion) selfDsts(uid uint) int64 {
 			union netipx.IPSetBuilder
 		)
 
+		// Only companion rules read the named nodes' addresses; without
+		// them a source is counted at the first owner node it names.
+		var comp int64
+		if gt.app != nil {
+			comp = gt.companions()
+		}
+
 		names := func(n types.NodeView, id SelectorID) bool {
 			if x.table.Selector(id).Kind.HoldsNodes() {
 				rs, _ := x.posts.byRole.In.Get(n.ID())
@@ -427,11 +435,17 @@ func (x *Expansion) selfDsts(uid uint) int64 {
 			some := false
 
 			for _, n := range nodes {
-				if names(n) {
-					some = true
-
-					n.AppendToIPSet(&union)
+				if !names(n) {
+					continue
 				}
+
+				some = true
+
+				if comp == 0 {
+					break
+				}
+
+				n.AppendToIPSet(&union)
 			}
 
 			if some {
@@ -450,8 +464,12 @@ func (x *Expansion) selfDsts(uid uint) int64 {
 		total += addresses * gt.portCount() * named
 
 		if gt.app != nil {
+			total += addresses
+		}
+
+		if comp > 0 {
 			set, _ := union.IPSet()
-			total += addresses + gt.companions()*int64(len(set.Prefixes()))
+			total += comp * int64(len(set.Prefixes()))
 		}
 	}
 
