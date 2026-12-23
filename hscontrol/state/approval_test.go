@@ -980,3 +980,16 @@ func TestDeviceApprovalAnswersForADeletedNode(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, left.Approved(), "the decision holds for the other profile")
 }
+
+// TestApprovalOfADeviceThatIsGone: a decision on a device whose last node is
+// deleted before it is stored holds for nothing, so it does not succeed.
+func TestApprovalOfADeviceThatIsGone(t *testing.T) {
+	s, alice, _ := loginState(t)
+
+	node, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+	require.NoError(t, s.db.DB.Unscoped().Delete(&types.Node{}, node.ID()).Error)
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
+}

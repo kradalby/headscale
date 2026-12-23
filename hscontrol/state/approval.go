@@ -2,6 +2,8 @@ package state
 
 import (
 	"errors"
+	"maps"
+	"slices"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -47,18 +49,22 @@ func (s *State) SetNodeApproval(
 		return types.NodeView{}, ErrNodeRevisionChanged
 	}
 
-	changed, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+	profiles, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
 		return types.NodeView{}, err
 	}
 
+	// The last of them was deleted since.
+	if len(profiles) == 0 {
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
+	}
+
+	changed := s.publishApproval(profiles, approved)
 	if len(changed) == 0 {
 		return node, nil
 	}
-
-	s.publishApproval(changed, approved)
 
 	log.Info().
 		EmbedObject(node).
@@ -103,18 +109,22 @@ func (s *State) admit(
 	return nil, nil
 }
 
-// publishApproval gives memory a committed decision, in one revision.
-func (s *State) publishApproval(ids []types.NodeID, approved bool) {
-	if len(ids) == 0 {
-		return
-	}
-
+// publishApproval gives memory a committed decision, in one revision, and
+// returns the nodes it was new to. The rows can have it before memory does:
+// the outcome of the write that stored it may have stayed unknown.
+func (s *State) publishApproval(ids []types.NodeID, approved bool) []types.NodeID {
+	snap := s.Snapshot()
 	updates := make(map[types.NodeID]UpdateNodeFunc, len(ids))
+
 	for _, id := range ids {
-		updates[id] = func(n *types.Node) { n.Approved = approved }
+		if node, ok := snap.GetNode(id); ok && node.Approved() != approved {
+			updates[id] = func(n *types.Node) { n.Approved = approved }
+		}
 	}
 
 	s.world.UpdateNodes(updates)
+
+	return slices.Sorted(maps.Keys(updates))
 }
 
 // publishAdmitted publishes the approval a login gave the other profiles of

@@ -434,6 +434,35 @@ func withoutCommitStatus(t *testing.T, s *State, cfg *types.Config) *State {
 	return s
 }
 
+// TestUnknownWithdrawalIsPublishedByARetry: an administrator who withdraws an
+// approval again, after an answer that did not say if it is stored, has it
+// withdrawn, though the row says so already.
+func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	node, err := l.join(key.NewMachine().Public(), l.key(true))
+	require.NoError(t, err)
+
+	p.fault(commitFault{})
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.True(t, p.happened())
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	node, err = s.SetNodeApproval(node.ID(), "", false)
+	require.NoError(t, err)
+	assert.False(t, node.Approved(), "the answer")
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.False(t, held.Approved(), "in memory")
+}
+
 // lostCommitLogins logs devices of user in on s.
 type lostCommitLogins struct {
 	t    *testing.T
