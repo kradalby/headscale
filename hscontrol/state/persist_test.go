@@ -1750,7 +1750,7 @@ func TestReauthPublishesOnlyAfterCommit(t *testing.T) {
 				require.True(t, ok)
 
 				created, err := s.CreatePreAuthKey(
-					nil,
+					new(node.TypedUserID()),
 					false,
 					false,
 					nil,
@@ -2578,10 +2578,9 @@ func TestReauthPublicationUsesCurrentOwner(t *testing.T) {
 			MachineKey: node.MachineKey(),
 			NodeKey:    key.NewNode().Public(),
 		},
-		Hostname:         node.Hostname(),
-		User:             user,
-		IsConvertFromTag: true,
-		RegisterMethod:   util.RegisterMethodOIDC,
+		Hostname:       node.Hostname(),
+		User:           user,
+		RegisterMethod: util.RegisterMethodOIDC,
 	})
 	require.NoError(t, err)
 	require.False(t, got.IsTagged())
@@ -3746,61 +3745,6 @@ func TestReauthKeepsNetInfoReportedDuringAuth(t *testing.T) {
 		relogged.Hostinfo().NetInfo().PreferredDERP(),
 		"a relogin must not restore the NetInfo its lookup saw",
 	)
-}
-
-func TestReauthKeepsTaggedFutureExpiry(t *testing.T) {
-	_, s, nodeID := persistTestSetup(t)
-	t.Cleanup(func() { _ = s.Close() })
-
-	_, err := s.SetPolicy([]byte(`{"tagOwners":{"tag:ci":["persist-user@"]}}`))
-	require.NoError(t, err)
-
-	node, ok := s.GetNodeByID(nodeID)
-	require.True(t, ok)
-
-	userID := node.TypedUserID()
-	_, err = s.SetNodeTags(nodeID, []string{"tag:ci"})
-	require.NoError(t, err)
-
-	future := time.Now().Add(time.Hour).UTC()
-	node, ok = s.world.UpdateNode(nodeID, func(n *types.Node) {
-		n.Expiry = &future
-	})
-	require.True(t, ok)
-	require.True(t, node.IsTagged())
-
-	authID := types.MustAuthID()
-	require.NoError(
-		t,
-		s.SetAuthCacheEntry(
-			authID,
-			types.NewRegisterAuthRequest(&types.RegistrationData{
-				MachineKey: node.MachineKey(),
-				NodeKey:    key.NewNode().Public(),
-				Hostname:   node.Hostname(),
-				Hostinfo: &tailcfg.Hostinfo{
-					Hostname:    node.Hostname(),
-					RequestTags: []string{"tag:ci"},
-				},
-			}),
-		),
-	)
-	relogged, err := s.HandleNodeFromAuthPath(
-		authID,
-		userID,
-		nil,
-		util.RegisterMethodOIDC,
-	)
-	require.NoError(t, err)
-	require.Equal(t, nodeID, relogged.ID())
-	require.True(t, relogged.IsTagged())
-	require.True(t, relogged.Expiry().Valid())
-	assert.True(t, future.Equal(relogged.Expiry().Get()))
-
-	row, err := s.DB().GetNodeByID(nodeID)
-	require.NoError(t, err)
-	require.NotNil(t, row.Expiry)
-	assert.True(t, future.Equal(*row.Expiry))
 }
 
 func TestReauthReplacesReportedTags(t *testing.T) {
@@ -8745,7 +8689,7 @@ func TestRegistrationRefusesAKeyEndedAfterItsCheck(t *testing.T) {
 					view, ok := s.GetNodeByID(node.ID())
 					require.True(t, ok)
 
-					reauth, err := pakReregister(view, pak, req.NodeKey, time.Now())
+					reauth, err := pakReregister(view, pak, req.NodeKey, true, time.Now())
 					require.NoError(t, err)
 					require.True(t, reauth, "precondition: the login writes the key")
 

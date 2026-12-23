@@ -108,14 +108,11 @@ type Login struct {
 //   - A key's login refers to the key; a browser login that untags the node
 //     refers to none, any other keeps the reference: "the auth key the node
 //     joined with" (v0 Node.authKeyId).
-//   - A tagged node whose key has not expired keeps its time, and a node a
-//     user takes back with a key keeps expiry off, with no time (CHANGELOG
-//     #3756); every other login renews it.
-//   - A login that tags a node, or one with a tagged key, turns expiry off
-//     (CHANGELOG #3707: "Tagged nodes register with it off"; "A login with a
-//     tagged key turns key expiry off and keeps the time"). A browser login
-//     that untags one turns it on: SaaS keeps it off (probe-ID, B7), and
-//     headscale's own rule is an open decision (PBT.md).
+//   - The login's expiry replaces the node's, or none does while key expiry
+//     is off (CHANGELOG #3930, as SaaS).
+//   - A login that leaves the node tagged turns key expiry off (CHANGELOG
+//     #3707: "Tagged nodes register with it off"); any other keeps the
+//     switch (#3756).
 func (l *Life) LoggedIn(in Login) {
 	untagged := in.WasTagged && !in.Tagged
 
@@ -128,20 +125,12 @@ func (l *Life) LoggedIn(in Login) {
 		l.AuthKey = 0
 	}
 
-	switch {
-	case untagged && in.Key != 0 && l.NoExpiry:
+	l.Expiry = in.Expiry
+	if l.NoExpiry {
 		l.Expiry = Expiry{}
-	case in.WasTagged && in.Tagged && !in.WasExpired:
-	default:
-		l.Expiry = in.Expiry
 	}
 
-	switch {
-	case in.Tagged && (!in.WasTagged || in.KeyTagged):
-		l.NoExpiry = true
-	case untagged && in.Key == 0:
-		l.NoExpiry = false
-	}
+	l.NoExpiry = l.NoExpiry || in.Tagged
 }
 
 // Expired tells l of an administrator's expiry or its client's logout: the
@@ -181,9 +170,6 @@ func (l *Life) says(fact string) bool {
 	return !un
 }
 
-// ClaimKeepsEphemeral is what a user's login that untags an ephemeral node
-// makes of it: kept ephemeral, as SaaS keeps it (probe-EG A2, B2, D2), or
-// made permanent, as headscale does today (CHANGELOG #3619: "A user claim
-// that removes tags makes the node permanent"). It is decided to become
-// SaaS's; the server change turns this with it.
-const ClaimKeepsEphemeral = false
+// ClaimKeepsEphemeral is that a user's login which untags an ephemeral node
+// keeps it ephemeral (CHANGELOG #3930), as SaaS does (probe-EG A2, B2, D2).
+const ClaimKeepsEphemeral = true

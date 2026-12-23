@@ -1271,49 +1271,55 @@ func TestWorldIndex(t *testing.T) {
 	assert.Zero(t, newTestWorld(t).snapshot().ListNodes().Len())
 }
 
-func TestGetNodesByMachineKeyAllUsers(t *testing.T) {
+// TestGetNodesByMachineKey: a machine's nodes come by ID, all of them, also
+// several of one user and several tagged ones, whatever order they came in.
+func TestGetNodesByMachineKey(t *testing.T) {
 	mk := key.NewMachine().Public()
+	w := newTestWorld(t)
 
-	owned1 := createTestNode(1, 1, "user1", "node1")
-	owned1.MachineKey = mk
-	owned2 := createTestNode(2, 2, "user2", "node2")
-	owned2.MachineKey = mk
-	tagged := createTestNode(3, 3, "user3", "node3")
-	tagged.MachineKey = mk
-	tagged.Tags, tagged.UserID, tagged.User = []string{"tag:foo"}, nil, nil
+	require.Empty(t, w.snapshot().GetNodesByMachineKey(mk))
 
-	require.Empty(t, newTestWorld(t).snapshot().GetNodesByMachineKeyAllUsers(mk))
+	for _, id := range []types.NodeID{12, 3, 20, 1, 9} {
+		n := createTestNode(id, 1, "user1", fmt.Sprintf("node%d", id))
+		n.MachineKey = mk
 
-	t.Run("returns all user-owned nodes keyed by user", func(t *testing.T) {
-		all := newTestWorld(t, owned1, owned2).snapshot().GetNodesByMachineKeyAllUsers(mk)
-		require.Len(t, all, 2)
-		require.Equal(t, types.NodeID(1), all[types.UserID(1)].ID())
-		require.Equal(t, types.NodeID(2), all[types.UserID(2)].ID())
-	})
-	t.Run("tagged node indexed under UserID(0)", func(t *testing.T) {
-		all := newTestWorld(t, owned1, tagged).snapshot().GetNodesByMachineKeyAllUsers(mk)
-		require.Len(t, all, 2)
-		require.Equal(t, types.NodeID(1), all[types.UserID(1)].ID())
-		require.True(t, all[types.UserID(0)].IsTagged())
-		require.Equal(t, types.NodeID(3), all[types.UserID(0)].ID())
-	})
+		if id > 9 {
+			n.UserID, n.User, n.Tags = nil, nil, []string{"tag:foo"}
+		}
 
-	all := newTestWorld(
-		t,
-		owned1,
-		owned2,
-		tagged,
-	).snapshot().
-		GetNodesByMachineKeyAllUsers(mk)
-	require.Len(t, all, 3)
-	require.Equal(t, types.NodeID(1), all[types.UserID(1)].ID())
-	require.Equal(t, types.NodeID(2), all[types.UserID(2)].ID())
-	require.True(
-		t,
-		all[types.UserID(0)].IsTagged(),
-		"tagged node is indexed under UserID(0)",
-	)
-	require.Equal(t, types.NodeID(3), all[types.UserID(0)].ID())
+		w.PutNode(n)
+	}
+
+	w.PutNode(createTestNode(2, 1, "user1", "elsewhere"))
+
+	ids := make([]types.NodeID, 0, 5)
+	for _, n := range w.snapshot().GetNodesByMachineKey(mk) {
+		ids = append(ids, n.ID())
+	}
+
+	require.Equal(t, []types.NodeID{1, 3, 9, 12, 20}, ids)
+}
+
+// TestSharedNodeKeyResolvesToNewestNode: rows of an older release can hold one
+// node key twice on a machine; the lookup must not depend on map order.
+func TestSharedNodeKeyResolvesToNewestNode(t *testing.T) {
+	mk, nk := key.NewMachine().Public(), key.NewNode().Public()
+	w := newTestWorld(t)
+
+	for id := types.NodeID(1); id <= 8; id++ {
+		n := createTestNode(
+			id,
+			uint(id),
+			fmt.Sprintf("user%d", id),
+			fmt.Sprintf("node%d", id),
+		)
+		n.MachineKey, n.NodeKey = mk, nk
+		w.PutNode(n)
+
+		got, ok := w.snapshot().GetNodeByNodeKey(nk)
+		require.True(t, ok)
+		require.Equal(t, id, got.ID())
+	}
 }
 
 // nodeKeyIndexMismatch describes where snap's NodeKey index disagrees with
@@ -5413,24 +5419,6 @@ func TestWorldOutageBatchesWritesQueuedDuringACommit(t *testing.T) {
 
 	primary, _ := w.snapshot().PrimaryRouteFor(route)
 	assert.Equal(t, types.NodeID(2), primary, "the incumbent keeps the route")
-}
-
-// TestWorldMachineKeyIndexKeysTaggedNodesUnderZero indexes a tagged node
-// that still records the user who created it: it must sit under UserID 0,
-// where registration looks for tagged nodes, not under that user, where it
-// would pass for the user's own node.
-func TestWorldMachineKeyIndexKeysTaggedNodesUnderZero(t *testing.T) {
-	alice := &types.User{Name: "alice"}
-	alice.ID = 1
-
-	tagged := worldNode(1, alice, "100.64.0.1")
-	tagged.Tags, tagged.UserID = []string{"tag:server"}, nil
-
-	w, _ := testWorld(t, tagged)
-
-	all := w.snapshot().GetNodesByMachineKeyAllUsers(tagged.MachineKey)
-	assert.Contains(t, all, types.UserID(0))
-	assert.NotContains(t, all, types.UserID(alice.ID))
 }
 
 // TestWorldWritePanicCountsOnce panics in a lone write and in a write

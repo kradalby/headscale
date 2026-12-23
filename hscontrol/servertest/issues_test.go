@@ -1563,7 +1563,7 @@ func TestAuthKeyPaddedWithWhitespace(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(
 				t,
-				srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()),
+				srv.State().GetNodesByMachineKey(client.MachineKey()),
 				1,
 			)
 		})
@@ -1586,6 +1586,6 @@ func TestAuthKeyPaddedWithWhitespace(t *testing.T) {
 		attempts := client.RegisterAttempts()
 		require.NotEmpty(t, attempts)
 		assert.NotEmpty(t, attempts[0].AuthURL)
-		assert.Empty(t, srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey()))
+		assert.Empty(t, srv.State().GetNodesByMachineKey(client.MachineKey()))
 	})
 }

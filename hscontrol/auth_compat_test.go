@@ -660,9 +660,7 @@ func (r *pendingReplay) nodes(alias string) []types.NodeView {
 		return nil
 	}
 
-	return slices.Collect(
-		maps.Values(r.app.state.GetNodesByMachineKeyAllUsers(mk.Public())),
-	)
+	return r.app.state.GetNodesByMachineKey(mk.Public())
 }
 
 // registerFlags renders an answer as the client logged it: its

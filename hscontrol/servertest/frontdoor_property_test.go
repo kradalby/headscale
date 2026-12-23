@@ -7478,7 +7478,7 @@ func TestAKeyDoesNotClaimWhatALoginReRegistered(t *testing.T) {
 		"bob re-logs in on his tagged node, requesting its tag",
 	)
 
-	nodes := srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey())
+	nodes := srv.State().GetNodesByMachineKey(client.MachineKey())
 	require.Len(t, nodes, 1, "the interactive login keeps the node")
 
 	require.NoError(
@@ -7494,7 +7494,7 @@ func TestAKeyDoesNotClaimWhatALoginReRegistered(t *testing.T) {
 		"the key that joined the node logs in again",
 	)
 
-	nodes = srv.State().GetNodesByMachineKeyAllUsers(client.MachineKey())
+	nodes = srv.State().GetNodesByMachineKey(client.MachineKey())
 	require.Len(t, nodes, 2, "the key claims nothing: it adds a device beside the node")
 
 	still, ok := srv.State().GetNodeByID(id)

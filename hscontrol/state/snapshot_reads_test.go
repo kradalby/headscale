@@ -207,28 +207,11 @@ var snapshotReads = map[string]func(p readPair) string{
 			return ""
 		})
 	},
-	"GetNodesByMachineKeyAllUsers": func(p readPair) string {
-		return eachPeer(p, func(id types.NodeID, vi, vs types.NodeView) string {
-			ids := func(m map[types.UserID]types.NodeView) map[types.UserID]types.NodeID {
-				out := make(map[types.UserID]types.NodeID, len(m))
-				for u, n := range m {
-					out[u] = n.ID()
-				}
-
-				return out
-			}
-
-			return deepDiffers(
-				ids(p.inc.GetNodesByMachineKeyAllUsers(vs.MachineKey())),
-				ids(p.scr.GetNodesByMachineKeyAllUsers(vs.MachineKey())),
-			)
-		})
-	},
-	"GetTaggedNodesByMachineKey": func(p readPair) string {
+	"GetNodesByMachineKey": func(p readPair) string {
 		return eachPeer(p, func(id types.NodeID, vi, vs types.NodeView) string {
 			return deepDiffers(
-				viewIDs(slices.All(p.inc.GetTaggedNodesByMachineKey(vs.MachineKey()))),
-				viewIDs(slices.All(p.scr.GetTaggedNodesByMachineKey(vs.MachineKey()))),
+				viewIDs(slices.All(p.inc.GetNodesByMachineKey(vs.MachineKey()))),
+				viewIDs(slices.All(p.scr.GetNodesByMachineKey(vs.MachineKey()))),
 			)
 		})
 	},

@@ -58,6 +58,7 @@ type nodeWrite struct {
 
 // storeColumns are the columns a store write may move.
 var storeColumns = []string{
+	"CreatedByUserID",
 	"IPv4",
 	"IPv6",
 	"Endpoints",
@@ -749,8 +750,8 @@ func prefixes(rs []int) []netip.Prefix {
 }
 
 // untag makes tagged node was user n.User's: a login of that user, when it
-// claims the node (it registered through a login, or with that user's
-// key); else, as headscale would add a device beside it, the store.
+// was the last to log the node in; else the store. An owner of all its tags
+// may take it too, which package loginmodel holds.
 func (p *pbtWorld) untag(
 	was, n policymodel.Node,
 	tn *types.Node,
@@ -761,7 +762,7 @@ func (p *pbtWorld) untag(
 	id := n.ID
 	ri := p.reg[id]
 
-	if was.Tagged() && (ri.Method != util.RegisterMethodAuthKey || ri.KeyUser == n.User) {
+	if was.Tagged() && p.life[id].Login == n.User {
 		nv, _ := p.s.Snapshot().GetNode(id)
 
 		method := util.RegisterMethodCLI
@@ -785,7 +786,10 @@ func (p *pbtWorld) untag(
 		k := reauthKey(nv.NodeKey())
 		p.loginWith(id, nv.MachineKey(), k, hi, n.User, method)
 		p.regkeys[id] = regKeys{node: k, disco: nv.DiscoKey()}
-		p.reg[id] = statemodel.Joined{Method: method}
+		p.reg[id] = statemodel.Joined{
+			Method:    method,
+			Ephemeral: ri.Ephemeral && statemodel.ClaimKeepsEphemeral,
+		}
 		p.life[id].LoggedIn(
 			statemodel.Login{User: n.User, WasTagged: true, WasExpired: nv.IsExpired()},
 		)
@@ -798,9 +802,11 @@ func (p *pbtWorld) untag(
 	// included.
 	p.store("login it cannot claim", id, func(c *types.Node) {
 		c.Tags, c.UserID, c.User, c.Expiry = nil, tn.UserID, tn.User, nil
+		c.CreatedByUserID = tn.UserID
 		c.ApprovedRoutes, c.AutoApprovedRoutes = tn.ApprovedRoutes, tn.AutoApprovedRoutes
 	})
 	p.expiryWritten(id, nil)
+	p.life[id].Login = n.User
 
 	ri.Key = ""
 	p.reg[id] = ri

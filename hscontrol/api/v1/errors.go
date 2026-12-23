@@ -270,7 +270,7 @@ func mapError(msg string, err error) error {
 	case errors.Is(err, db.ErrUserExists),
 		errors.Is(err, gorm.ErrDuplicatedKey),
 		errors.Is(err, state.ErrNodeKeyInUse),
-		errors.Is(err, state.ErrAmbiguousNodeOwnership),
+		errors.Is(err, state.ErrLoginNodeChanged),
 		errors.Is(err, state.ErrAuthCacheEntryExists):
 		return huma.Error409Conflict(msg, err)
 

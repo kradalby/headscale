@@ -855,133 +855,101 @@ func TestEphemeralGCSparesNodeMadePermanent(t *testing.T) {
 }
 
 func TestEphemeralGCRechecksAfterRegistrationSQL(t *testing.T) {
-	for _, change := range []string{"make_permanent", "reconnect"} {
-		t.Run(change, func(t *testing.T) {
-			app := createTestApp(t)
-			app.StartEphemeralGCForTest(t)
-			user := app.state.CreateUserForTest("gc-reauth")
+	app := createTestApp(t)
+	app.StartEphemeralGCForTest(t)
+	user := app.state.CreateUserForTest("gc-reauth")
 
-			var tags []string
-			if change == "make_permanent" {
-				tags = []string{"tag:gc"}
-			}
+	initial, err := app.state.CreatePreAuthKey(
+		user.TypedID(),
+		true,
+		true,
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
 
-			initial, err := app.state.CreatePreAuthKey(
-				user.TypedID(),
-				true,
-				true,
-				nil,
-				tags,
-			)
-			require.NoError(t, err)
-
-			machine := key.NewMachine().Public()
-			req := tailcfg.RegisterRequest{
-				Auth: &tailcfg.RegisterResponseAuth{
-					AuthKey: initial.Key,
-				},
-				NodeKey:  key.NewNode().Public(),
-				Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-reauth"},
-			}
-			node, err := app.state.HandleNodeFromPreAuthKey(req, machine)
-			require.NoError(t, err)
-
-			if change == "make_permanent" {
-				permanent, err := app.state.CreatePreAuthKey(
-					user.TypedID(),
-					true,
-					false,
-					nil,
-					nil,
-				)
-				require.NoError(t, err)
-
-				req.Auth = &tailcfg.RegisterResponseAuth{AuthKey: permanent.Key}
-			}
-
-			req.NodeKey = key.NewNode().Public()
-			sqlEntered, sqlRelease := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(sqlRelease) })
-			// A second nodes write in the window must fail the test with
-			// context, not "close of closed channel".
-			entered := sync.OnceFunc(func() { close(sqlEntered) })
-
-			require.NoError(
-				t,
-				app.state.DB().
-					DB.Callback().
-					Update().
-					Before("gorm:update").
-					Register("pause_gc_reauth", func(tx *gorm.DB) {
-						if tx.Statement.Table == "nodes" {
-							entered()
-							<-sqlRelease
-						}
-					}),
-			)
-			t.Cleanup(
-				func() { _ = app.state.DB().DB.Callback().Update().Remove("pause_gc_reauth") },
-			)
-
-			done, finished := make(chan error, 1), make(chan struct{})
-			go func() {
-				defer close(finished)
-
-				_, err := app.state.HandleNodeFromPreAuthKey(req, machine)
-				done <- err
-			}()
-
-			defer func() { release(); <-finished }()
-
-			<-sqlEntered
-			app.ephemeralGC.Schedule(node.ID(), 0)
-			require.Eventually(
-				t,
-				ephemeralGCInFlight,
-				5*time.Second,
-				time.Millisecond,
-				"GC must wait behind registration SQL",
-			)
-
-			if change == "reconnect" {
-				epoch := make(chan uint64, 1)
-				go func() { epoch <- app.state.Connect(node.ID()) }()
-
-				select {
-				case connected := <-epoch:
-					require.NotZero(
-						t,
-						connected,
-						"registration SQL must not block session admission",
-					)
-				case <-time.After(5 * time.Second):
-					t.Fatal("Connect blocked behind registration SQL")
-				}
-			}
-
-			release()
-			require.NoError(t, <-done)
-			require.Eventually(
-				t,
-				func() bool { return !ephemeralGCInFlight() },
-				5*time.Second,
-				time.Millisecond,
-			)
-
-			live, ok := app.state.GetNodeByID(node.ID())
-			require.True(t, ok, "GC must recheck the state published while it waited")
-
-			durable, err := app.state.DB().GetNodeByID(node.ID())
-			require.NoError(t, err)
-
-			if change == "make_permanent" {
-				assert.False(t, live.IsEphemeral())
-				assert.False(t, durable.IsEphemeral())
-			} else {
-				assert.Equal(t, 1, live.ActiveSessions())
-			}
-		})
+	machine := key.NewMachine().Public()
+	req := tailcfg.RegisterRequest{
+		Auth: &tailcfg.RegisterResponseAuth{
+			AuthKey: initial.Key,
+		},
+		NodeKey:  key.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-reauth"},
 	}
+	node, err := app.state.HandleNodeFromPreAuthKey(req, machine)
+	require.NoError(t, err)
+
+	req.NodeKey = key.NewNode().Public()
+	sqlEntered, sqlRelease := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(sqlRelease) })
+	// A second nodes write in the window must fail the test with
+	// context, not "close of closed channel".
+	entered := sync.OnceFunc(func() { close(sqlEntered) })
+
+	require.NoError(
+		t,
+		app.state.DB().
+			DB.Callback().
+			Update().
+			Before("gorm:update").
+			Register("pause_gc_reauth", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" {
+					entered()
+					<-sqlRelease
+				}
+			}),
+	)
+	t.Cleanup(
+		func() { _ = app.state.DB().DB.Callback().Update().Remove("pause_gc_reauth") },
+	)
+
+	done, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+
+		_, err := app.state.HandleNodeFromPreAuthKey(req, machine)
+		done <- err
+	}()
+
+	defer func() { release(); <-finished }()
+
+	<-sqlEntered
+	app.ephemeralGC.Schedule(node.ID(), 0)
+	require.Eventually(
+		t,
+		ephemeralGCInFlight,
+		5*time.Second,
+		time.Millisecond,
+		"GC must wait behind registration SQL",
+	)
+
+	epoch := make(chan uint64, 1)
+	go func() { epoch <- app.state.Connect(node.ID()) }()
+
+	select {
+	case connected := <-epoch:
+		require.NotZero(
+			t,
+			connected,
+			"registration SQL must not block session admission",
+		)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Connect blocked behind registration SQL")
+	}
+
+	release()
+	require.NoError(t, <-done)
+	require.Eventually(
+		t,
+		func() bool { return !ephemeralGCInFlight() },
+		5*time.Second,
+		time.Millisecond,
+	)
+
+	live, ok := app.state.GetNodeByID(node.ID())
+	require.True(t, ok, "GC must recheck the state published while it waited")
+
+	assert.Equal(t, 1, live.ActiveSessions())
 }
 
 func TestEphemeralGCExcludesConnectDuringDeletion(t *testing.T) {
@@ -1968,9 +1936,10 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	)
 }
 
-// TestEphemeralGCKeepsNodeReKeyedToPermanent pins that a timer armed while a
-// node was ephemeral does not delete it once a permanent key took over.
-func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
+// TestEphemeralGCDeletesTakenOverNode: a node a user took over with a key of
+// their own that is not ephemeral is deleted when it stays offline, as it
+// joined ephemeral. The takeover gives it a full timeout.
+func TestEphemeralGCDeletesTakenOverNode(t *testing.T) {
 	t.Parallel()
 
 	const timeout = time.Second
@@ -2026,19 +1995,15 @@ func TestEphemeralGCKeepsNodeReKeyedToPermanent(t *testing.T) {
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, ok)
-	require.False(t, nodeView.IsEphemeral(), "test sanity: node must be permanent")
-	require.True(
-		t,
-		app.ephemeralGC.IsScheduled(nodeView.ID()),
-		"test sanity: the ephemeral registration's timer must still be armed",
-	)
+	require.False(t, nodeView.IsTagged(), "test sanity: the user took it over")
+	require.True(t, nodeView.IsEphemeral())
+	require.True(t, app.ephemeralGC.IsScheduled(nodeView.ID()))
 
-	assert.Never(t, func() bool {
+	require.Eventually(t, func() bool {
 		_, ok := app.state.GetNodeByID(nodeView.ID())
 
 		return !ok
-	}, 2*timeout, 20*time.Millisecond,
-		"a stale timer must not delete a node that is no longer ephemeral")
+	}, 10*timeout, 20*time.Millisecond)
 }
 
 // TestLongPollShutdownWaitsForCleanup catches streams counted as closed before
@@ -3876,95 +3841,6 @@ func TestGitHubIssue3129_BlockedWriteSessionLifecycle(t *testing.T) {
 			}, time.Second, 20*time.Millisecond, "after stale-send cleanup, the stale session should exit")
 		})
 	}
-}
-
-func TestStaleGCTimerSparesPermanentNode(t *testing.T) {
-	t.Parallel()
-	app := createTestApp(t)
-	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
-	app.StartEphemeralGCForTest(t)
-	user := app.state.CreateUserForTest("gc-permanent-user")
-	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
-	_, err := app.state.SetPolicy(
-		[]byte(`{"tagOwners":{"tag:server":["gc-permanent-user@"]}}`),
-	)
-	require.NoError(t, err)
-	ephemeral, err := app.state.CreatePreAuthKey(
-		user.TypedID(),
-		true,
-		true,
-		nil,
-		[]string{"tag:server"},
-	)
-	require.NoError(t, err)
-
-	machineKey := key.NewMachine().Public()
-	req := tailcfg.RegisterRequest{
-		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: ephemeral.Key},
-		NodeKey:  key.NewNode().Public(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
-	}
-	_, err = app.handleRegisterWithAuthKey(req, machineKey)
-	require.NoError(t, err)
-
-	node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
-	require.True(t, ok)
-	require.True(t, node.IsEphemeral())
-	session := app.newMapSession(
-		t.Context(),
-		tailcfg.MapRequest{},
-		&recordingResponseWriter{},
-		node,
-	)
-	epoch := app.state.Connect(node.ID())
-	app.ephemeralGC.Cancel(node.ID())
-
-	// The user claiming the tagged node makes it permanent.
-	authID := types.MustAuthID()
-	require.NoError(
-		t,
-		app.state.SetAuthCacheEntry(
-			authID,
-			types.NewRegisterAuthRequest(&types.RegistrationData{
-				MachineKey: machineKey,
-				NodeKey:    key.NewNode().Public(),
-				Hostname:   "gc-permanent-node",
-				Hostinfo:   &tailcfg.Hostinfo{Hostname: "gc-permanent-node"},
-			}),
-		),
-	)
-	_, err = app.state.HandleNodeFromAuthPath(
-		authID,
-		types.UserID(user.ID),
-		nil,
-		"webauth",
-	)
-	require.NoError(t, err)
-
-	fresh, ok := app.state.GetNodeByID(node.ID())
-	require.True(t, ok)
-	require.False(t, fresh.IsEphemeral())
-
-	err = app.state.Disconnect(node.ID(), epoch)
-	require.NoError(t, err)
-
-	app.cfg.Node.Ephemeral.InactivityTimeout = 25 * time.Millisecond
-
-	app.ephemeralGC.Schedule(node.ID(), app.cfg.Node.Ephemeral.InactivityTimeout)
-	session.afterServeLongPoll()
-	require.True(t, app.ephemeralGC.IsScheduled(node.ID()))
-
-	require.Eventually(t, func() bool {
-		return !app.ephemeralGC.IsScheduled(node.ID())
-	}, time.Second, 5*time.Millisecond)
-	assert.Never(t, func() bool {
-		_, ok := app.state.GetNodeByID(node.ID())
-		return !ok
-	}, 2*time.Second, 5*time.Millisecond,
-		"a stale session must not collect a node that became permanent")
-
-	_, err = app.state.DB().GetNodeByID(node.ID())
-	require.NoError(t, err)
 }
 
 // SetWriteDeadline releases a gated writer when the real session stalls or stops.

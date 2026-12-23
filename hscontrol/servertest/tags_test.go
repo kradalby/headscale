@@ -155,7 +155,9 @@ func TestAdminTagReplacement(t *testing.T) {
 	hi := srvNodeView(t, srv, id).Hostinfo().AsStruct()
 	require.NoError(t, cl.Relogin(t.Context(), key, true, hi))
 	cl.WaitForUpdate(t, 10*time.Second)
-	requireDeviceTags(t, srv, cl, id, "tag:other")
+
+	// A login gives the tags of its key again.
+	requireDeviceTags(t, srv, cl, id, "tag:one")
 }
 
 func TestTaggedKeyRelogin(t *testing.T) {
@@ -284,7 +286,7 @@ func TestInteractiveTagChanges(t *testing.T) {
 
 			node := srvNodeView(t, srv, id)
 			assert.Equal(t, owner.ID, node.UserID().Get())
-			assert.False(t, node.IsEphemeral())
+			assert.Equal(t, ephemeral, node.IsEphemeral(), "as it joined")
 			assert.False(t, node.AuthKeyID().Valid())
 		})
 	}

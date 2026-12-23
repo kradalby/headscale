@@ -172,14 +172,6 @@ func (e invalidPolicyError) Unwrap() []error { return []error{ErrInvalidPolicy, 
 // binding.
 var ErrNodeKeyInUse = errors.New("node key already in use by another machine")
 
-// ErrAmbiguousNodeOwnership is returned when a machine key maps to a set of
-// nodes from which the correct one to update or convert cannot be determined:
-// multiple user-owned candidates for a tagged conversion. The registration is
-// rejected rather than mutating an arbitrarily-picked node.
-var ErrAmbiguousNodeOwnership = errors.New(
-	"machine key maps to ambiguous node ownership",
-)
-
 // sshCheckPair identifies a (source, destination) node pair for
 // SSH check auth tracking.
 type sshCheckAuthRecord struct {
@@ -1223,7 +1215,10 @@ func (s *State) persistNode(node types.NodeView) error {
 
 // persistNodeLocked is [State.persistNode] for a caller holding the
 // node's row lock.
-func (s *State) persistNodeLocked(node types.NodeView) (types.NodeView, error) {
+func (s *State) persistNodeLocked(
+	node types.NodeView,
+	extraColumns ...string,
+) (types.NodeView, error) {
 	fresh, exists := s.Snapshot().GetNode(node.ID())
 	if !exists {
 		s.forgetDurable(node.ID())
@@ -1242,7 +1237,9 @@ func (s *State) persistNodeLocked(node types.NodeView) (types.NodeView, error) {
 	// Explicitly select all node columns so GORM includes nil/zero-value
 	// fields (e.g. UserID=nil when converting a user-owned node to tagged).
 	// Include the current expiry so a later successful write heals a failed expiry write.
-	result := s.db.DB.Select(nodeUpdateColumns).Updates(nodePtr)
+	columns := append(slices.Clip(nodeUpdateColumns), extraColumns...)
+
+	result := s.db.DB.Select(columns).Updates(nodePtr)
 	if result.Error != nil {
 		return types.NodeView{}, fmt.Errorf("saving node: %w", result.Error)
 	}
@@ -1702,13 +1699,9 @@ func (s *State) GetNodeByNodeKey(nodeKey key.NodePublic) (types.NodeView, bool) 
 	return s.Snapshot().GetNodeByNodeKey(nodeKey)
 }
 
-// GetNodesByMachineKeyAllUsers returns every node sharing the machine key,
-// keyed by owning UserID (tagged nodes under UserID(0)). See
-// [Snapshot.GetNodesByMachineKeyAllUsers].
-func (s *State) GetNodesByMachineKeyAllUsers(
-	machineKey key.MachinePublic,
-) map[types.UserID]types.NodeView {
-	return s.Snapshot().GetNodesByMachineKeyAllUsers(machineKey)
+// GetNodesByMachineKey returns every node sharing the machine key, by ID.
+func (s *State) GetNodesByMachineKey(machineKey key.MachinePublic) []types.NodeView {
+	return s.Snapshot().GetNodesByMachineKey(machineKey)
 }
 
 // ResolveNode looks up a node by numeric ID, IPv4/IPv6 address, given
@@ -2998,33 +2991,26 @@ type authNodeUpdateParams struct {
 	User *types.User
 	// Overrides RegData.Expiry.
 	Expiry *time.Time
-	// Only used when IsConvertFromTag=true.
+	// Only used when the node is tagged.
 	RegisterMethod string
-	// Set true for tagged->user conversion. Affects RegisterMethod only;
-	// expiry follows the resulting tagged status of the staged candidate.
-	IsConvertFromTag bool
 }
 
-// applyReauthExpiryTransition sets a re-auth candidate's expiry and its
-// switch from the tagged-status transition and the client's request.
-func applyReauthExpiryTransition(
-	node *types.Node,
-	wasTagged bool,
-	requested, cached *time.Time,
-) {
-	isTagged := node.IsTagged()
-
-	// Becoming tagged turns key expiry off and keeps a time for when it is
-	// turned on again, as on Tailscale SaaS.
-	if isTagged != wasTagged {
-		// A device a user takes back from its tags expires again.
-		node.KeyExpiryDisabled = isTagged
-	}
-
-	// A tagged node that has not expired keeps its expiry; every other node
-	// takes it from this authentication.
-	if !isTagged || !wasTagged || node.IsExpired() {
-		node.Expiry = cmp.Or(requested, cached)
+// takeoverExpiry is the expiry of a node a login takes over, as on Tailscale
+// SaaS: the login's, whatever the node had, or none while its key expiry is
+// off, so that no earlier time comes back when an admin turns it on. asked is
+// what the login asks for; nil or zero is the default. Call it before the login
+// turns the switch off: a node that had it on gets a time, for when it is on
+// again.
+func (s *State) takeoverExpiry(node *types.Node, asked *time.Time) *time.Time {
+	switch {
+	case node.KeyExpiryDisabled:
+		return nil
+	case asked != nil && !asked.IsZero():
+		return asked
+	case s.cfg.Node.Expiry > 0:
+		return new(time.Now().Add(s.cfg.Node.Expiry))
+	default:
+		return nil
 	}
 }
 
@@ -3037,7 +3023,7 @@ func (s *State) applyAuthNodeUpdate(
 	regData := params.RegData
 
 	// Log the operation type
-	if params.IsConvertFromTag {
+	if params.ExistingNode.IsTagged() {
 		log.Info().
 			EmbedObject(params.ExistingNode).
 			Strs("old.tags", params.ExistingNode.Tags().AsSlice()).
@@ -3060,17 +3046,20 @@ func (s *State) applyAuthNodeUpdate(
 
 	oldTags := params.ExistingNode.Tags().AsSlice()
 
-	// Tags are authorised when staging below, against the current policy.
-	// A later policy change does not undo that authorisation, as with a new
-	// registration. Each tag is checked against the node or the
-	// authenticating user: a tagged device can match autogroup:tagged while
-	// the user owns other requested tags (#3374).
+	// The login gives its tags, whatever tags the node has: the node it takes
+	// over could be tagged by someone else (#3374).
+	var authUser types.UserView
+	if params.User != nil {
+		authUser = params.User.View()
+	}
 
 	// Stage without editing the graph: a failed row write must never expose
 	// a provisional identity to readers or wake map streams.
 	var (
 		prior, candidate *types.Node
-		rejectedTags     []string
+		// refused is why the login may not have the node, as the graph
+		// has it now.
+		refused error
 	)
 
 	// Held through publication so a concurrent persistNode cannot overwrite
@@ -3096,16 +3085,29 @@ func (s *State) applyAuthNodeUpdate(
 		return types.NodeView{}, types.NodeView{}, ErrNodeKeyInUse
 	}
 
-	var hostinfoErr error
-
 	s.world.update(func(nodes *nodeEdit) {
 		var ok bool
 
 		// A retried batch runs this again: set every result on each run.
-		candidate, hostinfoErr, rejectedTags = nil, nil, nil
+		candidate, refused = nil, nil
 
 		prior, ok = nodes.Get(params.ExistingNode.ID())
 		if !ok {
+			return
+		}
+
+		// The node was chosen from an older snapshot: the rule is asked again
+		// here. The row lock keeps the answer until the login is published.
+		owners := s.policyManager()
+		if !mayTake(owners, userActor(authUser), prior.View()) {
+			refused = ErrLoginNodeChanged
+
+			return
+		}
+
+		if tags := refusedTags(owners, authUser, requestTags); len(tags) > 0 {
+			refused = &TagsNotPermittedError{Tags: tags}
+
 			return
 		}
 
@@ -3128,8 +3130,8 @@ func (s *State) applyAuthNodeUpdate(
 		node.Hostinfo.Hostname = params.Hostname
 		node.Hostinfo.RequestTags = slices.Clone(requestTags)
 
-		hostinfoErr = types.ValidateHostinfo(node.Hostinfo)
-		if hostinfoErr != nil {
+		refused = types.ValidateHostinfo(node.Hostinfo)
+		if refused != nil {
 			return
 		}
 
@@ -3141,41 +3143,31 @@ func (s *State) applyAuthNodeUpdate(
 		// not appear offline before the client restarts its map stream.
 		node.LastSeen = new(time.Now())
 
-		// On conversion (tagged → user) we set the new register method.
-		// On plain reauth we preserve the existing node.RegisterMethod;
-		// the cached RegistrationData no longer carries it because the
-		// producer never populated it.
-		if params.IsConvertFromTag {
+		// A login of a tagged node sets the new register method: the key it
+		// joined with no longer says who logged it in. On plain reauth we
+		// preserve the existing node.RegisterMethod; the cached
+		// RegistrationData no longer carries it because the producer never
+		// populated it.
+		if node.IsTagged() {
 			node.RegisterMethod = params.RegisterMethod
 		}
 
-		// Track tagged status BEFORE processing tags
-		wasTagged := node.IsTagged()
+		processReauthTags(node, requestTags, params.User, oldTags)
 
-		// Process tags - may change node.Tags and node.UserID. A rejected
-		// tag discards the candidate: nothing of this write commits.
+		// The login that keeps the device makes it its user's, as on
+		// Tailscale (tag-claim).
 		if params.User != nil {
 			node.CreatedByUserID = new(params.User.ID)
 		}
 
-		rejectedTags = s.processReauthTags(node, requestTags, params.User, oldTags)
-		if len(rejectedTags) > 0 {
-			return
-		}
+		node.Expiry = s.takeoverExpiry(node, cmp.Or(params.Expiry, regData.Expiry))
 
-		// Handle expiry AFTER tag processing, based on transition
-		// This ensures expiry is correctly set/cleared based on the NEW
-		// tagged status.
-		applyReauthExpiryTransition(node, wasTagged, params.Expiry, regData.Expiry)
-
-		// Apply the default node expiry when the resolved expiry is still
-		// nil or zero (e.g., CLI registration where the client did not
-		// request a specific expiry).
-		needsDefaultExpiry := (node.Expiry == nil || node.Expiry.IsZero()) &&
-			s.cfg.Node.Expiry > 0
-		if needsDefaultExpiry {
-			exp := time.Now().Add(s.cfg.Node.Expiry)
-			node.Expiry = &exp
+		// A login that leaves the node tagged turns key expiry off, and a
+		// device a user takes back from its tags keeps it off, as on Tailscale
+		// SaaS. Not seen there: a browser login onto a tagged node with key
+		// expiry on. It is held to what a key does.
+		if node.IsTagged() {
+			node.KeyExpiryDisabled = true
 		}
 
 		candidate = node
@@ -3189,14 +3181,8 @@ func (s *State) applyAuthNodeUpdate(
 		)
 	}
 
-	if hostinfoErr != nil {
-		return types.NodeView{}, types.NodeView{}, hostinfoErr
-	}
-
-	if len(rejectedTags) > 0 {
-		return types.NodeView{}, types.NodeView{}, &TagsNotPermittedError{
-			Tags: rejectedTags,
-		}
+	if refused != nil {
+		return types.NodeView{}, types.NodeView{}, refused
 	}
 
 	// Persist to database.
@@ -3206,8 +3192,7 @@ func (s *State) applyAuthNodeUpdate(
 	// AuthKeyID is excluded from nodeUpdateColumns (#2862: never persist a
 	// possibly-deleted key's stale reference on the shared update path). But
 	// when a re-auth untags a node it clears AuthKeyID to nil (above), and that
-	// must persist or the node reloads as tagged/ephemeral after a restart and
-	// is garbage-collected. Writing NULL can never cause an FK error, so include
+	// must persist or the node reloads bound to the tagged key after a restart. Writing NULL can never cause an FK error, so include
 	// the column only in that clearing case; the other transitions keep the
 	// #2862-safe column set untouched.
 	updateColumns := append(slices.Clone(nodeUpdateColumns), "CreatedByUserID")
@@ -3245,7 +3230,7 @@ func (s *State) applyAuthNodeUpdate(
 	}
 
 	// Log completion
-	if params.IsConvertFromTag {
+	if before.IsTagged() {
 		log.Trace().
 			EmbedObject(updatedNodeView).
 			Msg("Tagged node converted to user-owned")
@@ -3443,12 +3428,13 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	if params.PreAuthKey == nil && params.Hostinfo != nil &&
 		len(params.Hostinfo.RequestTags) > 0 {
 		// Validate all tags before applying - reject if any tag is not permitted
-		rejectedTags := s.validateRequestTags(
-			nodeToRegister.View(),
+		refused := refusedTags(
+			s.policyManager(),
+			params.User.View(),
 			params.Hostinfo.RequestTags,
 		)
-		if len(rejectedTags) > 0 {
-			return types.NodeView{}, &TagsNotPermittedError{Tags: rejectedTags}
+		if len(refused) > 0 {
+			return types.NodeView{}, &TagsNotPermittedError{Tags: refused}
 		}
 
 		// All tags are approved - apply them
@@ -3567,40 +3553,32 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	return node, nil
 }
 
-// validateRequestTags validates that the requested tags are permitted for the node.
-// This should be called BEFORE [world.UpdateNode] to ensure we don't modify memory
-// if validation fails. Returns the list of rejected tags (empty if all valid).
-func (s *State) validateRequestTags(
-	node types.NodeView,
-	requestTags []string,
-) []string {
-	// Empty tags = clear tags, always permitted
-	if len(requestTags) == 0 {
-		return nil
-	}
+// refusedTags is what of tags a login by user may not give a node. A tag the
+// policy gives to other tags or to autogroup:tagged is refused also when the
+// node it takes over has such a tag: a login answers for itself, as Tailscale
+// SaaS does for a user's auth key
+// (servertest/testdata/steps/tag-tagged.hujson, tt-relogin).
+func refusedTags(owners tagOwners, user types.UserView, tags []string) []string {
+	var refused []string
 
-	pm := s.policyManager()
-
-	var rejectedTags []string
-
-	for _, tag := range requestTags {
-		if !pm.NodeCanHaveTag(node, tag) {
-			rejectedTags = append(rejectedTags, tag)
+	for _, tag := range tags {
+		if !owners.UserCanHaveTag(user, tag) {
+			refused = append(refused, tag)
 		}
 	}
 
-	return rejectedTags
+	return refused
 }
 
 // processReauthTags handles tag changes during node re-authentication.
-// It processes RequestTags from the client and updates node tags accordingly.
-// Returns rejected tags (if any) for post-validation error handling.
-func (s *State) processReauthTags(
+// It processes RequestTags from the client, which the user may give, and
+// updates node tags accordingly.
+func processReauthTags(
 	node *types.Node,
 	requestTags []string,
 	user *types.User,
 	oldTags []string,
-) []string {
+) {
 	wasAuthKeyTagged := node.AuthKey != nil && node.AuthKey.IsTagged()
 
 	logEvent := log.Debug().
@@ -3628,76 +3606,39 @@ func (s *State) processReauthTags(
 			node.User = user
 
 			// The node is no longer tagged, so it must not keep a reference to
-			// the tagged auth key. Leaving AuthKey set means a node created by a
-			// tagged+ephemeral key stays IsEphemeral() after converting to
-			// user-owned and is garbage-collected on its next disconnect,
-			// silently deleting the user's just-claimed device. Clearing the
-			// reference is persisted via the AuthKeyID column added to this
-			// path's write below.
+			// the tagged auth key. Clearing the reference is persisted via the
+			// AuthKeyID column added to this path's write below. It stays
+			// ephemeral, as on Tailscale SaaS.
 			node.AuthKey = nil
 			node.AuthKeyID = nil
-			node.Ephemeral = false
 		}
 
-		return nil
+		return
 	}
 
-	// Non-empty RequestTags: validate and apply. Authorise each tag against the
-	// node OR the authenticating user: a tagged device can match
-	// autogroup:tagged while the user owns other requested tags (#3374).
-	authUser := user.View()
-	pm := s.policyManager()
+	newTags := slices.Compact(slices.Sorted(slices.Values(requestTags)))
+	wasTagged := node.IsTagged()
+	node.Tags = newTags
 
-	var approvedTags, rejectedTags []string
+	// Tagged nodes are owned by their tags, not a user.
+	node.UserID = nil
+	node.User = nil
 
-	for _, tag := range requestTags {
-		if pm.NodeCanHaveTag(node.View(), tag) ||
-			(authUser.Valid() && pm.UserCanHaveTag(authUser, tag)) {
-			approvedTags = append(approvedTags, tag)
-		} else {
-			rejectedTags = append(rejectedTags, tag)
-		}
-	}
-
-	if len(rejectedTags) > 0 {
-		log.Warn().
+	if !wasTagged {
+		log.Info().
 			Uint64(zf.NodeID, uint64(node.ID)).
 			Str(zf.NodeName, node.Hostname).
-			Strs(zf.RejectedTags, rejectedTags).
-			Msg("Reauth: requested tags are not permitted")
-
-		return rejectedTags
+			Strs(zf.NewTags, newTags).
+			Str(zf.OldUser, user.Name).
+			Msg("Reauth: applying tags, transferring node to tagged-devices")
+	} else {
+		log.Info().
+			Uint64(zf.NodeID, uint64(node.ID)).
+			Str(zf.NodeName, node.Hostname).
+			Strs(zf.OldTags, oldTags).
+			Strs(zf.NewTags, newTags).
+			Msg("Reauth: updating tags on already-tagged node")
 	}
-
-	if len(approvedTags) > 0 {
-		slices.Sort(approvedTags)
-		approvedTags = slices.Compact(approvedTags)
-
-		wasTagged := node.IsTagged()
-		node.Tags = approvedTags
-
-		// Tagged nodes are owned by their tags, not a user.
-		node.UserID = nil
-		node.User = nil
-
-		if !wasTagged {
-			log.Info().
-				Uint64(zf.NodeID, uint64(node.ID)).
-				Str(zf.NodeName, node.Hostname).
-				Strs(zf.NewTags, approvedTags).
-				Str(zf.OldUser, user.Name).
-				Msg("Reauth: applying tags, transferring node to tagged-devices")
-		} else {
-			log.Info().
-				Uint64(zf.NodeID, uint64(node.ID)).
-				Str(zf.NodeName, node.Hostname).
-				Strs(zf.OldTags, oldTags).
-				Strs(zf.NewTags, approvedTags).
-				Msg("Reauth: updating tags on already-tagged node")
-		}
-	}
-
-	return nil
 }
 
 // HandleNodeFromAuthPath handles node registration through authentication flow (like OIDC).
@@ -3834,29 +3775,6 @@ func (s *State) registerAuthRequest(
 
 	*by = user
 
-	snap := s.Snapshot()
-	all := snap.GetNodesByMachineKeyAllUsers(machineKey)
-
-	// Named conditions - describe WHAT we found, not HOW we check it.
-	existingNode, nodeExists := loginNode(
-		all,
-		snap.GetTaggedNodesByMachineKey(machineKey),
-		types.UserID(user.ID),
-		regData.NodeKey,
-		regData.OldNodeKey,
-	)
-
-	var existingNodeOtherUser types.NodeView
-
-	existingNodeOwnedByOtherUser := false
-
-	for uid, n := range all {
-		if uid != 0 && uid != types.UserID(user.ID) && !n.IsTagged() {
-			existingNodeOtherUser = n
-			existingNodeOwnedByOtherUser = true
-		}
-	}
-
 	// Create logger with common fields for all auth operations
 	logger := log.With().
 		Str(zf.RegistrationID, authID.String()).
@@ -3877,64 +3795,32 @@ func (s *State) registerAuthRequest(
 
 	var finalNode, replacedNode types.NodeView
 
-	if nodeExists && !existingNode.IsTagged() {
-		updateParams.ExistingNode = existingNode
+	err = s.takeOver(func() (types.NodeID, error) {
+		var exists bool
+
+		updateParams.ExistingNode, exists = s.LoginNode(machineKey, user.View())
+		if !exists {
+			finalNode, err = s.createNewNodeFromAuth(
+				logger,
+				user,
+				regData,
+				hostname,
+				hostinfo,
+				expiry,
+				registrationMethod,
+				approve,
+				s.siblingNode(machineKey, logger),
+			)
+
+			return 0, err
+		}
 
 		finalNode, replacedNode, err = s.applyAuthNodeUpdate(updateParams)
-		if err != nil {
-			return finalNode, err
-		}
-	} else if nodeExists {
-		updateParams.ExistingNode = existingNode
-		updateParams.IsConvertFromTag = true
 
-		finalNode, replacedNode, err = s.applyAuthNodeUpdate(updateParams)
-		if err != nil {
-			return finalNode, err
-		}
-	} else if existingNodeOwnedByOtherUser {
-		oldUser := existingNodeOtherUser.User()
-
-		oldUserName := ""
-		if oldUser.Valid() {
-			oldUserName = oldUser.Name()
-		}
-
-		logger.Info().
-			Str(zf.ExistingNodeName, existingNodeOtherUser.Hostname()).
-			Uint64(zf.ExistingNodeID, existingNodeOtherUser.ID().Uint64()).
-			Str(zf.OldUser, oldUserName).
-			Msg("Creating new node for different user (same machine key exists for another user)")
-
-		finalNode, err = s.createNewNodeFromAuth(
-			logger,
-			user,
-			regData,
-			hostname,
-			hostinfo,
-			expiry,
-			registrationMethod,
-			approve,
-			existingNodeOtherUser,
-		)
-		if err != nil && !finalNode.Valid() {
-			return finalNode, err
-		}
-	} else {
-		finalNode, err = s.createNewNodeFromAuth(
-			logger,
-			user,
-			regData,
-			hostname,
-			hostinfo,
-			expiry,
-			registrationMethod,
-			approve,
-			types.NodeView{},
-		)
-		if err != nil && !finalNode.Valid() {
-			return finalNode, err
-		}
+		return updateParams.ExistingNode.ID(), err
+	})
+	if err != nil && !finalNode.Valid() {
+		return finalNode, err
 	}
 
 	// The row and graph now agree on the owner. User refreshes have their own lock.
@@ -4006,159 +3892,24 @@ func (s *State) createNewNodeFromAuth(
 	})
 }
 
-// findExistingNodeForPAK looks up an existing node by machine key,
-// matching the PAK's ownership. A key with a user finds the machine's tagged
-// node the presented node key resolves to, else that user's node, else the
-// machine's tagged node; a tags-only key checks UserID(0) since tagged nodes
-// have no owning user.
-func (s *State) findExistingNodeForPAK(
-	machineKey key.MachinePublic,
-	pak *types.PreAuthKey,
-	nodeKey, oldNodeKey key.NodePublic,
-) (types.NodeView, bool, error) {
-	snap := s.Snapshot()
-	all := snap.GetNodesByMachineKeyAllUsers(machineKey)
-	resolved, hasResolved := snap.GetNodeByNodeKey(nodeKey)
-	// A node key two nodes share speaks only for the node it resolves to; the
-	// other, woken under it, would answer for a client the map path serves as
-	// its sibling.
-	tagged, hasTagged := machineTaggedNode(
-		slices.DeleteFunc(
-			snap.GetTaggedNodesByMachineKey(machineKey),
-			func(n types.NodeView) bool {
-				return n.NodeKey() == nodeKey &&
-					(!hasResolved || n.ID() != resolved.ID())
-			},
-		),
-		nodeKey,
-		oldNodeKey,
-	)
-
-	// A tagged key, whether or not it records its creator, re-registers the
-	// same machine regardless of how it is currently owned. An existing tagged node is a plain re-registration. A
-	// single user-owned node is converted to tagged in place (handled by the
-	// caller). More than one user-owned node is ambiguous - we cannot know
-	// which to convert - so reject rather than convert an arbitrary one and
-	// orphan the rest.
-	if pak.IsTagged() {
-		if hasTagged {
-			return tagged, true, nil
-		}
-
-		var userOwned types.NodeView
-
-		count := 0
-
-		for uid, node := range all {
-			if uid != 0 && !node.IsTagged() {
-				userOwned = node
-				count++
-			}
-		}
-
-		switch count {
-		case 0:
-			return types.NodeView{}, false, nil
-		case 1:
-			return userOwned, true, nil
-		default:
-			return types.NodeView{}, false, ErrAmbiguousNodeOwnership
-		}
-	}
-
-	if pak.User != nil {
-		// Under its own node key the machine's tagged node is that node
-		// restarting, whatever key it sends (#3312), even beside a node of the
-		// key's user; pakReregister lets that key only wake it. A key two of
-		// the machine's nodes share is the node the map path resolves it to.
-		if hasResolved && resolved.MachineKey() == machineKey &&
-			resolved.IsTagged() {
-			return resolved, true, nil
-		}
-
-		node, ok := all[types.UserID(pak.User.ID)]
-		if !ok {
-			// The machine's tagged node, when the key speaks for it.
-			node, ok = tagged, hasTagged && pak.CanReauthenticate(tagged)
-		}
-
-		return node, ok, nil
-	}
-
-	return types.NodeView{}, false, nil
-}
-
-// loginNode picks, from a machine's nodes, the one a login by userID
-// re-authenticates: the user's own node, else the machine's tagged node when
-// the user can claim it. A tagged node that joined by login records no former
-// owner, so any login re-authenticates it, as before; the tags the login asks
-// for decide whether it stays tagged. Otherwise another user's login on a
-// tagged machine adds a device for that user beside it, as on Tailscale SaaS.
-func loginNode(
-	all map[types.UserID]types.NodeView,
-	tagged []types.NodeView,
-	userID types.UserID,
-	presented ...key.NodePublic,
-) (types.NodeView, bool) {
-	if node, ok := all[userID]; ok {
-		return node, true
-	}
-
-	if node, ok := machineTaggedNode(
-		tagged,
-		presented...); ok &&
-		canClaimTaggedNode(node, userID) {
-		return node, true
-	}
-
-	return types.NodeView{}, false
-}
-
-// machineTaggedNode picks, from a machine's tagged nodes, the one a client
-// is: the node holding a key it presents, as node keys identify a node, or
-// the machine's only tagged node. Several, none of them presented, name no
-// node.
-func machineTaggedNode(
-	tagged []types.NodeView,
-	presented ...key.NodePublic,
-) (types.NodeView, bool) {
-	for _, n := range tagged {
-		for _, k := range presented {
-			if !k.IsZero() && n.NodeKey() == k {
-				return n, true
-			}
-		}
-	}
-
-	if len(tagged) == 1 {
-		return tagged[0], true
-	}
-
-	return types.NodeView{}, false
-}
-
-// pakSkipsValidation reports whether re-registering n with pak may skip key
-// validation at now. Under its current unexpired node key a node only wakes:
-// the presented credential cannot change its ownership, tags or lifetime.
-// Renewal requires a new node key and pakReregister validates the credential
-// and its authority against the node held by the writer.
-func pakSkipsValidation(
-	n types.NodeView,
-	_ *types.PreAuthKey,
-	nodeKey key.NodePublic,
-	now time.Time,
-) bool {
-	return n.Valid() && n.NodeKey() == nodeKey && !n.IsExpiredAt(now)
-}
-
-// pakReregister is the authorisation decision for re-registering n with pak
-// at now: whether the key re-authenticates n, and nil when validation may be
-// skipped, else the key's validity. A key that does not speak for n only
-// wakes it under its own node key.
+// pakReregister reports whether re-registering n with pak at now logs it in
+// (true) or only wakes it (false). As on Tailscale SaaS, the machine and node
+// keys prove a node's identity and a pre-auth key only authorises a new node
+// key. Under its own, unexpired node key the node only wakes, whatever key it
+// sends: tsnet programs, containerboot and a --config auth key send theirs on
+// every start, and it may be spent, expired, revoked, another node's or carry
+// other tags. That key is not judged, not spent and changes nothing (see
+// reregisterNodeWithPAK). A new node key needs a valid key that speaks for
+// the node; an expired node is asked for one first.
+//
+// It is a pure function of the node, and mayTake of whether the key may take
+// it ([mayTake]), so the write can decide again on the node it actually
+// replaces.
 func pakReregister(
 	n types.NodeView,
 	pak *types.PreAuthKey,
 	nodeKey key.NodePublic,
+	mayTake bool,
 	now time.Time,
 ) (bool, error) {
 	if n.NodeKey() == nodeKey {
@@ -4174,14 +3925,16 @@ func pakReregister(
 		return false, err
 	}
 
-	if !pak.CanReauthenticate(n) {
-		return false, types.PAKError("authkey cannot re-authenticate this node")
+	if !mayTake {
+		return false, ErrLoginNodeChanged
 	}
 
 	return true, nil
 }
 
-//nolint:gocyclo // sequential validation/update/create paths with security-sensitive ordering
+// HandleNodeFromPreAuthKey registers the client of machineKey with the auth
+// key it sends: it wakes the node its node key names, or logs in. With
+// [ErrNodeKeyExpired] it returns the expired node.
 func (s *State) HandleNodeFromPreAuthKey(
 	regReq tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
@@ -4215,43 +3968,91 @@ func (s *State) HandleNodeFromPreAuthKey(
 		}
 	}
 
-	requestedTags, tagsErr := s.requestedTagsForPreAuthKey(regReq.Hostinfo, pak)
+	var finalNode, replacedNode types.NodeView
 
-	existingNode, nodeExists, err := s.findExistingNodeForPAK(
-		machineKey,
-		pak,
-		regReq.NodeKey,
-		regReq.OldNodeKey,
-	)
+	err = s.takeOver(func() (types.NodeID, error) {
+		existing, exists := s.nodeForKey(machineKey, pak, regReq.NodeKey)
+
+		finalNode, replacedNode, err = s.registerNodeWithPAK(
+			existing,
+			pak,
+			regReq,
+			machineKey,
+		)
+		if !exists {
+			return 0, err
+		}
+
+		return existing.ID(), err
+	})
 	if err != nil {
-		return types.NodeView{}, err
+		return finalNode, err
 	}
 
+	// The row and graph now agree on the owner. User refreshes have their own lock.
+	unlockOwners()
+
+	if pak.User != nil {
+		s.refreshUsersAfterRegistration(finalNode, types.UserID(pak.User.ID))
+	}
+
+	err = s.approveRoutesAfterRegistration(replacedNode, finalNode)
+	if err != nil {
+		return finalNode, err
+	}
+
+	return finalNode, nil
+}
+
+// registerNodeWithPAK logs existing in with pak, wakes it, or makes a new node
+// when existing is not valid. It also returns the node a login replaced.
+func (s *State) registerNodeWithPAK(
+	existing types.NodeView,
+	pak *types.PreAuthKey,
+	regReq tailcfg.RegisterRequest,
+	machineKey key.MachinePublic,
+) (types.NodeView, types.NodeView, error) {
+	requestedTags, tagsErr := s.requestedTagsForPreAuthKey(regReq.Hostinfo, pak)
+
+	// This decision is only an early reject that keeps a key error ahead of
+	// ErrNodeKeyInUse. An in-place re-registration decides again in the
+	// commit, on the node it replaces; see reregisterNodeWithPAK.
+	var err error
+
 	reauth := true
-	if nodeExists {
+	if existing.Valid() {
 		reauth, err = pakReregister(
-			existingNode,
+			existing,
 			pak,
 			regReq.NodeKey,
+			true, // as nodeForKey chose it
 			time.Now(),
 		)
 	} else {
 		err = pak.Validate()
 	}
 
-	if tag, undefined := s.policyManager().
-		UndefinedTag(pak.Tags); err == nil && reauth &&
-		undefined {
+	// As on Tailscale SaaS, a key is refused once one of its tags leaves the
+	// policy; it stays valid, and the nodes that hold the tag keep it. A
+	// wake-up does not use the key.
+	if tag, undefined := s.policyManager().UndefinedTag(pak.Tags); err == nil &&
+		reauth && undefined {
 		err = types.PAKError("key tagged with non-existent tag: " + tag)
 	}
 
+	// A wake-up writes no tags, so the tags it asks for are not refused.
 	if requestedTagsErrorTakesPrecedence(tagsErr, err, reauth) {
-		return types.NodeView{}, tagsErr
+		return types.NodeView{}, types.NodeView{}, tagsErr
+	}
+
+	if errors.Is(err, ErrNodeKeyExpired) {
+		return existing, types.NodeView{}, err
 	}
 
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, types.NodeView{}, err
 	}
+
 	// Preserve the raw hostname as reported by the client. Sanitisation
 	// for the DNS label lives on node.GivenName, not on node.Hostname;
 	// see HOSTNAME.md.
@@ -4271,15 +4072,9 @@ func (s *State) HandleNodeFromPreAuthKey(
 		Str(zf.UserName, pak.Username()).
 		Msg("Registering node with pre-auth key")
 
-	var finalNode, replacedNode types.NodeView
-
-	// A node findExistingNodeForPAK matched is updated in place: for a
-	// tags-only key the machine's tagged node; for a user-owned key the tagged
-	// node the presented node key resolves to, else the user's own node, else
-	// a tagged node the key may re-authenticate.
-	if nodeExists && existingNode.Valid() {
-		finalNode, replacedNode, err = s.reregisterNodeWithPAK(
-			existingNode,
+	if existing.Valid() {
+		return s.reregisterNodeWithPAK(
+			existing,
 			pak,
 			requestedTags,
 			regReq,
@@ -4287,103 +4082,43 @@ func (s *State) HandleNodeFromPreAuthKey(
 			hostname,
 			validHostinfo,
 		)
-		if err != nil {
-			return finalNode, err
-		}
-	} else {
-		// Node does not exist for this user with this machine key.
-		// For a user-owned key, check whether the machine key is already held
-		// by a node belonging to a different user (tags-only keys skip this;
-		// tagged nodes have no owning user). Any such node yields the same
-		// outcome - create a new node for the new user, do not transfer - so a
-		// single representative is enough.
-		var differentUserNode types.NodeView
-
-		belongsToDifferentUser := false
-
-		if pak.User != nil {
-			for uid, node := range s.Snapshot().GetNodesByMachineKeyAllUsers(machineKey) {
-				if uid != 0 && !node.IsTagged() && uid != types.UserID(pak.User.ID) {
-					differentUserNode = node
-					belongsToDifferentUser = true
-				}
-			}
-		}
-
-		if belongsToDifferentUser {
-			// Node exists but belongs to a different user.
-			// Create a new node for the new user (do not transfer).
-			oldUser := differentUserNode.User()
-
-			oldUserName := ""
-			if oldUser.Valid() {
-				oldUserName = oldUser.Name()
-			}
-
-			log.Info().
-				Caller().
-				Str(zf.ExistingNodeName, differentUserNode.Hostname()).
-				Uint64(zf.ExistingNodeID, differentUserNode.ID().Uint64()).
-				Str(zf.MachineKey, machineKey.ShortString()).
-				Str(zf.OldUser, oldUserName).
-				Str(zf.NewUser, pak.Username()).
-				Msg("Creating new node for different user (same machine key exists for another user)")
-		}
-
-		// This is a new node - create it
-		// For user-owned keys: create for the user
-		// For tags-only keys: create as tagged node (createAndSaveNewNode handles this via PreAuthKey)
-
-		// Create and save new node
-		// Note: For tags-only keys, User is empty but createAndSaveNewNode uses PreAuthKey for ownership
-		var pakUser types.User
-		if pak.User != nil {
-			pakUser = *pak.User
-		}
-
-		// Only pass the client-requested expiry when it is actually set.
-		// A pointer to a zero time.Time gets persisted as "0001-01-01 00:00:00"
-		// rather than NULL, which breaks downstream consumers that distinguish
-		// "no expiry" from "expires at year 1".
-		var reqExpiry *time.Time
-		if !regReq.Expiry.IsZero() {
-			reqExpiry = &regReq.Expiry
-		}
-
-		var err error
-
-		finalNode, err = s.createAndSaveNewNode(newNodeParams{
-			User:       pakUser,
-			MachineKey: machineKey,
-			NodeKey:    regReq.NodeKey,
-			// DiscoKey not available in RegisterRequest
-			DiscoKey:               key.DiscoPublic{},
-			Hostname:               hostname,
-			Hostinfo:               validHostinfo,
-			Expiry:                 reqExpiry,
-			RegisterMethod:         util.RegisterMethodAuthKey,
-			PreAuthKey:             pak,
-			RequestedTags:          requestedTags,
-			ExistingNodeForNetinfo: differentUserNode,
-		})
-		if err != nil {
-			return finalNode, fmt.Errorf("creating new node: %w", err)
-		}
 	}
 
-	// The row and graph now agree on the owner. User refreshes have their own lock.
-	unlockOwners()
-
+	// For tags-only keys the user is empty: createAndSaveNewNode takes the
+	// owner from the key.
+	var pakUser types.User
 	if pak.User != nil {
-		s.refreshUsersAfterRegistration(finalNode, types.UserID(pak.User.ID))
+		pakUser = *pak.User
 	}
 
-	err = s.approveRoutesAfterRegistration(replacedNode, finalNode)
+	// Only pass the client-requested expiry when it is actually set.
+	// A pointer to a zero time.Time gets persisted as "0001-01-01 00:00:00"
+	// rather than NULL, which breaks downstream consumers that distinguish
+	// "no expiry" from "expires at year 1".
+	var reqExpiry *time.Time
+	if !regReq.Expiry.IsZero() {
+		reqExpiry = &regReq.Expiry
+	}
+
+	node, err := s.createAndSaveNewNode(newNodeParams{
+		User:       pakUser,
+		MachineKey: machineKey,
+		NodeKey:    regReq.NodeKey,
+		// DiscoKey not available in RegisterRequest
+		DiscoKey:               key.DiscoPublic{},
+		Hostname:               hostname,
+		Hostinfo:               validHostinfo,
+		Expiry:                 reqExpiry,
+		RegisterMethod:         util.RegisterMethodAuthKey,
+		PreAuthKey:             pak,
+		RequestedTags:          requestedTags,
+		ExistingNodeForNetinfo: s.siblingNode(machineKey, log.Logger),
+	})
 	if err != nil {
-		return finalNode, err
+		return node, types.NodeView{}, fmt.Errorf("creating new node: %w", err)
 	}
 
-	return finalNode, nil
+	return node, types.NodeView{}, nil
 }
 
 // reregisterNodeWithPAK updates an existing node in place for a pre-auth key
@@ -4395,7 +4130,8 @@ func (s *State) HandleNodeFromPreAuthKey(
 // in between, and the key or the node can expire. So the writer decides
 // whether the key must be valid on the node it replaces, at its own clock, and
 // leaves the node untouched when it is not. existingNode is used only
-// for its ID and for logging.
+// for its ID and for logging. [ErrNodeKeyExpired] comes with the node that is
+// expired.
 func (s *State) reregisterNodeWithPAK(
 	existingNode types.NodeView,
 	pak *types.PreAuthKey,
@@ -4457,7 +4193,15 @@ func (s *State) reregisterNodeWithPAK(
 		// One clock read, so the whole mutation is decided at one instant.
 		now := time.Now()
 
-		reauth, authErr = pakReregister(node.View(), pak, regReq.NodeKey, now)
+		// The node was chosen from an older snapshot: the rule is asked again
+		// here. The row lock keeps the answer until the login is published.
+		reauth, authErr = pakReregister(
+			node.View(),
+			pak,
+			regReq.NodeKey,
+			mayTake(s.policyManager(), keyActor(pak), node.View()),
+			now,
+		)
 		if authErr != nil {
 			return
 		}
@@ -4488,49 +4232,34 @@ func (s *State) reregisterNodeWithPAK(
 
 		node.RegisterMethod = util.RegisterMethodAuthKey
 
-		// Tags from a PreAuthKey are applied on initial registration and
-		// re-applied whenever a *different* key is presented on
-		// re-registration: re-keying is Tailscale's documented way to change
-		// an auth-key device's tags, replacing its existing ones. Presenting
-		// the SAME key again (a container restart) preserves the node's
-		// current tags and any admin override. A tagged key presented for a
-		// user-owned node also converts it, dropping user ownership.
-		// See https://tailscale.com/kb/1068/tags#apply-a-tag-to-a-device-with-the-cli.
-		//
-		// node.AuthKeyID still holds the prior key's ID here (it is reassigned
-		// below), and SetNodeTags leaves AuthKeyID intact, so an admin retag
-		// cannot masquerade as a new key.
-		tags := pak.Tags
-		retag := pak.ConvertsNodeToTagged(node.View()) || pak.RetagsNode(node.View())
+		node.Expiry = s.takeoverExpiry(node, &regReq.Expiry)
 
+		// A login gives the node its tags, as on Tailscale SaaS: the key's, or
+		// those it was allowed to request instead. It replaces what an admin
+		// set since, also with the key the node joined with; a restart under
+		// the node's own key does not get here.
+		tags := pak.Tags
 		if requestedTags != nil {
-			tags, retag = requestedTags, !slices.Equal(node.Tags, requestedTags)
+			tags = requestedTags
 		}
 
-		// Read before the switch below can hide it.
-		wasExpired := node.IsExpiredAt(now)
-		becameTagged := retag && !node.IsTagged()
-		claimedWithoutExpiry := false
-
-		if retag {
+		switch {
+		case len(tags) > 0:
 			node.Tags = tags
 			node.UserID = nil
 			node.User = nil
-		} else if preAuthKeyClaimsTaggedNode(node, pak, requestedTags, prior.NodeKey) {
-			// A user key that speaks for a tagged node, with a new node key,
-			// takes it back as that user's device, as on Tailscale SaaS. A
-			// relogin under the same node key keeps it tagged. As at a login
-			// that untags it, the claimed device is not ephemeral.
+		case node.IsTagged():
+			// A user's key takes the node back as that user's device. It
+			// stays ephemeral, and key expiry stays as it was.
 			node.Tags = nil
 			node.UserID = &pak.User.ID
 			node.User = pak.User
-			node.Ephemeral = false
-			claimedWithoutExpiry = prior.KeyExpiryDisabled
 		}
 
-		// A login that tags the node, or with a tagged key, turns key expiry
-		// off, as on Tailscale SaaS; an admin may turn it on again.
-		if node.IsTagged() && (becameTagged || len(pak.Tags) > 0) {
+		// A login that leaves the node tagged turns key expiry off, whatever
+		// key gave the tags, as on Tailscale SaaS. An admin may turn it on
+		// again.
+		if node.IsTagged() {
 			node.KeyExpiryDisabled = true
 		}
 
@@ -4542,30 +4271,6 @@ func (s *State) reregisterNodeWithPAK(
 		// cached AuthKey so the in-memory copy matches the database.
 		if !pak.Reusable && !pak.Used {
 			node.AuthKey.Used = true
-		}
-
-		// User-owned nodes update expiry from the client request,
-		// falling back to the configured default if the client
-		// did not request a specific expiry. If neither is set,
-		// clear the expiry so the database holds NULL instead of
-		// a pointer to zero time.
-		switch {
-		case claimedWithoutExpiry:
-			// A user reclaiming a tagged device keeps its disabled key expiry.
-			node.Expiry = nil
-		case node.IsTagged() && !becameTagged && !wasExpired:
-			// A tagged node keeps its expiry: a future administrative one has
-			// not taken effect. A valid key renews a past one below.
-		case !node.IsTagged() && prior.NodeKey == regReq.NodeKey:
-			// A node that keeps its node key keeps its expiry, as on Tailscale
-			// SaaS: renewal comes with a new node key.
-		case !regReq.Expiry.IsZero():
-			node.Expiry = &regReq.Expiry
-		case s.cfg.Node.Expiry > 0:
-			exp := now.Add(s.cfg.Node.Expiry)
-			node.Expiry = &exp
-		default:
-			node.Expiry = nil
 		}
 
 		candidate = node
@@ -4589,6 +4294,10 @@ func (s *State) reregisterNodeWithPAK(
 			Uint64(zf.AuthKeyID, pak.ID).
 			Err(authErr).
 			Msg("Re-registration needs a valid auth key when it applies, rejecting")
+
+		if errors.Is(authErr, ErrNodeKeyExpired) {
+			return prior.View(), types.NodeView{}, authErr
+		}
 
 		return types.NodeView{}, types.NodeView{}, authErr
 	}
@@ -5089,11 +4798,6 @@ func setHostname(node *types.Node, hostname string) {
 	}
 }
 
-func canClaimTaggedNode(node types.NodeView, userID types.UserID) bool {
-	return node.IsTagged() &&
-		(node.ClaimableBy(userID) || node.RegisterMethod() != util.RegisterMethodAuthKey)
-}
-
 func (s *State) requestedTagsForPreAuthKey(
 	hostinfo *tailcfg.Hostinfo,
 	pak *types.PreAuthKey,
@@ -5145,16 +4849,6 @@ func registrationPreservesRouteInputs(before, node types.NodeView) bool {
 			sortedPrefixes(before.AnnouncedRoutes().AsSlice()),
 			sortedPrefixes(node.AnnouncedRoutes().AsSlice()),
 		)
-}
-
-func preAuthKeyClaimsTaggedNode(
-	node *types.Node,
-	pak *types.PreAuthKey,
-	requestedTags []string,
-	previousNodeKey key.NodePublic,
-) bool {
-	return requestedTags == nil && node.IsTagged() && !pak.IsTagged() &&
-		previousNodeKey != node.NodeKey
 }
 
 func sortedPrefixes(p []netip.Prefix) []netip.Prefix {
@@ -5216,22 +4910,6 @@ func (s *State) WarnNodesHoldingExtraRecords() []types.NodeID {
 	}
 
 	return ids
-}
-
-// LoginNode returns the device a user login reauthenticates on this machine.
-func (s *State) LoginNode(
-	regData *types.RegistrationData,
-	userID types.UserID,
-) (types.NodeView, bool) {
-	snap := s.Snapshot()
-
-	return loginNode(
-		snap.GetNodesByMachineKeyAllUsers(regData.MachineKey),
-		snap.GetTaggedNodesByMachineKey(regData.MachineKey),
-		userID,
-		regData.NodeKey,
-		regData.OldNodeKey,
-	)
 }
 
 // AuthenticateAPIKeyContext is [State.AuthenticateAPIKey] for a request: it
@@ -5747,6 +5425,10 @@ func (s *State) SetApprovedRoutesIf(
 // one, which the legacy APIs record as the owner and v0 apart; none for a
 // key a token made.
 func keyUser(k *types.PreAuthKey) *uint {
+	if k.CreatedByToken {
+		return nil
+	}
+
 	uid := cmp.Or(k.UserID, k.CreatedByUserID)
 	if uid == nil {
 		return nil
@@ -6324,6 +6006,13 @@ func (s *State) setNodeTags(
 		true,
 		func(_ *nodeEdit, node *types.Node) error {
 			node.Tags = validatedTags
+
+			// The user keeps the right to log the node in again, as on
+			// Tailscale SaaS; a node older than the record gets it here.
+			if node.UserID != nil {
+				node.CreatedByUserID = new(*node.UserID)
+			}
+
 			// Tagged nodes are owned by their tags, not a user.
 			node.UserID = nil
 			node.User = nil
@@ -6335,7 +6024,7 @@ func (s *State) setNodeTags(
 		return types.NodeView{}, err
 	}
 
-	n, err = s.persistNodeLocked(n)
+	n, err = s.persistNodeLocked(n, "CreatedByUserID")
 	if err != nil {
 		return n, err
 	}

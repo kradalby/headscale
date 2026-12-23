@@ -3110,57 +3110,12 @@ func (s *Snapshot) GetNodeByNodeKey(nodeKey key.NodePublic) (types.NodeView, boo
 	return s.GetNode(ids[len(ids)-1])
 }
 
-// GetNodesByMachineKeyAllUsers returns every node sharing machineKey,
-// keyed by owning UserID; tagged nodes are under UserID(0).
-func (s *Snapshot) GetNodesByMachineKeyAllUsers(
-	machineKey key.MachinePublic,
-) map[types.UserID]types.NodeView {
-	ids, _ := s.index().byMachineKey.Groups.Get(machineKey)
-	if len(ids) == 0 {
-		return nil
-	}
-
-	out := make(map[types.UserID]types.NodeView, len(ids))
-
-	for _, nv := range s.gather(ids) {
-		// A tagged node may still record the user who created it; tags,
-		// not that user, own it.
-		owner := nv.TypedUserID()
-		if nv.IsTagged() {
-			owner = 0
-		}
-
-		// Of several tagged nodes, the slot holds the lowest ID.
-		if prev, ok := out[owner]; ok && owner == 0 && prev.ID() < nv.ID() {
-			continue
-		}
-
-		out[owner] = nv
-	}
-
-	return out
-}
-
-// GetTaggedNodesByMachineKey returns every tagged node of machineKey, by ID.
-func (s *Snapshot) GetTaggedNodesByMachineKey(
-	machineKey key.MachinePublic,
-) []types.NodeView {
+// GetNodesByMachineKey returns every node sharing machineKey, by ID. One
+// device can hold several: a user's own, other users' and tagged ones.
+func (s *Snapshot) GetNodesByMachineKey(machineKey key.MachinePublic) []types.NodeView {
 	ids, _ := s.index().byMachineKey.Groups.Get(machineKey)
 
-	var out []types.NodeView
-
-	for _, nv := range s.gather(ids) {
-		if nv.IsTagged() {
-			out = append(out, nv)
-		}
-	}
-
-	slices.SortFunc(
-		out,
-		func(a, b types.NodeView) int { return cmp.Compare(a.ID(), b.ID()) },
-	)
-
-	return out
+	return s.gather(ids)
 }
 
 // gather returns the views of ids, skipping any no longer stored.

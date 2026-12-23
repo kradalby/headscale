@@ -132,6 +132,13 @@ A logout naming a node key that another registration replaced, or whose node
 was deleted, changes nothing and answers `NodeKeyExpired`, as when no node
 holds the key. Main keeps the new registration too.
 
+### A login does not wait for a delete
+
+A delete drops the row before the graph node. A login that chose the node
+between the two finds no row to write, takes the node out of the graph, as the
+delete does next, and chooses again (`State.takeOver`). Main makes the delete
+hold the machine's registration lock instead.
+
 ### No policy test reruns
 
 A policy write runs its tests once, against the snapshot it was prepared on
