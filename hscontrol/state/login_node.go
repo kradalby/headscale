@@ -191,7 +191,7 @@ func (s *State) nodeForKey(
 		return node, true
 	}
 
-	return nodeForLogin(snap, s.policyManager(), machine, keyActor(pak))
+	return nodeForLogin(snap, s.policyIn(snap), machine, keyActor(pak))
 }
 
 // siblingNode is a node already on machine, for the network facts a new node
@@ -220,5 +220,24 @@ func (s *State) LoginNode(
 	machine key.MachinePublic,
 	user types.UserView,
 ) (types.NodeView, bool) {
-	return nodeForLogin(s.Snapshot(), s.policyManager(), machine, userActor(user))
+	snap := s.Snapshot()
+
+	return nodeForLogin(snap, s.policyIn(snap), machine, userActor(user))
+}
+
+// stillTakes reports whether a login by who on machine would now choose node id
+// again, or, for 0, still none. The chosen node alone does not tell: an older
+// one can have become theirs to take since.
+//
+// A write asks it as late as it can, but the row is stored before the graph has
+// the login. A retag in between is seen before the login, and does not count.
+func (s *State) stillTakes(
+	machine key.MachinePublic,
+	who loginActor,
+	id types.NodeID,
+) bool {
+	snap := s.Snapshot()
+	node, ok := nodeForLogin(snap, s.policyIn(snap), machine, who)
+
+	return ok == (id != 0) && (!ok || node.ID() == id)
 }

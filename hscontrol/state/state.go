@@ -3017,6 +3017,15 @@ type newNodeParams struct {
 	RequestedTags          []string
 }
 
+// actor is who the login that makes the node acts for.
+func (p newNodeParams) actor() loginActor {
+	if p.PreAuthKey != nil {
+		return keyActor(p.PreAuthKey)
+	}
+
+	return userActor(p.User.View())
+}
+
 // authNodeUpdateParams contains parameters for updating an existing node during auth.
 type authNodeUpdateParams struct {
 	// Approve approves the device whatever the setting says.
@@ -3143,7 +3152,8 @@ func (s *State) applyAuthNodeUpdate(
 		// The node was chosen from an older snapshot: the rule is asked again
 		// here. The row lock keeps the answer until the login is published.
 		owners := s.policyManager()
-		if !mayTake(owners, userActor(authUser), prior.View()) {
+		if !mayTake(owners, userActor(authUser), prior.View()) ||
+			!s.stillTakes(prior.MachineKey, userActor(authUser), prior.ID) {
 			refused = ErrLoginNodeChanged
 
 			return
@@ -3564,6 +3574,12 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 
 	// Before the node is stored, for the owner this login gives it.
 	s.approveAnnouncedRoutes(&nodeToRegister)
+
+	if !s.stillTakes(params.MachineKey, params.actor(), 0) {
+		s.ipAlloc.FreeIPs(nodeToRegister.IPs())
+
+		return types.NodeView{}, ErrLoginNodeChanged
+	}
 
 	// New node - database first to get ID, then memory
 	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
@@ -4275,7 +4291,8 @@ func (s *State) reregisterNodeWithPAK(
 			node.View(),
 			pak,
 			regReq.NodeKey,
-			mayTake(s.policyManager(), keyActor(pak), node.View()),
+			mayTake(s.policyManager(), keyActor(pak), node.View()) &&
+				s.stillTakes(node.MachineKey, keyActor(pak), node.ID),
 			now,
 		)
 		if authErr != nil {

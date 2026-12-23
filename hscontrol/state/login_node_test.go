@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1485,4 +1486,157 @@ func TestOAuthKeyAlwaysAddsNode(t *testing.T) {
 			assert.Equal(t, n.AsStruct(), after.AsStruct())
 		}
 	}
+}
+
+// TestLoginDecidesOnOneState: what a login may take follows from the nodes, the
+// users and the policy of one moment, and of the moment it writes.
+func TestLoginDecidesOnOneState(t *testing.T) {
+	route := netip.MustParsePrefix("10.0.1.0/24")
+
+	retag := func(t *testing.T, s *State, id types.NodeID, tag string) {
+		t.Helper()
+
+		_, err := s.SetNodeTags(id, []string{tag})
+		require.NoError(t, err)
+	}
+
+	// during runs f in another goroutine, once, as a login reads a snapshot in
+	// fn: point is the yield before or after the read.
+	during := func(t *testing.T, point, fn string, f func()) {
+		t.Helper()
+
+		var once sync.Once
+
+		t.Cleanup(util.SetYield(func(at string) {
+			buf := make([]byte, 1<<16)
+			if at != point ||
+				!strings.Contains(string(buf[:runtime.Stack(buf, false)]), "."+fn+"(") {
+				return
+			}
+
+			once.Do(func() {
+				done := make(chan struct{})
+
+				go func() {
+					defer close(done)
+
+					f()
+				}()
+
+				<-done
+			})
+		}))
+	}
+
+	t.Run("candidates and policy", func(t *testing.T) {
+		s, alice, _ := loginState(t)
+		_, err := s.SetPolicy([]byte(
+			`{"tagOwners": {"tag:named": ["alice@"], "tag:all": ["autogroup:member"]}}`,
+		))
+		require.NoError(t, err)
+
+		mk := loginNodes(s, types.Node{ID: 901, Tags: []string{"tag:named"}})
+
+		// Alice may take it before, between and after.
+		during(t, "state: snapshot read", "LoginNode", func() {
+			_, ok := s.world.UpdateNode(901, func(n *types.Node) {
+				n.Tags = []string{"tag:all"}
+			})
+			assert.True(t, ok)
+
+			_, err := s.RenameUser(types.UserID(alice.ID), "alicia")
+			assert.NoError(t, err)
+		})
+
+		got, ok := s.LoginNode(mk, alice.View())
+		require.True(t, ok)
+		assert.Equal(t, types.NodeID(901), got.ID())
+	})
+
+	for _, by := range []string{"key", "browser"} {
+		login := func(t *testing.T, s *State, mk key.MachinePublic, user *types.User) types.NodeID {
+			t.Helper()
+
+			if by == "browser" {
+				node, err := s.loginForTest(mk, user)
+				require.NoError(t, err)
+
+				return node.ID()
+			}
+
+			pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+			node, err := s.keyLoginForTest(mk, pak.Key)
+			require.NoError(t, err)
+
+			return node.ID()
+		}
+
+		for _, has := range []bool{true, false} {
+			t.Run(
+				fmt.Sprintf("older node by %s, has another=%t", by, has),
+				func(t *testing.T) {
+					s, alice, bob := loginState(t)
+					mk := key.NewMachine().Public()
+
+					older, err := s.loginForTest(mk, bob, "tag:bob")
+					require.NoError(t, err)
+
+					if has {
+						own, err := s.loginForTest(mk, alice)
+						require.NoError(t, err)
+						require.Less(t, older.ID(), own.ID())
+					}
+
+					// As the login has chosen, and before it writes.
+					in := map[string]string{
+						"key":     "registerNodeWithPAK",
+						"browser": "createNewNodeFromAuth",
+					}[by]
+					if has && by == "browser" {
+						in = "applyAuthNodeUpdate"
+					}
+
+					during(
+						t,
+						"state: snapshot",
+						in,
+						func() { retag(t, s, older.ID(), "tag:alice") },
+					)
+
+					assert.Equal(t, older.ID(), login(t, s, mk, alice))
+				},
+			)
+		}
+	}
+
+	t.Run("approver renamed", func(t *testing.T) {
+		s, alice, _ := loginState(t)
+		_, err := s.SetPolicy([]byte(
+			`{"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@"]}}}`,
+		))
+		require.NoError(t, err)
+
+		pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+		require.NoError(t, err)
+
+		during(t, "state: snapshot", "registerNodeWithPAK", func() {
+			_, err := s.RenameUser(types.UserID(alice.ID), "alicia")
+			assert.NoError(t, err)
+		})
+
+		node, err := s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				NodeKey: key.NewNode().Public(),
+				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				Hostinfo: &tailcfg.Hostinfo{
+					Hostname:    "router",
+					RoutableIPs: []netip.Prefix{route},
+				},
+			},
+			key.NewMachine().Public(),
+		)
+		require.NoError(t, err)
+		assert.Empty(t, node.ApprovedRoutes().AsSlice())
+	})
 }

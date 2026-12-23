@@ -208,12 +208,17 @@ func (s *State) keptRead(text []byte, refused error) error {
 }
 
 // policyManager returns the graph's current authorization answers.
-func (s *State) policyManager() policy.PolicyManager {
+func (s *State) policyManager() policy.PolicyManager { return s.policyIn(s.Snapshot()) }
+
+// policyIn returns the authorization answers for the nodes and users of snap. A
+// decision takes both from one snapshot: a retag and a rename between two can
+// together deny what each state allows.
+func (s *State) policyIn(snap *Snapshot) policy.PolicyManager {
 	if override := s.policyOverride.Load(); override != nil {
 		return *override
 	}
 
-	return s.Snapshot().Policy()
+	return snap.Policy()
 }
 
 // WrapPolicyManagerForTest replaces authorization answers for a test.
