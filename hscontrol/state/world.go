@@ -177,8 +177,9 @@ type nodeEdit struct {
 	dns   types.DNSView
 }
 
-// Set stages id = n. A user copy n brings that differs from the stored
-// node's is replaced by the users list's: [world.SetUsers] refreshes only
+// Set stages id = n. A user copy n brings, as its owner or its key's user,
+// that differs from the stored node's is replaced by the users list's:
+// [world.SetUsers] refreshes only
 // the nodes of users that change, so a copy read before a user change and
 // written after it would otherwise stay until that user next changes.
 func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
@@ -186,7 +187,15 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 
 	if n.UserID != nil && n.User != nil &&
 		(!had || old.User == nil || !sameUserForNodes(*old.User, *n.User)) {
-		e.currentUser(n)
+		n.User = e.currentUser(n.User)
+	}
+
+	if n.AuthKey != nil && n.AuthKey.User != nil && (!had || old.AuthKey == nil ||
+		old.AuthKey.User == nil || !sameUserForNodes(*old.AuthKey.User, *n.AuthKey.User)) {
+		if u := e.currentUser(n.AuthKey.User); u != n.AuthKey.User {
+			n.AuthKey = n.AuthKey.Clone()
+			n.AuthKey.User = u
+		}
 	}
 
 	if !had || old != n {
@@ -240,19 +249,21 @@ func keepOfflineSince(old, n *types.Node) {
 	}
 }
 
-// currentUser points n at the users list's copy of its user, when the list
-// has it: a user created by the write's own registration is not listed
+// currentUser is the users list's copy of u, or u when the list has it as it is
+// or not at all: a user created by the write's own registration is not listed
 // until the refresh that follows.
-func (e *nodeEdit) currentUser(n *types.Node) {
+func (e *nodeEdit) currentUser(u *types.User) *types.User {
 	for i := range e.users {
-		if u := e.users[i]; u.ID == *n.UserID {
-			if !sameUserForNodes(u, *n.User) {
-				n.User = &u
+		if listed := e.users[i]; listed.ID == u.ID {
+			if sameUserForNodes(listed, *u) {
+				return u
 			}
 
-			return
+			return &listed
 		}
 	}
+
+	return u
 }
 
 // nameTaken reports whether a node other than self holds name,
