@@ -468,7 +468,7 @@ func TestSSHCarryAndChangeSetMatchFresh(t *testing.T) {
 				history++
 
 				for _, n := range nodes {
-					was, ok := old.nodesByID[n.ID]
+					was, ok := old.member(n.ID)
 					if !ok || slices.Contains(changed, n.ID) ||
 						was.HasPolicyChange(n.View()) {
 						continue
@@ -1428,7 +1428,7 @@ func peerRulesForNode(
 func (pm *PolicyManager) peerRulesForNodeLocked(
 	node types.NodeView,
 ) []tailcfg.FilterRule {
-	return peerRulesForNode(pm.addresses().compiledGrants, node, pm.userNodeIdx)
+	return peerRulesForNode(pm.addresses().compiledGrants, node, pm.userNodeIdx())
 }
 
 func nilIfEmpty[T any](s []T) []T {
@@ -1572,7 +1572,7 @@ func TestNewPolicyManagerFromMatchesFresh(t *testing.T) {
 				}
 
 				for _, n := range nodes {
-					old, ok := prev.nodesByID[n.ID]
+					old, ok := prev.member(n.ID)
 					if !ok || old != n.View() || slices.Contains(changed, n.ID) {
 						continue
 					}
@@ -1646,6 +1646,106 @@ func TestNewPolicyManagerFromMatchesFresh(t *testing.T) {
 	require.Greater(t, reused, 100, "aliases reused")
 	require.Greater(t, narrowed, 100, "SSH recompiles narrowed")
 	require.Greater(t, narrowedDoc, 20, "document changes narrowed")
+}
+
+// TestDiffNodesNamesWhatMoved pins what a compile is told moved by each kind
+// of node change, from the graph's maps and from lists alone.
+func TestDiffNodesNamesWhatMoved(t *testing.T) {
+	user := &types.User{ID: 1, Name: "u1"}
+	plain := sideNode(1, user, "100.64.0.1", "", nil)
+	tagged := sideNode(1, nil, "100.64.0.1", "", []string{"tag:a"})
+	router := sideNode(1, user, "100.64.0.1", "", nil, "10.0.0.0/24")
+
+	other := sideNode(2, user, "100.64.0.2", "", nil)
+
+	reported := *plain
+	reported.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")}
+
+	type moved struct {
+		tag, user, routes bool
+	}
+
+	for _, tt := range []struct {
+		name     string
+		was, now *types.Node
+		want     moved
+	}{
+		{
+			name: "join",
+			now:  plain,
+			want: moved{user: true},
+		},
+		{
+			name: "leave",
+			was:  plain,
+			want: moved{user: true},
+		},
+		{
+			name: "retag",
+			was:  plain,
+			now:  tagged,
+			want: moved{tag: true, user: true},
+		},
+		{
+			name: "tagged leave",
+			was:  tagged,
+			want: moved{tag: true},
+		},
+		{
+			name: "router joins",
+			now:  router,
+			want: moved{user: true, routes: true},
+		},
+		{
+			name: "router leaves",
+			was:  router,
+			want: moved{user: true, routes: true},
+		},
+		{
+			name: "route approved",
+			was:  plain,
+			now:  router,
+			want: moved{user: true, routes: true},
+		},
+		{
+			name: "report",
+			was:  plain,
+			now:  &reported,
+		},
+	} {
+		for _, maps := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/maps=%t", tt.name, maps), func(t *testing.T) {
+				manager := func(n *types.Node) *PolicyManager {
+					nodes := types.Nodes{other}
+					if n != nil {
+						nodes = types.Nodes{n, nodes[0]}
+					}
+
+					var members *NodeMap
+					if maps {
+						members = nodeMapOf(nodes)
+					}
+
+					pm, err := NewPolicyManagerFromMembers(
+						nil,
+						[]byte(`{}`),
+						types.Users{*user},
+						nodes.ViewSlice(),
+						members,
+					)
+					require.NoError(t, err)
+
+					return pm
+				}
+
+				c := diffNodes(manager(tt.was), manager(tt.now))
+
+				_, tag := c.tags["tag:a"]
+				_, owner := c.users[user.ID]
+				require.Equal(t, tt.want, moved{tag: tag, user: owner, routes: c.routes})
+			})
+		}
+	}
 }
 
 // TestInheritSSHNodeIdentity: a recompile carries a node's SSH policies

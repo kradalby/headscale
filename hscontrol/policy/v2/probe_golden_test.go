@@ -1004,7 +1004,7 @@ func unmergedRulesForNode(
 		own := pm.grantRulesFor(i, node)
 		if cg.self != nil && node.IsExitNode() {
 			own = nil
-			for _, uid := range slices.Sorted(maps.Keys(pm.userNodeIdx)) {
+			for _, uid := range slices.Sorted(maps.Keys(pm.userNodeIdx())) {
 				own = append(own, pm.selfFor(i, uid).rules...)
 			}
 		}

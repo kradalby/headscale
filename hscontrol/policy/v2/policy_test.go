@@ -7054,7 +7054,7 @@ func replaceNodes(pm **PolicyManager, nodes views.Slice[types.NodeView]) (bool, 
 
 	changed := nodes.Len() != before.nodes.Len()
 	for _, n := range nodes.All() {
-		old, ok := before.nodesByID[n.ID()]
+		old, ok := before.member(n.ID())
 		changed = changed || !ok || n.HasPolicyChange(old)
 	}
 
@@ -7710,7 +7710,7 @@ func TestPreparedPolicyAgainstChangedUsers(t *testing.T) {
 	require.NoError(t, err)
 	clear(source)
 
-	initial, err := NewPolicyManagerFromPrepared(nil, p, users[:1], nodes)
+	initial, err := NewPolicyManagerFromPrepared(nil, p, users[:1], nodes, nil)
 	require.NoError(t, err)
 	require.Equal(t, text, string(initial.src))
 
@@ -7721,12 +7721,19 @@ func TestPreparedPolicyAgainstChangedUsers(t *testing.T) {
 		&PreparedPolicy{pol: initial.pol, src: initial.src},
 		users,
 		nodes,
+		nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice@"}, restored.AmbiguousUsers())
 	require.False(t, restored.UserCanHaveTag(users[0].View(), "tag:server"))
 
-	absent, err := NewPolicyManagerFromPrepared(restored, &PreparedPolicy{}, users, nodes)
+	absent, err := NewPolicyManagerFromPrepared(
+		restored,
+		&PreparedPolicy{},
+		users,
+		nodes,
+		nil,
+	)
 	require.NoError(t, err)
 	require.Nil(t, absent.src)
 	require.False(t, absent.TagExists("tag:server"))

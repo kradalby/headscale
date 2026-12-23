@@ -58,14 +58,19 @@ type PolicyManager struct {
 	sides    *sideIndex
 
 	nodes views.Slice[types.NodeView]
-	// nodesByID indexes nodes; see [PolicyManager.cacheable].
-	nodesByID map[types.NodeID]types.NodeView
+	// members is the map nodes lists, or nil when only the list was given;
+	// see [PolicyManager.member] and [PolicyManager.changedSince].
+	members *NodeMap
+	// nodesByID indexes nodes when there is no members map.
+	nodesByID func() map[types.NodeID]types.NodeView
 
 	tagOwnerMap    map[Tag]*netipx.IPSet
 	exitSet        *netipx.IPSet
 	autoApproveMap map[netip.Prefix]*netipx.IPSet
 
-	userNodeIdx userNodeIndex
+	// userNodeIdx is built on first read: no node write reads it unless SSH
+	// rules name a user's own devices.
+	userNodeIdx func() userNodeIndex
 
 	// nodeAttrsMap is the per-node CapMap compiled from policy.NodeAttrs.
 	nodeAttrsMap map[types.NodeID]tailcfg.NodeCapMap
@@ -128,6 +133,13 @@ var addressCompiles atomic.Uint64
 // may read the oracle.
 func AddressCompiles() uint64 { return addressCompiles.Load() }
 
+// nodeWalks counts the indexes built by walking every node.
+var nodeWalks atomic.Uint64
+
+// NodeWalks returns how many indexes compiles built by walking every node, so
+// a test can hold a node write to building none.
+func NodeWalks() uint64 { return nodeWalks.Load() }
+
 // addresses returns pm's address compile, building it on first use.
 func (pm *PolicyManager) addresses() *addressCompile {
 	pm.addrOnce.Do(func() {
@@ -151,7 +163,7 @@ func (pm *PolicyManager) addresses() *addressCompile {
 			indexed:            indexed,
 			compiledGrants:     grants,
 			needsPerNodeFilter: hasPerNodeGrants(grants),
-			owners:             buildOwnerIndex(pm.userNodeIdx),
+			owners:             buildOwnerIndex(pm.userNodeIdx()),
 			filter:             filter,
 			reducer:            policyutil.NewReducer(filter),
 			matchers:           matcher.MatchesFromFilterRules(filter),
@@ -343,6 +355,19 @@ func NewPolicyManagerFrom(
 	users []types.User,
 	nodes views.Slice[types.NodeView],
 ) (*PolicyManager, error) {
+	return NewPolicyManagerFromMembers(prev, b, users, nodes, nil)
+}
+
+// NewPolicyManagerFromMembers is [NewPolicyManagerFrom] given the map nodes
+// lists, sorted by ID, too. When prev was given an earlier one, what changed
+// since comes from the two maps and no node is walked for it.
+func NewPolicyManagerFromMembers(
+	prev *PolicyManager,
+	b []byte,
+	users []types.User,
+	nodes views.Slice[types.NodeView],
+	members *NodeMap,
+) (*PolicyManager, error) {
 	var (
 		pol *Policy
 		err error
@@ -362,7 +387,7 @@ func NewPolicyManagerFrom(
 		}
 	}
 
-	return newPolicyManager(prev, b, pol, users, nodes)
+	return newPolicyManager(prev, b, pol, users, nodes, members)
 }
 
 // NewPolicyManagerFromPrepared compiles a previously checked policy against
@@ -372,8 +397,9 @@ func NewPolicyManagerFromPrepared(
 	p *PreparedPolicy,
 	users []types.User,
 	nodes views.Slice[types.NodeView],
+	members *NodeMap,
 ) (*PolicyManager, error) {
-	return newPolicyManager(prev, p.src, p.pol, users, nodes)
+	return newPolicyManager(prev, p.src, p.pol, users, nodes, members)
 }
 
 func newPolicyManager(
@@ -382,7 +408,28 @@ func newPolicyManager(
 	pol *Policy,
 	users []types.User,
 	nodes views.Slice[types.NodeView],
+	members *NodeMap,
 ) (*PolicyManager, error) {
+	pm := &PolicyManager{
+		src:     b,
+		pol:     pol,
+		users:   users,
+		nodes:   nodes,
+		members: members,
+		nodesByID: sync.OnceValue(func() map[types.NodeID]types.NodeView {
+			nodeWalks.Add(1)
+
+			return nodeIDViewMap(nodes)
+		}),
+		userNodeIdx: sync.OnceValue(func() userNodeIndex {
+			nodeWalks.Add(1)
+
+			return buildUserNodeIndex(nodes)
+		}),
+		sshPolicyMap: xsync.NewMap[sshKey, *tailcfg.SSHPolicy](),
+		sshPreps:     xsync.NewMap[string, *sshPrep](),
+	}
+
 	// One tag index serves every resolution in this compile.
 	indexed := pol.withNodesByTag(nodes).withResolvedGroups(users, nodes)
 	if indexed != nil {
@@ -393,7 +440,7 @@ func newPolicyManager(
 
 	if prev != nil && bytes.Equal(prev.src, b) &&
 		types.SamePolicyUsers(prev.users, users) {
-		change = diffNodes(prev.nodesByID, nodes)
+		change = diffNodes(prev, pm)
 		change.indexUsers(pol, users)
 
 		if indexed != nil {
@@ -422,34 +469,21 @@ func newPolicyManager(
 
 	var (
 		prevAttrs map[types.NodeID]tailcfg.NodeCapMap
-		prevNodes map[types.NodeID]types.NodeView
+		prevNode  func(types.NodeID) (types.NodeView, bool)
 	)
 
 	if change != nil {
-		prevAttrs, prevNodes = prev.nodeAttrsMap, prev.nodesByID
+		prevAttrs, prevNode = prev.nodeAttrsMap, prev.member
 	}
 
-	nodeAttrs, err := indexed.compileNodeAttrsFrom(prevAttrs, prevNodes, users, nodes)
+	nodeAttrs, err := indexed.compileNodeAttrsFrom(prevAttrs, prevNode, users, nodes)
 	if err != nil {
 		return nil, fmt.Errorf("compiling nodeAttrs: %w", err)
 	}
 
-	pm := &PolicyManager{
-		src:            b,
-		aliases:        indexed.aliasesOrNil(),
-		pol:            pol,
-		resolvedPol:    indexed,
-		users:          users,
-		nodes:          nodes,
-		nodesByID:      nodeIDViewMap(nodes),
-		tagOwnerMap:    tagMap,
-		exitSet:        exitSet,
-		autoApproveMap: autoMap,
-		userNodeIdx:    buildUserNodeIndex(nodes),
-		nodeAttrsMap:   nodeAttrs,
-		sshPolicyMap:   xsync.NewMap[sshKey, *tailcfg.SSHPolicy](),
-		sshPreps:       xsync.NewMap[string, *sshPrep](),
-	}
+	pm.aliases, pm.resolvedPol = indexed.aliasesOrNil(), indexed
+	pm.tagOwnerMap, pm.exitSet, pm.autoApproveMap = tagMap, exitSet, autoMap
+	pm.nodeAttrsMap = nodeAttrs
 
 	// Prepare SSH for every server URL prev served, from prev when only
 	// nodes changed, so the change to each node's SSH policy is known.
@@ -499,8 +533,9 @@ func (pm *PolicyManager) inheritSSH(prev *PolicyManager) {
 			return true
 		}
 
-		n, ok := pm.nodesByID[k.node]
-		if old := prev.nodesByID[k.node]; ok && (n == old || !n.HasPolicyChange(old)) {
+		n, ok := pm.member(k.node)
+		if old, had := prev.member(k.node); ok && had &&
+			(n == old || !n.HasPolicyChange(old)) {
 			pm.sshPolicyMap.Store(k, ssh)
 		}
 
@@ -848,7 +883,7 @@ func (pm *PolicyManager) sshChangedNodes(prev *PolicyManager) ([]types.NodeID, b
 		}
 
 		for _, uid := range users {
-			for _, n := range m.userNodeIdx[uid] {
+			for _, n := range m.userNodeIdx()[uid] {
 				out = append(out, n.ID())
 			}
 		}
@@ -1360,7 +1395,7 @@ func (pm *PolicyManager) unreducedRules(node types.NodeView) []tailcfg.FilterRul
 			); len(
 				routes,
 			) > 0 {
-				uids = selfUsers(node, routes, pm.userNodeIdx, a.owners)
+				uids = selfUsers(node, routes, pm.userNodeIdx(), a.owners)
 			} else if nodeHasUserIdentity(
 				node,
 			) {
@@ -1397,7 +1432,7 @@ func (pm *PolicyManager) unreducedRules(node types.NodeView) []tailcfg.FilterRul
 func (pm *PolicyManager) grantRulesFor(i int, node types.NodeView) []tailcfg.FilterRule {
 	cg := &pm.addresses().compiledGrants[i]
 	if cg.category != grantCategorySelf {
-		return grantRulesForNode(cg, node, pm.userNodeIdx)
+		return grantRulesForNode(cg, node, pm.userNodeIdx())
 	}
 
 	if !nodeHasUserIdentity(node) {
@@ -1499,9 +1534,39 @@ func (pm *PolicyManager) MatchersForNode(node types.NodeView) ([]matcher.Match, 
 // another snapshot, such as a mapper's pre-write one, would otherwise leave
 // its answer for every later reader.
 func (pm *PolicyManager) cacheable(node types.NodeView) bool {
-	own, ok := pm.nodesByID[node.ID()]
+	own, ok := pm.member(node.ID())
 
 	return ok && !node.HasPolicyChange(own) && !node.HasNetworkChanges(own)
+}
+
+// member returns the node pm was compiled from under id.
+func (pm *PolicyManager) member(id types.NodeID) (types.NodeView, bool) {
+	if pm.members != nil {
+		n, ok := pm.members.Get(id)
+
+		return n.View(), ok
+	}
+
+	n, ok := pm.nodesByID()[id]
+
+	return n, ok
+}
+
+// changedSince returns the nodes that may differ between prev and pm: those
+// the graph says do, or every node of either where one has only a list.
+func (pm *PolicyManager) changedSince(prev *PolicyManager) []types.NodeID {
+	if pm.members != nil && prev.members != nil {
+		return graph.Changes(prev.members, pm.members)
+	}
+
+	ids := slices.Collect(maps.Keys(prev.nodesByID()))
+	for id := range pm.nodesByID() {
+		if _, ok := prev.nodesByID()[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
 }
 
 // nodeIDViewMap indexes a slice of node views by node ID; on duplicate IDs
@@ -1732,7 +1797,7 @@ func (pm *PolicyManager) TagExists(tag string) bool {
 // compiledFor reports whether the compile knows node with its owner and
 // addresses.
 func (pm *PolicyManager) compiledFor(node types.NodeView) bool {
-	held, ok := pm.nodesByID[node.ID()]
+	held, ok := pm.member(node.ID())
 
 	return ok && held.TypedUserID() == node.TypedUserID() &&
 		views.SliceEqual(held.Tags(), node.Tags()) &&
@@ -2967,6 +3032,17 @@ func (pm *PolicyManager) Audit(
 		}
 	}
 
+	// Every later compile reads what changed from what pm holds here.
+	for _, n := range nodes.All() {
+		if own, ok := pm.member(n.ID()); !ok || own != n {
+			return fmt.Errorf("%w: node %d", errAuditMismatch, n.ID())
+		}
+	}
+
+	if pm.members != nil && pm.members.Len() != nodes.Len() {
+		return fmt.Errorf("%w: nodes", errAuditMismatch)
+	}
+
 	var sshErr error
 
 	pm.sshPreps.Range(func(baseURL string, _ *sshPrep) bool {
@@ -3200,7 +3276,7 @@ func (pm *PolicyManager) selfFor(i int, uid uint) keyedRules {
 
 	rules, _ := a.selfRules.LoadOrStore(
 		key,
-		newKeyedRules(compileSelfForUser(&a.compiledGrants[i], pm.userNodeIdx[uid])),
+		newKeyedRules(compileSelfForUser(&a.compiledGrants[i], pm.userNodeIdx()[uid])),
 	)
 	a.dsts.Prime(rules.rules)
 
@@ -3222,7 +3298,7 @@ func (pm *PolicyManager) nodeOnlyMatchers(
 		case grantCategorySelf:
 			// A subnet route over a user's device puts the router on a
 			// side of that user's rules; an exit route makes no peer.
-			for _, uid := range selfUsers(node, node.SubnetRoutes(), pm.userNodeIdx, a.owners) {
+			for _, uid := range selfUsers(node, node.SubnetRoutes(), pm.userNodeIdx(), a.owners) {
 				ms = append(ms, pm.selfFor(i, uid).matchers...)
 			}
 		case grantCategoryVia:

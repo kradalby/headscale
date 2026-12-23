@@ -1183,7 +1183,7 @@ func viaPeerRule(
 
 func (pol *Policy) compileNodeAttrsFrom(
 	prev map[types.NodeID]tailcfg.NodeCapMap,
-	prevNodes map[types.NodeID]types.NodeView,
+	prevNode func(types.NodeID) (types.NodeView, bool),
 	users types.Users,
 	nodes views.Slice[types.NodeView],
 ) (map[types.NodeID]tailcfg.NodeCapMap, error) {
@@ -1262,12 +1262,14 @@ func (pol *Policy) compileNodeAttrsFrom(
 	for _, n := range nodes.All() {
 		// An unchanged node keeps its attributes: they read only its own
 		// addresses, which no other node holds.
-		if old, ok := prevNodes[n.ID()]; ok && prev != nil && old == n {
-			if c, ok := prev[n.ID()]; ok {
-				result[n.ID()] = c
-			}
+		if prev != nil && prevNode != nil {
+			if old, ok := prevNode(n.ID()); ok && old == n {
+				if c, ok := prev[n.ID()]; ok {
+					result[n.ID()] = c
+				}
 
-			continue
+				continue
+			}
 		}
 
 		if c := capsFor(n); c != nil {
@@ -1335,10 +1337,7 @@ func (c *nodeChange) movesSSH(rule SSH) bool {
 		slices.ContainsFunc(rule.Destinations, c.moves)
 }
 
-func diffNodes(
-	prev map[types.NodeID]types.NodeView,
-	nodes views.Slice[types.NodeView],
-) *nodeChange {
+func diffNodes(prev, pm *PolicyManager) *nodeChange {
 	c := &nodeChange{tags: map[Tag]struct{}{}, users: map[uint]struct{}{}}
 
 	note := func(n types.NodeView) {
@@ -1362,37 +1361,29 @@ func diffNodes(
 		}
 	}
 
-	seen := make(map[types.NodeID]struct{}, nodes.Len())
+	for _, id := range pm.changedSince(prev) {
+		old, had := prev.member(id)
+		n, has := pm.member(id)
 
-	for _, n := range nodes.All() {
-		seen[n.ID()] = struct{}{}
-
-		old, ok := prev[n.ID()]
-		if ok && (old == n || !n.HasPolicyChange(old)) {
+		if had && has && (old == n || !n.HasPolicyChange(old)) {
 			continue
 		}
 
-		note(n)
+		var was, is []netip.Prefix
 
-		if !ok {
-			c.routes = c.routes || len(rawSubnetApprovals(n)) > 0
-
-			continue
-		}
-
-		note(old)
-
-		if !slices.Equal(rawSubnetApprovals(old), rawSubnetApprovals(n)) {
-			c.routes = true
-		}
-	}
-
-	for id, old := range prev {
-		if _, ok := seen[id]; !ok {
+		if had {
 			note(old)
 
-			c.routes = c.routes || len(rawSubnetApprovals(old)) > 0
+			was = rawSubnetApprovals(old)
 		}
+
+		if has {
+			note(n)
+
+			is = rawSubnetApprovals(n)
+		}
+
+		c.routes = c.routes || !slices.Equal(was, is)
 	}
 
 	return c

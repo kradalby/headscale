@@ -129,7 +129,7 @@ func TestSelfDstPortsStopsOverBudget(t *testing.T) {
 // each router is served, not from the estimate under test.
 func compiledDstPortsOf(pm *PolicyManager) int64 {
 	grants := pm.addresses().compiledGrants
-	precomputeSelfRules(grants, pm.userNodeIdx)
+	precomputeSelfRules(grants, pm.userNodeIdx())
 
 	var n int64
 

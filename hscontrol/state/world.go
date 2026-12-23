@@ -482,6 +482,8 @@ type nodeIndex struct {
 // predicate the graph core does not have.
 type policyNodes struct {
 	list views.Slice[types.NodeView]
+	// of is the map list was made from, kept as long as list is.
+	of   *nodeMap
 	from *nodeMap
 	gen  uint64
 }
@@ -733,7 +735,12 @@ func newWorldMode(
 		func(s *graph.Snapshot, prev policyNodes) policyNodes {
 			nodes := s.Get(w.members).m
 			if prev.from != nil && !policyFactsChanged(prev.from, nodes) {
-				return policyNodes{list: prev.list, from: nodes, gen: prev.gen}
+				return policyNodes{
+					list: prev.list,
+					of:   prev.of,
+					from: nodes,
+					gen:  prev.gen,
+				}
 			}
 
 			all := s.Get(w.index).all.get()
@@ -744,7 +751,12 @@ func newWorldMode(
 				)
 			}
 
-			return policyNodes{list: views.SliceOf(all), from: nodes, gen: prev.gen + 1}
+			return policyNodes{
+				list: views.SliceOf(all),
+				of:   nodes,
+				from: nodes,
+				gen:  prev.gen + 1,
+			}
 		})
 
 	w.policy = graph.NewDerived(g, "policy", graph.Same[*compiledPolicy],
@@ -752,7 +764,7 @@ func newWorldMode(
 			input := s.Get(w.policyMeaning)
 			src := input.source
 			users := s.Get(w.policyUsers)
-			nodes := s.Get(w.policyNodes).list
+			nodes := s.Get(w.policyNodes)
 
 			var last policy.PolicyManager
 			if prev != nil {
@@ -769,10 +781,17 @@ func newWorldMode(
 					last,
 					input.prepared,
 					users,
-					nodes,
+					nodes.list,
+					nodes.of,
 				)
 			} else {
-				pm, err = policy.NewPolicyManagerFrom(last, src, users, nodes)
+				pm, err = policy.NewPolicyManagerFrom(
+					last,
+					src,
+					users,
+					nodes.list,
+					nodes.of,
+				)
 			}
 
 			if err != nil {
@@ -787,7 +806,7 @@ func newWorldMode(
 
 			if pmv2, ok := pm.(*policyv2.PolicyManager); ok && last != nil &&
 				policyAudit() {
-				err := pmv2.Audit(src, users, nodes)
+				err := pmv2.Audit(src, users, nodes.list)
 				if err != nil {
 					w.auditFailed()
 					log.Error().Err(err).Msg("policy audit")

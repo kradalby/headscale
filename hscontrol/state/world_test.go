@@ -159,6 +159,61 @@ func testWorld(t *testing.T, nodes ...*types.Node) (*world, []types.User) {
 	return w, users
 }
 
+// TestWorldMembershipWritesWalkNoNodes pins that the policy compile of a join,
+// a retag and a delete reads the node the graph says changed, and walks no
+// others: no index of every node is built.
+func TestWorldMembershipWritesWalkNoNodes(t *testing.T) {
+	// The audit compiles from scratch, which walks them.
+	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
+
+	alice := &types.User{Name: "alice"}
+	alice.ID = 1
+
+	const pol = `{
+		"tagOwners": {"tag:a": ["alice@"], "tag:b": ["alice@"]},
+		"acls": [
+			{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:a:*"]},
+			{"action": "accept", "src": ["tag:a"], "dst": ["tag:b:*"]}
+		]}`
+
+	w, err := newWorld(
+		types.Nodes{worldNode(1, alice, "100.64.0.1"), worldNode(2, alice, "100.64.0.2")},
+		[]types.User{*alice},
+		[]byte(pol),
+		types.DNSView{},
+	)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name  string
+		write func()
+	}{
+		{
+			"join",
+			func() { w.PutNode(*worldNode(3, alice, "100.64.0.3")) },
+		},
+		{
+			"retag",
+			func() {
+				w.UpdateNode(3, func(n *types.Node) {
+					n.Tags, n.UserID, n.User = []string{"tag:a"}, nil, nil
+				})
+			},
+		},
+		{
+			"delete",
+			func() { w.DeleteNode(3) },
+		},
+	} {
+		walks, before := policyv2.NodeWalks(), w.snapshot().PolicyRev()
+
+		tt.write()
+
+		assert.Greater(t, w.snapshot().PolicyRev(), before, "%s compiled", tt.name)
+		assert.Equal(t, walks, policyv2.NodeWalks(), "%s walked every node", tt.name)
+	}
+}
+
 // worldCommitCount reads the package-global metric counters, and the
 // panic tests below read worldCommitPanics the same way, so those tests
 // compare deltas and this package's tests must stay serial (no

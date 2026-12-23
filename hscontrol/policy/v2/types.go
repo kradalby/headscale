@@ -830,7 +830,7 @@ func (t *Tag) resolve(
 	var ips netipx.IPSetBuilder
 
 	if p != nil && p.nodesByTag != nil {
-		for _, node := range p.nodesByTag[string(*t)] {
+		for _, node := range p.nodesByTag()[string(*t)] {
 			node.AppendToIPSet(&ips)
 		}
 
@@ -2391,7 +2391,7 @@ type Policy struct {
 
 	// nodesByTag is set only on the copy [Policy.withNodesByTag] makes for
 	// one compile, and indexes the nodes that compile resolves against.
-	nodesByTag map[string][]types.NodeView
+	nodesByTag func() map[string][]types.NodeView
 }
 
 // withNodesByTag returns a copy of pol to resolve against nodes, and only
@@ -2403,16 +2403,21 @@ func (pol *Policy) withNodesByTag(nodes views.Slice[types.NodeView]) *Policy {
 		return nil
 	}
 
-	byTag := make(map[string][]types.NodeView)
-
-	for _, node := range nodes.All() {
-		for _, tag := range node.Tags().All() {
-			byTag[tag] = append(byTag[tag], node)
-		}
-	}
-
 	indexed := *pol
-	indexed.nodesByTag = byTag
+	// On first use: a compile that carries every tag resolves none.
+	indexed.nodesByTag = sync.OnceValue(func() map[string][]types.NodeView {
+		nodeWalks.Add(1)
+
+		byTag := make(map[string][]types.NodeView)
+
+		for _, node := range nodes.All() {
+			for _, tag := range node.Tags().All() {
+				byTag[tag] = append(byTag[tag], node)
+			}
+		}
+
+		return byTag
+	})
 
 	return &indexed
 }

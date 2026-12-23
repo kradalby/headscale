@@ -68,16 +68,18 @@ type PolicyManager interface {
 }
 
 // NewPolicyManagerFrom is [NewPolicyManager] reusing what prev compiled
-// that the change of nodes since cannot have moved.
+// that the change of nodes since cannot have moved. members is the map nodes
+// lists.
 func NewPolicyManagerFrom(
 	prev PolicyManager,
 	pol []byte,
 	users []types.User,
 	nodes views.Slice[types.NodeView],
+	members *policyv2.NodeMap,
 ) (PolicyManager, error) {
 	last, _ := prev.(*policyv2.PolicyManager)
 
-	pm, err := policyv2.NewPolicyManagerFrom(last, pol, users, nodes)
+	pm, err := policyv2.NewPolicyManagerFromMembers(last, pol, users, nodes, members)
 	if err != nil {
 		return nil, err
 	}
@@ -182,10 +184,11 @@ func NewPolicyManagerFromPrepared(
 	p *policyv2.PreparedPolicy,
 	users []types.User,
 	nodes views.Slice[types.NodeView],
+	members *policyv2.NodeMap,
 ) (PolicyManager, error) {
 	last, _ := prev.(*policyv2.PolicyManager)
 
-	pm, err := policyv2.NewPolicyManagerFromPrepared(last, p, users, nodes)
+	pm, err := policyv2.NewPolicyManagerFromPrepared(last, p, users, nodes, members)
 	if err != nil {
 		return nil, err
 	}

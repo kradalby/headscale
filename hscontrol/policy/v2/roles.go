@@ -753,7 +753,7 @@ func auditResolve(m Membership) (MembershipReport, error) {
 	owners := buildUserNodeIndex(nvs)
 
 	if m.Policy != nil && m.Current {
-		resolve, owners = compiledResolver(m.Policy, &rep), m.Policy.userNodeIdx
+		resolve, owners = compiledResolver(m.Policy, &rep), m.Policy.userNodeIdx()
 	}
 
 	// The same nodes, each with a unique address of its own, resolved
