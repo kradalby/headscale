@@ -1051,3 +1051,43 @@ func TestLoginWhoseNameIsNotStored(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, other.Approved(), "the approval is for the device")
 }
+
+// TestApprovalAndRenameWithOneRevision: of a decision on a device and a rename
+// that both name the revision they read, only one holds.
+func TestApprovalAndRenameWithOneRevision(t *testing.T) {
+	s, alice, _ := loginState(t)
+
+	node, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+
+	renamed := make(chan error, 1)
+
+	var once sync.Once
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").Register(
+		"rename",
+		func(*gorm.DB) {
+			once.Do(func() {
+				go func() {
+					_, err := s.PatchNode(
+						node.ID(),
+						node.Revision(),
+						NodePatch{Name: new("other")},
+					)
+					renamed <- err
+				}()
+
+				waitParked(t, "(*State).PatchNode(", "PatchNode")
+			})
+		},
+	))
+
+	_, err = s.SetNodeApproval(node.ID(), node.Revision(), false)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-renamed, ErrNodeRevisionChanged)
+
+	after, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.False(t, after.Approved())
+	assert.Equal(t, node.GivenName(), after.GivenName())
+}

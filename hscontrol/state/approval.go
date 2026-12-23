@@ -40,6 +40,10 @@ func (s *State) SetNodeApproval(
 	// whole or not at all.
 	defer s.lockRegistration(node.MachineKey())()
 
+	// The row is stored before memory has the decision. Every other write that
+	// checks a revision holds this from the check until its own is visible.
+	defer s.lockRow(id)()
+
 	node, ok = s.GetNodeByID(id)
 	if !ok {
 		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
