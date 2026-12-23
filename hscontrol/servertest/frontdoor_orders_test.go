@@ -1107,7 +1107,7 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 		id = l.join(m, near, out)
 	} else {
-		l.renew(m, near, out)
+		l.renew(m, out)
 	}
 
 	if l.told != nil {
@@ -1280,7 +1280,7 @@ func (l *loginOp) used(m *frontDoor) {
 }
 
 // renew has the login take the node over that out names.
-func (l *loginOp) renew(m *frontDoor, near policymodel.Node, out loginOutcome) {
+func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 	id := out.id
 	n, _ := m.w.Topology.Node(id)
 	nd := m.nodes[id]
@@ -1684,6 +1684,32 @@ func (fd *frontDoor) keyOp(id string) *op {
 
 // race runs two to four operations at once, mostly on one device.
 func (fd *frontDoor) race(at string) {
+	ops, focus := fd.raceOps(at)
+	if len(ops) == 0 {
+		return
+	}
+
+	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
+	for i := range reads {
+		reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
+
+		if fdReads[reads[i]].v2 {
+			fd.v2Token()
+		}
+	}
+
+	// Which one leads is a draw of its own, so each order is as likely.
+	if i := uniform(fd.t, len(ops), "leads"); i > 0 {
+		ops[0], ops[i] = ops[i], ops[0]
+	}
+
+	fd.orders(at, ops, reads, focus.ID)
+
+	fd.afterRace(at, ops)
+}
+
+// raceOps draws the operations of a race, and the node most of them are on.
+func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.steps[stepNames[stepRace]]++
 	fd.model()
 
@@ -1691,7 +1717,7 @@ func (fd *frontDoor) race(at string) {
 	if !ok {
 		fd.run.tally.steps[stepNames[stepRace]+" (no node)"]++
 
-		return
+		return nil, focus
 	}
 
 	fd.raceKeys, fd.raceUsers = nil, nil
@@ -1765,32 +1791,17 @@ func (fd *frontDoor) race(at string) {
 		ops = append(ops, o)
 	}
 
-	if len(ops) == 0 {
-		return
-	}
-
 	// A client's own request may end the session of its node, or a deletion.
 	collected = slices.ContainsFunc(ops, func(o *op) bool {
 		return o.machine == focus.Machine() && (o.client != nil || o.name == "a deletion")
 	})
 
-	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
-	for i := range reads {
-		reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
+	return ops, focus
+}
 
-		if fdReads[reads[i]].v2 {
-			fd.v2Token()
-		}
-	}
-
-	// Which one leads is a draw of its own, so each order is as likely.
-	if i := uniform(fd.t, len(ops), "leads"); i > 0 {
-		ops[0], ops[i] = ops[i], ops[0]
-	}
-
-	fd.orders(at, ops, reads, focus.ID)
-
-	// A client whose node another took ends, and those that logged in poll.
+// afterRace has every client go on as it would: one whose node another took
+// ends, and those that logged in poll.
+func (fd *frontDoor) afterRace(at string, ops []*op) {
 	for id, nd := range fd.nodes {
 		for _, tc := range nd.extras {
 			tc.cleanupOnce()
@@ -1871,9 +1882,10 @@ func TestOrdersKeepRealTime(t *testing.T) {
 	second := &op{name: "second", sent: 3, answered: 5}
 	beside := &op{name: "beside", sent: 4, answered: 6}
 
-	var got []string
+	orders := permutations([]*op{beside, second, first})
+	got := make([]string, 0, len(orders))
 
-	for _, order := range permutations([]*op{beside, second, first}) {
+	for _, order := range orders {
 		got = append(got, orderName(order))
 	}
 
