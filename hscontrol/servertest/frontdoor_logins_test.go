@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
@@ -50,9 +51,13 @@ type devOp struct {
 	// tags are the key's, or those a browser login asks for.
 	tags []int
 	key  string
+	// keyID is key's ID.
+	keyID string
 
 	err  error
 	told *persist.Persist
+	// at is when it ran.
+	at statemodel.Window
 }
 
 func (o *devOp) String() string {
@@ -76,6 +81,8 @@ type device struct {
 	nodes map[types.NodeID]*fdNode
 	from  map[int]types.NodeID
 	made  types.NodeID
+	// expires is node.expiry, zero for none.
+	expires time.Duration
 }
 
 // deleted is how a login fails on a node deleted under it.
@@ -94,7 +101,7 @@ func (d *device) clone() device {
 		c.nodes[id] = &fdNode{
 			Method:  nd.Method,
 			KeyUser: nd.KeyUser,
-			life:    statemodel.Life{Login: nd.life.Login},
+			life:    nd.life,
 		}
 	}
 
@@ -181,8 +188,22 @@ func (d *device) run(o *devOp) bool {
 		}
 	}
 
+	in := statemodel.Login{
+		User: o.u.ID, KeyTagged: o.how == devTaggedKey,
+		WasTagged: n.Tagged(), Tagged: len(o.tags) > 0,
+	}
+	if o.how != devBrowser {
+		in.Key = keyID(o.keyID)
+	}
+
+	if d.expires > 0 {
+		in.Expiry = statemodel.Expiry{Set: true, At: statemodel.Window{
+			From: o.at.From.Add(d.expires), To: o.at.To.Add(d.expires),
+		}}
+	}
+
+	nd.life.LoggedIn(in)
 	n.User, n.Tags = o.u.ID, o.tags
-	nd.life.Login = o.u.ID
 
 	d.release(id)
 	d.from[o.client] = id
@@ -247,11 +268,13 @@ func TestRapidLoginsAtOnce(t *testing.T) {
 				})
 			}
 
-			fd.boot(opts, false)
+			expires := rapid.SampledFrom([]time.Duration{0, 180 * 24 * time.Hour}).
+				Draw(rt, "node.expiry")
+			fd.boot(opts, false, WithNodeExpiry(expires))
 			fd.begin(start)
 
 			for i := range rapid.IntRange(1, 12).Draw(rt, "devices") {
-				fd.raceLogins(fmt.Sprintf("device %d", i+1))
+				fd.raceLogins(fmt.Sprintf("device %d", i+1), expires)
 			}
 
 			fd.settle("the end")
@@ -266,7 +289,7 @@ func TestRapidLoginsAtOnce(t *testing.T) {
 // login and the deletion of a node. What the server holds after, and what it
 // told each client, must be what one order of the two gives. The device goes
 // with the step: what an order leaves needs no place in the case's model.
-func (fd *frontDoor) raceLogins(at string) {
+func (fd *frontDoor) raceLogins(at string, expires time.Duration) {
 	if len(fd.w.Topology.Users) == 0 {
 		return
 	}
@@ -277,6 +300,8 @@ func (fd *frontDoor) raceLogins(at string) {
 			w:     fd.w,
 			nodes: map[types.NodeID]*fdNode{},
 			from:  map[int]types.NodeID{},
+
+			expires: expires,
 		},
 		ids: map[types.NodeID]types.NodeID{},
 	}
@@ -409,7 +434,7 @@ func (r *devRun) login(label string, not int) *devOp {
 
 	fd.mustAPI(r.at, http.MethodPost, "/api/v1/preauthkey", body, &out)
 	r.keys = append(r.keys, out.PreAuthKey.ID)
-	o.key = out.PreAuthKey.Key
+	o.key, o.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
 
 	return o
 }
@@ -417,6 +442,9 @@ func (r *devRun) login(label string, not int) *devOp {
 // do runs o at the server. It draws nothing and is safe beside another.
 func (r *devRun) do(o *devOp) {
 	fd := r.fd
+	o.at.From = time.Now()
+
+	defer func() { o.at.To = time.Now() }()
 
 	if o.victim != 0 {
 		o.err = fd.api(
@@ -681,6 +709,24 @@ func (r *devRun) stored(d device) []string {
 			))
 		}
 
+		nd, row := d.nodes[n.ID], nv.AsStruct()
+
+		if e := nd.life.Expiry.Diff(row.Expiry); e != "" {
+			out = append(out, fmt.Sprintf("n%d expires %s", nv.ID(), e))
+		}
+
+		if ref := deref(row.AuthKeyID); ref != nd.life.AuthKey ||
+			row.KeyExpiryDisabled != nd.life.NoExpiry {
+			out = append(out, fmt.Sprintf(
+				"n%d refers to key %d, key expiry off %t, not %d, %t",
+				nv.ID(),
+				ref,
+				row.KeyExpiryDisabled,
+				nd.life.AuthKey,
+				nd.life.NoExpiry,
+			))
+		}
+
 		for c, tc := range r.clients {
 			if tc == nil || tc.told == nil {
 				continue
@@ -697,6 +743,15 @@ func (r *devRun) stored(d device) []string {
 	}
 
 	return out
+}
+
+// deref is what p points at, or the zero value.
+func deref[T any](p *T) T {
+	if p == nil {
+		return *new(T)
+	}
+
+	return *p
 }
 
 // held is the device's nodes at the server, by ID.
