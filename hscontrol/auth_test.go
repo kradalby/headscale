@@ -2134,6 +2134,7 @@ func TestAuthenticationFlows(t *testing.T) {
 					assert.Empty(t, node.Hostinfo().DeviceModel())
 
 					err := app.state.UpdateNodeFromMapRequest(
+						t.Context(),
 						node.ID(),
 						tailcfg.MapRequest{
 							NodeKey: node.NodeKey(), DiscoKey: node.DiscoKey(),
@@ -5618,7 +5619,7 @@ func TestDeletedPreAuthKeyNotRecreatedOnNodeUpdate(t *testing.T) {
 
 	// Process the [tailcfg.MapRequest]-like update
 	// This calls [state.State.UpdateNodeFromMapRequest] which eventually calls [state.State.persistNodeAndRefreshPolicy]
-	err = app.state.UpdateNodeFromMapRequest(node.ID(), mapReq)
+	err = app.state.UpdateNodeFromMapRequest(t.Context(), node.ID(), mapReq)
 	require.NoError(t, err, "UpdateNodeFromMapRequest should succeed")
 	t.Log("Simulated MapRequest update completed")
 

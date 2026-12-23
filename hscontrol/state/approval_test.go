@@ -614,13 +614,16 @@ func approvalAutoApprovedRouter(t *testing.T, s *State) {
 	)
 	require.False(t, node.Approved())
 
-	require.NoError(t, s.UpdateNodeFromMapRequest(node.ID(), tailcfg.MapRequest{
-		NodeKey: node.NodeKey(),
-		Hostinfo: &tailcfg.Hostinfo{
-			Hostname:    "device",
-			RoutableIPs: []netip.Prefix{route},
-		},
-	}))
+	require.NoError(
+		t,
+		s.UpdateNodeFromMapRequest(t.Context(), node.ID(), tailcfg.MapRequest{
+			NodeKey: node.NodeKey(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname:    "device",
+				RoutableIPs: []netip.Prefix{route},
+			},
+		}),
+	)
 
 	waiting, ok := s.GetNodeByID(node.ID())
 	require.True(t, ok)

@@ -4195,7 +4195,7 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 			RoutableIPs: []netip.Prefix{oldRoute, newRoute},
 		},
 	}
-	require.NoError(t, s.UpdateNodeFromMapRequest(id, request))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), id, request))
 	assert.Equal(
 		t,
 		[]netip.Prefix{oldRoute, sentinel, sentinel, sentinel},
@@ -4237,7 +4237,7 @@ func TestMapRequestRouteOwnership(t *testing.T) {
 	stable := s.Snapshot()
 	stableNode, ok := stable.s.Get(stable.w.nodes).Get(id)
 	require.True(t, ok)
-	require.NoError(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
 		NodeKey: initial.NodeKey(), DiscoKey: initial.DiscoKey(),
 		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:1234")},
 	}))
@@ -4385,7 +4385,7 @@ func BenchmarkMapRequestRouteWidth(b *testing.B) {
 							}
 						}
 
-						err := s.UpdateNodeFromMapRequest(node.ID, request)
+						err := s.UpdateNodeFromMapRequest(b.Context(), node.ID, request)
 						if err != nil {
 							b.Fatal(err)
 						}
@@ -5581,13 +5581,16 @@ func TestRegistrationRollbackRestoresExpiryOnlineInvariant(t *testing.T) {
 			require.True(t, ok)
 
 			prefix := netip.MustParsePrefix("10.0.0.0/24")
-			require.NoError(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
-				NodeKey: node.NodeKey(),
-				Hostinfo: &tailcfg.Hostinfo{
-					Hostname:    node.Hostname(),
-					RoutableIPs: []netip.Prefix{prefix},
-				},
-			}))
+			require.NoError(
+				t,
+				s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
+					NodeKey: node.NodeKey(),
+					Hostinfo: &tailcfg.Hostinfo{
+						Hostname:    node.Hostname(),
+						RoutableIPs: []netip.Prefix{prefix},
+					},
+				}),
+			)
 			_, err := s.SetApprovedRoutes(id, []netip.Prefix{prefix})
 			require.NoError(t, err)
 			node, err = s.SetNodeExpiry(id, new(time.Now().Add(-time.Hour)))
@@ -5598,10 +5601,13 @@ func TestRegistrationRollbackRestoresExpiryOnlineInvariant(t *testing.T) {
 			backup := s.CreateRegisteredNodeForTest(owner, "healthy-backup")
 			backup.User = owner
 			s.PutNodeInStoreForTest(*backup)
-			require.NoError(t, s.UpdateNodeFromMapRequest(backup.ID, tailcfg.MapRequest{
-				NodeKey:  backup.NodeKey,
-				Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{prefix}},
-			}))
+			require.NoError(
+				t,
+				s.UpdateNodeFromMapRequest(t.Context(), backup.ID, tailcfg.MapRequest{
+					NodeKey:  backup.NodeKey,
+					Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{prefix}},
+				}),
+			)
 			_, err = s.SetApprovedRoutes(backup.ID, []netip.Prefix{prefix})
 			require.NoError(t, err)
 			require.NotZero(t, s.Connect(backup.ID))

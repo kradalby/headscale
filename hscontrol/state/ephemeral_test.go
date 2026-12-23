@@ -618,7 +618,7 @@ func TestEphemeralNodeLogoutRaceCondition(t *testing.T) {
 			<-start
 
 			// Fails when the logout won; either order is fine.
-			_ = s.UpdateNodeFromMapRequest(node.ID(), req)
+			_ = s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req)
 		})
 		wg.Go(func() {
 			<-start
@@ -644,7 +644,7 @@ func TestUpdateNodeFromMapRequestEphemeralLogoutSequence(t *testing.T) {
 
 	require.NoError(t, s.DeleteNode(node))
 
-	err := s.UpdateNodeFromMapRequest(node.ID(), tailcfg.MapRequest{
+	err := s.UpdateNodeFromMapRequest(t.Context(), node.ID(), tailcfg.MapRequest{
 		NodeKey:   node.NodeKey(),
 		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:41641")},
 		Hostinfo:  &tailcfg.Hostinfo{Hostname: "ephemeral-node"},

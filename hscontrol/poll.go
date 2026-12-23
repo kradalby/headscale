@@ -222,7 +222,11 @@ func (m *mapSession) afterServeLongPoll() {
 // serve handles non-streaming requests: the node tells us about its
 // current configuration and only wants a status code back.
 func (m *mapSession) serve() {
-	err := m.h.state.UpdateNodeFromMapRequest(m.node.ID(), m.req)
+	err := m.h.state.UpdateNodeFromMapRequest(m.ctx, m.node.ID(), m.req)
+	if errors.Is(err, context.Canceled) {
+		return // nobody is there to answer
+	}
+
 	if err != nil {
 		// Tailscale maps a streaming 404 to re-registration; this lite
 		// endpoint only gets its status logged, and the client's next full

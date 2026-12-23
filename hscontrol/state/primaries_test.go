@@ -671,11 +671,14 @@ func TestViaElectionRestart(t *testing.T) {
 		live, ok := st.GetNodeByID(id)
 		require.True(t, ok)
 
-		require.NoError(t, st.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
-			NodeKey:  live.NodeKey(),
-			DiscoKey: live.DiscoKey(),
-			Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}},
-		}))
+		require.NoError(
+			t,
+			st.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
+				NodeKey:  live.NodeKey(),
+				DiscoKey: live.DiscoKey(),
+				Hostinfo: &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}},
+			}),
+		)
 
 		_, err := st.SetApprovedRoutes(id, []netip.Prefix{route})
 		require.NoError(t, err)

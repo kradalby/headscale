@@ -179,7 +179,7 @@ func newSTUNReportRun(tb testing.TB, visible, unrelated int, router bool) *stunR
 		},
 		EndpointTypes: []tailcfg.EndpointType{tailcfg.EndpointLocal},
 	}
-	require.NoError(tb, s.UpdateNodeFromMapRequest(reporter, req))
+	require.NoError(tb, s.UpdateNodeFromMapRequest(tb.Context(), reporter, req))
 
 	if router {
 		_, err = s.SetApprovedRoutes(reporter, hi.RoutableIPs)
@@ -220,7 +220,7 @@ func (run *stunReportRun) report(tb testing.TB, iteration int) {
 		tailcfg.EndpointSTUN,
 	}
 
-	err := run.s.UpdateNodeFromMapRequest(run.reporter, run.req)
+	err := run.s.UpdateNodeFromMapRequest(tb.Context(), run.reporter, run.req)
 	if err != nil {
 		tb.Fatal(err)
 	}

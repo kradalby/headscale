@@ -1300,7 +1300,7 @@ func TestFailedPersistPolicyChangeSurvivesDroppedChange(t *testing.T) {
 	require.Empty(t, row.Tags)
 	// Graph publication is independent of callers returning or dispatching a
 	// Change. The intervening request's result has no dispatch work to perform.
-	require.NoError(t, s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
 		NodeKey:  node.NodeKey(),
 		DiscoKey: node.DiscoKey(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
@@ -1957,7 +1957,7 @@ func TestReauthPublicationKeepsConcurrentMapUpdate(t *testing.T) {
 							once.Do(func() {
 								lockorder.Elsewhere(func() { s.Connect(id) })
 
-								go func() { updated <- s.UpdateNodeFromMapRequest(id, req) }()
+								go func() { updated <- s.UpdateNodeFromMapRequest(t.Context(), id, req) }()
 
 								require.Eventually(t, func() bool {
 									concurrent, _ = s.GetNodeByID(id)
@@ -1999,7 +1999,7 @@ func TestReauthPublicationKeepsConcurrentMapUpdate(t *testing.T) {
 				assert.Equal(t, req.Hostinfo.Hostname, durable.Hostname)
 
 				req.NodeKey = live.NodeKey()
-				require.NoError(t, s.UpdateNodeFromMapRequest(id, req))
+				require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), id, req))
 				require.NoError(t, s.Close())
 				reopened := persistTestReopen(t, dbPath)
 				reloaded, ok := reopened.GetNodeByID(id)
@@ -3312,7 +3312,7 @@ func TestNewStateBoundsStoredClientReport(t *testing.T) {
 			assert.Equal(t, tt.wantEndpoints, nv.Endpoints().AsSlice())
 			assert.Equal(t, tt.wantRoutes, nv.Hostinfo().RoutableIPs().AsSlice())
 
-			err = s.UpdateNodeFromMapRequest(node.ID, tailcfg.MapRequest{
+			err = s.UpdateNodeFromMapRequest(t.Context(), node.ID, tailcfg.MapRequest{
 				NodeKey: nv.NodeKey(), DiscoKey: key.NewDisco().Public(),
 			})
 			require.NoError(t, err)
@@ -3475,7 +3475,7 @@ func TestBootKeepsHostinfoTheMapPathStored(t *testing.T) {
 		}
 		require.NoError(t, types.ValidateHostinfo(req.Hostinfo))
 
-		err := s.UpdateNodeFromMapRequest(nodeID, req)
+		err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, req)
 		require.NoError(t, err)
 	}
 
@@ -3822,7 +3822,7 @@ func TestReauthRejectsOversizedMergedHostinfo(t *testing.T) {
 
 	hi.OSVersion = strings.Repeat("v", types.MaxHostinfoSize-len(encoded)+1)
 	require.NoError(t, types.ValidateHostinfo(hi))
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey: node.NodeKey(), DiscoKey: node.DiscoKey(), Hostinfo: hi,
 	})
 	require.NoError(t, err)
@@ -4761,12 +4761,16 @@ func TestRetriedReportIsDurableBeforeAcknowledged(t *testing.T) {
 	failNext.Store(true)
 	require.ErrorIs(
 		t,
-		s.UpdateNodeFromMapRequest(nodeID, report),
+		s.UpdateNodeFromMapRequest(t.Context(), nodeID, report),
 		errInjectedNodeUpdate,
 		"test sanity: the first write fails",
 	)
 
-	require.NoError(t, s.UpdateNodeFromMapRequest(nodeID, report), "the retry succeeds")
+	require.NoError(
+		t,
+		s.UpdateNodeFromMapRequest(t.Context(), nodeID, report),
+		"the retry succeeds",
+	)
 
 	var stored types.Node
 	require.NoError(t, s.DB().DB.First(&stored, nodeID).Error)
@@ -4833,13 +4837,13 @@ func TestOverlappingReportIsDurableBeforeAcknowledged(t *testing.T) {
 
 	first := make(chan error, 1)
 
-	go func() { first <- s.UpdateNodeFromMapRequest(nodeID, report) }()
+	go func() { first <- s.UpdateNodeFromMapRequest(t.Context(), nodeID, report) }()
 
 	<-entered
 
 	retry := make(chan error, 1)
 
-	go func() { retry <- s.UpdateNodeFromMapRequest(nodeID, report) }()
+	go func() { retry <- s.UpdateNodeFromMapRequest(t.Context(), nodeID, report) }()
 
 	// The retry either waits for the held write or answers at once; both
 	// orders must keep D22. The wait only picks the order.
@@ -5386,7 +5390,7 @@ func TestSetLastControlAddressPersists(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, want, nv.LastControlAddress().Get())
 
-			err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+			err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 				NodeKey:  nv.NodeKey(),
 				Hostinfo: &tailcfg.Hostinfo{Hostname: "updated-after-control-address"},
 			})
@@ -6228,7 +6232,7 @@ func TestNodeNameReplayCompat(t *testing.T) {
 					n.hostinfo.Hostname = a.Hostname
 				}
 
-				err := s.UpdateNodeFromMapRequest(n.id, tailcfg.MapRequest{
+				err := s.UpdateNodeFromMapRequest(t.Context(), n.id, tailcfg.MapRequest{
 					NodeKey:  n.nodeKey,
 					DiscoKey: key.NewDisco().Public(),
 					Hostinfo: n.hostinfo.Clone(),
@@ -7734,6 +7738,7 @@ func TestLoginKeepsItsOwnerOverAProfileRefresh(t *testing.T) {
 
 					go func() {
 						err := s.UpdateNodeFromMapRequest(
+							t.Context(),
 							c.node.ID(),
 							tailcfg.MapRequest{
 								NodeKey:  old.NodeKey(),

@@ -120,7 +120,7 @@ func TestNodeNameCannotShadowExtraRecord(t *testing.T) {
 	_, err = s.RenameNode(existing.ID(), "Svc")
 	require.ErrorIs(t, err, ErrNodeNameNotUnique)
 	require.EqualError(t, err, `name "Svc" is already taken`)
-	err = s.UpdateNodeFromMapRequest(existing.ID(), tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), existing.ID(), tailcfg.MapRequest{
 		NodeKey: existing.NodeKey(), Hostinfo: &tailcfg.Hostinfo{Hostname: "svc"},
 	})
 	require.NoError(t, err)

@@ -454,6 +454,7 @@ func (p *pbtWorld) settleIn(nc newcomer, w policymodel.World) {
 	p.reported(id, tn.Hostinfo)
 	p.produce(id, "map request", func() error {
 		return p.s.UpdateNodeFromMapRequest(
+			p.t.Context(),
 			id,
 			tailcfg.MapRequest{
 				NodeKey:  tn.NodeKey,
@@ -879,6 +880,7 @@ func (p *pbtWorld) report(n policymodel.Node, tn *types.Node) {
 
 		p.produce(id, "map request", func() error {
 			return p.s.UpdateNodeFromMapRequest(
+				p.t.Context(),
 				id,
 				tailcfg.MapRequest{
 					NodeKey:   cur.NodeKey,
@@ -986,6 +988,7 @@ func (p *pbtWorld) endpoint(id types.NodeID, eps []netip.AddrPort) {
 
 	p.produce(id, "map request", func() error {
 		return p.s.UpdateNodeFromMapRequest(
+			p.t.Context(),
 			id,
 			tailcfg.MapRequest{
 				NodeKey:   nv.NodeKey(),

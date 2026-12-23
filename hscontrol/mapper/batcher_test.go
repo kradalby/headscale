@@ -815,6 +815,7 @@ func TestConnectDisconnectSubnetRouterForcesRecompute(t *testing.T) {
 	require.NoError(
 		t,
 		s.UpdateNodeFromMapRequest(
+			t.Context(),
 			ids[1],
 			tailcfg.MapRequest{
 				NodeKey:  mustNode(t, s, ids[1]).NodeKey(),
@@ -871,6 +872,7 @@ func TestReconnectWhileOnlineAnnouncesNothing(t *testing.T) {
 	require.NoError(
 		t,
 		s.UpdateNodeFromMapRequest(
+			t.Context(),
 			ids[1],
 			tailcfg.MapRequest{
 				NodeKey:  mustNode(t, s, ids[1]).NodeKey(),
@@ -960,6 +962,7 @@ func TestStreamWireEntriesMatchMain(t *testing.T) {
 	require.NoError(
 		t,
 		s.UpdateNodeFromMapRequest(
+			t.Context(),
 			ids[1],
 			tailcfg.MapRequest{
 				NodeKey:   mustNode(t, s, ids[1]).NodeKey(),
@@ -1048,6 +1051,7 @@ func TestStreamViewerDisableIPv4Toggle(t *testing.T) {
 	require.NoError(
 		t,
 		s.UpdateNodeFromMapRequest(
+			t.Context(),
 			ids[1],
 			tailcfg.MapRequest{
 				NodeKey:  mustNode(t, s, ids[1]).NodeKey(),

@@ -171,7 +171,7 @@ func TestConcurrentMapRequestDERPReachesObservers(t *testing.T) {
 					}
 
 					reports.Go(
-						func() { errs <- srv.State().UpdateNodeFromMapRequest(subjectID, req) },
+						func() { errs <- srv.State().UpdateNodeFromMapRequest(t.Context(), subjectID, req) },
 					)
 					require.EventuallyWithT(t, func(c *assert.CollectT) {
 						current, exists := srv.State().GetNodeByID(subjectID)

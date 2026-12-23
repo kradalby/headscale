@@ -8075,7 +8075,7 @@ func TestFailedTagPersistAndIgnoredReportStillDeliverRevocation(t *testing.T) {
 	node := mustNode(t, s, tagged)
 	// No observer consumes the intermediate report. There is no returned
 	// Change to dispatch: delivery must come from the Hub subscription.
-	require.NoError(t, s.UpdateNodeFromMapRequest(tagged, tailcfg.MapRequest{
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), tagged, tailcfg.MapRequest{
 		NodeKey:   node.NodeKey(),
 		DiscoKey:  node.DiscoKey(),
 		Endpoints: node.Endpoints().AsSlice(),
@@ -8160,7 +8160,7 @@ func TestMapRequestLastSeenVisibility(t *testing.T) {
 						},
 					},
 				}
-				require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+				require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 
 				if !online {
 					require.NoError(t, s.Disconnect(reporter, epoch))
@@ -8182,7 +8182,7 @@ func TestMapRequestLastSeenVisibility(t *testing.T) {
 					req.Hostinfo.NetInfo.DERPLatency["1-v4"] = 0.025
 				}
 
-				require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+				require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 				after := s.Snapshot()
 				is, ok := after.GetNode(reporter)
 				require.True(t, ok)
@@ -8241,6 +8241,7 @@ func TestLoadedNodeRequestWakesNoViewer(t *testing.T) {
 	require.NoError(
 		t,
 		s.UpdateNodeFromMapRequest(
+			t.Context(),
 			reporter,
 			tailcfg.MapRequest{NodeKey: n.NodeKey(), DiscoKey: n.DiscoKey()},
 		),
@@ -8561,7 +8562,7 @@ func TestEndpointReportsConvergeFromPublicState(t *testing.T) {
 					NetInfo:  &tailcfg.NetInfo{PreferredDERP: 1},
 				},
 			}
-			require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+			require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 			before := s.Snapshot()
 			st := NewStream(cfg, NewHub(), viewer, capVer)
 			initial, err := st.Initial(before)
@@ -8575,7 +8576,7 @@ func TestEndpointReportsConvergeFromPublicState(t *testing.T) {
 			require.NoError(t, err)
 
 			req.Endpoints, req.EndpointTypes = tt.reported, tt.types
-			require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+			require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 			after := s.Snapshot()
 
 			want := tt.stored
@@ -8662,7 +8663,7 @@ func TestMapRequestEmptyEndpointsWireContract(t *testing.T) {
 		DiscoKey:  node.DiscoKey(),
 		Endpoints: []netip.AddrPort{local},
 	}
-	require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 	req.Endpoints = []netip.AddrPort{}
 	wire, err := json.Marshal(req)
 	require.NoError(t, err)
@@ -8676,7 +8677,7 @@ func TestMapRequestEmptyEndpointsWireContract(t *testing.T) {
 	var decoded tailcfg.MapRequest
 	require.NoError(t, json.Unmarshal(wire, &decoded))
 	require.Nil(t, decoded.Endpoints)
-	require.NoError(t, s.UpdateNodeFromMapRequest(reporter, decoded))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, decoded))
 	require.Equal(
 		t,
 		[]netip.AddrPort{local},
@@ -8688,7 +8689,7 @@ func TestMapRequestEmptyEndpointsWireContract(t *testing.T) {
 	first, err := st.Initial(s.Snapshot())
 	require.NoError(t, err)
 	client := newModelClient(decodeMapForTest(t, first[0]))
-	require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 	require.Empty(
 		t,
 		mustNode(t, s, reporter).Endpoints().AsSlice(),
@@ -8720,7 +8721,7 @@ func TestSTUNReportsCoalesceWhileInitialWriteIsBlocked(t *testing.T) {
 		DiscoKey:  node.DiscoKey(),
 		Endpoints: []netip.AddrPort{local},
 	}
-	require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 
 	h := NewHub()
 	defer h.Close()
@@ -8747,7 +8748,7 @@ func TestSTUNReportsCoalesceWhileInitialWriteIsBlocked(t *testing.T) {
 			tailcfg.EndpointLocal,
 			tailcfg.EndpointSTUN,
 		}
-		require.NoError(t, s.UpdateNodeFromMapRequest(reporter, req))
+		require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), reporter, req))
 	}
 
 	require.Eventually(
@@ -8818,7 +8819,7 @@ func TestHostinfoOnlyMetadataUpdateWakesNobody(t *testing.T) {
 			NetInfo:     &tailcfg.NetInfo{PreferredDERP: 1},
 		},
 	}
-	require.NoError(t, s.UpdateNodeFromMapRequest(target, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), target, req))
 
 	streams := []*Stream{
 		NewStream(cfg, NewHub(), viewer, capVer),
@@ -8832,7 +8833,7 @@ func TestHostinfoOnlyMetadataUpdateWakesNobody(t *testing.T) {
 
 	before := s.Snapshot()
 	req.Hostinfo.DeviceModel = "b"
-	require.NoError(t, s.UpdateNodeFromMapRequest(target, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), target, req))
 	after := s.Snapshot()
 	require.Equal(t, "b", mustNode(t, s, target).Hostinfo().DeviceModel())
 	row, err := s.DB().GetNodeByID(target)
@@ -8854,7 +8855,7 @@ func TestHostinfoOnlyMetadataUpdateWakesNobody(t *testing.T) {
 	}
 
 	req.Hostinfo.OS = "windows"
-	require.NoError(t, s.UpdateNodeFromMapRequest(target, req))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), target, req))
 	visible := s.Snapshot()
 	all, wake = Route(after, visible, visible.Since(after))
 	require.False(t, all)

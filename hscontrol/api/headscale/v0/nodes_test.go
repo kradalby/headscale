@@ -1297,10 +1297,13 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 func TestUpdateNodeClient(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 	n := nodes[0]
-	require.NoError(t, b.State.UpdateNodeFromMapRequest(n.ID(), tailcfg.MapRequest{
-		NodeKey:  n.NodeKey(),
-		Hostinfo: &tailcfg.Hostinfo{Hostname: n.Hostname(), AllowsUpdate: true},
-	}))
+	require.NoError(
+		t,
+		b.State.UpdateNodeFromMapRequest(t.Context(), n.ID(), tailcfg.MapRequest{
+			NodeKey:  n.NodeKey(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: n.Hostname(), AllowsUpdate: true},
+		}),
+	)
 
 	p := decodeProblem(
 		t,

@@ -444,7 +444,7 @@ func TestDiffRepeatedPeerMutationsReachMagicsock(t *testing.T) {
 			NetInfo:  &tailcfg.NetInfo{PreferredDERP: 1},
 		},
 	}
-	require.NoError(t, state.UpdateNodeFromMapRequest(peer.ID(), req))
+	require.NoError(t, state.UpdateNodeFromMapRequest(t.Context(), peer.ID(), req))
 	before := state.Snapshot()
 
 	cases := []struct {
@@ -467,10 +467,10 @@ func TestDiffRepeatedPeerMutationsReachMagicsock(t *testing.T) {
 
 	// Both writes can arrive while a map stream is writing its previous frame.
 	req.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("198.51.100.7:41641")}
-	require.NoError(t, state.UpdateNodeFromMapRequest(peer.ID(), req))
+	require.NoError(t, state.UpdateNodeFromMapRequest(t.Context(), peer.ID(), req))
 	req.Hostinfo = req.Hostinfo.Clone()
 	req.Hostinfo.NetInfo.PreferredDERP = 999
-	require.NoError(t, state.UpdateNodeFromMapRequest(peer.ID(), req))
+	require.NoError(t, state.UpdateNodeFromMapRequest(t.Context(), peer.ID(), req))
 	after := state.Snapshot()
 
 	for _, tt := range cases {

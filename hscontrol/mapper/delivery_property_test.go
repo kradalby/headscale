@@ -2531,7 +2531,10 @@ func TestRapidDeliveryConcurrentReportsToSameNode(t *testing.T) {
 
 				// Distinct endpoint addresses keep the mixed-record witness when ports shrink.
 				base := report(0, "baseline", "")
-				require.NoError(t, s.UpdateNodeFromMapRequest(reporter, base))
+				require.NoError(
+					t,
+					s.UpdateNodeFromMapRequest(t.Context(), reporter, base),
+				)
 				client, observe := observeDelivery(t, cfg, s, viewer)
 				before := s.Snapshot()
 				old := mustNode(t, s, reporter).AsStruct()
@@ -2593,7 +2596,11 @@ func TestRapidDeliveryConcurrentReportsToSameNode(t *testing.T) {
 						ready.Done()
 						<-start
 
-						errs[i] = s.UpdateNodeFromMapRequest(reporter, submitted[i])
+						errs[i] = s.UpdateNodeFromMapRequest(
+							t.Context(),
+							reporter,
+							submitted[i],
+						)
 					})
 				}
 
@@ -2678,7 +2685,10 @@ func TestRapidDeliveryConcurrentReportsToSameNode(t *testing.T) {
 					Hostinfo: winner.Hostinfo.Clone(),
 				}
 				repeat.Hostinfo.NetInfo = nil
-				require.NoError(t, s.UpdateNodeFromMapRequest(reporter, repeat))
+				require.NoError(
+					t,
+					s.UpdateNodeFromMapRequest(t.Context(), reporter, repeat),
+				)
 				require.NotNil(
 					t,
 					matchingReport(mustNode(t, s, reporter).AsStruct(), winner),
@@ -2716,7 +2726,11 @@ func TestDeliveryClearedDiscoKeyReachesTheClient(t *testing.T) {
 	before := s.Snapshot().Rev()
 	require.NoError(
 		t,
-		s.UpdateNodeFromMapRequest(reporter, tailcfg.MapRequest{NodeKey: node.NodeKey()}),
+		s.UpdateNodeFromMapRequest(
+			t.Context(),
+			reporter,
+			tailcfg.MapRequest{NodeKey: node.NodeKey()},
+		),
 	)
 	require.True(
 		t,
@@ -2809,14 +2823,17 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 		sshSource, viewer, router := ids[0], ids[1], ids[2]
 		prefix := netip.MustParsePrefix("10.28.0.0/24")
 		r := mustNode(t, s, router)
-		require.NoError(t, s.UpdateNodeFromMapRequest(router, tailcfg.MapRequest{
-			NodeKey:  r.NodeKey(),
-			DiscoKey: r.DiscoKey(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname:    r.Hostname(),
-				RoutableIPs: []netip.Prefix{prefix},
-			},
-		}))
+		require.NoError(
+			t,
+			s.UpdateNodeFromMapRequest(t.Context(), router, tailcfg.MapRequest{
+				NodeKey:  r.NodeKey(),
+				DiscoKey: r.DiscoKey(),
+				Hostinfo: &tailcfg.Hostinfo{
+					Hostname:    r.Hostname(),
+					RoutableIPs: []netip.Prefix{prefix},
+				},
+			}),
+		)
 		s.SetLastSSHAuthForTest(sshSource, viewer)
 		auth, ok := s.GetLastSSHAuth(sshSource, viewer)
 		require.True(t, ok)

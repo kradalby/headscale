@@ -139,6 +139,13 @@ between the two finds no row to write, takes the node out of the graph, as the
 delete does next, and chooses again (`State.takeOver`). Main makes the delete
 hold the machine's registration lock instead.
 
+### Only a client's updates report its node
+
+Of what a stream request says of its node, only the capability version is
+stored. An older request can therefore undo a newer one only as an update the
+client gave up on, which `UpdateNodeFromMapRequest` refuses. Main stores what
+the stream of a client that has sent no update reports.
+
 ### No policy test reruns
 
 A policy write runs its tests once, against the snapshot it was prepared on

@@ -50,7 +50,7 @@ func TestMapRequestChecksNodeKeyInsideWriter(t *testing.T) {
 	result := make(chan error, 1)
 
 	wg.Go(func() {
-		result <- s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+		result <- s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
 			NodeKey: node.NodeKey(), DiscoKey: key.NewDisco().Public(),
 			Hostinfo: &tailcfg.Hostinfo{Hostname: "stale"},
 		})
@@ -79,7 +79,7 @@ func TestMapRequestChecksNodeKeyInsideWriter(t *testing.T) {
 	// A zero key is not a trusted internal bypass.
 	require.ErrorIs(
 		t,
-		s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{}),
+		s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{}),
 		ErrNodeKeyChanged,
 	)
 	assert.Equal(t, before.Rev()+1, s.Snapshot().Rev())
@@ -114,7 +114,7 @@ func TestMapRequestDeletedInSameBatch(t *testing.T) {
 
 			result := make(chan error, 1)
 
-			wg.Go(func() { result <- s.UpdateNodeFromMapRequest(id, req) })
+			wg.Go(func() { result <- s.UpdateNodeFromMapRequest(t.Context(), id, req) })
 
 			queued := func(count int) bool {
 				s.world.writeMu.Lock()
@@ -164,7 +164,7 @@ func TestVanishedRowSurfacesInPersists(t *testing.T) {
 	// lifetime deletes leave it: row gone, memory still has the node.
 	require.NoError(t, s.db.DeleteNode(node.AsStruct()))
 
-	err := s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+	err := s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
 		NodeKey:  node.NodeKey(),
 		DiscoKey: key.NewDisco().Public(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: "vanished"},
@@ -209,7 +209,7 @@ func TestMapRequestOwnsRequestData(t *testing.T) {
 		},
 	}
 	original := req.Hostinfo.Clone()
-	err := s.UpdateNodeFromMapRequest(nodeID, req)
+	err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, req)
 	require.NoError(t, err)
 	require.Equal(t, original, req.Hostinfo, "map update must not modify its request")
 
@@ -437,7 +437,7 @@ func TestNoOpMapRequestSkipsPersist(t *testing.T) {
 	}
 
 	// First request establishes the Hostinfo/DERP state (expected to persist).
-	err = s.UpdateNodeFromMapRequest(nodeID, req)
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req)
 	require.NoError(t, err)
 
 	nodeUpdateCount.Store(0)
@@ -452,7 +452,7 @@ func TestNoOpMapRequestSkipsPersist(t *testing.T) {
 		},
 	}
 
-	err = s.UpdateNodeFromMapRequest(nodeID, req2)
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req2)
 	require.NoError(t, err)
 
 	require.Equalf(
@@ -489,7 +489,7 @@ func TestNoOpMapRequestOnlyStampsLastSeen(t *testing.T) {
 	}
 
 	// First request establishes the Hostinfo/DERP state.
-	err := s.UpdateNodeFromMapRequest(nodeID, req())
+	err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, req())
 	require.NoError(t, err)
 
 	beforeSeen := mustLastSeen(t, s, nodeID)
@@ -497,7 +497,7 @@ func TestNoOpMapRequestOnlyStampsLastSeen(t *testing.T) {
 	beforeNode, _ := before.GetNode(nodeID)
 
 	// Second request is value-identical: a no-op.
-	err = s.UpdateNodeFromMapRequest(nodeID, req())
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req())
 	require.NoError(t, err)
 
 	after := s.Snapshot()
@@ -536,7 +536,7 @@ func TestNoOpMapRequestOnlyStampsLastSeen(t *testing.T) {
 	upgraded := req()
 	upgraded.Version++
 
-	err = s.UpdateNodeFromMapRequest(nodeID, upgraded)
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, upgraded)
 	require.NoError(t, err)
 
 	upgradedNode, _ := s.Snapshot().GetNode(nodeID)
@@ -582,7 +582,7 @@ func TestFirstEndpointsReachPeersEvenWhenSTUNOnly(t *testing.T) {
 	stored := nv.AsStruct()
 	stun := netip.MustParseAddrPort("198.51.100.7:41641")
 
-	err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:       stored.NodeKey,
 		DiscoKey:      stored.DiscoKey,
 		Endpoints:     []netip.AddrPort{stun},
@@ -635,7 +635,7 @@ func TestMapRequestDERPLatencyJitterIsNoChange(t *testing.T) {
 	}
 
 	// Establish the Hostinfo, DERP region and a first latency sample.
-	err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: hi(0.010),
@@ -645,7 +645,7 @@ func TestMapRequestDERPLatencyJitterIsNoChange(t *testing.T) {
 	rowUpdates := countNodeRowUpdates(t, s)
 
 	// Only the latency sample moves.
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: hi(0.025),
@@ -703,7 +703,7 @@ func TestMapRequestOmittedNetInfoIsNoChange(t *testing.T) {
 	stored := nv.AsStruct()
 
 	// Establish Hostinfo with NetInfo.
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: &tailcfg.Hostinfo{
@@ -721,7 +721,7 @@ func TestMapRequestOmittedNetInfoIsNoChange(t *testing.T) {
 	require.True(t, ok)
 
 	// Same Hostinfo, NetInfo omitted: the client is saying "unchanged".
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: &tailcfg.Hostinfo{
@@ -785,7 +785,7 @@ func TestMapRequestDERPClearToZeroIsStoredAndPersisted(t *testing.T) {
 
 	stored := nv.AsStruct()
 
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: &tailcfg.Hostinfo{
@@ -797,7 +797,7 @@ func TestMapRequestDERPClearToZeroIsStoredAndPersisted(t *testing.T) {
 
 	nodeUpdateCount.Store(0)
 
-	err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 		NodeKey:  stored.NodeKey,
 		DiscoKey: stored.DiscoKey,
 		Hostinfo: &tailcfg.Hostinfo{
@@ -845,7 +845,7 @@ func TestMapRequestDERPOnlyChangeKeepsGivenName(t *testing.T) {
 		}
 	}
 
-	err := s.UpdateNodeFromMapRequest(nodeID, req(1))
+	err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, req(1))
 	require.NoError(t, err)
 
 	// A collision-bumped name whose base is free again is exactly what the
@@ -854,7 +854,7 @@ func TestMapRequestDERPOnlyChangeKeepsGivenName(t *testing.T) {
 	_, ok = s.world.UpdateNode(nodeID, func(n *types.Node) { n.GivenName = bumped })
 	require.True(t, ok)
 
-	err = s.UpdateNodeFromMapRequest(nodeID, req(2))
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req(2))
 	require.NoError(t, err)
 
 	after, ok := s.GetNodeByID(nodeID)
@@ -897,7 +897,7 @@ func TestConcurrentMapRequestDERPUsesPersistedState(t *testing.T) {
 						NetInfo:  &tailcfg.NetInfo{PreferredDERP: 1},
 					},
 				}
-				err := s.UpdateNodeFromMapRequest(nodeID, req)
+				err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, req)
 				require.NoError(t, err)
 
 				if rotateDiscoKey {
@@ -924,7 +924,7 @@ func TestConcurrentMapRequestDERPUsesPersistedState(t *testing.T) {
 					request.Hostinfo.NetInfo.PreferredDERP = derp
 
 					wg.Go(func() {
-						errs <- s.UpdateNodeFromMapRequest(nodeID, request)
+						errs <- s.UpdateNodeFromMapRequest(t.Context(), nodeID, request)
 					})
 
 					require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -969,7 +969,7 @@ func TestConcurrentMapRequestDERPUsesPersistedState(t *testing.T) {
 				rowUpdates := countNodeRowUpdates(t, s)
 				req.Hostinfo = req.Hostinfo.Clone()
 				req.Hostinfo.NetInfo.PreferredDERP = tt.lastDERP
-				err = s.UpdateNodeFromMapRequest(nodeID, req)
+				err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req)
 				require.NoError(t, err)
 				require.Zero(t, rowUpdates.Load(), "a resend must not persist")
 			})
@@ -1017,12 +1017,12 @@ func TestMapRequestPeerInvisibleHostinfoChangeIsStored(t *testing.T) {
 		}
 	}
 
-	err = s.UpdateNodeFromMapRequest(nodeID, req("a"))
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req("a"))
 	require.NoError(t, err)
 
 	nodeUpdateCount.Store(0)
 
-	err = s.UpdateNodeFromMapRequest(nodeID, req("b"))
+	err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, req("b"))
 	require.NoError(t, err)
 	require.Positive(t, nodeUpdateCount.Load(), "the new DeviceModel must be persisted")
 
@@ -1265,13 +1265,13 @@ func BenchmarkUpdateNodeFromMapRequest(b *testing.B) {
 
 		// Establish the Hostinfo/DERP state once so every request timed
 		// below is a genuine no-op.
-		err := s.UpdateNodeFromMapRequest(nodeID, req)
+		err := s.UpdateNodeFromMapRequest(b.Context(), nodeID, req)
 		require.NoError(b, err)
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			err := s.UpdateNodeFromMapRequest(nodeID, req)
+			err := s.UpdateNodeFromMapRequest(b.Context(), nodeID, req)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -1391,7 +1391,7 @@ func TestMapRequestAutoApprovalIsOneWrite(t *testing.T) {
 	rowUpdates := countNodeRowUpdates(t, s)
 	before := s.Snapshot()
 
-	err := s.UpdateNodeFromMapRequest(ids[0], req)
+	err := s.UpdateNodeFromMapRequest(t.Context(), ids[0], req)
 	require.NoError(t, err)
 
 	after := s.Snapshot()
@@ -1437,7 +1437,7 @@ func TestMapRequestWithdrawingRoutesClearsUnhealthy(t *testing.T) {
 	_, ok := s.world.UpdateNode(ids[0], func(n *types.Node) { n.Unhealthy = true })
 	require.True(t, ok)
 
-	err := s.UpdateNodeFromMapRequest(ids[0], routeMapRequest(t, s, ids[0]))
+	err := s.UpdateNodeFromMapRequest(t.Context(), ids[0], routeMapRequest(t, s, ids[0]))
 	require.NoError(t, err)
 
 	nv, ok := s.GetNodeByID(ids[0])
@@ -1756,7 +1756,7 @@ func TestMapRequestKeepsCurrentNodeKey(t *testing.T) {
 
 				mapped := make(chan error, 1)
 
-				go func() { err := s.UpdateNodeFromMapRequest(c.node.ID(), oldRequest); mapped <- err }()
+				go func() { err := s.UpdateNodeFromMapRequest(t.Context(), c.node.ID(), oldRequest); mapped <- err }()
 
 				waitParkedOnWriter(t, "UpdateNodeFromMapRequest")
 				unblock()
@@ -1767,7 +1767,7 @@ func TestMapRequestKeepsCurrentNodeKey(t *testing.T) {
 				require.NoError(t, err)
 
 				before := s.Snapshot()
-				err = s.UpdateNodeFromMapRequest(c.node.ID(), oldRequest)
+				err = s.UpdateNodeFromMapRequest(t.Context(), c.node.ID(), oldRequest)
 				require.ErrorContains(t, err, ErrNodeKeyChanged.Error())
 				require.Equal(
 					t,
@@ -1816,7 +1816,7 @@ func TestOfflineContactKeepsPeerLastSeenAcrossRestart(t *testing.T) {
 			func(t *testing.T, s *State, nv types.NodeView) {
 				t.Helper()
 				// A new client version persists the report.
-				require.NoError(t, s.UpdateNodeFromMapRequest(nv.ID(), tailcfg.MapRequest{
+				require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), nv.ID(), tailcfg.MapRequest{
 					Version:  tailcfg.CurrentCapabilityVersion,
 					NodeKey:  nv.NodeKey(),
 					DiscoKey: nv.DiscoKey(),

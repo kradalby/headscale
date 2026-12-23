@@ -2706,7 +2706,7 @@ func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 			}
 		}))
 
-	err = app.state.UpdateNodeFromMapRequest(node.ID, report)
+	err = app.state.UpdateNodeFromMapRequest(t.Context(), node.ID, report)
 	require.NoError(t, err)
 
 	resps, err := stream.Update(app.state.Snapshot())

@@ -754,7 +754,7 @@ func (p *pbtWorld) mapRequest(
 	}
 
 	p.call(func() {
-		err := p.s.UpdateNodeFromMapRequest(n.ID, req)
+		err := p.s.UpdateNodeFromMapRequest(p.t.Context(), n.ID, req)
 		if err != nil {
 			p.t.Fatalf("n%d's map request: %v", n.ID, err)
 		}

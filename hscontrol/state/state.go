@@ -4459,10 +4459,16 @@ func isAutoDerivedGivenName(given, hostname string) bool {
 // endpoint updates, and route advertisements from a [tailcfg.MapRequest]
 // land in memory, and in the database when they are worth persisting.
 //
+// Every request is handled on its own, so an older one can come here after a
+// newer one, which the client then takes as delivered. One the client gave up
+// on, as ctx says, is refused, so that it cannot put back what the newer one
+// replaced; the client sends its state again after it.
+//
 // When a field is added to a MapRequest that is stored on the node, also add
 // it to [types.Node.PeerChangeFromMapRequest], [types.Node.ApplyPeerChange],
 // and (if the policy reads it) [types.NodeView.HasPolicyChange].
 func (s *State) UpdateNodeFromMapRequest(
+	ctx context.Context,
 	id types.NodeID,
 	req tailcfg.MapRequest,
 ) error {
@@ -4495,6 +4501,13 @@ func (s *State) UpdateNodeFromMapRequest(
 		// Noise authentication precedes this write; reauthentication may have replaced its key.
 		if stored.NodeKey != req.NodeKey {
 			updateErr = ErrNodeKeyChanged
+			return
+		}
+
+		// Here, not before: a newer request may have come while this waited.
+		err := ctx.Err()
+		if err != nil {
+			updateErr = fmt.Errorf("map request: %w", err)
 			return
 		}
 

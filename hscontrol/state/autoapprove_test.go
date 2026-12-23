@@ -41,7 +41,7 @@ func TestAutoApproveBatchApprovesRoutes(t *testing.T) {
 	require.Empty(t, nv.ApprovedRoutes().AsSlice(), "a reload approves nothing")
 
 	for _, routes := range [][]netip.Prefix{nil, {route}} {
-		err = s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		err = s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 			NodeKey: nv.NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: routes},
 		})
 		require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestAutoApproveSurvivesVanishedRow(t *testing.T) {
 	require.Empty(t, live.ApprovedRoutes().AsSlice(), "a reload approves nothing")
 
 	for _, routes := range [][]netip.Prefix{nil, {routeB}} {
-		err = s.UpdateNodeFromMapRequest(survivor.ID(), tailcfg.MapRequest{
+		err = s.UpdateNodeFromMapRequest(t.Context(), survivor.ID(), tailcfg.MapRequest{
 			NodeKey: live.NodeKey(), Hostinfo: &tailcfg.Hostinfo{RoutableIPs: routes},
 		})
 		require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestRouteApprovalWaitsForAnnouncement(t *testing.T) {
 	report := func(hostname string, routes ...netip.Prefix) {
 		t.Helper()
 
-		err := s.UpdateNodeFromMapRequest(nodeID, tailcfg.MapRequest{
+		err := s.UpdateNodeFromMapRequest(t.Context(), nodeID, tailcfg.MapRequest{
 			NodeKey:  nv.NodeKey(),
 			DiscoKey: nv.DiscoKey(),
 			Hostinfo: &tailcfg.Hostinfo{Hostname: hostname, RoutableIPs: routes},
@@ -336,6 +336,7 @@ func TestRegistrationApprovalComparesReplacedNode(t *testing.T) {
 	hi := &tailcfg.Hostinfo{Hostname: "h0", RoutableIPs: []netip.Prefix{route}}
 
 	err = s.UpdateNodeFromMapRequest(
+		t.Context(),
 		c.node.ID(),
 		tailcfg.MapRequest{NodeKey: c.regReq.NodeKey, Hostinfo: hi},
 	)
@@ -486,7 +487,7 @@ func announce(t *testing.T, s *State, id types.NodeID, routes ...netip.Prefix) {
 	nv, ok := s.GetNodeByID(id)
 	require.True(t, ok)
 
-	err := s.UpdateNodeFromMapRequest(id, tailcfg.MapRequest{
+	err := s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
 		NodeKey:  nv.NodeKey(),
 		DiscoKey: nv.DiscoKey(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), RoutableIPs: routes},

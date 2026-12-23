@@ -51,6 +51,7 @@ func TestInitialMapNotStarvedByReconnectStorm(t *testing.T) {
 		node := nodes.At(0)
 		for i := range nodeCount * 2 {
 			err := s.UpdateNodeFromMapRequest(
+				t.Context(),
 				node.ID(),
 				tailcfg.MapRequest{
 					NodeKey: node.NodeKey(),
@@ -106,6 +107,7 @@ func TestInitialMapNotStarvedByReconnectStorm(t *testing.T) {
 			}()
 
 			err := s.UpdateNodeFromMapRequest(
+				t.Context(),
 				node.ID(),
 				tailcfg.MapRequest{
 					NodeKey: node.NodeKey(),
