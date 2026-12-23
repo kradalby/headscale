@@ -42,6 +42,11 @@ main) go upstream too, before the merge.
   not only the files its commit touched.
 - Prose merges: no doubled paragraphs in `AGENTS.md`; doc comments match the
   code; old `CHANGELOG.md` entries kept; `DECISIONS.md` anchors resolve.
+- `CHANGELOG.md`: graph's `## Unreleased` section stays on top and tracks
+  every graph change. Below it, main's text stays byte-identical to main:
+  `git diff <main> -- CHANGELOG.md` shows graph's section alone.
+  `tools/changelog-check.sh` spares graph's section the link and
+  "Unreleased" rules and checks main's newest section in full.
 - Keep a ledger outside the tree, one row per commit:
   `commit | class | retained / equivalent (where) / dropped (why, approved) | test`.
 - Record each approved behaviour change or drop in `DECISIONS.md`, titled by
