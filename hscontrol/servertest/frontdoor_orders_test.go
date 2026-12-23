@@ -1774,9 +1774,9 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 			same := itsOwn && atOnce && got == "accept" && want == "hold"
 
 			// The server reads the rule and then the source. One that another
-			// owner has now may have left the rule by the same write: a person
-			// is asked again, and nobody is let in.
-			same = same || there && !itsOwn && got == "hold" && want == "refuse"
+			// owner has by then, or that is gone, may have left the rule by the
+			// same write: a person is asked again, and nobody is let in.
+			same = same || !itsOwn && got == "hold" && want == "refuse"
 			if got != want && !same {
 				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
 			}
