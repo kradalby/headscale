@@ -92,8 +92,12 @@ func (w apiNode) tags() []string {
 
 // v1UserDiff is how a differs from u, created when v0 says.
 func v1UserDiff(a *apiv1.User, u policymodel.User, created *time.Time) string {
-	if u.ID == 0 || a == nil {
+	if u.ID == 0 {
 		return sameJSON("user", a, nil)
+	}
+
+	if a == nil {
+		return "user null, the model " + u.String()
 	}
 
 	provider := ""
