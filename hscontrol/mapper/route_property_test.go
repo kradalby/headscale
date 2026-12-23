@@ -552,7 +552,7 @@ func (p *pbtWorld) approvals(rt *rapid.T) [][2]types.NodeID {
 	for range rapid.IntRange(0, 2).Draw(rt, "approvals") {
 		src := rapid.IntRange(0, nodes.Len()-1).Draw(rt, "approval src")
 		dst := rapid.IntRange(0, nodes.Len()-1).Draw(rt, "approval dst")
-		p.s.SetLastSSHAuth(nodes.At(src).ID(), nodes.At(dst).ID())
+		p.s.SetLastSSHAuthForTest(nodes.At(src).ID(), nodes.At(dst).ID())
 	}
 
 	var held [][2]types.NodeID

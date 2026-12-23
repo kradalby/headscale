@@ -44,7 +44,7 @@ func TestSSHCheckAuth(t *testing.T) {
 	require.False(t, ok)
 
 	// Record auth for (src, dst)
-	s.SetLastSSHAuth(src, dst)
+	s.SetLastSSHAuthForTest(src, dst)
 
 	// Same src+dst: found
 	authTime, ok := s.GetLastSSHAuth(src, dst)
@@ -63,8 +63,8 @@ func TestSSHCheckAuth(t *testing.T) {
 func TestSSHCheckAuthClear(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 
-	s.SetLastSSHAuth(types.NodeID(1), types.NodeID(2))
-	s.SetLastSSHAuth(types.NodeID(1), types.NodeID(3))
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(2))
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(3))
 
 	_, ok := s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
 	require.True(t, ok)
@@ -92,7 +92,7 @@ func TestSSHCheckAuthConcurrent(t *testing.T) {
 			src := types.NodeID(uint64(i % 10))   //nolint:gosec
 			dst := types.NodeID(uint64(i%5 + 10)) //nolint:gosec
 
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			s.GetLastSSHAuth(src, dst)
 		})
 	}
@@ -138,7 +138,7 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			at, ok := s.GetLastSSHAuth(src, dst)
 			require.True(t, ok)
 
@@ -195,10 +195,10 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 func TestSSHCheckAuthExpiresWithSource(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 	src, dst, other := types.NodeID(1), types.NodeID(2), types.NodeID(3)
-	s.SetLastSSHAuth(src, dst)
-	s.SetLastSSHAuth(src, other)
-	s.SetLastSSHAuth(dst, src)
-	s.SetLastSSHAuth(dst, other)
+	s.SetLastSSHAuthForTest(src, dst)
+	s.SetLastSSHAuthForTest(src, other)
+	s.SetLastSSHAuthForTest(dst, src)
+	s.SetLastSSHAuthForTest(dst, other)
 	node, ok := s.GetNodeByID(src)
 	require.True(t, ok)
 
@@ -248,7 +248,7 @@ func TestSSHCheckAuthKeepsApprovalOnExpiryExtension(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStateForSSHCheck(t)
 			src, dst := types.NodeID(1), types.NodeID(2)
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			before, ok := s.GetLastSSHAuth(src, dst)
 			require.True(t, ok)
 
@@ -265,7 +265,7 @@ func TestSSHCheckAuthKeepsApprovalOnExpiryExtension(t *testing.T) {
 func TestSSHCheckAuthExpiresWithinBatch(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 	src, dst := types.NodeID(1), types.NodeID(2)
-	s.SetLastSSHAuth(src, dst)
+	s.SetLastSSHAuthForTest(src, dst)
 	_, approved := s.GetLastSSHAuth(src, dst)
 	require.True(t, approved)
 

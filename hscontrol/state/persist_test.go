@@ -5785,7 +5785,7 @@ func TestPostgresPolicyStorageLockDeadlineReleasesGraph(t *testing.T) {
 	s.SetDERPMap(&tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
 		1: {RegionID: 1, RegionCode: "locked-policy", RegionName: "Preserved relay"},
 	}})
-	s.SetLastSSHAuth(node.ID, 0)
+	s.SetLastSSHAuthForTest(node.ID, 0)
 	approved, ok := s.GetLastSSHAuth(node.ID, 0)
 	require.True(t, ok)
 

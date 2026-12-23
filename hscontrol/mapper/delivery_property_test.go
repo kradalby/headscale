@@ -2817,7 +2817,7 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 				RoutableIPs: []netip.Prefix{prefix},
 			},
 		}))
-		s.SetLastSSHAuth(sshSource, viewer)
+		s.SetLastSSHAuthForTest(sshSource, viewer)
 		auth, ok := s.GetLastSSHAuth(sshSource, viewer)
 		require.True(t, ok)
 
@@ -2967,7 +2967,7 @@ func TestRapidDeliveryPolicyFileReplacementHistory(t *testing.T) {
 			if phase.name == "reload identical file" {
 				// The approval made after "restore" revoked the first one must
 				// outlive a reload that changes nothing.
-				s.SetLastSSHAuth(sshSource, viewer)
+				s.SetLastSSHAuthForTest(sshSource, viewer)
 
 				var approved bool
 

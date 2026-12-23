@@ -380,7 +380,7 @@ func TestReloadPolicyRefusedKeepsCheckApprovals(t *testing.T) {
 	_, err := s.SetPolicy([]byte(`{` + rules + `,` + testsOK + `}`))
 	require.NoError(t, err)
 
-	s.SetLastSSHAuth(nodeID, nodeID)
+	s.SetLastSSHAuthForTest(nodeID, nodeID)
 	_, ok := s.GetLastSSHAuth(nodeID, nodeID)
 	require.True(t, ok, "test sanity: the check approval is recorded")
 
@@ -1018,7 +1018,7 @@ func TestUnchangedPolicyKeepsSSHCheckAuth(t *testing.T) {
 	_, _, err := s.UpdatePolicy(doc)
 	require.NoError(t, err)
 
-	s.SetLastSSHAuth(1, 2)
+	s.SetLastSSHAuthForTest(1, 2)
 
 	approved := func() bool {
 		_, ok := s.GetLastSSHAuth(1, 2)
@@ -1096,7 +1096,7 @@ func TestPolicyStorageDeadlineReleasesGraph(t *testing.T) {
 	stored, _, err := s.UpdatePolicyContext(t.Context(), initial)
 	require.NoError(t, err)
 	require.NotNil(t, stored)
-	s.SetLastSSHAuth(id, 0)
+	s.SetLastSSHAuthForTest(id, 0)
 	approved, ok := s.GetLastSSHAuth(id, 0)
 	require.True(t, ok)
 
@@ -1187,7 +1187,7 @@ func TestUpdatePolicyRequestCancellationKeepsPublishedPolicy(t *testing.T) {
 	s.SetDERPMap(&tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
 		1: {RegionID: 1, RegionCode: "cancel-policy", RegionName: "Unchanged relay"},
 	}})
-	s.SetLastSSHAuth(id, 0)
+	s.SetLastSSHAuthForTest(id, 0)
 	approval, ok := s.GetLastSSHAuth(id, 0)
 	require.True(t, ok)
 
@@ -1304,7 +1304,7 @@ func TestUpdatePolicyPublishesAfterCommittedRequestCancellation(t *testing.T) {
 	s.SetDERPMap(&tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
 		900: {RegionID: 900, RegionCode: "before-commit", RegionName: "Original relay"},
 	}})
-	s.SetLastSSHAuth(id, 0)
+	s.SetLastSSHAuthForTest(id, 0)
 	_, approved := s.GetLastSSHAuth(id, 0)
 	require.True(t, approved)
 
@@ -1402,7 +1402,7 @@ func TestIdenticalPolicyWritePersistsWithoutPublication(t *testing.T) {
 	document := []byte(`{"grants":[]}`)
 	first, _, err := s.UpdatePolicyContext(t.Context(), document)
 	require.NoError(t, err)
-	s.SetLastSSHAuth(id, 0)
+	s.SetLastSSHAuthForTest(id, 0)
 	approval, ok := s.GetLastSSHAuth(id, 0)
 	require.True(t, ok)
 
