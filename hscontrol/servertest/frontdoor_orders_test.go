@@ -671,6 +671,8 @@ type loginOp struct {
 	// tags are those a browser's login asks for; key what a key's presents.
 	tags []int
 	key  *fdNode
+	// rejects: the person asked says no.
+	rejects bool
 
 	told *persist.Persist
 	err  error
@@ -738,6 +740,10 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	default:
 		l.key = fd.mint(at, l.user, nil)
 		name = "a login with a key"
+	}
+
+	if l.key == nil && uniform(fd.t, 5, "a person rejects") == 0 {
+		l.rejects, name = true, "a rejected login"
 	}
 
 	if l.fresh {
@@ -825,7 +831,18 @@ func (l *loginOp) run() {
 	if l.key != nil {
 		secret = l.key.Key
 	} else {
-		approve = func(authID string) error { return fd.approveAs(l.user, authID) }
+		approve = func(authID string) error {
+			if l.rejects {
+				return fd.send(
+					http.MethodPost,
+					"/api/v1/auth/reject",
+					map[string]any{"authId": authID},
+					nil,
+				)
+			}
+
+			return fd.approveAs(l.user, authID)
+		}
 	}
 
 	if l.key == nil {
@@ -888,7 +905,7 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	gone := l.key == nil && (!there || !u.OIDC() && u.Name != l.user.Name)
 
 	out := loginOutcome{refused: true}
-	if !gone {
+	if !gone && !l.rejects {
 		out = m.loginOutcome(machine, l.user, k, l.tags)
 	}
 
@@ -1224,6 +1241,163 @@ func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
 	return ""
 }
 
+// checkAnswer is what a says of a connection.
+func checkAnswer(a *tailcfg.SSHAction) string {
+	switch {
+	case a.Accept:
+		return "accept"
+	case a.HoldAndDelegate != "":
+		return "hold"
+	}
+
+	return "refuse"
+}
+
+// checkable draws a source and a destination whose check rule holds the one's
+// login to the other, writing the rule when the policy has none.
+func (fd *frontDoor) checkable(at string) (sshPair, policymodel.Node, bool) {
+	dst, ok := fd.sshDst()
+	if !ok {
+		return sshPair{}, dst, false
+	}
+
+	pairs := func() []sshPair {
+		var rules []*tailcfg.SSHRule
+		if p := fd.nodes[dst.ID].tc.Netmap().SSHPolicy; p != nil {
+			rules = p.Rules
+		}
+
+		covered, _ := fd.checkPairs(rules)
+
+		return covered
+	}
+
+	covered := pairs()
+	if len(covered) == 0 && fd.makeCheckPair(dst) {
+		fd.settle(at)
+
+		covered = pairs()
+	}
+
+	if len(covered) == 0 {
+		return sshPair{}, dst, false
+	}
+
+	return fd.checkedPair(covered), dst, true
+}
+
+// checkOp opens an SSH check, which a person then approves and its destination
+// asks after, in the race. It returns its source too, nil for no pair.
+func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
+	var none policymodel.Node
+
+	p, dst, ok := fd.checkable(at)
+	if !ok {
+		return nil, none
+	}
+
+	asked := fd.sshPoll(at, p.src.ID, dst.ID, p.login, "check before a race")
+	if asked.HoldAndDelegate == "" {
+		return nil, none
+	}
+
+	auth, err := authIDOfHoldURL(asked.HoldAndDelegate)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d's check of n%d: %v", at, p.src.ID, dst.ID, err)
+	}
+
+	var (
+		tc           = fd.nodes[dst.ID].tc
+		pair         = fdSSHPair{p.src.ID, dst.ID}
+		owner        = sshOwner(p.src)
+		srcKey       = fd.keys[p.src.ID].node
+		dstKey       = fd.keys[dst.ID].node
+		late         = fd.expired(p.src)
+		action       *tailcfg.SSHAction
+		answer, wait error
+	)
+
+	o := &op{name: "an approved ssh check", client: tc, run: func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
+
+		answer = fd.send(
+			http.MethodPost,
+			"/api/v1/auth/approve",
+			map[string]any{"authId": auth.Raw()},
+			nil,
+		)
+		action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
+	}}
+
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		o.node, o.machine = p.src.ID, p.src.Machine()
+
+		// The owner and the login it was asked for, and no key that lapsed
+		// since, let it in; else a person is asked again.
+		want := "refuse"
+		src, there := m.w.Topology.Node(p.src.ID)
+		g, _ := policymodel.RefOf(m.w).SSH(p.src.ID, dst.ID, p.login)
+		a, stands := m.approvals[pair]
+		stands = stands && g.Period > 0 && a.owner == sshOwner(src) && !m.expired(src)
+
+		itsOwn := there && m.holds(p.src.ID, srcKey) && sshOwner(src) == owner
+
+		switch {
+		case !there || !g.Check:
+		case stands, itsOwn && (late || !m.expired(src)):
+			want = "accept"
+		default:
+			want = "hold"
+		}
+
+		// A key works at the instant it expires, at which a bubble's clock may
+		// stand: then either answer is right, and what stands is in doubt.
+		atOnce := false
+
+		if there && m.expired(src) {
+			e := m.nodes[p.src.ID].life.Expiry
+			atOnce = e.Set && !e.At.To.Before(o.at.From)
+		}
+
+		if want == "accept" && !m.expired(src) || itsOwn && atOnce {
+			if m.approvals == nil {
+				m.approvals = map[fdSSHPair]fdApproval{}
+			}
+
+			m.approvals[pair] = fdApproval{
+				from: o.at.From, to: o.at.To, owner: owner, login: p.login,
+				unknown: atOnce,
+			}
+		}
+
+		// A destination that is another client's now, or nobody's, asks in vain.
+		asks := m.holds(dst.ID, dstKey)
+
+		return func(*frontDoor) string {
+			switch {
+			case answer != nil:
+				return fmt.Sprintf("%s: the approval answers %v", o.name, answer)
+			case !asks:
+				return ""
+			case wait != nil:
+				return fmt.Sprintf("%s fails: %v", o.name, wait)
+			}
+
+			got := checkAnswer(action)
+
+			same := itsOwn && atOnce && got == "accept" && want == "hold"
+			if got != want && !same {
+				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
+			}
+
+			return ""
+		}
+	}
+
+	return o, p.src
+}
+
 // userOp renames or deletes u: "delete" refuses a user who has nodes.
 func (fd *frontDoor) userOp(u policymodel.User) *op {
 	path := fmt.Sprintf("/api/v1/user/%d", u.ID)
@@ -1340,7 +1514,13 @@ func (fd *frontDoor) race(at string) {
 
 	var ops []*op
 
-	for range rapid.IntRange(2, orderLimit).Draw(fd.t, "ops at once") {
+	if uniform(fd.t, 6, "an ssh check waits") == 0 {
+		if o, src := fd.checkOp(at); o != nil {
+			ops, focus = append(ops, o), src
+		}
+	}
+
+	for range rapid.IntRange(2, orderLimit-len(ops)).Draw(fd.t, "ops at once") {
 		n := focus
 
 		// Most are on the device of the race: apart they seldom meet.
