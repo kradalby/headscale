@@ -366,11 +366,16 @@ var expiredAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 // setExpired expires id as an admin's expire does, which turns key expiry
 // on where a tagged node has it off, or clears its expiry.
 func setExpired(s *state.State, id types.NodeID, expired bool) error {
+	return setExpiry(s, id, expiryOf(expired))
+}
+
+// expiryOf is the expiry an expired node has, none otherwise.
+func expiryOf(expired bool) *time.Time {
 	if expired {
-		return setExpiry(s, id, &expiredAt)
+		return &expiredAt
 	}
 
-	return setExpiry(s, id, nil)
+	return nil
 }
 
 // setExpiry sets id's key to expire at at as an admin's expire does, or
@@ -557,6 +562,7 @@ func (p *pbtWorld) sessionAt(n *types.Node, sw sessionWrite) string {
 				p.t.Fatalf("n%d's expiry: %v", id, err)
 			}
 		})
+		p.expiryWritten(id, expiryOf(expired))
 
 		p.w = p.w.Apply(policymodel.SetExpired{ID: id, Expired: expired})
 
@@ -742,6 +748,10 @@ func (p *pbtWorld) mapRequest(
 		Hostinfo:  hi,
 	}
 	edit(hi, &req)
+
+	if l := p.life[n.ID]; l != nil {
+		edit(l.Host, &tailcfg.MapRequest{})
+	}
 
 	p.call(func() {
 		err := p.s.UpdateNodeFromMapRequest(n.ID, req)

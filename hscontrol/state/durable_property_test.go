@@ -102,6 +102,9 @@ func (l *dbLevel) Model() policymodel.World                 { return l.w }
 func (l *dbLevel) State() *state.State                      { return l.s }
 func (l *dbLevel) Joined(id types.NodeID) statemodel.Joined { return l.reg[id] }
 
+// Life: the level writes its start behind the server, so a node has none.
+func (l *dbLevel) Life(types.NodeID) *statemodel.Life { return nil }
+
 func (l *dbLevel) Elections() *policymodel.Elections { return policymodel.NewElections() }
 
 // Ended: the level opens no session.

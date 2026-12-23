@@ -91,6 +91,7 @@ type pbtWorld struct {
 	regkeys map[types.NodeID]regKeys
 	derp    map[types.NodeID]tailcfg.DERPRegionID
 	named   map[types.NodeID]string
+	life    map[types.NodeID]*statemodel.Life
 	alloc   [2]netip.Addr
 	reports int
 	// kind is the edit being written; cur counts the node write in
@@ -177,6 +178,7 @@ func newPBTWorld(
 		regkeys:   map[types.NodeID]regKeys{},
 		derp:      map[types.NodeID]tailcfg.DERPRegionID{},
 		named:     map[types.NodeID]string{},
+		life:      map[types.NodeID]*statemodel.Life{},
 		alloc: [2]netip.Addr{
 			cfg.Prefixes.V4.Masked().Addr(),
 			cfg.Prefixes.V6.Masked().Addr(),
@@ -261,6 +263,7 @@ func (p *pbtWorld) write(w policymodel.World) {
 				}
 			})
 
+			p.userGone(u.ID)
 			p.forgetKeys(u.ID)
 		}
 	}

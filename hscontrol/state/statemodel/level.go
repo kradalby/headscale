@@ -29,6 +29,9 @@ type Level interface {
 	State() *state.State
 	// Joined is how node id last registered, as the level registered it.
 	Joined(id types.NodeID) Joined
+	// Life is what else the level knows of node id, nil where it keeps
+	// none.
+	Life(id types.NodeID) *Life
 	// Elections is the election history the level was driven through.
 	Elections() *policymodel.Elections
 	// Ended is when id's last session ended, as the level ended it: ok

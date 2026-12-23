@@ -6,10 +6,7 @@ package statemodel
 
 import (
 	"fmt"
-	"net/netip"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +14,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/tailcfg"
-	"tailscale.com/tailcfg/nodecap"
 )
 
 // Joined is how a node registered, as a level registered it: what a
@@ -63,10 +59,12 @@ func Stored(l Level) string {
 		nv, _ := snap.GetNode(tn.ID)
 
 		if d := storedDiff(
+			l,
 			nv.AsStruct(),
 			tn,
 			w.Topology.Nodes[i],
 			l.Joined(tn.ID),
+			l.Life(tn.ID),
 		); d != "" {
 			return fmt.Sprintf("stored: n%d: %s", tn.ID, d)
 		}
@@ -79,6 +77,19 @@ func Stored(l Level) string {
 
 	if h, m := usersOf(stored), usersOf(users); h != m {
 		return fmt.Sprintf("stored: the State holds users\n%s\nthe model\n%s", h, m)
+	}
+
+	for i := range users {
+		k := slices.IndexFunc(
+			stored,
+			func(u types.User) bool { return u.ID == users[i].ID },
+		)
+		if d := userFields.Diff(
+			&stored[k],
+			userWant{built: &users[i], now: time.Now()},
+		); d != "" {
+			return fmt.Sprintf("stored: u%d: %s", users[i].ID, d)
+		}
 	}
 
 	rows, err := s.DB().ListNodes()
@@ -160,9 +171,16 @@ func usersOf(users []types.User) string {
 }
 
 // NodeDiff is how got, as production holds it, differs from model node n
-// of w, and from how it joined, or "".
-func NodeDiff(got *types.Node, w policymodel.World, n policymodel.Node, j Joined) string {
-	return storedDiff(got, w.Topology.BuildNode(n), n, j)
+// of w, from how it joined, and from its life, nil where the caller has
+// none, or "".
+func NodeDiff(
+	got *types.Node,
+	w policymodel.World,
+	n policymodel.Node,
+	j Joined,
+	life *Life,
+) string {
+	return storedDiff(nil, got, w.Topology.BuildNode(n), n, j, life)
 }
 
 // Served holds the wire entries a client holds — its own first, then its
@@ -194,11 +212,8 @@ func Served(
 			continue
 		}
 
-		if d := servedDiff(cfg, snap.DNS(), e, nv, i == 0); d != "" {
-			return fmt.Sprintf("served: n%d: %s", id, d)
-		}
-
-		if d := lastSeenDiff(l, e, i == 0); d != "" {
+		w := entryWant{l: l, cfg: cfg, dns: snap.DNS(), nv: nv, self: i == 0}
+		if d := entryFields.Diff(e.AsStruct(), w); d != "" {
 			return fmt.Sprintf("served: n%d: %s", id, d)
 		}
 	}
@@ -212,7 +227,27 @@ func Served(
 // sent since and however its key expired. Before any session ended, and
 // while one is open, the contract names no time.
 func lastSeenDiff(l Level, e tailcfg.NodeView, self bool) string {
-	ended, ok := l.Ended(types.NodeID(e.ID())) //nolint:gosec // small
+	id := types.NodeID(e.ID()) //nolint:gosec // small
+	ended, ok := l.Ended(id)
+
+	// Offline with no session before, it was last seen at its registration
+	// or a contact since (v0 Node.lastSeen).
+	if life := l.Life(
+		id,
+	); !self && !ok && life.says("Created") &&
+		!e.Online().GetOr(false) {
+		seen, has := e.LastSeen().GetOk()
+		if !has || seen.Before(life.Created.From) || seen.After(time.Now()) {
+			return fmt.Sprintf(
+				"last seen %v (%t), and it joined between %s and %s",
+				seen,
+				has,
+				life.Created.From,
+				life.Created.To,
+			)
+		}
+	}
+
 	if self || !ok {
 		return ""
 	}
@@ -232,431 +267,48 @@ func lastSeenDiff(l Level, e tailcfg.NodeView, self bool) string {
 	return ""
 }
 
-// servedDiff is how e, the entry a client holds of node nv, differs from
-// what the State stores and cfg fixed, on the fields no model judge
-// reads. self says whether it is the client's own entry, which carries
-// the baseline capabilities; a peer's entry carries no endpoints and no
-// home DERP once expired.
-func servedDiff(
-	cfg *types.Config,
-	dns types.DNSView,
-	e tailcfg.NodeView,
-	nv types.NodeView,
-	self bool,
-) string {
-	if e.StableID() != nv.ID().StableID() {
-		return fmt.Sprintf("stable ID %q, its ID's %q", e.StableID(), nv.ID().StableID())
-	}
-
-	fqdn, err := nv.GetFQDN(dns.BaseDomain())
-	if err != nil {
-		return fmt.Sprintf("no name: %v", err)
-	}
-
-	if e.Name() != fqdn {
-		return fmt.Sprintf("name %q, the FQDN of its given name %q", e.Name(), fqdn)
-	}
-
-	if !e.Created().Equal(nv.CreatedAt().UTC()) {
-		return fmt.Sprintf("created %s, the store %s", e.Created(), nv.CreatedAt().UTC())
-	}
-
-	// An own entry never carries a LastSeen; a peer's is never the zero
-	// time.
-	if seen := e.LastSeen(); !self && seen.Valid() && seen.Get().IsZero() {
-		return "last seen the zero time"
-	}
-
-	endpoints, derp := nv.Endpoints().AsSlice(), tailcfg.DERPRegionID(0)
-
-	if nv.Hostinfo().Valid() && nv.Hostinfo().NetInfo().Valid() {
-		derp = nv.Hostinfo().NetInfo().PreferredDERP()
-	}
-
-	if !self && nv.ExpiryApplied() {
-		endpoints, derp = nil, 0
-	}
-
-	if !slices.Equal(e.Endpoints().AsSlice(), endpoints) {
-		return fmt.Sprintf(
-			"endpoints %v, the store %v",
-			e.Endpoints().AsSlice(),
-			endpoints,
-		)
-	}
-
-	if e.HomeDERP() != derp {
-		return fmt.Sprintf("home DERP %d, the store %d", e.HomeDERP(), derp)
-	}
-
-	if !self {
-		// A peer's entry carries the version the peer itself speaks,
-		// whatever its viewer does, and only what clients read of it: its
-		// source stamps and, for an approved exit node, the exit-node
-		// suggestion — none with values, which ride the filter the viewer
-		// holds.
-		if e.Cap() != nv.CapVer() {
-			return fmt.Sprintf(
-				"capability version %d, the store %d",
-				e.Cap(),
-				nv.CapVer(),
-			)
-		}
-
-		for c, vs := range e.CapMap().All() {
-			if vs.Len() > 0 {
-				return fmt.Sprintf(
-					"capability %s with %d values, a peer's entry carries none",
-					c,
-					vs.Len(),
-				)
-			}
-
-			if c != nodecap.SuggestExitNode &&
-				!strings.Contains(
-					string(c),
-					strings.TrimPrefix(policymodel.StampPrefix, "https://"),
-				) {
-				return fmt.Sprintf(
-					"capability %s, which a peer's entry does not carry",
-					c,
-				)
-			}
-		}
-
-		return peerHostinfoDiff(e.Hostinfo(), nv.Hostinfo())
-	}
-
-	// The baseline capabilities an own entry carries whatever the policy
-	// grants, headscale having no user roles.
-	caps := e.CapMap()
-
-	for _, c := range []nodecap.Cap{nodecap.SSH, nodecap.SSHEnvironmentVariables} {
-		if !caps.Contains(c) {
-			return fmt.Sprintf("no %s capability", c)
-		}
-	}
-
-	if got := caps.Contains(nodecap.FileSharing); got != cfg.Taildrop.Enabled {
-		return fmt.Sprintf("file sharing %t, the config %t", got, cfg.Taildrop.Enabled)
-	}
-
-	_, certDomain := nv.CertDomain(dns)
-
-	if got := caps.Contains(nodecap.HTTPS); got != certDomain {
-		return fmt.Sprintf("HTTPS %t, its certificate domain %t", got, certDomain)
-	}
-
-	wantUpdate := tailcfg.RawMessage(strconv.FormatBool(cfg.AutoUpdate.Enabled))
-	if got, ok := caps.GetOk(
-		nodecap.DefaultAutoUpdate,
-	); !ok || got.Len() != 1 ||
-		got.At(0) != wantUpdate {
-		return fmt.Sprintf(
-			"default auto-update %v, the config %t",
-			got,
-			cfg.AutoUpdate.Enabled,
-		)
-	}
-
-	return ""
-}
-
-// peerHostinfoDiff is how the hostinfo e carries of its node differs
-// from what the node reported and a peer may see of it: the PeerAPI DNS
-// service is its client's own, so a peer's entry leaves it out.
-func peerHostinfoDiff(e, hi tailcfg.HostinfoView) string {
-	if !hi.Valid() || !e.Valid() {
-		return ""
-	}
-
-	if e.Hostname() != hi.Hostname() || e.OS() != hi.OS() {
-		return fmt.Sprintf(
-			"hostname %q OS %q, the node reported %q and %q",
-			e.Hostname(),
-			e.OS(),
-			hi.Hostname(),
-			hi.OS(),
-		)
-	}
-
-	services := slices.DeleteFunc(
-		hi.Services().AsSlice(),
-		func(s tailcfg.Service) bool { return s.Proto == tailcfg.PeerAPIDNS },
-	)
-	if !slices.EqualFunc(
-		e.Services().AsSlice(),
-		services,
-		func(a, b tailcfg.Service) bool { return reflect.DeepEqual(a, b) },
-	) {
-		return fmt.Sprintf(
-			"services %s, the node reported %s",
-			policymodel.JSON(e.Services().AsSlice()),
-			policymodel.JSON(services),
-		)
-	}
-
-	if !slices.Equal(e.SSH_HostKeys().AsSlice(), hi.SSH_HostKeys().AsSlice()) {
-		return fmt.Sprintf(
-			"SSH host keys %v, the node reported %v",
-			e.SSH_HostKeys().AsSlice(),
-			hi.SSH_HostKeys().AsSlice(),
-		)
-	}
-
-	return ""
-}
-
 // storedDiff is how got, as production holds it, differs from tn, model
-// node n built, and from how it joined.
-func storedDiff(got, tn *types.Node, n policymodel.Node, j Joined) string {
-	var out []string
+// node n built, from how it joined, and from its life, nil for none.
+func storedDiff(
+	l Level,
+	got, tn *types.Node,
+	n policymodel.Node,
+	j Joined,
+	life *Life,
+) string {
+	w := nodeWant{n: n, built: tn, j: j, life: life, now: time.Now()}
 
-	differ := func(what string, have, want any) {
-		out = append(out, fmt.Sprintf("%s %v, the model %v", what, have, want))
-	}
-
-	addr := func(a *netip.Addr) netip.Addr {
-		if a == nil {
-			return netip.Addr{}
+	if l != nil {
+		if e, ok := l.Ended(n.ID); ok {
+			w.ended = &e
 		}
-
-		return *a
 	}
 
-	if addr(got.IPv4) != n.V4 || addr(got.IPv6) != n.V6 {
-		differ(
-			"addresses",
-			[]netip.Addr{addr(got.IPv4), addr(got.IPv6)},
-			[]netip.Addr{n.V4, n.V6},
-		)
-	}
-
-	if tags := slices.Sorted(slices.Values(got.Tags)); !slices.Equal(tags, tn.Tags) {
-		differ("tags", tags, tn.Tags)
-	}
-
-	user := func(u *uint) uint {
-		if u == nil {
-			return 0
-		}
-
-		return *u
-	}
-
-	if user(got.UserID) != n.User {
-		differ("user", user(got.UserID), n.User)
-	}
-
-	sorted := func(ps []netip.Prefix) []netip.Prefix {
-		return slices.SortedFunc(slices.Values(ps), netip.Prefix.Compare)
-	}
-
-	if a, b := sorted(
-		got.AnnouncedRoutes(),
-	), sorted(
-		tn.Hostinfo.RoutableIPs,
-	); !slices.Equal(
-		a,
-		b,
-	) {
-		differ("announced", a, b)
-	}
-
-	if a, b := sorted(
-		got.ApprovedRoutes,
-	), sorted(
-		tn.ApprovedRoutes,
-	); !slices.Equal(
-		a,
-		b,
-	) {
-		differ("approved", a, b)
-	}
-
-	if a, b := sorted(
-		got.AutoApprovedRoutes,
-	), sorted(
-		tn.AutoApprovedRoutes,
-	); !slices.Equal(
-		a,
-		b,
-	) {
-		differ("auto-approved", a, b)
-	}
-
-	client := func(hi *tailcfg.Hostinfo) string {
-		if hi == nil {
-			return "none"
-		}
-
-		return fmt.Sprintf(
-			"go=%q ipn=%q app=%q connector=%v",
-			hi.GoVersion,
-			hi.IPNVersion,
-			hi.App,
-			hi.AppConnector,
-		)
-	}
-
-	if a, b := client(got.Hostinfo), client(tn.Hostinfo); a != b {
-		differ("client", a, b)
-	}
-
-	if got.ExpiryApplied != n.Expired {
-		differ("expired", got.ExpiryApplied, n.Expired)
-	}
-
-	if got.Approved == n.Pending {
-		differ("device approved", got.Approved, !n.Pending)
-	}
-
-	if online := !n.Offline && !n.Expired; got.Online() != online {
-		differ("online", got.Online(), online)
-	}
-
-	if got.RegisterMethod != j.Method || got.Ephemeral != j.Ephemeral {
-		differ(
-			"registration",
-			fmt.Sprintf("%s ephemeral=%t", got.RegisterMethod, got.Ephemeral),
-			fmt.Sprintf("%s ephemeral=%t (as it joined)", j.Method, j.Ephemeral),
-		)
-	}
-
-	return strings.Join(out, "; ")
+	return nodeFields.Diff(got, w)
 }
 
-// rowDiff is how row, as the database holds it, differs from n in memory
-// on the columns a write persists; when it was last seen rides along with
-// the next write that persists anything.
-func rowDiff(row, n *types.Node) string {
-	var out []string
+// rowDiff is how row, as the database holds it, differs from n in memory.
+func rowDiff(row, n *types.Node) string { return rowFields.Diff(row, n) }
 
-	differ := func(what string, have, want any) {
-		out = append(out, fmt.Sprintf("%s %v, in memory %v", what, have, want))
+// StoredBlind are the fields of node id and of its user, as the State holds
+// them, that could change with [Stored] silent.
+func StoredBlind(l Level, id types.NodeID) []string {
+	w := l.Model()
+	nv, _ := l.State().Snapshot().GetNode(id)
+	n, _ := w.Topology.Node(id)
+	want := nodeWant{
+		n:     n,
+		built: w.Topology.BuildNode(n),
+		j:     l.Joined(id),
+		life:  l.Life(id),
+		now:   time.Now(),
 	}
 
-	str := func(a *netip.Addr) string {
-		if a == nil {
-			return "none"
-		}
-
-		return a.String()
+	if e, ok := l.Ended(id); ok {
+		want.ended = &e
 	}
 
-	at := func(t *time.Time) string {
-		if t == nil {
-			return "never"
-		}
-
-		return t.UTC().Format(time.RFC3339Nano)
-	}
-
-	user := func(u *uint) string {
-		if u == nil {
-			return "none"
-		}
-
-		return strconv.FormatUint(uint64(*u), 10)
-	}
-
-	cols := []struct {
-		name       string
-		have, want string
-	}{
-		{
-			"machine key",
-			row.MachineKey.String(),
-			n.MachineKey.String(),
-		},
-		{
-			"node key",
-			row.NodeKey.String(),
-			n.NodeKey.String(),
-		},
-		{
-			"disco key",
-			row.DiscoKey.String(),
-			n.DiscoKey.String(),
-		},
-		{
-			"endpoints",
-			fmt.Sprint(row.Endpoints),
-			fmt.Sprint(n.Endpoints),
-		},
-		{
-			"addresses",
-			str(row.IPv4) + " " + str(row.IPv6),
-			str(n.IPv4) + " " + str(n.IPv6),
-		},
-		{
-			"hostname",
-			row.Hostname,
-			n.Hostname,
-		},
-		{
-			"given name",
-			row.GivenName,
-			n.GivenName,
-		},
-		{
-			"user",
-			user(row.UserID),
-			user(n.UserID),
-		},
-		{
-			"register method",
-			row.RegisterMethod,
-			n.RegisterMethod,
-		},
-		{
-			"tags",
-			fmt.Sprint([]string(row.Tags)),
-			fmt.Sprint([]string(n.Tags)),
-		},
-		{
-			"expiry",
-			at(row.Expiry),
-			at(n.Expiry),
-		},
-		{
-			"key expiry disabled",
-			strconv.FormatBool(row.KeyExpiryDisabled),
-			strconv.FormatBool(n.KeyExpiryDisabled),
-		},
-		{
-			"approved",
-			fmt.Sprint([]netip.Prefix(row.ApprovedRoutes)),
-			fmt.Sprint([]netip.Prefix(n.ApprovedRoutes)),
-		},
-		{
-			"auto-approved",
-			fmt.Sprint([]netip.Prefix(row.AutoApprovedRoutes)),
-			fmt.Sprint([]netip.Prefix(n.AutoApprovedRoutes)),
-		},
-		{
-			"ephemeral",
-			strconv.FormatBool(row.Ephemeral),
-			strconv.FormatBool(n.Ephemeral),
-		},
-		{
-			"device approved",
-			strconv.FormatBool(row.Approved),
-			strconv.FormatBool(n.Approved),
-		},
-	}
-
-	for _, c := range cols {
-		if c.have != c.want {
-			differ(c.name, c.have, c.want)
-		}
-	}
-
-	if !row.Hostinfo.Equal(n.Hostinfo) {
-		differ("hostinfo", policymodel.JSON(row.Hostinfo), policymodel.JSON(n.Hostinfo))
-	}
-
-	return strings.Join(out, "; ")
+	return nodeFields.Blind(nv.AsStruct(), want)
 }
 
 // ElectionNodes is what the documented election reads of each node snap

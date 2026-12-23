@@ -159,6 +159,21 @@ func (p *pbtWorld) store(reason string, id types.NodeID, set func(*types.Node)) 
 	p.call(func() { p.s.PutNodeInStoreForTest(*n) })
 
 	p.storing = false
+
+	// Putting a due node applies its key, which takes it offline: its row
+	// then stores what its peers are shown, as every write of an offline
+	// node has it.
+	if nv, ok := p.s.Snapshot().GetNode(id); ok && !nv.Online() {
+		if since := nv.AsStruct().OfflineSince; since != nil && !since.IsZero() {
+			err := p.s.DB().
+				DB.Model(&types.Node{ID: id}).
+				UpdateColumn("last_seen", *since).
+				Error
+			if err != nil {
+				p.t.Fatalf("n%d: store %s: %v", id, reason, err)
+			}
+		}
+	}
 }
 
 // steerID has the next registration take id: the counter the column
@@ -283,7 +298,8 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 	moved := n.V4 != v4 || n.V6 != v6
 	alone := !moved && len(admitted(tn)) == 0
 
-	oidc := false
+	oidc, from := false, time.Now()
+	in := statemodel.Login{}
 
 	if u := slices.IndexFunc(
 		users,
@@ -307,6 +323,7 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 	case n.Tagged() && len(users) > 0 && defined && id%2 == 0:
 		// An admin tags a node a user brought in.
 		ri.Method = util.RegisterMethodCLI
+		in.User = users[0].ID
 		got = p.login(id, tn.MachineKey, tn.NodeKey, tn.Hostname, users[0].ID, ri.Method)
 		p.produce(id, "tags", func() error {
 			_, err := p.s.SetNodeTags(id, tn.Tags)
@@ -334,6 +351,12 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 		}
 
 		ri.Key, ri.Tagged = pak.Key, n.Tagged()
+		in = statemodel.Login{
+			User:      ri.KeyUser,
+			Key:       pak.ID,
+			KeyTagged: ri.Tagged,
+			Tagged:    ri.Tagged,
+		}
 
 		hi := bare
 		if alone {
@@ -360,6 +383,7 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 			ri.Method = util.RegisterMethodOIDC
 		}
 
+		in.User = n.User
 		got = p.login(id, tn.MachineKey, tn.NodeKey, tn.Hostname, n.User, ri.Method)
 	}
 
@@ -368,6 +392,7 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 	}
 
 	p.reg[id] = ri
+	p.born(id, tn.MachineKey, from, in)
 	// The keys its entry must carry on the wire ([policymodel.WireKeys]),
 	// and the home DERP its client reported with its hostinfo.
 	p.regkeys[id] = regKeys{node: tn.NodeKey, disco: tn.DiscoKey}
@@ -425,6 +450,7 @@ func (p *pbtWorld) settleIn(nc newcomer, w policymodel.World) {
 		})
 	}
 
+	p.reported(id, tn.Hostinfo)
 	p.produce(id, "map request", func() error {
 		return p.s.UpdateNodeFromMapRequest(
 			id,
@@ -673,6 +699,8 @@ func (p *pbtWorld) expiry(n policymodel.Node, tn *types.Node) {
 		return
 	}
 
+	p.requireExpiry(nv)
+
 	held, has := nv.Expiry().GetOk()
 	if has == (tn.Expiry != nil) && (!has || held.Equal(*tn.Expiry)) &&
 		(!has || !nv.KeyExpiryDisabled()) {
@@ -680,6 +708,7 @@ func (p *pbtWorld) expiry(n policymodel.Node, tn *types.Node) {
 	}
 
 	p.produce(n.ID, "expiry", func() error { return setExpiry(p.s, n.ID, tn.Expiry) })
+	p.expiryWritten(n.ID, tn.Expiry)
 }
 
 // definesAll reports whether pol defines every one of tags: an admin
@@ -757,6 +786,9 @@ func (p *pbtWorld) untag(
 		p.loginWith(id, nv.MachineKey(), k, hi, n.User, method)
 		p.regkeys[id] = regKeys{node: k, disco: nv.DiscoKey()}
 		p.reg[id] = statemodel.Joined{Method: method}
+		p.life[id].LoggedIn(
+			statemodel.Login{User: n.User, WasTagged: true, WasExpired: nv.IsExpired()},
+		)
 
 		return
 	}
@@ -768,6 +800,7 @@ func (p *pbtWorld) untag(
 		c.Tags, c.UserID, c.User, c.Expiry = nil, tn.UserID, tn.User, nil
 		c.ApprovedRoutes, c.AutoApprovedRoutes = tn.ApprovedRoutes, tn.AutoApprovedRoutes
 	})
+	p.expiryWritten(id, nil)
 
 	ri.Key = ""
 	p.reg[id] = ri
@@ -807,6 +840,9 @@ func (p *pbtWorld) report(n policymodel.Node, tn *types.Node) {
 	want := tn.Hostinfo
 	hi.RoutableIPs = slices.Clone(want.RoutableIPs)
 	hi.GoVersion, hi.IPNVersion, hi.App, hi.AppConnector = want.GoVersion, want.IPNVersion, want.App, want.AppConnector
+
+	host := p.life[id].Host
+	host.GoVersion, host.IPNVersion, host.App, host.AppConnector = want.GoVersion, want.IPNVersion, want.App, want.AppConnector
 
 	p.reports++
 
@@ -917,6 +953,7 @@ func (p *pbtWorld) leave(n policymodel.Node) {
 	delete(p.reg, id)
 	delete(p.derp, id)
 	delete(p.named, id)
+	delete(p.life, id)
 }
 
 var errNotDeleted = errors.New("was not deleted")
@@ -932,6 +969,8 @@ func (p *pbtWorld) endpoint(id types.NodeID, eps []netip.AddrPort) {
 	if !ok {
 		return
 	}
+
+	p.life[id].Endpoints = eps
 
 	if len(eps) == 0 {
 		p.store("clear", id, func(c *types.Node) { c.Endpoints = nil })

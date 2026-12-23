@@ -36,6 +36,9 @@ type racer struct {
 	// serial is what running alone on w may leave, each with whether it
 	// is refused; ran are the racers that ran before it.
 	serial func(w policymodel.World, ran []*racer) []served
+	// life is what running on w after ran makes of the node's life; nil
+	// leaves it.
+	life func(w policymodel.World, ran []*racer, l *statemodel.Life, during statemodel.Window)
 	// done records the client's side once the race ended with err.
 	done func(err error)
 }
@@ -86,6 +89,7 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 	out := []*racer{
 		{
 			name: "an admin's expiry",
+			life: expiring,
 			run:  func() error { return fd.api(http.MethodPost, path+"/expire", map[string]any{}, nil) },
 			serial: func(w policymodel.World, _ []*racer) []served {
 				if _, ok := present(w); !ok {
@@ -128,6 +132,7 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 			return nd.tc.LogoutAndDisconnect(ctx)
 		},
 		serial: logout(false),
+		life:   loggingOut(id, false),
 		done: func(err error) {
 			if err == nil {
 				nd.loggedOut = true
@@ -154,16 +159,37 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 			return stale.TryLogout(ctx)
 		},
 		serial: logout(true),
+		life:   loggingOut(id, true),
 	})
 
 	if nd.Key != "" && nd.reusable && fd.keySpeaksFor(n) {
 		edits := fd.keyLoginEdits(n)
 		tagGone := fd.keyTagGone(nd)
+		login := fd.keyLoginOf(
+			n,
+			slices.ContainsFunc(
+				edits,
+				func(e policymodel.Edit) bool { _, ok := e.(policymodel.Retag); return ok },
+			),
+		)
 
 		out = append(out, &racer{
 			name:   "a login with its key",
 			client: nd.tc,
 			keyed:  true,
+			life: func(w policymodel.World, _ []*racer, l *statemodel.Life, _ statemodel.Window) {
+				if m, ok := w.Topology.Node(id); ok {
+					in := login
+					in.WasExpired = m.Expired
+					was := l.Expiry
+					l.LoggedIn(in)
+
+					if m.Expired && in.WasTagged && in.Tagged {
+						l.Expiry = was
+						l.Expiry.OrNone = true
+					}
+				}
+			},
 			run: func() error {
 				ctx, cancel := context.WithTimeout(ctx, fdHang)
 				defer cancel()
@@ -288,6 +314,10 @@ func (fd *frontDoor) race(at string) {
 					w:       second.w,
 					mid:     first.w,
 					refused: refused,
+					id:      n.ID,
+					ran:     []*racer{rs[o[0]], rs[o[1]]},
+					worlds:  []policymodel.World{base, first.w},
+					skipped: []bool{first.refused, second.refused},
 				})
 			}
 		}
@@ -329,7 +359,13 @@ func (fd *frontDoor) race(at string) {
 		})
 	}
 
+	before := fd.nodes[n.ID].life
+	during := statemodel.Window{From: time.Now()}
+	fd.racing = true
 	fd.concurrently(at+": "+shape, nil, ops...)
+
+	during.To = time.Now()
+
 	fd.quiet(at)
 
 	for i, r := range rs {
@@ -348,6 +384,10 @@ func (fd *frontDoor) race(at string) {
 		}
 	}
 
+	// A refused login's client came back once the server was quiet: its
+	// session is open when its poll is at rest.
+	fd.quiet(at)
+
 	// A client's logout ends its session, its login with a key starts
 	// one; a refused login's client came back (done).
 	online := !n.Offline
@@ -355,6 +395,14 @@ func (fd *frontDoor) race(at string) {
 	for i, r := range rs {
 		if r.client != nil && errs[i] == nil {
 			online = r.keyed
+		}
+	}
+
+	fd.racing = false
+
+	if held {
+		for i := range orders {
+			orders[i].life = fd.raced(before, orders[i], during)
 		}
 	}
 
@@ -410,6 +458,13 @@ type fdOrder struct {
 	name    string
 	w, mid  policymodel.World
 	refused [2]bool
+	// id is the node raced on; ran the racers in order, each with the
+	// world it ran in and whether it was refused; life what that leaves.
+	id      types.NodeID
+	ran     []*racer
+	worlds  []policymodel.World
+	skipped []bool
+	life    statemodel.Life
 }
 
 // order takes as the model the order whose answers the writes got and
@@ -468,13 +523,20 @@ func (fd *frontDoor) order(
 		w := o.w.Apply(policymodel.SetOnline{ID: id, Online: online})
 		n, _ := w.Topology.Node(id)
 
-		if d := statemodel.NodeDiff(nv.AsStruct(), w, n, fd.nodes[id].Joined); d != "" {
+		if d := statemodel.NodeDiff(
+			nv.AsStruct(),
+			w,
+			n,
+			fd.nodes[id].Joined,
+			fd.lifeOf(n, o.life),
+		); d != "" {
 			diffs = append(diffs, o.name+": "+d)
 
 			continue
 		}
 
 		fd.setWorld(w)
+		fd.nodes[id].life = o.life
 
 		return o.name
 	}

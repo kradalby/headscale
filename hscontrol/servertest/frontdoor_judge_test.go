@@ -463,6 +463,8 @@ func freshNetmap(
 		fd.t.Fatalf("n%d: the client refuses a fresh first map: %v", id, err)
 	}
 
+	fd.judgeFirstMap(id, wire, nm)
+
 	return nm
 }
 
@@ -566,6 +568,12 @@ func (fd *frontDoor) Elections() *policymodel.Elections { return fd.elections }
 func (fd *frontDoor) Ended(id types.NodeID) (statemodel.Window, bool) {
 	w, ok := fd.ended[id]
 	n, has := fd.w.Topology.Node(id)
+
+	// Inside a step a session since may have ended too, which the ledger
+	// takes in once the step settled.
+	if !fd.settling {
+		w.To = time.Now()
+	}
 
 	return w, ok && has && n.Offline
 }
