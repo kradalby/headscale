@@ -1442,6 +1442,12 @@ func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 	s.world.DeleteNode(id)
 
 	if outcome == deleteAlreadyGone {
+		log.Debug().
+			Caller().
+			Str(zf.Component, "ephemeral-gc").
+			EmbedObject(node).
+			Msg("node already deleted")
+
 		return false, nil
 	}
 
@@ -1457,11 +1463,31 @@ func (s *State) ephemeralDeleteCandidate(id types.NodeID) (types.NodeView, error
 	defer s.rows.lock(id)()
 
 	node, ok := s.GetNodeByID(id)
-	if !ok || !node.IsEphemeral() || node.ActiveSessions() > 0 {
+	if ephemeralSkip(id, node, ok) {
 		return types.NodeView{}, nil
 	}
 
 	return node, nil
+}
+
+// ephemeralSkip reports whether the collector must leave node alone, and logs
+// why: a delete that raced the timer, a reconnect the timer was armed before,
+// or a claim that made the node permanent.
+func ephemeralSkip(id types.NodeID, node types.NodeView, ok bool) bool {
+	glog := log.With().Caller().Str(zf.Component, "ephemeral-gc").Logger()
+
+	switch {
+	case !ok:
+		glog.Debug().Uint64(zf.NodeID, id.Uint64()).Msg("node already deleted, skipping")
+	case node.ActiveSessions() > 0:
+		glog.Debug().EmbedObject(node).Msg("node has a live session, skipping")
+	case !node.IsEphemeral():
+		glog.Debug().EmbedObject(node).Msg("node is no longer ephemeral, skipping")
+	default:
+		return false
+	}
+
+	return true
 }
 
 // deleteEphemeralRow re-checks the lifetime under the row lock — the node may
@@ -1476,7 +1502,7 @@ func (s *State) deleteEphemeralRow(
 	defer s.rows.lock(candidate.ID())()
 
 	node, ok := s.GetNodeByID(candidate.ID())
-	if !ok || !node.IsEphemeral() || node.ActiveSessions() > 0 {
+	if ephemeralSkip(candidate.ID(), node, ok) {
 		return deleteRefused, types.NodeView{}, nil
 	}
 
