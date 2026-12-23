@@ -548,10 +548,8 @@ func (fd *frontDoor) order(
 	for _, o := range orders {
 		// The quiet after the race ran the sweep on the model before it;
 		// the order, drawn from that world, runs it too.
-		if fd.sched != nil {
-			o.w.Now = fd.w.Now
-			o.w = o.w.Apply(policymodel.Sweep{})
-		}
+		o.w.Now = fd.w.Now
+		o.w = o.w.Apply(policymodel.Sweep{})
 
 		o.w = fd.keepCollected(o.w, id)
 

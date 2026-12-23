@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"tailscale.com/net/memnet"
 )
 
 // MockIDP is the smallest identity provider headscale's OIDC flow can
@@ -41,6 +43,9 @@ type MockIDP struct {
 	// code they were issued with, so the ID token can carry them back.
 	nonces map[string]string
 	server *http.Server
+	// net is the network it listens on, in memory: real TCP waits on the
+	// kernel, which no synctest bubble idles through.
+	net *memnet.Network
 }
 
 // mockIDPKey is the one signing key every mock provider uses: the front
@@ -61,6 +66,7 @@ func NewMockIDP() *MockIDP {
 		key:    mockIDPKey(),
 		claims: map[string]any{"sub": "mock-user"},
 		nonces: map[string]string{},
+		net:    &memnet.Network{},
 	}
 
 	mux := http.NewServeMux()
@@ -70,7 +76,7 @@ func NewMockIDP() *MockIDP {
 	mux.HandleFunc("/jwks.json", idp.jwks)
 	mux.HandleFunc("/userinfo", idp.userInfo)
 
-	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ln, err := idp.net.Listen("tcp", "192.0.2.80:80")
 	if err != nil {
 		panic(fmt.Sprintf("servertest: listening for the identity provider: %v", err))
 	}
@@ -81,6 +87,19 @@ func NewMockIDP() *MockIDP {
 	go func() { _ = idp.server.Serve(ln) }()
 
 	return idp
+}
+
+// client reaches the provider. A connection kept open would outlive a bubble.
+func (idp *MockIDP) client() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{DialContext: idp.net.Dial, DisableKeepAlives: true},
+		Timeout:   10 * time.Second,
+	}
+}
+
+// context has every OIDC and OAuth request made under it reach the provider.
+func (idp *MockIDP) context(ctx context.Context) context.Context {
+	return oidc.ClientContext(ctx, idp.client())
 }
 
 // Close stops the provider.

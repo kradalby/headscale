@@ -383,8 +383,7 @@ type frontDoor struct {
 	// stacks is reused by every quiet wait.
 	stacks []byte
 
-	// sched orders the case's concurrent steps; nil outside a bubble,
-	// where steps run in order.
+	// sched orders the case's concurrent steps.
 	sched *policymodel.Schedule
 	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
 	lastSweep time.Time
@@ -425,16 +424,9 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 	defer run.cells.end(t)
 
 	rapid.Check(t, func(rt *rapid.T) {
-		// The identity provider serves real TCP, whose I/O no bubble
-		// idles through; every other case runs on the bubble's clock,
-		// under the scheduler.
-		if rapid.Bool().Draw(rt, "oidc") {
-			playFrontDoor(t, rt, run, true)
+		oidc := rapid.Bool().Draw(rt, "oidc")
 
-			return
-		}
-
-		policymodel.ClockCase(t, func() { playFrontDoor(t, rt, run, false) })
+		policymodel.ClockCase(t, func() { playFrontDoor(t, rt, run, oidc) })
 	})
 
 	t.Log(run.tally)
@@ -624,7 +616,7 @@ func newFrontDoor(
 		// cases in a bubble, whose clock waits it out for free, is what
 		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
 		// where no timer can fire inside a case.
-		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0 && !oidc,
+		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0,
 		at:        "the start",
 		gone:      map[types.NodeID]time.Time{},
 		idle:      map[types.NodeID]time.Time{},
@@ -778,13 +770,28 @@ func uniform(t *rapid.T, n int, label string) int {
 // serverOptions builds the server a case runs: the options drawn, and
 // either the mock IdP or the schedule every database statement yields to.
 func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []ServerOption {
-	// Outside the bubble the batch delay is waited out on the wall clock.
-	delay := opts.BatchDelay
-	if oidc {
-		delay = 20 * time.Millisecond
-	}
+	fd.sched = policymodel.NewSchedule(fd.t)
+	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
-	srvOpts := []ServerOption{WithEphemeralTimeout(time.Hour), WithBatchDelay(delay)}
+	srvOpts := []ServerOption{
+		WithEphemeralTimeout(time.Hour),
+		WithBatchDelay(opts.BatchDelay),
+		ForSynctest(),
+		// Every database statement is a point of the schedule, as every
+		// read of the world is.
+		OnBoot(func(tb testing.TB, s *state.State) {
+			tb.Helper()
+
+			err := statemodel.Points(s, func(point string) error {
+				util.Yield("db: " + point)
+
+				return nil
+			})
+			if err != nil {
+				tb.Fatalf("points: %v", err)
+			}
+		}),
+	}
 
 	fd.idp, fd.oidcUsers = nil, map[string]uint{}
 
@@ -798,28 +805,6 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		srvOpts = append(srvOpts, WithOIDC(fd.idp, func(c *types.OIDCConfig) {
 			c.RequireVerifiedEmail, c.UseExpiryFromToken = fd.verifiedOnly, fd.tokenExpiry
 		}))
-	} else {
-		fd.sched = policymodel.NewSchedule(fd.t)
-		fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
-
-		// Every database statement is a point of the schedule, as every
-		// read of the world is.
-		srvOpts = append(
-			srvOpts,
-			ForSynctest(),
-			OnBoot(func(tb testing.TB, s *state.State) {
-				tb.Helper()
-
-				err := statemodel.Points(s, func(point string) error {
-					util.Yield("db: " + point)
-
-					return nil
-				})
-				if err != nil {
-					tb.Fatalf("points: %v", err)
-				}
-			}),
-		)
 	}
 
 	if fd.clock {
@@ -1229,7 +1214,7 @@ func (fd *frontDoor) setOnline(at string, kind string, e policymodel.SetOnline) 
 
 		// An expired node has no reconnect grace: offline before the
 		// bubble's clock moves.
-		if fd.expired(n) && fd.sched != nil {
+		if fd.expired(n) {
 			synctest.Wait()
 
 			if nv, ok := fd.srv.State().GetNodeByID(e.ID); ok && nv.IsOnline().Get() {
@@ -1281,13 +1266,9 @@ func (fd *frontDoor) setWorld(w policymodel.World) {
 // model moves the model's clock to the bubble's, which a write applies a
 // due key by, and takes from it what the collector deleted meanwhile:
 // every move of the clock passes here before the model is read or
-// written. Outside a bubble the model has no clock.
+// written.
 func (fd *frontDoor) model() {
 	fd.sshWatch()
-
-	if fd.sched == nil {
-		return
-	}
 
 	now := time.Now()
 	moved := now.After(fd.w.Now)
@@ -1300,14 +1281,9 @@ func (fd *frontDoor) model() {
 
 // expired reports whether n's key is past its deadline, applied or not:
 // the next write to the node applies it, as the sweep does (DECISIONS.md,
-// "Maps follow the expiry sweep"). Outside a bubble the model has no clock.
+// "Maps follow the expiry sweep").
 func (fd *frontDoor) expired(n policymodel.Node) bool {
-	now := fd.w.Now
-	if fd.sched != nil {
-		now = time.Now()
-	}
-
-	return n.Expired || n.Due(now)
+	return n.Expired || n.Due(time.Now())
 }
 
 // made counts an edit of kind by the path it took.
@@ -2686,10 +2662,9 @@ func (fd *frontDoor) login(
 // first poll, as a daemon stopped right after `tailscale up`: no session
 // cancels a deletion timer its node's last disconnect or registration
 // armed. An online node goes offline by it only where the case waits out
-// the reconnect grace, as [frontDoor.setOnline] has it; only in a bubble,
-// whose quiet waits out the session's end.
+// the reconnect grace, as [frontDoor.setOnline] has it.
 func (fd *frontDoor) away(n policymodel.Node) bool {
-	if fd.sched == nil || !n.Offline && !fd.patient && !fd.expired(n) {
+	if !n.Offline && !fd.patient && !fd.expired(n) {
 		return false
 	}
 
@@ -2789,7 +2764,7 @@ func (fd *frontDoor) endStep(at string) {
 // new one; the end for good must re-arm it. On the bubble's clock, for a
 // live key with no deadline that could fall while the client is away.
 func (fd *frontDoor) flapBeforeEnd(at string, n policymodel.Node) {
-	if fd.sched == nil || n.Expired || !n.Deadline.IsZero() {
+	if n.Expired || !n.Deadline.IsZero() {
 		return
 	}
 
@@ -2863,7 +2838,7 @@ func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 	// since events of one instant run in no order a schedule replays.
 	var away time.Duration
 
-	if kind == stepFlap && fd.sched != nil {
+	if kind == stepFlap {
 		if k := rapid.IntRange(0, 2*int(fdGrace/time.Second)).Draw(fd.t, "away"); k > 0 {
 			away = time.Duration(k)*time.Second - time.Second/2
 		}
@@ -2871,13 +2846,12 @@ func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 
 	// The step runs under the case's schedule: the old stream's end and
 	// the new one's admission interleave as the draws say. A node back
-	// inside the reconnect grace never went offline. Outside a bubble the
-	// clock is the wall's, which judges nothing.
+	// inside the reconnect grace never went offline.
 	start := time.Now()
 
 	fd.concurrently(at+": "+stepNames[kind], func() {
 		nv, ok := fd.srv.State().GetNodeByID(n.ID)
-		if fd.sched != nil && ok && !nv.IsOnline().Get() && time.Since(start) < fdGrace {
+		if ok && !nv.IsOnline().Get() && time.Since(start) < fdGrace {
 			fd.t.Fatalf(
 				"%s: n%d went offline %v into a reconnect, inside the grace",
 				at,
@@ -3017,11 +2991,6 @@ func (fd *frontDoor) clockStep(at string) {
 // deletion inside the pass is judged by when it happened, not by when
 // the pass ended.
 func (fd *frontDoor) passStep() {
-	if fd.sched == nil {
-		fd.run.tally.steps[stepNames[stepPass]+" (no bubble)"]++
-
-		return
-	}
 
 	fd.run.tally.steps[stepNames[stepPass]]++
 
@@ -3358,7 +3327,7 @@ func (fd *frontDoor) checkPeriod() int {
 		}
 	}
 
-	if fd.sched != nil && uniform(fd.t, 4, "short-period") != 0 {
+	if uniform(fd.t, 4, "short-period") != 0 {
 		return short[uniform(fd.t, len(short), "check-period")]
 	}
 
@@ -3791,10 +3760,6 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 
 			// The node's last stream ending waits out the reconnect
 			// grace: on the bubble's clock, or in a patient case.
-			if len(can) == 1 && fd.sched == nil && !fd.patient {
-				continue
-			}
-
 			fd.run.tally.steps[stepNames[stepSecond]+": a stream ended"]++
 
 			ending[i] = true
@@ -3909,21 +3874,9 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 }
 
 // concurrently runs ops under the case's schedule, idle observing each
-// moment it stops at; outside a bubble, in order, idle after each.
+// moment it stops at.
 func (fd *frontDoor) concurrently(label string, idle func(), ops ...func()) {
-	if fd.sched != nil {
-		fd.sched.Run(label, idle, ops...)
-
-		return
-	}
-
-	for _, op := range ops {
-		op()
-
-		if idle != nil {
-			idle()
-		}
-	}
+	fd.sched.Run(label, idle, ops...)
 }
 
 // secondClient opens a further map session of node n on the same device
@@ -4398,7 +4351,7 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 			time.Now().
 				UTC().
 				Truncate(time.Microsecond)
-		if fd.sched != nil && (k.FirstUsed.Before(lo) || k.FirstUsed.After(hi)) {
+		if k.FirstUsed.Before(lo) || k.FirstUsed.After(hi) {
 			fd.t.Fatalf(
 				"%s: n%d's key %s was made at %v and joined by %v, and reports its first use at %v",
 				at,
@@ -6428,9 +6381,7 @@ func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 	// A real clock moves on between two requests; a bubble's stands still
 	// until the case moves it, so a write's "now", an expiry's, would
 	// still be now at the next request.
-	if fd.sched != nil {
-		defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
-	}
+	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
 
 	from := time.Now()
 	if !fd.racing {

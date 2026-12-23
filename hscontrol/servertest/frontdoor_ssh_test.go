@@ -319,7 +319,7 @@ func (fd *frontDoor) recheck(
 	d, _ := fd.w.Topology.Node(dst)
 
 	switch {
-	case fd.sched != nil && g.Period > 0 && g.Period <= fdSSHWait && rapid.Bool().Draw(fd.t, "ssh-wait"):
+	case g.Period > 0 && g.Period <= fdSSHWait && rapid.Bool().Draw(fd.t, "ssh-wait"):
 		between = sshWait
 	case fd.nodes[p.src.ID].Method != util.RegisterMethodAuthKey && d.Tagged() && uniform(fd.t, 3, "ssh-move") != 0:
 		between = sshMove

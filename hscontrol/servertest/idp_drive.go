@@ -48,10 +48,8 @@ func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string)
 		return fmt.Errorf("the auth id: %w", err)
 	}
 
-	plain := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errNoRedirect },
-		Timeout:       10 * time.Second,
-	}
+	plain := idp.client()
+	plain.CheckRedirect = func(*http.Request, []*http.Request) error { return errNoRedirect }
 
 	jar, jerr := cookiejar.New(nil)
 	if jerr != nil {
@@ -59,7 +57,10 @@ func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string)
 	}
 
 	mem := &http.Client{
-		Transport:     &http.Transport{DialContext: srv.MemNet().Dial},
+		Transport: &http.Transport{
+			DialContext:       srv.MemNet().Dial,
+			DisableKeepAlives: true,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errNoRedirect },
 		Jar:           jar,
 		Timeout:       10 * time.Second,

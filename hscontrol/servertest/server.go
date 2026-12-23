@@ -35,6 +35,8 @@ import (
 // Networking uses tailscale.com/net/memnet so that all TCP
 // connections stay in-process — no real sockets are opened.
 type TestServer struct {
+	idp *MockIDP
+
 	App           *hscontrol.Headscale
 	URL           string
 	SocketPath    string
@@ -347,6 +349,7 @@ func start(
 		loadedTimeout:    cfg.Node.Ephemeral.InactivityTimeout,
 		connectedSeen:    sc.connectedSeen,
 		ephemeralTimeout: ephemeralTimeout,
+		idp:              sc.idp,
 	}
 
 	// Registered first so clients, HTTP, and background subsystems stop first.
@@ -381,7 +384,14 @@ func (s *TestServer) stop() {
 func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 	tb.Helper()
 
-	app, err := hscontrol.NewHeadscale(tb.Context(), &cfg)
+	// The provider is reached under the context of the discovery at the start
+	// and of the request that brings a login back.
+	base := tb.Context()
+	if s.idp != nil {
+		base = s.idp.context(base)
+	}
+
+	app, err := hscontrol.NewHeadscale(base, &cfg)
 	if err != nil {
 		tb.Fatalf("servertest: NewHeadscale: %v", err)
 	}
@@ -454,6 +464,7 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 	httpServer := &http.Server{
 		Handler:           app.HTTPHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(base) },
 	}
 
 	go httpServer.Serve(ln) //nolint:errcheck // will return on Close

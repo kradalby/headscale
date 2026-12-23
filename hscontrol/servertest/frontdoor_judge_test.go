@@ -27,8 +27,8 @@ import (
 	"tailscale.com/types/persist"
 )
 
-// Quiet is read off the goroutines, as testing/synctest's Wait reads them,
-// which the database driver and net/http keep this test from using: the
+// Quiet is read off the goroutines of an idle bubble, since what still waits
+// on its clock, a coalesced update or a reconnect grace, is work too: the
 // server has nothing pending when every goroutine is parked on a channel,
 // a condition or a select, with the hub's watcher at its select, every map
 // session at the select it waits at between updates, and no session's
@@ -121,21 +121,16 @@ func pollLoopLine() (int, error) {
 func (fd *frontDoor) quiet(at string) {
 	start := time.Now()
 
-	// The goroutines are read again at every tick until they are quiet.
-	// In a bubble they are read once it is idle, and a tick moves its
-	// clock: one coarse enough that a reconnect grace takes few reads.
-	every := time.Millisecond
-	if fd.sched != nil {
-		every = 100 * time.Millisecond
-	}
+	// The goroutines are read once the bubble is idle, again at every tick,
+	// which moves its clock: coarse enough that a reconnect grace takes few
+	// reads.
+	const every = 100 * time.Millisecond
 
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 
 	for {
-		if fd.sched != nil {
-			synctest.Wait()
-		}
+		synctest.Wait()
 
 		before := fd.srv.State().Snapshot().Rev()
 		busy := fd.busy()
@@ -165,14 +160,11 @@ func (fd *frontDoor) quiet(at string) {
 }
 
 // sweep runs the expiry sweep the server's scheduled tasks run, which a
-// test server leaves out, in a bubble alone: its clock stands still while
+// test server leaves out: the bubble's clock stands still while
 // the server works, so a key expired "now" is due rather than past until
 // the clock moves on and the sweep commits it. It reports whether the
 // sweep expired a node.
 func (fd *frontDoor) sweep() bool {
-	if fd.sched == nil {
-		return false
-	}
 
 	// The sweep commits: the history reads the commit before it, or a
 	// route the sweep strands falls back to an older holder.

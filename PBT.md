@@ -134,7 +134,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - found: an admin's expiry of an expired router still polling elected it at the write's instant, its deletion then gave the route to the lowest healthy router; the race left it judged, as a waiting device counted as a router that could take it | oracle (harness): `served` took a waiting device for a router | fixed (`served` skips waiting devices)
 - restart re-arms every ephemeral node's timer from server start; docs say "offline for" the timeout, base too | must-go bound counts from the restart | decision
 - plant: restart arms online ephemeral nodes only | closed: caught in 5 of 5 seeds by 242 checks once short-clock cases weigh ephemeral joins | done
-- OIDC cases outside the bubble; their weather judges no grace (wall clock) | the mock IdP serves real TCP | IdP on memnet
+- OIDC cases outside the bubble; their weather judges no grace (wall clock) | closed: the mock IdP listens on memnet, and the server reaches it by the context of its requests, so every case runs on the bubble's clock and its schedule | done
 - restart showed an offline peer's last contact, not its disconnect time (OfflineSince unpersisted) | closed: every offline row write, re-register included, stores what peers render (`nodeRow`); front-door restart + ledger, long cases | done
 - relogin with a key tagged with a deleted tag, long front-door cases, base too | model keeps the key usable | open
 - outage batch linger off in the bubble | it waits on the clock under a node lock (Go #77687) | non-synctest idle

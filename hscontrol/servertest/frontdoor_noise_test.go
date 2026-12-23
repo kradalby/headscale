@@ -40,7 +40,7 @@ func (fd *frontDoor) noiseStep(at string) {
 
 	// A second value on a name is held back past the CA's cache, a
 	// minute the wall clock would wait out: set-dns runs in a bubble.
-	if fd.certs != nil && fd.sched != nil && uniform(fd.t, 4, "noise-set-dns") != 0 {
+	if fd.certs != nil && uniform(fd.t, 4, "noise-set-dns") != 0 {
 		fd.setDNS(at, n)
 
 		return
