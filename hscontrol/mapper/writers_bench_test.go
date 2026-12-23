@@ -156,7 +156,7 @@ type writersRun struct {
 func newWritersRun(
 	b *testing.B,
 	database string,
-	nodes int,
+	nodes, owners int,
 ) (*writersRun, *types.Config) {
 	b.Helper()
 
@@ -170,9 +170,9 @@ func newWritersRun(
 		require.NoError(b, fixture.DB.Exec("PRAGMA synchronous = OFF").Error)
 	}
 
-	users := fixture.CreateUsersForTest(10, "u")
+	users := fixture.CreateUsersForTest(owners, "u")
 	for i, u := range users {
-		fixture.CreateRegisteredNodesForTest(u, nodes/10, fmt.Sprintf("client%d", i))
+		fixture.CreateRegisteredNodesForTest(u, nodes/owners, fmt.Sprintf("client%d", i))
 	}
 
 	// postgrestest starts its server with every sync off.
@@ -501,7 +501,7 @@ func BenchmarkConcurrentWriters(b *testing.B) {
 							writers,
 						)
 						b.Run(name, func(b *testing.B) {
-							r, cfg := newWritersRun(b, database, nodes)
+							r, cfg := newWritersRun(b, database, nodes, 10)
 							if clients == "all" {
 								defer r.connect(b, cfg)()
 							}
@@ -653,7 +653,7 @@ func BenchmarkRowsPerTransaction(b *testing.B) {
 		for _, rows := range []int{1, 4, 16, 64} {
 			b.Run(fmt.Sprintf("db=%s/rows=%d", database, rows), func(b *testing.B) {
 				kind, full := strings.CutSuffix(database, "-full")
-				r, _ := newWritersRun(b, kind, 200)
+				r, _ := newWritersRun(b, kind, 200, 10)
 
 				if full {
 					require.NoError(
@@ -680,6 +680,89 @@ func BenchmarkRowsPerTransaction(b *testing.B) {
 					"ns/row",
 				)
 			})
+		}
+	}
+}
+
+// fewPolicy lets the tagged machines reach each other and leaves the clients
+// out of every rule, so a tagged machine's join concerns no client.
+const fewPolicy = `{
+	"tagOwners": {"tag:a": [], "tag:b": []},
+	"acls": [{"action": "accept", "src": ["tag:a", "tag:b"], "dst": ["tag:a:*", "tag:b:*"]}]
+}`
+
+// BenchmarkMembershipWrites measures one writer whose tagged machine joins,
+// changes tag and is deleted, under a policy where that concerns every node
+// (reach=all) and one where it concerns a few (reach=few). What still grows
+// with the tailnet under reach=few, or with its users, does not follow from
+// the change.
+func BenchmarkMembershipWrites(b *testing.B) {
+	witness := lockWitness
+	lockWitness = false
+
+	b.Cleanup(func() { lockWitness = witness })
+
+	policies := map[string]string{"all": writersPolicy, "few": fewPolicy}
+
+	for _, reach := range []string{"all", "few"} {
+		for _, nodes := range benchSizes(b, 1000, 10000) {
+			for _, users := range []int{10, 200} {
+				name := fmt.Sprintf("reach=%s/nodes=%d/users=%d", reach, nodes, users)
+				b.Run(name, func(b *testing.B) {
+					r, _ := newWritersRun(b, "sqlite", nodes, users)
+
+					_, _, err := r.s.UpdatePolicyContext(
+						b.Context(),
+						[]byte(policies[reach]),
+					)
+					require.NoError(b, err)
+
+					// The few it concerns.
+					for i := range 10 {
+						m := machine{
+							key:    key.NewMachine().Public(),
+							name:   fmt.Sprintf("few%d", i),
+							tagged: true,
+						}
+						require.NoError(b, r.keyLogin(m, r.taKey, key.NodePublic{})())
+					}
+
+					took := make(map[string][]time.Duration)
+					timed := func(name string, do func() error) {
+						start := time.Now()
+
+						require.NoError(b, do())
+
+						took[name] = append(took[name], time.Since(start))
+					}
+
+					for b.Loop() {
+						m := machine{
+							key:    key.NewMachine().Public(),
+							name:   "m",
+							tagged: true,
+						}
+						timed("join", r.keyLogin(m, r.taKey, key.NodePublic{}))
+
+						var node types.NodeView
+						for _, n := range r.s.GetNodesByMachineKey(m.key) {
+							node = n
+						}
+
+						timed("retag", func() error {
+							_, err := r.s.SetNodeTags(node.ID(), []string{"tag:b"})
+
+							return err
+						})
+						timed("delete", func() error { return r.s.DeleteNode(node) })
+					}
+
+					for name, d := range took {
+						slices.Sort(d)
+						b.ReportMetric(float64(d[len(d)/2])/1e6, name+"-p50-ms")
+					}
+				})
+			}
 		}
 	}
 }
