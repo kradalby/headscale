@@ -353,10 +353,9 @@ func (p *pbtWorld) enrol(nc newcomer, w policymodel.World) {
 
 		ri.Key, ri.Tagged = pak.Key, n.Tagged()
 		in = statemodel.Login{
-			User:      ri.KeyUser,
-			Key:       pak.ID,
-			KeyTagged: ri.Tagged,
-			Tagged:    ri.Tagged,
+			User:   ri.KeyUser,
+			Key:    pak.ID,
+			Tagged: ri.Tagged,
 		}
 
 		hi := bare
@@ -792,7 +791,7 @@ func (p *pbtWorld) untag(
 			Ephemeral: ri.Ephemeral && statemodel.ClaimKeepsEphemeral,
 		}
 		p.life[id].LoggedIn(
-			statemodel.Login{User: n.User, WasTagged: true, WasExpired: nv.IsExpired()},
+			statemodel.Login{User: n.User, WasTagged: true},
 		)
 
 		return

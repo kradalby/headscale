@@ -12,7 +12,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/util"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 )
@@ -53,7 +52,8 @@ func sshOwner(n policymodel.Node) string {
 // sshApproved records an approval the server made between from and now.
 func (fd *frontDoor) sshApproved(src, dst types.NodeID, login string, from time.Time) {
 	n, ok := fd.w.Topology.Node(src)
-	if !ok {
+	// An expired source is let in once, and not remembered.
+	if !ok || fd.expired(n) {
 		return
 	}
 
@@ -321,7 +321,7 @@ func (fd *frontDoor) recheck(
 	switch {
 	case g.Period > 0 && g.Period <= fdSSHWait && rapid.Bool().Draw(fd.t, "ssh-wait"):
 		between = sshWait
-	case fd.nodes[p.src.ID].Method != util.RegisterMethodAuthKey && d.Tagged() && uniform(fd.t, 3, "ssh-move") != 0:
+	case d.Tagged() && uniform(fd.t, 3, "ssh-move") != 0:
 		between = sshMove
 	case p.src.ID != dst && !fd.collectible(p.src.ID) && uniform(fd.t, 4, "ssh-expire") == 0:
 		between = sshExpire
@@ -478,11 +478,7 @@ func (fd *frontDoor) moveOwner(at string, p sshPair, dst types.NodeID) {
 					SSH(n.ID, dst, p.login)
 
 				// untag leaves out a login that would add a device instead.
-				nd := fd.nodes[n.ID]
-				claims := fd.loginUser(u) &&
-					(nd.Method != util.RegisterMethodAuthKey || nd.KeyUser == u.ID)
-
-				return !g.Check || u.ID == p.src.User || !claims
+				return !g.Check || u.ID == p.src.User || !fd.claims(n, u)
 			},
 		)
 	}

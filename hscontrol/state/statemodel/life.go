@@ -89,13 +89,10 @@ func (e Expiry) Diff(have *time.Time) string {
 type Login struct {
 	// User is who it acts for, 0 for a key of no user.
 	User uint
-	// Key is the auth key it was made with, 0 for a browser's; KeyTagged
-	// whether the key carries tags.
-	Key       uint64
-	KeyTagged bool
-	// WasTagged, Tagged: the node before and after; WasExpired: its key
-	// had expired. All but Tagged are false for a new node.
-	WasTagged, Tagged, WasExpired bool
+	// Key is the auth key it was made with, 0 for a browser's.
+	Key uint64
+	// WasTagged, Tagged: the node before, false for a new one, and after.
+	WasTagged, Tagged bool
 	// Expiry is the expiry the login asks for (an OIDC token's), or the
 	// configured default counted from it.
 	Expiry Expiry

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,13 +22,6 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/persist"
 )
-
-// loginsAnswerTheirOwn is whether the server answers each of two operations
-// at once on a machine as one order of them does. Today a login another one
-// overtook is told the other's user, and one whose node is deleted under it
-// ends in an error. The fixes change the login code on main first; they turn
-// this with them. Until then a case that meets either is counted, not failed.
-const loginsAnswerTheirOwn = false
 
 // How a login of [frontDoor.raceLogins] identifies itself.
 const (
@@ -81,12 +73,11 @@ type device struct {
 	nodes map[types.NodeID]*fdNode
 	from  map[int]types.NodeID
 	made  types.NodeID
+	// keys are the auth keys made for it, by ID.
+	keys map[string]*fdKey
 	// expires is node.expiry, zero for none.
 	expires time.Duration
 }
-
-// deleted is how a login fails on a node deleted under it.
-var deleted = regexp.MustCompile("node (not found|no longer exists)")
 
 // devMachine is the device in the model.
 const devMachine types.NodeID = 1
@@ -99,49 +90,23 @@ func (d *device) clone() device {
 
 	for id, nd := range d.nodes {
 		c.nodes[id] = &fdNode{
-			Method:  nd.Method,
-			KeyUser: nd.KeyUser,
-			life:    nd.life,
+			Method: nd.Method,
+			life:   nd.life,
 		}
 	}
 
 	return c
 }
 
-// takes is the node a login takes over, 0 for a new one; false when it is
-// refused.
-func (d *device) takes(o *devOp) (types.NodeID, bool) {
-	from := d.from[o.client]
-	if o.how != devTaggedKey {
-		fd := &frontDoor{w: d.w, nodes: d.nodes}
+// outcome is what login o does to the device ([frontDoor.loginOutcome]).
+func (d *device) outcome(o *devOp) loginOutcome {
+	fd := &frontDoor{w: d.w, nodes: d.nodes, authKeys: d.keys}
 
-		return fd.takes(devMachine, o.u.ID, from, o.how == devKey), true
+	if o.how == devBrowser {
+		return fd.loginOutcome(devMachine, o.u, nil, o.tags)
 	}
 
-	// A tagged key renews the tagged node its client is, or the only one, else
-	// tags the machine's only node; of several it cannot say which.
-	var tagged, owned []types.NodeID
-
-	for _, n := range d.w.Topology.Nodes {
-		if n.Tagged() {
-			tagged = append(tagged, n.ID)
-		} else {
-			owned = append(owned, n.ID)
-		}
-	}
-
-	switch {
-	case slices.Contains(tagged, from):
-		return from, true
-	case len(tagged) == 1:
-		return tagged[0], true
-	case len(owned) > 1:
-		return 0, false
-	case len(owned) == 1:
-		return owned[0], true
-	}
-
-	return 0, true
+	return fd.loginOutcome(devMachine, o.u, d.keys[o.keyID], nil)
 }
 
 // run does o; it reports whether o is refused.
@@ -157,11 +122,12 @@ func (d *device) run(o *devOp) bool {
 		return len(d.w.Topology.Nodes) == had
 	}
 
-	id, ok := d.takes(o)
-	if !ok {
+	is := d.outcome(o)
+	if is.refused {
 		return true
 	}
 
+	id := is.id
 	if id == 0 {
 		d.made++
 		id = d.made
@@ -178,19 +144,10 @@ func (d *device) run(o *devOp) bool {
 	)
 	n, nd := &d.w.Topology.Nodes[i], d.nodes[id]
 
-	switch {
-	case o.how != devBrowser:
-		nd.Method, nd.KeyUser = util.RegisterMethodAuthKey, o.u.ID
-	case nd.Method == "" || n.Tagged():
-		nd.Method, nd.KeyUser = util.RegisterMethodCLI, 0
-		if o.u.OIDC() {
-			nd.Method = util.RegisterMethodOIDC
-		}
-	}
+	nd.Method = is.method
 
 	in := statemodel.Login{
-		User: o.u.ID, KeyTagged: o.how == devTaggedKey,
-		WasTagged: n.Tagged(), Tagged: len(o.tags) > 0,
+		User: o.u.ID, WasTagged: n.Tagged(), Tagged: len(is.tags) > 0,
 	}
 	if o.how != devBrowser {
 		in.Key = keyID(o.keyID)
@@ -204,13 +161,10 @@ func (d *device) run(o *devOp) bool {
 
 	nd.life.LoggedIn(in)
 
-	// node.expiry is for "a node that registers without one", a tagged node
-	// that keeps its lack of one too; a key that keeps it registers nothing.
-	if o.how == devBrowser && !nd.life.Expiry.Set {
-		nd.life.Expiry = in.Expiry
+	n.User, n.Tags = o.u.ID, is.tags
+	if n.Tagged() {
+		n.User = 0
 	}
-
-	n.User, n.Tags = o.u.ID, o.tags
 
 	d.release(id)
 	d.from[o.client] = id
@@ -307,6 +261,7 @@ func (fd *frontDoor) raceLogins(at string, expires time.Duration) {
 			w:     fd.w,
 			nodes: map[types.NodeID]*fdNode{},
 			from:  map[int]types.NodeID{},
+			keys:  map[string]*fdKey{},
 
 			expires: expires,
 		},
@@ -442,6 +397,7 @@ func (r *devRun) login(label string, not int) *devOp {
 	fd.mustAPI(r.at, http.MethodPost, "/api/v1/preauthkey", body, &out)
 	r.keys = append(r.keys, out.PreAuthKey.ID)
 	o.key, o.keyID = out.PreAuthKey.Key, out.PreAuthKey.ID
+	r.model.keys[o.keyID] = &fdKey{maker: o.u.ID, tags: o.tags, reusable: true}
 
 	return o
 }
@@ -548,11 +504,7 @@ func (r *devRun) judge(shape string, ops ...*devOp) {
 		orders = append(orders, []*devOp{ops[1], ops[0]})
 	}
 
-	var (
-		diffs []string
-		known string
-		left  device
-	)
+	var diffs []string
 
 	for i, order := range orders {
 		d := r.model.clone()
@@ -564,41 +516,24 @@ func (r *devRun) judge(shape string, ops ...*devOp) {
 
 		diff := r.stored(d)
 
-		var fault string
-
 		for _, o := range order {
-			var ad string
-
-			ad, fault = r.answer(d, o, refused[o], fault, len(ops) > 1)
-			diff = append(diff, ad)
+			diff = append(diff, r.answer(d, o, refused[o], len(ops) > 1))
 		}
 
 		diff = slices.DeleteFunc(diff, func(s string) bool { return s == "" })
 
-		switch {
-		case len(diff) > 0:
-			diffs = append(
-				diffs,
-				fmt.Sprintf("%s first: %s", order[0], strings.Join(diff, ", ")),
-			)
-		case fault == "":
+		if len(diff) == 0 {
 			fd.run.tally.steps[fmt.Sprintf("%s, (%c) first", shape, 'a'+i)]++
 
 			r.take(d)
 
 			return
-		case known == "":
-			known, left = fault, d
-			diffs = append(diffs, fmt.Sprintf("%s first: %s", order[0], fault))
 		}
-	}
 
-	if known != "" && !loginsAnswerTheirOwn {
-		fd.run.tally.steps["logins at once: open fault: "+strings.SplitN(known, ":", 2)[0]]++
-
-		r.take(left)
-
-		return
+		diffs = append(
+			diffs,
+			fmt.Sprintf("%s first: %s", order[0], strings.Join(diff, ", ")),
+		)
 	}
 
 	fd.t.Fatalf(
@@ -610,25 +545,22 @@ func (r *devRun) judge(shape string, ops ...*devOp) {
 }
 
 // answer is how the answer to o differs from the one of an order that left d.
-// The differences [loginsAnswerTheirOwn] names come back in fault, which is
-// kept from an earlier operation.
 func (r *devRun) answer(
 	d device,
 	o *devOp,
 	refuses bool,
-	fault string,
 	raced bool,
-) (string, string) {
+) string {
 	if o.victim != 0 {
 		if o.err != nil != refuses || refuses && !refused(o.err) {
 			return fmt.Sprintf(
 				"the deletion answers %v, refused %t",
 				o.err,
 				refuses,
-			), fault
+			)
 		}
 
-		return "", fault
+		return ""
 	}
 
 	// overtaken: the other operation came after and took or deleted its node.
@@ -637,17 +569,15 @@ func (r *devRun) answer(
 
 	switch {
 	case refuses && o.told == nil && !errors.Is(o.err, errLoginStartedOver):
-		return "", fault
+		return ""
 	case refuses:
-		return name + " is let in, not refused", fault
+		return name + " is let in, not refused"
 	case o.told == nil && raced && errors.Is(o.err, errLoginStartedOver) && overtaken:
-		return "", fault
-	case o.told == nil && raced && deleted.MatchString(o.err.Error()):
-		return "", fmt.Sprintf("a login fails on a deleted node: %s: %v", name, o.err)
+		return ""
 	case o.told == nil:
-		return fmt.Sprintf("%s fails: %v", name, o.err), fault
+		return fmt.Sprintf("%s fails: %v", name, o.err)
 	case o.err != nil && !overtaken:
-		return fmt.Sprintf("%s is let in and then turned away: %v", name, o.err), fault
+		return fmt.Sprintf("%s is let in and then turned away: %v", name, o.err)
 	}
 
 	want := o.u.ID
@@ -657,15 +587,10 @@ func (r *devRun) answer(
 
 	//nolint:gosec // small
 	if got := uint(o.told.UserProfile.ID); got != want {
-		said := fmt.Sprintf("%s is told it is user %d, not %d", name, got, want)
-		if raced && overtaken && o.how == devBrowser {
-			return "", "a login is told another's user: " + said
-		}
-
-		return said, fault
+		return fmt.Sprintf("%s is told it is user %d, not %d", name, got, want)
 	}
 
-	return "", fault
+	return ""
 }
 
 // stored is how the device's nodes at the server differ from d's.

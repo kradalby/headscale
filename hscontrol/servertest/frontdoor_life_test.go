@@ -122,10 +122,9 @@ func (fd *frontDoor) born(nd *fdNode, from time.Time, user uint) {
 	in := statemodel.Login{User: user}
 	if nd.keyID != "" {
 		in = statemodel.Login{
-			User:      fd.authKeys[nd.keyID].maker,
-			Key:       keyID(nd.keyID),
-			KeyTagged: nd.Tagged,
-			Tagged:    nd.Tagged,
+			User:   fd.authKeys[nd.keyID].maker,
+			Key:    keyID(nd.keyID),
+			Tagged: nd.Tagged,
 		}
 	}
 
@@ -145,12 +144,7 @@ func (fd *frontDoor) browserLogin(
 	u uint,
 	tagged bool,
 ) statemodel.Login {
-	in := statemodel.Login{
-		User:       u,
-		WasTagged:  n.Tagged(),
-		Tagged:     tagged,
-		WasExpired: fd.expired(n),
-	}
+	in := statemodel.Login{User: u, WasTagged: n.Tagged(), Tagged: tagged}
 
 	// oidc.use_expiry_from_token: "instead of node.expiry", which no case
 	// sets.
@@ -162,12 +156,12 @@ func (fd *frontDoor) browserLogin(
 }
 
 // keyLoginOf is a login of model node n's client with its key.
-func (fd *frontDoor) keyLoginOf(n policymodel.Node, claimed bool) statemodel.Login {
+func (fd *frontDoor) keyLoginOf(n policymodel.Node) statemodel.Login {
 	nd := fd.nodes[n.ID]
 
 	return statemodel.Login{
-		User: fd.authKeys[nd.keyID].maker, Key: keyID(nd.keyID), KeyTagged: nd.Tagged,
-		WasTagged: n.Tagged(), Tagged: n.Tagged() && !claimed, WasExpired: fd.expired(n),
+		User: fd.authKeys[nd.keyID].maker, Key: keyID(nd.keyID),
+		WasTagged: n.Tagged(), Tagged: nd.Tagged,
 	}
 }
 
