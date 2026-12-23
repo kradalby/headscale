@@ -1394,7 +1394,19 @@ func TestSidesFollowDocumentEdits(t *testing.T) {
 	for _, tt := range []struct {
 		name, was, now string
 		kept           bool
+		renames        bool // the edit names other selectors
 	}{
+		{
+			name: "self grant gains an app",
+			was:  `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["22"]}`,
+			now:  `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["22"], "app": {"example.com/c": []}}`,
+		},
+		{
+			name:    "another tag in its place",
+			was:     ssh,
+			now:     strings.Replace(ssh, "tag:a", "tag:b", 1),
+			renames: true,
+		},
 		{
 			name: "port",
 			was:  ssh + "," + back,
@@ -1444,12 +1456,13 @@ func TestSidesFollowDocumentEdits(t *testing.T) {
 			require.NoError(t, err)
 
 			sel := SelectorsFor(m.t.sel, m.pm)
-			require.Same(t, m.t.sel.table, sel.table, "the edit names nothing new")
+			require.Equal(t, tt.renames, m.t.sel.table != sel.table, "other selectors")
 
 			m.t = BuildTemplates(m.t, sel)
 			m.step(t, NewUserSets(nil, sel, users), nodes)
 
 			assert.Equal(t, tt.kept, m.sides.Same(was), "sides kept")
+			assert.Same(t, sel.table, m.sides.plan.table, "whose IDs the sides use")
 
 			if tt.kept {
 				_, before := was.Computed()
