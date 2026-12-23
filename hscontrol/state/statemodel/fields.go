@@ -28,6 +28,11 @@ type Fields[H, W any] struct {
 	Empty []string
 	// Open names, for a field nobody judges, why.
 	Open map[string]string
+	// Loose names, for a field whose judge lets another value stand, why. The
+	// value must still be there, and not of the reader's own making.
+	Loose map[string]string
+	// Implied names, for a field that left empty says what another does, why.
+	Implied map[string]string
 
 	once     sync.Once
 	unjudged []int
@@ -141,12 +146,15 @@ func (f *Fields[H, W]) Diff(have H, want W) string {
 // Blind are the fields f says it judges, or holds empty, that can change
 // under have, which want accepts, with no rule objecting: a judge that does
 // not look. A time is changed to now too, unless that is zero: what a write or an
-// answer that takes its own clock for the time it should tell leaves.
+// answer that takes its own clock for the time it should tell leaves. A value
+// is dropped as well, a loose field's too.
 func (f *Fields[H, W]) Blind(have H, want W, now time.Time) []string {
 	var out []string
 
 	for _, n := range append(f.Judged(), f.Empty...) {
-		for _, change := range []func(reflect.Value, time.Time) bool{perturb, toNow} {
+		for _, change := range []func(reflect.Value, time.Time) bool{
+			f.unless(f.Loose, n, perturb), toNow, f.unless(f.Implied, n, toZero),
+		} {
 			v := reflect.New(structOf[H]())
 			v.Elem().Set(reflect.Indirect(reflect.ValueOf(have)))
 
@@ -164,6 +172,30 @@ func (f *Fields[H, W]) Blind(have H, want W, now time.Time) []string {
 	}
 
 	return out
+}
+
+// unless is change, or for a field in reasons no change.
+func (f *Fields[H, W]) unless(
+	reasons map[string]string,
+	field string,
+	change func(reflect.Value, time.Time) bool,
+) func(reflect.Value, time.Time) bool {
+	if _, ok := reasons[field]; ok {
+		return func(reflect.Value, time.Time) bool { return false }
+	}
+
+	return change
+}
+
+// toZero drops what v holds; false when it holds nothing, or points at it.
+func toZero(v reflect.Value, _ time.Time) bool {
+	if v.IsZero() || v.Kind() == reflect.Pointer && v.Elem().IsZero() {
+		return false
+	}
+
+	v.SetZero()
+
+	return true
 }
 
 func perturb(v reflect.Value, _ time.Time) bool {

@@ -106,11 +106,6 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 					loaded = n.User.ID
 				}
 
-				// A read of the row alone may leave the user unloaded.
-				if n.User == nil {
-					loaded = w.n.User
-				}
-
 				return all(
 					same("user", deref(n.UserID), w.n.User),
 					same("user loaded", loaded, w.n.User),
@@ -260,12 +255,13 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 				}
 
 				d := same("auth key", deref(n.AuthKeyID), w.life.AuthKey)
-				if n.AuthKey != nil && n.AuthKey.ID != deref(n.AuthKeyID) {
-					d = all(
-						d,
-						differs("auth key loaded", n.AuthKey.ID, deref(n.AuthKeyID)),
-					)
+
+				loaded := uint64(0)
+				if n.AuthKey != nil {
+					loaded = n.AuthKey.ID
 				}
+
+				d = all(d, same("auth key loaded", loaded, w.life.AuthKey))
 
 				return d
 			},
@@ -391,6 +387,10 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 		"SessionEpoch": "a counter of the running server; what it decides (sessions, health) is judged",
 		"ReportGen":    "a counter of the running server; what it decides (the row) is judged",
 	},
+	Implied: map[string]string{
+		"SessionStart": "it orders routers by the age of their session: with none open it says nothing, and with one its rule wants it",
+		"OfflineSince": "a node loaded offline shows its LastSeen (Node.PeerLastSeen), which is then held to the same time",
+	},
 }
 
 func sameKey[K comparable](what string, have K, w nodeWant, want func(*Life) K) string {
@@ -486,7 +486,12 @@ func seenDiff(n *types.Node, w nodeWant) string {
 		)
 	}
 
-	if since := n.OfflineSince; since != nil && !since.IsZero() {
+	since := n.OfflineSince
+	if since == nil && !n.Online() && w.life.Sessions == 0 {
+		since = n.LastSeen
+	}
+
+	if since != nil && !since.IsZero() {
 		at := w.life.Contact
 		if w.ended != nil {
 			at = *w.ended
@@ -513,6 +518,9 @@ var rowFields = Fields[*types.Node, *types.Node]{
 		"AuthKey":   "an association, loaded from AuthKeyID",
 		"UpdatedAt": "gorm's bookkeeping, which nothing reads or serves",
 		"DeletedAt": "a deleted node has no row: the list of rows is held to the model's",
+	},
+	Loose: map[string]string{
+		"LastSeen": "a contact alone is no write: a connected node's rides along with the next, so it may be older",
 	},
 }
 
@@ -597,9 +605,13 @@ func column(v any) string {
 func rowSeenDiff(row, n *types.Node) string {
 	since := n.OfflineSince
 	if n.Online() || n.ActiveSessions > 0 || since == nil || since.IsZero() {
-		if row.LastSeen != nil && n.LastSeen != nil && row.LastSeen.After(*n.LastSeen) {
+		if n.LastSeen == nil {
+			return ""
+		}
+
+		if row.LastSeen == nil || row.LastSeen.After(*n.LastSeen) {
 			return fmt.Sprintf(
-				"LastSeen %s, after the %s in memory",
+				"LastSeen %v, the %s in memory or before",
 				row.LastSeen,
 				n.LastSeen,
 			)

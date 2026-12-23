@@ -1,6 +1,7 @@
 package statemodel
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -28,26 +29,27 @@ func TestEveryFieldIsJudged(t *testing.T) {
 	}
 }
 
-// TestRowJudgeSeesEveryColumn holds the row judge to objecting to any
-// column that differs from the node in memory.
+// TestRowJudgeSeesEveryColumn holds the row judge to objecting to any column
+// that differs from the node in memory, or says nothing, and each looseness to
+// being one.
 func TestRowJudgeSeesEveryColumn(t *testing.T) {
 	t.Parallel()
 
-	n := &types.Node{
-		ID:           1,
-		LastSeen:     new(time.Unix(2000, 0)),
-		OfflineSince: new(time.Unix(2000, 0)),
+	at := time.Unix(2000, 0)
+	offline := &types.Node{ID: 1, LastSeen: &at, OfflineSince: &at}
+	online := &types.Node{ID: 1, LastSeen: &at, IsOnline: new(true), ActiveSessions: 1}
+	loose := slices.Collect(maps.Keys(rowFields.Loose))
+
+	for name, n := range map[string]*types.Node{"offline": offline, "online": online} {
+		row := *n
+		assert.Empty(t, rowDiff(&row, n), name)
+		assert.ElementsMatch(t, runtimeOnly(), rowFields.Blind(&row, n, time.Now()), name)
 	}
 
-	for _, f := range reflect.VisibleFields(reflect.TypeFor[types.Node]()) {
-		if _, open := rowFields.Open[f.Name]; open ||
-			slices.Contains(runtimeOnly(), f.Name) {
-			continue
-		}
-
-		row := *n
-		Perturb(reflect.ValueOf(&row).Elem().FieldByName(f.Name))
-		assert.NotEmpty(t, rowDiff(&row, n), "a row with another %s passes", f.Name)
+	for _, f := range loose {
+		row := *online
+		Perturb(reflect.ValueOf(&row).Elem().FieldByName(f))
+		assert.Empty(t, rowDiff(&row, online), "another %s, which is said to pass", f)
 	}
 }
 
