@@ -530,6 +530,16 @@ func ServedWorkForTest() (uint64, uint64) {
 	return resolutionsBuilt.Load(), membersExpanded.Load()
 }
 
+// SetMaxResolvedDstPortsForTest lowers the resolved destination limit, for
+// tests outside the package, until the returned func restores it. Not for
+// parallel tests.
+func SetMaxResolvedDstPortsForTest(n int64) func() {
+	prev := maxResolvedDstPorts
+	maxResolvedDstPorts = n
+
+	return func() { maxResolvedDstPorts = prev }
+}
+
 // rulePos numbers a rule in the list a filter is cut from: by grant, then
 // the rules every node shares before those of the receiver, then order.
 func rulePos(

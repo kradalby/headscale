@@ -2158,6 +2158,7 @@ type policyTester interface {
 	AmbiguousUserReferences() ([]string, error)
 	RunTestsAgainst(global func() ([]tailcfg.FilterRule, error)) error
 	RunSSHTests() error
+	CheckResolvedDstPorts() error
 }
 
 // SetPolicy replaces the policy document and reports whether it differs
@@ -2263,13 +2264,19 @@ func (s *State) publishPolicy(pol []byte) (bool, error) {
 	})
 }
 
-// policyRefusal returns why setting pm's document is refused: a user name
-// several users answer to, or failing tests or sshTests. The compile drops
-// such a name, so only a document change checks it, as upstream does. pm
-// is compiled against snap's users and nodes, whose membership the tests'
-// filter is expanded from.
+// policyRefusal returns why setting pm's document is refused: destinations
+// resolving past the limit, a user name several users answer to, or failing
+// tests or sshTests. The compile drops such a name, so only a document change
+// checks it, as upstream does. pm is compiled against snap's users and nodes,
+// whose membership the tests' filter is expanded from.
 func policyRefusal(snap *Snapshot, pm policy.PolicyManager) error {
 	if t, ok := pm.(policyTester); ok {
+		// Before the tests, which expand the filter the limit keeps out.
+		err := t.CheckResolvedDstPorts()
+		if err != nil {
+			return err
+		}
+
 		global := func() ([]tailcfg.FilterRule, error) { return snap.globalFilterFor(pm) }
 
 		return multierr.New(

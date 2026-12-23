@@ -206,6 +206,39 @@ func TestSetPolicyRejectsWhatFailsAsPublished(t *testing.T) {
 // both fail, through State.SetPolicy: each is refused, and the stored
 // source, the live filter and SSH policy stay as they were. The base keeps
 // passing tests of both kinds, so a refusal is only the failing block.
+// TestSetPolicyRefusesResolvedPastLimit: the memory-only write holds a
+// document whose destinations resolve past the limit to the same refusal as
+// the durable one, and publishes nothing of it.
+func TestSetPolicyRefusesResolvedPastLimit(t *testing.T) {
+	_, s, nodeID := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	_, err := s.SetPolicy(
+		[]byte(`{"acls":[{"action":"accept","src":["*"],"dst":["*:22"]}]}`),
+	)
+	require.NoError(t, err)
+
+	before := s.Snapshot()
+	wasFilter, err := before.FilterForNode(nodeID)
+	require.NoError(t, err)
+
+	t.Cleanup(policyv2.SetMaxResolvedDstPortsForTest(10))
+
+	// 20 entries for the one member: under the declared limit, over 10 resolved.
+	ports := strings.TrimSuffix(strings.Repeat(`"443",`, 20), ",")
+	_, err = s.SetPolicy([]byte(`{"grants":[
+		{"src":["*"],"dst":["autogroup:member"],"ip":[` + ports + `]}]}`))
+	require.ErrorIs(t, err, policyv2.ErrTooManyResolvedDstPorts)
+
+	after := s.Snapshot()
+	assert.Equal(t, before.Rev(), after.Rev(), "nothing is published")
+	assert.Equal(t, string(before.PolicySource()), string(after.PolicySource()))
+
+	isFilter, err := after.FilterForNode(nodeID)
+	require.NoError(t, err)
+	assert.Equal(t, wasFilter, isFilter)
+}
+
 func TestSetPolicyEnforcesPolicyTests(t *testing.T) {
 	const (
 		rules = `"acls":[{"action":"accept","src":["persist-user@"],"dst":["persist-user@:22"]}],

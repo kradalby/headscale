@@ -975,6 +975,29 @@ func (p *PreparedPolicy) ValidateUsers(users types.Users) error {
 	return nil
 }
 
+// CheckResolvedDstPorts refuses the policy when its destinations resolve
+// past [maxResolvedDstPorts] on the users and nodes pm is compiled against.
+func (pm *PolicyManager) CheckResolvedDstPorts() error {
+	if pm.pol == nil {
+		return nil
+	}
+
+	users := types.Users(pm.users)
+
+	err := pm.pol.withNodesByTag(pm.nodes).
+		withResolvedGroups(users, pm.nodes).
+		checkResolvedDstPorts(users, pm.nodes)
+	if err != nil {
+		return &contextError{
+			context:     "resolving policy destinations",
+			err:         err,
+			beforeTests: true,
+		}
+	}
+
+	return nil
+}
+
 // PreparePolicy checks the document and its tests against users and nodes.
 func PreparePolicy(
 	b []byte,
@@ -1005,15 +1028,9 @@ func preparePolicyAgainst(
 	}
 
 	// Before the tests, which compile the policy too.
-	err = pm.pol.withNodesByTag(nodes).
-		withResolvedGroups(users, nodes).
-		checkResolvedDstPorts(users, nodes)
+	err = pm.CheckResolvedDstPorts()
 	if err != nil {
-		return nil, &contextError{
-			context:     "resolving policy destinations",
-			err:         err,
-			beforeTests: true,
-		}
+		return nil, err
 	}
 
 	filter := pm.expandedFilter
