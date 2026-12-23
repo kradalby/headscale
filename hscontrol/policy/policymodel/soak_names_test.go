@@ -81,10 +81,31 @@ func TestSoakFindsEveryProperty(t *testing.T) {
 		}
 	}
 
+	stepped, err := steppedIn(filepath.Join(root, "tools/pbt-soak.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	count := 0
 
 	for dir, files := range byDir {
 		rel, _ := filepath.Rel(root, dir)
+
+		// A property -rapid.steps lengthens that no slot lengthens never
+		// runs past the short histories of its default.
+		for name, takes := range reachIn(files, takesSteps) {
+			if takes && !stepped[name] {
+				t.Errorf(
+					"%s: %s takes -rapid.steps, and STEPPED in tools/pbt-soak.sh does not list it",
+					rel,
+					name,
+				)
+			}
+
+			if takes {
+				delete(stepped, name)
+			}
+		}
 
 		for name, gated := range reachIn(files, skipsOnBudget) {
 			if gated && !regexp.MustCompile(`\b`+name+`\b`).Match(plans) {
@@ -120,6 +141,13 @@ func TestSoakFindsEveryProperty(t *testing.T) {
 		}
 	}
 
+	for name := range stepped {
+		t.Errorf(
+			"STEPPED in tools/pbt-soak.sh lists %s, which takes no -rapid.steps",
+			name,
+		)
+	}
+
 	wf, err := os.ReadFile(filepath.Join(root, ".github/workflows/soak.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +164,74 @@ func TestSoakFindsEveryProperty(t *testing.T) {
 			floor,
 			count,
 		)
+	}
+}
+
+// steppedIn is the properties the soak runner at path lengthens.
+func steppedIn(path string) (map[string]bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	out := map[string]bool{}
+
+	if m := regexp.MustCompile(`(?m)^STEPPED="([^"]*)"`).FindSubmatch(b); m != nil {
+		for name := range strings.FieldsSeq(string(m[1])) {
+			out[name] = true
+		}
+	}
+
+	return out, nil
+}
+
+// takesSteps reports whether fd reads -rapid.steps, itself or through
+// rapid's own Repeat.
+func takesSteps(fd *ast.FuncDecl) bool {
+	found := false
+
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			found = found || n.Value == `"rapid.steps"`
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Repeat" &&
+				len(n.Args) == 1 {
+				found = true
+			}
+		}
+
+		return !found
+	})
+
+	return found
+}
+
+// TestSoakStepsGuard holds takesSteps to what it must see.
+func TestSoakStepsGuard(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name, src string
+		takes     bool
+	}{
+		{"flag in a helper", `func n() int { flag.Lookup("rapid.steps"); return 1 }; func TestX(t *testing.T) { n() }`, true},
+		{"repeat", `func TestX(t *testing.T) { rapid.Check(t, func(t *rapid.T) { t.Repeat(nil) }) }`, true},
+		{"a string's repeat", `func TestX(t *testing.T) { strings.Repeat("x", 3) }`, false},
+	} {
+		f, err := parser.ParseFile(
+			token.NewFileSet(),
+			"x_test.go",
+			"package x\n"+tt.src,
+			0,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := reachIn([]*ast.File{f}, takesSteps)["TestX"]; got != tt.takes {
+			t.Errorf("%s: takes steps %v, want %v", tt.name, got, tt.takes)
+		}
 	}
 }
 

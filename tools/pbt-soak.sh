@@ -27,7 +27,9 @@ SMK_CAP=$SMOKE_CHECKS
 OUT=${PBT_SOAK_OUT:-$WT/pbt-soak}
 BIN=${PBT_SOAK_BIN:-${TMPDIR:-/tmp}/pbt-soak-bin}
 RUN=$BIN/run
-mkdir -p "$OUT/fails" "$BIN" "$RUN"
+mkdir -p "$OUT/fails" "$BIN" "$RUN" "$OUT/ledger"
+# What the properties met is counted there, and read at the end.
+export HEADSCALE_PBT_LEDGER=$OUT/ledger
 END=$(($(date +%s) + HOURS * 3600))
 
 declare -A PKG=(
@@ -52,7 +54,8 @@ declare -A CHECKS=(
 # and reach the most code.
 declare -A WEIGHT=([TestRapidDeliveryConvergesThroughTheClient]=4 [TestRapidSessionsFollowGeneratedScenarios]=3 [TestRapidHubSessionsConvergeUnderDrawnSchedules]=3)
 # -rapid.steps lengthens these; one run in three trades cases for length.
-STEPPED=" TestRapidDeliveryConvergesThroughTheClient TestRapidHubSessionsConvergeUnderDrawnSchedules "
+# TestSoakFindsEveryProperty holds the list to every property that takes it.
+STEPPED=" TestRapidDeliveryConvergesThroughTheClient TestRapidHubSessionsConvergeUnderDrawnSchedules TestRapidFrontDoorClientsFollowTheModel TestRapidHubHistoryHoldsWhatAClientMayHold TestRapidDNSViewRevisionsFollowTheirRecords "
 # Built with the race detector as well, a tenth of the cases.
 RACED="mapper state servertest graph"
 
@@ -172,7 +175,14 @@ fi
 
 FAILED=$(awk -F'\t' '$6 != 0' "$OUT/results.tsv" | wc -l)
 echo "soak ended $(date -Is): $(wc -l <"$OUT/results.tsv") runs, $FAILED failed" | tee -a "$OUT/fails.log"
-[ "$FAILED" = 0 ] && exit 0
+# What was met and never: the generators' work list. A smoke is too short to
+# say.
+go run ./tools/pbtledger "$OUT/ledger" >"$OUT/ledger.txt"
+LEDGER=$?
+grep -v 'never met together' "$OUT/ledger.txt"
+echo "pairs of values never met: $(grep -c 'never met together' "$OUT/ledger.txt"), listed in $OUT/ledger.txt"
+[ "$SMOKE" = 1 ] && LEDGER=0
+[ "$FAILED" = 0 ] && exit "$LEDGER"
 # A CI log may be all a failed run leaves: show what reproduces it.
 find "$OUT/fails" -type f -newer "$OUT/plan.txt" -exec sh -c 'printf "== %s\n" "$1"; cat "$1"' _ {} \;
 exit 1
