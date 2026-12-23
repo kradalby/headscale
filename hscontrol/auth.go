@@ -574,6 +574,14 @@ func (h *Headscale) handleRegisterWithAuthKey(
 			return nil, NewHTTPError(http.StatusBadRequest, err.Error(), nil)
 		}
 
+		if errors.Is(err, state.ErrLoginNodeChanged) {
+			return nil, NewHTTPError(
+				http.StatusConflict,
+				state.ErrLoginNodeChanged.Error(),
+				err,
+			)
+		}
+
 		return nil, err
 	}
 
