@@ -2701,20 +2701,35 @@ func (fd *frontDoor) flapBeforeEnd(at string, n policymodel.Node) {
 // weather moves a polling client's session as networks and tailscaled
 // do; the model does not change.
 func (fd *frontDoor) weather(at string, kind int) {
-	// A key armed to expire may do so while the client is away, which
-	// asks it to log in again: weather is for live keys.
-	n, ok := fd.pick("weathered", func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Offline && !n.Expired && n.Deadline.IsZero() && nd.tc.Polling()
-	})
+	n, ok := fd.pick("weathered", weathers)
 	if !ok {
 		fd.run.tally.steps[stepNames[kind]+" (no node)"]++
 
 		return
 	}
 
+	fd.weatherOn(at, kind, n)
+}
+
+// weathers reports whether weather may meet n: a key armed to expire may do
+// so while the client is away, which asks it to log in again, so weather is
+// for live keys.
+func weathers(n policymodel.Node, nd *fdNode) bool {
+	return !n.Offline && !n.Expired && n.Deadline.IsZero() && nd.tc.Polling()
+}
+
+// weatherOn is weather of kind on n.
+func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 	fd.run.tally.steps[stepNames[kind]]++
 
 	nd := fd.nodes[n.ID]
+
+	if n.Tagged() && nd.Key != "" &&
+		slices.ContainsFunc(fd.w.Topology.Nodes, func(m policymodel.Node) bool {
+			return m.Machine() == n.Machine() && !m.Tagged() && m.User == nd.KeyUser
+		}) {
+		fd.run.tally.steps[stepNames[kind]+": a tagged node beside its key user's"]++
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -4440,24 +4455,23 @@ func (fd *frontDoor) tokenKey(at string, t int) {
 	}
 }
 
-// keySpeaksFor reports whether n's key still speaks for n, as production
-// decides it ([PreAuthKey.CanReauthenticate]): a tagged node an
-// interactive login re-registered records no key that claims it, so a
-// login with the key adds a device beside it — a shape the model does
-// not carry, which the steps that log in with a key leave alone. So does
-// a login that names no tagged node ([frontDoor.namesTagged]).
+// keySpeaksFor reports whether a login with n's key from n's client is a
+// login of n. One that takes another node of the device over, or adds one, is
+// a shape the steps that log in with a node's own key leave alone;
+// [frontDoor.profileStep] makes it.
 func (fd *frontDoor) keySpeaksFor(n policymodel.Node) bool {
-	return !n.Tagged() ||
-		fd.nodes[n.ID].Method == util.RegisterMethodAuthKey && fd.namesTagged(n)
-}
+	nd := fd.nodes[n.ID]
 
-// namesTagged reports whether a login from tagged n's client names n among
-// its machine's tagged nodes: by the node key it presents, which a client
-// logged out no longer holds, or as the machine's only tagged node
-// (CHANGELOG: a login renews the node its client is, by its node key).
-// One that names none adds a device, which the model does not carry.
-func (fd *frontDoor) namesTagged(n policymodel.Node) bool {
-	return !fd.nodes[n.ID].loggedOut || fd.taggedOn(n.Machine()) == 1
+	switch {
+	case !n.Tagged():
+		return true
+	case nd.Tagged:
+		// A tagged key renews the tagged node its client is, or the only one.
+		return nd.Method == util.RegisterMethodAuthKey &&
+			(!nd.loggedOut || fd.taggedOn(n.Machine()) == 1)
+	default:
+		return fd.takes(n.Machine(), nd.KeyUser, n.ID, true) == n.ID
+	}
 }
 
 // tallyShared counts a login of tagged n's client, the kind given, on a
@@ -4564,32 +4578,52 @@ func (fd *frontDoor) ownership(at string) {
 	fd.run.tally.steps[name]++
 }
 
-// claims reports whether a login as u takes over n's client's node rather
-// than adding a device beside it: a user's node by its user, a tagged node
-// by anyone unless a key registered it, then by the key's user. A device
-// holding u's own node already gives u's login that node, not the tagged
-// one (docs/ref/registration.md: each user who logs in on a device gets a
-// node of their own), and only when the login names the tagged node
-// ([frontDoor.namesTagged]).
+// takes is the node of a machine that a login as user u takes over, 0 when it
+// adds one: the one place of that rule. u's own node comes first
+// (docs/ref/registration.md: each user who logs in on a device gets a node of
+// their own); then the machine's tagged node, the one whose node key the
+// client of from presents, else its only one. A tagged node an auth key
+// registered is its key's user's to take back; one a login registered is
+// anybody's to take in a browser and nobody's with a user's key, withKey.
+func (fd *frontDoor) takes(
+	machine types.NodeID,
+	u uint,
+	from types.NodeID,
+	withKey bool,
+) types.NodeID {
+	var tagged []types.NodeID
+
+	for _, n := range fd.w.Topology.Nodes {
+		switch {
+		case n.Machine() != machine:
+		case n.Tagged():
+			tagged = append(tagged, n.ID)
+		case n.User == u:
+			return n.ID
+		}
+	}
+
+	presents := slices.Contains(tagged, from) && !fd.nodes[from].loggedOut
+	if !presents {
+		if len(tagged) != 1 {
+			return 0
+		}
+
+		from = tagged[0]
+	}
+
+	byKey := fd.nodes[from].Method == util.RegisterMethodAuthKey
+	if byKey && fd.nodes[from].KeyUser != u || withKey && !byKey {
+		return 0
+	}
+
+	return from
+}
+
+// claims reports whether a login as u from n's client takes n over rather
+// than another node of its device, or a new one ([frontDoor.takes]).
 func (fd *frontDoor) claims(n policymodel.Node, u policymodel.User) bool {
-	if !fd.loginUser(u) {
-		return false
-	}
-
-	if !n.Tagged() {
-		return n.User == u.ID
-	}
-
-	if slices.ContainsFunc(fd.w.Topology.Nodes, func(m policymodel.Node) bool {
-		return m.Machine() == n.Machine() && !m.Tagged() && m.User == u.ID
-	}) {
-		return false
-	}
-
-	nd := fd.nodes[n.ID]
-
-	return (nd.Method != util.RegisterMethodAuthKey || nd.KeyUser == u.ID) &&
-		fd.namesTagged(n)
+	return fd.loginUser(u) && fd.takes(n.Machine(), u.ID, n.ID, false) == n.ID
 }
 
 func (fd *frontDoor) claimByLogin(at string) bool {
@@ -5929,16 +5963,13 @@ func (fd *frontDoor) restart(at string, turn bool) {
 func (fd *frontDoor) profileStep(at string) {
 	fd.run.tally.steps[stepNames[stepProfile]]++
 
-	// On a device of user nodes alone, as a user other than its own: the
-	// server keys a user's node by machine and user, and a tagged one by
-	// machine alone.
+	// As a user whose login takes none of the device's nodes over, whatever
+	// owns them.
 	others := func(n policymodel.Node) []policymodel.User {
 		var us []policymodel.User
 
 		for _, u := range fd.w.Topology.Users {
-			if !slices.ContainsFunc(fd.w.Topology.Nodes, func(m policymodel.Node) bool {
-				return m.Machine() == n.Machine() && (m.Tagged() || m.User == u.ID)
-			}) {
+			if fd.takes(n.Machine(), u.ID, 0, true) == 0 {
 				us = append(us, u)
 			}
 		}
@@ -5947,15 +5978,23 @@ func (fd *frontDoor) profileStep(at string) {
 	}
 
 	// A waiting device first, half the time: its decision is the one a
-	// new profile could lose.
+	// new profile could lose. Else, half the time, a device that several
+	// share already: what a login finds there grows with each one.
 	waiting := rapid.Bool().Draw(fd.t, "profile of a waiting device")
+	shared := !waiting && rapid.Bool().Draw(fd.t, "profile of a shared device")
 
-	n, ok := fd.pick("profile-of", func(n policymodel.Node, nd *fdNode) bool {
-		return !n.Tagged() && len(others(n)) > 0 && (!waiting || n.Pending)
+	profiles := map[types.NodeID]int{}
+	for _, n := range fd.w.Topology.Nodes {
+		profiles[n.Machine()]++
+	}
+
+	n, ok := fd.pick("profile-of", func(n policymodel.Node, _ *fdNode) bool {
+		return len(others(n)) > 0 && (!waiting || n.Pending) &&
+			(!shared || profiles[n.Machine()] > 1)
 	})
-	if !ok && waiting {
-		n, ok = fd.pick("profile-of", func(n policymodel.Node, nd *fdNode) bool {
-			return !n.Tagged() && len(others(n)) > 0
+	if !ok && (waiting || shared) {
+		n, ok = fd.pick("profile-of", func(n policymodel.Node, _ *fdNode) bool {
+			return len(others(n)) > 0
 		})
 	}
 
@@ -5964,9 +6003,6 @@ func (fd *frontDoor) profileStep(at string) {
 
 		return
 	}
-
-	us := others(n)
-	u := us[uniform(fd.t, len(us), "profile-user")]
 
 	// The device's decision must outlive the setting turned under it: a
 	// device waiting while the setting is off, or approved while it is on.
@@ -5977,6 +6013,64 @@ func (fd *frontDoor) profileStep(at string) {
 			return
 		}
 	}
+
+	fd.joinProfile(at, n, others(n))
+
+	// Then what happens to a device its users share, in any order: more of
+	// them log in, an administrator decides on it through any of its nodes,
+	// it starts again, every client with the key it has, or an administrator
+	// tags its nodes, a shared machine turned server, whose clients' logins
+	// then renew the tagged node whose key they present (CHANGELOG).
+	for range rapid.IntRange(0, 8).Draw(fd.t, "on the device") {
+		var nodes []policymodel.Node
+
+		for _, m := range fd.w.Topology.Nodes {
+			if m.Machine() == n.Machine() {
+				nodes = append(nodes, m)
+			}
+		}
+
+		// The collector or a login may have taken the last one.
+		if len(nodes) == 0 {
+			return
+		}
+
+		m := nodes[uniform(fd.t, len(nodes), "through")]
+
+		switch rapid.IntRange(0, 5).Draw(fd.t, "device op") {
+		case 0:
+			if us := others(m); len(us) > 0 {
+				fd.joinProfile(at, m, us)
+			}
+		case 1:
+			fd.setPending(at, m.ID, !m.Pending)
+		case 2:
+			// Weather is for clients the server took in.
+			fd.quiet(at)
+
+			for _, m := range nodes {
+				if m, ok := fd.w.Topology.Node(m.ID); ok && weathers(m, fd.nodes[m.ID]) {
+					fd.weatherOn(at, stepFlap, m)
+					fd.quiet(at)
+					fd.elect()
+				}
+			}
+		case 3:
+			fd.tagDevice(at, n.Machine())
+		default:
+			fd.deviceLogin(at, n.Machine())
+		}
+
+		// Each may move a primary, read as the world step reads it.
+		fd.quiet(at)
+		fd.elect()
+	}
+}
+
+// joinProfile logs one of us in with a key of its own on n's device, as
+// another profile of it.
+func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel.User) {
+	u := us[uniform(fd.t, len(us), "profile-user")]
 
 	nd := &fdNode{
 		Method:   util.RegisterMethodAuthKey,
@@ -6069,22 +6163,12 @@ func (fd *frontDoor) profileStep(at string) {
 	fd.apply(policymodel.Join{Node: reg})
 	fd.made("Join", "another profile of a device")
 
+	if n.Tagged() {
+		fd.made("Join", "another profile of a device, beside a tagged node")
+	}
+
 	fd.connect(at, reg.ID)
 	fd.apply(policymodel.SetOnline{ID: reg.ID, Online: true})
-
-	// A decision written through either profile is the device's.
-	if rapid.Bool().Draw(fd.t, "decide the device") {
-		id := []types.NodeID{n.ID, reg.ID}[uniform(fd.t, 2, "decided through")]
-		fd.setPending(at, id, !n.Pending)
-	}
-
-	// An admin may tag the device's nodes, a shared machine turned server:
-	// one of their clients' logins then renews the tagged node whose key
-	// it presents (CHANGELOG).
-	if rapid.Bool().Draw(fd.t, "tag the device") {
-		fd.tagDevice(at, n.Machine())
-		fd.deviceLogin(at, n.Machine())
-	}
 }
 
 // deviceLogin has the client of one of machine's tagged nodes log in
