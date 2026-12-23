@@ -12,10 +12,12 @@ import (
 	"pgregory.net/rapid"
 )
 
-// The raw client can send non-string members that the typed CLI cannot express.
+// The raw client can send members the typed CLI cannot express: any field,
+// under its own name or a spelling that differs in case, with any value. The
+// answer names each member that is wrong, once, as it was sent; a member under
+// another spelling is one the API does not know, whatever it holds.
 //
-// Bound: only displayName gets wrong types, and a reason is held to a
-// substring.
+// Bound: a reason is held to a substring.
 func TestRapidUserFieldTypes(t *testing.T) {
 	b, api, auth := usersAPI(t)
 	alice := b.State.CreateUserForTest("alice")
@@ -62,6 +64,48 @@ func TestRapidUserFieldTypes(t *testing.T) {
 		t.Fatalf("list control: status %d", before.Code)
 	}
 
+	// userFields are the fields of a user's body: the longest text each
+	// takes, a valid value and one that is not, with what the answer says of
+	// it, and spellings that differ in case.
+	userFields := []struct {
+		name, valid, invalid, reason string
+		limit                        int
+		aliases                      []string
+	}{
+		{
+			"name",
+			`"spare"`,
+			`"-bad"`,
+			"username",
+			254,
+			[]string{"Name", "NAME"},
+		},
+		{
+			"displayName",
+			`"Spare"`,
+			"",
+			"",
+			128,
+			[]string{"DisplayName", "displayname"},
+		},
+		{
+			"email",
+			`"a@b.example"`,
+			`"bad"`,
+			"email",
+			254,
+			[]string{"Email", "eMail"},
+		},
+		{
+			"profilePicUrl",
+			`"https://a.io/p"`,
+			`"rel"`,
+			"url",
+			2048,
+			[]string{"profilePicURL"},
+		},
+	}
+
 	type member struct {
 		name, value string
 		invalid     bool
@@ -102,41 +146,63 @@ func TestRapidUserFieldTypes(t *testing.T) {
 
 			conflicts++
 		default:
-			members := []member{
-				{
-					"displayName",
-					rapid.SampledFrom([]string{"4", "true", "[]", "{}"}).
-						Draw(rt, "wrong type"),
-					true,
-				},
-			}
-			if method == http.MethodPost || rapid.Bool().Draw(rt, "include name") {
-				if rapid.Bool().Draw(rt, "bad username") {
-					members = append(members, member{"name", `"-bad"`, true})
-					reasons["body.name"] = "username"
-				} else {
-					members = append(members, member{"name", `"spare"`, false})
+			var members []member
+
+			for _, f := range userFields {
+				spellings := []string{f.name}
+				if !rapid.Bool().Draw(rt, f.name) &&
+					(f.name != "name" || method == http.MethodPatch) {
+					spellings = nil
+				}
+
+				for _, alias := range f.aliases {
+					if rapid.IntRange(0, 5).Draw(rt, alias) == 1 {
+						spellings = append(spellings, alias)
+						unknown++
+					}
+				}
+
+				for _, as := range spellings {
+					m := member{as, f.valid, as != f.name}
+
+					switch rapid.IntRange(0, 5).Draw(rt, "value of "+as) {
+					case 1:
+						m.value, m.invalid = rapid.SampledFrom([]string{"4", "true", "[]", "{}", "null"}).
+							Draw(rt, "wrong type"),
+							true
+						wrongType++
+					case 2:
+						m.value, m.invalid = strconv.Quote(
+							strings.Repeat("x", f.limit+1),
+						), true
+					case 3:
+						if f.invalid != "" {
+							m.value, m.invalid = f.invalid, true
+							if as == f.name {
+								reasons["body."+as] = f.reason
+							}
+						}
+					}
+
+					members = append(members, m)
 				}
 			}
 
-			for _, field := range []struct{ name, valid, invalid, reason string }{
-				{"email", `"a@b.example"`, `"bad"`, "email"},
-				{"profilePicUrl", `"https://a.example/p"`, `"relative"`, "url"},
-			} {
-				switch rapid.IntRange(0, 2).Draw(rt, field.name) {
-				case 1:
-					members = append(members, member{field.name, field.valid, false})
-				case 2:
-					members = append(members, member{field.name, field.invalid, true})
-					reasons["body."+field.name] = field.reason
-				}
-			}
-
-			if rapid.Bool().Draw(rt, "unknown member") {
-				alias := rapid.SampledFrom([]string{"FutureValue", "Email", "DisplayName", "Name", "7", "bad.name", "a/b"}).
+			if rapid.IntRange(0, 2).Draw(rt, "unknown member") == 1 {
+				word := rapid.SampledFrom([]string{"FutureValue", "7", "bad.name", "a/b"}).
 					Draw(rt, "spelling")
-				members = append(members, member{alias, `"spare"`, true})
+				members = append(members, member{word, `"spare"`, true})
 				unknown++
+			}
+
+			// At least one is wrong, or the user changes.
+			if !slices.ContainsFunc(members, func(m member) bool { return m.invalid }) {
+				members = slices.DeleteFunc(
+					members,
+					func(m member) bool { return m.name == "displayName" },
+				)
+				members = append(members, member{"displayName", "4", true})
+				wrongType++
 			}
 
 			members = rapid.Permutation(members).Draw(rt, "members")
@@ -148,8 +214,6 @@ func TestRapidUserFieldTypes(t *testing.T) {
 					want = append(want, "body."+m.name)
 				}
 			}
-
-			wrongType++
 
 			if len(reasons) > 0 {
 				domain++
