@@ -36,6 +36,8 @@ import (
 // goroutines were read. A commit wakes the watcher, a wake its session, a
 // write the client's reader, and each of them runs until it parks, so a
 // change in flight always shows as a goroutine that is not parked.
+// The one wait outside the process is a client running a command, whose
+// output is on its way with every goroutine parked.
 // Timers that fire later (keep-alives, the hub's history sweep, the
 // ephemeral collector's hour) change no map.
 
@@ -63,6 +65,8 @@ var parkedStates = map[string]bool{
 const (
 	pollFunc  = "github.com/juanfont/headscale/hscontrol.(*mapSession).serveLongPoll"
 	watchFunc = "github.com/juanfont/headscale/hscontrol/mapper.(*Hub).watch"
+	// execFunc runs a command: a client's first map does, for its hostinfo.
+	execFunc = "os/exec.(*Cmd)."
 	// followupFunc waits for an interactive login's verdict.
 	followupFunc = "github.com/juanfont/headscale/hscontrol.(*Headscale).waitForFollowup"
 )
@@ -272,6 +276,8 @@ func pending(gs []goroutine, loopLine int) []string {
 			if g.state != "select" || g.top != watchFunc {
 				why = "the hub routing a commit"
 			}
+		case strings.Contains(g.stack, execFunc):
+			why = "a command running"
 		case !parkedStates[g.state]:
 			why = g.state
 		}
