@@ -3614,8 +3614,11 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 		// out is whether it ever reached zero.
 		live   = 1
 		ranOut bool
-		// reported are the endpoints the ops report, in no order.
-		reported [][]netip.AddrPort
+		// reported are the endpoints the client reported last, nil for none.
+		reported []netip.AddrPort
+		// reporting holds the client's one report in flight: tailscaled
+		// sends the next once the last was answered.
+		reporting = make(chan struct{}, 1)
 	)
 
 	streams := []*fdStream{{tc: nd.tc, ready: ready}}
@@ -3692,11 +3695,15 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 
 			eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
 
-			reported = append(reported, addrPorts(eps))
-
 			ops = append(ops, func() {
 				ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 				defer cancel()
+
+				reporting <- struct{}{}
+
+				defer func() { <-reporting }()
+
+				reported = addrPorts(eps)
 
 				nd.tc.Direct().SetEndpoints(eps)
 
@@ -3745,10 +3752,9 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 	// The streams wrote the node: a key past its deadline is applied, and
 	// an expired node is offline whatever polls.
 	nv, _ := fd.srv.State().GetNodeByID(n.ID)
-	for _, eps := range reported {
-		if nd.life.Endpoints = eps; slices.Equal(eps, nv.Endpoints().AsSlice()) {
-			break
-		}
+
+	if reported != nil {
+		nd.life.Endpoints = reported
 	}
 
 	if nv.ActiveSessions() != polling ||
