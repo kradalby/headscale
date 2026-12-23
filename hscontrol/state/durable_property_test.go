@@ -342,7 +342,10 @@ func (l *dbLevel) ops() []*dbOp {
 
 	// Each write is drawn from the world before the batch, as clients
 	// that each saw it and write at once; a step's edits build on each
-	// other, as one client's.
+	// other, as one client's. The database numbers users: two made at once
+	// never share an ID.
+	nextUser := l.w.Topology.NextUserID
+
 	for range rapid.IntRange(1, 3).Draw(l.t, "writes") {
 		if rapid.IntRange(0, 3).Draw(l.t, "write kind") == 0 {
 			ops = append(ops, l.keyOp(l.w))
@@ -351,6 +354,7 @@ func (l *dbLevel) ops() []*dbOp {
 		}
 
 		cur := l.w
+		cur.Topology.NextUserID = max(cur.Topology.NextUserID, nextUser)
 
 		for _, e := range policymodel.Steps(cur).Draw(l.t, "step").Edits {
 			if op := l.editOp(cur, e); op != nil {
@@ -358,6 +362,8 @@ func (l *dbLevel) ops() []*dbOp {
 				cur = cur.Apply(e)
 			}
 		}
+
+		nextUser = cur.Topology.NextUserID
 	}
 
 	// Now and then a write meets another on its user.
