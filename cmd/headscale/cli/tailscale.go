@@ -586,6 +586,8 @@ func refusalReason(r clientv0.ImportRefusalReason) string {
 		clientv0.ImportRefusalReasonNodeKeyInUse,
 		clientv0.ImportRefusalReasonAddressInUse:
 		return "is held by another node"
+	case clientv0.ImportRefusalReasonIdRetired:
+		return "was used by a node deleted since the server started; restart it to free the ID"
 	case clientv0.ImportRefusalReasonAddressOutsidePrefixes:
 		return "is outside the prefixes of this server (prefixes.v4, prefixes.v6)"
 	case clientv0.ImportRefusalReasonAddressReserved:
