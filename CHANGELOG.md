@@ -31,6 +31,11 @@ Supported clients match source identities by capability and receive only changed
 
 - The first response of every map stream carries `"PacketFilters": {"*": null, …}`, clearing what the client held, with either policy option on or off. Both options can be switched between restarts.
 - Grant `app` values are sent compact, without the policy's spacing.
+- `sshTests.accept` no longer holds where a `check` rule matches: assert those logins under `check`. Where both an accept and a check rule match, the login is checked. As on Tailscale.
+- `tests` without `proto` check TCP or UDP, no longer ICMP. `tests` take any protocol, and port `0`: use `"proto": "icmp"` with port `0` for ping. As on Tailscale.
+- `tests` reach a dual-stack node over either address family: a rule naming only `100.64.0.0/10` was read as reaching nobody, so a `deny` passed.
+- `tests` read the destinations of `via` grants, which they ignored, so a `deny` passed.
+- `tests` and `sshTests` refuse `*`, autogroups and `user:*@domain` on either side, and `tests` a source written as a prefix. Name one user, group, tag, host or IP address. A write checks it; a stored policy that uses them still loads at startup, with a warning. As on Tailscale.
 - Rolling back to an earlier release leaves no stale chunks: the restart starts new map sessions, which replace the whole filter and drop the capability entries and `cap:` rules. Only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
 
 ### Subnet routing
@@ -55,6 +60,7 @@ A client steered to one subnet by several `via` grants is served it by one route
 - Node writes wait to be batched only during an HA subnet route outage; `tuning.node_store_batch_timeout` and `tuning.node_store_batch_size` bound that wait.
 - Embedded nodes reauthenticate when sent a login URL, even with a cached map.
 - Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
+- OIDC `allowed_domains` matches email domains in any case, folding ASCII letters only: `alice@Example.COM` is allowed too. [#3919](https://github.com/juanfont/headscale/pull/3919)
 
 ### Observability
 
