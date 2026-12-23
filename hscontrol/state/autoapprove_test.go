@@ -1,11 +1,14 @@
 package state
 
 import (
+	"fmt"
 	"net/netip"
+	"sync"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -239,7 +242,7 @@ func TestAutoApproveKeepsCurrentManualRoutes(t *testing.T) {
 			_, err = s.SetApprovedRoutes(nodeID, tt.replacement)
 			require.NoError(t, err)
 
-			err = s.AutoApproveRoutes(stale)
+			err = s.AutoApproveRoutesForTest(stale)
 			require.NoError(t, err)
 
 			current, ok := s.GetNodeByID(nodeID)
@@ -353,7 +356,7 @@ func TestRegistrationApprovalComparesReplacedNode(t *testing.T) {
 
 	req := c.regReq
 	req.Hostinfo = hi.Clone()
-	node, replaced, err := s.reregisterNodeWithPAK(
+	_, err = s.reregisterNodeWithPAK(
 		stale,
 		stalePAK,
 		nil,
@@ -362,9 +365,6 @@ func TestRegistrationApprovalComparesReplacedNode(t *testing.T) {
 		hi.Hostname,
 		req.Hostinfo,
 	)
-	require.NoError(t, err)
-
-	err = s.approveRoutesAfterRegistration(replaced, node)
 	require.NoError(t, err)
 	assert.Empty(t, approvedRoutes(t, s, c.node.ID()), "the admin revoke stands")
 }
@@ -553,4 +553,103 @@ func TestAdminTagChangeApprovesRoutes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Prefix{route}, node.ApprovedRoutes().AsSlice())
 	assert.Equal(t, []netip.Prefix{route}, approvedRoutes(t, s, id))
+}
+
+// TestLoginApprovesInItsOwnWrite: a retag right after a login finds its routes
+// approved for the user who logged in. With the approval in a write of its own,
+// the routes were judged for the tag, which no order of the two gives.
+func TestLoginApprovesInItsOwnWrite(t *testing.T) {
+	route := netip.MustParsePrefix("10.0.1.0/24")
+
+	for _, by := range []string{"key", "browser"} {
+		for _, known := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/known=%t", by, known), func(t *testing.T) {
+				s, alice, _ := loginState(t)
+
+				_, err := s.SetPolicy([]byte(`{
+					"tagOwners": {"tag:none": []},
+					"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@"]}}
+				}`))
+				require.NoError(t, err)
+
+				mk := key.NewMachine().Public()
+				hi := &tailcfg.Hostinfo{
+					Hostname:    "router",
+					RoutableIPs: []netip.Prefix{route},
+				}
+				pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+				require.NoError(t, err)
+
+				if known {
+					node, err := s.loginForTest(mk, alice)
+					require.NoError(t, err)
+					_, err = s.SetNodeTags(node.ID(), []string{"tag:none"})
+					require.NoError(t, err)
+					announce(t, s, node.ID(), route)
+					require.Empty(t, approvedRoutes(t, s, node.ID()))
+				}
+
+				var retag sync.Once
+
+				// Runs once the login has published its node.
+				s.beforeUsersPublish = func() {
+					retag.Do(func() {
+						done := make(chan error, 1)
+
+						go func() {
+							_, err := s.SetNodeTags(
+								s.Snapshot().GetNodesByMachineKey(mk)[0].ID(),
+								[]string{"tag:none"},
+							)
+							done <- err
+						}()
+
+						assert.NoError(t, <-done)
+					})
+				}
+
+				var node types.NodeView
+
+				if by == "key" {
+					node, err = s.HandleNodeFromPreAuthKey(
+						tailcfg.RegisterRequest{
+							Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+							NodeKey:  key.NewNode().Public(),
+							Hostinfo: hi,
+						},
+						mk,
+					)
+				} else {
+					id := types.MustAuthID()
+					require.NoError(t, s.SetAuthCacheEntry(
+						id,
+						types.NewRegisterAuthRequest(&types.RegistrationData{
+							MachineKey: mk,
+							NodeKey:    key.NewNode().Public(),
+							Hostname:   hi.Hostname,
+							Hostinfo:   hi,
+						}),
+					))
+
+					node, err = s.HandleNodeFromAuthPath(
+						id,
+						types.UserID(alice.ID),
+						nil,
+						util.RegisterMethodOIDC,
+					)
+				}
+
+				require.NoError(t, err)
+
+				after, ok := s.GetNodeByID(node.ID())
+				require.True(t, ok)
+				require.True(t, after.IsTagged(), "the retag came after")
+				assert.Equal(t, []netip.Prefix{route}, approvedRoutes(t, s, node.ID()))
+
+				row, err := s.db.GetNodeByID(node.ID())
+				require.NoError(t, err)
+				assert.Equal(t, types.Prefixes{route}, row.ApprovedRoutes)
+			})
+		}
+	}
 }

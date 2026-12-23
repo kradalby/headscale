@@ -427,7 +427,7 @@ func TestReauthRejectsNodeKeyClaimedByAnotherMachine(t *testing.T) {
 	require.NoError(t, err)
 
 	// Attacker re-authenticates its own node but supplies the victim's NodeKey.
-	_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+	_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: attackerNode,
 		RegData: &types.RegistrationData{
 			MachineKey: attackerMachine.Public(),
@@ -497,7 +497,7 @@ func TestReauthPreservesEndpointsWhenClientOmitsThem(t *testing.T) {
 
 	// Node re-authenticates, rotating its NodeKey. The RegisterRequest carries
 	// no endpoints.
-	updated, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+	updated, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: node,
 		RegData: &types.RegistrationData{
 			MachineKey: machine.Public(),
@@ -1420,7 +1420,7 @@ func TestReloadPolicyKeepsApprovalOnAutoApproveFailure(t *testing.T) {
 	beforeApproval, ok := afterReload.GetNode(nodeID)
 	require.True(t, ok)
 	require.Empty(t, beforeApproval.ApprovedRoutes().AsSlice())
-	err = s.AutoApproveRoutes(beforeApproval)
+	err = s.AutoApproveRoutesForTest(beforeApproval)
 	require.ErrorIs(t, err, errInjectedNodeUpdate)
 
 	after := s.Snapshot()
@@ -1644,7 +1644,7 @@ func TestAuthReauthRevertsMemoryOnDBFailure(t *testing.T) {
 			}
 		}))
 
-	_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+	_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: node,
 		RegData: &types.RegistrationData{
 			MachineKey: machine.Public(),
@@ -1681,7 +1681,7 @@ func TestAuthReauthRevertsMemoryOnDBFailure(t *testing.T) {
 var reauthEntryPoints = map[string]func(t *testing.T, s *State, node types.NodeView) func() error{
 	"interactive": func(_ *testing.T, s *State, node types.NodeView) func() error {
 		return func() error {
-			_, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+			_, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 				ExistingNode: node,
 				RegData: &types.RegistrationData{
 					MachineKey: node.MachineKey(),
@@ -1708,7 +1708,7 @@ var reauthEntryPoints = map[string]func(t *testing.T, s *State, node types.NodeV
 
 		return func() error {
 			hi := &tailcfg.Hostinfo{Hostname: "reauth"}
-			_, _, err := s.reregisterNodeWithPAK(
+			_, err := s.reregisterNodeWithPAK(
 				node,
 				pak,
 				nil,
@@ -1827,7 +1827,7 @@ func TestReauthPublishesOnlyAfterCommit(t *testing.T) {
 					RequestTags: []string{"tag:auth"},
 				}
 				if path == "interactive" {
-					_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+					_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 						ExistingNode: node,
 						RegData: &types.RegistrationData{
 							MachineKey: node.MachineKey(),
@@ -1837,7 +1837,7 @@ func TestReauthPublishesOnlyAfterCommit(t *testing.T) {
 						Hostname: hi.Hostname, User: node.User().AsStruct(),
 					})
 				} else {
-					_, _, err = s.reregisterNodeWithPAK(
+					_, err = s.reregisterNodeWithPAK(
 						node,
 						pak,
 						nil,
@@ -2044,7 +2044,7 @@ func TestConcurrentReauthCannotClaimSameNodeKey(t *testing.T) {
 
 					var err error
 					if path == "interactive" {
-						_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+						_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 							ExistingNode: node,
 							RegData: &types.RegistrationData{
 								MachineKey: node.MachineKey(),
@@ -2054,7 +2054,7 @@ func TestConcurrentReauthCannotClaimSameNodeKey(t *testing.T) {
 							User:     node.User().AsStruct(),
 						})
 					} else {
-						_, _, err = s.reregisterNodeWithPAK(
+						_, err = s.reregisterNodeWithPAK(
 							node,
 							pak,
 							nil,
@@ -2223,7 +2223,7 @@ func TestFreshRegistrationCannotRaceNodeKeyClaim(t *testing.T) {
 				case "fresh":
 					err = fresh()
 				case "interactive":
-					_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+					_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 						ExistingNode: node,
 						RegData: &types.RegistrationData{
 							MachineKey: node.MachineKey(),
@@ -2233,7 +2233,7 @@ func TestFreshRegistrationCannotRaceNodeKeyClaim(t *testing.T) {
 						User:     user,
 					})
 				case "pre-auth key":
-					_, _, err = s.reregisterNodeWithPAK(
+					_, err = s.reregisterNodeWithPAK(
 						node,
 						pak,
 						nil,
@@ -2476,7 +2476,7 @@ func BenchmarkPublishRegistrationUnchangedOwner(b *testing.B) {
 			b.ReportAllocs()
 
 			for b.Loop() {
-				_, _, err := s.publishRegistration(node, candidate)
+				_, err := s.publishRegistration(node, candidate)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -2529,7 +2529,7 @@ func BenchmarkPublishRegistrationChangedOwner(b *testing.B) {
 				candidate.UserID = &newOwner.ID
 				candidate.User = newOwner
 
-				_, _, err := s.publishRegistration(node, candidate)
+				_, err := s.publishRegistration(node, candidate)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -2572,7 +2572,7 @@ func TestReauthPublicationUsesCurrentOwner(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = s.db.DB.Callback().Update().Remove("refresh_owner") })
 
-	got, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+	got, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: node,
 		RegData: &types.RegistrationData{
 			MachineKey: node.MachineKey(),
@@ -2632,7 +2632,7 @@ func TestReauthAuthorizesBeforeConcurrentPolicyChange(t *testing.T) {
 		Hostname:    node.Hostname(),
 		RequestTags: []string{"tag:auth"},
 	}
-	got, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+	got, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: node,
 		RegData: &types.RegistrationData{
 			MachineKey: node.MachineKey(),
@@ -3086,7 +3086,7 @@ func TestReauthRollbackKeepsSameBatchWrite(t *testing.T) {
 func TestReauthRollbackKeepsAConcurrentUserRename(t *testing.T) {
 	retagged := func(_ *testing.T, s *State, node types.NodeView) func() error {
 		return func() error {
-			_, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+			_, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 				ExistingNode: node,
 				RegData: &types.RegistrationData{
 					MachineKey: node.MachineKey(),
@@ -5039,7 +5039,7 @@ func TestRetriedPAKReregistrationKeepsItsOwnNetInfo(t *testing.T) {
 	var reregErr error
 
 	wg.Go(func() {
-		_, _, reregErr = s.reregisterNodeWithPAK(
+		_, reregErr = s.reregisterNodeWithPAK(
 			node,
 			pakRow,
 			nil,
@@ -8426,7 +8426,7 @@ func TestRefusedReauthIsNeverVisible(t *testing.T) {
 				defer restore()
 
 				view, _ := s.GetNodeByID(node.ID())
-				_, _, err = s.reregisterNodeWithPAK(
+				_, err = s.reregisterNodeWithPAK(
 					view,
 					pak,
 					nil,
@@ -8700,7 +8700,7 @@ func TestRegistrationRefusesAKeyEndedAfterItsCheck(t *testing.T) {
 
 					require.NoError(t, end.end(s, pak.ID))
 
-					_, _, err = s.reregisterNodeWithPAK(
+					_, err = s.reregisterNodeWithPAK(
 						view,
 						pak,
 						nil,

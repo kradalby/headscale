@@ -1729,6 +1729,31 @@ func (pm *PolicyManager) TagExists(tag string) bool {
 	return exists
 }
 
+// compiledFor reports whether the compile knows node with its owner and
+// addresses.
+func (pm *PolicyManager) compiledFor(node types.NodeView) bool {
+	held, ok := pm.nodesByID[node.ID()]
+
+	return ok && held.TypedUserID() == node.TypedUserID() &&
+		views.SliceEqual(held.Tags(), node.Tags()) &&
+		slices.Equal(held.IPs(), node.IPs())
+}
+
+// usersWith is the users with user as given, which may be newer than the
+// compile.
+func (pm *PolicyManager) usersWith(user types.UserView) []types.User {
+	if !user.Valid() {
+		return pm.users
+	}
+
+	users := slices.DeleteFunc(
+		slices.Clone(pm.users),
+		func(u types.User) bool { return u.ID == user.ID() },
+	)
+
+	return append(users, *user.AsStruct())
+}
+
 func (pm *PolicyManager) NodeCanApproveRoute(
 	node types.NodeView,
 	route netip.Prefix,
@@ -1743,13 +1768,14 @@ func (pm *PolicyManager) NodeCanApproveRoute(
 
 	// A waiting device is outside the compile, yet the auto-approvers meet
 	// what it announces when it announces it (Tailscale KB 1337), so that
-	// its approval serves the routes with no new report.
-	if !node.Approved() {
+	// its approval serves the routes with no new report. A node as a write
+	// is about to make it has an owner that the compile does not know yet.
+	if !node.Approved() || !pm.compiledFor(node) {
 		var err error
 
 		autoMap, exitSet, err = resolveAutoApprovers(
 			pm.pol,
-			pm.users,
+			pm.usersWith(node.User()),
 			views.SliceOf([]types.NodeView{node}),
 		)
 		if err != nil {

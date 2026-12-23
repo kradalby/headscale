@@ -2308,9 +2308,9 @@ func policyRefusal(snap *Snapshot, pm policy.PolicyManager) error {
 	return nil
 }
 
-// AutoApproveRoutes approves the node's announced routes the policy
+// AutoApproveRoutesForTest approves the node's announced routes the policy
 // auto-approves, and stores the result.
-func (s *State) AutoApproveRoutes(nv types.NodeView) error {
+func (s *State) AutoApproveRoutesForTest(nv types.NodeView) error {
 	var changed bool
 
 	snap := s.world.update(func(nodes *nodeEdit) {
@@ -3046,7 +3046,7 @@ func (s *State) takeoverExpiry(node *types.Node, asked *time.Time) *time.Time {
 // publishes its registration fields without replacing concurrent map updates.
 func (s *State) applyAuthNodeUpdate(
 	params authNodeUpdateParams,
-) (types.NodeView, types.NodeView, error) {
+) (types.NodeView, error) {
 	regData := params.RegData
 
 	// Log the operation type
@@ -3109,7 +3109,7 @@ func (s *State) applyAuthNodeUpdate(
 	// key — re-authentications and fresh inserts alike — have published.
 	if existing, ok := s.Snapshot().GetNodeByNodeKey(regData.NodeKey); ok &&
 		existing.MachineKey() != regData.MachineKey {
-		return types.NodeView{}, types.NodeView{}, ErrNodeKeyInUse
+		return types.NodeView{}, ErrNodeKeyInUse
 	}
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -3197,11 +3197,13 @@ func (s *State) applyAuthNodeUpdate(
 			node.KeyExpiryDisabled = true
 		}
 
+		s.approveForLogin(prior.View(), node)
+
 		candidate = node
 	})
 
 	if prior == nil {
-		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, fmt.Errorf(
 			"%w: %d",
 			ErrNodeNotInNodeStore,
 			params.ExistingNode.ID(),
@@ -3209,7 +3211,7 @@ func (s *State) applyAuthNodeUpdate(
 	}
 
 	if refused != nil {
-		return types.NodeView{}, types.NodeView{}, refused
+		return types.NodeView{}, refused
 	}
 
 	// Persist to database.
@@ -3246,18 +3248,18 @@ func (s *State) applyAuthNodeUpdate(
 	if err != nil {
 		s.publishAdmitted(siblings, err)
 
-		return types.NodeView{}, types.NodeView{}, err
+		return types.NodeView{}, err
 	}
 
-	updatedNodeView, before, err := s.publishRegistration(prior, candidate)
+	updatedNodeView, err := s.publishRegistration(prior, candidate)
 	s.publishAdmitted(siblings, err)
 
 	if err != nil {
-		return types.NodeView{}, types.NodeView{}, err
+		return types.NodeView{}, err
 	}
 
 	// Log completion
-	if before.IsTagged() {
+	if len(prior.Tags) > 0 {
 		log.Trace().
 			EmbedObject(updatedNodeView).
 			Msg("Tagged node converted to user-owned")
@@ -3267,7 +3269,7 @@ func (s *State) applyAuthNodeUpdate(
 			Msg("Node re-authorized")
 	}
 
-	return updatedNodeView, before, nil
+	return updatedNodeView, nil
 }
 
 func mergeRegistrationKey(n, prior, candidate *types.Node) {
@@ -3294,8 +3296,10 @@ func mergeFields(cur, was, want reflect.Value, skip ...string) {
 // but map updates, sessions and user refreshes remain live during the SQL write.
 func (s *State) publishRegistration(
 	prior, candidate *types.Node,
-) (types.NodeView, types.NodeView, error) {
-	before, node, ok := s.world.UpdateNodeDiff(prior.ID, func(n *types.Node) {
+) (types.NodeView, error) {
+	node, ok := s.world.UpdateNode(prior.ID, func(n *types.Node) {
+		was := types.Node{NodeKey: n.NodeKey, Hostinfo: n.Hostinfo}
+
 		n.NodeKey = candidate.NodeKey
 		n.RegisterMethod = candidate.RegisterMethod
 		n.Tags, n.UserID = candidate.Tags, candidate.UserID
@@ -3354,16 +3358,28 @@ func (s *State) publishRegistration(
 		if n.LastSeen == nil || n.LastSeen.Before(*candidate.LastSeen) {
 			n.LastSeen = candidate.LastSeen
 		}
+
+		s.approveForLogin(was.View(), n)
 	})
 	if !ok {
-		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, fmt.Errorf(
 			"%w: %d",
 			ErrNodeNotInNodeStore,
 			prior.ID,
 		)
 	}
 
-	return node, before, nil
+	// A report that landed since the row was written announced other routes.
+	if !slices.Equal(node.ApprovedRoutes().AsSlice(), candidate.ApprovedRoutes) {
+		var err error
+
+		node, err = s.persistNodeLocked(node)
+		if err != nil {
+			return types.NodeView{}, err
+		}
+	}
+
+	return node, nil
 }
 
 // createAndSaveNewNode creates a new node, allocates IPs, saves to DB, and adds it to memory.
@@ -3517,6 +3533,9 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	if nodeToRegister.GivenName == "" {
 		nodeToRegister.GivenName = dnsname.SanitizeHostname(nodeToRegister.Hostname)
 	}
+
+	// Before the node is stored, for the owner this login gives it.
+	s.approveAnnouncedRoutes(&nodeToRegister)
 
 	// New node - database first to get ID, then memory
 	siblings, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
@@ -3820,7 +3839,7 @@ func (s *State) registerAuthRequest(
 		RegisterMethod: registrationMethod,
 	}
 
-	var finalNode, replacedNode types.NodeView
+	var finalNode types.NodeView
 
 	err = s.takeOver(func() (types.NodeID, error) {
 		var exists bool
@@ -3842,7 +3861,7 @@ func (s *State) registerAuthRequest(
 			return 0, err
 		}
 
-		finalNode, replacedNode, err = s.applyAuthNodeUpdate(updateParams)
+		finalNode, err = s.applyAuthNodeUpdate(updateParams)
 
 		return updateParams.ExistingNode.ID(), err
 	})
@@ -3862,10 +3881,7 @@ func (s *State) registerAuthRequest(
 	// The login may have created the user (OIDC), which the policy must see.
 	s.refreshUsersAfterRegistration(finalNode, types.UserID(user.ID))
 
-	return finalNode, errors.Join(
-		err,
-		s.approveRoutesAfterRegistration(replacedNode, finalNode),
-	)
+	return finalNode, err
 }
 
 // refreshUsersAfterRegistration refreshes the policy's users once a
@@ -3995,12 +4011,12 @@ func (s *State) HandleNodeFromPreAuthKey(
 		}
 	}
 
-	var finalNode, replacedNode types.NodeView
+	var finalNode types.NodeView
 
 	err = s.takeOver(func() (types.NodeID, error) {
 		existing, exists := s.nodeForKey(machineKey, pak, regReq.NodeKey)
 
-		finalNode, replacedNode, err = s.registerNodeWithPAK(
+		finalNode, err = s.registerNodeWithPAK(
 			existing,
 			pak,
 			regReq,
@@ -4023,11 +4039,6 @@ func (s *State) HandleNodeFromPreAuthKey(
 		s.refreshUsersAfterRegistration(finalNode, types.UserID(pak.User.ID))
 	}
 
-	err = s.approveRoutesAfterRegistration(replacedNode, finalNode)
-	if err != nil {
-		return finalNode, err
-	}
-
 	return finalNode, nil
 }
 
@@ -4038,7 +4049,7 @@ func (s *State) registerNodeWithPAK(
 	pak *types.PreAuthKey,
 	regReq tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
-) (types.NodeView, types.NodeView, error) {
+) (types.NodeView, error) {
 	requestedTags, tagsErr := s.requestedTagsForPreAuthKey(regReq.Hostinfo, pak)
 
 	// This decision is only an early reject that keeps a key error ahead of
@@ -4069,15 +4080,15 @@ func (s *State) registerNodeWithPAK(
 
 	// A wake-up writes no tags, so the tags it asks for are not refused.
 	if requestedTagsErrorTakesPrecedence(tagsErr, err, reauth) {
-		return types.NodeView{}, types.NodeView{}, tagsErr
+		return types.NodeView{}, tagsErr
 	}
 
 	if errors.Is(err, ErrNodeKeyExpired) {
-		return existing, types.NodeView{}, err
+		return existing, err
 	}
 
 	if err != nil {
-		return types.NodeView{}, types.NodeView{}, err
+		return types.NodeView{}, err
 	}
 
 	// Preserve the raw hostname as reported by the client. Sanitisation
@@ -4142,10 +4153,10 @@ func (s *State) registerNodeWithPAK(
 		ExistingNodeForNetinfo: s.siblingNode(machineKey, log.Logger),
 	})
 	if err != nil {
-		return node, types.NodeView{}, fmt.Errorf("creating new node: %w", err)
+		return node, fmt.Errorf("creating new node: %w", err)
 	}
 
-	return node, types.NodeView{}, nil
+	return node, nil
 }
 
 // reregisterNodeWithPAK updates an existing node in place for a pre-auth key
@@ -4167,7 +4178,7 @@ func (s *State) reregisterNodeWithPAK(
 	machineKey key.MachinePublic,
 	hostname string,
 	validHostinfo *tailcfg.Hostinfo,
-) (types.NodeView, types.NodeView, error) {
+) (types.NodeView, error) {
 	log.Trace().
 		Caller().
 		Str(zf.NodeName, existingNode.Hostname()).
@@ -4202,7 +4213,7 @@ func (s *State) reregisterNodeWithPAK(
 	// key — re-authentications and fresh inserts alike — have published.
 	if existing, ok := s.Snapshot().GetNodeByNodeKey(regReq.NodeKey); ok &&
 		existing.MachineKey() != machineKey {
-		return types.NodeView{}, types.NodeView{}, ErrNodeKeyInUse
+		return types.NodeView{}, ErrNodeKeyInUse
 	}
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -4250,6 +4261,8 @@ func (s *State) reregisterNodeWithPAK(
 		node.LastSeen = new(now)
 
 		if !reauth {
+			s.approveForLogin(prior.View(), node)
+
 			candidate = node
 
 			return
@@ -4300,13 +4313,15 @@ func (s *State) reregisterNodeWithPAK(
 			node.AuthKey.Used = true
 		}
 
+		s.approveForLogin(prior.View(), node)
+
 		candidate = node
 	})
 
 	// A nil prior means the writer never saw the node (deleted), so nothing
 	// was decided and nothing may be persisted.
 	if prior == nil {
-		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, fmt.Errorf(
 			"%w: %d",
 			ErrNodeNotInNodeStore,
 			existingNode.ID(),
@@ -4323,25 +4338,25 @@ func (s *State) reregisterNodeWithPAK(
 			Msg("Re-registration needs a valid auth key when it applies, rejecting")
 
 		if errors.Is(authErr, ErrNodeKeyExpired) {
-			return prior.View(), types.NodeView{}, authErr
+			return prior.View(), authErr
 		}
 
-		return types.NodeView{}, types.NodeView{}, authErr
+		return types.NodeView{}, authErr
 	}
 
 	siblings, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
-		return types.NodeView{}, types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, fmt.Errorf(
 			"writing node to database: %w",
 			err,
 		)
 	}
 
-	updatedNodeView, before, err := s.publishRegistration(prior, candidate)
+	updatedNodeView, err := s.publishRegistration(prior, candidate)
 	s.publishAdmitted(siblings, err)
 
 	if err != nil {
-		return types.NodeView{}, types.NodeView{}, err
+		return types.NodeView{}, err
 	}
 
 	log.Trace().
@@ -4353,7 +4368,7 @@ func (s *State) reregisterNodeWithPAK(
 		Str(zf.UserName, pak.Username()).
 		Msg("Node re-authorized")
 
-	return updatedNodeView, before, nil
+	return updatedNodeView, nil
 }
 
 // persistPAKReregistration writes a staged pre-auth key re-registration in
@@ -4895,12 +4910,22 @@ func sortedPrefixes(p []netip.Prefix) []netip.Prefix {
 	return slices.SortedFunc(slices.Values(p), netip.Prefix.Compare)
 }
 
-func (s *State) approveRoutesAfterRegistration(before, node types.NodeView) error {
-	if registrationPreservesRouteInputs(before, node) {
-		return nil
+// approveForLogin gives n, which a login makes of before, the announced routes
+// that the policy lets its owner approve. As on Tailscale SaaS it does so for
+// a new node key or a change to the announced routes; a login that changes
+// neither approves nothing. It is part of the login's own write: after it, a
+// retag could have the routes judged for another owner.
+func (s *State) approveForLogin(before types.NodeView, n *types.Node) {
+	if registrationPreservesRouteInputs(before, n.View()) {
+		return
 	}
 
-	return s.AutoApproveRoutes(node)
+	dropWithdrawnAutoApprovals(n)
+	s.approveAnnouncedRoutes(n)
+
+	if len(n.AllApprovedRoutes()) == 0 {
+		n.Unhealthy = false
+	}
 }
 
 func (s *State) SetLastControlAddress(id types.NodeID, addr netip.Addr) error {
@@ -6057,6 +6082,9 @@ func (s *State) setNodeTags(
 			node.UserID = nil
 			node.User = nil
 
+			// The new tags may approve announced routes, as on Tailscale SaaS.
+			s.approveAnnouncedRoutes(node)
+
 			return nil
 		},
 	)
@@ -6064,29 +6092,7 @@ func (s *State) setNodeTags(
 		return types.NodeView{}, err
 	}
 
-	n, err = s.persistNodeLocked(n, "CreatedByUserID")
-	if err != nil {
-		return n, err
-	}
-
-	var approved types.NodeView
-
-	snap = s.world.update(func(nodes *nodeEdit) {
-		prior, ok := nodes.Get(nodeID)
-		if !ok {
-			return
-		}
-
-		node := prior.Clone()
-		if !s.approveAnnouncedRoutes(node) {
-			return
-		}
-
-		nodes.Set(nodeID, node)
-	})
-	approved, _ = snap.GetNode(nodeID)
-
-	return s.persistNodeLocked(approved)
+	return s.persistNodeLocked(n, "CreatedByUserID")
 }
 
 func shouldConsumePreAuthKey(pak *types.PreAuthKey) bool {

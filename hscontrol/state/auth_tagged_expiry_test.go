@@ -2823,7 +2823,7 @@ func (c pakReregCase) reregister(
 	regReq tailcfg.RegisterRequest,
 ) (types.NodeView, error) {
 	hi := regReq.Hostinfo.Clone()
-	node, _, err := c.s.reregisterNodeWithPAK(
+	node, err := c.s.reregisterNodeWithPAK(
 		view,
 		pak,
 		nil,

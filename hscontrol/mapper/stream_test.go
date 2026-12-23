@@ -3196,7 +3196,7 @@ func (o *oracleRun) writeOp(
 		}
 
 		n.Hostinfo.RoutableIPs = append([]netip.Prefix{route}, exitRoutes...)
-		require.NoError(t, s.AutoApproveRoutes(s.PutNodeInStoreForTest(*n)))
+		require.NoError(t, s.AutoApproveRoutesForTest(s.PutNodeInStoreForTest(*n)))
 
 		if mustNode(t, s, id).ApprovedRoutes().Len() > nv.ApprovedRoutes().Len() {
 			o.reach.autoApproved++

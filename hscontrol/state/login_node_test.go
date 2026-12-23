@@ -797,7 +797,7 @@ func TestLoginRefusedWhenNodeChanged(t *testing.T) {
 	require.NoError(t, err)
 
 	hi := &tailcfg.Hostinfo{Hostname: "late"}
-	_, _, err = s.reregisterNodeWithPAK(
+	_, err = s.reregisterNodeWithPAK(
 		chosen,
 		pak,
 		nil,
@@ -808,7 +808,7 @@ func TestLoginRefusedWhenNodeChanged(t *testing.T) {
 	)
 	require.ErrorIs(t, err, ErrLoginNodeChanged)
 
-	_, _, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
+	_, err = s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: chosen,
 		RegData: &types.RegistrationData{
 			MachineKey: mk,
@@ -899,7 +899,7 @@ func TestLoginDecidesOnNodeItReplaces(t *testing.T) {
 	_, err = s.SetNodeTags(c.node.ID(), []string{"tag:none"})
 	require.NoError(t, err)
 
-	got, _, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
+	got, err := s.applyAuthNodeUpdate(authNodeUpdateParams{
 		ExistingNode: c.node, // untagged still
 		RegData: &types.RegistrationData{
 			MachineKey: c.machineKey,
