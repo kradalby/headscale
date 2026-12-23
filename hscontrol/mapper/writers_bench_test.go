@@ -693,7 +693,8 @@ const fewPolicy = `{
 
 // BenchmarkMembershipWrites measures one writer whose tagged machine joins,
 // changes tag and is deleted, under a policy where that concerns every node
-// (reach=all) and one where it concerns a few (reach=few). What still grows
+// (reach=all) and one where it concerns a few (reach=few), with clients'
+// reports between the joins. What still grows
 // with the tailnet under reach=few, or with its users, does not follow from
 // the change.
 func BenchmarkMembershipWrites(b *testing.B) {
@@ -736,7 +737,20 @@ func BenchmarkMembershipWrites(b *testing.B) {
 						took[name] = append(took[name], time.Since(start))
 					}
 
+					//nolint:gosec // the same reports every run
+					rng := rand.New(rand.NewPCG(1, 1))
+					reported := r.clients[:min(len(r.clients), 600)]
+
 					for b.Loop() {
+						// Clients report far more often than machines join.
+						b.StopTimer()
+
+						for _, nv := range reported {
+							require.NoError(b, r.report(nv, rng)())
+						}
+
+						b.StartTimer()
+
 						m := machine{
 							key:    key.NewMachine().Public(),
 							name:   "m",

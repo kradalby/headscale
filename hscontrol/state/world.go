@@ -296,14 +296,14 @@ func (e *nodeEdit) nameTaken(self types.NodeID, name string) bool {
 // extra DNS records. Everything else is derived and recomputed only when
 // what it read changed:
 //
-//	nodes ──► index ──► policyNodes ─┬─► policy
+//	nodes ──► facts ──► policyNodes ─┬─► policy
 //	users ───────────────────────────┤
 //	policySrc ──► policyMeaning ─────┘
 //	policy ──► selectors ──► userSets ◄── users
 //	userSets, nodes ──► roles ──► postings
 //	selectors ──► templates
 //	nodes ──► approvals
-//	templates, roles, postings, approvals, nodes ──► sides ──► peers, viaPlan
+//	templates, roles, postings, approvals, facts ──► sides ──► peers, viaPlan
 //	templates, postings, approvals, policyNodes, sides ──► filters
 //	index, nodes, viaPlan, sides ──► primaries
 //	sides, viaPlan ──► routeRules
@@ -378,7 +378,11 @@ type world struct {
 	// members is the nodes the policy sees: a device that waits for
 	// approval is not part of the tailnet, so no rule, peer or route
 	// reaches it or comes from it.
-	members     graph.Derived[memberNodes]
+	members graph.Derived[memberNodes]
+	// facts is members as of each node's last change of a policy or route
+	// fact: a report edits members, not facts, so what follows facts finds
+	// what moved in its edit log however many reports came between.
+	facts       graph.Derived[memberNodes]
 	policyNodes graph.Derived[policyNodes]
 	policy      graph.Derived[*compiledPolicy]
 	// nodeCaps is the policy's capability map per node, kept as a Map so
@@ -496,6 +500,30 @@ type memberNodes struct {
 }
 
 func sameMembers(a, b memberNodes) bool { return a.m == b.m }
+
+// deriveFacts edits prev's nodes where members changed a fact, and keeps the
+// older record of every other node.
+func deriveFacts(prev memberNodes, members *nodeMap) memberNodes {
+	if prev.m == nil {
+		return memberNodes{m: members, from: members}
+	}
+
+	edit := prev.m.Edit()
+
+	for _, id := range graph.Changes(prev.from, members) {
+		old, had := prev.m.Get(id)
+		n, has := members.Get(id)
+
+		switch {
+		case !has:
+			edit.Delete(id)
+		case !had || !old.SameRouteFacts(n) || old.View().HasPolicyChange(n.View()):
+			edit.Set(id, n)
+		}
+	}
+
+	return memberNodes{m: edit.Done(), from: members}
+}
 
 func deriveMembers(prev memberNodes, nodes *nodeMap) memberNodes {
 	if prev.m == nil {
@@ -731,9 +759,16 @@ func newWorldMode(
 		func(s *graph.Snapshot, prev memberNodes) memberNodes { return deriveMembers(prev, s.Get(w.nodes)) },
 	)
 
+	w.facts = graph.NewDerived(
+		g,
+		"facts",
+		sameMembers,
+		func(s *graph.Snapshot, prev memberNodes) memberNodes { return deriveFacts(prev, s.Get(w.members).m) },
+	)
+
 	w.policyNodes = graph.NewDerived(g, "policy-nodes", samePolicyNodes,
 		func(s *graph.Snapshot, prev policyNodes) policyNodes {
-			nodes := s.Get(w.members).m
+			nodes := s.Get(w.facts).m
 			if prev.from != nil && !policyFactsChanged(prev.from, nodes) {
 				return policyNodes{
 					list: prev.list,
@@ -743,16 +778,8 @@ func newWorldMode(
 				}
 			}
 
-			all := s.Get(w.index).all.get()
-			if len(all) != nodes.Len() {
-				all = slices.DeleteFunc(
-					slices.Clone(all),
-					func(n types.NodeView) bool { return !n.Approved() },
-				)
-			}
-
 			return policyNodes{
-				list: views.SliceOf(all),
+				list: views.SliceOf(patchSorted(prev.of, prev.list.AsSlice(), nodes)),
 				of:   nodes,
 				from: nodes,
 				gen:  prev.gen + 1,
@@ -892,7 +919,7 @@ func newWorldMode(
 				s.Get(w.roles),
 				s.Get(w.postings),
 				s.Get(w.approvals),
-				s.Get(w.members).m,
+				s.Get(w.facts).m,
 			)
 		},
 	)
@@ -1429,6 +1456,11 @@ func (w *world) auditSides(s *graph.Snapshot, prev sidesAudit) sidesAudit {
 		log.Error().Err(err).Msg("policy audit: " + what)
 	}
 
+	err := staleFacts(s.Get(w.facts).m, s.Get(w.members).m)
+	if err != nil {
+		fail("facts", err)
+	}
+
 	if pm != nil &&
 		(prev.pairsRev == 0 || !prev.pairs.same(in) || current && !prev.routes) {
 		sidesAuditRuns.Add(1)
@@ -1649,6 +1681,25 @@ func (s *Snapshot) ViaElectionAudited() bool {
 
 	return a.electRev != 0 && a.primaries == s.s.Get(s.w.primaries).gen &&
 		a.elected == s.s.Get(s.w.viaPlan).Plan
+}
+
+var errStaleFacts = errors.New("a node's facts were left behind")
+
+// staleFacts compares every node of facts with members, as [deriveFacts] does
+// only for those that changed.
+func staleFacts(facts, members *nodeMap) error {
+	for id, n := range members.All() {
+		kept, ok := facts.Get(id)
+		if !ok || !kept.SameRouteFacts(n) || kept.View().HasPolicyChange(n.View()) {
+			return fmt.Errorf("%w: node %d", errStaleFacts, id)
+		}
+	}
+
+	if facts.Len() != members.Len() {
+		return fmt.Errorf("%w: a node that left is kept", errStaleFacts)
+	}
+
+	return nil
 }
 
 // updateIndex returns the index of nodes, moving only the nodes changed

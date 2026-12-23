@@ -161,7 +161,8 @@ func testWorld(t *testing.T, nodes ...*types.Node) (*world, []types.User) {
 
 // TestWorldMembershipWritesWalkNoNodes pins that the policy compile of a join,
 // a retag and a delete reads the node the graph says changed, and walks no
-// others: no index of every node is built.
+// others, however many reports came before: no index of every node is built,
+// and no reader of the nodes falls so far behind that it compares them all.
 func TestWorldMembershipWritesWalkNoNodes(t *testing.T) {
 	// The audit compiles from scratch, which walks them.
 	envknob.SetenvForTest(t, "HEADSCALE_DEBUG_POLICY_AUDIT", "false")
@@ -205,12 +206,23 @@ func TestWorldMembershipWritesWalkNoNodes(t *testing.T) {
 			func() { w.DeleteNode(3) },
 		},
 	} {
+		// More than an edit log remembers.
+		for port := range uint16(1000) {
+			w.UpdateNode(1, func(n *types.Node) {
+				n.Endpoints = []netip.AddrPort{
+					netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), port),
+				}
+			})
+		}
+
 		walks, before := policyv2.NodeWalks(), w.snapshot().PolicyRev()
+		misses := graph.MapLogMisses()
 
 		tt.write()
 
 		assert.Greater(t, w.snapshot().PolicyRev(), before, "%s compiled", tt.name)
 		assert.Equal(t, walks, policyv2.NodeWalks(), "%s walked every node", tt.name)
+		assert.Equal(t, misses, graph.MapLogMisses(), "%s compared every node", tt.name)
 	}
 }
 
