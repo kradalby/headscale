@@ -597,6 +597,8 @@ func (r *writersRun) run(b *testing.B, writers int, target string) {
 	per := func(v float64, unit string) { b.ReportMetric(v/float64(n), unit) }
 	perMs := func(d time.Duration, unit string) { per(float64(d)/1e6, unit) }
 
+	// The loop's own time ends when the last operation is handed out.
+	per(float64(elapsed), "ns/op")
 	b.ReportMetric(float64(n)/elapsed.Seconds(), "ops/s")
 	per(float64(refusal.Load()), "refused/op")
 	per(float64(r.s.Snapshot().Rev()-rev), "commits/op")
