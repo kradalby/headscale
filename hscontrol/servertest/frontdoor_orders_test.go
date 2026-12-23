@@ -621,7 +621,8 @@ func (fd *frontDoor) holds(id types.NodeID, k key.NodePublic) bool {
 
 // reconnectOp ends tc's stream and opens another under node key k. Its request
 // goes on after the op, so what became of it is asked once all is quiet: the
-// client has a stream while the node is its own, and its key lives.
+// client has a stream while the node is its own, and its key lives. One whose
+// node another login took may keep it, as [loginOp.apply] says.
 func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
 	var err error
 
@@ -644,11 +645,6 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 				return fmt.Sprintf("a reconnect fails: %v", err)
 			case m.holds(id, k) && !m.expired(n) && !m.nodes[id].loggedOut && !tc.Polling():
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
-			case !m.holds(id, k) && tc.Polling():
-				return fmt.Sprintf(
-					"n%d is not its client's now, whose stream goes on",
-					id,
-				)
 			}
 
 			return ""
