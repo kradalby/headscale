@@ -2130,6 +2130,8 @@ type keyedClasses struct {
 	// total and seenTotal those every update up to it did.
 	computed, seenComputed int
 	total, seenTotal       int
+	// looked counts the node IDs the update looked up in another list.
+	looked int
 }
 
 // RolePeers returns the peer classes of s, keyed by side set, reusing
@@ -2154,6 +2156,7 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 	if kc.sides.sets == s.sets && kc.sides.held.Groups == s.held.Groups {
 		next := *kc
 		next.sides, next.computed, next.seenComputed = s, 0, 0
+		next.looked = 0
 
 		return &PeerClasses{keyed: &next}
 	}
@@ -2165,6 +2168,8 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 		func(_ types.NodeID, rs RoleSet) []RoleSet { return []RoleSet{rs} },
 		graph.Same[RoleSet],
 	)
+
+	pass := newUnionPass()
 
 	// Atom views reading a moved atom move with it.
 	moved := map[Role]struct{}{}
@@ -2188,7 +2193,7 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 				continue
 			}
 
-			v := next.atomView(r)
+			v := next.atomView(r, pass)
 			next.seenComputed++
 
 			if !slices.Equal(v, old) {
@@ -2234,12 +2239,10 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 		}
 	}
 
-	next.seen = next.fill(redo)
-
-	memo := map[string][]types.NodeID{}
+	next.seen = next.fill(redo, pass)
 
 	for rs := range redo {
-		v := next.classView(rs, memo)
+		v := next.classView(rs, pass)
 		next.computed++
 
 		if old, ok := kc.views.Get(rs); ok && slices.Equal(old, v) {
@@ -2252,6 +2255,7 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 	next.views = views.Done()
 	next.total += next.computed
 	next.seenTotal += next.seenComputed
+	next.looked = pass.looked
 
 	return &PeerClasses{keyed: next}
 }
@@ -2274,13 +2278,13 @@ func buildKeyed(s Sides, prev *keyedClasses) *keyedClasses {
 		redo[rs] = struct{}{}
 	}
 
-	kc.seen = kc.fill(redo)
+	pass := newUnionPass()
+	kc.seen = kc.fill(redo, pass)
 
 	views := make(map[RoleSet][]types.NodeID, len(redo))
-	memo := map[string][]types.NodeID{}
 
 	for rs := range redo {
-		views[rs] = kc.classView(rs, memo)
+		views[rs] = kc.classView(rs, pass)
 		kc.computed++
 
 		if prev != nil {
@@ -2292,6 +2296,7 @@ func buildKeyed(s Sides, prev *keyedClasses) *keyedClasses {
 
 	kc.views = graph.NewMap(slices.Equal[[]types.NodeID], views)
 	kc.total, kc.seenTotal = kc.computed, kc.seenComputed
+	kc.looked = pass.looked
 
 	return kc
 }
@@ -2299,6 +2304,7 @@ func buildKeyed(s Sides, prev *keyedClasses) *keyedClasses {
 // fill returns the atom views with those of the atoms of classes added.
 func (kc *keyedClasses) fill(
 	classes map[RoleSet]struct{},
+	pass *unionPass,
 ) *graph.Map[Role, []types.NodeID] {
 	var e *graph.MapEdit[Role, []types.NodeID]
 
@@ -2316,7 +2322,7 @@ func (kc *keyedClasses) fill(
 				continue
 			}
 
-			e.Set(r, kc.atomView(r))
+			e.Set(r, kc.atomView(r, pass))
 			kc.seenComputed++
 		}
 	}
@@ -2329,7 +2335,7 @@ func (kc *keyedClasses) fill(
 }
 
 // atomView is what r's holders see.
-func (kc *keyedClasses) atomView(r Role) []types.NodeID {
+func (kc *keyedClasses) atomView(r Role, pass *unionPass) []types.NodeID {
 	links := kc.adj.linksOf(r)
 	lists := make([][]types.NodeID, 0, len(links))
 
@@ -2337,14 +2343,14 @@ func (kc *keyedClasses) atomView(r Role) []types.NodeID {
 		lists = append(lists, kc.sides.Holders(l))
 	}
 
-	return unionSorted(lists)
+	return pass.union(lists)
 }
 
 // classView is the view of the nodes with side set rs. Classes whose
-// atoms see the same slices share one union, kept in memo for the pass.
+// atoms see the same slices share one union, kept for the pass.
 func (kc *keyedClasses) classView(
 	rs RoleSet,
-	memo map[string][]types.NodeID,
+	pass *unionPass,
 ) []types.NodeID {
 	lists := make([][]types.NodeID, 0, rs.Len())
 
@@ -2362,20 +2368,80 @@ func (kc *keyedClasses) classView(
 		key = append(key, ',')
 	}
 
-	if v, ok := memo[string(key)]; ok {
+	if v, ok := pass.views[string(key)]; ok {
 		return v
 	}
 
-	v := unionSorted(lists)
-	memo[string(key)] = v
+	v := pass.union(lists)
+	pass.views[string(key)] = v
 
 	return v
 }
 
-// unionSorted returns the union of sorted, duplicate-free lists. When the
+// unionPass keeps what one build or update of the classes has worked out,
+// since every user's class unions the same few long lists. It is dropped
+// with the pass, so it holds no answer about another commit's lists.
+type unionPass struct {
+	// views holds each union by the lists it was made of.
+	views map[string][]types.NodeID
+	// inside holds whether every ID of one list is in the other.
+	inside map[listPair]bool
+	looked int
+}
+
+func newUnionPass() *unionPass {
+	return &unionPass{
+		views:  map[string][]types.NodeID{},
+		inside: map[listPair]bool{},
+	}
+}
+
+// listPair names two lists by their memory. No list is written once built,
+// and the pointers keep both alive, so a pair names the same IDs for as long
+// as it is a key.
+type listPair struct {
+	list, of       *types.NodeID
+	lenList, lenOf int
+}
+
+// within reports whether every ID of list is in of. Both are sorted and
+// neither is empty.
+func (p *unionPass) within(list, of []types.NodeID) bool {
+	k := listPair{&list[0], &of[0], len(list), len(of)}
+	if in, ok := p.inside[k]; ok {
+		return in
+	}
+
+	in := true
+
+	for _, id := range list {
+		p.looked++
+
+		// Look near the last ID first: a long list has the next one close by.
+		end := 1
+		for end < len(of) && of[end-1] < id {
+			end *= 2
+		}
+
+		i, ok := slices.BinarySearch(of[:min(end, len(of))], id)
+		if !ok {
+			in = false
+
+			break
+		}
+
+		of = of[i:]
+	}
+
+	p.inside[k] = in
+
+	return in
+}
+
+// union returns the union of sorted, duplicate-free lists. When the
 // others are all inside the longest, it is the longest itself: views
 // reading the same atom then share its slice.
-func unionSorted(lists [][]types.NodeID) []types.NodeID {
+func (p *unionPass) union(lists [][]types.NodeID) []types.NodeID {
 	var longest []types.NodeID
 	for _, l := range lists {
 		if len(l) > len(longest) {
@@ -2383,23 +2449,9 @@ func unionSorted(lists [][]types.NodeID) []types.NodeID {
 		}
 	}
 
-	var extra int
-
-	for _, l := range lists {
-		if len(l) == 0 || sameSlice(l, longest) {
-			continue
-		}
-
-		for _, id := range l {
-			if _, ok := slices.BinarySearch(longest, id); !ok {
-				extra++
-
-				break
-			}
-		}
-	}
-
-	if extra == 0 {
+	if !slices.ContainsFunc(lists, func(l []types.NodeID) bool {
+		return len(l) > 0 && !sameSlice(l, longest) && !p.within(l, longest)
+	}) {
 		return longest
 	}
 

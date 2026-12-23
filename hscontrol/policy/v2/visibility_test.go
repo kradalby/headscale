@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"pgregory.net/rapid"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
@@ -1030,6 +1032,115 @@ func TestRolePeersJoinCostFollowsChange(t *testing.T) {
 
 		_, err = m.audit()
 		require.NoError(t, err)
+	})
+}
+
+// TestRolePeersJoinCostFollowsNodes pins that a join under a policy where
+// everyone reaches everyone looks up each node a few times at most, however
+// many users the nodes belong to: every user is a class, and all of them
+// union the same long lists.
+func TestRolePeersJoinCostFollowsNodes(t *testing.T) {
+	pol := []byte(`{"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`)
+
+	for _, n := range []int{400, 1600} {
+		for _, owners := range []int{4, 200} {
+			t.Run(fmt.Sprintf("nodes=%d/users=%d", n, owners), func(t *testing.T) {
+				users := make(types.Users, owners)
+				for i := range users {
+					//nolint:gosec // bounded
+					users[i] = types.User{ID: uint(i + 1), Name: fmt.Sprintf("u%d", i)}
+				}
+
+				nodes := make(types.Nodes, n)
+				for i := range nodes {
+					//nolint:gosec // bounded
+					addr := netip.AddrFrom4([4]byte{100, 64, byte(i >> 8), byte(i)})
+					//nolint:gosec // bounded
+					nodes[i] = sideNode(
+						types.NodeID(i+1),
+						&users[i%owners],
+						addr.String(),
+						"",
+						nil,
+					)
+				}
+
+				pm, err := NewPolicyManager(pol, users, nodes[:n-1].ViewSlice())
+				require.NoError(t, err)
+
+				m := newSideModel(t, pm, users, nodes[:n-1])
+				assert.Positive(t, m.peers.keyed.looked)
+				assert.LessOrEqual(t, m.peers.keyed.looked, 4*n, "looked up by the build")
+
+				us := NewUserSets(nil, m.t.sel, users)
+
+				m.step(t, us, nodes)
+				assert.Positive(t, m.peers.keyed.looked)
+				assert.LessOrEqual(t, m.peers.keyed.looked, 4*n, "looked up by the join")
+
+				m.step(t, us, nodes[:n-1])
+				assert.Positive(t, m.peers.keyed.looked)
+				assert.LessOrEqual(t, m.peers.keyed.looked, 4*n, "looked up by the leave")
+			})
+		}
+	}
+}
+
+// TestRapidUnionPassMatchesSets holds every union of one pass to a set of the
+// same IDs. The lists are cut from a few shared arrays, so they start at one
+// address with different lengths, contain each other and come again, which is
+// what the pass remembers its answers by.
+func TestRapidUnionPassMatchesSets(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		// Few IDs, so one list is often inside another, or many, so a look
+		// up has far to go.
+		most := rapid.SampledFrom([]int{8, 300}).Draw(t, "most")
+		ids := rapid.SliceOfNDistinct(
+			//nolint:gosec // bounded
+			rapid.Uint64Range(1, uint64(most)), 1, most/2, rapid.ID[uint64],
+		)
+
+		var lists [][]types.NodeID
+
+		for range rapid.IntRange(1, 4).Draw(t, "arrays") {
+			drawn := ids.Draw(t, "ids")
+
+			array := make([]types.NodeID, len(drawn))
+			for i, id := range drawn {
+				array[i] = types.NodeID(id)
+			}
+
+			slices.Sort(array)
+
+			lists = append(lists, array)
+
+			for range rapid.IntRange(0, 3).Draw(t, "cuts") {
+				from := rapid.SampledFrom([]int{0, len(array) / 2}).Draw(t, "from")
+				to := rapid.IntRange(from, len(array)).Draw(t, "to")
+				lists = append(lists, array[from:to])
+			}
+
+			// The same IDs at another address.
+			if rapid.Bool().Draw(t, "again") {
+				lists = append(lists, slices.Clone(array))
+			}
+		}
+
+		pass := newUnionPass()
+
+		for range rapid.IntRange(1, 12).Draw(t, "unions") {
+			of := rapid.SliceOfN(rapid.SampledFrom(lists), 0, 4).Draw(t, "of")
+			got := pass.union(of)
+
+			want := map[types.NodeID]struct{}{}
+			for _, id := range slices.Concat(of...) {
+				want[id] = struct{}{}
+			}
+
+			if !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
+				t.Fatalf("union of %v is %v", of, got)
+			}
+		}
 	})
 }
 
