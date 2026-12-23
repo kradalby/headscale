@@ -272,6 +272,11 @@ func fixed(code clientv0.ProblemCode) string {
 		return "the file is too large for the server."
 	case clientv0.ProblemCodePolicySourceChanging:
 		return "the policy changed while the server read it; the policy in force stays. Reload again."
+	case clientv0.ProblemCodeImportUnsettled:
+		return "the import was written, or may have been, but is not all in force, " +
+			"and its machines may not be able to register yet. Restart Headscale so it loads " +
+			"what the database holds, then check the users and nodes " +
+			"(headscale users list, headscale nodes list) before sending the import again."
 	}
 
 	return ""

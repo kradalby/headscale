@@ -314,6 +314,11 @@ func TestProblemSentence(t *testing.T) {
 			"the policy changed while the server read it; the policy in force stays. Reload again.",
 		},
 		{
+			"an import that may be written",
+			clientv0.Problem{Code: clientv0.ProblemCodeImportUnsettled},
+			"the import was written, or may have been, but is not all in force, and its machines may not be able to register yet. Restart Headscale so it loads what the database holds, then check the users and nodes (headscale users list, headscale nodes list) before sending the import again.",
+		},
+		{
 			"a policy refused, each problem at its line, a control made visible",
 			policyRefused(
 				[]any{
