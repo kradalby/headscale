@@ -26,7 +26,6 @@ type (
 	Registration struct{}
 	Policy       struct{}
 	Owners       struct{}
-	SingleUseKey struct{}
 	UserUpdate   struct{}
 	Users        struct{}
 	Admission    struct{}
@@ -40,21 +39,19 @@ type (
 func (Registration) rank() int { return 1 }
 func (Policy) rank() int       { return 2 }
 func (Owners) rank() int       { return 3 }
-func (SingleUseKey) rank() int { return 4 }
-func (UserUpdate) rank() int   { return 5 }
-func (Users) rank() int        { return 6 }
-func (Admission) rank() int    { return 7 }
-func (Rows) rank() int         { return 8 }
-func (NodeKey) rank() int      { return 9 }
-func (Graph) rank() int        { return 10 }
-func (Leaf) rank() int         { return 11 }
+func (UserUpdate) rank() int   { return 4 }
+func (Users) rank() int        { return 5 }
+func (Admission) rank() int    { return 6 }
+func (Rows) rank() int         { return 7 }
+func (NodeKey) rank() int      { return 8 }
+func (Graph) rank() int        { return 9 }
+func (Leaf) rank() int         { return 10 }
 
 var names = [...]string{
 	"",
 	"registration",
 	"policyMu",
 	"ownersMu",
-	"single-use key",
 	"userUpdateMu",
 	"usersMu",
 	"admission",

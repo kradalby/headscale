@@ -190,8 +190,6 @@ type sshCheckPair struct {
 // Reads go through a [Snapshot], in which nodes, users, the compiled policy,
 // peers and primaries all belong to the same commit.
 type State struct {
-	singleUseKeyLocks [64]lockorder.Mutex[lockorder.SingleUseKey]
-
 	policyOverride atomic.Pointer[policy.PolicyManager]
 
 	// clientVersions is the newest stable Tailscale clients, nil until a
@@ -249,7 +247,7 @@ type State struct {
 	// queued between the two would hold the second for ever.
 	//
 	// Lock order, outermost first; a holder may skip any: a machine's
-	// registration lock, policyMu, ownersMu, a single-use key lock,
+	// registration lock, policyMu, ownersMu,
 	// userUpdateMu, usersMu, admission, rows, a NodeKey claim, the graph's
 	// own lock. Leaves, under which nothing else is taken: authCacheMu,
 	// sshCheckMu, durableMu, the ping tracker's, the world's writeMu and
@@ -4077,18 +4075,9 @@ func (s *State) HandleNodeFromPreAuthKey(
 		return types.NodeView{}, err
 	}
 
-	if shouldConsumePreAuthKey(pak) {
-		mu := &s.singleUseKeyLocks[pak.ID%uint64(len(s.singleUseKeyLocks))]
-		mu.Lock()
-		defer mu.Unlock()
-
-		// A different machine may have consumed the key while we waited.
-		pak, err = s.GetPreAuthKeyByID(pak.ID)
-		if err != nil {
-			return types.NodeView{}, err
-		}
-	}
-
+	// Other machines may log in with the same key at once. Of a single-use key
+	// the claim in the login's transaction then lets one through and answers
+	// the others that it is used ([hsdb.ClaimPreAuthKey]).
 	var finalNode types.NodeView
 
 	err = s.takeOver(func() (types.NodeID, error) {

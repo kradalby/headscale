@@ -187,7 +187,7 @@ test caches graph does not have. `TestRapidPipelineIncrementalMatchesScratch`
 
 ### Lock order
 
-Outermost first: registration, `policyMu`, `ownersMu`, single-use key,
+Outermost first: registration, `policyMu`, `ownersMu`,
 `userUpdateMu`, `usersMu`, admission, rows, NodeKey claim, the graph lock;
 leaf locks are listed in the comment at `ownersMu` in
 `hscontrol/state/state.go`. A fresh

@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/netip"
 	"runtime"
@@ -4559,6 +4560,134 @@ func TestPAKReregisterRollbackKeepsConcurrentWrites(t *testing.T) {
 				pakFieldsOf(reloaded.AsStruct()),
 				"restart must keep the rollback",
 			)
+		})
+	}
+}
+
+// beginTogether is a pool whose first n transactions begin once all n have come.
+type beginTogether struct {
+	gorm.ConnPool
+
+	n    int64
+	came atomic.Int64
+	all  chan struct{}
+}
+
+func (p *beginTogether) BeginTx(
+	ctx context.Context,
+	opts *sql.TxOptions,
+) (gorm.ConnPool, error) {
+	if p.came.Add(1) == p.n {
+		close(p.all)
+	}
+
+	<-p.all
+
+	pool, ok := p.ConnPool.(gorm.TxBeginner)
+	if !ok {
+		return nil, gorm.ErrInvalidTransaction
+	}
+
+	return pool.BeginTx(ctx, opts)
+}
+
+// TestSingleUseKeyTellsTheLosersItIsUsed: of machines that log in with one
+// single-use key at once, all past the check of the key before any has used it,
+// one gets in; the others are told that the key is used, and leave no node, no
+// row and no change.
+func TestSingleUseKeyTellsTheLosersItIsUsed(t *testing.T) {
+	const machines = 4
+
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("known=%t", known), func(t *testing.T) {
+			eachDatabase(t, func(t *testing.T, s *State) {
+				t.Helper()
+
+				user := s.CreateUserForTest("alice")
+				require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+				keys := make(map[key.MachinePublic]key.NodePublic, machines)
+
+				for range machines {
+					machine := key.NewMachine().Public()
+					keys[machine] = key.NodePublic{}
+
+					if known {
+						node, err := s.loginForTest(machine, user)
+						require.NoError(t, err)
+
+						keys[machine] = node.NodeKey()
+					}
+				}
+
+				once, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+				require.NoError(t, err)
+
+				pool := s.db.DB.ConnPool
+				together := &beginTogether{
+					ConnPool: pool,
+					n:        machines,
+					all:      make(chan struct{}),
+				}
+				s.db.DB.ConnPool, s.db.DB.Statement.ConnPool = together, together
+
+				var (
+					wg  sync.WaitGroup
+					won atomic.Pointer[types.NodeView]
+				)
+
+				for machine := range keys {
+					wg.Go(func() {
+						node, err := s.HandleNodeFromPreAuthKey(
+							tailcfg.RegisterRequest{
+								Auth: &tailcfg.RegisterResponseAuth{
+									AuthKey: once.Key,
+								},
+								NodeKey:  key.NewNode().Public(),
+								Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+							},
+							machine,
+						)
+						if err == nil {
+							assert.Nil(t, won.Swap(&node), "a second machine got in")
+
+							return
+						}
+
+						refusal, ok := errors.AsType[types.PAKError](err)
+						assert.True(t, ok, "%v", err)
+						assert.Equal(t, "authkey already used", refusal.Error())
+						assert.False(t, node.Valid())
+					})
+				}
+
+				wg.Wait()
+
+				s.db.DB.ConnPool, s.db.DB.Statement.ConnPool = pool, pool
+
+				require.NotNil(t, won.Load(), "no machine got in")
+
+				keys[won.Load().MachineKey()] = won.Load().NodeKey()
+
+				rows, err := s.db.ListNodes()
+				require.NoError(t, err)
+
+				if known {
+					require.Len(t, rows, machines)
+				} else {
+					require.Len(t, rows, 1)
+				}
+
+				require.Equal(t, len(rows), s.ListNodes().Len())
+
+				for _, row := range rows {
+					require.Equal(t, keys[row.MachineKey], row.NodeKey)
+
+					node, ok := s.GetNodeByID(row.ID)
+					require.True(t, ok)
+					require.Equal(t, row.NodeKey, node.NodeKey())
+				}
+			})
 		})
 	}
 }
