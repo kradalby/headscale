@@ -93,6 +93,12 @@ type TestClient struct {
 	// when it did not log the client in.
 	told *persist.Persist
 
+	// silent makes the client gone once its login was answered: it reports
+	// nothing of itself, as a daemon killed right then.
+	silent bool
+	// reported is whether the client reported of itself since its last login.
+	reported bool
+
 	// unknownClient: see [WithUnknownClient].
 	unknownClient bool
 
@@ -146,6 +152,7 @@ type clientConfig struct {
 	endpoints     []tailcfg.Endpoint
 	c2nHandler    http.Handler
 	machineOf     *TestClient
+	silent        bool
 }
 
 // WithMachineOf runs the client on the machine of share: another profile
@@ -248,6 +255,19 @@ func WithoutPoll() ClientOption {
 	return func(c *clientConfig) { c.noPoll = true }
 }
 
+// withoutReport has the client, once its login was answered, say nothing of
+// itself until [TestClient.report].
+func withoutReport() ClientOption {
+	return func(c *clientConfig) { c.silent = true }
+}
+
+// report sends what a login sends once it was answered: what the client is.
+func (c *TestClient) report(ctx context.Context) error {
+	c.silent, c.reported = false, true
+
+	return c.direct.SendUpdate(ctx)
+}
+
 // NewClient creates a [TestClient], registers it with the [TestServer]
 // using a pre-auth key, starts long-polling for map updates, and returns
 // once the first map arrives. That map is still queued for
@@ -348,6 +368,7 @@ func TryNewClient(
 		deltaUpdates:  cc.deltaUpdates,
 		noHistory:     cc.noHistory,
 		unknownClient: cc.unknownClient,
+		silent:        cc.silent,
 	}
 
 	if cc.machineOf != nil {
@@ -639,7 +660,7 @@ func (c *TestClient) tryLogin(
 	flags controlclient.LoginFlags,
 	approve func(string) error,
 ) error {
-	c.told = nil
+	c.told, c.reported = nil, false
 
 	url, err := c.direct.TryLogin(ctx, flags|c.loginFlags)
 
@@ -666,8 +687,12 @@ func (c *TestClient) tryLogin(
 	told := c.Persist()
 	c.told = &told
 
+	if c.silent {
+		return nil
+	}
+
 	// Direct lacks Auto's post-login update loop; streams are read-only.
-	return c.direct.SendUpdate(ctx)
+	return c.report(ctx)
 }
 
 // errLoginStartedOver is a login the server answered with a new auth URL

@@ -37,12 +37,17 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 
 	l.Machine, l.Node, l.Disco = nd.tc.MachineKey(), k.node, k.disco
 	l.Host, l.Name = fd.hostinfo(n, true), nd.name
-	// A client's own contacts move it at any time; the end of its last
-	// session is what bounds it.
-	l.Contact = statemodel.Window{From: l.Created.From, To: time.Now()}
+	// The end of its last session bounds it from below, its client's last
+	// login or map request from above.
+	l.Contact = statemodel.Window{From: l.Created.From, To: nd.contact}
+	if e, ok := fd.ended[n.ID]; ok && e.To.After(l.Contact.To) {
+		l.Contact.To = e.To
+	}
 
 	// The one address of the in-memory network; another is reach.
-	l.Address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	if nd.mapped {
+		l.Address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	}
 
 	l.Sessions = 0
 
@@ -52,12 +57,55 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 		}
 	}
 
+	fd.spokeMu.Lock()
+	defer fd.spokeMu.Unlock()
+
+	// Inside a step a session may have ended that the ledger takes in only
+	// once the step settled.
+	if l.Sessions > 0 || !fd.settling || fd.spoke[n.ID] {
+		l.Contact.To = time.Now()
+	}
+
 	return &l
+}
+
+// speaks notes that id's client was heard. Safe off the test's goroutine.
+func (fd *frontDoor) speaks(id types.NodeID) {
+	fd.spokeMu.Lock()
+	defer fd.spokeMu.Unlock()
+
+	fd.spoke[id] = true
+}
+
+// listen notes every map request the server takes.
+func (fd *frontDoor) listen() {
+	fd.srv.App.SetBeforeMapRequestForTest(
+		fd.tb,
+		func(id types.NodeID, _ tailcfg.MapRequest) { fd.speaks(id) },
+	)
+}
+
+// contacts dates what the clients said since the server was last at rest: it
+// is at rest again, so nothing they said is still to be written.
+func (fd *frontDoor) contacts() {
+	fd.spokeMu.Lock()
+	defer fd.spokeMu.Unlock()
+
+	for id := range fd.spoke {
+		if nd := fd.nodes[id]; nd != nil {
+			nd.contact = time.Now()
+		}
+	}
+
+	clear(fd.spoke)
 }
 
 // heard tells the life of id that its client spoke to the running server.
 func (fd *frontDoor) heard(id types.NodeID) {
+	fd.speaks(id)
+
 	if nd := fd.nodes[id]; nd != nil {
+		nd.mapped = true
 		nd.life.CapVer = tailcfg.CurrentCapabilityVersion
 	}
 }
@@ -83,8 +131,12 @@ func (fd *frontDoor) born(nd *fdNode, from time.Time, user uint) {
 	}
 
 	nd.life = statemodel.Life{Created: statemodel.Window{From: from, To: time.Now()}}
+	nd.contact = time.Now()
 	nd.life.LoggedIn(in)
-	nd.life.CapVer = tailcfg.CurrentCapabilityVersion
+
+	if nd.mapped = nd.tc.reported; nd.mapped {
+		nd.life.CapVer = tailcfg.CurrentCapabilityVersion
+	}
 }
 
 // browserLogin is a login of model node n's client as user u, which leaves
@@ -123,7 +175,12 @@ func (fd *frontDoor) keyLoginOf(n policymodel.Node, claimed bool) statemodel.Log
 // loggedIn tells the life of id of a login; in a race the order that won
 // says when.
 func (fd *frontDoor) loggedIn(id types.NodeID, in statemodel.Login) {
-	fd.heard(id)
+	// The server takes a client's version from its map requests alone.
+	if fd.nodes[id].tc.reported {
+		fd.heard(id)
+	}
+
+	fd.speaks(id)
 
 	if !fd.racing {
 		fd.nodes[id].life.LoggedIn(in)

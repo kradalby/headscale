@@ -146,6 +146,8 @@ func (fd *frontDoor) quiet(at string) {
 			fd.run.tally.quietAll += took
 			fd.run.tally.quietMax = max(fd.run.tally.quietMax, took)
 
+			fd.contacts()
+
 			return
 		}
 

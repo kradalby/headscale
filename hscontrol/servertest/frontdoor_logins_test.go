@@ -747,6 +747,4 @@ func (r *devRun) end() {
 			tc.cleanupOnce()
 		}
 	}
-
-	r.fd.quiet(r.at)
 }

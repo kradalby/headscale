@@ -723,12 +723,18 @@ func (fd *frontDoor) judgeAPI(at string) {
 			fd.t.Fatalf("%s: v0 answers n%d: %s", at, n.ID, d)
 		}
 
-		if !fd.run.seen["node"] {
+		// Asked of a node whose own times all lie behind: a judge that takes
+		// the present for one of them is blind.
+		past := l.Sessions == 0 && l.Contact.To.Before(asked.From) &&
+			l.Created.To.Before(asked.From) &&
+			(!l.Expiry.Set || !l.Expiry.At.Holds(asked.To))
+
+		if !fd.run.seen["node"] && past {
 			fd.sees(
 				"node",
 				append(
-					apiNodeFields.Blind(a, want, time.Time{}),
-					statemodel.StoredBlind(fd, n.ID, time.Time{})...),
+					apiNodeFields.Blind(a, want, asked.To),
+					statemodel.StoredBlind(fd, n.ID, asked.To)...),
 			)
 		}
 
@@ -756,7 +762,7 @@ func (fd *frontDoor) judgeAPI(at string) {
 		}
 
 		if want.created != nil && !fd.run.seen["user"] {
-			fd.sees("user", apiUserFields.Blind(a, want, time.Time{}))
+			fd.sees("user", apiUserFields.Blind(a, want, asked.To))
 		}
 
 		fd.userMade[u.ID] = a.Created

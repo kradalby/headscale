@@ -32,7 +32,9 @@ type racer struct {
 	// delete the node; stale: it speaks under the node key held when the
 	// race began.
 	keyed, deletes, stale bool
-	run                   func() error
+	// reports: the racer is a client's report, which leaves its session be.
+	reports bool
+	run     func() error
 	// serial is what running alone on w may leave, each with whether it
 	// is refused; ran are the racers that ran before it.
 	serial func(w policymodel.World, ran []*racer) []served
@@ -115,11 +117,67 @@ func (fd *frontDoor) racers(at string, n policymodel.Node) []*racer {
 		},
 	}
 
+	pending := !n.Pending
+
+	out = append(out, &racer{
+		name: "an admin's decision on its device",
+		run:  func() error { return fd.writePending(id, pending) },
+		serial: func(w policymodel.World, _ []*racer) []served {
+			if _, ok := present(w); !ok {
+				return []served{{w: w, refused: true}}
+			}
+
+			return []served{
+				{w: w.Apply(policymodel.SetPending{ID: id, Pending: pending})},
+			}
+		},
+	})
+
 	if n.Expired || nd.loggedOut {
 		return out
 	}
 
 	ctx := context.Background()
+
+	eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "raced endpoints")]
+
+	out = append(out, &racer{
+		name:    "the client's report of its endpoints",
+		client:  nd.tc,
+		reports: true,
+		run: func() error {
+			ctx, cancel := context.WithTimeout(ctx, fdHang)
+			defer cancel()
+
+			nd.tc.Direct().SetEndpoints(eps)
+
+			// The client reads the refusal's status from its text alone.
+			err := nd.tc.Direct().SendUpdate(ctx)
+			if err != nil && strings.Contains(err.Error(), "404") {
+				return &fdRefusalError{
+					method: "map",
+					path:   "endpoints",
+					status: http.StatusNotFound,
+					msg:    []byte(err.Error()),
+				}
+			}
+
+			return err
+		},
+		serial: func(w policymodel.World, _ []*racer) []served {
+			_, ok := present(w)
+
+			return []served{{w: w, refused: !ok}}
+		},
+		life: func(_ policymodel.World, _ []*racer, l *statemodel.Life, _ statemodel.Window) {
+			l.Endpoints = addrPorts(eps)
+		},
+		done: func(err error) {
+			if err == nil {
+				fd.heard(id)
+			}
+		},
+	})
 
 	out = append(out, &racer{
 		name:    "the client's logout",
@@ -395,7 +453,7 @@ func (fd *frontDoor) race(at string) {
 	online := !n.Offline
 
 	for i, r := range rs {
-		if r.client != nil && errs[i] == nil {
+		if r.client != nil && !r.reports && errs[i] == nil {
 			online = r.keyed
 		}
 	}

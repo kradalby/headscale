@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,6 +182,11 @@ type fdNode struct {
 	life statemodel.Life
 	// maps is how many maps the client had been sent at the last settle.
 	maps int
+	// mapped is whether its client ever sent a map request.
+	mapped bool
+	// contact is when the server was next at rest after its client was
+	// last heard ([frontDoor.contacts]).
+	contact time.Time
 }
 
 // fdArm is what last re-armed a node's collector timer, as far as the
@@ -288,6 +294,10 @@ type frontDoor struct {
 
 	w     policymodel.World
 	nodes map[types.NodeID]*fdNode
+	// spoke are the nodes whose clients were heard since the server was last
+	// at rest, by a login or a map request.
+	spokeMu sync.Mutex
+	spoke   map[types.NodeID]bool
 	// approvals are the SSH checks approved that may still stand, and
 	// policyDoc the policy document the server last took.
 	approvals map[fdSSHPair]fdApproval
@@ -629,6 +639,7 @@ func newFrontDoor(
 		keys:      map[types.NodeID]fdKeys{},
 		firstUsed: map[string]time.Time{},
 		authKeys:  map[string]*fdKey{},
+		spoke:     map[types.NodeID]bool{},
 		revisions: map[types.NodeID]fdRevision{},
 		userMade:  map[uint]time.Time{},
 		profiles:  map[string]fdProfile{},
@@ -660,6 +671,7 @@ func newFrontDoor(
 // boot starts the server of the case and makes its first API key.
 func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOption) {
 	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
+	fd.listen()
 	fd.http = &http.Client{
 		Transport: &http.Transport{
 			DialContext:       fd.srv.MemNet().Dial,
@@ -1453,6 +1465,7 @@ func tagNames(tags []int) []string {
 func (fd *frontDoor) hostinfo(n policymodel.Node, routes bool) *tailcfg.Hostinfo {
 	hi := fd.w.Topology.BuildNode(n).Hostinfo.Clone()
 	hi.BackendLogID = fmt.Sprintf("frontdoor-%d", n.ID)
+	fillHostinfo(hi)
 
 	if nd := fd.nodes[n.ID]; nd != nil && nd.host != "" {
 		hi.Hostname = nd.host
@@ -1463,6 +1476,21 @@ func (fd *frontDoor) hostinfo(n policymodel.Node, routes bool) *tailcfg.Hostinfo
 	}
 
 	return hi
+}
+
+// fillHostinfo gives every text of hi that says nothing a value: one that is
+// always empty can be lost with nobody the wiser. The versions and the app say
+// what the client is, which the model draws.
+func fillHostinfo(hi *tailcfg.Hostinfo) {
+	v := reflect.ValueOf(hi).Elem()
+
+	for i := range v.NumField() {
+		f := v.Type().Field(i)
+		if f.Type == reflect.TypeFor[string]() && v.Field(i).String() == "" &&
+			!slices.Contains([]string{"GoVersion", "IPNVersion", "App"}, f.Name) {
+			v.Field(i).SetString("frontdoor " + f.Name)
+		}
+	}
 }
 
 // loginUser is who a login is approved as: u if the API can name it, else
@@ -1550,28 +1578,7 @@ func (fd *frontDoor) registeredByHand(id types.NodeID) {
 // setPending approves or denies id's device through the API, which
 // decides for every profile of the device.
 func (fd *frontDoor) setPending(at string, id types.NodeID, pending bool) {
-	var err error
-
-	if fd.v2 {
-		fd.run.tally.step("v2 write: authorized")
-		err = fd.api2(
-			"authorized",
-			http.MethodPost,
-			fmt.Sprintf("/api/v2/device/%d/authorized", id),
-			map[string]any{"authorized": !pending},
-			"",
-			false,
-			nil,
-		)
-	} else {
-		err = fd.api(
-			http.MethodPut,
-			fmt.Sprintf("/api/headscale/v0/nodes/%d/approval", id),
-			map[string]any{"approved": !pending},
-			nil,
-		)
-	}
-
+	err := fd.writePending(id, pending)
 	if err != nil {
 		fd.t.Fatalf("%s: n%d's device approved=%v: %v", at, id, !pending, err)
 	}
@@ -1582,6 +1589,30 @@ func (fd *frontDoor) setPending(at string, id types.NodeID, pending bool) {
 	if fd.v2 {
 		fd.v2Devices(at)
 	}
+}
+
+// writePending is the write of [frontDoor.setPending].
+func (fd *frontDoor) writePending(id types.NodeID, pending bool) error {
+	if !fd.v2 {
+		return fd.api(
+			http.MethodPut,
+			fmt.Sprintf("/api/headscale/v0/nodes/%d/approval", id),
+			map[string]any{"approved": !pending},
+			nil,
+		)
+	}
+
+	fd.run.tally.step("v2 write: authorized")
+
+	return fd.api2(
+		"authorized",
+		http.MethodPost,
+		fmt.Sprintf("/api/v2/device/%d/authorized", id),
+		map[string]any{"authorized": !pending},
+		"",
+		false,
+		nil,
+	)
 }
 
 // v2Devices lists the devices through v2, by approval or all of them, and
@@ -2057,6 +2088,13 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 		opts = append(opts, WithAuthKey(fd.pasted(nd.Key)))
 	}
 
+	// A browser's login keeps the name and the OS alone, by design; what a
+	// key's login keeps is all the client said.
+	early := nd.Key != "" && rapid.Bool().Draw(fd.t, "judged before its first report")
+	if early {
+		opts = append(opts, withoutReport())
+	}
+
 	fd.byHand = false
 	fd.metLogin(joinHow(kind, n), 0, 0, 0)
 
@@ -2144,6 +2182,10 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	fd.apply(policymodel.Join{Node: reg})
 	fd.made("Join", joinNames[kind])
 
+	if early {
+		fd.firstReport(at, want.ID)
+	}
+
 	id := want.ID
 
 	if want.Pending != waits {
@@ -2211,6 +2253,29 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	got, _ := fd.w.Topology.Node(id)
 
 	return got
+}
+
+// firstReport holds what the login of new node id alone wrote, which its
+// client's first report repairs unseen, and then has the client report.
+func (fd *frontDoor) firstReport(at string, id types.NodeID) {
+	fd.quiet(at)
+	fd.requireStored(at + ": before its first report")
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	nd := fd.nodes[id]
+
+	err := nd.tc.report(ctx)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d's first report: %v", at, id, err)
+	}
+
+	keys := fd.keys[id]
+	keys.disco = nd.tc.discoKey
+	fd.keys[id] = keys
+
+	fd.heard(id)
 }
 
 // makeKeyV0 makes a user's key of body (the v1 create's) through v0, which
@@ -2319,7 +2384,13 @@ func (fd *frontDoor) answered(at string, id types.NodeID, tc *TestClient) {
 	}
 
 	// The keys its entry must carry on the wire ([policymodel.WireKeys]).
-	fd.keys[nv.ID()] = fdKeys{node: p.PrivateNodeKey.Public(), disco: tc.discoKey}
+	// A login says no disco key: the client's reports do.
+	keys := fdKeys{node: p.PrivateNodeKey.Public(), disco: tc.discoKey}
+	if !tc.reported {
+		keys.disco = fd.keys[nv.ID()].disco
+	}
+
+	fd.keys[nv.ID()] = keys
 
 	//nolint:gosec // small
 	if got := uint(
@@ -2568,6 +2639,8 @@ func (fd *frontDoor) login(
 	polls := !fd.away(n)
 	fd.metLogin("browser", n.Machine(), n.ID, u.ID)
 
+	defer fd.silently(nd.tc, !polls)()
+
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
@@ -2623,6 +2696,17 @@ func (fd *frontDoor) away(n policymodel.Node) bool {
 	return rapid.IntRange(0, 2).Draw(fd.t, "gone-before-poll") == 2
 }
 
+// silently draws whether a client that is away reported nothing of itself
+// either: what the login alone wrote then stands.
+func (fd *frontDoor) silently(tc *TestClient, away bool) func() {
+	tc.silent = away && rapid.Bool().Draw(fd.t, "gone-before-report")
+	if tc.silent {
+		fd.run.tally.edits["(a login whose client never reported)"]++
+	}
+
+	return func() { tc.silent = false }
+}
+
 // keyLoginAway logs n in again with its key as [frontDoor.keyLogin] does,
 // or, gone before its first poll ([frontDoor.away]), without its session:
 // edits, from [frontDoor.keyLoginEdits], then take n offline.
@@ -2640,6 +2724,8 @@ func (fd *frontDoor) keyLoginAway(
 	fd.metLogin(keyHow(fd.nodes[n.ID]), n.Machine(), n.ID, fd.nodes[n.ID].KeyUser)
 
 	tc := fd.nodes[n.ID].tc
+	defer fd.silently(tc, true)()
+
 	err := tc.login(
 		ctx,
 		tc.Persist(),
@@ -5867,6 +5953,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
 	)
 	fd.restarted = time.Now()
+	fd.listen()
 
 	for _, nd := range fd.nodes {
 		nd.life.Restarted()
@@ -6155,6 +6242,7 @@ func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel
 		fd.tb,
 		fd.srv,
 		fmt.Sprintf("n%d", guess.ID),
+		withoutReport(),
 		WithMachineOf(fd.nodes[n.ID].tc),
 		WithAuthKey(nd.Key),
 		WithHostinfo(hi),
@@ -6206,6 +6294,7 @@ func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel
 	nd.name = fd.uniqueName(reg.ID, nd.host)
 	fd.keyFirstUsed(at, reg.ID)
 	fd.apply(policymodel.Join{Node: reg})
+	fd.firstReport(at, reg.ID)
 	fd.made("Join", "another profile of a device")
 
 	if n.Tagged() {
