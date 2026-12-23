@@ -168,7 +168,7 @@ var apiNodeFields = statemodel.Fields[*apiv0.Node, apiNode]{
 			Fields: []string{"Expiry", "Expired"},
 			Diff: func(a *apiv0.Node, w apiNode) string {
 				e := w.life.Expiry
-				if w.life.NoExpiry || !e.Set {
+				if w.life.NoExpiry || !e.Set || e.OrNone && a.Expiry == nil {
 					return join(
 						sameJSON("expiry", a.Expiry, nil),
 						sameJSON("expired", a.Expired, false),

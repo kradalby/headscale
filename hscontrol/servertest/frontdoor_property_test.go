@@ -294,6 +294,9 @@ type frontDoor struct {
 
 	w     policymodel.World
 	nodes map[types.NodeID]*fdNode
+	// new are the IDs of the nodes the server made that this model has not
+	// ([frontDoor.orders]).
+	new []types.NodeID
 	// spoke are the nodes whose clients were heard since the server was last
 	// at rest, by a login or a map request.
 	spokeMu sync.Mutex
@@ -697,7 +700,7 @@ var fdStepWeights = [numSteps]int{
 	stepServerRestart: 3,
 	stepOwnership:     4,
 	stepIdentity:      3,
-	stepRace:          4,
+	stepRace:          20,
 	stepClock:         1,
 	stepRecords:       1,
 	stepSecond:        1,
@@ -6371,7 +6374,7 @@ func (fd *frontDoor) tagDevice(at string, machine types.NodeID) {
 func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 	if method == http.MethodPut && path == "/api/v1/policy" {
 		defer func() {
-			if err == nil {
+			if err == nil && !fd.racing {
 				//nolint:forcetypeassert // every policy write's form
 				fd.policyWritten(body.(map[string]any)["policy"].(string))
 			}
@@ -6422,6 +6425,11 @@ func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 		}
 	}
 
+	return fd.send(method, path, body, out)
+}
+
+// send makes an API request as an administrator, as it is given.
+func (fd *frontDoor) send(method, path string, body, out any) error {
 	var r io.Reader
 
 	if body != nil {

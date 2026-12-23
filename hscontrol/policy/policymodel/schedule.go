@@ -181,10 +181,12 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.mu.Unlock()
 
 		if !on || steps >= limit {
-			// off released what was held; the copy above is stale.
 			s.off()
 
-			held = nil
+			// What was held runs on, so who waits is another matter now.
+			if len(held) > 0 {
+				continue
+			}
 
 			if next < len(ops) {
 				start(ops[next])

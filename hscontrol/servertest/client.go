@@ -460,6 +460,45 @@ func SecondSessionClient(
 ) *TestClient {
 	tb.Helper()
 
+	tc, err := idleClient(tb, server, name, share, share.Persist(), hi)
+	if err != nil {
+		tb.Fatalf("servertest: SecondSessionClient(%s): NewDirect: %v", name, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err = tc.tryLogin(ctx, controlclient.LoginDefault, nil)
+	if err != nil {
+		tb.Fatalf("servertest: SecondSessionClient(%s): %v", name, err)
+	}
+
+	tc.startPoll(tb)
+
+	select {
+	case <-tc.firstMap:
+	case <-tc.pollDone:
+		tb.Fatalf(
+			"servertest: SecondSessionClient(%s): its stream ended before a map",
+			name,
+		)
+	}
+
+	return tc
+}
+
+// idleClient is a client of share's device that holds the login p and has done
+// nothing yet; it is cleaned up with tb.
+func idleClient(
+	tb testing.TB,
+	server *TestServer,
+	name string,
+	share *TestClient,
+	p persist.Persist,
+	hi *tailcfg.Hostinfo,
+) (*TestClient, error) {
+	tb.Helper()
+
 	bus := eventbus.New()
 	tracker := health.NewTracker(bus)
 	dialer := tsdial.NewDialer(netmon.NewStatic())
@@ -501,9 +540,9 @@ func SecondSessionClient(
 		tc.mu.Unlock()
 	}
 
-	direct, err := tc.newDirect(share.Persist(), "", hi)
+	direct, err := tc.newDirect(p, "", hi)
 	if err != nil {
-		tb.Fatalf("servertest: SecondSessionClient(%s): NewDirect: %v", name, err)
+		return nil, err
 	}
 
 	tc.direct = direct
@@ -511,26 +550,7 @@ func SecondSessionClient(
 	tc.cleanupOnce = sync.OnceFunc(tc.cleanup)
 	tb.Cleanup(tc.cleanupOnce)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = tc.tryLogin(ctx, controlclient.LoginDefault, nil)
-	if err != nil {
-		tb.Fatalf("servertest: SecondSessionClient(%s): %v", name, err)
-	}
-
-	tc.startPoll(tb)
-
-	select {
-	case <-tc.firstMap:
-	case <-tc.pollDone:
-		tb.Fatalf(
-			"servertest: SecondSessionClient(%s): its stream ended before a map",
-			name,
-		)
-	}
-
-	return tc
+	return tc, nil
 }
 
 // NewAutoClient starts the control client tailscaled runs, a

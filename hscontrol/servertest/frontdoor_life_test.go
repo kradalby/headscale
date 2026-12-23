@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strconv"
 	"time"
 
@@ -250,51 +249,5 @@ func (fd *frontDoor) userRemoved(u uint) {
 		if k.maker == u {
 			k.maker = 0
 		}
-	}
-}
-
-// raced is the life of node id once the racers of an order ran, one after
-// another, from the life it had before: worlds are the worlds each ran in.
-func (fd *frontDoor) raced(
-	before statemodel.Life,
-	o fdOrder,
-	during statemodel.Window,
-) statemodel.Life {
-	l := before
-	l.CapVer = fd.nodes[o.id].life.CapVer
-
-	for i, r := range o.ran {
-		if r.life != nil && !o.skipped[i] {
-			r.life(o.worlds[i], o.ran[:i], &l, during)
-		}
-	}
-
-	return l
-}
-
-// expiring is what an administrator's expiry of a racer leaves.
-func expiring(
-	_ policymodel.World,
-	_ []*racer,
-	l *statemodel.Life,
-	during statemodel.Window,
-) {
-	l.Expired(during)
-}
-
-// loggingOut is what a racing logout leaves: nothing of a key expired or, for
-// a stale one, a key replaced meanwhile.
-func loggingOut(
-	id types.NodeID,
-	stale bool,
-) func(policymodel.World, []*racer, *statemodel.Life, statemodel.Window) {
-	return func(w policymodel.World, ran []*racer, l *statemodel.Life, during statemodel.Window) {
-		n, ok := w.Topology.Node(id)
-		if !ok || n.Expired ||
-			stale && slices.ContainsFunc(ran, func(r *racer) bool { return r.keyed }) {
-			return
-		}
-
-		l.Expired(during)
 	}
 }
