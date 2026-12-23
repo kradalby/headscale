@@ -298,6 +298,7 @@ func (fd *frontDoor) metOp(e policymodel.Edit) {
 func (fd *frontDoor) metLogin(how string, machine, from types.NodeID, user uint) {
 	own, others, tagged, owns, presents, ephemeral := "none", false, 0, "-", "nothing", false
 	has, lacks := false, false
+	view := policymodel.NewView(fd.w)
 
 	for _, n := range fd.w.Topology.Nodes {
 		nd := fd.nodes[n.ID]
@@ -314,7 +315,7 @@ func (fd *frontDoor) metLogin(how string, machine, from types.NodeID, user uint)
 			tagged++
 
 			for _, t := range n.Tags {
-				if userOwnsTag(fd.w, user, t) {
+				if view.UserOwnsTag(user, t) {
 					has = true
 				} else {
 					lacks = true

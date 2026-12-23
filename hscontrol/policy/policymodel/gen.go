@@ -726,10 +726,12 @@ var (
 	selfSrcACL   = []SelKind{SelAll, SelUser, SelGroup, SelMember}
 	selfSrcGrant = []SelKind{SelUser, SelGroup, SelMember}
 	targetKinds  = appDstKinds
-	ownerKinds   = []SelKind{SelUser, SelGroup, SelTag}
-	sshSrcKinds  = []SelKind{SelUser, SelGroup, SelTag, SelMember, SelTagged}
-	sshDstKinds  = []SelKind{SelSelf, SelTag, SelTagged}
-	sshTaggedDst = []SelKind{SelTag, SelTagged}
+	ownerKinds   = []SelKind{SelUser, SelGroup, SelTag, SelMember, SelTagged}
+	// An autogroup owns tags and approves no routes.
+	approverKinds = []SelKind{SelUser, SelGroup, SelTag}
+	sshSrcKinds   = []SelKind{SelUser, SelGroup, SelTag, SelMember, SelTagged}
+	sshDstKinds   = []SelKind{SelSelf, SelTag, SelTagged}
+	sshTaggedDst  = []SelKind{SelTag, SelTagged}
 )
 
 func selGen(kinds []SelKind) *rapid.Generator[Sel] {
@@ -789,6 +791,7 @@ var (
 	dsts      = rapid.SliceOfN(selGen(dstKinds), 1, 3)
 	targets   = rapid.SliceOfN(selGen(targetKinds), 1, 2)
 	owners    = rapid.SliceOfN(selGen(ownerKinds), 1, 2)
+	approvers = rapid.SliceOfN(selGen(approverKinds), 1, 2)
 	sshSrcs   = rapid.SliceOfN(selGen(sshSrcKinds), 1, 2)
 	sshDsts   = rapid.SliceOfN(selGen(sshDstKinds), 1, 2)
 	sshLogins = rapid.SliceOfN(rapid.IntRange(0, len(SSHUsers)-1), 1, 2)
@@ -1191,11 +1194,11 @@ func drawAutoApprovers(t *rapid.T, p Policy, sw swarm) AutoApprovers {
 
 	routes := chance(t, 2, "routes")
 	first := index(t, numRulePrefixes, "route")
-	by := owners.Draw(t, "by")
+	by := approvers.Draw(t, "by")
 	second := chance(t, 4, "second-route")
-	route2, by2 := other(t, numRulePrefixes, first, "route"), owners.Draw(t, "by")
+	route2, by2 := other(t, numRulePrefixes, first, "route"), approvers.Draw(t, "by")
 	exit := chance(t, 2, "exit")
-	exitBy := owners.Draw(t, "exit")
+	exitBy := approvers.Draw(t, "exit")
 	reuseRoute := sw.chance(t, featReuse, 3, "reuse-route")
 	reuseBy := sw.chance(t, featReuse, 3, "reuse-approver")
 	atom := rapid.IntRange(0, 15).Draw(t, "atom")
@@ -1205,7 +1208,7 @@ func drawAutoApprovers(t *rapid.T, p Policy, sw swarm) AutoApprovers {
 	}
 
 	if ref, ok := reuseAt(p.Refs(), atom); reuseBy && ok {
-		by = asAll(p.Rule(ref).Src, ownerKinds)
+		by = asAll(p.Rule(ref).Src, approverKinds)
 	}
 
 	if routes {

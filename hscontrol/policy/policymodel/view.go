@@ -165,6 +165,42 @@ func (v *View) MembersOf(sels ...Sel) []Node {
 	return out
 }
 
+// UserOwnsTag reports whether user u may give a device tag t: its owners
+// name u, directly, through a group or as a member (docs/ref/policy.md,
+// "Autogroups"; tag-member capture).
+func (v *View) UserOwnsTag(u uint, t int) bool {
+	named := func(r int) bool { return slices.Contains(v.RefUsers(r), u) }
+
+	return slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
+		return o.Kind == SelMember ||
+			o.Kind == SelUser && named(o.I) ||
+			o.Kind == SelGroup && slices.ContainsFunc(v.World.Policy.Groups[o.I], named)
+	})
+}
+
+// TagsOwnTag reports whether a credential holding tags held may give tag t:
+// it holds t, or a tag among t's owners, one step and no further, or any
+// tag where autogroup:tagged is an owner (docs/ref/policy.md; tag-owner-chain
+// and tag-tagged captures).
+func (v *View) TagsOwnTag(held []int, t int) bool {
+	return slices.Contains(held, t) ||
+		slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
+			return o.Kind == SelTagged && len(held) > 0 ||
+				o.Kind == SelTag && slices.Contains(held, o.I)
+		})
+}
+
+// DeviceOwnsTag reports whether device n may take tag t on its own account:
+// a user's as its user, a tagged one only where autogroup:tagged owns t. A
+// tag among t's owners speaks for credentials alone.
+func (v *View) DeviceOwnsTag(n Node, t int) bool {
+	if !n.Tagged() {
+		return v.UserOwnsTag(n.User, t)
+	}
+
+	return slices.Contains(v.World.Policy.TagOwners[t], Sel{Kind: SelTagged})
+}
+
 func (v *View) names(s Sel, n Node) bool {
 	owned := func(refs ...int) bool {
 		if n.Tagged() {

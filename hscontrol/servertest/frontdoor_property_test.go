@@ -4769,29 +4769,6 @@ func (fd *frontDoor) makeKeyClaim(at string) (policymodel.Node, bool) {
 	return n, true
 }
 
-// ownsTag reports whether node n may take tag t at a login, on its own
-// account: a user's node through its user. A tag-owned node carries no
-// user, and tags among a tag's owners resolve to no node, so it owns no
-// tag (processReauthTags, NodeCanHaveTag, resolveTagOwners).
-func ownsTag(w policymodel.World, n policymodel.Node, t int) bool {
-	return !n.Tagged() && userOwnsTag(w, n.User, t)
-}
-
-// fdProbe is the ID of a node no world holds, standing for a user's device.
-const fdProbe types.NodeID = 1 << 30
-
-// userOwnsTag reports whether owners of tag t in w name user u, directly
-// or through a group: whether they name a device of u's.
-func userOwnsTag(w policymodel.World, u uint, t int) bool {
-	probe := policymodel.Node{ID: fdProbe, User: u}
-	w.Topology.Nodes = append(slices.Clone(w.Topology.Nodes), probe)
-
-	return slices.ContainsFunc(
-		policymodel.NewView(w).MembersOf(w.Policy.TagOwners[t]...),
-		func(m policymodel.Node) bool { return m.ID == fdProbe },
-	)
-}
-
 // tagAsk is a login as u onto node n requesting tags.
 type tagAsk struct {
 	n    policymodel.Node
@@ -4803,6 +4780,8 @@ type tagAsk struct {
 // tag owned by the node or the user, and those it refuses.
 func (fd *frontDoor) tagLogins() ([]tagAsk, []tagAsk) {
 	var granted, refused []tagAsk
+
+	v := policymodel.NewView(fd.w)
 
 	for _, n := range fd.w.Topology.Nodes {
 		for _, u := range fd.w.Topology.Users {
@@ -4824,7 +4803,7 @@ func (fd *frontDoor) tagLogins() ([]tagAsk, []tagAsk) {
 			for _, tags := range sets {
 				ok := !slices.ContainsFunc(
 					tags,
-					func(t int) bool { return !ownsTag(fd.w, n, t) && !userOwnsTag(fd.w, u.ID, t) },
+					func(t int) bool { return !v.DeviceOwnsTag(n, t) && !v.UserOwnsTag(u.ID, t) },
 				)
 				if ok {
 					granted = append(granted, tagAsk{n, u, tags})
@@ -4980,7 +4959,7 @@ func (fd *frontDoor) renewableTag(at string, u policymodel.User) (int, bool) {
 	var owned []int
 
 	for t := range policymodel.Tags {
-		if fd.w.Policy.DefinesTag(t) && userOwnsTag(fd.w, u.ID, t) {
+		if fd.w.Policy.DefinesTag(t) && v.UserOwnsTag(u.ID, t) {
 			owned = append(owned, t)
 		}
 	}
@@ -6368,10 +6347,7 @@ var fdV2Scopes = []string{
 // or take it off: it holds t, or holds a tag t's owners name, one step and
 // no further (docs/ref/api.md; probe-V Y3f).
 func (fd *frontDoor) v2Owns(t int) bool {
-	return slices.Contains(fd.v2tags, t) ||
-		slices.ContainsFunc(fd.w.Policy.TagOwners[t], func(s policymodel.Sel) bool {
-			return s.Kind == policymodel.SelTag && slices.Contains(fd.v2tags, s.I)
-		})
+	return policymodel.NewView(fd.w).TagsOwnTag(fd.v2tags, t)
 }
 
 // v2TagsRefused is the refusal a v2 tag write of tags onto id meets from
