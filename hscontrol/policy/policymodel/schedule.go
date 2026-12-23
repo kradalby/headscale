@@ -18,6 +18,11 @@ const scheduleSteps = 192
 // rankedSteps is the bound of a ranked Run, whose choices are not drawn.
 const rankedSteps = 512
 
+// networkReads is how often in a row every goroutine that is not waiting must
+// be read as waiting for the network, before the schedule takes it to wait for
+// one it holds: a statement does for a row another transaction has locked.
+const networkReads = 300
+
 // parkedSteps bounds the point a parked Run stops its goroutine at: about as
 // many as a login has.
 const parkedSteps = 32
@@ -182,7 +187,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	}
 
 	for {
-		locked := s.settle()
+		locked, network := s.settle()
 
 		for drained := false; !drained; {
 			select {
@@ -225,6 +230,11 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		if choices == 0 {
 			if running == 0 {
 				return
+			}
+
+			// Nobody it could wait for is held, so the answer comes.
+			if network {
+				continue
 			}
 
 			// The bubble's clock moves only once nothing waits on a lock;
@@ -338,8 +348,10 @@ func (s *Schedule) observe(idle func()) {
 // synctest calls durable, or on a sync lock, which [synctest.Wait] does not
 // count as waiting, though a point held under a lock leaves its waiters
 // with no way on until a draw releases the holder. locked says some did.
-func (s *Schedule) settle() bool {
-	for {
+//
+// network says that some wait for the network still, and have for a while.
+func (s *Schedule) settle() (bool, bool) {
+	for reads := 0; ; {
 		switch s.idle() {
 		case idleDurable:
 			// synctest.Wait never returns once a goroutine waits on a
@@ -352,9 +364,16 @@ func (s *Schedule) settle() bool {
 
 			synctest.Wait()
 
-			return false
+			return false, false
 		case idleLocked:
-			return true
+			return true, false
+		case idleNetwork:
+			reads++
+			if reads == networkReads {
+				return false, true
+			}
+		default:
+			reads = 0
 		}
 
 		runtime.Gosched()
@@ -363,6 +382,7 @@ func (s *Schedule) settle() bool {
 
 const (
 	idleBusy = iota
+	idleNetwork
 	idleDurable
 	idleLocked
 )
@@ -385,7 +405,7 @@ func (s *Schedule) idle() int {
 	// The caller's own header comes first and names the bubble.
 	headers := strings.Split(s.dump, "\n\n")
 	bubble := bubbleOf(headers[0])
-	verdict := idleDurable
+	verdict, network := idleDurable, false
 
 	for _, g := range headers[1:] {
 		status := g[strings.IndexByte(g, '[')+1:]
@@ -406,9 +426,15 @@ func (s *Schedule) idle() int {
 		case strings.HasSuffix(status, "(durable)"):
 		case status == "sync.Mutex.Lock" || status == "sync.RWMutex.Lock" || status == "sync.RWMutex.RLock":
 			verdict = idleLocked
+		case status == "IO wait":
+			network = true
 		default:
 			return idleBusy
 		}
+	}
+
+	if network {
+		return idleNetwork
 	}
 
 	return verdict

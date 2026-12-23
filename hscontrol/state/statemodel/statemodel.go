@@ -102,6 +102,9 @@ func Stored(l Level) string {
 		ids = append(ids, row.ID)
 	}
 
+	// PostgreSQL has rows in no order.
+	slices.Sort(ids)
+
 	if !slices.Equal(ids, want) {
 		return fmt.Sprintf(
 			"persisted: the database holds nodes %v, the model %v",

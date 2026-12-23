@@ -15,7 +15,8 @@ import (
 // and once it has ("committed"), the one moment between a write's
 // transaction and what it then does in memory with the connection free.
 // An error at returns before a statement or a commit fails it, as the
-// database would; after a commit nothing can.
+// database would. One after a commit is what a caller gets whose connection
+// broke when the write was stored, and before the database said so.
 func Points(s *state.State, at func(point string) error) error {
 	gdb := s.DB().DB
 
@@ -112,9 +113,9 @@ func (t *pointTx) Commit() error {
 	}
 
 	err = t.Tx.Commit()
-	if err == nil {
-		_ = t.at("committed")
+	if err != nil {
+		return err
 	}
 
-	return err
+	return t.at("committed")
 }

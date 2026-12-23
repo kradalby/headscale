@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -28,6 +29,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"pgregory.net/rapid"
+	"zombiezen.com/go/postgrestest"
 )
 
 // dbLevel is the State on a database file of its own, written by the
@@ -65,8 +67,11 @@ type dbLevel struct {
 	// come; opFaults which of each op's own; armed while a batch runs.
 	faults   []bool
 	opFaults []dbFault
-	armed    atomic.Bool
-	npoints  atomic.Int64
+	// lost says of which ops the answer to the first commit is lost.
+	// asks of which the write asks next how that commit ended.
+	lost, asks map[int]bool
+	armed      atomic.Bool
+	npoints    atomic.Int64
 
 	mu sync.Mutex
 	// op is the op each goroutine runs, by goroutine; faulted the
@@ -116,6 +121,7 @@ func (l *dbLevel) Ended(
 
 var (
 	errInjected = errors.New("injected statement failure")
+	errLost     = errors.New("injected loss of the answer to COMMIT")
 	errGone     = errors.New("gone")
 )
 
@@ -130,12 +136,23 @@ func dbConfig(path string, wal bool) *types.Config {
 // newDBLevel writes start straight into a new database, as a server that
 // ran before left it, and starts a State on it: no session survives that,
 // so every node is offline.
-func newDBLevel(t *rapid.T, start policymodel.World, tally *dbTally) *dbLevel {
+//
+// pg is the server to make the database on, nil for SQLite.
+func newDBLevel(
+	t *rapid.T,
+	start policymodel.World,
+	tally *dbTally,
+	pg *postgrestest.Server,
+) *dbLevel {
 	state.RequireAuditClean(t)
 
 	dir := policymodel.MemDir(t)
 	wal := rapid.Bool().Draw(t, "write-ahead log")
+
 	cfg := dbConfig(filepath.Join(dir, "headscale.db"), wal)
+	if pg != nil {
+		cfg.Database = pgDatabase(t, pg)
+	}
 
 	db, err := hsdb.NewHeadscaleDatabase(context.Background(), cfg)
 	if err != nil {
@@ -236,6 +253,24 @@ func (l *dbLevel) point(point string) error {
 		if mine && l.sinceCommit[op] < 0 {
 			l.sinceCommit[op] = 0
 		}
+
+		// Stored, and the answer lost: the write asks PostgreSQL how it
+		// ended, so its caller is told of no fault. SQLite is no server
+		// whose answer can be lost.
+		if mine && l.lost[op] && l.cfg.Database.Type == types.DatabasePostgres {
+			l.lost[op], l.asks[op] = false, true
+			l.tally.add("fault: a commit's answer lost")
+
+			return errLost
+		}
+
+		return nil
+	}
+
+	// The write asks how its commit ended, holding locks. Failed, it would ask
+	// again by the clock, which cannot move while others wait for those.
+	if mine && l.asks[op] {
+		l.asks[op] = false
 
 		return nil
 	}
@@ -610,6 +645,11 @@ func (l *dbLevel) batch(at string) {
 		}
 	}
 
+	l.lost, l.asks = map[int]bool{}, map[int]bool{}
+	for i := range ops {
+		l.lost[i] = rapid.IntRange(0, 3).Draw(l.t, "commit's answer lost") == 0
+	}
+
 	l.npoints.Store(0)
 	clear(l.stmts)
 
@@ -772,13 +812,18 @@ func (l *dbLevel) batch(at string) {
 }
 
 // restart starts the level's State anew on the copy at path, which holds
-// m, as a crash leaves the server: no session survives.
+// m, as a crash leaves the server: no session survives. On PostgreSQL, of
+// which there is no copy, it starts on the same database.
 func (l *dbLevel) restart(at, path string, m dbWorld) {
-	if path == "" {
-		l.t.Fatalf("%s: no copy to restart from", at)
-	}
+	cfg := l.cfg
 
-	cfg := dbConfig(path, l.cfg.Database.Sqlite.WriteAheadLog)
+	switch {
+	case cfg.Database.Type == types.DatabasePostgres:
+	case path == "":
+		l.t.Fatalf("%s: no copy to restart from", at)
+	default:
+		cfg = dbConfig(path, cfg.Database.Sqlite.WriteAheadLog)
+	}
 
 	l.closing[l.s]()
 	l.s, l.cfg = l.boot(cfg), cfg
@@ -1095,6 +1140,10 @@ func modelProjection(m dbWorld) projection {
 // image copies the committed database, as a crash leaves it, through a
 // connection of its own: "" when the database is busy.
 func (l *dbLevel) image() string {
+	if l.cfg.Database.Type != types.DatabaseSqlite {
+		return ""
+	}
+
 	l.images++
 	p := filepath.Join(l.dir, fmt.Sprintf("crash-%d.db", l.images))
 
@@ -1159,11 +1208,59 @@ func (t *dbTally) String() string {
 // run at once under drawn schedules, statements failed as drawn, crash
 // copies taken and restarted from.
 func TestRapidDurableStateFollowsAcknowledgedHistory(t *testing.T) {
+	durableStateFollows(t, nil)
+}
+
+// TestRapidDurableStateOnPostgreSQL is the same on PostgreSQL, whose answer to
+// a commit can be lost with the connection, but for crash copies: those are of
+// a database file.
+func TestRapidDurableStateOnPostgreSQL(t *testing.T) {
+	pg, err := postgrestest.Start(t.Context())
+	if err != nil {
+		t.Skipf("start postgres: %s", err)
+	}
+
+	t.Cleanup(pg.Cleanup)
+	durableStateFollows(t, pg)
+}
+
+// pgDatabase is a new database on pg.
+func pgDatabase(t *rapid.T, pg *postgrestest.Server) types.DatabaseConfig {
+	dsn, err := pg.CreateDatabase(context.Background())
+	if err != nil {
+		t.Fatalf("a database: %v", err)
+	}
+
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("%s: %v", dsn, err)
+	}
+
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("%s: %v", dsn, err)
+	}
+
+	pass, _ := u.User.Password()
+
+	return types.DatabaseConfig{
+		Type: types.DatabasePostgres,
+		Postgres: types.PostgresConfig{
+			Host: u.Hostname(), Port: port, Name: strings.TrimLeft(u.Path, "/"),
+			User: u.User.Username(), Pass: types.Secret(pass), Ssl: "disable",
+			MaxOpenConnections: 5, MaxIdleConnections: 2,
+		},
+	}
+}
+
+func durableStateFollows(t *testing.T, pg *postgrestest.Server) {
+	t.Helper()
+
 	tally := &dbTally{n: map[string]int{}}
 
 	rapid.Check(t, func(rt *rapid.T) {
 		policymodel.ClockCase(t, func() {
-			l := newDBLevel(rt, policymodel.Worlds().Draw(rt, "start"), tally)
+			l := newDBLevel(rt, policymodel.Worlds().Draw(rt, "start"), tally, pg)
 			defer l.close()
 
 			for i := range rapid.IntRange(1, dbBatches()).Draw(rt, "batches") {
