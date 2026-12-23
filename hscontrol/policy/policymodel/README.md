@@ -23,16 +23,18 @@ world, the State with its hub and sessions, or the whole server.
 `servertest`, so it cannot share their bugs. Judges that read production
 types sit in `state/statemodel`, which both deep levels import.
 
-| Part          | Where                                                                                           | What                                                                                                                                                    |
-| ------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Generators    | `policymodel`: `gen.go`, `edit.go`, `topology.go`, `shapes.go`, `render.go` and the shape files | Policies, tailnets, edits, scenarios, the texts that mean a policy; `Required` names every shape they must reach                                        |
-| Reference     | `policymodel`: `reference.go`, `served.go`, `sessions.go` (`Elections`), `ssh.go`               | Filters, peers, routes after elections, stamps, SSH grants and check periods (`JudgeSSH`), as the documentation reads                                   |
-| Policy tests  | `policymodel`: `policytests.go` (`DrawPolicyTests`, `Ref.Assert`)                               | `tests` and `sshTests` entries for a world, and what each assertion gets by the reference and the client's own filter                                   |
-| Client oracle | `policymodel`: `client.go`, `views.go`, `judge.go` (`Verdicts`), `capform.go` (`FormJudge`)     | Tailscale's packet filter, the view a client filters with, the contested clauses                                                                        |
-| Client judges | `policymodel/held.go`                                                                           | `NetmapDiff`: a client's netmap against a fresh session's; `HeldJudge`: against the reference; `ModelView` and `NetmapView`                             |
-| Stored judges | `state/statemodel`                                                                              | `Stored`: nodes, users, rows and SSH check periods against the model; `Joined`; `ElectionNodes`; `Served`: an offline peer's `LastSeen` against `Ended` |
-| The seam      | `state/statemodel/level.go`                                                                     | `Level`: model, State, how each node joined, election history, when each node's last session ended (`Ended`)                                            |
-| Slices        | `policymodel/slice.go`                                                                          | Run some judges over some shapes (below)                                                                                                                |
+| Part             | Where                                                                                           | What                                                                                                                                                                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Generators       | `policymodel`: `gen.go`, `edit.go`, `topology.go`, `shapes.go`, `render.go` and the shape files | Policies, tailnets, edits, scenarios, the texts that mean a policy; `Required` names every shape they must reach                                                                                                                                                                                   |
+| Reference        | `policymodel`: `reference.go`, `served.go`, `sessions.go` (`Elections`), `ssh.go`               | Filters, peers, routes after elections, stamps, SSH grants and check periods (`JudgeSSH`), as the documentation reads                                                                                                                                                                              |
+| Policy tests     | `policymodel`: `policytests.go` (`DrawPolicyTests`, `Ref.Assert`)                               | `tests` and `sshTests` entries for a world, and what each assertion gets by the reference and the client's own filter                                                                                                                                                                              |
+| Client oracle    | `policymodel`: `client.go`, `views.go`, `judge.go` (`Verdicts`), `capform.go` (`FormJudge`)     | Tailscale's packet filter, the view a client filters with, the contested clauses                                                                                                                                                                                                                   |
+| Client judges    | `policymodel/held.go`                                                                           | `NetmapDiff`: a client's netmap against a fresh session's; `HeldJudge`: against the reference; `ModelView` and `NetmapView`                                                                                                                                                                        |
+| Stored judges    | `state/statemodel`                                                                              | `Stored`: nodes, users, rows and SSH check periods against the model; `Joined`; `ElectionNodes`; `Served`: an offline peer's `LastSeen` against `Ended`                                                                                                                                            |
+| The result space | `state/statemodel`                                                                              | `fields.go`: judges a struct field by field and knows which fields it does not judge; `node_fields.go`, `wire_fields.go`: who judges each field stored and served; `life.go`: what a login, an administrator and a logout make of a node. The v0 answers are in `servertest/frontdoor_api_test.go` |
+| Ledger           | `tools/pbtledger`                                                                               | Which states a run met and never did; read after a run only, never by a draw                                                                                                                                                                                                                       |
+| The seam         | `state/statemodel/level.go`                                                                     | `Level`: model, State, how each node joined, election history, when each node's last session ended (`Ended`)                                                                                                                                                                                       |
+| Slices           | `policymodel/slice.go`                                                                          | Run some judges over some shapes (below)                                                                                                                                                                                                                                                           |
 
 ## The levels
 
@@ -80,6 +82,12 @@ policy or state, by design.
   deep levels run it.
 - **A judge of what is stored**: in `statemodel.Stored`. Both deep levels run
   it.
+- **A field** of a node, a user, a key, an entry or a map: `TestEveryFieldIsJudged`
+  or `TestEveryAPIFieldIsJudged` fails until a rule of the type's `Fields` judges
+  it, another judge is named for it, it is listed as always empty, or `Open` says
+  why nobody does. `TestJudgesSeeEveryField` then changes it alone and wants an
+  objection. What the expected value follows from goes into `Life`, with its
+  source.
 - **A level**: implement `statemodel.Level`; after each settled step, call
   `statemodel.Stored`, then for each client `NetmapDiff` against a fresh
   session, `statemodel.Served` and
@@ -174,9 +182,9 @@ Deep runs of the mapper package need a long `-timeout`.
 ## When a property fails
 
 1. Rerun with the printed seed. If it does not reproduce, it is a test bug.
-2. Minimise by hand and decide which side is wrong: the code, the reference,
+1. Minimise by hand and decide which side is wrong: the code, the reference,
    or the generator drawing something headscale cannot reach.
-3. Fix the cause. Never widen a tolerance to make a seed pass.
+1. Fix the cause. Never widen a tolerance to make a seed pass.
 
 A difference in production that stays for now is pinned, not hidden: a named
 clause in `reference.go` or a counted exception in the test, each tagged
