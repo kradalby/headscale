@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
+	apiv1 "github.com/juanfont/headscale/hscontrol/api/v1"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
 	"tailscale.com/types/key"
@@ -62,6 +65,17 @@ type cred struct {
 	gone    bool
 
 	reusable, ephemeral, used bool
+	// preapproved and about are an auth key's; maker owns the API key that made
+	// it, 0 for none, and tag is the index of its tag.
+	preapproved bool
+	about       string
+	maker       uint
+	tag         int
+	// made is when it was made, firstUse when a node first joined with it,
+	// expired when an administrator had it expire.
+	made, firstUse, expired statemodel.Window
+	// seen are the times an API key's last use may be recorded as.
+	seen []statemodel.Window
 	// nodes are the nodes that joined with an auth key, which keep its record;
 	// freed is when the last one went, between the two.
 	nodes []types.NodeID
@@ -307,16 +321,19 @@ func (c *credCase) mint() {
 		x.expiry = now.Add(life)
 		x.reusable = rapid.Bool().Draw(c.t, "reusable")
 		x.ephemeral = rapid.Bool().Draw(c.t, "ephemeral")
+		x.preapproved = rapid.Bool().Draw(c.t, "preapproved")
+		x.about = rapid.SampledFrom([]string{"", "ci", `"Ünï" & <co>`}).
+			Draw(c.t, "description")
 		body := map[string]any{
 			"expiry": x.expiry, "reusable": x.reusable, "ephemeral": x.ephemeral,
-			"preapproved": rapid.Bool().Draw(c.t, "preapproved"),
+			"preapproved": x.preapproved, "description": x.about,
 		}
 
 		us := c.w.Topology.Users
 
 		switch {
 		case defined && (len(us) == 0 || rapid.Bool().Draw(c.t, "tagged")):
-			x.tags = tagNames([]int{t})
+			x.tags, x.tag = tagNames([]int{t}), t
 			body["tags"] = x.tags
 		case len(us) == 0:
 			return
@@ -325,7 +342,32 @@ func (c *credCase) mint() {
 			body["userId"] = strconv.FormatUint(uint64(x.user), 10)
 		}
 
-		c.must(http.MethodPost, "/api/headscale/v0/auth-keys", body, &made)
+		// Who makes the key is not who owns it.
+		bearer := c.apiKey
+
+		by := c.any("maker", func(x *cred) bool {
+			return x.kind == credAPIKey && x.state(now) == "valid"
+		})
+		if by != nil && rapid.Bool().Draw(c.t, "made with a key of the case") {
+			bearer, x.maker = by.secret, by.user
+		} else {
+			by = nil
+		}
+
+		status, msg := c.call(
+			bearer,
+			http.MethodPost,
+			"/api/headscale/v0/auth-keys",
+			body,
+			&made,
+		)
+		if status/100 != 2 {
+			c.t.Fatalf("%s: an auth key made by %v: %d: %s", c.at, by, status, msg)
+		}
+
+		if by != nil {
+			by.sees(now)
+		}
 	case credAPIKey:
 		x.expiry = now.Add(life)
 		body := map[string]any{"expiry": x.expiry}
@@ -355,6 +397,7 @@ func (c *credCase) mint() {
 	}
 
 	x.id, x.prefix, x.secret = made.ID, made.Prefix, made.Key
+	x.made = statemodel.Window{From: now, To: time.Now()}
 	c.creds = append(c.creds, x)
 	c.met["made: "+credKinds[kind]]++
 }
@@ -385,11 +428,21 @@ type credUse struct {
 	token  string
 	at     time.Time
 	client *TestClient
+	// from and to are when the use began and ended.
+	from, to time.Time
 }
 
 // use does with x what it is for. It draws nothing and is safe beside
 // another request.
 func (c *credCase) use(x *cred) credUse {
+	from := time.Now()
+	u := c.useOf(x)
+	u.from, u.to = from, time.Now()
+
+	return u
+}
+
+func (c *credCase) useOf(x *cred) credUse {
 	switch x.kind {
 	case credAuthKey:
 		return c.join(x)
@@ -489,8 +542,14 @@ func (c *credCase) effect(x *cred, u credUse) {
 	switch {
 	case !u.in:
 	case x.kind == credAuthKey:
+		if !x.used {
+			x.firstUse = statemodel.Window{From: u.from, To: u.to}
+		}
+
 		x.used = true
 		x.nodes = append(x.nodes, u.node)
+	case x.kind == credAPIKey:
+		x.seesWithin(u.from, u.to)
 	case x.kind == credClient:
 		c.creds = append(c.creds, &cred{
 			kind: credToken, id: "of " + x.id, secret: u.token, client: x, expiry: u.at,
@@ -510,7 +569,10 @@ type credEnd struct {
 // ends are the ways the APIs end x.
 func (c *credCase) ends(x *cred) []credEnd {
 	revoke := func(x *cred, from time.Time) { x.end(from) }
-	expire := func(x *cred, _ time.Time) { x.expiry = time.Now().Add(-time.Nanosecond) }
+	expire := func(x *cred, from time.Time) {
+		x.expiry = time.Now().Add(-time.Nanosecond)
+		x.expired = statemodel.Window{From: from, To: time.Now()}
+	}
 
 	if x.kind == credToken {
 		return nil
@@ -624,6 +686,10 @@ func (c *credCase) end(x *cred) {
 			want,
 			msg,
 		)
+	}
+
+	if by != nil && by.kind == credAPIKey && want != http.StatusUnauthorized {
+		by.sees(from)
 	}
 
 	c.met[fmt.Sprintf("ended: %s, %s: %d", credKinds[x.kind], e.name, want)]++
@@ -837,6 +903,10 @@ func (c *credCase) deleteUser() {
 		if x.user == u.ID {
 			x.gone = true
 		}
+
+		if x.maker == u.ID {
+			x.maker = 0
+		}
 	}
 
 	c.met["user deleted"]++
@@ -988,6 +1058,8 @@ func (c *credCase) judgeRecord(x *cred) {
 		c.t.Fatalf("%s: %s: removal: %v: %s", c.at, x, err, msg)
 	}
 
+	c.judgeFields(x, msg, now)
+
 	goes := x.isRevoked() && c.retention > 0 && len(x.nodes) == 0
 	if goes != (removal != nil) || goes && !removal.Equal(got.Revoked.Add(c.retention)) {
 		c.t.Fatalf(
@@ -1001,9 +1073,272 @@ func (c *credCase) judgeRecord(x *cred) {
 	}
 }
 
+// lastSeenEvery is how often a use of an API key is recorded: "a use within a
+// minute of the last is not written" (v0 APIKey.lastSeen).
+const lastSeenEvery = time.Minute
+
+// sees notes a use of the API key x from from to now.
+func (x *cred) sees(from time.Time) { x.seesWithin(from, time.Now()) }
+
+func (x *cred) seesWithin(from, to time.Time) {
+	use := statemodel.Window{From: from, To: to}
+	if len(x.seen) == 0 {
+		x.seen = []statemodel.Window{use}
+
+		return
+	}
+
+	var may []statemodel.Window
+
+	for _, last := range x.seen {
+		if from.Sub(last.To) < lastSeenEvery {
+			may = append(may, last)
+		}
+
+		if to.Sub(last.From) >= lastSeenEvery && !slices.Contains(may, use) {
+			may = append(may, use)
+		}
+	}
+
+	x.seen = may
+}
+
+// credWant is what v0 and v1 are to say of an API key, asked at asked.
+type credWant struct {
+	*cred
+
+	owner *apiv0.Owner
+	asked time.Time
+	kept  time.Duration
+}
+
+// lastSeen is how have differs from the uses, or "".
+func (w credWant) lastSeen(have *time.Time) string {
+	if len(w.seen) == 0 && have == nil || slices.ContainsFunc(
+		w.seen, func(s statemodel.Window) bool { return within("", have, s) == "" },
+	) {
+		return ""
+	}
+
+	return fmt.Sprintf("lastSeen %v, the model %v", have, w.seen)
+}
+
+// expires is how have differs from when the key expires, or "".
+func (w credWant) expires(have *time.Time) string {
+	if !w.expired.From.IsZero() {
+		return within("expiry", have, w.expired)
+	}
+
+	return sameJSON("expiry", have, fdMicro(w.expiry))
+}
+
+var v0APIKeyFields = statemodel.Fields[*apiv0.APIKey, credWant]{
+	Rules: []statemodel.Rule[*apiv0.APIKey, credWant]{
+		{
+			Fields: []string{"ID", "Prefix"},
+			Diff: func(a *apiv0.APIKey, w credWant) string {
+				return join(
+					sameJSON("id", a.ID, w.id),
+					sameJSON("prefix", a.Prefix, w.prefix),
+				)
+			},
+		},
+		{
+			Fields: []string{"Owner"},
+			Diff: func(a *apiv0.APIKey, w credWant) string {
+				if w.owner == nil {
+					return sameJSON("owner", a.Owner, nil)
+				}
+
+				return sameJSON("owner", a.Owner, w.owner)
+			},
+		},
+		{
+			Fields: []string{"State"},
+			Diff: func(a *apiv0.APIKey, w credWant) string {
+				return sameJSON("state", a.State, w.state(w.asked))
+			},
+		},
+		{
+			Fields: []string{"Expiry"},
+			Diff:   func(a *apiv0.APIKey, w credWant) string { return w.expires(a.Expiry) },
+		},
+		{
+			Fields: []string{"Created"},
+			Diff: func(a *apiv0.APIKey, w credWant) string {
+				return within("created", a.Created, w.made)
+			},
+		},
+		{
+			Fields: []string{"LastSeen"},
+			Diff:   func(a *apiv0.APIKey, w credWant) string { return w.lastSeen(a.LastSeen) },
+		},
+		{
+			Fields: []string{"Revoked", "Removal"},
+			Diff: func(a *apiv0.APIKey, w credWant) string {
+				if !w.isRevoked() {
+					return join(
+						sameJSON("revoked", a.Revoked, nil),
+						sameJSON("removal", a.Removal, nil),
+					)
+				}
+
+				d := within(
+					"revoked",
+					a.Revoked,
+					statemodel.Window{From: w.revoked[0], To: w.revoked[1]},
+				)
+
+				if w.kept == 0 || a.Revoked == nil {
+					return join(d, sameJSON("removal", a.Removal, nil))
+				}
+
+				return join(
+					d,
+					sameJSON("removal", a.Removal, fdMicro(a.Revoked.Add(w.kept))),
+				)
+			},
+		},
+	},
+}
+
+// judgeFields holds every field of msg, v0's record of x asked for at now.
+func (c *credCase) judgeFields(x *cred, msg []byte, now time.Time) {
+	own, _ := c.w.Topology.User(x.user)
+
+	// Whether the judges look at every field is asked once a run, and of a
+	// record the present is no right answer for.
+	asks := !c.run.seen[credKinds[x.kind]] &&
+		!slices.ContainsFunc(
+			append(
+				[]statemodel.Window{
+					x.made, x.firstUse, x.expired, {To: x.revoked[1]},
+				},
+				x.seen...,
+			),
+			func(w statemodel.Window) bool { return !w.To.Before(now) },
+		)
+
+	var (
+		d     string
+		blind []string
+	)
+
+	switch x.kind {
+	case credAPIKey:
+		var a apiv0.APIKey
+
+		err := json.Unmarshal(msg, &a)
+		if err != nil {
+			c.t.Fatalf("%s: %s: %v: %s", c.at, x, err, msg)
+		}
+
+		want := c.apiKeyWant(x, now)
+		d = v0APIKeyFields.Diff(&a, want)
+
+		if asks {
+			blind = v0APIKeyFields.Blind(&a, want, now)
+		}
+	case credAuthKey:
+		var a apiv0.AuthKey
+
+		err := json.Unmarshal(msg, &a)
+		if err != nil {
+			c.t.Fatalf("%s: %s: %v: %s", c.at, x, err, msg)
+		}
+
+		want := apiKey{
+			id: x.id, own: own, about: x.about, asked: now, expired: x.expired,
+			referred: len(x.nodes) > 0, kept: c.retention,
+			k: &fdKey{
+				secret: x.secret, reusable: x.reusable, ephemeral: x.ephemeral,
+				preapproved: x.preapproved, used: x.used, expiry: x.expiry, made: x.made,
+				firstUse: x.firstUse,
+				revoked:  statemodel.Window{From: x.revoked[0], To: x.revoked[1]},
+			},
+		}
+		if len(x.tags) > 0 {
+			want.k.tags = []int{x.tag}
+		}
+
+		if by, ok := c.w.Topology.User(x.maker); ok && x.maker != 0 {
+			want.by = &apiv0.UserReference{
+				ID: strconv.FormatUint(uint64(by.ID), 10), LoginName: loginName(by),
+			}
+		}
+
+		d = apiKeyFields.Diff(&a, want)
+
+		if asks {
+			blind = apiKeyFields.Blind(&a, want, now)
+		}
+	case credClient, credToken:
+		return
+	}
+
+	if d != "" {
+		c.t.Fatalf("%s: v0 answers %s: %s", c.at, x, d)
+	}
+
+	if asks {
+		c.sees(credKinds[x.kind], blind)
+	}
+}
+
+// apiKeyWant is what the API key x is held to at now.
+func (c *credCase) apiKeyWant(x *cred, now time.Time) credWant {
+	want := credWant{cred: x, asked: now, kept: c.retention}
+
+	if u, ok := c.w.Topology.User(x.user); ok && x.user != 0 {
+		o := wantOwner(nil, u)
+		want.owner = &apiv0.Owner{User: o.User, Tags: []string{}}
+	}
+
+	return want
+}
+
+// judgeV1APIKeys holds v1's list of API keys to the model.
+func (c *credCase) judgeV1APIKeys() {
+	var page struct {
+		APIKeys []apiv1.ApiKey `json:"apiKeys"`
+	}
+
+	now := time.Now()
+
+	c.must(http.MethodGet, "/api/v1/apikey", nil, &page)
+
+	for _, a := range page.APIKeys {
+		i := slices.IndexFunc(c.creds, func(x *cred) bool {
+			return x.kind == credAPIKey && x.id == a.ID
+		})
+		if i < 0 {
+			continue
+		}
+
+		w := c.apiKeyWant(c.creds[i], now)
+
+		d := join(
+			w.expires(a.Expiration),
+			within("createdAt", a.CreatedAt, w.made),
+			w.lastSeen(a.LastSeen),
+		)
+		if !strings.Contains(a.Prefix, w.prefix) {
+			d = join(d, fmt.Sprintf("prefix %q without %q", a.Prefix, w.prefix))
+		}
+
+		if d != "" {
+			c.t.Fatalf("%s: v1 answers %s: %s", c.at, w.cred, d)
+		}
+
+		c.met["v1 API keys read"]++
+	}
+}
+
 // judgeLists holds the lists to the model: v0's hold every record, v2's the
 // auth keys that work ("No listing holds a spent, expired or revoked key").
 func (c *credCase) judgeLists() {
+	c.judgeV1APIKeys()
+
 	for kind, field := range map[credKind]string{
 		credAuthKey: "authKeys", credAPIKey: "apiKeys", credClient: "oauthClients",
 	} {

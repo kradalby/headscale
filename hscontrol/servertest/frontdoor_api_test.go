@@ -451,6 +451,13 @@ type apiKey struct {
 	referred bool
 	// kept is how long a revoked record is kept, 0 for ever.
 	kept time.Duration
+	// about is its description, by who owns the credential that made it.
+	about string
+	by    *apiv0.UserReference
+	// asked is when it was read; expired is when an administrator had it
+	// expire, instead of its own time.
+	asked   time.Time
+	expired statemodel.Window
 }
 
 var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
@@ -476,7 +483,7 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 		},
 		{
 			Fields: []string{"Description"},
-			Diff:   func(a *apiv0.AuthKey, _ apiKey) string { return sameJSON("description", a.Description, "") },
+			Diff:   func(a *apiv0.AuthKey, w apiKey) string { return sameJSON("description", a.Description, w.about) },
 		},
 		{
 			Fields: []string{"Owner"},
@@ -486,9 +493,12 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 		},
 		{
 			Fields: []string{"CreatedBy"},
-			Diff: func(a *apiv0.AuthKey, _ apiKey) string {
-				// The case's API key and its tokens belong to no user.
-				return sameJSON("createdBy", a.CreatedBy, nil)
+			Diff: func(a *apiv0.AuthKey, w apiKey) string {
+				if w.by == nil {
+					return sameJSON("createdBy", a.CreatedBy, nil)
+				}
+
+				return sameJSON("createdBy", a.CreatedBy, w.by)
 			},
 		},
 		{
@@ -501,6 +511,8 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 					want = apiv0.AuthKeyRevoked
 				case w.k.used && !w.k.reusable:
 					want = apiv0.AuthKeyUsed
+				case !w.k.expiry.IsZero() && w.k.expiry.Before(w.asked):
+					want = apiv0.AuthKeyExpired
 				}
 
 				return sameJSON("state", a.State, want)
@@ -544,6 +556,8 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 			Fields: []string{"Expiry"},
 			Diff: func(a *apiv0.AuthKey, w apiKey) string {
 				switch {
+				case !w.expired.From.IsZero():
+					return within("expiry", a.Expiry, w.expired)
 				case w.k.anyExpiry:
 					// v2 expirySeconds: "omitted means 90 days".
 					const days = 90 * 24 * time.Hour
@@ -838,7 +852,7 @@ func TestEveryAPIFieldIsJudged(t *testing.T) {
 	for name, f := range map[string]interface {
 		Unjudged() ([]string, []string)
 	}{
-		"v0 Node": &apiNodeFields, "v0 User": &apiUserFields, "v0 AuthKey": &apiKeyFields, "types.Credential": &credentialFields,
+		"v0 Node": &apiNodeFields, "v0 User": &apiUserFields, "v0 AuthKey": &apiKeyFields, "v0 APIKey": &v0APIKeyFields, "types.Credential": &credentialFields,
 	} {
 		unjudged, stale := f.Unjudged()
 		assert.Empty(t, unjudged, "%s: fields nobody judges", name)
@@ -869,6 +883,7 @@ var credentialFields = statemodel.Fields[*types.Credential, struct{}]{
 		"CreatedByUserID": "v0 AuthKey.createdBy",
 		"Kind":            "the list it is in",
 		"Hash":            "every login with the key",
+		"LastSeen":        "v0 APIKey",
 		"CreatedByToken":  "frontDoor.v2Keys: a token lists the keys tokens made",
 	},
 	Open: map[string]string{
