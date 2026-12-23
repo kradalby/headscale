@@ -54,6 +54,9 @@ type op struct {
 	// user is whose login it is, or whom it renames or deletes.
 	user uint
 
+	// read is what a GET showed; an op that reads writes nothing.
+	read *fdRead
+
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
 	// turn counts the race's requests and answers.
@@ -85,10 +88,10 @@ var raceRare = []string{"an expiry", "the expiry sweep"}
 // orderLimit bounds the operations at once: every order of them is tried.
 const orderLimit = 4
 
-// orders runs ops at once under the case's schedule, reads beside them. The
-// server must have done them in some order: what it holds then and what it
-// answered each are what that order gives, and what a read saw is the world
-// after some of them.
+// orders runs ops at once under the case's schedule, reads beside them. One
+// order of them all, as real time allows, must explain everything: what the
+// server holds after it, what it answered each write, and what each read showed
+// at its place.
 func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeID) {
 	names := make([]string, len(ops))
 	for i, o := range ops {
@@ -97,11 +100,9 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	shape := strings.Join(names, " × ")
 
-	var got []fdRead
+	var turn atomic.Int64
 
 	fns := make([]func(), 0, len(ops)+1)
-
-	var turn atomic.Int64
 
 	for _, o := range ops {
 		fns = append(fns, func() {
@@ -117,10 +118,20 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		})
 	}
 
+	var asked []*op
+
 	if len(reads) > 0 {
 		fns = append(fns, func() {
 			for _, r := range reads {
-				got = append(got, fd.read(fdReads[r], focus))
+				o := &op{name: fdReads[r].name, turn: &turn}
+				o.starts()
+
+				got := fd.read(fdReads[r], focus)
+				o.read = &got
+
+				o.ends()
+
+				asked = append(asked, o)
 			}
 		})
 	}
@@ -140,23 +151,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.racing = false
 
 	// The nodes the operations made, by the IDs the server gave them.
-	var made []types.NodeID
-
 	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
 		if !was[nv.ID()] {
-			made = append(made, nv.ID())
+			before.new = append(before.new, nv.ID())
 		}
 	}
 
-	slices.Sort(made)
+	slices.Sort(before.new)
 
-	var (
-		seen  []policymodel.World
-		diffs []string
-		won   *frontDoor
-	)
-
-	all := slices.Clone(ops)
+	all := slices.Concat(ops, asked)
 
 	for _, o := range ops {
 		if o.then != nil {
@@ -164,42 +167,23 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	for _, order := range permutations(all) {
-		m := before.fork()
-		m.new = slices.Clone(made)
+	collected := map[types.NodeID]bool{}
 
-		judges := make([]func(*frontDoor) string, len(order))
-
-		seen = append(seen, m.w)
-
-		for i, o := range order {
-			judges[i] = o.apply(m)
-			seen = append(seen, m.w)
-
-			for _, see := range m.watch {
-				see()
-			}
+	for id := range before.nodes {
+		if _, held := fd.nodes[id]; !held {
+			collected[id] = true
 		}
+	}
 
-		// Its worlds count for the reads, whichever order the rest shows.
-		if won != nil {
-			continue
-		}
-
+	won, order, diffs := before.explain(all, collected, func(
+		m *frontDoor, judges []func(*frontDoor) string,
+	) string {
 		m.collected(before, fd)
 		m.settleClock()
 		m.sessions()
 
-		if diff := m.fits(judges); diff == "" {
-			won = m
-
-			fd.run.tally.step("orders: " + orderName(order))
-			fd.collided(ops)
-		} else {
-			diffs = append(diffs, orderName(order)+": "+diff[:min(len(diff), 200)])
-		}
-	}
-
+		return m.fits(judges)
+	})
 	if won == nil {
 		fd.t.Fatalf(
 			"%s: %s at once: what the server holds and answered is no order of them: %s",
@@ -207,6 +191,13 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 			shape,
 			strings.Join(diffs, "; "),
 		)
+	}
+
+	fd.run.tally.step("orders: " + orderName(order))
+	fd.collided(ops)
+
+	for _, o := range asked {
+		fd.run.tally.steps["race read: "+o.name]++
 	}
 
 	fd.t.Logf(
@@ -218,23 +209,108 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	)
 	fd.adopt(won, before)
 
-	// A key that came due meanwhile reads as expired before the sweep says so.
-	for _, w := range slices.Clone(seen) {
-		w.Now = fd.w.Now
-		seen = append(seen, w.Apply(policymodel.Sweep{}))
-	}
-
-	for _, w := range slices.Clone(seen) {
-		seen = append(seen, fd.keepCollected(w, focus))
-	}
-
-	for _, r := range got {
-		fd.judgeRead(at, r, seen)
-	}
-
 	// A write that lands before another elects its node for a moment; it then
 	// holds routes the history never saw it take.
 	fd.strand()
+}
+
+// explained bounds the differences of orders a failure lists.
+const explained = 40
+
+// explain looks for an order of ops that real time allows and that does to a
+// fork of this model what was seen: each read shows it as it is at the read's
+// place, and end finds nothing to say of it after the last. It returns that
+// fork and the order, or how the orders differ.
+func (fd *frontDoor) explain(
+	ops []*op,
+	collected map[types.NodeID]bool,
+	end func(m *frontDoor, judges []func(*frontDoor) string) string,
+) (*frontDoor, []*op, []string) {
+	var diffs []string
+
+	// play does order to a fork, up to a read that shows something else.
+	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
+		m := fd.fork()
+
+		var judges []func(*frontDoor) string
+
+		for _, o := range order {
+			if o.read != nil {
+				if d := m.readDiffers(o.read, collected); d != "" {
+					return m, nil, d
+				}
+
+				continue
+			}
+
+			judges = append(judges, o.apply(m))
+
+			for _, see := range m.watch {
+				see()
+			}
+		}
+
+		return m, judges, ""
+	}
+
+	differs := func(order []*op, d string) {
+		if len(diffs) < explained {
+			diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 200)])
+		}
+	}
+
+	var walk func(order, rest []*op) (*frontDoor, []*op)
+
+	walk = func(order, rest []*op) (*frontDoor, []*op) {
+		// No order that starts like this one explains what a read here showed.
+		if n := len(order); n > 0 && order[n-1].read != nil && len(rest) > 0 {
+			if _, _, d := play(order); d != "" {
+				differs(order, d)
+
+				return nil, nil
+			}
+		}
+
+		if len(rest) == 0 {
+			m, judges, d := play(order)
+			if d == "" {
+				d = end(m, judges)
+			}
+
+			if d == "" {
+				return m, slices.Clone(order)
+			}
+
+			differs(order, d)
+
+			return nil, nil
+		}
+
+		for i, o := range rest {
+			if slices.ContainsFunc(rest, func(p *op) bool { return p.before(o) }) {
+				continue
+			}
+
+			m, won := walk(
+				append(slices.Clone(order), o),
+				append(slices.Clone(rest[:i]), rest[i+1:]...),
+			)
+			if m != nil {
+				return m, won
+			}
+		}
+
+		return nil, nil
+	}
+
+	won, order := walk(nil, ops)
+
+	// What came furthest says most.
+	slices.SortStableFunc(diffs, func(a, b string) int {
+		return strings.Count(b, ", then ") - strings.Count(a, ", then ")
+	})
+
+	return won, order, diffs
 }
 
 // collided tallies each pair of ops by what both were on, as the order that won
@@ -284,29 +360,6 @@ func orderName(order []*op) string {
 	}
 
 	return strings.Join(names, ", then ")
-}
-
-// permutations are the orders of ops that real time allows: none has an
-// operation after one that was sent once it had its answer.
-func permutations(ops []*op) [][]*op {
-	if len(ops) == 0 {
-		return [][]*op{nil}
-	}
-
-	var out [][]*op
-
-	for i, o := range ops {
-		if slices.ContainsFunc(ops, func(p *op) bool { return p.before(o) }) {
-			continue
-		}
-
-		rest := append(slices.Clone(ops[:i]), ops[i+1:]...)
-		for _, p := range permutations(rest) {
-			out = append(out, append([]*op{o}, p...))
-		}
-	}
-
-	return out
 }
 
 // fork is a model of its own, over the same server and clients: what is done
@@ -716,7 +769,9 @@ func (fd *frontDoor) sweepOp() *op {
 		_, _ = fd.srv.State().ExpireExpiredNodes(last)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		m.settleClock()
+		// As of when it ran: the clock went on since.
+		m.w.Now = o.at.To
+		m.w = m.w.Apply(policymodel.Sweep{})
 
 		return func(*frontDoor) string { return "" }
 	}
@@ -869,6 +924,9 @@ type loginOp struct {
 	// tags are those a browser's login asks for; key what a key's presents.
 	tags []int
 	key  *fdNode
+	// as is who it logs in as, in the model it is applied to: user, or nobody
+	// once they are deleted, whose tagged keys still work.
+	as uint
 	// rejects: the person asked says no.
 	rejects bool
 
@@ -1100,6 +1158,7 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 	// Who the login is of may be gone by now, or have another name.
 	u, there := m.w.Topology.User(l.user.ID)
+	l.as = u.ID
 	gone := l.key == nil && (!there || !u.OIDC() && u.Name != l.user.Name)
 
 	out := loginOutcome{refused: true}
@@ -1123,6 +1182,8 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	} else {
 		l.renew(m, out)
 	}
+
+	m.nodes[id].unknownKey = l.told == nil
 
 	if l.told != nil {
 		// Whoever held the node before holds nothing now.
@@ -1200,7 +1261,7 @@ func (l *loginOp) byHand() bool {
 // login is the login as the life of a node takes it: from n, tagged before or
 // not.
 func (l *loginOp) login(wasTagged, tagged bool) statemodel.Login {
-	in := statemodel.Login{User: l.user.ID, WasTagged: wasTagged, Tagged: tagged}
+	in := statemodel.Login{User: l.as, WasTagged: wasTagged, Tagged: tagged}
 	if l.key != nil {
 		in.Key = keyID(l.key.keyID)
 	}
@@ -1585,6 +1646,11 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 			got := checkAnswer(action)
 
 			same := itsOwn && atOnce && got == "accept" && want == "hold"
+
+			// The server reads the rule and then the source. One that another
+			// owner has now may have left the rule by the same write: a person
+			// is asked again, and nobody is let in.
+			same = same || there && !itsOwn && got == "hold" && want == "refuse"
 			if got != want && !same {
 				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
 			}
@@ -1705,7 +1771,12 @@ func (fd *frontDoor) race(at string) {
 
 	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
 	for i := range reads {
-		reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
+		// A client that polls asks the same again.
+		if i > 0 && rapid.Bool().Draw(fd.t, "the same read") {
+			reads[i] = reads[i-1]
+		} else {
+			reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
+		}
 
 		if fdReads[reads[i]].v2 {
 			fd.v2Token()
@@ -1889,25 +1960,74 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	return ops[uniform(fd.t, len(ops), "op")]()
 }
 
-// TestOrdersKeepRealTime: an operation that had its answer before another was
-// sent comes first in every order.
-func TestOrdersKeepRealTime(t *testing.T) {
-	first := &op{name: "first", sent: 1, answered: 2}
-	second := &op{name: "second", sent: 3, answered: 5}
-	beside := &op{name: "beside", sent: 4, answered: 6}
+// TestOrdersExplainReads: one order must explain every write and read. A GET
+// that no longer finds a node and a later one that shows it again have none; the
+// reverse has.
+func TestOrdersExplainReads(t *testing.T) {
+	const id types.NodeID = 7
 
-	orders := permutations([]*op{beside, second, first})
-	got := make([]string, 0, len(orders))
+	w := policymodel.World{}
+	w.Topology.Users = []policymodel.User{{ID: 1, Name: "alice"}}
+	w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}}
 
-	for _, order := range orders {
-		got = append(got, orderName(order))
+	fd := &frontDoor{w: w, nodes: map[types.NodeID]*fdNode{id: {name: "web"}}}
+
+	kind := fdReads[slices.IndexFunc(
+		fdReads, func(k fdReadKind) bool { return k.name == "v0 node" },
+	)]
+	there := func(name string) *fdRead {
+		return &fdRead{kind: kind, id: id, nodes: map[types.NodeID]fdShown{
+			id: {"name": name},
+		}}
+	}
+	gone := &fdRead{kind: kind, id: id}
+
+	deletion := func(sent, answered int64) *op {
+		return &op{
+			name: "a deletion", sent: sent, answered: answered,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				m.w = m.w.Apply(policymodel.Leave{ID: id})
+
+				return func(*frontDoor) string { return "" }
+			},
+		}
+	}
+	rename := func(sent, answered int64) *op {
+		return &op{
+			name: "a rename", sent: sent, answered: answered,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				if nd := m.nodes[id]; nd != nil {
+					nd.name = "db"
+				}
+
+				return func(*frontDoor) string { return "" }
+			},
+		}
+	}
+	read := func(sent, answered int64, r *fdRead) *op {
+		return &op{name: "a read", sent: sent, answered: answered, read: r}
 	}
 
-	assert.ElementsMatch(
-		t,
-		[]string{
-			"first, then second, then beside", "first, then beside, then second",
-		},
-		got,
-	)
+	for _, tt := range []struct {
+		name string
+		ops  []*op
+		want bool
+	}{
+		{"gone, then there", []*op{deletion(1, 9), read(2, 3, gone), read(4, 5, there("web"))}, false},
+		{"there, then gone", []*op{deletion(1, 9), read(2, 3, there("web")), read(4, 5, gone)}, true},
+		{"gone before it was asked to go", []*op{read(1, 2, gone), deletion(3, 4)}, false},
+		{"there after it went", []*op{deletion(1, 2), read(3, 4, there("web"))}, false},
+		{"a new name, then the old", []*op{rename(1, 9), read(2, 3, there("db")), read(4, 5, there("web"))}, false},
+		{"the old name, then the new", []*op{rename(1, 9), read(2, 3, there("web")), read(4, 5, there("db"))}, true},
+		{"a name nobody gave", []*op{rename(1, 9), read(2, 3, there("n7"))}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, order, diffs := fd.explain(
+				tt.ops,
+				nil,
+				func(*frontDoor, []func(*frontDoor) string) string { return "" },
+			)
+			assert.Equal(t, tt.want, order != nil, "%v", diffs)
+		})
+	}
 }

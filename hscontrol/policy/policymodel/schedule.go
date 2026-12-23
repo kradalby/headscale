@@ -31,8 +31,9 @@ const parkedSteps = 32
 // points ([Schedule.Yield], the hook the code under test calls) by draw, never by sleep: while a Run is on, a
 // goroutine reaching a point is held there until a draw releases it. The
 // bubble's idle moments are the scheduler's steps, so a schedule replays
-// and shrinks like any other draw. A point holds no lock, which is what
-// lets synctest tell the bubble idle while goroutines are held.
+// and shrinks like any other draw. A goroutine may be held under a lock, as
+// after a snapshot is read inside a write: those that wait for the lock count
+// as waiting, and as a run ends only once nobody is held, the holder goes on.
 type Schedule struct {
 	t *rapid.T
 

@@ -153,6 +153,10 @@ var stepNames = [numSteps]string{
 // fdNode is a model node's client and how it joined, which a login, a
 // relogin and the stored judge need; its Key is "" after a login.
 type fdNode struct {
+	// unknownKey: a login took the node in a race and was told nothing, so
+	// nobody knows the node key it has.
+	unknownKey bool
+
 	statemodel.Joined
 
 	tc *TestClient

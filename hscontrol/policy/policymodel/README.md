@@ -106,8 +106,10 @@ policy or state, by design.
   its `Yield` with `util.SetYield`, and run concurrent ops through
   `Schedule.Run`: goroutines stop at `util.Yield` points and go on by draw,
   each stop drawn or, ranked, each goroutine once,
-  and an idle hook observes each stop. A point must hold no lock. The front
-  door does, for a node's map streams
+  and an idle hook observes each stop. A point may be reached under a lock:
+  whoever waits for it then waits for the draw that releases the holder. What
+  a point must not do is wait for the clock under a lock, which a bubble's
+  clock cannot pass. The front door does, for a node's map streams
   (`TestRapidFrontDoorClientsFollowTheModel`).
 - **A shape**: a row in `Required` (or the scale and prone tables), drawn
   from rapid's primitives (see below); it is a family a slice can name.

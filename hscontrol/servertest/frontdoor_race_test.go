@@ -16,26 +16,8 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 )
-
-// keepCollected takes from w, an order drawn from the world before the
-// race, the nodes but id the collector took from the model meanwhile: the
-// quiet after a race moves the clock.
-func (fd *frontDoor) keepCollected(
-	w policymodel.World,
-	id types.NodeID,
-) policymodel.World {
-	for _, n := range w.Topology.Nodes {
-		if _, held := fd.w.Topology.Node(
-			n.ID,
-		); !held && n.ID != id &&
-			fd.nodes[n.ID] == nil {
-			w = w.Apply(policymodel.Leave{ID: n.ID})
-		}
-	}
-
-	return w
-}
 
 // fdReadKind is a GET of nodes on one API version: a list, or one node.
 type fdReadKind struct {
@@ -93,12 +75,185 @@ var fdReads = []fdReadKind{
 	},
 }
 
-// fdRead is what one read showed: each node listed and whether it was
-// expired when read; for a read of one node, that node or none.
+// fdRead is what one read showed: what it said of each node listed; for a read
+// of one node, of that node or none.
 type fdRead struct {
 	kind  fdReadKind
 	id    types.NodeID
-	nodes map[types.NodeID]bool
+	at    time.Time
+	nodes map[types.NodeID]fdShown
+}
+
+// fdShown is what an API says of a node that a write may change, by what it is
+// about; an API that does not say something leaves it out.
+type fdShown map[string]string
+
+// ownedByTags is the owner of a node its tags own.
+func ownedByTags(tags []string) string {
+	return "tags " + strings.Join(slices.Sorted(slices.Values(tags)), " ")
+}
+
+// shownBy reads what row, a node as kind has it, says.
+func (kind fdReadKind) shownBy(row map[string]any, domain string) fdShown {
+	texts := func(v any) []string {
+		list, _ := v.([]any)
+		out := make([]string, 0, len(list))
+
+		for _, e := range list {
+			out = append(out, fmt.Sprint(e))
+		}
+
+		return slices.Sorted(slices.Values(out))
+	}
+
+	s := fdShown{"node key": fmt.Sprint(row["nodeKey"])}
+
+	switch version, _, _ := strings.Cut(kind.name, " "); version {
+	case "v0":
+		s["name"] = fmt.Sprint(row["name"])
+		s["approved"] = fmt.Sprint(row["approved"])
+		s["ephemeral"] = fmt.Sprint(row["ephemeral"])
+		s["method"] = fmt.Sprint(row["registerMethod"])
+		s["enabled"] = fmt.Sprint(texts(row["enabledRoutes"]))
+		s["announced"] = fmt.Sprint(texts(row["advertisedRoutes"]))
+
+		owner, _ := row["owner"].(map[string]any)
+		if user, ok := owner["user"].(map[string]any); ok {
+			s["owner"] = fmt.Sprintf("user %v %v", user["id"], user["name"])
+		} else {
+			s["owner"] = ownedByTags(texts(owner["tags"]))
+		}
+	case "v1":
+		s["name"] = fmt.Sprint(row["givenName"])
+		s["ephemeral"] = fmt.Sprint(row["ephemeral"])
+		s["method"] = map[string]string{
+			"REGISTER_METHOD_AUTH_KEY": "authKey", "REGISTER_METHOD_OIDC": "oidc",
+			"REGISTER_METHOD_CLI": "cli",
+		}[fmt.Sprint(row["registerMethod"])]
+		s["enabled"] = fmt.Sprint(texts(row["approvedRoutes"]))
+		s["announced"] = fmt.Sprint(texts(row["availableRoutes"]))
+
+		user, _ := row["user"].(map[string]any)
+		s["owner"] = fmt.Sprintf("user %v %v", user["id"], user["name"])
+
+		if tags := texts(row["tags"]); len(tags) > 0 {
+			s["owner"] = ownedByTags(tags)
+		}
+	case "v2":
+		s["name"] = fmt.Sprint(row["name"])
+		if domain != "" {
+			s["name"] = strings.TrimSuffix(s["name"], "."+domain)
+		}
+
+		s["approved"] = fmt.Sprint(row["authorized"])
+		s["ephemeral"] = fmt.Sprint(row["isEphemeral"])
+		s["key expiry off"] = fmt.Sprint(row["keyExpiryDisabled"])
+		s["login name"] = fmt.Sprint(row["user"])
+
+		// Left out unless asked for (`?fields=all`), and when there are none.
+		for what, field := range map[string]string{
+			"enabled": "enabledRoutes", "announced": "advertisedRoutes",
+		} {
+			if v, said := row[field]; said {
+				s[what] = fmt.Sprint(texts(v))
+			}
+		}
+
+		if tags := texts(row["tags"]); len(tags) > 0 {
+			s["owner"] = ownedByTags(tags)
+			delete(s, "login name")
+		}
+	}
+
+	return s
+}
+
+// shows is what the model has of node n, asked at at, in the words of
+// [fdReadKind.shownBy].
+func (fd *frontDoor) shows(n policymodel.Node, at time.Time) fdShown {
+	nd := fd.nodes[n.ID]
+
+	routes := func(rs []int) string {
+		out := make([]string, 0, len(rs))
+		for _, r := range rs {
+			out = append(out, policymodel.Prefixes[r].String())
+		}
+
+		return fmt.Sprint(slices.Sorted(slices.Values(out)))
+	}
+
+	s := fdShown{
+		"name":           nd.name,
+		"approved":       strconv.FormatBool(!n.Pending),
+		"ephemeral":      strconv.FormatBool(nd.Ephemeral),
+		"key expiry off": strconv.FormatBool(nd.life.NoExpiry),
+		"enabled":        routes(n.Approved),
+		"announced":      routes(n.Announced),
+		"method":         nd.Method,
+		"expired":        strconv.FormatBool(n.Expired || n.Due(at)),
+	}
+
+	if nd.Method == util.RegisterMethodAuthKey {
+		s["method"] = "authKey"
+	}
+
+	// A login that was told nothing took the node under a key nobody knows.
+	if !nd.unknownKey {
+		s["node key"] = fd.keys[n.ID].node.String()
+	}
+
+	if n.Tagged() {
+		s["owner"] = ownedByTags(tagNames(n.Tags))
+	} else {
+		u, _ := fd.w.Topology.User(n.User)
+		s["owner"] = fmt.Sprintf("user %d %s", u.ID, u.Name)
+		s["login name"] = loginName(u)
+	}
+
+	return s
+}
+
+// readDiffers is how r differs from this model, or "". collected are the nodes
+// the collector took meanwhile, which a read may show or not.
+func (fd *frontDoor) readDiffers(r *fdRead, collected map[types.NodeID]bool) string {
+	left := maps.Clone(r.nodes)
+
+	for _, n := range fd.w.Topology.Nodes {
+		if r.kind.one && n.ID != r.id {
+			continue
+		}
+
+		have, shown := left[n.ID]
+		delete(left, n.ID)
+
+		if !shown {
+			if collected[n.ID] {
+				continue
+			}
+
+			return fmt.Sprintf("%s shows no n%d", r.kind.name, n.ID)
+		}
+
+		want := fd.shows(n, r.at)
+		for _, what := range slices.Sorted(maps.Keys(have)) {
+			if w, said := want[what]; said && have[what] != w {
+				return fmt.Sprintf(
+					"%s shows n%d with %s %s, not %s",
+					r.kind.name,
+					n.ID,
+					what,
+					have[what],
+					w,
+				)
+			}
+		}
+	}
+
+	for id := range left {
+		return fmt.Sprintf("%s shows n%d", r.kind.name, id)
+	}
+
+	return ""
 }
 
 // read GETs kind; a read of one node reads id.
@@ -134,8 +289,13 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 		fd.t.Fatalf("%s: %v", kind.name, err)
 	}
 
+	domain := ""
+	if fd.magicDNS {
+		domain = fdBaseDomain
+	}
+
 	now := time.Now()
-	out := fdRead{kind: kind, id: id, nodes: map[types.NodeID]bool{}}
+	out := fdRead{kind: kind, id: id, at: now, nodes: map[types.NodeID]fdShown{}}
 
 	err = fd.answer(http.MethodGet, path, resp.StatusCode, msg)
 
@@ -193,47 +353,12 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 			expired = !t.After(now)
 		}
 
-		out.nodes[types.NodeID(nid)] = expired
+		shown := kind.shownBy(row, domain)
+		shown["expired"] = strconv.FormatBool(expired)
+		out.nodes[types.NodeID(nid)] = shown
 	}
 
 	return out
-}
-
-// judgeRead holds a read to the worlds the race passed through: it shows
-// one of them.
-func (fd *frontDoor) judgeRead(at string, r fdRead, seen []policymodel.World) {
-	shown := func(w policymodel.World) map[types.NodeID]bool {
-		m := map[types.NodeID]bool{}
-
-		for _, n := range w.Topology.Nodes {
-			if !r.kind.one || n.ID == r.id {
-				m[n.ID] = n.Expired
-			}
-		}
-
-		return m
-	}
-
-	for _, w := range seen {
-		if maps.Equal(shown(w), r.nodes) {
-			fd.run.tally.steps["race read: "+r.kind.name]++
-
-			return
-		}
-	}
-
-	var want []string
-	for _, w := range seen {
-		want = append(want, fmt.Sprint(shown(w)))
-	}
-
-	fd.t.Fatalf(
-		"%s: %s showed %v, which no order of the race passed through: %s",
-		at,
-		r.kind.name,
-		r.nodes,
-		strings.Join(slices.Compact(want), " "),
-	)
 }
 
 // A race left 10.0.0.0/24's routers expired or waiting for approval: the
