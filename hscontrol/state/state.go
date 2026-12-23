@@ -828,7 +828,7 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	s.userUpdateMu.Lock()
 	defer s.userUpdateMu.Unlock()
 
-	err := s.db.DB.Save(&user).Error
+	err := s.db.Write(func(tx *gorm.DB) error { return tx.Save(&user).Error })
 	if err != nil {
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
@@ -3580,7 +3580,13 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		return siblings, nil
 	})
 	if err != nil {
-		s.ipAlloc.FreeIPs(nodeToRegister.IPs())
+		// The graph never had the node, and its row is rolled back. If it may
+		// be there it holds its addresses, and a server does not start with two
+		// nodes of one address.
+		if !errors.Is(err, hsdb.ErrCommitUnknown) {
+			s.ipAlloc.FreeIPs(nodeToRegister.IPs())
+		}
+
 		return types.NodeView{}, err
 	}
 
