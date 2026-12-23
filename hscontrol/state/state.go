@@ -3374,8 +3374,10 @@ func (s *State) publishRegistration(
 		)
 	}
 
-	// A report that landed since the row was written announced other routes.
-	if !slices.Equal(node.ApprovedRoutes().AsSlice(), candidate.ApprovedRoutes) {
+	// The graph settles what the row could not know: a suffix for a name that
+	// another node holds, and routes that a report announced since.
+	if node.GivenName() != candidate.GivenName ||
+		!slices.Equal(node.ApprovedRoutes().AsSlice(), candidate.ApprovedRoutes) {
 		var err error
 
 		node, err = s.persistNodeLocked(node)
