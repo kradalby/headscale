@@ -480,58 +480,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	tb.Cleanup(cancel)
 
 	opts := policymodel.DrawOptions(rt)
-
-	fd := &frontDoor{
-		t: rt, tb: tb, run: run,
-		capSources: opts.CapabilitySources,
-		chunks:     opts.FilterChunks,
-		v2:         rapid.Bool().Draw(rt, "v2-api"),
-		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
-		magicDNS:   opts.MagicDNS,
-		approval:   rapid.Bool().Draw(rt, "device-approval"),
-		// The ephemeral inactivity clock, drawn short in a third of the
-		// cases in a bubble, whose clock waits it out for free, is what
-		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
-		// where no timer can fire inside a case.
-		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0 && !oidc,
-		at:        "the start",
-		gone:      map[types.NodeID]time.Time{},
-		idle:      map[types.NodeID]time.Time{},
-		armed:     map[types.NodeID]fdArm{},
-		settled:   time.Now(),
-		nodes:     map[types.NodeID]*fdNode{},
-		elections: policymodel.NewElections(),
-		ended:     map[types.NodeID]statemodel.Window{},
-		live:      map[types.NodeID]bool{},
-		held:      map[types.NodeID]bool{},
-		unheld:    map[netip.Prefix]bool{},
-		keys:      map[types.NodeID]fdKeys{},
-		firstUsed: map[string]time.Time{},
-		authKeys:  map[string]*fdKey{},
-		revisions: map[types.NodeID]fdRevision{},
-		userMade:  map[uint]time.Time{},
-		profiles:  map[string]fdProfile{},
-		stacks:    make([]byte, 1<<20),
-	}
-
-	// A short clock's case waits the grace out for free, and a session
-	// that ends for good is how a live ephemeral node reaches its collector.
-	fd.patient = fd.patient || fd.clock
-
-	// The v2 client's tags: the policy's own three, some of them, or none.
-	// A token missing a device's tag meets the grant check v1 has not.
-	fd.v2tags = []int{0, 1, 2}
-	if fd.v2 {
-		switch uniform(rt, 3, "v2-tags") {
-		case 1:
-			fd.v2tags = slices.DeleteFunc(
-				fd.v2tags,
-				func(int) bool { return rapid.Bool().Draw(rt, "v2-tag dropped") },
-			)
-		case 2:
-			fd.v2tags = nil
-		}
-	}
+	fd := newFrontDoor(rt, tb, run, opts, oidc)
 
 	start := policymodel.Worlds().Draw(rt, "start")
 	if !run.slice.Holds(policymodel.Scenario{Start: start}) {
@@ -540,21 +489,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		return
 	}
 
-	fd.srv = NewServer(tb, fd.serverOptions(opts, oidc)...)
-	fd.http = &http.Client{
-		Transport: &http.Transport{
-			DialContext:       fd.srv.MemNet().Dial,
-			DisableKeepAlives: true,
-		},
-	}
-
-	key, _, err := fd.srv.State().CreateAPIKey(nil)
-	if err != nil {
-		rt.Fatalf("API key: %v", err)
-	}
-
-	fd.apiKey = key
-	fd.relays = fd.srv.State().DERPMap().AsStruct()
+	fd.boot(opts, oidc)
 
 	run.tally.cases++
 
@@ -657,6 +592,88 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.v2Renew("the v2 renewal")
 		fd.settle("the v2 renewal")
 	}
+}
+
+// newFrontDoor draws the setup of a case.
+func newFrontDoor(
+	rt *rapid.T,
+	tb *caseTB,
+	run *fdRun,
+	opts policymodel.Options,
+	oidc bool,
+) *frontDoor {
+	fd := &frontDoor{
+		t: rt, tb: tb, run: run,
+		capSources: opts.CapabilitySources,
+		chunks:     opts.FilterChunks,
+		v2:         rapid.Bool().Draw(rt, "v2-api"),
+		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
+		magicDNS:   opts.MagicDNS,
+		approval:   rapid.Bool().Draw(rt, "device-approval"),
+		// The ephemeral inactivity clock, drawn short in a third of the
+		// cases in a bubble, whose clock waits it out for free, is what
+		// the clock step runs ([WithEphemeralTimeout]); the rest pin it
+		// where no timer can fire inside a case.
+		clock:     rapid.IntRange(0, 2).Draw(rt, "ephemeral-clock") == 0 && !oidc,
+		at:        "the start",
+		gone:      map[types.NodeID]time.Time{},
+		idle:      map[types.NodeID]time.Time{},
+		armed:     map[types.NodeID]fdArm{},
+		settled:   time.Now(),
+		nodes:     map[types.NodeID]*fdNode{},
+		elections: policymodel.NewElections(),
+		ended:     map[types.NodeID]statemodel.Window{},
+		live:      map[types.NodeID]bool{},
+		held:      map[types.NodeID]bool{},
+		unheld:    map[netip.Prefix]bool{},
+		keys:      map[types.NodeID]fdKeys{},
+		firstUsed: map[string]time.Time{},
+		authKeys:  map[string]*fdKey{},
+		revisions: map[types.NodeID]fdRevision{},
+		userMade:  map[uint]time.Time{},
+		profiles:  map[string]fdProfile{},
+		stacks:    make([]byte, 1<<20),
+	}
+
+	// A short clock's case waits the grace out for free, and a session
+	// that ends for good is how a live ephemeral node reaches its collector.
+	fd.patient = fd.patient || fd.clock
+
+	// The v2 client's tags: the policy's own three, some of them, or none.
+	// A token missing a device's tag meets the grant check v1 has not.
+	fd.v2tags = []int{0, 1, 2}
+	if fd.v2 {
+		switch uniform(rt, 3, "v2-tags") {
+		case 1:
+			fd.v2tags = slices.DeleteFunc(
+				fd.v2tags,
+				func(int) bool { return rapid.Bool().Draw(rt, "v2-tag dropped") },
+			)
+		case 2:
+			fd.v2tags = nil
+		}
+	}
+
+	return fd
+}
+
+// boot starts the server of the case and makes its first API key.
+func (fd *frontDoor) boot(opts policymodel.Options, oidc bool) {
+	fd.srv = NewServer(fd.tb, fd.serverOptions(opts, oidc)...)
+	fd.http = &http.Client{
+		Transport: &http.Transport{
+			DialContext:       fd.srv.MemNet().Dial,
+			DisableKeepAlives: true,
+		},
+	}
+
+	key, _, err := fd.srv.State().CreateAPIKey(nil)
+	if err != nil {
+		fd.t.Fatalf("API key: %v", err)
+	}
+
+	fd.apiKey = key
+	fd.relays = fd.srv.State().DERPMap().AsStruct()
 }
 
 // fdStepWeights is how often a case draws each step as usual. A step
@@ -2287,6 +2304,18 @@ func (fd *frontDoor) answered(at string, id types.NodeID, tc *TestClient) {
 	owner := types.TaggedDevices.ID
 	if !nv.IsTagged() && nv.UserID().Valid() {
 		owner = nv.UserID().Get()
+	}
+
+	// A map since may have replaced what the login's own answer said.
+	//nolint:gosec // small
+	if got := uint(tc.told.UserProfile.ID); got != owner {
+		fd.t.Fatalf(
+			"%s: n%d's client was answered it logs in as user %d; the server stored its node as user %d's",
+			at,
+			nv.ID(),
+			got,
+			owner,
+		)
 	}
 
 	// The keys its entry must carry on the wire ([policymodel.WireKeys]).

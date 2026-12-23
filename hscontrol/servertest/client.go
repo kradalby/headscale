@@ -89,6 +89,10 @@ type TestClient struct {
 	// pollErr is why the last map session ended; see [TestClient.PollErr].
 	pollErr error
 
+	// told is what the last login's answer said, before a map said more; nil
+	// when it did not log the client in.
+	told *persist.Persist
+
 	// unknownClient: see [WithUnknownClient].
 	unknownClient bool
 
@@ -635,6 +639,8 @@ func (c *TestClient) tryLogin(
 	flags controlclient.LoginFlags,
 	approve func(string) error,
 ) error {
+	c.told = nil
+
 	url, err := c.direct.TryLogin(ctx, flags|c.loginFlags)
 
 	switch {
@@ -656,6 +662,9 @@ func (c *TestClient) tryLogin(
 
 		return err
 	}
+
+	told := c.Persist()
+	c.told = &told
 
 	// Direct lacks Auto's post-login update loop; streams are read-only.
 	return c.direct.SendUpdate(ctx)
