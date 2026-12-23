@@ -951,3 +951,32 @@ func requireApproval(tb testing.TB, s *State, want bool, ids ...types.NodeID) {
 		require.Equal(tb, want, row.Approved, "node %d in the database", id)
 	}
 }
+
+// TestDeviceApprovalAnswersForADeletedNode: a decision holds for every profile
+// of a device, so it is answered as made though the node it named is deleted
+// before it is published.
+func TestDeviceApprovalAnswersForADeletedNode(t *testing.T) {
+	s, alice, bob := loginState(t)
+	mk := key.NewMachine().Public()
+
+	named, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+	other, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+	require.NotEqual(t, named.ID(), other.ID())
+
+	require.NoError(t, s.db.DB.Callback().Update().After("gorm:update").Register(
+		"delete",
+		func(*gorm.DB) { s.world.DeleteNode(named.ID()) },
+	))
+
+	got, err := s.SetNodeApproval(named.ID(), "", false)
+	require.NoError(t, err)
+	require.True(t, got.Valid())
+	assert.Equal(t, named.ID(), got.ID())
+	assert.False(t, got.Approved())
+
+	left, ok := s.GetNodeByID(other.ID())
+	require.True(t, ok)
+	assert.False(t, left.Approved(), "the decision holds for the other profile")
+}

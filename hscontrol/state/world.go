@@ -2678,7 +2678,11 @@ func (w *world) SetGivenName(id types.NodeID, name string) (types.NodeView, erro
 		return types.NodeView{}, err
 	}
 
-	nv, _ := snap.GetNode(id)
+	// A delete can be in the same commit, after the rename.
+	nv, ok := snap.GetNode(id)
+	if !ok {
+		return types.NodeView{}, ErrNodeNotFound
+	}
 
 	return nv, nil
 }

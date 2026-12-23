@@ -6341,3 +6341,38 @@ func TestUserWriteAppliesItsOwnNodesDueKeys(t *testing.T) {
 		assert.True(t, n.Online(), "the sweep takes it offline")
 	})
 }
+
+// TestRenameWithDeleteInOneCommit: a rename whose node a delete takes in the
+// same commit says that the node is gone.
+func TestRenameWithDeleteInOneCommit(t *testing.T) {
+	w := newTestWorld(t, createTestNode(1, 1, "user1", "node1"))
+
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	go w.update(func(*nodeEdit) {
+		close(entered)
+		<-release
+	})
+
+	<-entered
+
+	renamed, deleted := make(chan error, 1), make(chan struct{})
+
+	go func() {
+		_, err := w.SetGivenName(1, "other")
+		renamed <- err
+	}()
+
+	waitParkedOnWriter(t, "SetGivenName")
+
+	go func() {
+		w.DeleteNode(1)
+		close(deleted)
+	}()
+
+	waitParkedOnWriter(t, "DeleteNode")
+	close(release)
+
+	require.ErrorIs(t, <-renamed, ErrNodeNotFound)
+	<-deleted
+}
