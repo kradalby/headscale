@@ -46,6 +46,8 @@ declare -A CHECKS=(
 	[TestRapidDeliveryPolicyFileReplacementHistory]=1000
 	# A database file, crash copies and restarts per case.
 	[TestRapidDurableStateFollowsAcknowledgedHistory]=1000
+	# Cheap, and a record kept by its node is met about once in a thousand.
+	[TestRapidCredentialsEnd]=5000
 	# A database per case.
 	[TestRapidPagedListsWalk]=5000
 	[TestRapidChunkDeltaConverges]=50000 [TestRapidChunkEncodingRoundTrips]=50000

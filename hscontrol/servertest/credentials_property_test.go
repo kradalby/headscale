@@ -1,0 +1,1098 @@
+package servertest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"pgregory.net/rapid"
+	"tailscale.com/types/key"
+)
+
+// Every kind of credential, and every way it stops working: its time comes, an
+// administrator or the credential itself ends it through one of the APIs, a
+// single-use key is spent, its owner or its client goes. The model below is
+// what the v0 reference says a client sees of each (docs/ref/api).
+
+// credKind is a kind of credential.
+type credKind int
+
+const (
+	credAuthKey credKind = iota
+	credAPIKey
+	credClient
+	credToken
+)
+
+var credKinds = []string{"auth key", "API key", "OAuth client", "access token"}
+
+// v0Path is where v0 has the record; a token has none.
+//
+//nolint:gosec // paths, no credentials
+var v0Path = map[credKind]string{
+	credAuthKey: "/api/headscale/v0/auth-keys/",
+	credAPIKey:  "/api/headscale/v0/api-keys/",
+	credClient:  "/api/headscale/v0/oauth-clients/",
+}
+
+// cred is one credential as the model has it.
+type cred struct {
+	kind               credKind
+	id, prefix, secret string
+	// user owns it, 0 for none: it goes with the user.
+	user uint
+	tags []string
+	// expiry is when it stops working, zero for never.
+	expiry time.Time
+	// revoked is the time an end landed, between the two; gone that its record
+	// was removed at once.
+	revoked [2]time.Time
+	gone    bool
+
+	reusable, ephemeral, used bool
+	// nodes are the nodes that joined with an auth key, which keep its record;
+	// freed is when the last one went, between the two.
+	nodes []types.NodeID
+	freed [2]time.Time
+	// client is the client that made a token.
+	client *cred
+}
+
+func (c *cred) String() string { return credKinds[c.kind] + " " + c.id }
+
+func (c *cred) isRevoked() bool { return !c.revoked[0].IsZero() }
+
+// state is what the credential can do at now: "revoked wins over used, which
+// wins over expired" (v0 AuthKeyState).
+func (c *cred) state(now time.Time) string {
+	switch {
+	case c.gone:
+		return "gone"
+	case c.isRevoked():
+		return "revoked"
+	case c.client != nil && c.client.state(now) != "valid":
+		return "revoked"
+	case c.used && !c.reusable:
+		return "used"
+	// "When the key stops working": a node's key works at its last instant,
+	// and so does a credential.
+	case !c.expiry.IsZero() && c.expiry.Before(now):
+		return "expired"
+	}
+
+	return "valid"
+}
+
+// end revokes c in the window from to now; a second revoke changes nothing.
+func (c *cred) end(from time.Time) {
+	if !c.isRevoked() {
+		c.revoked = [2]time.Time{from, time.Now()}
+	}
+}
+
+// credCase is one case: a server, its credentials, and the model of them.
+type credCase struct {
+	*frontDoor
+
+	creds []*cred
+	// retention keeps a revoked record; the server looks once an hour from
+	// booted on.
+	retention time.Duration
+	booted    time.Time
+	last      time.Time
+	met       map[string]int
+}
+
+// TestRapidCredentialsEnd holds every credential, from its creation to the
+// removal of its record, to what the API says of its states: who it lets in,
+// what a read shows, which lists hold it.
+func TestRapidCredentialsEnd(t *testing.T) {
+	line, err := pollLoopLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := &fdRun{
+		tally: newFDTally(), loopLine: line, cells: newFDCells(), seen: map[string]bool{},
+	}
+	met := map[string]int{}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		policymodel.ClockCase(t, func() {
+			tb := &caseTB{T: t, rt: rt}
+			defer tb.end()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			tb.ctx = ctx
+			tb.Cleanup(cancel)
+
+			opts := policymodel.DrawOptions(rt)
+			fd := newFrontDoor(rt, tb, run, opts, false)
+			fd.v2 = false
+
+			start := policymodel.Worlds().Draw(rt, "start")
+			start.Topology.Nodes = nil
+
+			c := &credCase{
+				frontDoor: fd,
+				retention: rapid.SampledFrom([]time.Duration{
+					0, time.Minute, time.Hour, 150 * time.Minute, 24 * time.Hour,
+				}).Draw(rt, "retention"),
+				met: met,
+			}
+
+			fd.boot(opts, false, WithRevokedRetention(c.retention))
+
+			c.booted = time.Now()
+			c.last = c.booted
+			// A bubble has no network.
+			fd.srv.cfg.AutoUpdate.CheckClientVersions = false
+			fd.srv.cfg.DERP.RefreshInterval = 0
+			fd.srv.App.StartTasksForTest(tb)
+			fd.begin(start)
+
+			for i := range rapid.IntRange(1, 25).Draw(rt, "steps") {
+				c.at = fmt.Sprintf("step %d", i+1)
+				c.step()
+				c.judge()
+			}
+		})
+	})
+
+	t.Log(met)
+}
+
+func (c *credCase) step() {
+	if len(c.creds) == 0 {
+		c.mint()
+
+		return
+	}
+
+	x := c.creds[uniform(c.t, len(c.creds), "credential")]
+
+	switch rapid.SampledFrom([]string{
+		"mint",
+		"mint",
+		"use",
+		"use",
+		"use",
+		"end",
+		"end",
+		"wait",
+		"wait",
+		"race",
+		"node",
+		"user",
+	}).Draw(c.t, "op") {
+	case "mint":
+		c.mint()
+	case "use":
+		c.used(x, x.state(time.Now()), c.use(x))
+	case "end":
+		c.end(x)
+	case "wait":
+		c.wait(x)
+	case "race":
+		c.race(x)
+	case "node":
+		c.deleteNode(x)
+	case "user":
+		c.deleteUser()
+	}
+}
+
+// call makes a request with bearer and answers the status; out takes a 2xx
+// body. A real clock moves on between two requests, so this one's does.
+func (c *credCase) call(bearer, method, path string, body, out any) (int, []byte) {
+	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+
+	var (
+		r     io.Reader
+		ctype = "application/json"
+	)
+
+	switch b := body.(type) {
+	case nil:
+	case url.Values:
+		r, ctype = strings.NewReader(b.Encode()), "application/x-www-form-urlencoded"
+	default:
+		j, err := json.Marshal(b)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+
+		r = bytes.NewReader(j)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, method, c.srv.URL+path, r)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+
+	if r != nil {
+		req.Header.Set("Content-Type", ctype)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	msg, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	if resp.StatusCode/100 == 5 {
+		c.t.Fatalf("%s: %s %s: %d: %s", c.at, method, path, resp.StatusCode, msg)
+	}
+
+	if out != nil && resp.StatusCode/100 == 2 {
+		err := json.Unmarshal(msg, out)
+		if err != nil {
+			c.t.Fatalf("%s: %s %s: %v: %s", c.at, method, path, err, msg)
+		}
+	}
+
+	return resp.StatusCode, msg
+}
+
+// must is call as the case's own administrator, which is let in.
+func (c *credCase) must(method, path string, body, out any) {
+	if status, msg := c.call(c.apiKey, method, path, body, out); status/100 != 2 {
+		c.t.Fatalf("%s: %s %s: %d: %s", c.at, method, path, status, msg)
+	}
+}
+
+// mint makes a credential of any kind, an access token of any client.
+func (c *credCase) mint() {
+	kind := credKind(rapid.IntRange(0, int(credToken)).Draw(c.t, "kind"))
+	x := &cred{kind: kind}
+	now := time.Now()
+	life := rapid.SampledFrom([]time.Duration{
+		time.Minute, time.Hour, 90 * time.Minute, 24 * time.Hour, 365 * 24 * time.Hour,
+	}).Draw(c.t, "life")
+
+	var made struct {
+		ID     string `json:"id"`
+		Prefix string `json:"prefix"`
+		Key    string `json:"key"`
+	}
+
+	t, defined := c.definedTag()
+
+	switch kind {
+	case credAuthKey:
+		x.expiry = now.Add(life)
+		x.reusable = rapid.Bool().Draw(c.t, "reusable")
+		x.ephemeral = rapid.Bool().Draw(c.t, "ephemeral")
+		body := map[string]any{
+			"expiry": x.expiry, "reusable": x.reusable, "ephemeral": x.ephemeral,
+			"preapproved": rapid.Bool().Draw(c.t, "preapproved"),
+		}
+
+		us := c.w.Topology.Users
+
+		switch {
+		case defined && (len(us) == 0 || rapid.Bool().Draw(c.t, "tagged")):
+			x.tags = tagNames([]int{t})
+			body["tags"] = x.tags
+		case len(us) == 0:
+			return
+		default:
+			x.user = us[uniform(c.t, len(us), "owner")].ID
+			body["userId"] = strconv.FormatUint(uint64(x.user), 10)
+		}
+
+		c.must(http.MethodPost, "/api/headscale/v0/auth-keys", body, &made)
+	case credAPIKey:
+		x.expiry = now.Add(life)
+		body := map[string]any{"expiry": x.expiry}
+
+		if us := c.w.Topology.Users; len(us) > 0 && rapid.Bool().Draw(c.t, "owned") {
+			x.user = us[uniform(c.t, len(us), "owner")].ID
+			body["userId"] = strconv.FormatUint(uint64(x.user), 10)
+		}
+
+		c.must(http.MethodPost, "/api/headscale/v0/api-keys", body, &made)
+	case credClient:
+		c.must(
+			http.MethodPost,
+			"/api/headscale/v0/oauth-clients",
+			map[string]any{"scopes": []string{"all"}},
+			&made,
+		)
+	case credToken:
+		if x := c.any(
+			"client",
+			func(x *cred) bool { return x.kind == credClient },
+		); x != nil {
+			c.used(x, x.state(time.Now()), c.use(x))
+		}
+
+		return
+	}
+
+	x.id, x.prefix, x.secret = made.ID, made.Prefix, made.Key
+	c.creds = append(c.creds, x)
+	c.met["made: "+credKinds[kind]]++
+}
+
+// any draws a credential ok accepts, nil for none.
+func (c *credCase) any(label string, ok func(*cred) bool) *cred {
+	var can []*cred
+
+	for _, x := range c.creds {
+		if ok(x) {
+			can = append(can, x)
+		}
+	}
+
+	if len(can) == 0 {
+		return nil
+	}
+
+	return can[uniform(c.t, len(can), label)]
+}
+
+// credUse is what using a credential did.
+type credUse struct {
+	in   bool
+	why  string
+	node types.NodeID
+	// token is what a client's secret was traded for.
+	token  string
+	at     time.Time
+	client *TestClient
+}
+
+// use does with x what it is for. It draws nothing and is safe beside
+// another request.
+func (c *credCase) use(x *cred) credUse {
+	switch x.kind {
+	case credAuthKey:
+		return c.join(x)
+	case credClient:
+		var tok struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int    `json:"expires_in"`
+		}
+
+		at := time.Now()
+		status, msg := c.call(
+			"",
+			http.MethodPost,
+			"/api/v2/oauth/token",
+			url.Values{
+				"grant_type": {"client_credentials"}, "client_secret": {x.secret},
+			},
+			&tok,
+		)
+
+		return credUse{
+			in:    status == http.StatusOK,
+			why:   fmt.Sprintf("%d %s", status, msg),
+			token: tok.AccessToken,
+			at:    at.Add(time.Duration(tok.ExpiresIn) * time.Second),
+		}
+	case credAPIKey, credToken:
+		status, msg := c.call(
+			x.secret,
+			http.MethodGet,
+			"/api/headscale/v0/users",
+			nil,
+			nil,
+		)
+
+		return credUse{
+			in:  status == http.StatusOK,
+			why: strings.TrimSpace(fmt.Sprintf("%d %s", status, msg)),
+		}
+	}
+
+	return credUse{}
+}
+
+// join has a new machine join with auth key x.
+func (c *credCase) join(x *cred) credUse {
+	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+
+	tc, err := TryNewClient(
+		c.tb,
+		c.srv,
+		"joins",
+		WithAuthKey(x.secret),
+		WithUnknownClient(),
+		WithUser(&types.User{}),
+		WithoutNetmapHistory(),
+		WithoutPoll(),
+		WithMachineOf(&TestClient{machineKey: key.NewMachine()}),
+	)
+	if err != nil {
+		return credUse{why: err.Error(), client: tc}
+	}
+
+	nv, ok := c.srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	if !ok {
+		return credUse{why: "let in without a node", client: tc}
+	}
+
+	return credUse{in: true, node: nv.ID(), client: tc}
+}
+
+// used holds a use of x in state to what the state lets in, and takes what it
+// made.
+func (c *credCase) used(x *cred, state string, u credUse) {
+	c.met[fmt.Sprintf("used: %s, %s", credKinds[x.kind], state)]++
+
+	if u.in != (state == "valid") {
+		c.t.Fatalf(
+			"%s: %s is %s, and its use is let in %t: %s",
+			c.at,
+			x,
+			state,
+			u.in,
+			u.why,
+		)
+	}
+
+	c.effect(x, u)
+}
+
+// effect takes what a use made.
+func (c *credCase) effect(x *cred, u credUse) {
+	if u.client != nil {
+		u.client.cleanupOnce()
+	}
+
+	switch {
+	case !u.in:
+	case x.kind == credAuthKey:
+		x.used = true
+		x.nodes = append(x.nodes, u.node)
+	case x.kind == credClient:
+		c.creds = append(c.creds, &cred{
+			kind: credToken, id: "of " + x.id, secret: u.token, client: x, expiry: u.at,
+		})
+		c.met["made: "+credKinds[credToken]]++
+	}
+}
+
+// credEnd is a way to end a credential: the request, and what it makes of the
+// model.
+type credEnd struct {
+	name, method, path string
+	body               any
+	do                 func(x *cred, from time.Time)
+}
+
+// ends are the ways the APIs end x.
+func (c *credCase) ends(x *cred) []credEnd {
+	revoke := func(x *cred, from time.Time) { x.end(from) }
+	expire := func(x *cred, _ time.Time) { x.expiry = time.Now().Add(-time.Nanosecond) }
+
+	if x.kind == credToken {
+		return nil
+	}
+
+	out := []credEnd{{"v0 delete", http.MethodDelete, v0Path[x.kind] + x.id, nil, revoke}}
+
+	switch x.kind {
+	case credAuthKey:
+		out = append(
+			out,
+			credEnd{
+				"v2 delete",
+				http.MethodDelete,
+				"/api/v2/tailnet/-/keys/" + x.id,
+				nil,
+				revoke,
+			},
+			credEnd{
+				"v1 expire", http.MethodPost, "/api/v1/preauthkey/expire",
+				map[string]any{"id": x.id},
+				expire,
+			},
+			// CHANGELOG: deleting an ephemeral key a node refers to revokes
+			// it, and the record stays; any other key is removed.
+			credEnd{
+				"v1 delete", http.MethodDelete, "/api/v1/preauthkey?id=" + x.id, nil,
+				func(x *cred, from time.Time) {
+					kept := x.ephemeral && len(x.nodes) > 0
+
+					// The collector takes the last node on either side of it.
+					if c.collected(x) {
+						status, _ := c.call(
+							c.apiKey,
+							http.MethodGet,
+							v0Path[x.kind]+x.id,
+							nil,
+							nil,
+						)
+						kept = status == http.StatusOK
+					}
+
+					if kept {
+						x.end(from)
+					} else {
+						x.gone = true
+					}
+				},
+			},
+		)
+	case credAPIKey:
+		out = append(
+			out,
+			credEnd{
+				"v1 expire", http.MethodPost, "/api/v1/apikey/expire",
+				map[string]any{"id": x.id},
+				expire,
+			},
+			credEnd{
+				"v1 delete", http.MethodDelete, "/api/v1/apikey/" + x.prefix, nil,
+				func(x *cred, _ time.Time) { x.gone = true },
+			},
+		)
+	case credClient, credToken:
+	}
+
+	return out
+}
+
+// end ends x, as the administrator or with a credential of the case, x itself
+// too ("a key can revoke itself").
+func (c *credCase) end(x *cred) {
+	ends := c.ends(x)
+	if len(ends) == 0 {
+		return
+	}
+
+	e := ends[uniform(c.t, len(ends), "end")]
+	bearer, by := c.apiKey, (*cred)(nil)
+
+	if rapid.IntRange(0, 2).Draw(c.t, "ended by a credential") == 2 {
+		by = c.any("by", func(x *cred) bool {
+			return x.kind == credAPIKey ||
+				x.kind == credToken && strings.HasPrefix(e.name, "v0")
+		})
+		if by != nil {
+			bearer = by.secret
+		}
+	}
+
+	from := time.Now()
+	status, msg := c.call(bearer, e.method, e.path, e.body, nil)
+
+	want := http.StatusOK
+
+	switch {
+	case by != nil && by.state(from) != "valid":
+		want = http.StatusUnauthorized
+	case x.gone:
+		want = http.StatusNotFound
+	}
+
+	if status != want && (want != http.StatusOK || status/100 != 2) {
+		c.t.Fatalf(
+			"%s: %s of %s by %v: %d, not %d: %s",
+			c.at,
+			e.name,
+			x,
+			by,
+			status,
+			want,
+			msg,
+		)
+	}
+
+	c.met[fmt.Sprintf("ended: %s, %s: %d", credKinds[x.kind], e.name, want)]++
+
+	if want == http.StatusOK {
+		e.do(x, from)
+	}
+}
+
+// wait moves the clock: to just before, at or after a time that matters to x,
+// or by a while.
+func (c *credCase) wait(x *cred) {
+	var marks []time.Time
+	if !x.expiry.IsZero() {
+		marks = append(marks, x.expiry)
+	}
+
+	if x.isRevoked() && c.retention > 0 {
+		marks = append(
+			marks,
+			x.revoked[1].Add(c.retention),
+			x.revoked[1].Add(c.retention+time.Hour),
+		)
+	}
+
+	d := rapid.SampledFrom([]time.Duration{
+		time.Second, 10 * time.Minute, time.Hour, 3 * time.Hour,
+	}).Draw(c.t, "a while")
+
+	if len(marks) > 0 && rapid.Bool().Draw(c.t, "to a mark") {
+		d = time.Until(
+			marks[uniform(c.t, len(marks), "mark")],
+		) + rapid.SampledFrom([]time.Duration{
+			-time.Second, 0, time.Millisecond, time.Second, time.Minute,
+		}).
+			Draw(c.t, "off the mark")
+	}
+
+	// The tasks look every few seconds: a year of them is too many to run.
+	if d > 0 && d < 72*time.Hour {
+		time.Sleep(d) //nolint:forbidigo // synctest fake clock
+	}
+
+	c.met["waited"]++
+}
+
+// race uses x while it is ended, or used by another machine. Each answer must
+// be one an order gives: the end always lands, and a use is let in only if the
+// credential was valid before it; two uses of a single-use key, one.
+func (c *credCase) race(x *cred) {
+	state := x.state(time.Now())
+	from := time.Now()
+
+	var uses [2]credUse
+
+	if ends := c.ends(x); len(ends) > 0 && rapid.Bool().Draw(c.t, "use beside an end") {
+		e := ends[uniform(c.t, len(ends), "end")]
+
+		var (
+			status              int
+			used, ended         atomic.Bool
+			usedFirst, endFirst bool
+		)
+
+		ops := []func(){
+			func() {
+				endFirst = ended.Load()
+				uses[0] = c.use(x)
+
+				used.Store(true)
+			},
+			func() {
+				usedFirst = used.Load()
+				status, _ = c.call(c.apiKey, e.method, e.path, e.body, nil)
+
+				ended.Store(true)
+			},
+		}
+		if rapid.Bool().Draw(c.t, "end leads") {
+			slices.Reverse(ops)
+		}
+
+		c.concurrently(c.at+": use × "+e.name, nil, ops...)
+
+		if (status/100 == 2) == x.gone {
+			c.t.Fatalf("%s: %s of %s beside its use: %d", c.at, e.name, x, status)
+		}
+
+		// v1's expire writes the present as the expiry, a passed one's too, and
+		// a key works at its last instant, at which the bubble's clock stands.
+		dead := state != "valid" && (state != "expired" || e.name != "v1 expire")
+
+		// An answer the one had before the other was asked orders them.
+		if uses[0].in && (dead || endFirst) ||
+			!uses[0].in && state == "valid" && usedFirst {
+			c.t.Fatalf(
+				"%s: %s was %s, and its use beside its %s (answered before %t, after %t) is let in %t: %s",
+				c.at,
+				x,
+				state,
+				e.name,
+				endFirst,
+				usedFirst,
+				uses[0].in,
+				uses[0].why,
+			)
+		}
+
+		c.met[fmt.Sprintf(
+			"raced: %s, %s × use, let in %t",
+			credKinds[x.kind],
+			e.name,
+			uses[0].in,
+		)]++
+
+		// A removal of the key a node joined with first leaves it none; the
+		// record of an ephemeral one stays only when the node came first.
+		c.effect(x, uses[0])
+
+		if status/100 == 2 {
+			e.do(x, from)
+		}
+
+		return
+	}
+
+	c.concurrently(c.at+": use × use", nil,
+		func() { uses[0] = c.use(x) },
+		func() { uses[1] = c.use(x) },
+	)
+
+	in := 0
+
+	for _, u := range uses {
+		if u.in {
+			in++
+		}
+	}
+
+	want := 0
+	if state == "valid" {
+		want = 2
+		if x.kind == credAuthKey && !x.reusable {
+			want = 1
+		}
+	}
+
+	if in != want {
+		c.t.Fatalf(
+			"%s: %s is %s, and of two uses at once %d are let in, not %d: %s; %s",
+			c.at,
+			x,
+			state,
+			in,
+			want,
+			uses[0].why,
+			uses[1].why,
+		)
+	}
+
+	c.met[fmt.Sprintf("raced: %s, use × use, %d let in", credKinds[x.kind], in)]++
+
+	for _, u := range uses {
+		c.effect(x, u)
+	}
+}
+
+// deleteNode deletes a node that joined with x, which no longer keeps its
+// record.
+func (c *credCase) deleteNode(x *cred) {
+	if len(x.nodes) == 0 {
+		return
+	}
+
+	i := uniform(c.t, len(x.nodes), "node")
+	c.must(
+		http.MethodDelete,
+		fmt.Sprintf("/api/headscale/v0/nodes/%d", x.nodes[i]),
+		nil,
+		nil,
+	)
+	x.nodes = slices.Delete(x.nodes, i, i+1)
+	x.freed = [2]time.Time{c.last, time.Now()}
+	c.met["node deleted"]++
+}
+
+// deleteUser deletes a user no node is left of; its own keys go with it, and
+// tagged keys, clients and what nobody owns stay.
+func (c *credCase) deleteUser() {
+	us := c.w.Topology.Users
+	if len(us) < 2 {
+		return
+	}
+
+	u := us[uniform(c.t, len(us), "deleted user")]
+
+	for _, x := range c.creds {
+		if x.user == u.ID && len(x.nodes) > 0 {
+			return
+		}
+	}
+
+	c.must(http.MethodDelete, fmt.Sprintf("/api/headscale/v0/users/%d", u.ID), nil, nil)
+
+	c.w.Topology.Users = slices.DeleteFunc(
+		slices.Clone(us),
+		func(o policymodel.User) bool { return o.ID == u.ID },
+	)
+
+	for _, x := range c.creds {
+		if x.user == u.ID {
+			x.gone = true
+		}
+	}
+
+	c.met["user deleted"]++
+}
+
+// credSlack is how far the server's clock reads may lie from the case's: each
+// request moves the clock a millisecond.
+const credSlack = 100 * time.Millisecond
+
+// removed says of a revoked record whether the hourly job has taken it by
+// now: must it be gone, and may it be.
+func (c *credCase) removed(x *cred, now time.Time) (bool, bool) {
+	if !x.isRevoked() || c.retention <= 0 || len(x.nodes) > 0 {
+		return false, false
+	}
+
+	must, may := false, false
+	from, to := x.revoked[0].Add(c.retention), x.revoked[1].Add(c.retention)
+
+	if x.freed[0].After(from) {
+		from = x.freed[0]
+	}
+
+	if x.freed[1].After(to) {
+		to = x.freed[1]
+	}
+
+	// Only a run since the last look can have taken a record seen then.
+	for tick := c.booted.Add(time.Hour); tick.Before(now.Add(credSlack)); tick = tick.Add(time.Hour) {
+		if tick.Before(c.last.Add(-credSlack)) {
+			continue
+		}
+
+		must = must || tick.Add(credSlack).Before(now) &&
+			tick.After(c.last.Add(credSlack)) &&
+			to.Add(credSlack).Before(tick)
+		may = may || from.Add(-credSlack).Before(tick)
+	}
+
+	return must, may
+}
+
+// v0Cred is what v0 shows of any of the credentials.
+type v0Cred struct {
+	ID      string          `json:"id"`
+	State   string          `json:"state"`
+	Used    bool            `json:"used"`
+	Expiry  *time.Time      `json:"expiry"`
+	Revoked *time.Time      `json:"revoked"`
+	Removal json.RawMessage `json:"removal"`
+}
+
+// judge reads every credential, and the lists that hold it.
+func (c *credCase) judge() {
+	first := time.Now()
+
+	for _, x := range c.creds {
+		c.collected(x)
+
+		if x.kind != credToken && !x.gone {
+			c.judgeRecord(x)
+		}
+	}
+
+	c.last = first
+	c.judgeLists()
+}
+
+// collected takes from x the nodes the collector took, which are the ephemeral
+// ones; the front door judges when it may. It reports whether the last went.
+func (c *credCase) collected(x *cred) bool {
+	held := len(x.nodes)
+	if x.ephemeral {
+		x.nodes = slices.DeleteFunc(x.nodes, func(id types.NodeID) bool {
+			_, ok := c.srv.State().GetNodeByID(id)
+
+			return !ok
+		})
+	}
+
+	if len(x.nodes) < held {
+		x.freed = [2]time.Time{c.last, time.Now()}
+	}
+
+	return held > 0 && len(x.nodes) == 0
+}
+
+func (c *credCase) judgeRecord(x *cred) {
+	var got v0Cred
+
+	// Each request moves the clock, and a state may turn at any instant.
+	now := time.Now()
+
+	status, msg := c.call(c.apiKey, http.MethodGet, v0Path[x.kind]+x.id, nil, &got)
+
+	must, may := c.removed(x, now)
+
+	switch {
+	case status == http.StatusNotFound && may:
+		x.gone = true
+		c.met["removed: "+credKinds[x.kind]]++
+
+		return
+	case status != http.StatusOK || must:
+		c.t.Fatalf(
+			"%s: %s, revoked at %s and kept %s, must be removed %t, may %t: %d %s",
+			c.at,
+			x,
+			x.revoked[1],
+			c.retention,
+			must,
+			may,
+			status,
+			msg,
+		)
+	}
+
+	want := x.state(now)
+	// A client has no state: its record says when it was revoked.
+	if x.kind == credClient {
+		got.State = "valid"
+		if got.Revoked != nil {
+			got.State = "revoked"
+		}
+	}
+
+	if got.State != want {
+		c.t.Fatalf("%s: %s is %s, and v0 says %s: %s", c.at, x, want, got.State, msg)
+	}
+
+	if got.Used != x.used {
+		c.t.Fatalf("%s: %s: used %t, and v0 says %s", c.at, x, x.used, msg)
+	}
+
+	if x.isRevoked() != (got.Revoked != nil) {
+		c.t.Fatalf("%s: %s: revoked %t, and v0 says %s", c.at, x, x.isRevoked(), msg)
+	}
+
+	if x.isRevoked() && (got.Revoked.Before(x.revoked[0].Add(-credSlack)) ||
+		got.Revoked.After(x.revoked[1].Add(credSlack))) {
+		c.t.Fatalf("%s: %s was revoked by %s, and v0 says %s", c.at, x, x.revoked[1], msg)
+	}
+
+	// "When the server removes the revoked record; null while it is kept".
+	var removal *time.Time
+
+	err := json.Unmarshal(got.Removal, &removal)
+	if err != nil {
+		c.t.Fatalf("%s: %s: removal: %v: %s", c.at, x, err, msg)
+	}
+
+	goes := x.isRevoked() && c.retention > 0 && len(x.nodes) == 0
+	if goes != (removal != nil) || goes && !removal.Equal(got.Revoked.Add(c.retention)) {
+		c.t.Fatalf(
+			"%s: %s goes %t, %s after its end, and v0 says %s",
+			c.at,
+			x,
+			goes,
+			c.retention,
+			msg,
+		)
+	}
+}
+
+// judgeLists holds the lists to the model: v0's hold every record, v2's the
+// auth keys that work ("No listing holds a spent, expired or revoked key").
+func (c *credCase) judgeLists() {
+	for kind, field := range map[credKind]string{
+		credAuthKey: "authKeys", credAPIKey: "apiKeys", credClient: "oauthClients",
+	} {
+		var page map[string]json.RawMessage
+
+		c.must(
+			http.MethodGet,
+			strings.TrimSuffix(v0Path[kind], "/")+"?pageSize=1000",
+			nil,
+			&page,
+		)
+
+		var rows []v0Cred
+
+		err := json.Unmarshal(page[field], &rows)
+		if err != nil {
+			c.t.Fatalf("%s: v0 lists %ss: %v", c.at, credKinds[kind], err)
+		}
+
+		c.sameIDs("v0", kind, rows, func(x *cred) bool { return !x.gone })
+	}
+
+	var page struct {
+		Keys []v0Cred `json:"keys"`
+	}
+
+	now := time.Now()
+
+	c.must(http.MethodGet, "/api/v2/tailnet/-/keys?all=true", nil, &page)
+
+	// The list holds OAuth clients too, which it names by their own IDs.
+	page.Keys = slices.DeleteFunc(page.Keys, func(k v0Cred) bool {
+		return !slices.ContainsFunc(
+			c.creds,
+			func(x *cred) bool { return x.kind == credAuthKey && x.id == k.ID },
+		)
+	})
+	c.sameIDs(
+		"v2",
+		credAuthKey,
+		page.Keys,
+		func(x *cred) bool { return x.state(now) == "valid" },
+	)
+}
+
+func (c *credCase) sameIDs(
+	api string,
+	kind credKind,
+	rows []v0Cred,
+	in func(*cred) bool,
+) {
+	var got, want []string
+
+	for _, r := range rows {
+		got = append(got, r.ID)
+	}
+
+	for _, x := range c.creds {
+		if x.kind == kind && in(x) {
+			want = append(want, x.id)
+		}
+	}
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	// The case's own API key is the first made.
+	if kind == credAPIKey {
+		got = slices.DeleteFunc(got, func(id string) bool { return id == c.ownKey() })
+	}
+
+	if !slices.Equal(got, want) {
+		c.t.Fatalf(
+			"%s: %s lists the %ss %v, not %v",
+			c.at,
+			api,
+			credKinds[kind],
+			got,
+			want,
+		)
+	}
+}
+
+// ownKey is the ID of the key the case itself uses.
+func (c *credCase) ownKey() string {
+	k, err := c.srv.State().AuthenticateAPIKey(c.apiKey)
+	if err != nil {
+		c.t.Fatalf("%s: the case's own API key: %v", c.at, err)
+	}
+
+	return strconv.FormatUint(k.ID, 10)
+}

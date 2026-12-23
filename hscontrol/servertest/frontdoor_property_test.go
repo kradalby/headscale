@@ -658,8 +658,8 @@ func newFrontDoor(
 }
 
 // boot starts the server of the case and makes its first API key.
-func (fd *frontDoor) boot(opts policymodel.Options, oidc bool) {
-	fd.srv = NewServer(fd.tb, fd.serverOptions(opts, oidc)...)
+func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOption) {
+	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
 	fd.http = &http.Client{
 		Transport: &http.Transport{
 			DialContext:       fd.srv.MemNet().Dial,

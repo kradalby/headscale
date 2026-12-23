@@ -76,6 +76,12 @@ func (h *Headscale) StartEphemeralGCForTest(tb testing.TB) {
 	tb.Cleanup(h.startEphemeralGC())
 }
 
+// StartTasksForTest runs the scheduled tasks until tb ends.
+func (h *Headscale) StartTasksForTest(tb testing.TB) {
+	tb.Helper()
+	tb.Cleanup(h.startTasks(context.Background()))
+}
+
 // StartPolicyWatchForTest watches the policy file as [Headscale.Serve] does,
 // until tb ends.
 func (h *Headscale) StartPolicyWatchForTest(tb testing.TB) {
