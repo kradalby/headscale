@@ -586,7 +586,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 	held := fd.keys[id].node
 
-	if nd.tc.Polling() {
+	if nd.tc.Polling() || !fd.expired(n) {
 		out = append(out, func() *op { return fd.reconnectOp(id, nd.tc, held) })
 	}
 
@@ -645,6 +645,46 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 				return fmt.Sprintf("a reconnect fails: %v", err)
 			case m.holds(id, k) && !m.expired(n) && !m.nodes[id].loggedOut && !tc.Polling():
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
+			}
+
+			return ""
+		}
+	}
+
+	return o
+}
+
+// collectorOp is the collector's deletion of n, whose timer fired: only while n
+// is ephemeral, and has no session. ends says whether another operation may end
+// the session n had before the race.
+func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
+	live := fd.nodes[n.ID].tc.Polling()
+
+	var (
+		deleted bool
+		err     error
+	)
+
+	o := &op{name: "the collector", node: n.ID, machine: n.Machine(), run: func() {
+		deleted, err = fd.srv.State().DeleteEphemeralNode(n.ID)
+	}}
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		nd := m.nodes[n.ID]
+		may := nd != nil && nd.Ephemeral
+
+		if may && deleted {
+			m.forget(n.ID)
+		}
+
+		return func(*frontDoor) string {
+			if err != nil || deleted && (!may || live && !*ends) {
+				return fmt.Sprintf(
+					"the collector deletes n%d %t, in session before %t: %v",
+					n.ID,
+					deleted,
+					live,
+					err,
+				)
 			}
 
 			return ""
@@ -1658,13 +1698,24 @@ func (fd *frontDoor) race(at string) {
 
 	var ops []*op
 
+	// The collector's timer fires for a node whose client went away, and may
+	// come back just then, or be back already: a session that ends can arm the
+	// timer after the next one cancelled it.
+	collected := false
+
+	if n, ok := fd.pick("collected", func(_ policymodel.Node, nd *fdNode) bool {
+		return nd.Ephemeral
+	}); ok && uniform(fd.t, 4, "the collector comes") == 0 {
+		ops, focus = append(ops, fd.collectorOp(n, &collected)), n
+	}
+
 	if uniform(fd.t, 6, "an ssh check waits") == 0 {
 		if o, src := fd.checkOp(at); o != nil {
 			ops, focus = append(ops, o), src
 		}
 	}
 
-	for range rapid.IntRange(2, orderLimit-len(ops)).Draw(fd.t, "ops at once") {
+	for range rapid.IntRange(max(1, 2-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
 		n := focus
 
 		// Most are on the device of the race: apart they seldom meet.
@@ -1717,6 +1768,11 @@ func (fd *frontDoor) race(at string) {
 	if len(ops) == 0 {
 		return
 	}
+
+	// A client's own request may end the session of its node, or a deletion.
+	collected = slices.ContainsFunc(ops, func(o *op) bool {
+		return o.machine == focus.Machine() && (o.client != nil || o.name == "a deletion")
+	})
 
 	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
 	for i := range reads {
