@@ -85,7 +85,10 @@ func (r SSHPolicyTestResults) Errors() string {
 
 				failures.addf(
 					"%s/%s -> %s: expected ALLOWED, got %s",
-					src, clipTestLabel(displayUser(user)), clipTestLabel(dst), got,
+					src,
+					clipTestLabel(displayUser(user)),
+					clipTestLabel(dst),
+					got,
 				)
 			}
 		}
@@ -94,7 +97,9 @@ func (r SSHPolicyTestResults) Errors() string {
 			for _, dst := range res.DenyFail[user] {
 				failures.addf(
 					"%s/%s -> %s: expected DENIED, got ALLOWED",
-					src, clipTestLabel(displayUser(user)), clipTestLabel(dst),
+					src,
+					clipTestLabel(displayUser(user)),
+					clipTestLabel(dst),
 				)
 			}
 		}
@@ -110,7 +115,9 @@ func (r SSHPolicyTestResults) Errors() string {
 
 				failures.addf(
 					"%s/%s -> %s: expected ALLOWED via check, got %s",
-					src, clipTestLabel(displayUser(user)), clipTestLabel(dst),
+					src,
+					clipTestLabel(displayUser(user)),
+					clipTestLabel(dst),
 					reason,
 				)
 			}
@@ -425,7 +432,11 @@ func evaluateAssertion(
 		o, ok := seen[key]
 		if !ok {
 			passed, notReached, onlyCheck, err := sshTestAliasOutcome(
-				cache, srcAddrs, dst.nodes, user, kind,
+				cache,
+				srcAddrs,
+				dst.nodes,
+				user,
+				kind,
 			)
 			if err != nil {
 				res.Passed = false

@@ -256,6 +256,8 @@ func modelled(a, b *racer) bool {
 // world some serial order of the two leaves, each refusal one that order
 // gives, a 4xx. Every read must show a world some prefix of such an
 // order leaves.
+//
+//nolint:gocyclo // one branch per pair of writes the model orders
 func (fd *frontDoor) race(at string) {
 	fd.run.tally.steps[stepNames[stepRace]]++
 

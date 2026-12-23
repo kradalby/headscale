@@ -4148,6 +4148,7 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 	prior := nd.Method
 	claimed := n.Tagged() && !nd.Tagged && prior == util.RegisterMethodAuthKey
 	fd.loggedIn(n.ID, fd.keyLoginOf(n, claimed))
+
 	nd.Method = util.RegisterMethodAuthKey
 
 	if claimed {

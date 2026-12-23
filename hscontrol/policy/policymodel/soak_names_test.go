@@ -28,6 +28,8 @@ var notProperties = map[string]string{
 // so a helper is known by name within its directory. It judges a test as a
 // whole: a TestRapid* subtest with no rapid.Check beside one that has it
 // passes here and is caught only by soak.yml's per-subtest guard.
+//
+//nolint:gocyclo // one branch per way a test can reach rapid.Check
 func TestSoakFindsEveryProperty(t *testing.T) {
 	t.Parallel()
 
