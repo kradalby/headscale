@@ -47,6 +47,10 @@ type op struct {
 	// machine is the device it is on; node the node it writes, 0 for none, as
 	// the last model it was applied to has it.
 	machine, node types.NodeID
+	// key is the auth key it uses or ends; policy that it writes the policy,
+	// which is no device's.
+	key    string
+	policy bool
 }
 
 // before reports whether o was answered before p was sent, so that p saw all
@@ -220,6 +224,10 @@ func (fd *frontDoor) collided(ops []*op) {
 			on := "apart"
 
 			switch {
+			case o.policy || p.policy:
+				on = "with the policy"
+			case o.key != "" && o.key == p.key:
+				on = "one key"
 			case o.node != 0 && o.node == p.node:
 				on = "one node"
 			case o.machine == p.machine:
@@ -401,6 +409,15 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 		return fmt.Sprintf("the server made %v besides", fd.new)
 	}
 
+	held, err := fd.srv.State().GetPolicy()
+	if err != nil {
+		return fmt.Sprintf("the policy cannot be read: %v", err)
+	}
+
+	if held.Data != fd.policyDoc {
+		return fmt.Sprintf("the policy in force is %s, not %s", held.Data, fd.policyDoc)
+	}
+
 	for _, judge := range judges {
 		if d := judge(fd); d != "" {
 			return d
@@ -486,7 +503,9 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 					map[string]any{"tags": tagNames([]int{t})},
 					nil,
 				)
-			}, present, func(m *frontDoor, _ statemodel.Window) {
+			}, func(m *frontDoor) bool {
+				return present(m) && m.w.Policy.DefinesTag(t)
+			}, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.Retag{ID: id, Tags: []int{t}})
 			})
 		})
@@ -679,6 +698,14 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node) *op {
 	t, defined := fd.definedTag()
 
 	switch how := rapid.IntRange(0, 2).Draw(fd.t, "login how"); {
+	case how > 0 && len(fd.raceKeys) > 0 && rapid.Bool().Draw(fd.t, "login with the same key"):
+		l.key = fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")]
+		l.user, _ = fd.w.Topology.User(l.key.KeyUser)
+
+		name = "a login with a key"
+		if l.key.Tagged {
+			name = "a login with a tagged key"
+		}
 	case how == 0 && fd.loginUser(l.user):
 		if v := policymodel.NewView(fd.w); defined && v.UserOwnsTag(l.user.ID, t) &&
 			rapid.Bool().Draw(fd.t, "login asks for tags") {
@@ -698,6 +725,9 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
+	if l.key != nil {
+		l.op.key = l.key.keyID
+	}
 
 	return l.op
 }
@@ -724,6 +754,7 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	fd.mustAPI(at, http.MethodPost, "/api/v1/preauthkey", body, &out)
 	k.Key, k.keyID, k.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, time.Now()
 	fd.minted(k)
+	fd.raceKeys = append(fd.raceKeys, k)
 
 	return k
 }
@@ -1064,9 +1095,35 @@ func (l *loginOp) judge(m *frontDoor, id types.NodeID, tagged bool) string {
 	return ""
 }
 
-// keyOps are the operations on auth key id.
+// policyOp writes the whole policy, with one edit against the one in force
+// before the race.
+func (fd *frontDoor) policyOp() *op {
+	next := fd.w.Apply(policymodel.DrawPolicyEdit(
+		fd.t,
+		fd.w,
+		rapid.Bool().Draw(fd.t, "raced policy: access"),
+	)).Policy
+	doc := string(next.HuJSON())
+
+	o := fd.admin("a policy", func() error {
+		return fd.send(
+			http.MethodPut,
+			"/api/v1/policy",
+			map[string]any{"policy": doc},
+			nil,
+		)
+	}, func(*frontDoor) bool { return true }, func(m *frontDoor, _ statemodel.Window) {
+		m.w.Policy = next
+		m.policyWritten(doc)
+	})
+	o.policy = true
+
+	return o
+}
+
+// keyOp ends auth key id.
 func (fd *frontDoor) keyOp(id string) *op {
-	return fd.admin("a key's end", func() error {
+	o := fd.admin("a key's end", func() error {
 		return fd.send(http.MethodDelete, "/api/headscale/v0/auth-keys/"+id, nil, nil)
 	}, func(m *frontDoor) bool {
 		return !m.authKeys[id].gone || !m.authKeys[id].revoked.From.IsZero()
@@ -1082,6 +1139,9 @@ func (fd *frontDoor) keyOp(id string) *op {
 			}
 		}
 	})
+	o.key = id
+
+	return o
 }
 
 // race runs two to four operations at once, mostly on one device.
@@ -1095,6 +1155,8 @@ func (fd *frontDoor) race(at string) {
 
 		return
 	}
+
+	fd.raceKeys = nil
 
 	var ops []*op
 
@@ -1121,7 +1183,10 @@ func (fd *frontDoor) race(at string) {
 			continue
 		}
 
-		o.machine, o.node = n.Machine(), n.ID
+		if !o.policy {
+			o.machine, o.node = n.Machine(), n.ID
+		}
+
 		ops = append(ops, o)
 	}
 
@@ -1191,6 +1256,14 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	if k := fd.nodes[n.ID]; k.keyID != "" && k.Key != "" &&
 		uniform(fd.t, 6, "its key") == 0 {
 		return fd.keyOp(k.keyID)
+	}
+
+	if len(fd.raceKeys) > 0 && uniform(fd.t, 6, "a raced key") == 0 {
+		return fd.keyOp(fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")].keyID)
+	}
+
+	if uniform(fd.t, 6, "the policy") == 0 {
+		return fd.policyOp()
 	}
 
 	ops := fd.nodeOps(n)

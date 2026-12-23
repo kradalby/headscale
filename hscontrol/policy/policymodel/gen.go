@@ -2008,7 +2008,34 @@ func drawPolicyEdit(t *rapid.T, w World) Edit {
 	return remapRefs(drawPolicyEditKind(t, w), func(r int) int { return unambiguous(v, r) })
 }
 
+// DrawPolicyEdit draws a policy write headscale accepts; access, one of what
+// the policy says of people and devices: who owns a tag, who is in a group,
+// whose routes are approved.
+func DrawPolicyEdit(t *rapid.T, w World, access bool) Edit {
+	if v := NewView(w); access && len(v.AmbiguousRefs()) == 0 {
+		kind := pick(t, []int{editTagOwners, editGroup, editAutoApprovers}, "access-edit")
+
+		return remapRefs(
+			drawPolicyEditOf(t, w, kind), func(r int) int { return unambiguous(v, r) },
+		)
+	}
+
+	return drawPolicyEdit(t, w)
+}
+
 func drawPolicyEditKind(t *rapid.T, w World) Edit {
+	inPlace := chance(t, 2, "rule-edit")
+	kind := numRuleEdits + index(t, numPolicyEdits-numRuleEdits, "policy-edit")
+	ruleKind := index(t, numRuleEdits, "rule-edit-kind")
+
+	if inPlace {
+		kind = ruleKind
+	}
+
+	return drawPolicyEditOf(t, w, kind)
+}
+
+func drawPolicyEditOf(t *rapid.T, w World, kind int) Edit {
 	p := w.Policy
 	refs := p.Refs()
 
@@ -2018,14 +2045,6 @@ func drawPolicyEditKind(t *rapid.T, w World) Edit {
 		if ref.Grant {
 			grants = append(grants, ref)
 		}
-	}
-
-	inPlace := chance(t, 2, "rule-edit")
-	kind := numRuleEdits + index(t, numPolicyEdits-numRuleEdits, "policy-edit")
-	ruleKind := index(t, numRuleEdits, "rule-edit-kind")
-
-	if inPlace {
-		kind = ruleKind
 	}
 
 	switch kind {

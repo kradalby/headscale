@@ -301,6 +301,8 @@ type frontDoor struct {
 	// new are the IDs of the nodes the server made that this model has not
 	// ([frontDoor.orders]).
 	new []types.NodeID
+	// raceKeys are the auth keys made for the logins of a race.
+	raceKeys []*fdNode
 	// watch looks at a fork after each operation done to it.
 	watch []func()
 	// spoke are the nodes whose clients were heard since the server was last
