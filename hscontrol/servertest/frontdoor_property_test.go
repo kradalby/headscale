@@ -218,6 +218,8 @@ type fdKey struct {
 	tags          []int
 	expiry        time.Time
 	made, revoked statemodel.Window
+	// firstUse is when a race first used it; [frontDoor.firstUsed] has the rest.
+	firstUse statemodel.Window
 }
 
 // valid reports whether k still lets a node join (v0 AuthKeyState
@@ -352,7 +354,9 @@ type frontDoor struct {
 	// oidc.use_expiry_from_token; oidcExpiry is the expiry of the last
 	// callback login's ID token, until the node is held to it.
 	verifiedOnly, tokenExpiry bool
-	oidcExpiry                time.Time
+	// expires is node.expiry, zero for none; no case runs until one is due.
+	expires    time.Duration
+	oidcExpiry time.Time
 	// unheld are the subnet routes a burst or a race left with no router
 	// available: who held them last is history the election history
 	// missed, so the routes go unjudged until a router can take them again.
@@ -797,6 +801,10 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 			}
 		}),
 	}
+
+	fd.expires = rapid.SampledFrom([]time.Duration{0, 180 * 24 * time.Hour}).
+		Draw(fd.t, "node.expiry")
+	srvOpts = append(srvOpts, WithNodeExpiry(fd.expires))
 
 	fd.idp, fd.oidcUsers = nil, map[string]uint{}
 
@@ -1832,7 +1840,7 @@ func (fd *frontDoor) takeTokenExpiry(at string, id types.NodeID) {
 			exp,
 			got,
 		)
-	case !fd.tokenExpiry && got != nil:
+	case !fd.tokenExpiry && fd.expires == 0 && got != nil:
 		fd.t.Fatalf(
 			"%s: n%d logged in, its token's expiry unused and no default, and expires at %v",
 			at,
@@ -2764,7 +2772,7 @@ func (fd *frontDoor) endStep(at string) {
 // new one; the end for good must re-arm it. On the bubble's clock, for a
 // live key with no deadline that could fall while the client is away.
 func (fd *frontDoor) flapBeforeEnd(at string, n policymodel.Node) {
-	if n.Expired || !n.Deadline.IsZero() {
+	if n.Expired || dueSoon(n) {
 		return
 	}
 
@@ -2805,7 +2813,7 @@ func (fd *frontDoor) weather(at string, kind int) {
 // so while the client is away, which asks it to log in again, so weather is
 // for live keys.
 func weathers(n policymodel.Node, nd *fdNode) bool {
-	return !n.Offline && !n.Expired && n.Deadline.IsZero() && nd.tc.Polling()
+	return !n.Offline && !n.Expired && !dueSoon(n) && nd.tc.Polling()
 }
 
 // weatherOn is weather of kind on n.
@@ -2950,7 +2958,7 @@ func (fd *frontDoor) clockStep(at string) {
 	}
 
 	n, ok := fd.pick("clocked", func(n policymodel.Node, nd *fdNode) bool {
-		if !nd.Ephemeral || n.Offline || n.Expired || !n.Deadline.IsZero() ||
+		if !nd.Ephemeral || n.Offline || n.Expired || dueSoon(n) ||
 			!nd.tc.Polling() {
 			return false
 		}
@@ -6806,6 +6814,7 @@ func (fd *frontDoor) settle(at string) {
 	fd.quiet(at)
 	fd.model()
 	fd.collect(at, true)
+	fd.deadlines()
 	fd.ledger()
 
 	fd.settling = true

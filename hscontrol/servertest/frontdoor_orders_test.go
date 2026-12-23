@@ -224,6 +224,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		magicDNS:     fd.magicDNS,
 		v2:           fd.v2,
 		tokenExpiry:  fd.tokenExpiry,
+		expires:      fd.expires,
 		verifiedOnly: fd.verifiedOnly,
 		w:            fd.w,
 		at:           fd.at,
@@ -814,7 +815,7 @@ func (l *loginOp) login(wasTagged, tagged bool) statemodel.Login {
 		in.Key = keyID(l.key.keyID)
 	}
 
-	return in
+	return l.fd.defaultExpiry(in, l.op.at)
 }
 
 // join adds to m the node the login makes on near's device.
@@ -884,7 +885,10 @@ func (l *loginOp) join(
 // used notes that a node took the login's key; a login that failed took none.
 func (l *loginOp) used(m *frontDoor) {
 	if l.key != nil && l.told != nil {
-		m.authKeys[l.key.keyID].used = true
+		k := m.authKeys[l.key.keyID]
+		if !k.used {
+			k.used, k.firstUse = true, l.op.at
+		}
 	}
 }
 

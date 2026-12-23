@@ -98,6 +98,8 @@ type TestClient struct {
 	silent bool
 	// reported is whether the client reported of itself since its last login.
 	reported bool
+	// triedLogin is when its last login began.
+	triedLogin time.Time
 
 	// unknownClient: see [WithUnknownClient].
 	unknownClient bool
@@ -680,7 +682,7 @@ func (c *TestClient) tryLogin(
 	flags controlclient.LoginFlags,
 	approve func(string) error,
 ) error {
-	c.told, c.reported = nil, false
+	c.told, c.reported, c.triedLogin = nil, false, time.Now()
 
 	url, err := c.direct.TryLogin(ctx, flags|c.loginFlags)
 

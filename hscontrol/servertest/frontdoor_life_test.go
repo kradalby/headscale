@@ -130,7 +130,7 @@ func (fd *frontDoor) born(nd *fdNode, from time.Time, user uint) {
 
 	nd.life = statemodel.Life{Created: statemodel.Window{From: from, To: time.Now()}}
 	nd.contact = time.Now()
-	nd.life.LoggedIn(in)
+	nd.life.LoggedIn(fd.defaultExpiry(in, nd.life.Created))
 
 	if nd.mapped = nd.tc.reported; nd.mapped {
 		nd.life.CapVer = tailcfg.CurrentCapabilityVersion
@@ -146,8 +146,7 @@ func (fd *frontDoor) browserLogin(
 ) statemodel.Login {
 	in := statemodel.Login{User: u, WasTagged: n.Tagged(), Tagged: tagged}
 
-	// oidc.use_expiry_from_token: "instead of node.expiry", which no case
-	// sets.
+	// oidc.use_expiry_from_token: "instead of node.expiry".
 	if fd.tokenExpiry && !fd.oidcExpiry.IsZero() {
 		in.Expiry = statemodel.ExpiryAt(&fd.oidcExpiry)
 	}
@@ -165,6 +164,50 @@ func (fd *frontDoor) keyLoginOf(n policymodel.Node) statemodel.Login {
 	}
 }
 
+// defaultExpiry is the login in, made during at, with node.expiry for one that
+// asks for no expiry.
+func (fd *frontDoor) defaultExpiry(
+	in statemodel.Login,
+	at statemodel.Window,
+) statemodel.Login {
+	if !in.Expiry.Set && fd.expires > 0 {
+		in.Expiry = statemodel.Expiry{Set: true, At: statemodel.Window{
+			From: at.From.Add(fd.expires), To: at.To.Add(fd.expires),
+		}}
+	}
+
+	return in
+}
+
+// deadlines gives the world what node.expiry made of each login: maps carry it,
+// so the world must know of one, though none comes due in a case.
+func (fd *frontDoor) deadlines() {
+	if fd.expires == 0 {
+		return
+	}
+
+	for _, n := range fd.w.Topology.Nodes {
+		life := fd.nodes[n.ID].life
+		expires := life.Expiry.Set && !life.NoExpiry
+
+		switch {
+		case n.Expired || expires != n.Deadline.IsZero():
+		case expires:
+			fd.w = fd.w.Apply(
+				policymodel.SetDeadline{ID: n.ID, At: life.Expiry.At.From},
+			)
+		default:
+			fd.w = fd.w.Apply(policymodel.SetExpired{ID: n.ID, Expired: false})
+		}
+	}
+}
+
+// dueSoon reports whether n's key may expire within the case, which
+// node.expiry's never does.
+func dueSoon(n policymodel.Node) bool {
+	return !n.Deadline.IsZero() && n.Deadline.Before(time.Now().Add(24*time.Hour))
+}
+
 // loggedIn tells the life of id of a login; in a race the order that won
 // says when.
 func (fd *frontDoor) loggedIn(id types.NodeID, in statemodel.Login) {
@@ -176,7 +219,11 @@ func (fd *frontDoor) loggedIn(id types.NodeID, in statemodel.Login) {
 	fd.speaks(id)
 
 	if !fd.racing {
-		fd.nodes[id].life.LoggedIn(in)
+		nd := fd.nodes[id]
+		nd.life.LoggedIn(fd.defaultExpiry(
+			in,
+			statemodel.Window{From: nd.tc.triedLogin, To: time.Now()},
+		))
 	}
 }
 

@@ -523,6 +523,10 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 					)
 				}
 
+				if use := w.k.firstUse; w.first == nil && !use.From.IsZero() {
+					d = join(d, within("firstUsed", a.FirstUsed, use))
+				}
+
 				return d
 			},
 		},

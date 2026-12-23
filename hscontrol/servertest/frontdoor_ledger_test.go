@@ -215,7 +215,7 @@ func (fd *frontDoor) nodeCell(n policymodel.Node) []string {
 		keyState = "expired"
 	case nd.life.NoExpiry:
 		keyState = "off"
-	case !n.Deadline.IsZero():
+	case dueSoon(n):
 		keyState = "deadline"
 	}
 

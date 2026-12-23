@@ -229,13 +229,11 @@ func TestRapidLoginsAtOnce(t *testing.T) {
 				})
 			}
 
-			expires := rapid.SampledFrom([]time.Duration{0, 180 * 24 * time.Hour}).
-				Draw(rt, "node.expiry")
-			fd.boot(opts, false, WithNodeExpiry(expires))
+			fd.boot(opts, false)
 			fd.begin(start)
 
 			for i := range rapid.IntRange(1, 12).Draw(rt, "devices") {
-				fd.raceLogins(fmt.Sprintf("device %d", i+1), expires)
+				fd.raceLogins(fmt.Sprintf("device %d", i+1), fd.expires)
 			}
 
 			fd.settle("the end")
