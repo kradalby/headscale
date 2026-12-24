@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -90,3 +91,86 @@ func TestCutTransactionGivesUpItsRows(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+// TestWriteFailsBeforeCommit: a write that cannot be brought to its COMMIT
+// answers an error, and stores nothing.
+func TestWriteFailsBeforeCommit(t *testing.T) {
+	hsdb, err := NewHeadscaleDatabase(
+		t.Context(),
+		postgresTestConfig(newPostgresDBForTest(t)),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = hsdb.Close() })
+
+	ended, end := context.WithCancel(t.Context())
+	end()
+
+	for name, tt := range map[string]struct {
+		ctx context.Context //nolint:containedctx
+		// spoil fails if the case is not what its name says.
+		spoil func(tx *gorm.DB) error
+	}{
+		"connection-gone": {
+			ctx: t.Context(),
+			spoil: func(tx *gorm.DB) error {
+				var pid int
+
+				err := tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error
+				if err != nil {
+					return err
+				}
+
+				return hsdb.DB.Exec("SELECT pg_terminate_backend(?, 5000)", pid).Error
+			},
+		},
+		// The server refuses every query after one that failed.
+		"refused": {
+			ctx: t.Context(),
+			spoil: func(tx *gorm.DB) error {
+				if tx.Exec("SELECT 1/0").Error == nil {
+					return errNotSpoiled
+				}
+
+				return nil
+			},
+		},
+		"no-transaction": {
+			ctx: ended,
+			spoil: func(tx *gorm.DB) error {
+				if tx.Error == nil {
+					return errNotSpoiled
+				}
+
+				return nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var spoiled error
+
+			_, err := Write(
+				hsdb.DB.WithContext(tt.ctx),
+				func(tx *gorm.DB) (struct{}, error) {
+					_ = tx.Create(&types.User{Name: name})
+					spoiled = tt.spoil(tx)
+
+					return struct{}{}, nil
+				},
+			)
+
+			require.NoError(t, spoiled)
+			require.ErrorContains(t, err, "before COMMIT")
+			require.NotErrorIs(t, err, ErrCommitUnknown)
+
+			var users int64
+
+			require.NoError(
+				t,
+				hsdb.DB.Model(&types.User{}).Where("name = ?", name).Count(&users).Error,
+			)
+			assert.Zero(t, users)
+		})
+	}
+}
+
+var errNotSpoiled = errors.New("the transaction still works")

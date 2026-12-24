@@ -119,8 +119,8 @@ func (p *commitProxy) take(message []byte) (commitFault, bool) {
 }
 
 // reach has the database within reach or not. Out of reach its connections
-// break and it takes no more.
-func (p *commitProxy) reach(ok bool) {
+// break, but for keep, and it takes no more.
+func (p *commitProxy) reach(ok bool, keep ...net.Conn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -130,7 +130,9 @@ func (p *commitProxy) reach(ok bool) {
 	}
 
 	for c := range p.conns {
-		_ = c.Close()
+		if !slices.Contains(keep, c) {
+			_ = c.Close()
+		}
 	}
 }
 
@@ -253,6 +255,11 @@ func (p *commitProxy) breakAt(
 		<-time.After(f.late)
 	}
 
+	// Before the answer: with it the test goes on, and may want the database back.
+	if f.down {
+		p.reach(false, client)
+	}
+
 	if !f.drop {
 		_, _ = server.Write(ask)
 
@@ -266,10 +273,6 @@ func (p *commitProxy) breakAt(
 				break
 			}
 		}
-	}
-
-	if f.down {
-		p.reach(false)
 	}
 }
 
