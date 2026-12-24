@@ -9,7 +9,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
-	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -99,19 +98,40 @@ func (s *State) admit(tx *gorm.DB, node *types.Node) ([]types.NodeID, error) {
 	return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
 }
 
-// approvedAsNew is the approval of a node that joins on machine without one of
-// its own: a known device keeps its decision, and a new one waits when device
-// approval is on. The caller holds the registration lock of machine, which keeps
-// its profiles equal.
-func (s *State) approvedAsNew(snap *Snapshot, machine key.MachinePublic) bool {
-	// An empty legacy key identifies no device.
-	if !machine.IsZero() {
-		if nodes := snap.GetNodesByMachineKey(machine); len(nodes) > 0 {
-			return nodes[0].Approved()
+// approvedAsNew is the approval of a node that joins the device of profiles
+// without one of its own: a known device keeps its decision, and a new one waits
+// when device approval is on. nodes is the moment that decides which profiles
+// are left. The caller holds the registration lock of the device, which keeps
+// its profiles equal and lets no other join them.
+func (s *State) approvedAsNew(
+	nodes interface {
+		Get(id types.NodeID) (*types.Node, bool)
+	},
+	profiles []types.NodeID,
+) bool {
+	for _, id := range profiles {
+		if n, ok := nodes.Get(id); ok {
+			return n.Approved
 		}
 	}
 
 	return !s.DeviceApproval()
+}
+
+// decideAgain is for a new node of the device of profiles that lost its name to
+// another node. It gets one made from base, which a delete of a profile can have
+// set free, so its approval is of the same moment, unless its login approves it.
+func (s *State) decideAgain(
+	base string,
+	profiles []types.NodeID,
+	approves bool,
+) func(nodes *nodeEdit, n *types.Node) {
+	return func(nodes *nodeEdit, n *types.Node) {
+		n.GivenName = uniqueGivenName(nodes, n.ID, base)
+		if !approves {
+			n.Approved = s.approvedAsNew(nodes, profiles)
+		}
+	}
 }
 
 // publishApproval gives memory a committed decision, in one revision, and

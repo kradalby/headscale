@@ -2577,16 +2577,18 @@ type UpdateNodeFunc func(n *types.Node)
 // PutNode stores n, replacing any node with its ID. Its GivenName is made
 // unique first. It returns the stored node.
 func (w *world) PutNode(n types.Node) types.NodeView {
-	return w.PutNewNode(n, n.GivenName, nil)
+	return w.PutNewNode(n, nil, func(nodes *nodeEdit, stored *types.Node) {
+		stored.GivenName = uniqueGivenName(nodes, n.ID, n.GivenName)
+	})
 }
 
-// PutNewNode is [world.PutNode] of a node whose name was made from base: if
-// another node has the name by now, it gets a new one from base. The updates of
-// other nodes come in the same commit.
+// PutNewNode is [world.PutNode] of a node that was decided on at an earlier
+// moment. If another node has its name by now, again decides on it anew, among
+// the nodes of this commit. The updates of other nodes come in the same commit.
 func (w *world) PutNewNode(
 	n types.Node,
-	base string,
 	updates map[types.NodeID]UpdateNodeFunc,
+	again func(nodes *nodeEdit, n *types.Node),
 ) types.NodeView {
 	snap := w.update(func(nodes *nodeEdit) {
 		for id, fn := range updates {
@@ -2599,7 +2601,7 @@ func (w *world) PutNewNode(
 
 		stored := n
 		if n.GivenName == "" || nodes.nameTaken(n.ID, n.GivenName) {
-			stored.GivenName = uniqueGivenName(nodes, n.ID, base)
+			again(nodes, &stored)
 		}
 
 		nodes.Set(n.ID, &stored)

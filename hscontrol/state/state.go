@@ -1201,7 +1201,7 @@ func (l *rowLocks[R]) lockAll() func() {
 
 // persistNode writes the node's database row, re-reading the
 // authoritative in-memory copy first.
-func (s *State) persistNode(node types.NodeView) error {
+func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 	if !node.Valid() {
 		return ErrInvalidNodeView
 	}
@@ -1223,7 +1223,7 @@ func (s *State) persistNode(node types.NodeView) error {
 	}
 	defer unlock()
 
-	_, err = s.persistNodeLocked(node)
+	_, err = s.persistNodeLocked(node, extraColumns...)
 
 	return err
 }
@@ -3675,8 +3675,9 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	// What the other nodes decide of this one comes from one snapshot: a delete
 	// of the device's last other node is before both or after both.
 	snap, name := s.Snapshot(), nodeToRegister.GivenName
+	profiles := snap.profiles(params.MachineKey)
 	nodeToRegister.GivenName = snap.uniqueGivenName(name)
-	nodeToRegister.Approved = s.approvedAsNew(snap, params.MachineKey)
+	nodeToRegister.Approved = s.approvedAsNew(snap.nodes(), profiles)
 
 	// Before the node is stored, for the owner this login gives it.
 	s.approveAnnouncedRoutes(&nodeToRegister)
@@ -3741,19 +3742,23 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		return types.NodeView{}, err
 	}
 
-	// The graph resolves the name against its current label index.
 	if s.nodeInserted != nil {
 		s.nodeInserted()
 	}
 
-	node := s.world.PutNewNode(nodeToRegister, name, s.approvalUpdates(siblings, true))
+	node := s.world.PutNewNode(
+		nodeToRegister,
+		s.approvalUpdates(siblings, true),
+		s.decideAgain(name, profiles, params.approves()),
+	)
 
 	// The published index now owns the claim. Release it before name repair
 	// takes a row lock, since reauthentication takes those locks in reverse.
 	releaseClaim()
 
 	if node.GivenName() != nodeToRegister.GivenName {
-		err := s.persistNode(node)
+		// The registration lock keeps every other decision on the device out.
+		err := s.persistNode(node, "Approved")
 		if err != nil {
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}

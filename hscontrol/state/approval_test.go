@@ -1144,6 +1144,67 @@ func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
 	}
 }
 
+// TestJoinThatGetsAnotherName: a node that joins a device loses the name it chose
+// to a rename, after the device's only other node was deleted. The name it gets
+// is of a moment after the delete, so its approval is too.
+func TestJoinThatGetsAnotherName(t *testing.T) {
+	for _, sibling := range []string{"deleted", "kept"} {
+		for _, preapproved := range []bool{false, true} {
+			name := fmt.Sprintf("%s/preapproved=%t", sibling, preapproved)
+			t.Run(name, func(t *testing.T) {
+				s, alice, bob := loginState(t)
+				mk := key.NewMachine().Public()
+
+				last, err := s.loginForTest(mk, alice)
+				require.NoError(t, err)
+
+				other, err := s.loginForTest(key.NewMachine().Public(), alice)
+				require.NoError(t, err)
+				other, err = s.RenameNode(other.ID(), "other")
+				require.NoError(t, err)
+
+				s.SetDeviceApprovalForTesting(true)
+
+				taken := last.GivenName() + "-1"
+				s.nodeInserted = func() {
+					done := make(chan struct{})
+
+					// Requests of others, which hold no lock of the join.
+					go func() {
+						defer close(done)
+
+						if sibling == "deleted" {
+							assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
+						}
+
+						_, err := s.RenameNode(other.ID(), taken)
+						assert.NoError(t, err)
+					}()
+
+					<-done
+				}
+
+				_, pak, err := s.CreateAuthKeyIf(
+					hsdb.NewPreAuthKey{User: bob.TypedID(), Preapproved: preapproved},
+					func(TagPolicy) error { return nil },
+				)
+				require.NoError(t, err)
+
+				joined, err := s.keyLoginForTest(mk, pak.Key)
+				require.NoError(t, err)
+
+				row, err := s.db.GetNodeByID(joined.ID())
+				require.NoError(t, err)
+
+				assert.NotEqual(t, taken, joined.GivenName())
+				assert.Equal(t, sibling == "kept" || preapproved, joined.Approved())
+				assert.Equal(t, joined.Approved(), row.Approved)
+				assert.Equal(t, joined.GivenName(), row.GivenName)
+			})
+		}
+	}
+}
+
 // TestLoginApprovesADeviceAtOnce: a login that approves its device gives every
 // profile of it the decision in one step, so no reader sees half a device
 // approved.
