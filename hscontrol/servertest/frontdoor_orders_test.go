@@ -990,7 +990,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	out = append(out,
 		func() *op { return fd.routesOp(n, path, present) },
 		func() *op {
-			name := fdNames[uniform(fd.t, len(fdNames), "raced node name")]
+			name := fd.nodeName("raced node name")
 
 			return fd.admin(
 				"a rename",
@@ -3272,11 +3272,59 @@ func (fd *frontDoor) racerDraw(focus policymodel.Node) policymodel.Node {
 	return n
 }
 
-// racingOpDraw draws an operation on n, or a login with a key the race has used:
-// one key for several devices, as `reusable` is for; a single-use one lets in one
-// of them.
+// keyAgain draws a key made before, whatever became of it since: as often as not
+// one of the race, for which its logins then compete; nil for none.
+func (fd *frontDoor) keyAgain() *fdNode {
+	if len(fd.raceKeys) > 0 && rapid.Bool().Draw(fd.t, "a key of the race") {
+		return fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")]
+	}
+
+	ids := slices.Sorted(maps.Keys(fd.authKeys))
+	if len(ids) == 0 {
+		return nil
+	}
+
+	id := ids[uniform(fd.t, len(ids), "a key")]
+	k := fd.authKeys[id]
+
+	is := "good"
+
+	switch {
+	case k.gone:
+		is = "ended"
+	case k.expired():
+		is = "expired"
+	case k.used && !k.reusable:
+		is = "used up"
+	case k.makerGone:
+		is = "its maker gone"
+	case k.token:
+		is = "a token's"
+	}
+
+	fd.run.tally.step("a key again: " + is)
+
+	nd := &fdNode{
+		Method: util.RegisterMethodAuthKey, Key: k.secret, KeyUser: k.maker,
+		Tagged: len(k.tags) > 0,
+		keyID:  id, reusable: k.reusable, keyTags: k.tags, keyMinted: k.made.To,
+		keyEphemeral: k.ephemeral,
+	}
+	fd.raceKeys = append(fd.raceKeys, nd)
+
+	return nd
+}
+
+// racingOpDraw draws an operation on n, or a login with a key made before: one
+// key for several devices, as `reusable` is for; a single-use one lets in one of
+// them.
 func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymodel.Node) {
-	if len(fd.raceKeys) == 0 || uniform(fd.t, 3, "a key again") > 0 {
+	if uniform(fd.t, 3, "a key again") > 0 {
+		return fd.opDraw(at, n), n
+	}
+
+	k := fd.keyAgain()
+	if k == nil {
 		return fd.opDraw(at, n), n
 	}
 
@@ -3287,8 +3335,6 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 			n = on
 		}
 	}
-
-	k := fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")]
 
 	return fd.loginDraw(at, n, k), n
 }
@@ -3397,7 +3443,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 // operatorComes has a client on another's tagged device log in with a key of the
 // operator, whose the device is not: one that a token's key made, one that a
-// person logged in since, one that the key of a user deleted since made, or any.
+// person logged in since, or any.
 func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 	t, defined := fd.definedTag()
 	if !defined || len(fd.w.Topology.Users) == 0 ||
@@ -3405,7 +3451,7 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 		return nil, policymodel.Node{}
 	}
 
-	kind := uniform(fd.t, 4, "to whose device")
+	kind := uniform(fd.t, 3, "to whose device")
 
 	n, ok := fd.pick("another's", func(n policymodel.Node, nd *fdNode) bool {
 		k := fd.authKeys[strconv.FormatUint(nd.life.AuthKey, 10)]
@@ -3417,8 +3463,6 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 			return k != nil && k.token
 		case kind == 1:
 			return k != nil && len(k.tags) > 0 && nd.life.Login != 0
-		case kind == 2:
-			return k != nil && k.makerGone
 		}
 
 		return true
@@ -3565,8 +3609,10 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 		return fd.keyOp(k.keyID)
 	}
 
-	if len(fd.raceKeys) > 0 && uniform(fd.t, 6, "a raced key") == 0 {
-		return fd.keyOp(fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")].keyID)
+	if uniform(fd.t, 6, "a key ends") == 0 {
+		if k := fd.keyAgain(); k != nil {
+			return fd.keyOp(k.keyID)
+		}
 	}
 
 	if uniform(fd.t, 6, "the policy") == 0 {

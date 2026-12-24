@@ -3913,7 +3913,7 @@ func (fd *frontDoor) rename(at string) {
 
 	fd.run.tally.steps[stepNames[stepRename]]++
 
-	name := fdNames[rapid.IntRange(0, len(fdNames)-1).Draw(fd.t, "name")]
+	name := fd.nodeName("name")
 	holder := fd.nameHolder(name)
 
 	err := fd.api(
@@ -3937,6 +3937,20 @@ func (fd *frontDoor) rename(at string) {
 	case err == nil:
 		fd.nodes[n.ID].name = name
 	}
+}
+
+// nodeName draws a name an admin gives a node: often one that a client's
+// hostname gives, now or beside another node of that hostname.
+func (fd *frontDoor) nodeName(label string) string {
+	names := slices.Clone(fdNames)
+
+	for _, id := range slices.Sorted(maps.Keys(fd.nodes)) {
+		if host := fd.nodes[id].host; host != "" {
+			names = append(names, host, host+"-1")
+		}
+	}
+
+	return names[uniform(fd.t, len(names), label)]
 }
 
 // nameHolder is the node whose MagicDNS label is name, or zero.
