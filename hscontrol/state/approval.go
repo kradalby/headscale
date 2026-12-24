@@ -9,7 +9,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
-	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -61,7 +60,7 @@ func (s *State) SetNodeApproval(
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
-		s.deviceWriteEnded(node.MachineKey(), id, key.NodePublic{}, err)
+		s.deviceWriteEnded(node.MachineKey(), id, nil, err)
 
 		return types.NodeView{}, err
 	}

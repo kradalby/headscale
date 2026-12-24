@@ -1207,7 +1207,7 @@ func TestDoubtEndsWithItsUser(t *testing.T) {
 	doubt, ok := s.doubts.Load(device{machine: machine})
 	require.True(t, ok)
 
-	nodeKey, other := doubt.nodes[node.ID()], key.NewMachine().Public()
+	nodeKey, other := doubt.nodes[node.ID()].candidate.NodeKey, key.NewMachine().Public()
 	require.True(t, s.nodeKeyTaken(nodeKey, other))
 
 	_, err = s.DeleteUserIf(types.UserID(alice.user.ID), true, false, "")
@@ -1352,8 +1352,8 @@ func TestLearnSurvivesAPanic(t *testing.T) {
 }
 
 // TestEveryStoredFieldOfALoginIsTakenOver fails for a stored node field that a
-// login could change and memory would not get, whether the login was answered or
-// is read from the row later.
+// login could change and memory would not get. A login that is read from the row
+// later goes the same way.
 func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 	t.Parallel()
 
@@ -1407,9 +1407,8 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 	}
 	candidate.User.ID = 1
 
-	answered, read := prior.Clone(), prior.Clone()
+	answered := prior.Clone()
 	s.registered(prior, candidate)(answered)
-	asStored(candidate)(read)
 
 	for f := range reflect.TypeFor[types.Node]().Fields() {
 		if f.Tag.Get("gorm") == "-" || unchanged[f.Name] != "" {
@@ -1428,7 +1427,6 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 			f.Name,
 		)
 		assert.Equal(t, field(candidate), field(answered), f.Name)
-		assert.Equal(t, field(candidate), field(read), f.Name)
 	}
 }
 

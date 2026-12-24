@@ -356,8 +356,8 @@ type State struct {
 	// betweenKeyReads, for tests, runs between the reads of
 	// [State.nodeKeyTaken].
 	betweenKeyReads func()
-	closing     context.Context //nolint:containedctx // the life of the State
-	closed      context.CancelFunc
+	closing         context.Context //nolint:containedctx // the life of the State
+	closed          context.CancelFunc
 
 	// admission serialises session admission and lifetime deletes per node:
 	// a Connect arriving while its row is being removed must wait or find
@@ -376,7 +376,8 @@ type State struct {
 	// identical retry changes nothing in memory, while the write of the
 	// report it repeats may still be in flight, or may have failed.
 	// behind holds the nodes whose row lacks something else that memory has:
-	// the name or routes that a login got, or what a failed write was to store.
+	// the name or routes that a login got, or what a write that failed, or was not
+	// tried in a doubt, was to store. The next write of the row clears it.
 	reportSeq atomic.Uint64
 	durableMu lockorder.Mutex[lockorder.Leaf]
 	durable   map[types.NodeID]uint64
@@ -1249,7 +1250,13 @@ func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 	// node means we must not re-insert it.
 	unlock, err := s.lockRow(node.ID())
 	if err != nil {
-		return err
+		s.rowBehind(node.ID())
+
+		// The doubt can have ended before the mark, unseen by who stores after it.
+		unlock, err = s.lockRow(node.ID())
+		if err != nil {
+			return errStoredLater
+		}
 	}
 	defer unlock()
 
@@ -1258,9 +1265,25 @@ func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 	return err
 }
 
+// errStoredLater is unlike [ErrDeviceUnsure] a change that is made: memory had it
+// before its device came in doubt, and [State.storeDevice] stores it.
+var errStoredLater = errors.New(
+	"an earlier write of the device may be stored and is not read yet; " +
+		"the change is in force and is stored after that",
+)
+
 // persistNodeLocked is [State.persistNode] for a caller holding the
 // node's row lock.
 func (s *State) persistNodeLocked(
+	node types.NodeView,
+	extraColumns ...string,
+) (types.NodeView, error) {
+	return s.writeRowLocked(s.db.DB, node, extraColumns...)
+}
+
+// writeRowLocked is [State.persistNodeLocked] with db, whose context can end.
+func (s *State) writeRowLocked(
+	db *gorm.DB,
 	node types.NodeView,
 	extraColumns ...string,
 ) (types.NodeView, error) {
@@ -1293,7 +1316,7 @@ func (s *State) persistNodeLocked(
 
 	// The transaction that gorm opens for a lone statement stays open, with its
 	// connection, if the statement panics.
-	err := s.db.DB.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Select(columns).Updates(nodePtr)
 		stored = result.RowsAffected
 
@@ -1356,6 +1379,11 @@ func (s *State) markDurable(node types.NodeView) {
 func (s *State) rowBehind(id types.NodeID) {
 	s.durableMu.Lock()
 	defer s.durableMu.Unlock()
+
+	// A deletion takes the node out before it forgets the ID.
+	if _, ok := s.world.snapshot().GetNode(id); !ok {
+		return
+	}
 
 	s.behind.Make()
 	s.behind.Add(id)
@@ -1455,7 +1483,7 @@ func (s *State) deleteRowLocked(node types.NodeView) error {
 	_, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (struct{}, error) {
 		return struct{}{}, hsdb.DeleteNode(tx, node.AsStruct())
 	})
-	s.deviceWriteEnded(node.MachineKey(), node.ID(), key.NodePublic{}, err)
+	s.deviceWriteEnded(node.MachineKey(), node.ID(), nil, err)
 
 	return err
 }
@@ -3373,13 +3401,9 @@ func (s *State) applyAuthNodeUpdate(
 	}
 
 	siblings, err := s.writeLogin(params.User, func(tx *gorm.DB) ([]types.NodeID, error) {
-		result := tx.Select(updateColumns).Updates(nodeRow(candidate, prior))
-		if result.Error != nil {
-			return nil, fmt.Errorf("saving node: %w", result.Error)
-		}
-
-		if result.RowsAffected == 0 {
-			return nil, ErrNodeNotInNodeStore
+		err := writeLoginRow(tx, updateColumns, prior, candidate)
+		if err != nil {
+			return nil, err
 		}
 
 		if !params.Approve {
@@ -3392,7 +3416,7 @@ func (s *State) applyAuthNodeUpdate(
 		s.deviceWriteEnded(
 			prior.MachineKey,
 			prior.ID,
-			candidate.NodeKey,
+			&lostLogin{prior: prior, candidate: candidate},
 			err,
 		)
 
@@ -4182,6 +4206,27 @@ func (s *State) writeLogin(
 	})
 }
 
+// writeLoginRow gives the row of prior what a login made of it, and candidate
+// the time by which [lostLogin.stored] knows the row again.
+func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) error {
+	// PostgreSQL keeps no more of it.
+	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
+
+	result := tx.
+		Session(&gorm.Session{NowFunc: func() time.Time { return candidate.UpdatedAt }}).
+		Select(columns).
+		Updates(nodeRow(candidate, prior))
+	if result.Error != nil {
+		return fmt.Errorf("saving node: %w", result.Error)
+	}
+
+	if result.RowsAffected == 0 {
+		return ErrNodeNotInNodeStore
+	}
+
+	return nil
+}
+
 // createNewNodeFromAuth creates a new node during auth callback.
 // This is used for both new registrations and when a machine already has a node
 // for a different user.
@@ -4650,7 +4695,7 @@ func (s *State) reregisterNodeWithPAK(
 		s.deviceWriteEnded(
 			prior.MachineKey,
 			prior.ID,
-			candidate.NodeKey,
+			&lostLogin{prior: prior, candidate: candidate},
 			err,
 		)
 
@@ -4702,13 +4747,9 @@ func (s *State) persistPAKReregistration(
 			)
 		}
 
-		result := tx.Select(reregColumns).Updates(nodeRow(candidate, prior))
-		if result.Error != nil {
-			return nil, fmt.Errorf("saving node: %w", result.Error)
-		}
-
-		if result.RowsAffected == 0 {
-			return nil, ErrNodeNotInNodeStore
+		err := writeLoginRow(tx, reregColumns, prior, candidate)
+		if err != nil {
+			return nil, err
 		}
 
 		// Only mark the key used on the *first* registration. On
@@ -4981,12 +5022,6 @@ func (s *State) persistReport(node types.NodeView) error {
 	err := s.persistNode(node)
 	if err != nil {
 		return fmt.Errorf("saving to database: %w", err)
-	}
-
-	// The end of a doubt took the row for the node, and the report out of it.
-	now, ok := s.GetNodeByID(node.ID())
-	if ok && now.ReportGen() < node.ReportGen() {
-		return ErrDeviceUnsure
 	}
 
 	return nil

@@ -58,9 +58,10 @@ after the commit: a user write whose list refresh fails publishes the user
 it wrote. Memory may run ahead of the database only by a write whose own
 statement failed: node writes go to memory first, and a failed persist
 leaves the change served and unstored until the node's next report or other
-write, or a restart (`State.behind`). Nothing tries again by itself, so the
-time at which a session ended is best effort while the database is down. A
-refused write stores nothing, so no reader and no restart sees it.
+write, or a restart (`State.behind`). Nothing tries again by itself but the
+one write at the end of a doubt, below, so the time at which a session ended is
+best effort while the database is down. A refused write stores nothing, so no
+reader and no restart sees it.
 `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
 The one exception is a PostgreSQL connection that breaks at COMMIT while the
@@ -70,8 +71,12 @@ database cannot say, within a few seconds or at all, how the write ended
 - a login, a new node, a decision on a device or a deletion: the device is in
   doubt (`State.doubts`). Its rows are not written, and its reports are
   refused, until its rows are read again, by its next login or in the
-  background as soon as the database answers. Memory then takes them whole
-  but for what is only in memory; a client sends a refused report again.
+  background as soon as the database answers. Memory then takes what the lost
+  write did, if it was stored, and nothing else: a login is published as an
+  answered one is, on top of what memory got since. A client sends a refused
+  report again. A report that memory had before the doubt is not refused but
+  failed: it is served, its client gets an error, and it is stored once, in
+  the background, after the doubt.
 - a change of a user: the next refresh of the users reads it
 
 ### Maps follow the expiry sweep

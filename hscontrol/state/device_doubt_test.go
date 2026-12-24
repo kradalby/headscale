@@ -47,18 +47,33 @@ func newDoubtNode(t *testing.T) doubtNode {
 	}
 }
 
-// start has the outcome of a write of the node, which was to give it nodeKey,
-// unknown.
+// start has the outcome of a login unknown that was to give the node nodeKey. It
+// is stored if the row has a new one.
 func (d doubtNode) start(nodeKey key.NodePublic) {
-	d.deviceWriteEnded(d.node.MachineKey(), d.node.ID(), nodeKey, db.ErrCommitUnknown)
+	candidate := d.node.AsStruct()
+	candidate.NodeKey, candidate.UpdatedAt = nodeKey, time.Now()
+
+	d.deviceWriteEnded(
+		d.node.MachineKey(),
+		d.node.ID(),
+		&lostLogin{prior: d.node.AsStruct(), candidate: candidate},
+		db.ErrCommitUnknown,
+	)
 }
 
-// setRow changes a column of the node's row, as a lost write did.
-func setRow(t *testing.T, s *State, id types.NodeID, column string, value any) {
+// startOther has the outcome of a write unknown that is not a login.
+func (d doubtNode) startOther() {
+	d.deviceWriteEnded(d.node.MachineKey(), d.node.ID(), nil, db.ErrCommitUnknown)
+}
+
+// login stores a login that gives the node a new key, and has its outcome
+// unknown.
+func (d doubtNode) login(t *testing.T) {
 	t.Helper()
 
-	require.NoError(t, s.db.DB.Model(&types.Node{}).Where("id = ?", id).
-		Update(column, value).Error)
+	nodeKey := key.NewNode().Public()
+	setRow(t, d.State, d.node.ID(), "node_key", nodeKey.String())
+	d.start(nodeKey)
 }
 
 // failNodeWrite has the next write of a node fail.
@@ -108,6 +123,14 @@ func onYield(t *testing.T, at, in string, do func()) {
 	t.Cleanup(func() { assert.True(t, done.Load(), "%s in %s", at, in) })
 }
 
+// setRow changes a column of the node's row, as a lost write did.
+func setRow(t *testing.T, s *State, id types.NodeID, column string, value any) {
+	t.Helper()
+
+	require.NoError(t, s.db.DB.Model(&types.Node{}).Where("id = ?", id).
+		Update(column, value).Error)
+}
+
 func inTime(t *testing.T, what string, do func() error) {
 	t.Helper()
 
@@ -127,7 +150,7 @@ func inTime(t *testing.T, what string, do func() error) {
 // node took meanwhile becomes another one, whose write holds up nobody else.
 func TestSettledNameIsStoredWithoutTheLocks(t *testing.T) {
 	d := newDoubtNode(t)
-	s, node, dev, bob, start := d.State, d.node, d.dev, d.bob, d.start
+	s, node, dev, bob := d.State, d.node, d.dev, d.bob
 	s.beforeLearn = nil
 
 	other, err := s.loginForTest(key.NewMachine().Public(), bob)
@@ -141,7 +164,7 @@ func TestSettledNameIsStoredWithoutTheLocks(t *testing.T) {
 	unlock := sync.OnceFunc(s.rows.lock(node.ID()))
 	defer unlock()
 
-	start(key.NewNode().Public())
+	d.login(t)
 	require.Eventually(t, func() bool {
 		return stackContains("(*State).storeDevice(", "[sync.Mutex.Lock")
 	}, 5*time.Second, time.Millisecond, "the name is about to be stored")
@@ -183,7 +206,7 @@ func TestSettledNameIsStoredWithoutTheLocks(t *testing.T) {
 // a lost ephemeral login is known, finds it in doubt until it has a new timer.
 func TestLearnedNodeOutlivesItsOldTimer(t *testing.T) {
 	d := newDoubtNode(t)
-	s, node, dev, start := d.State, d.node, d.dev, d.start
+	s, node, dev := d.State, d.node, d.dev
 	setRow(t, s, node.ID(), "ephemeral", true)
 
 	armed := false
@@ -208,7 +231,7 @@ func TestLearnedNodeOutlivesItsOldTimer(t *testing.T) {
 		},
 		Armed: func(types.NodeID) bool { return armed },
 	})
-	start(key.NewNode().Public())
+	d.login(t)
 	require.NoError(t, s.tryLearn(dev))
 	require.True(t, armed)
 
@@ -221,10 +244,10 @@ func TestLearnedNodeOutlivesItsOldTimer(t *testing.T) {
 	assert.True(t, held.IsEphemeral())
 }
 
-// TestNoRefusedChangeStaysBesideALostLogin: what a client reports while a login
-// of its device is lost is refused, and memory does not keep it. Sent again, it
-// is stored.
-func TestNoRefusedChangeStaysBesideALostLogin(t *testing.T) {
+// TestReportBesideALostLogin: what a client reports while a login of its device
+// is lost is refused, and memory does not keep it. What memory had before is in
+// force, and is stored after the login is known.
+func TestReportBesideALostLogin(t *testing.T) {
 	addr := netip.MustParseAddr("192.0.2.10")
 
 	for name, tt := range map[string]struct {
@@ -293,13 +316,12 @@ func TestNoRefusedChangeStaysBesideALostLogin(t *testing.T) {
 			start(nodeKey)
 			unlock()
 
-			require.ErrorIs(t, <-sent, ErrDeviceUnsure)
+			require.ErrorIs(t, <-sent, errStoredLater)
 			require.NoError(t, s.tryLearn(dev))
 
-			held, ok := s.GetNodeByID(node.ID())
-			require.True(t, ok)
-			assert.Equal(t, nodeKey, held.NodeKey())
-			sendAgain(t, s, node.ID())
+			row := d.stored(t, node.ID())
+			assert.Equal(t, nodeKey, row.NodeKey())
+			assert.True(t, tt.has(row))
 		})
 
 		// The change waits for the graph as the doubt starts.
@@ -357,7 +379,7 @@ func TestDoubtOfOneLegacyNode(t *testing.T) {
 	s.deviceWriteEnded(
 		key.MachinePublic{},
 		node.ID(),
-		key.NodePublic{},
+		nil,
 		db.ErrCommitUnknown,
 	)
 
@@ -394,7 +416,7 @@ func TestNodeKeyIsTakenAsItsDoubtEnds(t *testing.T) {
 // TestCloseWaitsForTheLearners: nothing reads the database once it is closed.
 func TestCloseWaitsForTheLearners(t *testing.T) {
 	d := newDoubtNode(t)
-	s, start := d.State, d.start
+	s := d.State
 
 	var ended atomic.Bool
 
@@ -404,7 +426,7 @@ func TestCloseWaitsForTheLearners(t *testing.T) {
 		ended.Store(true)
 	}
 
-	start(key.NewNode().Public())
+	d.startOther()
 	require.NoError(t, s.Close())
 	assert.True(t, ended.Load())
 }
@@ -413,7 +435,7 @@ func TestCloseWaitsForTheLearners(t *testing.T) {
 // doubt ends neither the server nor its use of the database.
 func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
 	d := newDoubtNode(t)
-	s, node, dev, start := d.State, d.node, d.dev, d.start
+	s, node, dev := d.State, d.node, d.dev
 
 	var panicked atomic.Bool
 
@@ -423,7 +445,7 @@ func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
 				panic("once")
 			}
 		}))
-	start(key.NewNode().Public())
+	d.startOther()
 	require.NoError(t, s.tryLearn(dev))
 	s.rowBehind(node.ID())
 	inTime(t, "the write", func() error {
@@ -439,115 +461,118 @@ func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
 	})
 }
 
-// TestReportLostAsItsDoubtEnds: a report that is in memory before a doubt and
-// is stored after it is refused, as the end of the doubt took it out.
-func TestReportLostAsItsDoubtEnds(t *testing.T) {
+// TestLaterReportDoesNotAnswerForAnEarlier: the end of a doubt keeps a report
+// that is in memory and not yet in the row. That a later one is stored first,
+// which says nothing of the hostinfo, does not make the earlier one stored.
+func TestLaterReportDoesNotAnswerForAnEarlier(t *testing.T) {
 	d := newDoubtNode(t)
-	s, node, dev, start := d.State, d.node, d.dev, d.start
+	s, id := d.State, d.node.ID()
 
-	reported, ok := s.world.UpdateNode(node.ID(), func(n *types.Node) {
-		n.Hostinfo.OS = "plan9"
+	reported, ok := s.world.UpdateNode(id, func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{Hostname: n.Hostname, OS: "plan9"}
 		n.ReportGen = s.reportSeq.Add(1)
 	})
 	require.True(t, ok)
 
-	start(node.NodeKey())
-	require.NoError(t, s.tryLearn(dev))
-	require.ErrorIs(t, s.persistReport(reported), ErrDeviceUnsure)
-}
-
-// TestSessionEndsDuringADoubt: the time at which a session ended while the row
-// could not be written is stored after the doubt.
-func TestSessionEndsDuringADoubt(t *testing.T) {
-	d := newDoubtNode(t)
-	s, node := d.State, d.node
-	epoch := s.Connect(node.ID())
-
-	setRow(t, s, node.ID(), "last_seen", time.Unix(0, 0))
-	d.start(node.NodeKey())
-	require.NoError(t, s.Disconnect(node.ID(), epoch))
-
-	row, err := s.db.GetNodeByID(node.ID())
-	require.NoError(t, err)
-	require.True(t, row.LastSeen.Equal(time.Unix(0, 0)), "refused")
+	d.start(d.node.NodeKey())
 	require.NoError(t, s.tryLearn(d.dev))
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
+		NodeKey:   d.node.NodeKey(),
+		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")},
+	}))
+	require.NoError(t, s.persistReport(reported))
 
-	held, ok := s.GetNodeByID(node.ID())
-	require.True(t, ok)
-	require.False(t, held.Online())
-	require.Eventually(t, func() bool {
-		row, err := s.db.GetNodeByID(node.ID())
-
-		return err == nil && row.LastSeen.Equal(held.LastSeen().Get())
-	}, 5*time.Second, 5*time.Millisecond)
+	row, err := s.db.GetNodeByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, "plan9", row.Hostinfo.OS)
 }
 
-// TestJoinStoresTheNameItGot: the name of a new node is taken while its row
-// commits, and the write of its second name fails. It is stored without anyone
-// asking.
-func TestJoinStoresTheNameItGot(t *testing.T) {
-	s, _, bob := loginState(t)
+// TestEndOfADoubtKeepsOtherChanges: a lost write says nothing of what it did not
+// change, or was not stored at all. A name whose own write failed, and what
+// another profile reported, outlive it and are stored.
+func TestEndOfADoubtKeepsOtherChanges(t *testing.T) {
+	for name, lose := range map[string]func(doubtNode){
+		"decision or deletion": doubtNode.startOther,
+		"login not stored":     func(d doubtNode) { d.start(key.NewNode().Public()) },
+		"restart not stored":   func(d doubtNode) { d.start(d.node.NodeKey()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoubtNode(t)
+			other, err := d.loginForTest(d.node.MachineKey(), d.bob)
+			require.NoError(t, err)
+			require.NotEqual(t, d.node.ID(), other.ID())
 
-	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
+			failNodeWrite(t, d.State)
 
-	_, made, err := s.CreateAuthKeyIf(
-		db.NewPreAuthKey{User: bob.TypedID()},
-		func(TagPolicy) error { return nil },
-	)
-	require.NoError(t, err)
+			_, err = d.RenameNode(d.node.ID(), "renamed")
+			require.ErrorIs(t, err, errInjectedNodeUpdate)
 
-	var armed, failed atomic.Bool
+			unlock := sync.OnceFunc(d.rows.lock(other.ID()))
+			defer unlock()
 
-	s.nodeInserted = func() {
-		if armed.Load() || failed.Load() {
-			return
-		}
+			sent := make(chan error, 1)
 
-		renamed := make(chan error)
+			go func() {
+				sent <- d.UpdateNodeFromMapRequest(
+					t.Context(),
+					other.ID(),
+					tailcfg.MapRequest{
+						NodeKey:  other.NodeKey(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "login", OS: "plan9"},
+					},
+				)
+			}()
 
-		// It does not run with the locks of the login.
-		go func() {
-			_, err := s.RenameNode(holder.ID(), "taken")
+			require.Eventually(t, func() bool {
+				held, _ := d.GetNodeByID(other.ID())
 
-			renamed <- err
-		}()
+				return held.Hostinfo().OS() == "plan9"
+			}, 5*time.Second, time.Millisecond)
 
-		require.NoError(t, <-renamed)
-		armed.Store(true)
+			lose(d)
+			unlock()
+			require.ErrorIs(t, <-sent, errStoredLater)
+			require.NoError(t, d.tryLearn(d.dev))
+
+			row := d.stored(t, d.node.ID())
+			assert.Equal(t, "renamed", row.GivenName())
+			assert.Equal(t, d.node.NodeKey(), row.NodeKey())
+			assert.Equal(t, "plan9", d.stored(t, other.ID()).Hostinfo().OS())
+		})
 	}
+}
 
-	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
-		Register("fail_name", func(tx *gorm.DB) {
-			if tx.Statement.Table == "nodes" &&
-				slices.Contains(tx.Statement.Selects, "GivenName") &&
-				armed.CompareAndSwap(true, false) {
-				failed.Store(true)
+// TestBackfillAsADoubtEnds: an address given between the read of a row and the
+// end of its doubt stays.
+func TestBackfillAsADoubtEnds(t *testing.T) {
+	for name, lose := range map[string]func(*testing.T, doubtNode){
+		"decision": func(_ *testing.T, d doubtNode) { d.startOther() },
+		"login":    func(t *testing.T, d doubtNode) { t.Helper(); d.login(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoubtNode(t)
+			id := d.node.ID()
+			stripIPv6(t, d.State, id)
+			lose(t, d)
 
-				_ = tx.AddError(errInjectedNodeUpdate)
-			}
-		}))
+			// The first snapshot after the read.
+			onYield(t, "state: snapshot", ".settleDevice(", func() {
+				inTime(t, "the backfill", func() error {
+					_, err := d.BackfillNodeIPs()
 
-	nodeKey := key.NewNode().Public()
-	_, err = s.HandleNodeFromPreAuthKey(
-		tailcfg.RegisterRequest{
-			NodeKey:  nodeKey,
-			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
-			Hostinfo: &tailcfg.Hostinfo{Hostname: "taken"},
-		},
-		key.NewMachine().Public(),
-	)
-	require.Error(t, err)
-	require.True(t, failed.Load())
+					return err
+				})
+			})
+			require.NoError(t, d.tryLearn(d.dev))
 
-	held, ok := s.GetNodeByNodeKey(nodeKey)
-	require.True(t, ok)
-	require.NotEqual(t, "taken", held.GivenName())
-	require.Eventually(t, func() bool {
-		row, err := s.db.GetNodeByID(held.ID())
+			held, _ := d.GetNodeByID(id)
+			require.True(t, held.IPv6().Valid())
 
-		return err == nil && row.GivenName == held.GivenName()
-	}, 5*time.Second, 5*time.Millisecond)
+			_, err := d.RenameNode(id, "after")
+			require.NoError(t, err)
+			assert.Equal(t, held.IPv6(), d.stored(t, id).IPv6())
+		})
+	}
 }
 
 // TestBackfillThatFailsGivesNoAddress: the addresses of a backfill that is rolled
@@ -662,4 +687,196 @@ func TestCreatorIsNotStoredAfterItsEnd(t *testing.T) {
 		tailcfg.MapRequest{NodeKey: held.NodeKey()},
 	))
 	assert.False(t, d.stored(t, id).CreatedByUserID().Valid())
+}
+
+// TestStoringWaitsForWhoEndedTheDoubt: the write that follows a doubt does not
+// take the database from the login that ended it, which holds up all others.
+func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
+	d := newDoubtNode(t)
+	d.startOther()
+	d.rowBehind(d.node.ID())
+
+	var writing atomic.Bool
+
+	require.NoError(t, d.db.DB.Callback().Update().Before("gorm:update").
+		Register("writing", func(*gorm.DB) { writing.Store(true) }))
+
+	unlock := sync.OnceFunc(d.lockRegistration(d.dev.machine))
+	defer unlock()
+
+	require.NoError(t, d.settleDevice(d.dev))
+	require.Eventually(t, func() bool {
+		return stackContains("(*State).storeDevice(", "[sync.Mutex.Lock")
+	}, 5*time.Second, time.Millisecond)
+	assert.False(t, writing.Load())
+	unlock()
+	d.stored(t, d.node.ID())
+	assert.True(t, writing.Load())
+}
+
+// TestCloseEndsTheStoring: the write that follows a doubt does not hold up the
+// end of the server while it waits for a connection.
+func TestCloseEndsTheStoring(t *testing.T) {
+	d := newDoubtNode(t)
+	d.rowBehind(d.node.ID())
+
+	pool, err := d.db.DB.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+
+	conn, err := pool.Conn(t.Context())
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	waited := pool.Stats().WaitCount
+
+	d.learners.Go(func() { d.storeDevice(d.dev) })
+	require.Eventually(t, func() bool {
+		return pool.Stats().WaitCount > waited
+	}, 5*time.Second, time.Millisecond)
+	inTime(t, "the end of the server", d.Close)
+}
+
+// TestNothingIsLeftToStoreOfADeletedNode: a change that is refused as its node
+// ends does not have the node remembered.
+func TestNothingIsLeftToStoreOfADeletedNode(t *testing.T) {
+	d := newDoubtNode(t)
+	id := d.node.ID()
+	d.startOther()
+
+	onYield(t, "state: snapshot read", ".inDoubt(", func() {
+		inTime(t, "the end of the user", func() error {
+			_, err := d.DeleteUserIf(types.UserID(d.node.UserID().Get()), true, false, "")
+
+			return err
+		})
+	})
+	require.ErrorIs(t, d.persistNode(d.node), ErrNodeNotInNodeStore)
+	require.NoError(t, d.tryLearn(d.dev))
+	assert.False(t, d.isBehind(id))
+}
+
+// TestChangeAsItsDoubtEnds: a change that finds a doubt, which ends before the
+// row is known to lack it, is stored at once, as nobody else comes to do it.
+func TestChangeAsItsDoubtEnds(t *testing.T) {
+	d := newDoubtNode(t)
+	d.startOther()
+
+	held, ok := d.world.UpdateNode(d.node.ID(), func(n *types.Node) {
+		n.Hostinfo = &tailcfg.Hostinfo{OS: "plan9"}
+	})
+	require.True(t, ok)
+
+	// Nobody can record what a row lacks.
+	d.durableMu.Lock()
+
+	unlock := sync.OnceFunc(d.durableMu.Unlock)
+	defer unlock()
+
+	stored := make(chan error, 1)
+
+	go func() { stored <- d.persistNode(held) }()
+
+	require.Eventually(t, func() bool {
+		return stackContains("(*State).rowBehind(", "[sync.Mutex.Lock")
+	}, 5*time.Second, time.Millisecond)
+	d.doubts.Delete(d.dev)
+	unlock()
+	require.NoError(t, <-stored)
+	assert.Equal(t, "plan9", d.stored(t, d.node.ID()).Hostinfo().OS())
+}
+
+// TestSessionEndsDuringADoubt: the time at which a session ended while the row
+// could not be written is stored after the doubt.
+func TestSessionEndsDuringADoubt(t *testing.T) {
+	d := newDoubtNode(t)
+	s, node := d.State, d.node
+	epoch := s.Connect(node.ID())
+
+	setRow(t, s, node.ID(), "last_seen", time.Unix(0, 0))
+	d.start(node.NodeKey())
+	require.NoError(t, s.Disconnect(node.ID(), epoch))
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	require.True(t, row.LastSeen.Equal(time.Unix(0, 0)), "refused")
+	require.NoError(t, s.tryLearn(d.dev))
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.False(t, held.Online())
+	require.Eventually(t, func() bool {
+		row, err := s.db.GetNodeByID(node.ID())
+
+		return err == nil && row.LastSeen.Equal(held.LastSeen().Get())
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// TestJoinStoresTheNameItGot: the name of a new node is taken while its row
+// commits, and the write of its second name fails. It is stored without anyone
+// asking.
+func TestJoinStoresTheNameItGot(t *testing.T) {
+	s, _, bob := loginState(t)
+
+	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+
+	_, made, err := s.CreateAuthKeyIf(
+		db.NewPreAuthKey{User: bob.TypedID()},
+		func(TagPolicy) error { return nil },
+	)
+	require.NoError(t, err)
+
+	var armed, failed atomic.Bool
+
+	s.nodeInserted = func() {
+		if armed.Load() || failed.Load() {
+			return
+		}
+
+		renamed := make(chan error)
+
+		// It does not run with the locks of the login.
+		go func() {
+			_, err := s.RenameNode(holder.ID(), "taken")
+
+			renamed <- err
+		}()
+
+		require.NoError(t, <-renamed)
+		armed.Store(true)
+	}
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("fail_name", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" &&
+				slices.Contains(tx.Statement.Selects, "GivenName") &&
+				armed.CompareAndSwap(true, false) {
+				failed.Store(true)
+
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	nodeKey := key.NewNode().Public()
+	_, err = s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  nodeKey,
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "taken"},
+		},
+		key.NewMachine().Public(),
+	)
+	require.Error(t, err)
+	require.True(t, failed.Load())
+
+	held, ok := s.GetNodeByNodeKey(nodeKey)
+	require.True(t, ok)
+	require.NotEqual(t, "taken", held.GivenName())
+	require.Eventually(t, func() bool {
+		row, err := s.db.GetNodeByID(held.ID())
+
+		return err == nil && row.GivenName == held.GivenName()
+	}, 5*time.Second, 5*time.Millisecond)
 }
