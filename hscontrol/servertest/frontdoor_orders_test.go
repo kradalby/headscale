@@ -1622,6 +1622,8 @@ type loginOp struct {
 	host   string
 	client *TestClient
 	fresh  bool
+	// left is the client of a node that client held before; see [loginOp.holds].
+	left *TestClient
 
 	user policymodel.User
 	// named is who had the name an administrator approves the login by when it
@@ -2464,7 +2466,12 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		)
 
 		if other != id && o.tc == l.client {
-			o.tc, o.loggedOut = l.fd.sibling(o.tc, persist.Persist{}), true
+			// Every order tried has the same one: a client costs timers.
+			if l.left == nil {
+				l.left = l.fd.sibling(o.tc, persist.Persist{})
+			}
+
+			o.tc, o.loggedOut = l.left, true
 		}
 	}
 
