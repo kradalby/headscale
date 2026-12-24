@@ -219,7 +219,7 @@ registration.
 
 - **Status:** 503
 - **Title:** The server is not healthy
-- **When:** A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and an approval of a node while the server does not know what the database holds of its device.
+- **When:** A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and a write of a node while the server does not know what the database holds of its device.
 - **`details`:**
     - `reasons`: one entry for each failed check, `{code, message, details}`; the codes are under [Reasons of unhealthy](#reasons)
 
@@ -339,7 +339,7 @@ The database does not answer.
 
 ### device_unsure { #device_unsure }
 
-The database may hold a login or an approval of the device that the server has not read yet, so nothing was decided. Try again.
+The database may hold an earlier write of the device that the server has not read yet, so nothing was changed. Try again.
 
 ### policy_check_busy { #policy_check_busy }
 
