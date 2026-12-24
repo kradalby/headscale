@@ -453,18 +453,21 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 			}
 
 			if changed {
-				last = node
-
 				// Use Updates() with Select() to only update IP fields, avoiding overwriting
 				// other fields like Expiry. We need Select() because Updates() alone skips
 				// zero values, but we DO want to update IPv4/IPv6 to nil when removing them.
-				err := tx.Model(node).Select("ipv4", "ipv6").Updates(node).Error
-				if err != nil {
+				result := tx.Model(node).Select("ipv4", "ipv6").Updates(node)
+				if result.Error != nil {
 					return fmt.Errorf(
 						"saving node(%d) after adding IPs: %w",
 						node.ID,
-						err,
+						result.Error,
 					)
+				}
+
+				// A node that was deleted meanwhile cannot tell what is stored.
+				if result.RowsAffected > 0 {
+					last = node
 				}
 			}
 		}
