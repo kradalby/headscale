@@ -3732,7 +3732,8 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 			// Omit the AuthKey association: only auth_key_id is persisted here, the
 			// credential row is owned by the credential CRUD and must not be
 			// upserted from this node's (possibly stale) in-memory copy (#2862).
-			err := tx.Omit("AuthKey").Save(&nodeToRegister).Error
+			// Nor the User: gorm would insert it, on every join.
+			err := tx.Omit("AuthKey", "User").Save(&nodeToRegister).Error
 			if err != nil {
 				return nil, fmt.Errorf("saving node: %w", err)
 			}
