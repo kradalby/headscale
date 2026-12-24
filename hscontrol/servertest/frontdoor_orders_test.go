@@ -1617,9 +1617,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 		rapid.Bool().Draw(fd.t, "at the provider"):
 		return l.throughProvider()
 	case how == 0 && !restarts && fd.loginUser(l.user):
-		if v := policymodel.NewView(fd.w); defined && v.UserOwnsTag(l.user.ID, t) &&
-			rapid.Bool().Draw(fd.t, "login asks for tags") {
-			l.tags = []int{t}
+		if l.tags = fd.tagsAsked(l.user); len(l.tags) > 0 {
 			name = "a login asking for tags"
 		}
 	case how == 2 && defined:
@@ -1628,6 +1626,8 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	default:
 		l.key = fd.mint(at, l.user, nil)
 		name = "a login with a key"
+
+		l.tags = fd.tagsAsked(l.user)
 	}
 
 	if l.key == nil && uniform(fd.t, 5, "a person rejects") == 0 {
@@ -1658,6 +1658,17 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	return l.op
 }
 
+// tagsAsked are the tags a login of u asks for: one that u may give, or none.
+func (fd *frontDoor) tagsAsked(u policymodel.User) []int {
+	t, defined := fd.definedTag()
+	if !defined || !policymodel.NewView(fd.w).UserOwnsTag(u.ID, t) ||
+		rapid.Bool().Draw(fd.t, "asks for no tags") {
+		return nil
+	}
+
+	return []int{t}
+}
+
 // keyTagsDraw are the tags of a key: t, sometimes with another.
 func (fd *frontDoor) keyTagsDraw(t int) []int {
 	if o, _ := fd.definedTag(); o != t && uniform(fd.t, 3, "a key of two tags") == 0 {
@@ -1667,7 +1678,7 @@ func (fd *frontDoor) keyTagsDraw(t int) []int {
 	return []int{t}
 }
 
-// mint makes an auth key of u, tagged or not, and what it makes of a node.
+// mint makes an auth key of u, or of the operator for no user, tagged or not, and what it makes of a node.
 func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	k := &fdNode{
 		reusable:     rapid.Bool().Draw(fd.t, "reusable"),
@@ -1676,7 +1687,7 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	}
 	k.Method, k.KeyUser, k.Tagged = util.RegisterMethodAuthKey, u.ID, len(tags) > 0
 
-	if k.Tagged && uniform(fd.t, 3, "a token's key") == 0 {
+	if k.Tagged && u.ID != 0 && uniform(fd.t, 3, "a token's key") == 0 {
 		k.KeyUser = 0
 		k.keyID, k.Key = fd.tokenKey(at, tags, k.reusable, k.keyEphemeral)
 		k.keyMinted = time.Now()
@@ -1691,7 +1702,7 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	}
 
 	// A tagged key without a user is the operator's.
-	if k.Tagged && uniform(fd.t, 3, "an operator's key") == 0 {
+	if u.ID == 0 || k.Tagged && uniform(fd.t, 3, "an operator's key") == 0 {
 		k.KeyUser = 0
 
 		delete(body, "user")
@@ -1989,12 +2000,12 @@ func (l *loginOp) answers(
 func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) string {
 	l.op.node = n.ID
 
-	if l.told != nil {
+	if l.told != nil && l.op.then == nil {
 		m.heardOf(n.ID)
 	}
 
 	return func(m *frontDoor) string {
-		if l.err == nil || !m.holds(n.ID, l.held) {
+		if l.unanswered() == nil || !m.holds(n.ID, l.held) {
 			return ""
 		}
 
@@ -3125,7 +3136,13 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	waits, focus := fd.raceWaits(at, focus)
 	ops = append(ops, waits...)
 
-	for range rapid.IntRange(max(1, 2-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
+	if len(ops) == 0 {
+		if o, n := fd.operatorComes(at); o != nil {
+			ops, focus = append(ops, o), n
+		}
+	}
+
+	for range rapid.IntRange(min(max(1, 2-len(ops)), orderLimit-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
 		n := fd.racerDraw(focus)
 
 		// A draw before may have taken time, and the collector the node.
@@ -3157,6 +3174,46 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	})
 
 	return ops, focus
+}
+
+// operatorComes has a client on another's tagged device log in with a key of the
+// operator, whose the device is not: one that a token's key made, one that a
+// person logged in since, one that the key of a user deleted since made, or any.
+func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
+	t, defined := fd.definedTag()
+	if !defined || len(fd.w.Topology.Users) == 0 ||
+		uniform(fd.t, 5, "the operator comes") > 0 {
+		return nil, policymodel.Node{}
+	}
+
+	kind := uniform(fd.t, 4, "to whose device")
+
+	n, ok := fd.pick("another's", func(n policymodel.Node, nd *fdNode) bool {
+		k := fd.authKeys[strconv.FormatUint(nd.life.AuthKey, 10)]
+
+		switch {
+		case !n.Tagged():
+			return false
+		case kind == 0:
+			return k != nil && k.token
+		case kind == 1:
+			return k != nil && len(k.tags) > 0 && nd.life.Login != 0
+		case kind == 2:
+			return k != nil && k.makerGone
+		}
+
+		return true
+	})
+	if !ok {
+		return nil, n
+	}
+
+	fd.run.tally.step("the operator comes to another's device")
+
+	o := fd.loginDraw(at, n, fd.mint(at, policymodel.User{}, []int{t}))
+	o.machine, o.node = n.Machine(), n.ID
+
+	return o, n
 }
 
 // raceWaits answers a check or login that waits, and opens others. It returns
