@@ -332,6 +332,12 @@ type frontDoor struct {
 	raceKeys []*fdNode
 	// raceUsers are the users its logins are of.
 	raceUsers []policymodel.User
+	// numbered are the IDs the server gave users the step at hand makes, by
+	// the ID the step drew.
+	numbered map[uint]uint
+	// usersFrom is the lowest ID a user made in a race may have, in the models
+	// of its orders; 0 outside one.
+	usersFrom uint
 	// renamed are the operations of a race that renamed a user, by user.
 	renamed map[uint]*op
 	// waits are what clients asked for in a step before and a person has not
@@ -693,6 +699,7 @@ func newFrontDoor(
 		spoke:     map[types.NodeID]bool{},
 		revisions: map[types.NodeID]fdRevision{},
 		userMade:  map[uint]time.Time{},
+		numbered:  map[uint]uint{},
 		profiles:  map[string]fdProfile{},
 		stacks:    make([]byte, 1<<20),
 	}
@@ -920,9 +927,10 @@ func (fd *frontDoor) world(at string, st policymodel.Step) {
 	// A join takes the ID registration hands out; later edits of the step
 	// name the node by the ID drawn.
 	ids := map[types.NodeID]types.NodeID{}
+	fd.numbered = map[uint]uint{}
 
 	for _, e := range st.Edits {
-		fd.edit(at, remap(e, ids), ids)
+		fd.edit(at, remap(e, ids, fd.numbered), ids)
 		fd.quiet(at)
 		fd.elect()
 		fd.requireStored(at + ": " + e.String())
@@ -939,11 +947,12 @@ func (fd *frontDoor) burst(at string, n int) {
 
 	for range n {
 		ids := map[types.NodeID]types.NodeID{}
+		fd.numbered = map[uint]uint{}
 
 		fd.model()
 
 		for _, e := range policymodel.Steps(fd.w).Draw(fd.t, "edits").Edits {
-			fd.edit(at, remap(e, ids), ids)
+			fd.edit(at, remap(e, ids, fd.numbered), ids)
 			fd.elect()
 			fd.run.tally.edits["(in a burst)"]++
 		}
@@ -986,8 +995,44 @@ func (fd *frontDoor) served(q netip.Prefix) bool {
 	return false
 }
 
-// remap renames the nodes e names by ids.
-func remap(e policymodel.Edit, ids map[types.NodeID]types.NodeID) policymodel.Edit {
+// remap renames the nodes e names by ids, and the users by users.
+func remap(
+	e policymodel.Edit,
+	ids map[types.NodeID]types.NodeID,
+	users map[uint]uint,
+) policymodel.Edit {
+	user := func(id *uint) {
+		if u, ok := users[*id]; ok {
+			*id = u
+		}
+	}
+
+	switch x := e.(type) {
+	case policymodel.Join:
+		user(&x.Node.User)
+
+		return x
+	case policymodel.Retag:
+		user(&x.User)
+		e = x
+	case policymodel.DeleteUser:
+		user(&x.ID)
+
+		return x
+	case policymodel.RenameUser:
+		user(&x.ID)
+
+		return x
+	case policymodel.SetEmail:
+		user(&x.ID)
+
+		return x
+	case policymodel.SetDisplayName:
+		user(&x.ID)
+
+		return x
+	}
+
 	return renode(e, func(x types.NodeID) types.NodeID {
 		if y, ok := ids[x]; ok {
 			return y
@@ -1405,8 +1450,12 @@ func (fd *frontDoor) addUser(u policymodel.User) {
 		got = uint(id)
 	}
 
-	if got != u.ID {
+	if !fd.newUserID(got) {
 		fd.t.Fatalf("user %s was created as u%d", u, got)
+	}
+
+	if got != u.ID {
+		fd.numbered[u.ID], u.ID = got, got
 	}
 
 	fd.made("AddUser", path)
@@ -2032,6 +2081,8 @@ func (fd *frontDoor) join(at string, n policymodel.Node) policymodel.Node {
 	}
 
 	fd.answered(at, n.ID, tc)
+
+	fd.newNodeIDs(at, nv.ID())
 
 	if nv.ID() != n.ID {
 		fd.run.tally.edits["Join: renumbered"]++
@@ -5599,11 +5650,18 @@ func (fd *frontDoor) identityOIDC() string {
 func (fd *frontDoor) identityCreate(at string) string {
 	nm, em := fd.drawName("api-name"), fd.drawEmail("api-email")
 	hold := fd.holders(nm, 0)
+
+	var out struct {
+		User struct {
+			ID uint `json:"id,string"`
+		} `json:"user"`
+	}
+
 	err := fd.api(
 		http.MethodPost,
 		"/api/v1/user",
 		map[string]any{"name": nm, "email": em},
-		nil,
+		&out,
 	)
 
 	// The v1 pre-check rejects a single match. With an ambiguous name,
@@ -5627,9 +5685,13 @@ func (fd *frontDoor) identityCreate(at string) string {
 		fd.t.Fatalf("%s: creating API user %q: %v", at, nm, err)
 	}
 
+	if !fd.newUserID(out.User.ID) {
+		fd.t.Fatalf("%s: API user %q was created as u%d", at, nm, out.User.ID)
+	}
+
 	fd.apply(
 		policymodel.AddUser{
-			User: policymodel.User{ID: fd.nextUserID(), Name: nm, Email: em},
+			User: policymodel.User{ID: out.User.ID, Name: nm, Email: em},
 		},
 	)
 
@@ -5743,6 +5805,39 @@ func (fd *frontDoor) identityRewrite(at string) string {
 	fd.derp = false
 
 	return ""
+}
+
+// newUserID reports whether a user made now may have id. SQLite gives the next
+// one. PostgreSQL uses one up for an insert that is rolled back too, so there it
+// is any above all given before; users made in one race are numbered in the order
+// they were sent to the database, not in that in which they were stored.
+func (fd *frontDoor) newUserID(id uint) bool {
+	if fd.srv.cfg.Database.Type != types.DatabasePostgres {
+		return id == fd.nextUserID()
+	}
+
+	if fd.usersFrom == 0 {
+		return id >= fd.nextUserID()
+	}
+
+	_, held := fd.w.Topology.User(id)
+
+	return id >= fd.usersFrom && !held
+}
+
+// newNodeIDs holds ids, of nodes made since the model was at, to never having
+// been given before: a login takes the node of the lowest ID for the oldest.
+func (fd *frontDoor) newNodeIDs(at string, ids ...types.NodeID) {
+	for _, id := range ids {
+		if id < fd.w.Topology.NextID {
+			fd.t.Fatalf(
+				"%s: a new node is n%d, and n%d was made before it",
+				at,
+				id,
+				fd.w.Topology.NextID-1,
+			)
+		}
+	}
 }
 
 // nextUserID is the ID the next user created takes: users' IDs are never
@@ -6152,6 +6247,7 @@ func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel
 		)
 	}
 
+	fd.newNodeIDs(at, nv.ID())
 	fd.answered(at, nv.ID(), tc)
 
 	reg := guess

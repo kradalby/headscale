@@ -281,6 +281,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	slices.Sort(before.new)
+	before.newNodeIDs(at+": "+shape, before.new...)
 
 	for _, o := range ops {
 		if o.lost && !fd.breaks {
@@ -682,6 +683,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		held:         maps.Clone(fd.held),
 		spoke:        map[types.NodeID]bool{},
 		new:          slices.Clone(fd.new),
+		usersFrom:    fd.nextUserID(),
 	}
 
 	for id, nd := range fd.nodes {
@@ -1505,7 +1507,7 @@ func (l *loginOp) signsIn(m *frontDoor) {
 	// One deleted before it signs in again is a person new to the server.
 	id := m.oidcUsers[l.sub]
 	if _, known := m.w.Topology.User(id); !known {
-		id = m.nextUserID()
+		id = l.madeAs(m)
 		m.editModel(policymodel.AddUser{User: policymodel.User{
 			ID: id, Name: l.user.Name, Provider: l.user.Provider,
 		}})
@@ -1523,6 +1525,23 @@ func (l *loginOp) signsIn(m *frontDoor) {
 
 	l.user, _ = m.w.Topology.User(id)
 	l.op.user = id
+}
+
+// madeAs is the ID of the user the callback made of a person new to m: the
+// server's, if m says it may be, so that any other shows as a difference.
+func (l *loginOp) madeAs(m *frontDoor) uint {
+	users, err := m.srv.State().ListAllUsers()
+	if err != nil {
+		m.t.Fatalf("the users: %v", err)
+	}
+
+	for _, u := range users {
+		if u.ProviderIdentifier.String == l.user.Provider && m.newUserID(u.ID) {
+			return u.ID
+		}
+	}
+
+	return m.nextUserID()
 }
 
 // ownKey is the auth key nd's node last registered with.

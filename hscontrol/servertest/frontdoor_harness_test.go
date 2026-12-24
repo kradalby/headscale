@@ -12,6 +12,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 )
@@ -139,4 +140,41 @@ func TestLedgerNeedsASession(t *testing.T) {
 
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
+}
+
+// TestNewUserIDs holds what the front door takes for the ID of a new user, on
+// each database, in turn and in a race.
+func TestNewUserIDs(t *testing.T) {
+	fd := &frontDoor{srv: &TestServer{cfg: &types.Config{}}}
+	for _, id := range []uint{1, 5} {
+		fd.w = fd.w.Apply(policymodel.AddUser{User: policymodel.User{ID: id}})
+	}
+
+	fd.w = fd.w.Apply(policymodel.DeleteUser{ID: 5})
+
+	race := fd.fork()
+	race.w = race.w.Apply(policymodel.AddUser{User: policymodel.User{ID: 8}})
+
+	for _, tt := range []struct {
+		db   types.DatabaseType
+		m    *frontDoor
+		want []uint
+	}{
+		{types.DatabaseSqlite, fd, []uint{6}},
+		{types.DatabasePostgres, fd, []uint{6, 7, 8, 9}},
+		{types.DatabaseSqlite, race, []uint{9}},
+		{types.DatabasePostgres, race, []uint{6, 7, 9}},
+	} {
+		fd.srv.cfg.Database.Type = tt.db
+
+		var got []uint
+
+		for id := range uint(10) {
+			if tt.m.newUserID(id) {
+				got = append(got, id)
+			}
+		}
+
+		assert.Equal(t, tt.want, got, "%s, in a race: %t", tt.db, tt.m == race)
+	}
 }
