@@ -189,7 +189,8 @@ func (f *Fields[H, W]) unless(
 
 // toZero drops what v holds; false when it holds nothing, or points at it.
 func toZero(v reflect.Value, _ time.Time) bool {
-	if v.IsZero() || v.Kind() == reflect.Pointer && v.Elem().IsZero() {
+	if v.IsZero() || v.Kind() == reflect.Pointer && v.Elem().IsZero() ||
+		(v.Kind() == reflect.Slice || v.Kind() == reflect.Map) && v.Len() == 0 {
 		return false
 	}
 
@@ -204,17 +205,24 @@ func perturb(v reflect.Value, _ time.Time) bool {
 	return true
 }
 
-// toNow sets a time v holds to now; false when it holds none.
+// toNow sets a time v holds to now; false when it holds none, or now already:
+// what ended at this moment says so.
 func toNow(v reflect.Value, now time.Time) bool {
 	if now.IsZero() {
 		return false
 	}
 
-	switch v.Interface().(type) {
+	is := func(t time.Time) bool { return t.Sub(now).Abs() < time.Millisecond }
+
+	switch x := v.Interface().(type) {
 	case time.Time:
+		if is(x) {
+			return false
+		}
+
 		v.Set(reflect.ValueOf(now))
 	case *time.Time:
-		if v.IsNil() {
+		if x == nil || is(*x) {
 			return false
 		}
 

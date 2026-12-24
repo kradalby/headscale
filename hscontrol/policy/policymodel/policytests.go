@@ -1256,6 +1256,56 @@ func EntriesNamed(
 	return ""
 }
 
+// NamedAt counts the problems that say what, and says when one is not where
+// doc names name, or two are at one place.
+func NamedAt(problems []PolicyProblem, doc []byte, what, name string) (int, string) {
+	lines := bytes.Split(doc, []byte("\n"))
+	seen := map[Place]bool{}
+
+	for _, p := range problems {
+		if !strings.HasPrefix(p.Message, what) {
+			continue
+		}
+
+		at := Place{Line: p.Line, Column: p.Column}
+		if seen[at] || p.Line == 0 ||
+			!bytes.HasPrefix(lines[p.Line-1][p.Column-1:], []byte(`"`+name)) {
+			return 0, fmt.Sprintf("%q is placed at %+v", p.Message, at)
+		}
+
+		seen[at] = true
+	}
+
+	return len(seen), ""
+}
+
+// SharedNamesDiffer holds problems to name each of tokens, names several users
+// have, once, and nothing else.
+func SharedNamesDiffer(problems []PolicyProblem, doc []byte, tokens []string) string {
+	for _, tok := range tokens {
+		n, msg := NamedAt(
+			problems,
+			doc,
+			fmt.Sprintf("%q matches more than one user", tok),
+			tok,
+		)
+		if msg != "" || n != 1 {
+			return cmp.Or(msg, fmt.Sprintf("%s is named %d times: %+v", tok, n, problems))
+		}
+	}
+
+	if len(problems) != len(tokens) {
+		return fmt.Sprintf(
+			"%d problems for the shared names %v: %+v",
+			len(problems),
+			tokens,
+			problems,
+		)
+	}
+
+	return ""
+}
+
 // AssertionsDiffer holds what a run of tests reported, problems and failed, to
 // want.
 func AssertionsDiffer(

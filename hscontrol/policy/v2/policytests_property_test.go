@@ -5,7 +5,6 @@
 package v2
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -345,50 +344,14 @@ func refusedEarly(doc []byte, err error, entries int) string {
 	return ""
 }
 
-// namedAt counts the problems of e that say what, and says when one is not
-// where doc names name, or two are at one place.
+// namedAt is [policymodel.NamedAt] of e's problems.
 func namedAt(e Explanation, doc []byte, what, name string) (int, string) {
-	lines := bytes.Split(doc, []byte("\n"))
-	seen := map[policymodel.Place]bool{}
-
-	for _, p := range e.Errors {
-		if !strings.HasPrefix(p.Message, what) {
-			continue
-		}
-
-		at := policymodel.Place{Line: p.Line, Column: p.Column}
-		if seen[at] || p.Line == 0 ||
-			!bytes.HasPrefix(lines[p.Line-1][p.Column-1:], []byte(`"`+name)) {
-			return 0, fmt.Sprintf("%q is placed at %+v", p.Message, at)
-		}
-
-		seen[at] = true
-	}
-
-	return len(seen), ""
+	return policymodel.NamedAt(problemsOf(e), doc, what, name)
 }
 
 // sharedNamesDiffer holds err to name each of tokens once, and nothing else.
 func sharedNamesDiffer(doc []byte, err error, tokens []string) string {
-	e := Explain(doc, err)
-
-	for _, tok := range tokens {
-		n, msg := namedAt(e, doc, fmt.Sprintf("%q matches more than one user", tok), tok)
-		if msg != "" || n != 1 {
-			return cmp.Or(msg, fmt.Sprintf("%s is named %d times: %+v", tok, n, e.Errors))
-		}
-	}
-
-	if len(e.Errors) != len(tokens) {
-		return fmt.Sprintf(
-			"%d problems for the shared names %v: %+v",
-			len(e.Errors),
-			tokens,
-			e.Errors,
-		)
-	}
-
-	return ""
+	return policymodel.SharedNamesDiffer(problemsOf(Explain(doc, err)), doc, tokens)
 }
 
 // entriesNamed holds e's problems to be of exactly entries, each at its place.

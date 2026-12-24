@@ -2,6 +2,8 @@ package policymodel
 
 import (
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,12 +33,17 @@ func ClockCase(t *testing.T, f func()) {
 		failed bool
 	)
 
-	synctest.Test(t, func(*testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		ClockTo(ClockStart)
 
 		defer func() {
 			if raised = recover(); raised != nil {
 				failed = true
+			}
+
+			// Raised again below, a crash would name this file alone.
+			if _, crash := raised.(runtime.Error); crash {
+				t.Logf("%v\n%s", raised, debug.Stack())
 			}
 		}()
 
