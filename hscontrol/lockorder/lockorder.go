@@ -3,17 +3,19 @@
 // runs under the graph lock or a leaf lock. A lock taken out of order is a deadlock some
 // schedule reaches; the witness reports it on the first sequence that takes
 // the two, without needing that schedule. Outside test binaries it does
-// nothing.
+// nothing, nor in a benchmark: it would cost more than the locks it watches.
 package lockorder
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -63,6 +65,51 @@ var names = [...]string{
 
 var on = testing.Testing()
 
+// benchmarking is set by the first lock a benchmark takes, and never cleared:
+// a test binary runs its benchmarks after all its tests, so what was held at
+// the switch is not looked at again.
+var benchmarking atomic.Bool
+
+// watching reports whether the witness is on for the caller.
+func watching() bool {
+	if !on || benchmarking.Load() {
+		return false
+	}
+
+	// Without benchmarks to run, no stack is worth a look.
+	f := flag.Lookup("test.bench")
+	if f == nil || f.Value.String() == "" || !inBenchmark() {
+		return true
+	}
+
+	benchmarking.Store(true)
+
+	return false
+}
+
+// inBenchmark reports whether a benchmark runs on the calling goroutine. A
+// test that calls [testing.Benchmark] looks the same.
+func inBenchmark() bool {
+	pc := make([]uintptr, 32)
+	for skip := 0; ; skip += len(pc) {
+		n := runtime.Callers(skip, pc)
+		if n == 0 {
+			return false
+		}
+
+		frames := runtime.CallersFrames(pc[:n])
+
+		for more := true; more; {
+			var f runtime.Frame
+
+			f, more = frames.Next()
+			if f.Function == "testing.(*B).runN" {
+				return true
+			}
+		}
+	}
+}
+
 var w struct {
 	mu   sync.Mutex
 	held map[uint64][]int
@@ -84,7 +131,7 @@ func Acquire[R Rank]() {
 // acquire records rank r held by the calling goroutine, checked against
 // what it holds unless it was taken without waiting.
 func acquire(r int, check bool) {
-	if !on {
+	if !watching() {
 		return
 	}
 
@@ -110,7 +157,7 @@ func acquire(r int, check bool) {
 
 // Release records that the calling goroutine let go of a lock of rank R.
 func Release[R Rank]() {
-	if !on {
+	if !watching() {
 		return
 	}
 
@@ -141,7 +188,7 @@ func Release[R Rank]() {
 // the graph lock or a leaf lock that is a violation: every node write, or
 // every holder of the leaf, waits on it.
 func IO(what string) {
-	if !on {
+	if !watching() {
 		return
 	}
 

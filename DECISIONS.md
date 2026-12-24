@@ -224,7 +224,7 @@ node's claim is released before name repair, which can wait on the row lock
 Test binaries hold every named lock to this order, and every database
 statement to running outside the graph lock and every leaf lock: those guard
 memory only, and a statement under one stalls each holder
-(`hscontrol/lockorder`).
+(`hscontrol/lockorder`). Benchmarks are not held to it.
 
 ### Deliver reported endpoint changes
 

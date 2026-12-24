@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	_ "unsafe" // for go:linkname
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/db"
@@ -30,13 +29,6 @@ import (
 	"tailscale.com/types/key"
 	"zombiezen.com/go/postgrestest"
 )
-
-// lockWitness is the switch of the lock-order witness. It runs in every test
-// binary, behind one mutex of its own that each named lock takes twice, and
-// would be the hottest lock a benchmark of the others sees.
-//
-//go:linkname lockWitness github.com/juanfont/headscale/hscontrol/lockorder.on
-var lockWitness bool
 
 const writersPolicy = `{
 	"tagOwners": {"tag:a": [], "tag:b": []},
@@ -482,11 +474,6 @@ func refused(err error) bool {
 // besides, and conn-busy how much of the connections' time was used.
 // HEADSCALE_SCALE_NODES sets the tailnet's size. TMPDIR must be on a disk.
 func BenchmarkConcurrentWriters(b *testing.B) {
-	witness := lockWitness
-	lockWitness = false
-
-	b.Cleanup(func() { lockWitness = witness })
-
 	for _, database := range []string{"sqlite", "postgres"} {
 		for _, nodes := range benchSizes(b, 1000) {
 			for _, clients := range []string{"none", "all"} {
@@ -700,11 +687,6 @@ const fewPolicy = `{
 // with the tailnet under reach=few, or with its users, does not follow from
 // the change.
 func BenchmarkMembershipWrites(b *testing.B) {
-	witness := lockWitness
-	lockWitness = false
-
-	b.Cleanup(func() { lockWitness = witness })
-
 	policies := map[string]string{"all": writersPolicy, "few": fewPolicy}
 
 	for _, reach := range []string{"all", "few"} {

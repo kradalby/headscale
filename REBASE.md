@@ -82,7 +82,9 @@ A pass on an earlier commit is not evidence.
 - **Performance**: `-benchtime=1x` smoke of every benchmark on both sides.
   Paired `benchstat`, `-count=6`, for the `AGENTS.md` set and
   `BenchmarkMembershipWrites` (`hscontrol/mapper`); compare only identical
-  bodies; allocs first, time second. Explain any regression over 5%.
+  bodies; allocs first, time second. Explain any regression over 5%. The
+  lock-order checker is off in benchmarks; times taken before it was include
+  it, which can hide or fake a change, so measure both sides again.
 - **Deps**: `go mod tidy -diff` prints nothing. After a `flakehashes.json`
   conflict, blank its `goModSum` before `vendorhash update`: a carried-over
   fingerprint skips the recompute and leaves a stale `sri`. `nix build` passes.

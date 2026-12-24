@@ -1,6 +1,9 @@
 package lockorder
 
 import (
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -85,5 +88,46 @@ func TestWitness(t *testing.T) {
 				t.Fatalf("violation %t, want %t: %s", got, tt.bad, last)
 			}
 		})
+	}
+}
+
+// BenchmarkUnwatched does I/O under the graph lock, which nothing may notice.
+func BenchmarkUnwatched(b *testing.B) {
+	var graph Mutex[Graph]
+
+	before, _ := Violations()
+
+	for b.Loop() {
+		graph.Lock()
+		IO("a write")
+		graph.Unlock()
+	}
+
+	after, last := Violations()
+	if after != before {
+		b.Fatalf("the witness watched a benchmark: %s", last)
+	}
+}
+
+// TestWitnessEndsWithTheTests runs tests and a benchmark in one binary: the
+// witness holds the tests to the order, and not the benchmark.
+func TestWitnessEndsWithTheTests(t *testing.T) {
+	//nolint:gosec // this binary
+	out, err := exec.CommandContext(
+		t.Context(),
+		os.Args[0],
+		"-test.run=^TestWitness$",
+		"-test.bench=^BenchmarkUnwatched$",
+		"-test.benchtime=1x",
+		"-test.v",
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s\n%s", err, out)
+	}
+
+	for _, ran := range []string{"--- PASS: TestWitness ", "BenchmarkUnwatched"} {
+		if !strings.Contains(string(out), ran) {
+			t.Fatalf("no %q in:\n%s", ran, out)
+		}
 	}
 }
