@@ -3,12 +3,15 @@ package state
 import (
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/cenkalti/backoff/v5"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"tailscale.com/types/key"
+	"tailscale.com/util/dnsname"
 )
 
 // lockRow takes the lock of node id's row, and first gives memory what the row
@@ -35,13 +38,21 @@ func (s *State) lockRow(id types.NodeID) (func(), error) {
 	return unlock, nil
 }
 
+// lostLogin is a login that replaced prior by candidate, and whose row may hold
+// it. Nil in its place stands for a decision on the device alone.
+type lostLogin struct {
+	prior, candidate *types.Node
+}
+
 // deviceWriteEnded marks the rows of machine, and of node id if it is not 0, as
 // unsure when err, the end of a login or a decision on the device, says that it
-// may be stored. Every profile is marked: one can be deleted while the others
+// may be stored. login is what was to be stored in the row of id, nil for only
+// a decision. Every profile is marked: one can be deleted while the others
 // still lack the decision. The caller holds the registration lock of machine.
 func (s *State) deviceWriteEnded(
 	machine key.MachinePublic,
 	id types.NodeID,
+	login *lostLogin,
 	err error,
 ) {
 	if !errors.Is(err, hsdb.ErrCommitUnknown) {
@@ -49,18 +60,82 @@ func (s *State) deviceWriteEnded(
 	}
 
 	if id != 0 {
-		s.unsureRows.Store(id, struct{}{})
+		s.unsureRows.LoadOrStore(id, login)
 	}
 
 	for _, profile := range s.Snapshot().profiles(machine) {
-		s.unsureRows.Store(profile, struct{}{})
+		s.unsureRows.LoadOrStore(profile, nil)
 	}
+
+	// The login may have created its user (OIDC), which the policy must see.
+	s.policyUsersStale.Store(true)
+	s.learnLater(machine)
 }
 
-// settleDevice gives memory what the unsure rows of machine hold, for a login
-// that inherits from them. The caller holds the registration lock of machine,
-// and no lock of a row or a node key.
+// joinEnded is [State.deviceWriteEnded] for the insert of node.
+func (s *State) joinEnded(node *types.Node, err error) {
+	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.lostJoins.Store(node.MachineKey, node)
+	}
+
+	s.deviceWriteEnded(node.MachineKey, 0, nil, err)
+}
+
+// learnLater reads what the database holds of machine as soon as it answers, so
+// that a device whose client does not come back is known too.
+func (s *State) learnLater(machine key.MachinePublic) {
+	if _, running := s.learning.LoadOrStore(machine, struct{}{}); running {
+		return
+	}
+
+	go func() {
+		wait := backoff.NewExponentialBackOff()
+		wait.MaxInterval = maxLearnInterval
+
+		// Fails only when the State closes.
+		_, _ = backoff.Retry(
+			s.closing,
+			func() (struct{}, error) { return struct{}{}, s.learn(machine) },
+			backoff.WithBackOff(wait),
+			backoff.WithMaxElapsedTime(0),
+		)
+	}()
+}
+
+// maxLearnInterval bounds how long after the database is back
+// [State.learnLater] asks it.
+const maxLearnInterval = 10 * time.Second
+
+func (s *State) learn(machine key.MachinePublic) error {
+	defer s.lockRegistration(machine)()
+
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+
+	s.ownersMu.RLock()
+	defer s.ownersMu.RUnlock()
+
+	err := s.settleDevice(machine)
+	if err != nil {
+		return err
+	}
+
+	// Only a holder of the registration lock makes a row of the device unsure.
+	s.learning.Delete(machine)
+
+	return nil
+}
+
+// settleDevice gives memory what the database holds of machine where that is
+// unsure, for a login that chooses among its nodes and inherits from them. The
+// caller holds the registration lock of machine and ownersMu, and no lock of a
+// row or a node key.
 func (s *State) settleDevice(machine key.MachinePublic) error {
+	err := s.settleJoin(machine)
+	if err != nil {
+		return err
+	}
+
 	for _, profile := range s.Snapshot().profiles(machine) {
 		err := s.settleIfUnsure(profile)
 		if err != nil {
@@ -69,6 +144,151 @@ func (s *State) settleDevice(machine key.MachinePublic) error {
 	}
 
 	return nil
+}
+
+// settleJoin gives memory the node of machine whose insert ended unknown, or
+// frees its addresses if it was not stored.
+func (s *State) settleJoin(machine key.MachinePublic) error {
+	lost, ok := s.lostJoins.Load(machine)
+	if !ok {
+		return nil
+	}
+
+	var row *types.Node
+
+	err := s.db.Write(func(tx *gorm.DB) error {
+		// Reading does not see an insert whose COMMIT is still on its way; one
+		// of the same ID waits for it.
+		free := tx.Exec(
+			"INSERT INTO nodes (id) VALUES (?) ON CONFLICT DO NOTHING",
+			lost.ID,
+		)
+		if free.Error != nil {
+			return free.Error
+		}
+
+		if free.RowsAffected > 0 {
+			return tx.Exec("DELETE FROM nodes WHERE id = ?", lost.ID).Error
+		}
+
+		rows, err := lockDevice(tx, machine)
+		if err != nil {
+			return err
+		}
+
+		updates := make(map[types.NodeID]UpdateNodeFunc, len(rows))
+
+		for _, r := range rows {
+			if r.ID == lost.ID {
+				row = r
+			} else {
+				updates[r.ID] = func(n *types.Node) { n.Approved = r.Approved }
+			}
+		}
+
+		if row == nil {
+			return gorm.ErrRecordNotFound
+		}
+
+		node := *row
+		node.IsOnline = new(false)
+		s.world.PutNewNode(
+			node,
+			updates,
+			// The row has the decision on the device.
+			s.decideAgain(dnsname.SanitizeHostname(row.Hostname), nil, true),
+		)
+
+		return nil
+	})
+	// Once memory has the node, only the end of the reads can fail.
+	if err != nil && row == nil {
+		return fmt.Errorf(
+			"%w: a new node may be stored, and its row cannot be read: %w",
+			hsdb.ErrCommitUnknown,
+			err,
+		)
+	}
+
+	s.lostJoins.Delete(machine)
+
+	if row == nil {
+		s.ipAlloc.FreeIPs(lost.IPs())
+
+		return nil
+	}
+
+	unlock, err := s.lockRow(row.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	node, ok := s.GetNodeByID(row.ID)
+	if !ok {
+		return nil
+	}
+
+	_, err = s.storeSettled(node, row)
+	if errors.Is(err, ErrNodeNotInNodeStore) {
+		// Deleted since.
+		return nil
+	}
+
+	return err
+}
+
+// lockDevice returns the nodes of machine as stored. Their rows stay locked
+// until the end of tx.
+func lockDevice(tx *gorm.DB, machine key.MachinePublic) ([]*types.Node, error) {
+	var ids []types.NodeID
+
+	err := tx.Model(&types.Node{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("machine_key = ?", machine.String()).
+		Order("id").
+		Pluck("id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+
+	nodes := make([]*types.Node, 0, len(ids))
+
+	for _, id := range ids {
+		node, err := hsdb.GetNodeByID(tx, id)
+		if err != nil {
+			return nil, err
+		}
+
+		nodes = append(nodes, node)
+	}
+
+	return nodes, nil
+}
+
+// nodeKeyTaken reports whether a node of another machine has nodeKey, or may
+// have it by a login whose outcome is unknown.
+func (s *State) nodeKeyTaken(nodeKey key.NodePublic, machine key.MachinePublic) bool {
+	if n, ok := s.Snapshot().GetNodeByNodeKey(nodeKey); ok && n.MachineKey() != machine {
+		return true
+	}
+
+	taken := func(n *types.Node) bool {
+		return n.NodeKey == nodeKey && n.MachineKey != machine
+	}
+
+	for _, node := range s.lostJoins.All() {
+		if taken(node) {
+			return true
+		}
+	}
+
+	for _, login := range s.unsureRows.All() {
+		if login != nil && taken(login.candidate) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // settleIfUnsure gives memory what the row of node id holds if that is unsure:
@@ -100,7 +320,8 @@ func (s *State) rowUnsure(id types.NodeID) bool {
 // settleRow gives memory the login that the row of node id holds, if it has one,
 // and the approval that it gave the device. The rows stay locked in the database
 // until memory has them: this waits for a login that is still being stored, and
-// keeps a later decision on the device after it.
+// keeps a later decision on the device after it. The caller holds the row lock
+// of id.
 func (s *State) settleRow(id types.NodeID) error {
 	node, ok := s.GetNodeByID(id)
 	if !ok {
@@ -109,30 +330,34 @@ func (s *State) settleRow(id types.NodeID) error {
 		return nil
 	}
 
-	return s.db.Write(func(tx *gorm.DB) error {
-		var profiles []types.NodeID
+	login, _ := s.unsureRows.Load(id)
 
-		err := tx.Model(&types.Node{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("machine_key = ?", node.MachineKey().String()).
-			Order("id").
-			Pluck("id", &profiles).Error
+	var stored *types.Node
+
+	err := s.db.Write(func(tx *gorm.DB) error {
+		rows, err := lockDevice(tx, node.MachineKey())
 		if err != nil {
 			return err
 		}
 
-		updates := make(map[types.NodeID]UpdateNodeFunc, len(profiles))
+		updates := make(map[types.NodeID]UpdateNodeFunc, len(rows))
 
-		for _, profile := range profiles {
-			row, err := hsdb.GetNodeByID(tx, profile)
-			if err != nil {
-				return err
+		for _, row := range rows {
+			updates[row.ID] = func(n *types.Node) { n.Approved = row.Approved }
+
+			if row.ID != id || !login.storedIn(row) {
+				continue
 			}
 
-			updates[profile] = func(n *types.Node) {
-				n.Approved = row.Approved
-				if profile == id && n.NodeKey != row.NodeKey {
-					adoptLogin(n, row)
-				}
+			stored = login.asStored(row)
+			adopt := s.registered(login.prior, stored)
+			updates[id] = func(n *types.Node) {
+				adopt(n)
+
+				// Not merged: the key or the user of either login can be
+				// deleted since, which the row knows.
+				n.AuthKeyID, n.AuthKey = row.AuthKeyID, row.AuthKey
+				n.CreatedByUserID = row.CreatedByUserID
 			}
 		}
 
@@ -141,18 +366,40 @@ func (s *State) settleRow(id types.NodeID) error {
 
 		return nil
 	})
+	// Once memory has the login, only the end of the reads can fail.
+	if stored == nil {
+		return err
+	}
+
+	node, ok = s.GetNodeByID(id)
+	if !ok {
+		return nil
+	}
+
+	_, err = s.storeSettled(node, stored)
+	if errors.Is(err, ErrNodeNotInNodeStore) {
+		// Deleted: what waits for this row finds that itself.
+		return nil
+	}
+
+	return err
 }
 
-// adoptLogin gives n what a login writes, as row holds it. The client's reports
-// stay as memory has them.
-func adoptLogin(n, row *types.Node) {
-	n.NodeKey = row.NodeKey
-	n.RegisterMethod = row.RegisterMethod
-	n.Tags, n.UserID, n.User = row.Tags, row.UserID, row.User
-	n.AuthKeyID, n.AuthKey = row.AuthKeyID, row.AuthKey
-	n.CreatedByUserID = row.CreatedByUserID
-	n.Expiry, n.KeyExpiryDisabled = row.Expiry, row.KeyExpiryDisabled
-	n.Hostname, n.GivenName = row.Hostname, row.GivenName
-	n.ApprovedRoutes, n.AutoApprovedRoutes = row.ApprovedRoutes, row.AutoApprovedRoutes
-	n.IsOnline = new(n.ShouldBeOnline())
+// storedIn reports whether row holds l. The node key of a login is new. A client
+// that restarts keeps its own: then nothing is lost unless what it reported is.
+func (l *lostLogin) storedIn(row *types.Node) bool {
+	return l != nil && row.NodeKey == l.candidate.NodeKey &&
+		(l.candidate.NodeKey != l.prior.NodeKey ||
+			row.Hostinfo.Equal(l.candidate.Hostinfo))
+}
+
+// asStored is l as row holds it: a user or a key can be deleted since. What
+// reports change without a write is as the login found it, not as row has it.
+func (l *lostLogin) asStored(row *types.Node) *types.Node {
+	node := *row
+	node.DiscoKey = l.candidate.DiscoKey
+	node.Endpoints = l.candidate.Endpoints
+	node.LastSeen = l.candidate.LastSeen
+
+	return &node
 }

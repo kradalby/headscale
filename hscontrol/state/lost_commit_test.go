@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -541,6 +543,9 @@ func TestNoJoinOnAnUnreadDecision(t *testing.T) {
 	s, p, cfg := lostCommitState(t, nil)
 	s = withoutCommitStatus(t, s, cfg)
 	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+	theirs := bob.key(true)
+
 	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
 
 	node, err := l.join(key.NewMachine().Public(), l.key(true))
@@ -551,13 +556,7 @@ func TestNoJoinOnAnUnreadDecision(t *testing.T) {
 	_, err = s.SetNodeApproval(node.ID(), "", false)
 	require.True(t, errorIsUnknown(err), "%v", err)
 
-	_, err = s.createAndSaveNewNode(newNodeParams{
-		User:           *l.user,
-		MachineKey:     node.MachineKey(),
-		NodeKey:        key.NewNode().Public(),
-		Hostname:       "device",
-		RegisterMethod: "oidc",
-	})
+	_, err = bob.join(node.MachineKey(), theirs)
 	require.True(t, errorIsUnknown(err), "%v", err)
 }
 
@@ -652,6 +651,307 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			assert.Empty(t, held.Hostinfo().OS())
 			assert.Empty(t, row.Hostinfo.OS)
 		})
+	}
+}
+
+// TestUnknownJoinIsFound: a new node whose insert the server missed is that
+// device's node at its next login, and by itself once the database answers. It
+// has its name and its addresses alone, also after a restart.
+func TestUnknownJoinIsFound(t *testing.T) {
+	t.Parallel()
+
+	for _, by := range []string{"itself", "login", "login of another user"} {
+		for name, fault := range map[string]commitFault{
+			"stored":      {down: true},
+			"not-stored":  {drop: true, down: true},
+			"cannot-tell": {},
+			// The COMMIT comes to the server after the client asks again.
+			"on-its-way": {late: 300 * time.Millisecond},
+		} {
+			t.Run(by+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				s, p, cfg := lostCommitState(t, nil)
+				if !fault.down {
+					s = withoutCommitStatus(t, s, cfg)
+				}
+
+				alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+				bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+
+				require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+				authKey, theirs := alice.key(true), bob.key(true)
+				machine := key.NewMachine().Public()
+
+				p.fault(fault)
+
+				_, err := alice.join(machine, authKey)
+
+				require.True(t, p.happened())
+				require.True(t, errorIsUnknown(err), "%v", err)
+				p.reach(true)
+
+				// Another device takes the name, and what address is free.
+				_, err = bob.join(key.NewMachine().Public(), theirs)
+				require.NoError(t, err)
+
+				want := 2
+
+				switch by {
+				case "itself":
+					if name == "not-stored" {
+						want = 1
+					}
+
+					require.Eventually(t, func() bool {
+						_, running := s.learning.Load(machine)
+
+						return !running
+					}, 10*time.Second, 10*time.Millisecond)
+				case "login":
+					_, err = alice.join(machine, authKey)
+					require.NoError(t, err)
+				default:
+					if name != "not-stored" {
+						want = 3
+					}
+
+					_, err = bob.join(machine, theirs)
+					require.NoError(t, err)
+				}
+
+				rows, err := s.db.ListNodes()
+				require.NoError(t, err)
+				require.Len(t, rows, want)
+
+				unique := map[string]bool{}
+
+				for _, row := range rows {
+					held, ok := s.GetNodeByID(row.ID)
+					require.True(t, ok, "node %d", row.ID)
+					assert.Equal(t, lostCommitNode(row.View()), lostCommitNode(held))
+					assert.Equal(t, row.GivenName, held.GivenName())
+
+					unique[row.GivenName] = true
+					unique[row.IPv4.String()] = true
+				}
+
+				assert.Len(t, unique, 2*want, "names and addresses")
+
+				taken, err := s.ipAlloc.IsUsedForTest(netip.MustParseAddr("100.64.0.1"))
+				require.NoError(t, err)
+				assert.Equal(t, name != "not-stored", taken)
+			})
+		}
+	}
+}
+
+// TestUnknownJoinEndsWithItsUser: the addresses of a node that memory never had
+// are freed once when its user is deleted.
+func TestUnknownJoinEndsWithItsUser(t *testing.T) {
+	t.Parallel()
+
+	// Two addresses, so that a freed one is given out next.
+	s, p, _ := lostCommitState(t, func(cfg *types.Config) {
+		cfg.Prefixes.V4 = new(netip.MustParsePrefix("100.64.0.0/30"))
+	})
+	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine := key.NewMachine().Public()
+	mine, theirs := l.key(true), bob.key(true)
+
+	// So that only this test settles it.
+	s.learning.Store(machine, struct{}{})
+	p.fault(commitFault{down: true})
+
+	_, err := l.join(machine, mine)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	p.reach(true)
+
+	second, err := bob.join(key.NewMachine().Public(), theirs)
+	require.NoError(t, err)
+
+	_, err = s.DeleteUserIf(types.UserID(l.user.ID), true, false, "")
+	require.NoError(t, err)
+
+	first, err := bob.join(key.NewMachine().Public(), theirs)
+	require.NoError(t, err)
+	require.NotEqual(t, second.IPs()[0], first.IPs()[0])
+
+	_, err = bob.join(machine, theirs)
+	require.ErrorIs(t, err, db.ErrCouldNotAllocateIP)
+}
+
+// TestUnknownJoinKeepsItsNodeKey: no other device takes the node key of a new
+// node that may be stored.
+func TestUnknownJoinKeepsItsNodeKey(t *testing.T) {
+	t.Parallel()
+
+	s, p, _ := lostCommitState(t, nil)
+	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine := key.NewMachine().Public()
+	authKey := l.key(true)
+
+	s.learning.Store(machine, struct{}{})
+	p.fault(commitFault{down: true})
+
+	_, err := l.join(machine, authKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	p.reach(true)
+
+	lost, ok := s.lostJoins.Load(machine)
+	require.True(t, ok)
+
+	_, err = s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey: lost.NodeKey,
+			Auth:    &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+		},
+		key.NewMachine().Public(),
+	)
+	require.ErrorIs(t, err, ErrNodeKeyInUse)
+}
+
+// TestUnknownLoginIsTakenOverWhole: memory gets of a stored login whose answer
+// was lost what it gets of one that was answered, and the next write of the row
+// takes none of it back.
+func TestUnknownLoginIsTakenOverWhole(t *testing.T) {
+	t.Parallel()
+
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			t.Parallel()
+
+			s, p, _ := lostCommitState(t, nil)
+			l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			machine := key.NewMachine().Public()
+			authKey := l.key(true)
+			before, err := l.join(machine, authKey)
+			require.NoError(t, err)
+
+			nodeKey := key.NewNode().Public()
+			if restart {
+				nodeKey = before.NodeKey()
+			}
+
+			p.fault(commitFault{down: true})
+
+			_, err = s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					NodeKey: nodeKey,
+					Auth:    &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+					Hostinfo: &tailcfg.Hostinfo{
+						Hostname: "renamed",
+						OS:       "linux",
+					},
+				},
+				machine,
+			)
+			require.True(t, errorIsUnknown(err), "%v", err)
+			p.reach(true)
+
+			_, err = s.SetNodeKeyExpiryDisabled(before.ID(), true)
+			require.NoError(t, err)
+
+			row, err := s.db.GetNodeByID(before.ID())
+			require.NoError(t, err)
+
+			held, ok := s.GetNodeByID(before.ID())
+			require.True(t, ok)
+
+			for name, n := range map[string]types.NodeView{"row": row.View(), "memory": held} {
+				assert.Equal(t, nodeKey, n.NodeKey(), name)
+				assert.Equal(t, "linux", n.Hostinfo().OS(), name)
+				assert.Equal(t, "renamed", n.Hostname(), name)
+				assert.Equal(t, "renamed", n.GivenName(), name)
+			}
+		})
+	}
+}
+
+// TestEveryStoredFieldOfALoginIsTakenOver fails for a stored node field that a
+// login could change and memory would not get, whether the login was answered or
+// is read from the row later.
+func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
+	t.Parallel()
+
+	unchanged := map[string]string{
+		"ID":                 "names the node",
+		"MachineKey":         "names the device",
+		"IPv4":               "the node keeps it",
+		"IPv6":               "the node keeps it",
+		"LastControlAddress": "a map request's",
+		"CreatedAt":          "the first login's",
+		"UpdatedAt":          "the database's own",
+		"DeletedAt":          "unused",
+	}
+
+	s, err := NewState(
+		t.Context(),
+		persistTestConfig(filepath.Join(t.TempDir(), "db.sqlite")),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	at := func(d time.Duration) *time.Time { return new(time.Unix(0, 0).Add(d)) }
+	prior := &types.Node{
+		ID:       1,
+		NodeKey:  key.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "old"},
+		Hostname: "old", GivenName: "old",
+		Tags:     types.Strings{"tag:old"},
+		LastSeen: at(1), Expiry: at(1),
+	}
+	routes := types.Prefixes{netip.MustParsePrefix("10.0.0.0/24")}
+	candidate := &types.Node{
+		ID:              1,
+		NodeKey:         key.NewNode().Public(),
+		DiscoKey:        key.NewDisco().Public(),
+		Endpoints:       types.AddrPorts{netip.MustParseAddrPort("192.0.2.1:1")},
+		Hostinfo:        &tailcfg.Hostinfo{Hostname: "new"},
+		Hostname:        "new",
+		GivenName:       "new",
+		UserID:          new(uint(1)),
+		User:            &types.User{Name: "alice"},
+		RegisterMethod:  "oidc",
+		CreatedByUserID: new(uint(1)),
+		AuthKeyID:       new(uint64(1)),
+		AuthKey:         &types.Credential{ID: 1},
+		Ephemeral:       true,
+		Approved:        true,
+		Expiry:          at(2),
+		LastSeen:        at(2), KeyExpiryDisabled: true,
+		ApprovedRoutes: routes, AutoApprovedRoutes: routes,
+	}
+	candidate.User.ID = 1
+
+	got := prior.Clone()
+	s.registered(prior, candidate)(got)
+
+	for f := range reflect.TypeFor[types.Node]().Fields() {
+		if f.Tag.Get("gorm") == "-" || unchanged[f.Name] != "" {
+			continue
+		}
+
+		field := func(n *types.Node) any {
+			return reflect.ValueOf(n).Elem().FieldByIndex(f.Index).Interface()
+		}
+
+		require.NotEqual(
+			t,
+			field(prior),
+			field(candidate),
+			"%s: have the login of this test change it, or say why none does",
+			f.Name,
+		)
+		assert.Equal(t, field(candidate), field(got), f.Name)
 	}
 }
 

@@ -336,7 +336,16 @@ type State struct {
 	rows rowLocks[lockorder.Rows]
 	// unsureRows are the nodes whose row may hold a write that memory lacks;
 	// see [State.lockRow].
-	unsureRows *xsync.Map[types.NodeID, struct{}]
+	unsureRows *xsync.Map[types.NodeID, *lostLogin]
+	// lostJoins are the new nodes that may be stored though memory lacks them,
+	// one per device: its next login first settles it.
+	lostJoins *xsync.Map[key.MachinePublic, *types.Node]
+	// learning are the devices that [State.learnLater] asks about, until
+	// closing ends.
+	learning *xsync.Map[key.MachinePublic, struct{}]
+	closing  context.Context //nolint:containedctx // the life of the State
+	closed   context.CancelFunc
+
 	// admission serialises session admission and lifetime deletes per node:
 	// a Connect arriving while its row is being removed must wait or find
 	// the node gone, never acquire a live epoch for it. Independent nodes
@@ -726,13 +735,18 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		sshCheckAuth:  make(map[sshCheckPair]sshCheckAuthRecord),
 		registerLocks: xsync.NewMap[key.MachinePublic, *registrationLock](),
 		claimLocks:    xsync.NewMap[key.NodePublic, *registrationLock](),
-		unsureRows:    xsync.NewMap[types.NodeID, struct{}](),
+		unsureRows:    xsync.NewMap[types.NodeID, *lostLogin](),
+		lostJoins:     xsync.NewMap[key.MachinePublic, *types.Node](),
+		learning:      xsync.NewMap[key.MachinePublic, struct{}](),
 
 		beforeAuthWrite: func() {},
 
 		ambiguousWarned: ambiguousWarned,
 		policyCheck:     make(chan struct{}, 1),
 	}
+
+	// ctx is the start's alone.
+	s.closing, s.closed = context.WithCancel(context.WithoutCancel(ctx))
 
 	s.deviceApproval.Store(cfg.Node.DeviceApproval)
 	s.storePolicy = db.SetPolicyContext
@@ -772,6 +786,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 
 // Close gracefully shuts down the [State] instance and releases all resources.
 func (s *State) Close() error {
+	s.closed()
 	s.pings.drain()
 
 	s.authCacheMu.Lock()
@@ -3204,8 +3219,7 @@ func (s *State) applyAuthNodeUpdate(
 	// the NodeKey index (denying the victim service).
 	// Check under the row lock and the keyed claim, after earlier claims of this
 	// key — re-authentications and fresh inserts alike — have published.
-	if existing, ok := s.Snapshot().GetNodeByNodeKey(regData.NodeKey); ok &&
-		existing.MachineKey() != regData.MachineKey {
+	if s.nodeKeyTaken(regData.NodeKey, regData.MachineKey) {
 		return types.NodeView{}, ErrNodeKeyInUse
 	}
 
@@ -3344,7 +3358,12 @@ func (s *State) applyAuthNodeUpdate(
 		return s.admit(tx, candidate)
 	})
 	if err != nil {
-		s.deviceWriteEnded(prior.MachineKey, prior.ID, err)
+		s.deviceWriteEnded(
+			prior.MachineKey,
+			prior.ID,
+			&lostLogin{prior: prior, candidate: candidate},
+			err,
+		)
 
 		return types.NodeView{}, err
 	}
@@ -3397,7 +3416,26 @@ func (s *State) publishRegistration(
 	approved []types.NodeID,
 ) (types.NodeView, error) {
 	updates := s.approvalUpdates(approved, true)
-	updates[prior.ID] = func(n *types.Node) {
+	updates[prior.ID] = s.registered(prior, candidate)
+
+	snap, _ := s.world.updateNodes(updates, nil, nil)
+
+	node, ok := snap.GetNode(prior.ID)
+	if !ok {
+		return types.NodeView{}, fmt.Errorf(
+			"%w: %d",
+			ErrNodeNotInNodeStore,
+			prior.ID,
+		)
+	}
+
+	return s.storeSettled(node, candidate)
+}
+
+// registered gives a node what the registration that replaced prior by candidate
+// stored, and keeps what reports, sessions and user refreshes changed since.
+func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
+	return func(n *types.Node) {
 		was := types.Node{NodeKey: n.NodeKey, Hostinfo: n.Hostinfo}
 
 		n.NodeKey = candidate.NodeKey
@@ -3474,26 +3512,22 @@ func (s *State) publishRegistration(
 			s.approveForLogin(was.View(), n)
 		}
 	}
+}
 
-	snap, _ := s.world.updateNodes(updates, nil, nil)
-
-	node, ok := snap.GetNode(prior.ID)
-	if !ok {
-		return types.NodeView{}, fmt.Errorf(
-			"%w: %d",
-			ErrNodeNotInNodeStore,
-			prior.ID,
-		)
-	}
-
+// storeSettled ends a registration that the row holds as stored and the graph
+// as node. The caller holds the node's row lock.
+func (s *State) storeSettled(
+	node types.NodeView,
+	stored *types.Node,
+) (types.NodeView, error) {
 	if timers := s.ephemeralTimers.Load(); timers != nil && node.IsEphemeral() {
 		timers.Arm(node.ID())
 	}
 
 	// The graph settles what the row could not know: a suffix for a name that
 	// another node holds, and routes that a report announced since.
-	if node.GivenName() != candidate.GivenName ||
-		!slices.Equal(node.ApprovedRoutes().AsSlice(), candidate.ApprovedRoutes) {
+	if node.GivenName() != stored.GivenName ||
+		!slices.Equal(node.ApprovedRoutes().AsSlice(), stored.ApprovedRoutes) {
 		settled, err := s.persistNodeLocked(node)
 
 		switch {
@@ -3516,13 +3550,6 @@ func (s *State) publishRegistration(
 // createAndSaveNewNode creates a new node, allocates IPs, saves to DB, and adds it to memory.
 // It preserves netinfo from an existing node if one is provided (for faster DERP connectivity).
 func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, error) {
-	// The node inherits what memory has of its device. Before the claim, as row
-	// locks come first.
-	err := s.settleDevice(params.MachineKey)
-	if err != nil {
-		return types.NodeView{}, err
-	}
-
 	// A NodeKey claim is exclusive per key, held until the row is inserted
 	// and published: a re-auth rotating onto this key (applyAuthNodeUpdate,
 	// reregisterNodeWithPAK, which claim it under the row lock) must not have
@@ -3551,8 +3578,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	// existing node, so any current holder of this NodeKey is a different
 	// machine; mirror the 1:1 binding getAndValidateNode enforces at poll
 	// time and reject before allocating any resources.
-	if existing, ok := s.Snapshot().GetNodeByNodeKey(params.NodeKey); ok &&
-		existing.MachineKey() != params.MachineKey {
+	if s.nodeKeyTaken(params.NodeKey, params.MachineKey) {
 		return types.NodeView{}, ErrNodeKeyInUse
 	}
 
@@ -3651,7 +3677,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// Validate before saving
-	err = validateNodeOwnership(&nodeToRegister)
+	err := validateNodeOwnership(&nodeToRegister)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -3730,7 +3756,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		},
 	)
 	if err != nil {
-		s.deviceWriteEnded(params.MachineKey, 0, err)
+		s.joinEnded(&nodeToRegister, err)
 
 		// The graph never had the node, and its row is rolled back. If it may
 		// be there it holds its addresses, and a server does not start with two
@@ -3981,6 +4007,11 @@ func (s *State) registerAuthRequest(
 	unlockOwners := sync.OnceFunc(s.ownersMu.RUnlock)
 	defer unlockOwners()
 
+	err := s.settleDevice(machineKey)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
 	// Get the user
 	user, err := s.db.GetUserByID(userID)
 	if err != nil {
@@ -4204,6 +4235,11 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 	unlockOwners := sync.OnceFunc(s.ownersMu.RUnlock)
 	defer unlockOwners()
+
+	err := s.settleDevice(machineKey)
+	if err != nil {
+		return types.NodeView{}, err
+	}
 
 	pak, err := s.GetPreAuthKey(regReq.Auth.AuthKey)
 
@@ -4433,8 +4469,7 @@ func (s *State) reregisterNodeWithPAK(
 	// NodeKey index, denying the victim service.
 	// Check under the row lock and the keyed claim, after earlier claims of this
 	// key — re-authentications and fresh inserts alike — have published.
-	if existing, ok := s.Snapshot().GetNodeByNodeKey(regReq.NodeKey); ok &&
-		existing.MachineKey() != machineKey {
+	if s.nodeKeyTaken(regReq.NodeKey, machineKey) {
 		return types.NodeView{}, ErrNodeKeyInUse
 	}
 
@@ -4569,7 +4604,12 @@ func (s *State) reregisterNodeWithPAK(
 
 	siblings, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
-		s.deviceWriteEnded(prior.MachineKey, prior.ID, err)
+		s.deviceWriteEnded(
+			prior.MachineKey,
+			prior.ID,
+			&lostLogin{prior: prior, candidate: candidate},
+			err,
+		)
 
 		return types.NodeView{}, fmt.Errorf(
 			"writing node to database: %w",
@@ -6218,6 +6258,12 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 	})
 
 	for _, n := range del.Nodes {
+		// This frees its addresses, once. The caller holds ownersMu, as one who
+		// settles a join does.
+		if lost, ok := s.lostJoins.Load(n.MachineKey); ok && lost.ID == n.ID {
+			s.lostJoins.Delete(n.MachineKey)
+		}
+
 		s.forgetDurable(n.ID)
 		s.finishNodeDeletion(n.View())
 	}
