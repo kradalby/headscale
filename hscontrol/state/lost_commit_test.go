@@ -845,8 +845,19 @@ func TestUnknownJoinIsFound(t *testing.T) {
 					require.NoError(t, err)
 				}
 
-				rows, err := s.db.ListNodes()
-				require.NoError(t, err)
+				var rows types.Nodes
+
+				// A second name is stored after the doubt.
+				require.Eventually(t, func() bool {
+					rows, err = s.db.ListNodes()
+
+					return err == nil &&
+						!slices.ContainsFunc(rows, func(n *types.Node) bool {
+							held, ok := s.GetNodeByID(n.ID)
+
+							return ok && held.GivenName() != n.GivenName
+						})
+				}, 5*time.Second, 5*time.Millisecond)
 				require.Len(t, rows, want)
 
 				unique := map[string]bool{}

@@ -58,8 +58,10 @@ after the commit: a user write whose list refresh fails publishes the user
 it wrote. Memory may run ahead of the database only by a write whose own
 statement failed: node writes go to memory first, and a failed persist
 leaves the change served and unstored until the node's next report or other
-write, or a restart (`State.behind`). A refused write stores nothing, so no reader and no restart sees
-it. `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
+write, or a restart (`State.behind`). Nothing tries again by itself, so the
+time at which a session ended is best effort while the database is down. A
+refused write stores nothing, so no reader and no restart sees it.
+`TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
 The one exception is a PostgreSQL connection that breaks at COMMIT while the
 database cannot say, within a few seconds or at all, how the write ended

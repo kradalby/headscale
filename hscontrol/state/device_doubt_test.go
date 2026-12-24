@@ -2,6 +2,7 @@ package state
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -403,4 +404,98 @@ func TestReportLostAsItsDoubtEnds(t *testing.T) {
 	start(node.NodeKey())
 	require.NoError(t, s.tryLearn(dev))
 	require.ErrorIs(t, s.persistReport(reported), ErrDeviceUnsure)
+}
+
+// TestSessionEndsDuringADoubt: the time at which a session ended while the row
+// could not be written is stored after the doubt.
+func TestSessionEndsDuringADoubt(t *testing.T) {
+	d := newDoubtNode(t)
+	s, node := d.State, d.node
+	epoch := s.Connect(node.ID())
+
+	setRow(t, s, node.ID(), "last_seen", time.Unix(0, 0))
+	d.start(node.NodeKey())
+	require.NoError(t, s.Disconnect(node.ID(), epoch))
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	require.True(t, row.LastSeen.Equal(time.Unix(0, 0)), "refused")
+	require.NoError(t, s.tryLearn(d.dev))
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.False(t, held.Online())
+	require.Eventually(t, func() bool {
+		row, err := s.db.GetNodeByID(node.ID())
+
+		return err == nil && row.LastSeen.Equal(held.LastSeen().Get())
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// TestJoinStoresTheNameItGot: the name of a new node is taken while its row
+// commits, and the write of its second name fails. It is stored without anyone
+// asking.
+func TestJoinStoresTheNameItGot(t *testing.T) {
+	s, _, bob := loginState(t)
+
+	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+
+	_, made, err := s.CreateAuthKeyIf(
+		db.NewPreAuthKey{User: bob.TypedID()},
+		func(TagPolicy) error { return nil },
+	)
+	require.NoError(t, err)
+
+	var armed, failed atomic.Bool
+
+	s.nodeInserted = func() {
+		if armed.Load() || failed.Load() {
+			return
+		}
+
+		renamed := make(chan error)
+
+		// It does not run with the locks of the login.
+		go func() {
+			_, err := s.RenameNode(holder.ID(), "taken")
+
+			renamed <- err
+		}()
+
+		require.NoError(t, <-renamed)
+		armed.Store(true)
+	}
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("fail_name", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" &&
+				slices.Contains(tx.Statement.Selects, "GivenName") &&
+				armed.CompareAndSwap(true, false) {
+				failed.Store(true)
+
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	nodeKey := key.NewNode().Public()
+	_, err = s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  nodeKey,
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "taken"},
+		},
+		key.NewMachine().Public(),
+	)
+	require.Error(t, err)
+	require.True(t, failed.Load())
+
+	held, ok := s.GetNodeByNodeKey(nodeKey)
+	require.True(t, ok)
+	require.NotEqual(t, "taken", held.GivenName())
+	require.Eventually(t, func() bool {
+		row, err := s.db.GetNodeByID(held.ID())
+
+		return err == nil && row.GivenName == held.GivenName()
+	}, 5*time.Second, 5*time.Millisecond)
 }

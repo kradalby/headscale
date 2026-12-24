@@ -143,6 +143,8 @@ func (s *State) lockRow(id types.NodeID) (func(), error) {
 	unlock := s.rows.lock(id)
 
 	if s.inDoubt(id) {
+		// What is only in memory, such as the end of a session, is stored later.
+		s.rowBehind(id)
 		unlock()
 
 		return nil, ErrDeviceUnsure
@@ -170,7 +172,8 @@ func (s *State) learn(dev device) {
 
 	var logged time.Time
 
-	_, err := backoff.Retry(
+	// Fails only when the State closes.
+	_, _ = backoff.Retry(
 		s.closing,
 		func() (struct{}, error) { return struct{}{}, s.tryLearn(dev) },
 		backoff.WithBackOff(wait),
@@ -184,15 +187,11 @@ func (s *State) learn(dev device) {
 			}
 		}),
 	)
-	// Fails only when the State closes.
-	if err == nil {
-		s.storeDevice(dev)
-	}
 }
 
 // storeDevice writes the rows of dev that lack what memory has: a name, as
 // another node took the stored one, or a report that was refused. It is an
-// ordinary write, without the locks of [State.tryLearn]. If it fails, the next
+// ordinary write, without the locks of [State.settleDevice]. If it fails, the next
 // report of the node writes the row.
 func (s *State) storeDevice(dev device) {
 	defer func() {
@@ -353,6 +352,9 @@ func (s *State) settleDevice(dev device) error {
 	if unsure {
 		return ErrDeviceUnsure
 	}
+
+	// The caller has locks that every login needs.
+	s.learners.Go(func() { s.storeDevice(dev) })
 
 	log.Info().EmbedObject(dev).
 		Msg("read what the database holds of the device: its writes go on")
