@@ -87,8 +87,9 @@ type op struct {
 	// breaks: it breaks every connection.
 	breaks bool
 
-	// streams: its client opens a stream.
-	streams bool
+	// streams: its client opens a stream. polls: it had one once all was quiet;
+	// the restart after a lost answer ends it.
+	streams, polls bool
 
 	// failed is the error it ended with, nil for one that asks by no
 	// connection. lost says that the connection broke before its answer came: it
@@ -562,6 +563,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.quiet(at)
 
 	fd.racing = false
+
+	for _, o := range ops {
+		o.polls = o.streams && o.client.Polling()
+	}
 
 	reloaded := fd.reloads(at)
 
@@ -1526,7 +1531,7 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 			case err != nil:
 				return fmt.Sprintf("a reconnect fails: %v", err)
 			case !fd.breaks && m.holds(id, k) && !m.expired(n) &&
-				!m.nodes[id].loggedOut && !tc.Polling():
+				!m.nodes[id].loggedOut && !o.polls:
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
 			}
 
