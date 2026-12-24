@@ -92,37 +92,8 @@ func Stored(l Level) string {
 		}
 	}
 
-	rows, err := s.DB().ListNodes()
-	if err != nil {
-		return fmt.Sprintf("persisted: %v", err)
-	}
-
-	ids := make([]types.NodeID, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-
-	// PostgreSQL has rows in no order.
-	slices.Sort(ids)
-
-	if !slices.Equal(ids, want) {
-		return fmt.Sprintf(
-			"persisted: the database holds nodes %v, the model %v",
-			ids,
-			want,
-		)
-	}
-
-	for _, row := range rows {
-		nv, _ := snap.GetNode(row.ID)
-
-		if d := rowDiff(row, asStored(nv.AsStruct())); d != "" {
-			return fmt.Sprintf(
-				"persisted: n%d's row differs from the node in memory: %s",
-				row.ID,
-				d,
-			)
-		}
+	if d := Persisted(s); d != "" {
+		return d
 	}
 
 	if d := policymodel.RefOf(w).JudgeCheckParams(s.SSHCheckParams); d != "" {
@@ -312,6 +283,46 @@ func asStored(n *types.Node) *types.Node {
 
 // rowDiff is how row, as the database holds it, differs from n in memory.
 func rowDiff(row, n *types.Node) string { return rowFields.Diff(row, n) }
+
+// Persisted is how the rows of the nodes differ from the nodes in memory, or "".
+func Persisted(s *state.State) string {
+	snap := s.Snapshot()
+
+	rows, err := s.DB().ListNodes()
+	if err != nil {
+		return fmt.Sprintf("persisted: %v", err)
+	}
+
+	ids, held := make([]types.NodeID, 0, len(rows)), make([]types.NodeID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+
+	for _, nv := range snap.ListNodes().All() {
+		held = append(held, nv.ID())
+	}
+
+	// PostgreSQL has rows in no order.
+	slices.Sort(ids)
+
+	if !slices.Equal(ids, held) {
+		return fmt.Sprintf("persisted: the database holds nodes %v, memory %v", ids, held)
+	}
+
+	for _, row := range rows {
+		nv, _ := snap.GetNode(row.ID)
+
+		if d := rowDiff(row, asStored(nv.AsStruct())); d != "" {
+			return fmt.Sprintf(
+				"persisted: n%d's row differs from the node in memory: %s",
+				row.ID,
+				d,
+			)
+		}
+	}
+
+	return ""
+}
 
 // StoredBlind are the fields of node id and of its user, as the State holds
 // them, that could change with [Stored] silent.

@@ -49,7 +49,7 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 	}
 
 	// The one address of the in-memory network; another is reach.
-	if nd.mapped || nd.called {
+	if (nd.mapped || nd.called) && !nd.unheard {
 		l.Address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	}
 
@@ -109,7 +109,7 @@ func (fd *frontDoor) heard(id types.NodeID) {
 	fd.speaks(id)
 
 	if nd := fd.nodes[id]; nd != nil {
-		nd.mapped = true
+		nd.mapped, nd.unheard = true, false
 		nd.life.CapVer = tailcfg.CurrentCapabilityVersion
 	}
 }

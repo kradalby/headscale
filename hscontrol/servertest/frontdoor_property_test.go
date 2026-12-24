@@ -169,6 +169,9 @@ type fdNode struct {
 	// called: a map request of its client arrived, and broke off before the
 	// server took what it says.
 	called bool
+	// unheard: the address its client first came from was refused, as its device
+	// was in doubt. That is only logged, and its next request brings it.
+	unheard bool
 
 	tc *TestClient
 	// reusable: a single-use key is spent by the registration, and a login
@@ -359,15 +362,22 @@ type frontDoor struct {
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// forgetful: the case's database cannot tell how a transaction ended, as a
-	// PostgreSQL that is away cannot. unsure is of a race that loses the answer
-	// to the commits-th COMMIT, and set once it did. late, not nil, has that
-	// COMMIT arrive after its connection broke. fails has the commits-th write
-	// or COMMIT fail instead, which the database says and any may do.
+	// PostgreSQL that is away cannot. fails has the commits-th write or COMMIT of
+	// a race fail, which the database says and any may do. loses has the race lose
+	// the answer to the answers-th COMMIT, after the write that failed if both are
+	// drawn. late, not nil, has that COMMIT arrive after its connection broke.
+	// unsure, nil if neither is drawn, is set once either happened, and noAnswer
+	// once the answer was lost.
 	forgetful bool
-	unsure    *atomic.Bool
-	commits   *atomic.Int64
-	late      *fdLate
 	fails     bool
+	loses     bool
+	// failsNodes: only the updates of nodes count for commits.
+	failsNodes bool
+	commits    *atomic.Int64
+	answers    atomic.Int64
+	late       *fdLate
+	unsure     *atomic.Bool
+	noAnswer   atomic.Bool
 	// onlyLogged: the write that failed is one the server only logs. The next
 	// write of the node stores it (DECISIONS.md, "What is durable is served").
 	onlyLogged bool
@@ -915,9 +925,10 @@ func (fd *frontDoor) fault(point string) error {
 		return nil
 	}
 
-	if fd.fails {
+	if fd.fails && !fd.unsure.Load() {
 		kind, _, _ := strings.Cut(point, " ")
 		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
+			fd.failsNodes && point != "update nodes" ||
 			fd.commits.Add(-1) != 0 {
 			return nil
 		}
@@ -928,14 +939,19 @@ func (fd *frontDoor) fault(point string) error {
 		return fmt.Errorf("%w: %s", errWriteFails, point)
 	}
 
-	if fd.late != nil && fd.unsure.Load() && fd.late.points.Add(-1) == 0 {
-		fd.late.arrive()
-	}
-
-	if point != at || fd.commits.Add(-1) != 0 {
+	if fd.fails && !fd.loses {
 		return nil
 	}
 
+	if fd.late != nil && fd.noAnswer.Load() && fd.late.points.Add(-1) == 0 {
+		fd.late.arrive()
+	}
+
+	if point != at || fd.answers.Add(-1) != 0 {
+		return nil
+	}
+
+	fd.noAnswer.Store(true)
 	fd.unsure.Store(true)
 
 	if fd.late != nil {
@@ -949,11 +965,11 @@ func (fd *frontDoor) fault(point string) error {
 // if it fails, and nobody waits for: when a session ended, and from where a client
 // comes.
 func bestEffort() bool {
-	stack := string(debug.Stack())
-
-	return strings.Contains(stack, "(*State).Disconnect(") ||
-		strings.Contains(stack, "recordLastControlAddress(")
+	return inCall("(*State).Disconnect(") || inCall("recordLastControlAddress(")
 }
+
+// inCall reports whether call is under way on this goroutine.
+func inCall(call string) bool { return strings.Contains(string(debug.Stack()), call) }
 
 // serverOptions builds the server a case runs: the options drawn, and
 // either the mock IdP or the schedule every database statement yields to.
@@ -961,7 +977,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 	fd.sched = policymodel.NewSchedule(fd.t)
 	// A statement can wait for a row of a COMMIT that is still on its way.
 	fd.sched.Stuck = func() {
-		if fd.late != nil && fd.lostCommit() {
+		if fd.late != nil && fd.faultMet() {
 			fd.late.arrive()
 		}
 	}
@@ -6678,7 +6694,7 @@ func isProblem(err error, status int, code string) bool {
 // fault, so no request may fail on the server's side; outside 2xx it is
 // a refusal, which the caller judges.
 func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
-	if status/100 == 5 && !fd.lostCommit() {
+	if status/100 == 5 && !fd.faultMet() {
 		fd.t.Fatalf(
 			"%s %s: %d with no fault injected: %s",
 			method,
@@ -7171,7 +7187,7 @@ func (fd *frontDoor) mustCollect(
 	if due := armed.Add(
 		fdGrace + timeout + time.Second,
 	); now.After(due) &&
-		!fd.lostCommit() {
+		!fd.faultMet() {
 		fd.t.Fatalf(
 			"%s: ephemeral n%d is still stored %v after its timer was last armed, past the inactivity timeout %v and the reconnect grace",
 			at,
