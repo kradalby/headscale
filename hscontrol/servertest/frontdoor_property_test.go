@@ -156,6 +156,9 @@ type fdNode struct {
 	// unknownKey: a login took the node in a race and was told nothing, so
 	// nobody knows the node key it has.
 	unknownKey bool
+	// bare is what the login in a browser that made it said of its host, until
+	// its client sends a map request: a name and a system.
+	bare *tailcfg.Hostinfo
 
 	statemodel.Joined
 
@@ -312,6 +315,8 @@ type frontDoor struct {
 	raceUsers []policymodel.User
 	// renamed are the operations of a race that renamed a user, by user.
 	renamed map[uint]*op
+	// breaks: the connections break in the race that is drawn.
+	breaks bool
 	// watch looks at a fork after each operation done to it.
 	watch []func()
 	// spoke are the nodes whose clients were heard since the server was last

@@ -527,6 +527,11 @@ func (s *TestServer) RestartWith(tb testing.TB, edit func(*types.Config)) {
 	s.boot(tb, cfg)
 }
 
+// BreakConnections closes every connection the server holds, as a restart or a
+// failing network does: the requests under way go on at the server, and their
+// answers are lost. It listens on.
+func (s *TestServer) BreakConnections() { s.conns.closeAll() }
+
 // connListener is a listener that remembers the connections it accepted.
 type connListener struct {
 	net.Listener

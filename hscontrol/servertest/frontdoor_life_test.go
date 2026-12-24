@@ -36,6 +36,10 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 
 	l.Machine, l.Node, l.Disco = nd.tc.MachineKey(), k.node, k.disco
 	l.Host, l.Name = fd.hostinfo(n, true), nd.name
+	if nd.bare != nil && !nd.mapped {
+		l.Host = nd.bare
+	}
+
 	// The end of its last session bounds it from below, its client's last
 	// login or map request from above.
 	l.Contact = statemodel.Window{From: l.Created.From, To: nd.contact}

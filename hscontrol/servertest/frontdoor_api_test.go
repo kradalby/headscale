@@ -285,11 +285,13 @@ var apiNodeFields = statemodel.Fields[*apiv0.Node, apiNode]{
 		{
 			Fields: []string{"Attributes"},
 			Diff: func(a *apiv0.Node, w apiNode) string {
-				return sameJSON(
-					"attributes",
-					a.Attributes,
-					map[string]string{"ip:publicAddress": w.life.Address.String()},
-				)
+				// Where a client connects from its map requests tell.
+				want := map[string]string{}
+				if w.life.Address.IsValid() {
+					want["ip:publicAddress"] = w.life.Address.String()
+				}
+
+				return sameJSON("attributes", a.Attributes, want)
 			},
 		},
 		{

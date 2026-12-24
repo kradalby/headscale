@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -62,6 +63,23 @@ type op struct {
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
 
+	// streams: its client opens a stream.
+	streams bool
+
+	// failed is the error it ended with, nil for one that asks by no
+	// connection. lost says that the connection broke before its answer came: it
+	// was done or it was not.
+	failed func() error
+	lost   bool
+	// happened tells which of the two, where the nodes, the users and the policy
+	// do not show it. undone is what it leaves of its client when it was not.
+	happened func() bool
+	undone   func(m *frontDoor)
+	// skipped is that it was not done, in the order that won; again is what its
+	// client does then once the race is over.
+	skipped bool
+	again   func(at string)
+
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
 	// turn counts the race's requests and answers.
@@ -81,7 +99,27 @@ func (o *op) orAnswers(
 	return o
 }
 
-func (o *op) ends() { o.at.To, o.answered = time.Now(), o.turn.Add(1) }
+func (o *op) ends() {
+	o.at.To, o.answered = time.Now(), o.turn.Add(1)
+
+	// The server may go on with it for as long as it likes.
+	if o.failed != nil && lostAnswer(o.failed()) {
+		o.lost, o.answered = true, math.MaxInt64
+	}
+}
+
+// lostAnswer reports whether err is a connection that broke, not an answer.
+func lostAnswer(err error) bool {
+	if _, refused := errors.AsType[*fdRefusalError](err); err == nil || refused {
+		return false
+	}
+
+	return slices.ContainsFunc([]string{
+		"EOF", "closed network connection", "closed pipe", "connection reset",
+		"broken pipe", "all connection attempts failed", "client connection lost",
+		"http2: client connection force closed",
+	}, func(text string) bool { return strings.Contains(err.Error(), text) })
+}
 
 // before reports whether o was answered before p was sent, so that p saw all
 // that o did.
@@ -95,6 +133,7 @@ var raceKinds = []string{
 	"no expiry", "a deadline", "a deletion", "a decision on the device",
 	"a key's end", "a user's end", "a user's rename", "a policy",
 	"the expiry sweep", "the collector", "an approved ssh check",
+	"the connections break",
 }
 
 // raceRare are those a deep run may miss, for all that is known: it says so,
@@ -142,10 +181,19 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 				o := &op{name: fdReads[r].name, turn: &turn}
 				o.starts()
 
-				got := fd.read(fdReads[r], focus)
-				o.read = &got
+				got, err := fd.read(fdReads[r], focus)
+				o.read, o.failed = &got, func() error { return err }
 
 				o.ends()
+
+				// What it would have shown nobody knows.
+				if o.lost && fd.breaks {
+					continue
+				}
+
+				if err != nil {
+					fd.t.Fatalf("%s: %s: %v", at, o.name, err)
+				}
 
 				asked = append(asked, o)
 			}
@@ -174,6 +222,12 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	slices.Sort(before.new)
+
+	for _, o := range ops {
+		if o.lost && !fd.breaks {
+			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
+		}
+	}
 
 	all := slices.Concat(ops, asked)
 
@@ -244,6 +298,10 @@ func (fd *frontDoor) explain(
 ) (*frontDoor, []*op, []string) {
 	var diffs []string
 
+	// not are the operations of the order under way whose answer was lost and
+	// that were never done.
+	not := map[*op]bool{}
+
 	// play does order to a fork, up to a read that shows something else.
 	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
 		m := fd.fork()
@@ -251,6 +309,14 @@ func (fd *frontDoor) explain(
 		var judges []func(*frontDoor) string
 
 		for _, o := range order {
+			if not[o] {
+				if o.undone != nil {
+					o.undone(m)
+				}
+
+				continue
+			}
+
 			if o.read != nil {
 				if d := m.readDiffers(o.read, collected); d != "" {
 					return m, nil, d
@@ -259,7 +325,10 @@ func (fd *frontDoor) explain(
 				continue
 			}
 
-			judges = append(judges, o.apply(m))
+			judge := o.apply(m)
+			if !o.lost {
+				judges = append(judges, judge)
+			}
 
 			for _, see := range m.watch {
 				see()
@@ -270,9 +339,7 @@ func (fd *frontDoor) explain(
 	}
 
 	differs := func(order []*op, d string) {
-		if len(diffs) < explained {
-			diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 200)])
-		}
+		diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 200)])
 	}
 
 	var walk func(order, rest []*op) (*frontDoor, []*op)
@@ -294,6 +361,10 @@ func (fd *frontDoor) explain(
 			}
 
 			if d == "" {
+				for _, o := range order {
+					o.skipped = not[o]
+				}
+
 				return m, slices.Clone(order)
 			}
 
@@ -307,12 +378,28 @@ func (fd *frontDoor) explain(
 				continue
 			}
 
-			m, won := walk(
-				append(slices.Clone(order), o),
-				append(slices.Clone(rest[:i]), rest[i+1:]...),
-			)
-			if m != nil {
-				return m, won
+			did := []bool{true}
+
+			switch {
+			case o.lost && o.happened != nil:
+				did = []bool{o.happened()}
+			case o.lost:
+				did = []bool{true, false}
+			}
+
+			for _, done := range did {
+				not[o] = !done
+
+				m, won := walk(
+					append(slices.Clone(order), o),
+					append(slices.Clone(rest[:i]), rest[i+1:]...),
+				)
+
+				delete(not, o)
+
+				if m != nil {
+					return m, won
+				}
 			}
 		}
 
@@ -325,6 +412,8 @@ func (fd *frontDoor) explain(
 	slices.SortStableFunc(diffs, func(a, b string) int {
 		return strings.Count(b, ", then ") - strings.Count(a, ", then ")
 	})
+
+	diffs = diffs[:min(len(diffs), explained)]
 
 	return won, order, diffs
 }
@@ -521,6 +610,27 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 		return fmt.Sprintf("the policy in force is %s, not %s", held.Data, fd.policyDoc)
 	}
 
+	// Of a request whose answer was lost only the record tells whether it used
+	// a key, or ended one.
+	for _, id := range slices.Sorted(maps.Keys(fd.authKeys)) {
+		k := fd.authKeys[id]
+
+		held, err := fd.srv.State().GetPreAuthKeyByID(keyID(id))
+		if there := err == nil; there == (k.gone && k.revoked.From.IsZero()) {
+			return fmt.Sprintf("auth key %s is there: %t", id, there)
+		} else if used := there && (held.Used || held.FirstUsed != nil); there &&
+			(used != k.used || held.Revoked == nil != k.revoked.From.IsZero()) {
+			return fmt.Sprintf(
+				"auth key %s: used %t, revoked %v; the model used %t, revoked %v",
+				id,
+				used,
+				held.Revoked,
+				k.used,
+				k.revoked,
+			)
+		}
+	}
+
 	for _, judge := range judges {
 		if d := judge(fd); d != "" {
 			return d
@@ -551,7 +661,11 @@ func (fd *frontDoor) admin(
 ) *op {
 	var err error
 
-	o := &op{name: name, run: func() { err = send() }}
+	o := &op{
+		name:   name,
+		run:    func() { err = send() },
+		failed: func() error { return err },
+	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		// What it answers: 404 for an object that is gone, unless the operation
 		// says which other reason comes first.
@@ -747,7 +861,7 @@ func (fd *frontDoor) holds(id types.NodeID, k key.NodePublic) bool {
 func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
 	var err error
 
-	o := &op{name: "a reconnect", client: tc, run: func() {
+	o := &op{name: "a reconnect", client: tc, streams: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -764,7 +878,8 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 			switch {
 			case err != nil:
 				return fmt.Sprintf("a reconnect fails: %v", err)
-			case m.holds(id, k) && !m.expired(n) && !m.nodes[id].loggedOut && !tc.Polling():
+			case !fd.breaks && m.holds(id, k) && !m.expired(n) &&
+				!m.nodes[id].loggedOut && !tc.Polling():
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
 			}
 
@@ -815,6 +930,17 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 	}
 
 	return o
+}
+
+// breakOp breaks every connection: a request under way loses its answer, and
+// each client its stream.
+func (fd *frontDoor) breakOp() *op {
+	return &op{
+		name: "the connections break", all: true, run: fd.srv.BreakConnections,
+		apply: func(*frontDoor) func(*frontDoor) string {
+			return func(*frontDoor) string { return "" }
+		},
+	}
 }
 
 // sweepOp is the server's look for keys that came due.
@@ -914,7 +1040,24 @@ func (fd *frontDoor) reportOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 
 		tc.Direct().SetEndpoints(eps)
 		err = tc.Direct().SendUpdate(ctx)
-	}}
+	}, failed: func() error { return err }}
+
+	// The client has them still, and its next update says so.
+	o.again = func(at string) {
+		if !fd.holds(id, k) || fd.nodes[id].tc != tc || fd.nodes[id].loggedOut {
+			return
+		}
+
+		o.run()
+
+		if err != nil {
+			fd.t.Fatalf("%s: n%d reports again: %v", at, id, err)
+		}
+
+		fd.nodes[id].life.Endpoints = addrPorts(eps)
+		fd.heardOf(id)
+	}
+
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		there := m.holds(id, k)
 		if there {
@@ -961,7 +1104,14 @@ func (fd *frontDoor) logoutOp(
 		before := len(tc.RegisterAttempts())
 		err = tc.LogoutAndDisconnect(ctx)
 		said = answeredSince(tc, before)
-	}}
+	}, failed: func() error { return err }}
+
+	// The client forgets its login whatever it is told.
+	o.undone = func(m *frontDoor) {
+		if nd := m.nodes[id]; own && nd != nil && nd.tc == tc {
+			nd.loggedOut = true
+		}
+	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		// Of a key nobody holds it says that it expired (DECISIONS.md, "A stale
 		// logout answers its key expired"), and nothing of the machine.
@@ -988,9 +1138,7 @@ func (fd *frontDoor) logoutOp(
 			}
 		}
 
-		if nd := m.nodes[id]; own && nd != nil && nd.tc == tc {
-			nd.loggedOut = true
-		}
+		o.undone(m)
 
 		return func(*frontDoor) string {
 			if err != nil {
@@ -1129,6 +1277,14 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
+	// Once told, a client is logged in: what then fails is its report.
+	l.op.failed = func() error {
+		if l.told != nil {
+			return nil
+		}
+
+		return l.err
+	}
 	l.op.user = l.user.ID
 	fd.raceUsers = append(fd.raceUsers, l.user)
 
@@ -1192,6 +1348,17 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	return k
 }
 
+// thenReports ends the login, and starts its client's report.
+func (l *loginOp) thenReports() {
+	l.op.ends()
+	l.op.then = &op{
+		name: "its report", client: l.client, apply: l.reports, turn: l.op.turn,
+		failed: func() error { return l.err },
+		again:  l.reportsAgain,
+	}
+	l.op.then.starts()
+}
+
 func (l *loginOp) run() {
 	fd := l.fd
 
@@ -1226,13 +1393,7 @@ func (l *loginOp) run() {
 	attempts := len(l.client.RegisterAttempts())
 
 	if l.key == nil {
-		l.client.onTold = func() {
-			l.op.ends()
-			l.op.then = &op{
-				name: "its report", client: l.client, apply: l.reports, turn: l.op.turn,
-			}
-			l.op.then.starts()
-		}
+		l.client.onTold = l.thenReports
 		defer func() { l.client.onTold = nil }()
 	}
 
@@ -1247,6 +1408,12 @@ func (l *loginOp) run() {
 	)
 	l.told = l.client.told
 	l.said = answeredSince(l.client, attempts)
+
+	// The report after a login with a key says what the login did, and counts
+	// apart only once its answer is lost.
+	if l.key != nil && l.told != nil && lostAnswer(l.err) {
+		l.thenReports()
+	}
 }
 
 // approveAs completes the login authID as u, as [frontDoor.approveNow] does
@@ -1317,18 +1484,33 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 	m.nodes[id].unknownKey = l.told == nil
 
+	// Its answer lost, the node has the key the client made for it, which no
+	// client knows: the server alone can say it.
+	if l.op.lost {
+		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
+			// Its disco key comes with its client's reports.
+			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: m.keys[id].disco}
+		}
+	}
+
 	if l.told != nil {
 		// Whoever held the node before holds nothing now.
+		was := m.keys[id].disco
 		m.keys[id] = fdKeys{
 			node:  l.told.PrivateNodeKey.Public(),
 			disco: l.client.discoKey,
 		}
+
+		// The report brings it, if that counts apart.
+		if l.op.then != nil {
+			m.keys[id] = fdKeys{node: m.keys[id].node, disco: was}
+		}
 	}
 
 	nd := m.nodes[id]
-	nd.loggedOut = false
+	nd.loggedOut = l.op.lost
 
-	if l.key != nil {
+	if l.op.then == nil && !l.op.lost {
 		m.heardOf(id)
 	}
 
@@ -1451,7 +1633,12 @@ func (l *loginOp) join(
 		Tags:    out.tags,
 	}
 
-	if l.key != nil {
+	if l.key == nil {
+		// Nobody knows its client yet.
+		hi := l.fd.hostinfo(l.near, true)
+		n.Client = policymodel.Unknown
+		nd.bare = &tailcfg.Hostinfo{Hostname: hi.Hostname, OS: hi.OS}
+	} else {
 		n.Client, n.Announced = near.Client, slices.Clone(near.Announced)
 		c := *l.key
 		c.tc, c.host = nd.tc, nd.host
@@ -1498,7 +1685,7 @@ func (l *loginOp) join(
 
 // used notes that a node took the login's key; a login that failed took none.
 func (l *loginOp) used(m *frontDoor) {
-	if l.key != nil && l.told != nil {
+	if l.key != nil && (l.told != nil || l.op.lost) {
 		k := m.authKeys[l.key.keyID]
 		if !k.used {
 			k.used, k.firstUse = true, l.op.at
@@ -1549,6 +1736,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 	}
 
 	if l.key != nil {
+		nd.bare = nil
 		l.describes(m, id)
 	}
 
@@ -1581,6 +1769,7 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	if held {
 		l.describes(m, id)
 		m.heardOf(id)
+		m.keys[id] = fdKeys{node: m.keys[id].node, disco: l.client.discoKey}
 	}
 
 	return func(*frontDoor) string {
@@ -1596,6 +1785,27 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 
 		return ""
 	}
+}
+
+// reportsAgain has the client send the report that never arrived once more.
+func (l *loginOp) reportsAgain(at string) {
+	fd, id := l.fd, l.op.node
+	if fd.nodes[id] == nil || fd.nodes[id].tc != l.client || fd.nodes[id].loggedOut ||
+		!fd.holds(id, l.told.PrivateNodeKey.Public()) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	err := l.client.report(ctx)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d reports again: %v", at, id, err)
+	}
+
+	l.describes(fd, id)
+	fd.heardOf(id)
+	fd.keys[id] = fdKeys{node: fd.keys[id].node, disco: l.client.discoKey}
 }
 
 // heardOf notes a map request of node id's client.
@@ -1772,6 +1982,10 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 		action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
 	}}
 
+	// Whether the server noted the approval no read tells: it stays in doubt.
+	o.failed = func() error { return errors.Join(answer, wait) }
+	o.happened = func() bool { return true }
+
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		o.node, o.machine = p.src.ID, p.src.Machine()
 
@@ -1809,7 +2023,7 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 
 			m.approvals[pair] = fdApproval{
 				from: o.at.From, to: o.at.To, owner: owner, login: p.login,
-				unknown: atOnce,
+				unknown: atOnce || o.lost,
 			}
 		}
 
@@ -1976,9 +2190,25 @@ func (fd *frontDoor) race(at string) {
 		ops[0], ops[i] = ops[i], ops[0]
 	}
 
+	held := map[types.NodeID]*TestClient{}
+
+	for id, nd := range fd.nodes {
+		if fd.breaks && nd.tc.Polling() {
+			held[id] = nd.tc
+		}
+	}
+
 	fd.orders(at, ops, reads, focus.ID)
 
-	fd.afterRace(at, ops)
+	fd.afterRace(at, ops, held)
+
+	// What broke the connections was the server's end, half the time.
+	if fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
+		fd.settle(at)
+		fd.restart(at, false)
+	}
+
+	fd.breaks = false
 }
 
 // raceOps draws the operations of a race, and the node most of them are on.
@@ -1996,6 +2226,13 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.raceKeys, fd.raceUsers = nil, nil
 
 	var ops []*op
+
+	// A session that ends for good is offline only once the reconnect grace is
+	// over, which a patient case waits for.
+	fd.breaks = fd.patient && uniform(fd.t, 6, "the connections break") == 0
+	if fd.breaks {
+		ops = append(ops, fd.breakOp())
+	}
 
 	// The collector's timer fires for a node whose client went away, and may
 	// come back just then, or be back already: a session that ends can arm the
@@ -2078,8 +2315,9 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops = append(ops, o)
 	}
 
-	// A client's own request may end the session of its node, or a deletion.
-	collected = slices.ContainsFunc(ops, func(o *op) bool {
+	// A client's own request may end the session of its node, or a deletion, or
+	// its connection breaks.
+	collected = fd.breaks || slices.ContainsFunc(ops, func(o *op) bool {
 		return o.machine == focus.Machine() && (o.client != nil || o.name == "a deletion")
 	})
 
@@ -2087,8 +2325,33 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 }
 
 // afterRace has every client go on as it would: one whose node another took
-// ends, and those that logged in poll.
-func (fd *frontDoor) afterRace(at string, ops []*op) {
+// ends, and those that logged in poll, as do those of held, whose streams broke.
+func (fd *frontDoor) afterRace(
+	at string,
+	ops []*op,
+	held map[types.NodeID]*TestClient,
+) {
+	// A request whose answer was lost, and the end of a stream that broke, the
+	// server takes in its own time.
+	if fd.breaks {
+		for id := range fd.nodes {
+			fd.speaks(id)
+		}
+	}
+
+	for _, o := range ops {
+		if o.skipped && o.again != nil {
+			o.again(at)
+		}
+	}
+
+	// A stream may have opened and ended inside the race: the ledger asks.
+	for _, o := range ops {
+		if o.streams && fd.nodes[o.node] != nil {
+			fd.live[o.node] = true
+		}
+	}
+
 	for id, nd := range fd.nodes {
 		for _, tc := range nd.extras {
 			tc.cleanupOnce()
@@ -2104,7 +2367,9 @@ func (fd *frontDoor) afterRace(at string, ops []*op) {
 	for _, n := range fd.w.Topology.Nodes {
 		nd := fd.nodes[n.ID]
 		if n.Offline && !n.Expired && !nd.loggedOut && !nd.tc.Polling() &&
-			slices.ContainsFunc(ops, func(o *op) bool { return o.client == nd.tc }) {
+			(held[n.ID] == nd.tc || slices.ContainsFunc(
+				ops, func(o *op) bool { return o.client == nd.tc },
+			)) {
 			if nd.keyID != "" && !fd.authKeys[nd.keyID].gone {
 				fd.keyFirstUsed(at, n.ID)
 			}

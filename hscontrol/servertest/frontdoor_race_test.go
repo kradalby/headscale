@@ -257,7 +257,7 @@ func (fd *frontDoor) readDiffers(r *fdRead, collected map[types.NodeID]bool) str
 }
 
 // read GETs kind; a read of one node reads id.
-func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
+func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) (fdRead, error) {
 	path := kind.path
 	if kind.one {
 		path = fmt.Sprintf(path, id)
@@ -280,13 +280,13 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 
 	resp, err := fd.http.Do(req)
 	if err != nil {
-		fd.t.Fatalf("%s: %v", kind.name, err)
+		return fdRead{}, err
 	}
 	defer resp.Body.Close()
 
 	msg, err := io.ReadAll(resp.Body)
 	if err != nil {
-		fd.t.Fatalf("%s: %v", kind.name, err)
+		return fdRead{}, err
 	}
 
 	domain := ""
@@ -301,7 +301,7 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 
 	switch {
 	case kind.one && refused(err) && resp.StatusCode == http.StatusNotFound:
-		return out
+		return out, nil
 	case err != nil:
 		fd.t.Fatalf("%s: a read is refused: %v", kind.name, err)
 	}
@@ -358,7 +358,7 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) fdRead {
 		out.nodes[types.NodeID(nid)] = shown
 	}
 
-	return out
+	return out, nil
 }
 
 // A race left 10.0.0.0/24's routers expired or waiting for approval: the
