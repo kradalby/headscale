@@ -70,6 +70,7 @@ type TestServer struct {
 type ServerOption func(*serverConfig)
 
 type serverConfig struct {
+	withoutIPv6           bool
 	registerCacheExpiry   time.Duration
 	revokedRetention      *time.Duration
 	policyFile            string
@@ -189,6 +190,11 @@ func WithPrefixV4(p netip.Prefix) ServerOption {
 	return func(c *serverConfig) { c.prefixV4 = p }
 }
 
+// WithoutIPv6 unsets prefixes.v6: nodes get an IPv4 address alone.
+func WithoutIPv6() ServerOption {
+	return func(c *serverConfig) { c.withoutIPv6 = true }
+}
+
 // WithCertificates enables node certificates (dns.certificates) with
 // provider publishing the challenges. It needs [WithMagicDNS]; the
 // propagation check is off because the provider is not real DNS.
@@ -221,6 +227,9 @@ func WithOIDC(idp *MockIDP, set ...func(*types.OIDCConfig)) ServerOption {
 // database elsewhere than in a SQLite file.
 var testDatabase func(tb testing.TB, cfg *types.DatabaseConfig)
 
+// PrefixV6 is prefixes.v6, the range node IPv6 addresses come from.
+var PrefixV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
 // NewServer creates and starts a Headscale test server.
 // The server is fully functional and accepts real Tailscale control
 // protocol connections over Noise.
@@ -235,7 +244,7 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 	tmpDir := tb.TempDir()
 
 	prefixV4 := sc.prefixV4
-	prefixV6 := netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	prefixV6 := PrefixV6
 
 	cfg := config.Default()
 	// Placeholder; updated below once the in-memory server starts.
@@ -243,7 +252,12 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 	cfg.Noise.PrivateKeyPath = tmpDir + "/noise_private.key"
 	cfg.Node.Expiry = sc.nodeExpiry
 	cfg.Prefixes.V4 = &prefixV4
+
 	cfg.Prefixes.V6 = &prefixV6
+	if sc.withoutIPv6 {
+		cfg.Prefixes.V6 = nil
+	}
+
 	cfg.Database.Type = types.DatabaseSqlite
 	cfg.Database.Sqlite.Path = tmpDir + "/headscale_test.db"
 

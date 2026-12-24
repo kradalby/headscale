@@ -361,6 +361,8 @@ type frontDoor struct {
 	waits []*fdWait
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
+	// onlyIPv4: prefixes.v6 is not set.
+	onlyIPv4 bool
 	// forgetful: the case's database cannot tell how a transaction ended, as a
 	// PostgreSQL that is away cannot. fails has the commits-th write or COMMIT of
 	// a race fail, which the database says and any may do. loses has the race lose
@@ -1047,6 +1049,11 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 
 	if fd.approval {
 		srvOpts = append(srvOpts, WithDeviceApproval())
+	}
+
+	fd.onlyIPv4 = uniform(fd.t, 4, "no prefixes.v6") == 0
+	if fd.onlyIPv4 {
+		srvOpts = append(srvOpts, WithoutIPv6())
 	}
 
 	return srvOpts
@@ -6048,9 +6055,25 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.steps[stepNames[stepServerRestart]+": device approval turned"]++
 	}
 
+	// An administrator may set or unset prefixes.v6 at the restart. The nodes keep
+	// what they have until the backfill.
+	if uniform(fd.t, 3, "turn prefixes.v6") == 0 {
+		fd.onlyIPv4 = !fd.onlyIPv4
+		fd.run.tally.step(fmt.Sprintf("prefixes.v6 turned: set %t", !fd.onlyIPv4))
+	}
+
 	fd.srv.RestartWith(
 		fd.tb,
-		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
+		func(cfg *types.Config) {
+			cfg.Node.DeviceApproval = fd.approval
+
+			cfg.Prefixes.V6 = nil
+
+			if !fd.onlyIPv4 {
+				prefix := PrefixV6
+				cfg.Prefixes.V6 = &prefix
+			}
+		},
 	)
 	fd.restarted = time.Now()
 	fd.listen()
@@ -6416,13 +6439,7 @@ func (fd *frontDoor) joinProfile(at string, n policymodel.Node, us []policymodel
 	reg := guess
 	reg.ID, reg.Offline, reg.Device, reg.Pending = nv.ID(), true, n.Machine(), n.Pending
 
-	if a := nv.IPv4(); a.Valid() {
-		reg.V4 = a.Get()
-	}
-
-	if a := nv.IPv6(); a.Valid() {
-		reg.V6 = a.Get()
-	}
+	reg.V4, reg.V6 = nv.IPv4().Get(), nv.IPv6().Get()
 
 	fd.nodes[reg.ID] = nd
 	fd.born(nd, from, 0)

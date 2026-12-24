@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -477,6 +478,7 @@ var raceKinds = []string{
 	"the collector",
 	"an approved ssh check",
 	"the connections break",
+	"the address backfill",
 	"a login left open",
 }
 
@@ -3671,6 +3673,82 @@ func (fd *frontDoor) policyOp() *op {
 	return o
 }
 
+// backfills reports whether the address backfill changes n.
+func (fd *frontDoor) backfills(n policymodel.Node) bool {
+	return n.V6.IsValid() == fd.onlyIPv4
+}
+
+// backfillOp gives every node an IPv6 address, or takes it, after prefixes.v6 was
+// turned. Which address is the server's choice, and its answer says so.
+func (fd *frontDoor) backfillOp() *op {
+	var (
+		err error
+		out struct{ Changes []string }
+	)
+
+	answer := `^(assigned|removing) IPv6 "([^"]+)" (?:to|from) Node\((\d+)\)`
+	change := regexp.MustCompile(answer)
+
+	o := fd.admin("the address backfill", func() error {
+		err = fd.send(
+			http.MethodPost,
+			"/api/v1/node/backfillips?confirmed=true",
+			nil,
+			&out,
+		)
+
+		return err
+	}, func(*frontDoor) bool { return true }, func(m *frontDoor, _ statemodel.Window) {
+		given := map[types.NodeID]netip.Addr{}
+
+		for _, c := range out.Changes {
+			is := change.FindStringSubmatch(c)
+			if is == nil {
+				fd.t.Fatalf("the address backfill answers %q", c)
+			}
+
+			id, _ := strconv.ParseUint(is[3], 10, 64)
+			if is[1] == "assigned" {
+				given[types.NodeID(id)] = netip.MustParseAddr(is[2])
+			}
+		}
+
+		for _, n := range m.w.Topology.Nodes {
+			if !fd.backfills(n) {
+				continue
+			}
+
+			addr := given[n.ID]
+			// Nobody was told which.
+			nv, ok := fd.srv.State().GetNodeByID(n.ID)
+			if err != nil && ok && !fd.onlyIPv4 {
+				addr = nv.IPv6().Get()
+			}
+
+			m.editModel(policymodel.SetAddr{ID: n.ID, Family: 6, Addr: addr})
+		}
+	})
+	o.all = true
+
+	apply := o.apply
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		answers := apply(m)
+
+		left := slices.IndexFunc(m.w.Topology.Nodes, fd.backfills)
+		if err == nil && left >= 0 {
+			id := m.w.Topology.Nodes[left].ID
+
+			return func(*frontDoor) string {
+				return fmt.Sprintf("the address backfill leaves n%d out", id)
+			}
+		}
+
+		return answers
+	}
+
+	return o
+}
+
 // keyOp ends auth key id.
 func (fd *frontDoor) keyOp(id string) *op {
 	var err error
@@ -3968,6 +4046,11 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	waits, focus := fd.raceWaits(at, focus)
 	ops = append(ops, waits...)
+
+	if len(ops) < orderLimit && slices.ContainsFunc(fd.w.Topology.Nodes, fd.backfills) &&
+		uniform(fd.t, 3, "the addresses are backfilled") == 0 {
+		ops = append(ops, fd.backfillOp())
+	}
 
 	if len(ops) == 0 {
 		if o, n := fd.operatorComes(at); o != nil {
