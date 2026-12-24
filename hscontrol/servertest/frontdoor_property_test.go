@@ -340,8 +340,8 @@ type frontDoor struct {
 	// racers are the clients that may have spoken in the race an order is of,
 	// each with how often it had registered before.
 	racers map[*TestClient]int
-	// doing is the operation an order is at, and freed the names of the nodes
-	// its operations deleted so far, in turn.
+	// doing is the operation an order is at, and freed the names its operations
+	// took from a node so far, in turn.
 	doing *op
 	freed []fdFreed
 	// unsent is of an order: a node that has a node key no client sent, or "".

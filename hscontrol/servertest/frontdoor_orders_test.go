@@ -1011,7 +1011,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 					return present(m) && (holder == 0 || holder == id)
 				},
-				func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
+				func(m *frontDoor, _ statemodel.Window) { m.relabel(id, name) },
 				refusal{present, http.StatusBadRequest},
 			)
 		},
@@ -1107,6 +1107,16 @@ func (fd *frontDoor) forget(id types.NodeID) {
 	delete(fd.keys, id)
 	delete(fd.idle, id)
 	delete(fd.gone, id)
+}
+
+// relabel gives node id its label, and frees the one it had.
+func (fd *frontDoor) relabel(id types.NodeID, name string) {
+	nd := fd.nodes[id]
+	if fd.doing != nil && nd.name != name {
+		fd.freed = append(fd.freed, fdFreed{name: nd.name, by: fd.doing})
+	}
+
+	nd.name = name
 }
 
 // holds reports whether node id is there under node key k.
@@ -2465,9 +2475,10 @@ func (l *loginOp) join(
 	return id
 }
 
-// fdFreed is what a node held that by deleted, in the order at hand.
+// fdFreed is what a node held that by deleted or renamed, in the order at hand.
 type fdFreed struct {
-	name    string
+	name string
+	// machine is the device it was deleted from, 0 for a rename.
 	machine types.NodeID
 	pending bool
 	by      *op
@@ -2512,7 +2523,7 @@ func (fd *frontDoor) newNode(
 			then,
 			waits,
 		) {
-			fd.run.tally.step("a new node was decided on beside one deleted since")
+			fd.run.tally.step("a new node was decided on beside a name freed since")
 
 			return then, waits
 		}
@@ -2521,7 +2532,7 @@ func (fd *frontDoor) newNode(
 	return name, pending
 }
 
-// decided is what [frontDoor.newNode] tells, with the nodes of freed there yet.
+// decided is what [frontDoor.newNode] tells, with what freed holds there yet.
 func (fd *frontDoor) decided(
 	id types.NodeID,
 	hostname string,
@@ -2619,7 +2630,7 @@ func (fd *frontDoor) rehosted(id types.NodeID, host string) {
 	nd.host = host
 
 	if derived {
-		nd.name = fd.uniqueName(id, host)
+		fd.relabel(id, fd.uniqueName(id, host))
 	}
 }
 
@@ -3895,6 +3906,8 @@ func TestNewNodeIsDecidedOnOneState(t *testing.T) {
 		{"a waiting device's node", []fdFreed{{"web", 1, true, beside}}, "web", true},
 		{"another device's node", []fdFreed{{"web", 2, false, beside}}, "web", true},
 		{"a node of another name", []fdFreed{{"db", 1, false, beside}}, "web", true},
+		{"a rename, beside it", []fdFreed{{name: "web", by: beside}, {"db", 1, false, beside}}, "web-1", false},
+		{"a rename, before it", []fdFreed{{name: "web", by: before}}, "web", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fd := &frontDoor{
