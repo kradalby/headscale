@@ -60,7 +60,9 @@ func TestSSHCheckAuth(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestSSHCheckAuthClear(t *testing.T) {
+// TestSSHCheckAuthDroppedWithItsPolicy: a policy that means something else ends
+// the approvals given before it, and does not leave them in memory.
+func TestSSHCheckAuthDroppedWithItsPolicy(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 
 	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(2))
@@ -72,8 +74,10 @@ func TestSSHCheckAuthClear(t *testing.T) {
 	_, ok = s.GetLastSSHAuth(types.NodeID(1), types.NodeID(3))
 	require.True(t, ok)
 
-	// Clear
-	s.ClearSSHCheckAuth()
+	changed, err := s.SetPolicy([]byte(`{"acls": []}`))
+	require.NoError(t, err)
+	require.True(t, changed)
+	assert.Empty(t, s.sshCheckAuth)
 
 	_, ok = s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
 	require.False(t, ok)
@@ -112,10 +116,8 @@ func TestSSHCheckAuthConcurrent(t *testing.T) {
 
 	wg.Wait()
 
-	// Clear concurrently with reads
-	wg.Go(func() {
-		s.ClearSSHCheckAuth()
-	})
+	// Dropped concurrently with reads
+	wg.Go(s.dropStaleSSHCheckAuth)
 
 	wg.Go(func() {
 		s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
