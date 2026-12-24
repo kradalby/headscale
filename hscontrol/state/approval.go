@@ -10,6 +10,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -88,33 +89,28 @@ func (s *State) SetNodeApproval(
 	return decided.View(), nil
 }
 
-// admit decides the approval of node inside its registration transaction
-// and returns the profiles of the device that change with it.
-// approve is an explicit approval: an administrator's registration or a
-// pre-approved key. Without one a known device keeps its decision and a new
-// one waits when device approval is on.
-func (s *State) admit(
-	tx *gorm.DB,
-	node *types.Node,
-	approve bool,
-) ([]types.NodeID, error) {
-	if approve {
-		node.Approved = true
+// admit approves node, and the other profiles of its device, inside its
+// registration transaction: an administrator registered it, or it came with a
+// pre-approved key. It returns the profiles that memory must then have so too.
+func (s *State) admit(tx *gorm.DB, node *types.Node) ([]types.NodeID, error) {
+	node.Approved = true
 
-		return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
+	return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
+}
+
+// approvedAsNew is the approval of a node that joins on machine without one of
+// its own: a known device keeps its decision, and a new one waits when device
+// approval is on. The caller holds the registration lock of machine, which keeps
+// its profiles equal.
+func (s *State) approvedAsNew(snap *Snapshot, machine key.MachinePublic) bool {
+	// An empty legacy key identifies no device.
+	if !machine.IsZero() {
+		if nodes := snap.GetNodesByMachineKey(machine); len(nodes) > 0 {
+			return nodes[0].Approved()
+		}
 	}
 
-	approved, known, err := hsdb.DeviceApproved(tx, node.MachineKey)
-	if err != nil {
-		return nil, err
-	}
-
-	node.Approved = approved
-	if !known {
-		node.Approved = !s.DeviceApproval()
-	}
-
-	return nil, nil
+	return !s.DeviceApproval()
 }
 
 // publishApproval gives memory a committed decision, in one revision, and

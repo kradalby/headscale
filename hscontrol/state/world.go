@@ -2576,10 +2576,21 @@ type UpdateNodeFunc func(n *types.Node)
 
 // PutNode stores n, replacing any node with its ID. Its GivenName is made
 // unique first. It returns the stored node.
-func (w *world) PutNode(n types.Node) types.NodeView {
+func (w *world) PutNode(
+	n types.Node,
+) types.NodeView {
+	return w.PutNewNode(n, n.GivenName)
+}
+
+// PutNewNode is [world.PutNode] of a node whose name was made from base: if
+// another node has the name by now, it gets a new one from base.
+func (w *world) PutNewNode(n types.Node, base string) types.NodeView {
 	snap := w.update(func(nodes *nodeEdit) {
 		stored := n
-		stored.GivenName = uniqueGivenName(nodes, n.ID, n.GivenName)
+		if n.GivenName == "" || nodes.nameTaken(n.ID, n.GivenName) {
+			stored.GivenName = uniqueGivenName(nodes, n.ID, base)
+		}
+
 		nodes.Set(n.ID, &stored)
 	})
 
@@ -3172,6 +3183,13 @@ func (s *Snapshot) Rev() uint64 { return s.s.Rev() }
 func (s *Snapshot) Time() time.Time { return s.s.Time() }
 
 func (s *Snapshot) nodes() *nodeMap { return s.s.Get(s.w.nodes) }
+
+// uniqueGivenName is the name that a new node called base would get in s.
+func (s *Snapshot) uniqueGivenName(base string) string {
+	edit := &nodeEdit{MapEdit: s.nodes().Edit(), names: s.index().byName, dns: s.DNS()}
+
+	return uniqueGivenName(edit, 0, base)
+}
 
 // GetNode returns the node with id.
 func (s *Snapshot) GetNode(id types.NodeID) (types.NodeView, bool) {

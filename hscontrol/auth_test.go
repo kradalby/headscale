@@ -5789,6 +5789,7 @@ func TestHandleNodeFromPreAuthKey_OldUserNil_NoPanic(t *testing.T) {
 		NodeKey:        orphanNodeKey.Public(),
 		Hostname:       "preauth-orphan",
 		GivenName:      "preauth-orphan",
+		Approved:       true,
 		UserID:         &userIDA,
 		User:           nil,
 		RegisterMethod: "authkey",

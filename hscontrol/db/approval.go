@@ -44,28 +44,6 @@ func addDeviceApproval(tx *gorm.DB) error {
 	})
 }
 
-// DeviceApproved reports the decision the profiles of machine share, and
-// whether any profile exists to hold one. The caller holds the registration
-// lock of machine, which keeps its profiles equal.
-func DeviceApproved(tx *gorm.DB, machine key.MachinePublic) (bool, bool, error) {
-	// An empty legacy key identifies no device.
-	if machine.IsZero() {
-		return false, false, nil
-	}
-
-	var approved []bool
-
-	err := tx.Model(&types.Node{}).
-		Where("machine_key = ?", machine.String()).
-		Limit(1).
-		Pluck("approved", &approved).Error
-	if err != nil || len(approved) == 0 {
-		return false, false, err
-	}
-
-	return approved[0], true, nil
-}
-
 // SetDeviceApproved writes the decision to every profile of the device
 // node id runs on, and returns them all, none for a device that is gone. The
 // nodes of one machine key are one device, whoever owns them. A caller that

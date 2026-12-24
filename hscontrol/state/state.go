@@ -3075,6 +3075,11 @@ type newNodeParams struct {
 	RequestedTags          []string
 }
 
+// approves reports whether the login approves the device by itself.
+func (p newNodeParams) approves() bool {
+	return p.Approve || p.PreAuthKey != nil && p.PreAuthKey.Preapproved
+}
+
 // actor is who the login that makes the node acts for.
 func (p newNodeParams) actor() loginActor {
 	if p.PreAuthKey != nil {
@@ -3328,7 +3333,7 @@ func (s *State) applyAuthNodeUpdate(
 			return nil, nil
 		}
 
-		return s.admit(tx, candidate, true)
+		return s.admit(tx, candidate)
 	})
 	if err != nil {
 		s.loginEnded(prior.ID, err)
@@ -3634,6 +3639,12 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		nodeToRegister.GivenName = dnsname.SanitizeHostname(nodeToRegister.Hostname)
 	}
 
+	// What the other nodes decide of this one comes from one snapshot: a delete
+	// of the device's last other node is before both or after both.
+	snap, name := s.Snapshot(), nodeToRegister.GivenName
+	nodeToRegister.GivenName = snap.uniqueGivenName(name)
+	nodeToRegister.Approved = s.approvedAsNew(snap, params.MachineKey)
+
 	// Before the node is stored, for the owner this login gives it.
 	s.approveAnnouncedRoutes(&nodeToRegister)
 
@@ -3647,12 +3658,15 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	siblings, err := s.writeLogin(
 		params.LoginUser,
 		func(tx *gorm.DB) ([]types.NodeID, error) {
-			approve := params.Approve ||
-				(params.PreAuthKey != nil && params.PreAuthKey.Preapproved)
+			var siblings []types.NodeID
 
-			siblings, err := s.admit(tx, &nodeToRegister, approve)
-			if err != nil {
-				return nil, fmt.Errorf("deciding device approval: %w", err)
+			if params.approves() {
+				var err error
+
+				siblings, err = s.admit(tx, &nodeToRegister)
+				if err != nil {
+					return nil, fmt.Errorf("approving the device: %w", err)
+				}
 			}
 
 			// Omit the AuthKey association: only auth_key_id is persisted here, the
@@ -3697,7 +3711,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		s.nodeInserted()
 	}
 
-	node := s.world.PutNode(nodeToRegister)
+	node := s.world.PutNewNode(nodeToRegister, name)
 	s.publishApproval(siblings, true)
 
 	// The published index now owns the claim. Release it before name repair
@@ -4581,7 +4595,7 @@ func (s *State) persistPAKReregistration(
 			// approves the device again. A restart with the same node key
 			// is not a login and keeps the decision.
 			if pak.Preapproved {
-				return s.admit(tx, candidate, true)
+				return s.admit(tx, candidate)
 			}
 		}
 

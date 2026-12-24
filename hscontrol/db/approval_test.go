@@ -26,55 +26,6 @@ func approvalOf(tb testing.TB, db *HSDatabase, nodes ...*types.Node) []bool {
 	return got
 }
 
-func TestDeviceApproved(t *testing.T) {
-	eachApprovalDB(t, func(t *testing.T, db *HSDatabase) {
-		t.Helper()
-
-		// Test nodes are created approved.
-		node := db.CreateRegisteredNodeForTest(db.CreateUserForTest("owner"), "node")
-
-		tests := []struct {
-			name      string
-			machine   key.MachinePublic
-			unapprove bool
-			approved  bool
-			known     bool
-		}{
-			{name: "approved", machine: node.MachineKey, approved: true, known: true},
-			{name: "unapproved", machine: node.MachineKey, unapprove: true, known: true},
-			{name: "unknown machine", machine: key.NewMachine().Public()},
-			// Legacy rows with an empty key must not answer for each other.
-			{name: "empty key"},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				if tt.unapprove {
-					require.NoError(
-						t,
-						db.DB.Exec(
-							"UPDATE nodes SET approved = false WHERE id = ?",
-							node.ID,
-						).Error,
-					)
-				}
-
-				var approved, known bool
-
-				require.NoError(t, db.Read(func(rx *gorm.DB) error {
-					var err error
-
-					approved, known, err = DeviceApproved(rx, tt.machine)
-
-					return err
-				}))
-				require.Equal(t, tt.approved, approved)
-				require.Equal(t, tt.known, known)
-			})
-		}
-	})
-}
-
 func TestSetDeviceApproved(t *testing.T) {
 	eachApprovalDB(t, func(t *testing.T, db *HSDatabase) {
 		t.Helper()

@@ -1091,3 +1091,55 @@ func TestApprovalAndRenameWithOneRevision(t *testing.T) {
 	assert.False(t, after.Approved())
 	assert.Equal(t, node.GivenName(), after.GivenName())
 }
+
+// TestJoinBesideTheDeleteOfTheLastNode: a node that joins a device as its only
+// other node is deleted comes before the delete or after it, by its approval and
+// by its name alike.
+func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
+	for _, rowGone := range []string{"before the join", "during the join"} {
+		t.Run(rowGone, func(t *testing.T) {
+			s, alice, bob := loginState(t)
+			mk := key.NewMachine().Public()
+
+			last, err := s.loginForTest(mk, alice)
+			require.NoError(t, err)
+			require.True(t, last.Approved())
+			s.SetDeviceApprovalForTesting(true)
+
+			drop := func() {
+				done := make(chan error, 1)
+
+				go func() {
+					_, _, err := s.deleteNodeRow(last)
+					done <- err
+				}()
+
+				assert.NoError(t, <-done)
+			}
+
+			if rowGone == "before the join" {
+				drop()
+			}
+
+			s.nodeInserted = func() {
+				if rowGone == "during the join" {
+					drop()
+				}
+
+				s.world.DeleteNode(last.ID())
+			}
+
+			joined, err := s.loginForTest(mk, bob)
+			require.NoError(t, err)
+
+			row, err := s.db.GetNodeByID(joined.ID())
+			require.NoError(t, err)
+
+			// The delete ends after the join began, so it can come second.
+			assert.True(t, joined.Approved())
+			assert.True(t, row.Approved)
+			assert.Equal(t, last.GivenName()+"-1", joined.GivenName())
+			assert.Equal(t, joined.GivenName(), row.GivenName)
+		})
+	}
+}

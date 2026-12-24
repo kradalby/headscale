@@ -3649,6 +3649,22 @@ func TestEphemeralGCArmedAfterNamePersistFailure(t *testing.T) {
 	first, ok := app.state.GetNodeByNodeKey(req.NodeKey)
 	require.True(t, ok)
 
+	_, err = app.state.RenameNode(first.ID(), "elsewhere")
+	require.NoError(t, err)
+
+	// The name is taken once the row has it. The rename itself is not stored.
+	app.state.SetNodeInsertedHookForTesting(func() {
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			_, _ = app.state.RenameNode(first.ID(), "shared")
+		}()
+
+		<-done
+	})
+
 	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
 		Register("fail_gc_name_persist", func(tx *gorm.DB) {
 			if tx.Statement.Table == "nodes" {

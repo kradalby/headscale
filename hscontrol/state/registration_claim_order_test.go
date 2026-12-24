@@ -19,10 +19,19 @@ func TestFreshNodeClaimEndsBeforeNameRepair(t *testing.T) {
 	first, ok := s.GetNodeByID(id)
 	require.True(t, ok)
 
+	name := first.GivenName()
+	_, err := s.world.SetGivenName(id, "elsewhere")
+	require.NoError(t, err)
+
 	nodeKey := key.NewNode().Public()
 	inserted, repairing := false, false
 	s.nodeInserted = func() {
 		inserted = true
+
+		// The name is taken once the row has it.
+		_, err := s.world.SetGivenName(id, name)
+		require.NoError(t, err)
+
 		_, claimed := s.claimLocks.Load(nodeKey)
 		assert.True(t, claimed, "SQL insert still precedes graph publication")
 
@@ -31,7 +40,7 @@ func TestFreshNodeClaimEndsBeforeNameRepair(t *testing.T) {
 	}
 
 	db := s.DB().DB
-	err := db.Callback().
+	err = db.Callback().
 		Update().
 		Before("gorm:update").
 		Register("test:repair_name_claim", func(tx *gorm.DB) {
