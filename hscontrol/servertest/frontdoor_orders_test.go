@@ -646,6 +646,23 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 // editModel applies e to this model alone.
 func (fd *frontDoor) editModel(e policymodel.Edit) { fd.w = fd.w.Apply(e) }
 
+// through sends an administrator's write: in v2's form when the case writes
+// through v2.
+func (fd *frontDoor) through(method, path string, body any) func() error {
+	if fd.v2 {
+		kind, m, p, b, ctype, raw, ok := fd.translate2(method, path, body)
+		if ok {
+			token := fd.v2Token()
+
+			return func() error {
+				return fd.apiBearer(token, kind, m, p, b, ctype, raw, nil)
+			}
+		}
+	}
+
+	return func() error { return fd.send(method, path, body, nil) }
+}
+
 // refusal is why an administrator's write is refused though what it names is
 // there, and the status that says so.
 type refusal struct {
@@ -729,9 +746,12 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			})
 		},
 		func() *op {
-			return fd.admin("a deletion", func() error {
-				return fd.api(http.MethodDelete, path, nil, nil)
-			}, present, func(m *frontDoor, _ statemodel.Window) { m.forget(id) })
+			return fd.admin(
+				"a deletion",
+				fd.through(http.MethodDelete, path, nil),
+				present,
+				func(m *frontDoor, _ statemodel.Window) { m.forget(id) },
+			)
 		},
 		func() *op {
 			pending := !n.Pending
@@ -749,24 +769,24 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		func() *op {
 			name := fdNames[uniform(fd.t, len(fdNames), "raced node name")]
 
-			return fd.admin("a rename", func() error {
-				return fd.send(http.MethodPost, path+"/rename/"+name, nil, nil)
-			}, func(m *frontDoor) bool {
-				holder := m.nameHolder(name)
+			return fd.admin(
+				"a rename",
+				fd.through(http.MethodPost, path+"/rename/"+name, nil),
+				func(m *frontDoor) bool {
+					holder := m.nameHolder(name)
 
-				return present(m) && (holder == 0 || holder == id)
-			}, func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
-				refusal{present, http.StatusBadRequest})
+					return present(m) && (holder == 0 || holder == id)
+				},
+				func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
+				refusal{present, http.StatusBadRequest},
+			)
 		},
 		func() *op {
-			return fd.admin("no expiry", func() error {
-				return fd.send(
-					http.MethodPost,
-					path+"/expire",
-					map[string]any{"disableExpiry": true},
-					nil,
-				)
-			}, present, func(m *frontDoor, _ statemodel.Window) {
+			return fd.admin("no expiry", fd.through(
+				http.MethodPost,
+				path+"/expire",
+				map[string]any{"disableExpiry": true},
+			), present, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.SetExpired{ID: id, Expired: false})
 				m.nodes[id].life.NeverExpires()
 			})
@@ -1015,14 +1035,11 @@ func (fd *frontDoor) routesOp(
 		}
 	}
 
-	return fd.admin("routes", func() error {
-		return fd.send(
-			http.MethodPost,
-			path+"/approve_routes",
-			map[string]any{"routes": routes},
-			nil,
-		)
-	}, present, func(m *frontDoor, _ statemodel.Window) {
+	return fd.admin("routes", fd.through(
+		http.MethodPost,
+		path+"/approve_routes",
+		map[string]any{"routes": routes},
+	), present, func(m *frontDoor, _ statemodel.Window) {
 		was, _ := m.w.Topology.Node(n.ID)
 		m.editModel(policymodel.Unapprove{
 			ID: n.ID, Routes: policymodel.Without(was.Approved, want),
@@ -1266,6 +1283,9 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 			l.tags = []int{t}
 			name = "a login asking for tags"
 		}
+	case how == 2 && defined && uniform(fd.t, 4, "a key of an OAuth client") == 0:
+		l.user, l.key = policymodel.User{}, fd.mintWithToken(at, t)
+		name = "a login with an OAuth client's key"
 	case how == 2 && defined:
 		l.key = fd.mint(at, l.user, []int{t})
 		name = "a login with a tagged key"
@@ -1285,7 +1305,10 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
 	l.op.failed = l.unanswered
 	l.op.user = l.user.ID
-	fd.raceUsers = append(fd.raceUsers, l.user)
+
+	if l.user.ID != 0 {
+		fd.raceUsers = append(fd.raceUsers, l.user)
+	}
 
 	if l.key != nil {
 		l.op.key = l.key.keyID
@@ -1318,8 +1341,16 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 		} `json:"preAuthKey"`
 	}
 
+	// It is over before the login: a millisecond passes after each write.
+	expires := uniform(fd.t, 8, "an expired key") == 0
+	if expires {
+		fd.keyExpiry = time.Now().Add(500 * time.Microsecond)
+		body["expiration"] = fd.keyExpiry
+	}
+
 	// Only v0 makes a pre-approved key, and of no maker when it is tagged.
-	preapproved := !k.Tagged && rapid.IntRange(0, 3).Draw(fd.t, "preapproved key") == 3
+	preapproved := !expires && !k.Tagged &&
+		rapid.IntRange(0, 3).Draw(fd.t, "preapproved key") == 3
 	if preapproved {
 		fd.keyExpiry = time.Now().Add(24 * time.Hour)
 		fd.mustAPI(
@@ -1342,6 +1373,21 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	k.Key, k.keyID, k.keyMinted = out.PreAuthKey.Key, out.PreAuthKey.ID, time.Now()
 	fd.minted(k)
 	fd.authKeys[k.keyID].preapproved = preapproved
+	fd.raceKeys = append(fd.raceKeys, k)
+
+	return k
+}
+
+// mintWithToken is a key tagged t of an OAuth client: nobody's.
+func (fd *frontDoor) mintWithToken(at string, t int) *fdNode {
+	id := fd.tokenKey(at, t)
+	k := &fdNode{
+		reusable:  fd.authKeys[id].reusable,
+		keyTags:   []int{t},
+		keyID:     id,
+		keyMinted: time.Now(),
+	}
+	k.Method, k.Key, k.Tagged = util.RegisterMethodAuthKey, fd.authKeys[id].secret, true
 	fd.raceKeys = append(fd.raceKeys, k)
 
 	return k
@@ -2258,14 +2304,11 @@ func (fd *frontDoor) policyOp() *op {
 	)).Policy
 	doc := string(next.HuJSON())
 
-	o := fd.admin("a policy", func() error {
-		return fd.send(
-			http.MethodPut,
-			"/api/v1/policy",
-			map[string]any{"policy": doc},
-			nil,
-		)
-	}, func(*frontDoor) bool { return true }, func(m *frontDoor, _ statemodel.Window) {
+	o := fd.admin("a policy", fd.through(
+		http.MethodPut,
+		"/api/v1/policy",
+		map[string]any{"policy": doc},
+	), func(*frontDoor) bool { return true }, func(m *frontDoor, _ statemodel.Window) {
 		m.w.Policy = next
 		m.policyWritten(doc)
 	})

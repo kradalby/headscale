@@ -234,7 +234,14 @@ type fdKey struct {
 
 // valid reports whether k still lets a node join (v0 AuthKeyState
 // valid): not deleted or revoked, and not a single-use key spent.
-func (k *fdKey) valid() bool { return !k.gone && (k.reusable || !k.used) }
+func (k *fdKey) valid() bool {
+	return !k.gone && (k.reusable || !k.used) && !k.expired()
+}
+
+// expired reports whether k's own time is over.
+func (k *fdKey) expired() bool {
+	return !k.expiry.IsZero() && k.expiry.Before(time.Now())
+}
 
 // fdKeys is a node's tunnel keys as its client last registered with.
 type fdKeys struct {
@@ -4248,6 +4255,11 @@ func (fd *frontDoor) keyLoginEdits(n policymodel.Node) []policymodel.Edit {
 		out = append(out, policymodel.Retag{ID: n.ID, User: k.maker})
 	}
 
+	// A new login with a pre-approved key approves its device again.
+	if k.preapproved && n.Pending {
+		out = append(out, policymodel.SetPending{ID: n.ID, Pending: false})
+	}
+
 	if len(n.Announced) > 0 {
 		out = append(out, policymodel.Announce{ID: n.ID, Routes: n.Announced})
 	}
@@ -4513,7 +4525,7 @@ func (fd *frontDoor) definedTag() (int, bool) {
 
 // tokenKey makes a key tagged t with the token of an OAuth client that
 // may make keys and holds the policy's tags.
-func (fd *frontDoor) tokenKey(at string, t int) {
+func (fd *frontDoor) tokenKey(at string, t int) string {
 	if fd.keyToken == "" {
 		fd.keyToken = fd.oauthToken([]string{"auth_keys"}, tagNames([]int{0, 1, 2}))
 	}
@@ -4558,6 +4570,8 @@ func (fd *frontDoor) tokenKey(at string, t int) {
 		token: true, reusable: reusable, secret: out.Key, tags: []int{t}, anyExpiry: true,
 		made: statemodel.Window{From: from, To: time.Now()},
 	}
+
+	return out.ID
 }
 
 // tallyShared counts a login of tagged n's client, the kind given, on a

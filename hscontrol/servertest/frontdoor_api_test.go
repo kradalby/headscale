@@ -826,6 +826,7 @@ func (fd *frontDoor) judgeAPIKeys(
 			k:        k,
 			referred: referred[keyID(id)],
 			kept:     fd.srv.cfg.Credentials.RevokedRetention,
+			asked:    time.Now(),
 		}
 		want.own, _ = fd.w.Topology.User(k.user)
 

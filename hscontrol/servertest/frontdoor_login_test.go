@@ -140,7 +140,7 @@ func (fd *frontDoor) loginOutcome(
 			Reusable:  k.reusable,
 			Ephemeral: k.ephemeral,
 			Used:      k.used,
-			Revoked:   k.gone,
+			Revoked:   k.gone || k.expired(),
 		}
 	}
 
