@@ -338,6 +338,10 @@ type frontDoor struct {
 	// racers are the clients that may have spoken in the race an order is of,
 	// each with how often it had registered before.
 	racers map[*TestClient]int
+	// doing is the operation an order is at, and freed the names of the nodes
+	// its operations deleted so far, in turn.
+	doing *op
+	freed []fdFreed
 	// unsent is of an order: a node that has a node key no client sent, or "".
 	unsent string
 	// usersFrom is the lowest ID a user made in a race may have, in the models
@@ -3951,10 +3955,19 @@ func (fd *frontDoor) nameHolder(name string) types.NodeID {
 // #3202, as Tailscale SaaS). The front door's hostnames are labels
 // already.
 func (fd *frontDoor) uniqueName(id types.NodeID, hostname string) string {
+	return fd.freeName(id, hostname, nil)
+}
+
+// freeName is [frontDoor.uniqueName] with the names in held taken too.
+func (fd *frontDoor) freeName(
+	id types.NodeID,
+	hostname string,
+	held map[string]bool,
+) string {
 	name := hostname
 
 	for i := 1; ; i++ {
-		if h := fd.nameHolder(name); h == 0 || h == id {
+		if h := fd.nameHolder(name); (h == 0 || h == id) && !held[name] {
 			return name
 		}
 

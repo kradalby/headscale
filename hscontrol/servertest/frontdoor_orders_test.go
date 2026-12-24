@@ -505,6 +505,8 @@ func (fd *frontDoor) explain(
 				continue
 			}
 
+			m.doing = o
+
 			if o.first != nil && !split {
 				o.first(m)
 				saw(o)
@@ -1084,6 +1086,11 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 // forget takes node id from the model.
 func (fd *frontDoor) forget(id types.NodeID) {
+	if nd := fd.nodes[id]; fd.doing != nil && nd != nil {
+		n, _ := fd.w.Topology.Node(id)
+		fd.freed = append(fd.freed, fdFreed{nd.name, n.Machine(), n.Pending, fd.doing})
+	}
+
 	fd.editModel(policymodel.Leave{ID: id})
 	delete(fd.nodes, id)
 	delete(fd.keys, id)
@@ -2404,18 +2411,8 @@ func (l *loginOp) join(
 		n.User = 0
 	}
 
-	// The device's decision, else the setting's.
-	known := false
-
-	for _, o := range m.w.Topology.Nodes {
-		if o.Machine() == near.Machine() {
-			n.Pending, known = o.Pending, true
-		}
-	}
-
-	if !known {
-		n.Pending = m.approval
-	}
+	name, pending := m.newNode(id, nd.host, near.Machine(), l)
+	n.Pending = pending
 
 	if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
 		n.V4, n.V6 = nv.IPv4().Get(), nv.IPv6().Get()
@@ -2427,7 +2424,8 @@ func (l *loginOp) join(
 
 	m.nodes[id] = nd
 	m.editModel(policymodel.Join{Node: n})
-	nd.name = m.uniqueName(id, nd.host)
+
+	nd.name = name
 	nd.contact = time.Now()
 	nd.life = statemodel.Life{Created: l.op.at}
 	nd.life.LoggedIn(l.login(m, false, n.Tagged()))
@@ -2438,6 +2436,89 @@ func (l *loginOp) join(
 	}
 
 	return id
+}
+
+// fdFreed is what a node held that by deleted, in the order at hand.
+type fdFreed struct {
+	name    string
+	machine types.NodeID
+	pending bool
+	by      *op
+}
+
+// newNode is what the other nodes decide of node id, which login l makes with
+// hostname on machine: its label, and whether it waits for approval. The server
+// decides both on one state before it stores the node, so it may be the state
+// before a deletion that ran while the login did.
+func (fd *frontDoor) newNode(
+	id types.NodeID,
+	hostname string,
+	machine types.NodeID,
+	l *loginOp,
+) (string, bool) {
+	name, pending := fd.decided(id, hostname, machine, nil)
+
+	nv, ok := fd.srv.State().GetNodeByID(id)
+	if !ok {
+		return name, pending
+	}
+
+	is := func(name string, pending bool) bool {
+		return nv.GivenName() == name && (nv.Approved() != pending || l.byHand())
+	}
+
+	if is(name, pending) {
+		return name, pending
+	}
+
+	for i, f := range slices.Backward(fd.freed) {
+		if f.by.before(l.op) {
+			break
+		}
+
+		if then, waits := fd.decided(
+			id,
+			hostname,
+			machine,
+			fd.freed[i:],
+		); is(
+			then,
+			waits,
+		) {
+			fd.run.tally.step("a new node was decided on beside one deleted since")
+
+			return then, waits
+		}
+	}
+
+	return name, pending
+}
+
+// decided is what [frontDoor.newNode] tells, with the nodes of freed there yet.
+func (fd *frontDoor) decided(
+	id types.NodeID,
+	hostname string,
+	machine types.NodeID,
+	freed []fdFreed,
+) (string, bool) {
+	// The device's decision, else the setting's.
+	held, pending := map[string]bool{}, fd.approval
+
+	for _, f := range freed {
+		held[f.name] = true
+
+		if f.machine == machine {
+			pending = f.pending
+		}
+	}
+
+	for _, o := range fd.w.Topology.Nodes {
+		if o.Machine() == machine {
+			pending = o.Pending
+		}
+	}
+
+	return fd.freeName(id, hostname, held), pending
 }
 
 // used notes that a node took the login's key; a login that failed took none.
@@ -3710,6 +3791,52 @@ func TestLoginAnswersEnd(t *testing.T) {
 			m.watch[0](&op{sent: tt.sent})
 
 			assert.Equal(t, tt.want, was)
+		})
+	}
+}
+
+// TestNewNodeIsDecidedOnOneState holds [frontDoor.newNode] to a deletion that ran
+// beside the login, and to the state before it for the name and the approval alike.
+func TestNewNodeIsDecidedOnOneState(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+	other := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+
+	NewClient(t, srv, "web", WithAuthKey(key))
+	NewClient(t, srv, "other", WithAuthKey(other), WithHostname("web"))
+
+	// The last to join: web-1, approved.
+	id := srv.State().ListNodes().At(1).ID()
+	beside, before := &op{sent: 1, answered: 6}, &op{sent: 1, answered: 4}
+
+	for _, tt := range []struct {
+		name    string
+		freed   []fdFreed
+		want    string
+		pending bool
+	}{
+		{"nothing was deleted", nil, "web", true},
+		{"its device's node, beside it", []fdFreed{{"web", 1, false, beside}}, "web-1", false},
+		{"its device's node, before it", []fdFreed{{"web", 1, false, before}}, "web", true},
+		{"a waiting device's node", []fdFreed{{"web", 1, true, beside}}, "web", true},
+		{"another device's node", []fdFreed{{"web", 2, false, beside}}, "web", true},
+		{"a node of another name", []fdFreed{{"db", 1, false, beside}}, "web", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{
+				srv:      srv,
+				run:      &fdRun{tally: newFDTally()},
+				freed:    tt.freed,
+				approval: true,
+			}
+
+			l := &loginOp{fd: fd, key: &fdNode{}, op: &op{sent: 5, answered: 9}}
+			fd.authKeys = map[string]*fdKey{"": {}}
+
+			name, pending := fd.newNode(id, "web", 1, l)
+			assert.Equal(t, tt.want, name)
+			assert.Equal(t, tt.pending, pending)
 		})
 	}
 }
