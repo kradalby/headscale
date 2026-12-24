@@ -1047,14 +1047,19 @@ func (c *credCase) judge() {
 }
 
 // collected takes from x the nodes the collector took, which are the ephemeral
-// ones; the front door judges when it may. It reports whether the last went.
+// ones; the front door judges when it may. It reports whether the last went. It
+// asks the database, as every answer about a credential does: memory shows a node
+// a moment longer.
 func (c *credCase) collected(x *cred) bool {
 	held := len(x.nodes)
 	if x.ephemeral {
 		x.nodes = slices.DeleteFunc(x.nodes, func(id types.NodeID) bool {
-			_, ok := c.srv.State().GetNodeByID(id)
+			nodes, err := c.srv.State().DB().ListNodes(id)
+			if err != nil {
+				c.t.Fatalf("%s: n%d in the database: %v", c.at, id, err)
+			}
 
-			return !ok
+			return len(nodes) == 0
 		})
 	}
 
@@ -1072,6 +1077,12 @@ func (c *credCase) judgeRecord(x *cred) {
 	now := time.Now()
 
 	status, msg := c.call(c.apiKey, http.MethodGet, v0Path[x.kind]+x.id, nil, &got)
+
+	// The collector took its last node on either side of the answer.
+	if c.collected(x) {
+		got, now = v0Cred{}, time.Now()
+		status, msg = c.call(c.apiKey, http.MethodGet, v0Path[x.kind]+x.id, nil, &got)
+	}
 
 	must, may := c.removed(x, now)
 
