@@ -337,7 +337,7 @@ func TryNewClient(
 
 	// Set up Tailscale client infrastructure.
 	bus := eventbus.New()
-	tracker := health.NewTracker(bus)
+	tracker := newTracker(bus)
 	dialer := tsdial.NewDialer(netmon.NewStatic())
 	dialer.SetBus(bus)
 
@@ -491,6 +491,16 @@ func SecondSessionClient(
 	return tc
 }
 
+// newTracker is [health.NewTracker] with its lock taken once: it stores its timer
+// without it, and the timer reads that under it a minute later, which the race
+// detector reports of a tracker nobody used in between.
+func newTracker(bus *eventbus.Bus) *health.Tracker {
+	tracker := health.NewTracker(bus)
+	tracker.GetInPollNetMap()
+
+	return tracker
+}
+
 // idleClient is a client of share's device that holds the login p and has done
 // nothing yet; it is cleaned up with tb.
 func idleClient(
@@ -504,7 +514,7 @@ func idleClient(
 	tb.Helper()
 
 	bus := eventbus.New()
-	tracker := health.NewTracker(bus)
+	tracker := newTracker(bus)
 	dialer := tsdial.NewDialer(netmon.NewStatic())
 	dialer.SetBus(bus)
 
@@ -589,7 +599,7 @@ func NewAutoClient(
 		Hostinfo:             officialHostinfo(hi),
 		DiscoPublicKey:       key.NewDisco().Public(),
 		Logf:                 tb.Logf,
-		HealthTracker:        health.NewTracker(bus),
+		HealthTracker:        newTracker(bus),
 		Dialer:               dialer,
 		Bus:                  bus,
 		Observer:             observer,
