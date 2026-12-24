@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
@@ -127,6 +128,59 @@ type credCase struct {
 	booted    time.Time
 	last      time.Time
 	met       map[string]int
+	// beside is set in a history of the front door, which makes the auth keys
+	// itself and runs no hourly job.
+	beside bool
+}
+
+// credentialsStep makes, uses and ends API keys and OAuth clients between the
+// other steps: the pieces of [TestRapidCredentialsEnd] in a whole world.
+func (fd *frontDoor) credentialsStep() {
+	fd.run.tally.steps[stepNames[stepCredentials]]++
+
+	if fd.creds == nil {
+		fd.creds = &credCase{
+			frontDoor: fd,
+			retention: fd.srv.cfg.Credentials.RevokedRetention,
+			met:       fd.run.tally.steps,
+			beside:    true,
+		}
+	}
+
+	c := fd.creds
+	c.widowed()
+
+	for range rapid.IntRange(1, 4).Draw(fd.t, "credential ops") {
+		if len(c.creds) == 0 {
+			c.mint()
+
+			continue
+		}
+
+		x := c.creds[uniform(fd.t, len(c.creds), "credential")]
+
+		switch uniform(fd.t, 4, "credential op") {
+		case 0:
+			c.mint()
+		case 1:
+			c.used(x, x.state(time.Now()), c.use(x))
+		case 2:
+			c.end(x)
+		case 3:
+			c.race(x)
+		}
+	}
+
+	c.judge()
+}
+
+// widowed takes the credentials whose user is gone.
+func (c *credCase) widowed() {
+	for _, x := range c.creds {
+		if _, there := c.w.Topology.User(x.user); x.user != 0 && !there {
+			x.gone = true
+		}
+	}
 }
 
 // TestRapidCredentialsEnd holds every credential, from its creation to the
@@ -304,9 +358,20 @@ func (c *credCase) mint() {
 	kind := credKind(rapid.IntRange(0, int(credToken)).Draw(c.t, "kind"))
 	x := &cred{kind: kind}
 	now := time.Now()
-	life := rapid.SampledFrom([]time.Duration{
+	lives := []time.Duration{
 		time.Minute, time.Hour, 90 * time.Minute, 24 * time.Hour, 365 * 24 * time.Hour,
-	}).Draw(c.t, "life")
+	}
+
+	if c.beside {
+		// A case of the front door lasts minutes.
+		lives = append(lives, time.Second, 10*time.Second)
+
+		if kind == credAuthKey {
+			kind, x.kind = credAPIKey, credAPIKey
+		}
+	}
+
+	life := rapid.SampledFrom(lives).Draw(c.t, "life")
 
 	var made struct {
 		ID     string `json:"id"`
@@ -860,6 +925,10 @@ func (c *credCase) race(x *cred) {
 // deleteNode deletes a node that joined with x, which no longer keeps its
 // record.
 func (c *credCase) deleteNode(x *cred) {
+	// The collector may be at a node whose time came at this very instant.
+	synctest.Wait()
+	c.collected(x)
+
 	if len(x.nodes) == 0 {
 		return
 	}
@@ -919,7 +988,7 @@ const credSlack = 100 * time.Millisecond
 // removed says of a revoked record whether the hourly job has taken it by
 // now: must it be gone, and may it be.
 func (c *credCase) removed(x *cred, now time.Time) (bool, bool) {
-	if !x.isRevoked() || c.retention <= 0 || len(x.nodes) > 0 {
+	if !x.isRevoked() || c.retention <= 0 || len(x.nodes) > 0 || c.beside {
 		return false, false
 	}
 
@@ -962,6 +1031,8 @@ type v0Cred struct {
 // judge reads every credential, and the lists that hold it.
 func (c *credCase) judge() {
 	first := time.Now()
+
+	c.widowed()
 
 	for _, x := range c.creds {
 		c.collected(x)
@@ -1342,6 +1413,11 @@ func (c *credCase) judgeLists() {
 	for kind, field := range map[credKind]string{
 		credAuthKey: "authKeys", credAPIKey: "apiKeys", credClient: "oauthClients",
 	} {
+		// The front door judges its auth keys, and makes clients of its own.
+		if c.beside && kind != credAPIKey {
+			continue
+		}
+
 		var page map[string]json.RawMessage
 
 		c.must(
@@ -1359,6 +1435,10 @@ func (c *credCase) judgeLists() {
 		}
 
 		c.sameIDs("v0", kind, rows, func(x *cred) bool { return !x.gone })
+	}
+
+	if c.beside {
+		return
 	}
 
 	var page struct {

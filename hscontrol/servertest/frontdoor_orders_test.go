@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,15 @@ type op struct {
 
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
+	// early are the operations a read may come before though it was sent after
+	// their answer ([op.beforeItsLogin]).
+	early []*op
+	// first is what the server writes in a transaction of its own before it
+	// does the rest, nil for nothing; leads is the operation o is the first of.
+	first func(m *frontDoor)
+	leads *op
+	// begins is told of the model an order starts from, before any operation.
+	begins func(m *frontDoor)
 
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
@@ -85,6 +95,10 @@ type op struct {
 
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
+	// logsIn is that it is a login or a restart.
+	logsIn bool
+	// saw is what a login's client was told, for the log.
+	saw string
 	// turn counts the race's requests and answers.
 	turn *atomic.Int64
 }
@@ -128,15 +142,57 @@ func lostAnswer(err error) bool {
 // that o did.
 func (o *op) before(p *op) bool { return o.answered < p.sent }
 
+// beforeItsLogin are those of ops that knew of a login before the read o could:
+// a login stores its node and its use of the key in one transaction, and puts
+// the node in memory after it. In between, who ends that key or is refused with
+// it has an answer that is after the login, and a read sent then does not show
+// it. The read must still show one state of an order.
+//
+// TestReadsLagBehindAStoredLogin turns red once the server closes the gap; this
+// goes with it.
+func (o *op) beforeItsLogin(ops []*op) []*op {
+	if o.read == nil {
+		return nil
+	}
+
+	return slices.DeleteFunc(slices.Clone(ops), func(p *op) bool {
+		return p.key == "" || !slices.ContainsFunc(ops, func(login *op) bool {
+			return login != p && login.logsIn && login.key == p.key &&
+				login.sent < p.answered && o.sent < login.answered
+		})
+	})
+}
+
 // raceKinds are the operations a race draws, by [op.kind].
 var raceKinds = []string{
-	"a login with a key", "a login with a tagged key", "a login in a browser",
-	"a login asking for tags", "a rejected login", "a logout", "a stale logout",
-	"a reconnect", "a report", "tags", "routes", "a rename", "an expiry",
-	"no expiry", "a deadline", "a deletion", "a decision on the device",
-	"a key's end", "a user's end", "a user's rename", "a policy",
-	"the expiry sweep", "the collector", "an approved ssh check",
-	"the connections break", "a login left open",
+	"a login with a key",
+	"a login with a tagged key",
+	"a login in a browser",
+	"a login at the provider",
+	"a login asking for tags",
+	"a rejected login",
+	"a restart with a key",
+	"a logout",
+	"a stale logout",
+	"a reconnect",
+	"a report",
+	"tags",
+	"routes",
+	"a rename",
+	"an expiry",
+	"no expiry",
+	"a deadline",
+	"a deletion",
+	"a decision on the device",
+	"a key's end",
+	"a user's end",
+	"a user's rename",
+	"a policy",
+	"the expiry sweep",
+	"the collector",
+	"an approved ssh check",
+	"the connections break",
+	"a login left open",
 }
 
 // raceRare are those a deep run may miss, for all that is known: it says so,
@@ -248,22 +304,84 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	won, order, diffs := before.explain(all, collected, func(
-		m *frontDoor, judges []func(*frontDoor) string,
-	) string {
+	for _, o := range all {
+		o.early = o.beforeItsLogin(ops)
+	}
+
+	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
 		m.collected(before, fd)
 		m.settleClock()
 		m.sessions()
 
 		return m.fits(judges)
-	})
+	}
+
+	won, order, diffs := before.explain(all, collected, end)
+
 	if won == nil {
+		for _, o := range all {
+			fd.t.Logf(
+				"%s: %s on n%d of u%d with key %q: %v to %v, turns %d to %d %s",
+				at,
+				o.name,
+				o.node,
+				o.user,
+				o.key,
+				o.at.From,
+				o.at.To,
+				o.sent,
+				o.answered,
+				o.saw,
+			)
+		}
+
+		for id, nd := range before.nodes {
+			fd.t.Logf(
+				"%s: n%d before: key %s, %+v",
+				at,
+				id,
+				before.keys[id].node.ShortString(),
+				nd.life,
+			)
+		}
+
+		fd.t.Logf("%s: before:\n%s", at, before.w.Topology.GoString())
+		fd.t.Logf("%s: the policy before: %s", at, before.policyDoc)
+		fd.t.Logf("%s: the server after:", at)
+
+		users, _ := fd.srv.State().ListAllUsers()
+		for _, u := range users {
+			fd.t.Logf(
+				"u%d %s <%s> %s",
+				u.ID,
+				u.Name,
+				u.Email,
+				u.ProviderIdentifier.String,
+			)
+		}
+
+		for _, n := range fd.srv.State().ListNodes().All() {
+			by, _ := n.LoginUser()
+			fd.t.Logf(
+				"n%d of u%d by u%d tags %v key %s",
+				n.ID(),
+				n.TypedUserID(),
+				by,
+				n.Tags().AsSlice(),
+				n.NodeKey().ShortString(),
+			)
+		}
+
 		fd.t.Fatalf(
 			"%s: %s at once: what the server holds and answered is no order of them: %s",
 			at,
 			shape,
 			strings.Join(diffs, "; "),
 		)
+	}
+
+	for _, o := range order {
+		fd.t.Logf("%s: in order: %s of u%d on n%d %s", at, o.name, o.user, o.node, o.saw)
 	}
 
 	fd.run.tally.step("orders: " + orderName(order))
@@ -290,6 +408,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 // explained bounds the differences of orders a failure lists.
 const explained = 40
 
+// begin tells the operations of order of the model it starts from.
+func begin(order []*op, m *frontDoor) {
+	for _, o := range order {
+		if o.begins != nil {
+			o.begins(m)
+		}
+	}
+}
+
 // explain looks for an order of ops that real time allows and that does to a
 // fork of this model what was seen: each read shows it as it is at the read's
 // place, and end finds nothing to say of it after the last. It returns that
@@ -305,11 +432,22 @@ func (fd *frontDoor) explain(
 	// that were never done.
 	not := map[*op]bool{}
 
+	// split has the first write of an operation and the rest be two.
+	split := false
+
 	// play does order to a fork, up to a read that shows something else.
 	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
 		m := fd.fork()
 
 		var judges []func(*frontDoor) string
+
+		saw := func() {
+			for _, see := range m.watch {
+				see()
+			}
+		}
+
+		begin(order, m)
 
 		for _, o := range order {
 			if not[o] {
@@ -328,14 +466,17 @@ func (fd *frontDoor) explain(
 				continue
 			}
 
+			if o.first != nil && !split {
+				o.first(m)
+				saw()
+			}
+
 			judge := o.apply(m)
 			if !o.lost {
 				judges = append(judges, judge)
 			}
 
-			for _, see := range m.watch {
-				see()
-			}
+			saw()
 		}
 
 		return m, judges, ""
@@ -377,7 +518,10 @@ func (fd *frontDoor) explain(
 		}
 
 		for i, o := range rest {
-			if slices.ContainsFunc(rest, func(p *op) bool { return p.before(o) }) {
+			if slices.ContainsFunc(
+				rest,
+				func(p *op) bool { return p.before(o) && !slices.Contains(o.early, p) || p.leads == o },
+			) {
 				continue
 			}
 
@@ -410,6 +554,13 @@ func (fd *frontDoor) explain(
 	}
 
 	won, order := walk(nil, ops)
+
+	// Another operation may have come between an operation's two writes. The
+	// orders are many more then, so they are tried only when none above fits.
+	if parts := firsts(ops); won == nil && len(parts) > 0 {
+		split = true
+		won, order = walk(nil, append(parts, ops...))
+	}
 
 	// What came furthest says most.
 	slices.SortStableFunc(diffs, func(a, b string) int {
@@ -458,6 +609,29 @@ func (fd *frontDoor) collided(ops []*op) {
 	}
 }
 
+// firsts are the first writes of ops, each an operation of its own.
+func firsts(ops []*op) []*op {
+	var out []*op
+
+	for _, o := range ops {
+		if o.first == nil {
+			continue
+		}
+
+		out = append(out, &op{
+			name: "the first write of " + o.name, leads: o,
+			at: o.at, sent: o.sent, answered: o.answered, lost: o.lost,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				o.first(m)
+
+				return func(*frontDoor) string { return "" }
+			},
+		})
+	}
+
+	return out
+}
+
 // kind is o's name without whose client makes it.
 func (o *op) kind() string { return strings.TrimSuffix(o.name, " of a new profile") }
 
@@ -495,6 +669,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		restarted:    fd.restarted,
 		policyDoc:    fd.policyDoc,
 		elections:    fd.elections,
+		oidcUsers:    maps.Clone(fd.oidcUsers),
 		nodes:        map[types.NodeID]*fdNode{},
 		authKeys:     map[string]*fdKey{},
 		keys:         maps.Clone(fd.keys),
@@ -548,6 +723,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 
 	fd.nodes, fd.authKeys, fd.keys, fd.approvals = m.nodes, m.authKeys, m.keys, m.approvals
 
+	fd.oidcUsers = m.oidcUsers
 	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
 		_, there := m.w.Topology.User(id)
 
@@ -1133,6 +1309,16 @@ func (fd *frontDoor) logoutOp(
 		}
 	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		// A restart under a key another login replaced makes a node of its own
+		// with it, which is then the one the logout names.
+		id := id
+
+		for other := range m.keys {
+			if m.holds(other, k) {
+				id = other
+			}
+		}
+
 		// Of a key nobody holds it says that it expired (DECISIONS.md, "A stale
 		// logout answers its key expired"), and nothing of the machine.
 		want := registerAnswer{expired: true}
@@ -1210,6 +1396,9 @@ type loginOp struct {
 	fresh  bool
 
 	user policymodel.User
+	// named is who had the name an administrator approves the login by when it
+	// was drawn; nil when no name is asked for. By then it may be another's.
+	named *policymodel.User
 	// tags are those a browser's login asks for; key what a key's presents.
 	tags []int
 	key  *fdNode
@@ -1221,10 +1410,164 @@ type loginOp struct {
 	wait *fdWait
 	// rejects: the person asked says no.
 	rejects bool
+	// held is the node key it starts again under, sending key as a container
+	// does on every start; zero for a login.
+	held key.NodePublic
+	// lapsed is whether the key it holds had ended at some moment of the order
+	// before it.
+	lapsed bool
+	// claims is the ID token of a login through the identity provider, sub
+	// whose, and profile what it says of them; nil for any other login.
+	claims  map[string]any
+	sub     string
+	profile fdProfile
 
 	told *persist.Persist
 	said registerAnswer
 	err  error
+}
+
+// throughProvider makes l a login through the identity provider, over its real
+// callback: of l.user, who logged in so before, or of a person new to the
+// server when there is none. Any claim may have changed since.
+func (l *loginOp) throughProvider() *op {
+	fd := l.fd
+
+	name := "a login at the provider"
+	if l.fresh {
+		name += " of a new profile"
+	}
+
+	// The callback writes who the person is, and only then has the login take
+	// its node.
+	l.op = &op{
+		name: name, client: l.client, run: l.run, apply: l.apply, first: l.signsIn,
+	}
+	l.op.failed = l.unanswered
+
+	// The provider has one answer at a time: another login of the race is the
+	// same person's, on two devices at once.
+	if p := fd.provided; p != nil {
+		l.sub, l.user, l.claims, l.profile = p.sub, p.user, p.claims, p.profile
+		l.op.user = l.user.ID
+		fd.run.tally.steps[stepNames[stepOIDC]+": twice at once"]++
+
+		return l.op
+	}
+
+	fd.provided = l
+
+	for sub, id := range fd.oidcUsers {
+		if id == l.user.ID {
+			l.sub = sub
+		}
+	}
+
+	what := ": a first login"
+
+	if l.sub == "" {
+		fd.oidcSubjects++
+		l.sub = "s" + strconv.Itoa(fd.oidcSubjects)
+		l.user = policymodel.User{
+			Provider: fd.idp.URL + "/" + l.sub,
+			Name:     fd.drawName("oidc-name"),
+			Email:    fd.drawEmail("oidc-email"),
+		}
+	} else {
+		what = ": another device"
+
+		if rapid.Bool().Draw(fd.t, "oidc-changes-name") {
+			l.user.Name, what = fd.drawName("oidc-new-name"), ": a changed name"
+		}
+
+		if rapid.Bool().Draw(fd.t, "oidc-changes-email") {
+			l.user.Email, what = fd.drawEmail("oidc-new-email"), ": a changed e-mail"
+		}
+	}
+
+	fd.run.tally.steps[stepNames[stepOIDC]+what]++
+
+	// An address is kept as the provider writes it.
+	if l.user.Email != "" && uniform(fd.t, 3, "oidc-email-case") == 0 {
+		l.user.Email = strings.ToUpper(l.user.Email[:1]) + l.user.Email[1:]
+	}
+
+	l.claims, l.profile = fd.oidcLogin(l.sub, l.user.Name, l.user.Email)
+
+	l.op.user = l.user.ID
+
+	return l.op
+}
+
+// signsIn has m know who logs in as the provider's claims say: a user the
+// callback makes, or the one the subject names, of whom it writes everything.
+func (l *loginOp) signsIn(m *frontDoor) {
+	// One deleted before it signs in again is a person new to the server.
+	id := m.oidcUsers[l.sub]
+	if _, known := m.w.Topology.User(id); !known {
+		id = m.nextUserID()
+		m.editModel(policymodel.AddUser{User: policymodel.User{
+			ID: id, Name: l.user.Name, Provider: l.user.Provider,
+		}})
+		m.oidcUsers[l.sub] = id
+	}
+
+	for _, e := range []policymodel.Edit{
+		policymodel.RenameUser{ID: id, Name: l.user.Name},
+		policymodel.SetEmail{ID: id, Email: l.profile.email},
+		policymodel.SetDisplayName{ID: id, Name: l.profile.name},
+		policymodel.SetPicture{ID: id, URL: l.profile.picture},
+	} {
+		m.editModel(e)
+	}
+
+	l.user, _ = m.w.Topology.User(id)
+	l.op.user = id
+}
+
+// ownKey is the auth key nd's node last registered with.
+func (nd *fdNode) ownKey() *fdNode {
+	return &fdNode{
+		Method:       util.RegisterMethodAuthKey,
+		Key:          nd.Key,
+		KeyUser:      nd.KeyUser,
+		Tagged:       nd.Tagged,
+		keyID:        nd.keyID,
+		reusable:     nd.reusable,
+		keyTags:      nd.keyTags,
+		keyMinted:    nd.keyMinted,
+		keyEphemeral: nd.keyEphemeral,
+	}
+}
+
+// loginUserDraw draws who logs in on n's device.
+func (fd *frontDoor) loginUserDraw(n policymodel.Node) policymodel.User {
+	us := fd.w.Topology.Users
+	user := us[uniform(fd.t, len(us), "login as")]
+
+	// Most people log in again as who they are.
+	if us := fd.contenders(n.Machine()); len(us) > 0 &&
+		rapid.Bool().Draw(fd.t, "login as one who may take several") {
+		return us[uniform(fd.t, len(us), "login as contender")]
+	}
+
+	if rapid.Bool().Draw(fd.t, "login as one of the device") {
+		var own []policymodel.User
+
+		for _, o := range fd.w.Topology.Nodes {
+			for _, u := range us {
+				if o.Machine() == n.Machine() && fd.nodes[o.ID].life.Login == u.ID {
+					own = append(own, u)
+				}
+			}
+		}
+
+		if len(own) > 0 {
+			return own[uniform(fd.t, len(own), "login as own")]
+		}
+	}
+
+	return user
 }
 
 // loginDraw draws a login on n's device, with key k unless it is nil.
@@ -1239,24 +1582,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 		fd:   fd,
 		near: n,
 		host: nd.host,
-		user: us[uniform(fd.t, len(us), "login as")],
-	}
-
-	// Most people log in again as who they are.
-	if rapid.Bool().Draw(fd.t, "login as one of the device") {
-		var own []policymodel.User
-
-		for _, o := range fd.w.Topology.Nodes {
-			for _, u := range us {
-				if o.Machine() == n.Machine() && fd.nodes[o.ID].life.Login == u.ID {
-					own = append(own, u)
-				}
-			}
-		}
-
-		if len(own) > 0 {
-			l.user = own[uniform(fd.t, len(own), "login as own")]
-		}
+		user: fd.loginUserDraw(n),
 	}
 
 	if rapid.Bool().Draw(fd.t, "login of another profile") {
@@ -1265,29 +1591,39 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 		l.client = nd.tc
 	}
 
+	// A container sends the key it joined with, spent or not.
+	restarts := !l.fresh && !nd.loggedOut && uniform(fd.t, 4, "it starts again") == 0
+	if restarts && k == nil && nd.Key != "" &&
+		rapid.Bool().Draw(fd.t, "with its own key") {
+		k = nd.ownKey()
+	}
+
 	name := "a login in a browser"
 	t, defined := fd.definedTag()
 
 	switch how := rapid.IntRange(0, 2).Draw(fd.t, "login how"); {
 	case k != nil:
 		l.key = k
-		l.user, _ = fd.w.Topology.User(k.KeyUser)
+		// A token's key is no user's.
+		if u, ok := fd.w.Topology.User(k.KeyUser); ok {
+			l.user = u
+		}
 
 		name = "a login with a key"
 		if k.Tagged {
 			name = "a login with a tagged key"
 		}
-	case how == 0 && fd.loginUser(l.user):
+	case how == 0 && !restarts && fd.idp != nil &&
+		rapid.Bool().Draw(fd.t, "at the provider"):
+		return l.throughProvider()
+	case how == 0 && !restarts && fd.loginUser(l.user):
 		if v := policymodel.NewView(fd.w); defined && v.UserOwnsTag(l.user.ID, t) &&
 			rapid.Bool().Draw(fd.t, "login asks for tags") {
 			l.tags = []int{t}
 			name = "a login asking for tags"
 		}
-	case how == 2 && defined && uniform(fd.t, 4, "a key of an OAuth client") == 0:
-		l.user, l.key = policymodel.User{}, fd.mintWithToken(at, t)
-		name = "a login with an OAuth client's key"
 	case how == 2 && defined:
-		l.key = fd.mint(at, l.user, []int{t})
+		l.key = fd.mint(at, l.user, fd.keyTagsDraw(t))
 		name = "a login with a tagged key"
 	default:
 		l.key = fd.mint(at, l.user, nil)
@@ -1298,23 +1634,37 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 		l.rejects, name = true, "a rejected login"
 	}
 
+	if restarts {
+		l.held, name = fd.keys[n.ID].node, "a restart with a key"
+	}
+
 	if l.fresh {
 		name += " of a new profile"
 	}
 
-	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
-	l.op.failed = l.unanswered
+	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
+	l.op.failed, l.op.logsIn = l.unanswered, true
 	l.op.user = l.user.ID
 
-	if l.user.ID != 0 {
-		fd.raceUsers = append(fd.raceUsers, l.user)
-	}
+	fd.raceUsers = append(fd.raceUsers, l.user)
 
-	if l.key != nil {
+	switch {
+	case l.key != nil:
 		l.op.key = l.key.keyID
+	case !l.user.OIDC():
+		l.named = new(l.user)
 	}
 
 	return l.op
+}
+
+// keyTagsDraw are the tags of a key: t, sometimes with another.
+func (fd *frontDoor) keyTagsDraw(t int) []int {
+	if o, _ := fd.definedTag(); o != t && uniform(fd.t, 3, "a key of two tags") == 0 {
+		return []int{min(o, t), max(o, t)}
+	}
+
+	return []int{t}
 }
 
 // mint makes an auth key of u, tagged or not, and what it makes of a node.
@@ -1326,10 +1676,27 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	}
 	k.Method, k.KeyUser, k.Tagged = util.RegisterMethodAuthKey, u.ID, len(tags) > 0
 
+	if k.Tagged && uniform(fd.t, 3, "a token's key") == 0 {
+		k.KeyUser = 0
+		k.keyID, k.Key = fd.tokenKey(at, tags, k.reusable, k.keyEphemeral)
+		k.keyMinted = time.Now()
+		fd.raceKeys = append(fd.raceKeys, k)
+
+		return k
+	}
+
 	body := map[string]any{
 		"reusable": k.reusable, "ephemeral": k.keyEphemeral,
 		"user": strconv.FormatUint(uint64(u.ID), 10),
 	}
+
+	// A tagged key without a user is the operator's.
+	if k.Tagged && uniform(fd.t, 3, "an operator's key") == 0 {
+		k.KeyUser = 0
+
+		delete(body, "user")
+	}
+
 	if k.Tagged {
 		body["aclTags"] = tagNames(tags)
 	}
@@ -1378,21 +1745,6 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 	return k
 }
 
-// mintWithToken is a key tagged t of an OAuth client: nobody's.
-func (fd *frontDoor) mintWithToken(at string, t int) *fdNode {
-	id := fd.tokenKey(at, t)
-	k := &fdNode{
-		reusable:  fd.authKeys[id].reusable,
-		keyTags:   []int{t},
-		keyID:     id,
-		keyMinted: time.Now(),
-	}
-	k.Method, k.Key, k.Tagged = util.RegisterMethodAuthKey, fd.authKeys[id].secret, true
-	fd.raceKeys = append(fd.raceKeys, k)
-
-	return k
-}
-
 // thenReports ends the login, and starts its client's report.
 func (l *loginOp) thenReports() {
 	l.op.ends()
@@ -1419,9 +1771,21 @@ func (l *loginOp) run() {
 		secret  string
 	)
 
-	if l.key != nil {
+	flags := controlclient.LoginInteractive
+	if !l.held.IsZero() {
+		flags = controlclient.LoginDefault
+	}
+
+	switch {
+	case l.key != nil:
 		secret = l.key.Key
-	} else {
+	case l.claims != nil:
+		fd.idp.SetClaims(l.claims)
+
+		approve = func(authID string) error {
+			return DriveOIDCLogin(fd.tb, fd.srv, fd.idp, authID)
+		}
+	default:
 		approve = func(authID string) error {
 			if l.rejects {
 				return fd.send(
@@ -1450,7 +1814,7 @@ func (l *loginOp) run() {
 			ctx,
 			l.client.Persist(),
 			secret,
-			controlclient.LoginInteractive,
+			flags,
 			hi,
 			approve,
 			false,
@@ -1459,6 +1823,11 @@ func (l *loginOp) run() {
 
 	l.told = l.client.told
 	l.said = answeredSince(l.client, attempts)
+	l.op.saw = fmt.Sprintf("let in %t, %+v, %v", l.told != nil, l.said, l.err)
+
+	if l.told != nil {
+		l.op.saw += " under " + l.told.PrivateNodeKey.Public().ShortString()
+	}
 
 	// The report after a login with a key says what the login did, and counts
 	// apart only once its answer is lost.
@@ -1499,18 +1868,13 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		k = m.authKeys[l.key.keyID]
 	}
 
-	// Who the login is of may be gone by now, or have another name.
-	u, there := m.w.Topology.User(l.user.ID)
-	l.as = u.ID
-	gone := l.key == nil && (!there || !u.OIDC() && u.Name != l.user.Name)
-
-	// The administrator who approves names a user, whom the server looks up
-	// first: a rename that was not over by then leaves them who they are.
-	if o := m.renamed[l.user.ID]; gone && there && o != nil && !o.before(l.op) &&
-		l.told != nil {
-		gone = false
+	if n, ok := m.w.Topology.Node(near.ID); ok && !l.held.IsZero() &&
+		m.holds(n.ID, l.held) && !l.rekeyed() &&
+		(!m.expired(n) || l.woke(m.nodes[n.ID].life)) {
+		return l.wakes(m, n)
 	}
 
+	gone := l.nobody(m)
 	out := loginOutcome{refused: true}
 
 	forgotten := l.wait != nil && l.wait.lost
@@ -1524,10 +1888,11 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 	id := out.id
 	if id == 0 {
+		// Another operation deleted it since, or the server made none: then the
+		// model is left with one node too many.
 		if len(m.new) == 0 {
-			return func(*frontDoor) string {
-				return l.op.name + " adds a node, and the server made none"
-			}
+			ids := slices.AppendSeq([]types.NodeID{0}, maps.Keys(m.nodes))
+			m.new = []types.NodeID{slices.Max(ids) + 1}
 		}
 
 		id = l.join(m, near, out)
@@ -1541,8 +1906,59 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	// what the node is by then, while it is its own.
 	var was []loginAnswer
 
+	// Its key may come to its end before the answer: it must then start over.
+	expired := false
+
+	l.answers(m, id, &was, &expired)
+
+	l.op.node = id
+
+	// node.expiry's deadlines come from the lives; a token's only from here.
+	if life := &m.nodes[id].life; l.byToken() && life.Expiry.Set && !life.NoExpiry {
+		m.editModel(policymodel.SetDeadline{ID: id, At: life.Expiry.At.From})
+	}
+
+	return func(m *frontDoor) string { return l.judge(m, id, was, expired) }
+}
+
+// nobody reports whether m has no such user as logs in, and tells l who does.
+func (l *loginOp) nobody(m *frontDoor) bool {
+	if l.named != nil {
+		l.user = m.goesBy(*l.named)
+		l.op.user = l.user.ID
+	}
+
+	// Who the login is of may be gone by now, have another name, or share it.
+	u, there := m.w.Topology.User(l.user.ID)
+	l.as = u.ID
+	gone := l.key == nil &&
+		(!there || !u.OIDC() && u.Name != l.user.Name || !m.loginUser(u))
+
+	// The administrator who approves names a user, whom the server looks up
+	// first: a rename that was not over by then leaves them who they are.
+	if o := m.renamed[l.user.ID]; gone && there && o != nil && !o.before(l.op) &&
+		l.told != nil {
+		gone = false
+	}
+
+	return gone
+}
+
+// answers has m tell l, each time something changes, what its client could be
+// told as the holder of node id, and whether the node's key has ended.
+func (l *loginOp) answers(
+	m *frontDoor,
+	id types.NodeID,
+	was *[]loginAnswer,
+	expired *bool,
+) {
 	m.watch = append(m.watch, func() {
 		n, ok := m.w.Topology.Node(id)
+		if ok && m.nodes[id].tc == l.client && (n.Expired ||
+			!n.Deadline.IsZero() && !n.Deadline.After(l.op.at.To)) {
+			*expired = true
+		}
+
 		if !ok || l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public()) {
 			return
 		}
@@ -1557,20 +1973,136 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		}
 
 		// A key works at the instant it expires, where the clock may stand.
-		e := m.nodes[id].life.Expiry
-		if !m.expired(n) || e.Set && !e.At.To.Before(l.op.at.From) {
-			was = append(was, a)
+		if !m.expired(n) || m.endsAt(id, l.op.at.From) {
+			*was = append(*was, a)
 		}
 
 		if m.expired(n) {
 			a.expired = true
-			was = append(was, a)
+			*was = append(*was, a)
 		}
 	})
+}
 
-	l.op.node = id
+// wakes is the start of node n's client under the node key it has: no login,
+// whoever's key it sends, which is neither judged nor spent ([loginmodel] R8).
+func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) string {
+	l.op.node = n.ID
 
-	return func(m *frontDoor) string { return l.judge(m, id, was) }
+	if l.told != nil {
+		m.heardOf(n.ID)
+	}
+
+	return func(m *frontDoor) string {
+		if l.err == nil || !m.holds(n.ID, l.held) {
+			return ""
+		}
+
+		// Another operation may have ended its key before it was answered.
+		if now, ok := m.w.Topology.Node(n.ID); ok && !m.expired(now) {
+			return fmt.Sprintf("%s: n%d does not start: %v", l.op.name, n.ID, l.err)
+		}
+
+		return ""
+	}
+}
+
+// goesBy is who an approval by u's name reaches: the one user of that name,
+// whom it lets in as one the server made; u when there is none or several.
+func (fd *frontDoor) goesBy(u policymodel.User) policymodel.User {
+	var same []policymodel.User
+
+	for _, o := range fd.w.Topology.Users {
+		if o.Name == u.Name {
+			same = append(same, o)
+		}
+	}
+
+	if len(same) != 1 {
+		return u
+	}
+
+	same[0].Provider = ""
+
+	return same[0]
+}
+
+// begins has m note when the key of a restart has ended.
+func (l *loginOp) begins(m *frontDoor) {
+	l.lapsed = false
+
+	see := func() {
+		if n, ok := m.w.Topology.Node(l.near.ID); ok && m.expired(n) {
+			l.lapsed = true
+		}
+	}
+
+	see()
+
+	m.watch = append(m.watch, see)
+}
+
+// rekeyed reports whether the client, told that its key had ended, logged in
+// under a new one: another operation may have made the old one good again
+// between the two requests.
+func (l *loginOp) rekeyed() bool {
+	return l.lapsed && l.told != nil && l.told.PrivateNodeKey.Public() != l.held
+}
+
+// woke reports whether it started under its node key though life has the key
+// end, at that very moment: a key is good until its deadline has passed, and a
+// bubble's clock may stand still between the two.
+func (l *loginOp) woke(life statemodel.Life) bool {
+	return l.told != nil && l.told.PrivateNodeKey.Public() == l.held &&
+		life.Expiry.Set && !life.Expiry.At.To.Before(l.op.at.From)
+}
+
+// contenders are the users who may take over several nodes of machine: which
+// one a login takes is then a choice.
+func (fd *frontDoor) contenders(machine types.NodeID) []policymodel.User {
+	w := fd.loginWorld(machine)
+
+	return slices.DeleteFunc(
+		slices.Clone(fd.w.Topology.Users),
+		func(u policymodel.User) bool {
+			may := 0
+
+			for _, n := range w.Nodes {
+				if w.MayTake(loginWho(u.ID), n) {
+					may++
+				}
+			}
+
+			return may < 2
+		},
+	)
+}
+
+// contest makes a device's nodes ones a user has the choice of: another user
+// logs in on a user's device, whose older node an administrator then gives a tag
+// the newcomer owns.
+func (fd *frontDoor) contest(at string) {
+	n, ok := fd.pick("to contest", func(n policymodel.Node, _ *fdNode) bool {
+		return !n.Tagged() && len(fd.strangers(n)) > 0
+	})
+	if !ok {
+		return
+	}
+
+	us := fd.strangers(n)
+	u := us[uniform(fd.t, len(us), "contender")]
+	fd.joinProfile(at, n, []policymodel.User{u})
+	fd.quiet(at)
+	fd.elect()
+
+	if t, ok := fd.renewableTag(at, u); ok {
+		if _, there := fd.w.Topology.Node(n.ID); there {
+			fd.edit(at, policymodel.Retag{ID: n.ID, Tags: []int{t}}, nil)
+		}
+	}
+
+	fd.quiet(at)
+	fd.elect()
 }
 
 // holds has the login's client hold node id, and whoever held it before, or
@@ -1601,10 +2133,27 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		}
 	}
 
-	nd := m.nodes[id]
-	nd.loggedOut = l.op.lost
+	startsOver := l.told == nil && !l.op.lost && errors.Is(l.err, errLoginStartedOver)
+	if startsOver {
+		// It took the node, and was not told under which key; one that is gone
+		// since had a key nobody knows.
+		was := m.keys[id].node
+		m.keys[id] = fdKeys{}
 
-	if l.op.then == nil && !l.op.lost {
+		// The login itself was a contact; no report follows it that fd would
+		// note, so the node keeps it when fd adopts the order.
+		m.spoke[id], m.nodes[id].contact = true, time.Now()
+
+		// Under the key it had before, its old client took it back since.
+		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok && nv.NodeKey() != was {
+			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: nv.DiscoKey()}
+		}
+	}
+
+	nd := m.nodes[id]
+	nd.loggedOut = l.op.lost || startsOver
+
+	if l.op.then == nil && !l.op.lost && !startsOver {
 		m.heardOf(id)
 	}
 
@@ -1653,14 +2202,25 @@ func (l *loginOp) byHand() bool {
 
 // login is the login as the life of a node takes it: from n, tagged before or
 // not.
-func (l *loginOp) login(wasTagged, tagged bool) statemodel.Login {
+func (l *loginOp) login(m *frontDoor, wasTagged, tagged bool) statemodel.Login {
 	in := statemodel.Login{User: l.as, WasTagged: wasTagged, Tagged: tagged}
 	if l.key != nil {
-		in.Key = keyID(l.key.keyID)
+		in.Key, in.User = keyID(l.key.keyID), m.authKeys[l.key.keyID].maker
+	}
+
+	// oidc.use_expiry_from_token: "instead of node.expiry".
+	if l.byToken() {
+		//nolint:forcetypeassert // [frontDoor.oidcLogin] made it
+		//nolint:forcetypeassert // [frontDoor.oidcLogin] made it
+		exp := time.Unix(l.claims["exp"].(int64), 0)
+		in.Expiry = statemodel.ExpiryAt(&exp)
 	}
 
 	return l.fd.defaultExpiry(in, l.op.at)
 }
+
+// byToken reports whether the node's key ends with the login's ID token.
+func (l *loginOp) byToken() bool { return l.claims != nil && l.fd.tokenExpiry }
 
 // join adds to m the node the login makes on near's device.
 func (l *loginOp) join(
@@ -1725,6 +2285,10 @@ func (l *loginOp) join(
 
 	if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
 		n.V4, n.V6 = nv.IPv4().Get(), nv.IPv6().Get()
+	} else {
+		// Gone by now, and nobody knows what addresses it had.
+		n.V4 = netip.MustParseAddr("100.127.255.254")
+		n.V6 = netip.MustParseAddr("fd7a:115c:a1e0:ffff:ffff:ffff:ffff:fffe")
 	}
 
 	m.nodes[id] = nd
@@ -1732,7 +2296,7 @@ func (l *loginOp) join(
 	nd.name = m.uniqueName(id, nd.host)
 	nd.contact = time.Now()
 	nd.life = statemodel.Life{Created: l.op.at}
-	nd.life.LoggedIn(l.login(false, n.Tagged()))
+	nd.life.LoggedIn(l.login(m, false, n.Tagged()))
 	l.used(m)
 
 	if l.byHand() {
@@ -1759,7 +2323,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 	nd := m.nodes[id]
 	wasTagged := n.Tagged()
 
-	nd.life.LoggedIn(l.login(wasTagged, len(out.tags) > 0))
+	nd.life.LoggedIn(l.login(m, wasTagged, len(out.tags) > 0))
 	nd.Method, nd.Ephemeral = out.method, out.ephemeral
 
 	switch {
@@ -1773,7 +2337,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 
 	switch {
 	case l.key != nil:
-		nd.Key, nd.KeyUser, nd.Tagged = l.key.Key, l.user.ID, l.key.Tagged
+		nd.Key, nd.KeyUser, nd.Tagged = l.key.Key, l.key.KeyUser, l.key.Tagged
 		nd.keyID, nd.reusable, nd.keyTags = l.key.keyID, l.key.reusable, l.key.keyTags
 		nd.keyMinted, nd.keyEphemeral = l.key.keyMinted, l.key.keyEphemeral
 	case wasTagged:
@@ -1785,23 +2349,35 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 
 	// The client says of itself what near's does: its name, which a derived
 	// one follows, its kind and its routes.
-	if host := l.host; host != nd.host {
-		derived := nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
-		nd.host = host
-
-		if derived {
-			nd.name = m.uniqueName(id, host)
-		}
-	}
+	m.rehosted(id, l.host)
 
 	if l.key != nil {
 		nd.bare = nil
 
 		l.describes(m, id)
+	} else {
+		// A new node key has the announced routes judged for the new owner.
+		n, _ = m.w.Topology.Node(id)
+		m.editModel(policymodel.Announce{ID: id, Routes: n.Announced})
 	}
 
 	if l.byHand() {
 		m.editModel(policymodel.SetPending{ID: id, Pending: false})
+	}
+}
+
+// rehosted has node id's client call itself host, which a derived name follows.
+func (fd *frontDoor) rehosted(id types.NodeID, host string) {
+	nd := fd.nodes[id]
+	if host == nd.host {
+		return
+	}
+
+	derived := nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
+	nd.host = host
+
+	if derived {
+		nd.name = fd.uniqueName(id, host)
 	}
 }
 
@@ -1810,6 +2386,13 @@ func (l *loginOp) describes(m *frontDoor, id types.NodeID) {
 	n, _ := m.w.Topology.Node(id)
 	if n.Client != l.near.Client {
 		m.editModel(policymodel.SetClient{ID: id, Client: l.near.Client})
+	}
+
+	// The same routes again are no news, so what an administrator took from it
+	// since its login stays so.
+	if l.key == nil && len(n.Announced) == len(l.near.Announced) &&
+		len(policymodel.Without(n.Announced, l.near.Announced)) == 0 {
+		return
 	}
 
 	m.editModel(policymodel.Announce{
@@ -1898,14 +2481,19 @@ func (l *loginOp) judgeRefused() string {
 // judge holds what the client was told to the login it made, which took or
 // made node id: whom it is logged in as, or, once another operation took the
 // node or its key, that it must start over. was is what it could be told, by the
-// moments at which the node was this client's.
-func (l *loginOp) judge(m *frontDoor, id types.NodeID, was []loginAnswer) string {
+// moments at which the node was this client's, expired whether its key had ended.
+func (l *loginOp) judge(
+	m *frontDoor,
+	id types.NodeID,
+	was []loginAnswer,
+	expired bool,
+) string {
 	overtaken := l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public())
 	name := fmt.Sprintf("%s as u%d", l.op.name, l.user.ID)
 
 	switch {
 	case l.told == nil && errors.Is(l.err, errLoginStartedOver):
-		if _, there := m.nodes[id]; there && m.nodes[id].tc == l.client {
+		if _, there := m.nodes[id]; there && m.nodes[id].tc == l.client && !expired {
 			return name + " is told to start over, and nothing overtook it"
 		}
 
@@ -2202,12 +2790,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 		// A key works at the instant it expires, at which a bubble's clock may
 		// stand: then either answer is right, and what stands is in doubt.
-		atOnce := false
-
-		if there && m.expired(src) {
-			e := m.nodes[p.src.ID].life.Expiry
-			atOnce = e.Set && !e.At.To.Before(o.at.From)
-		}
+		atOnce := there && m.expired(src) && m.endsAt(p.src.ID, o.at.From)
 
 		if want == "accept" && !m.expired(src) || itsOwn && atOnce {
 			if m.approvals == nil {
@@ -2216,7 +2799,8 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 			m.approvals[pair] = fdApproval{
 				from: o.at.From, to: o.at.To, owner: owner, login: p.login,
-				unknown: atOnce || o.lost,
+				unknown: atOnce || o.lost ||
+					answer == nil && wait == nil && checkAnswer(action) == "hold",
 			}
 		}
 
@@ -2246,6 +2830,13 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	w.op = o
 
 	return w, p.src
+}
+
+// endsAt reports whether node id's key has an end no earlier than at.
+func (fd *frontDoor) endsAt(id types.NodeID, at time.Time) bool {
+	e := fd.nodes[id].life.Expiry
+
+	return e.Set && !e.At.To.Before(at)
 }
 
 // userOp renames or deletes u: "delete" refuses a user who has nodes.
@@ -2325,10 +2916,16 @@ func (fd *frontDoor) policyOp() *op {
 		http.MethodPut,
 		"/api/v1/policy",
 		map[string]any{"policy": doc},
-	), func(*frontDoor) bool { return true }, func(m *frontDoor, _ statemodel.Window) {
+	), func(m *frontDoor) bool {
+		// A user of a name the policy uses may have come meanwhile.
+		w := m.w
+		w.Policy = next
+
+		return len(policymodel.NewView(w).AmbiguousRefs()) == 0
+	}, func(m *frontDoor, _ statemodel.Window) {
 		m.w.Policy = next
 		m.policyWritten(doc)
-	})
+	}, refusal{func(*frontDoor) bool { return true }, http.StatusBadRequest})
 	o.all = true
 
 	return o
@@ -2399,6 +2996,73 @@ func (fd *frontDoor) race(at string) {
 	fd.breaks = false
 }
 
+// contested is a node of a device of which one user may take several, made so if
+// none is; else focus, false once that is gone.
+func (fd *frontDoor) contested(
+	at string,
+	focus policymodel.Node,
+) (policymodel.Node, bool) {
+	several := func(n policymodel.Node, _ *fdNode) bool {
+		return len(fd.contenders(n.Machine())) > 0
+	}
+
+	n, some := fd.pick("contested", several)
+	if !some {
+		fd.contest(at)
+
+		n, some = fd.pick("contested", several)
+	}
+
+	if some {
+		fd.run.tally.step("race on a contested device")
+
+		return n, true
+	}
+
+	return fd.w.Topology.Node(focus.ID)
+}
+
+// racerDraw is the node the next operation of a race on focus is on.
+func (fd *frontDoor) racerDraw(focus policymodel.Node) policymodel.Node {
+	n := focus
+
+	// Most are on the device of the race: apart they seldom meet.
+	switch uniform(fd.t, 8, "op on") {
+	case 0:
+		n, _ = fd.pick(
+			"another",
+			func(policymodel.Node, *fdNode) bool { return true },
+		)
+	case 1, 2:
+		n, _ = fd.pick("a sibling", func(o policymodel.Node, _ *fdNode) bool {
+			return o.Machine() == focus.Machine()
+		})
+	}
+
+	return n
+}
+
+// racingOpDraw draws an operation on n, or a login with a key the race has used:
+// one key for several devices, as `reusable` is for; a single-use one lets in one
+// of them.
+func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymodel.Node) {
+	if len(fd.raceKeys) == 0 || uniform(fd.t, 3, "a key again") > 0 {
+		return fd.opDraw(at, n), n
+	}
+
+	if rapid.Bool().Draw(fd.t, "on any device") {
+		if on, some := fd.pick(
+			"key on", func(policymodel.Node, *fdNode) bool { return true },
+		); some {
+			n = on
+		}
+	}
+
+	k := fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")]
+
+	return fd.loginDraw(at, n, k), n
+}
+
 // raceOps draws the operations of a race, and the node most of them are on.
 func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.steps[stepNames[stepRace]]++
@@ -2411,7 +3075,15 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		return nil, focus
 	}
 
+	if uniform(fd.t, 3, "a contested device") == 0 {
+		focus, ok = fd.contested(at, focus)
+		if !ok {
+			return nil, focus
+		}
+	}
+
 	fd.raceKeys, fd.raceUsers = nil, nil
+	fd.provided = nil
 
 	var ops []*op
 
@@ -2426,6 +3098,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	// come back just then, or be back already: a session that ends can arm the
 	// timer after the next one cancelled it.
 	collected := false
+
+	var device types.NodeID
 
 	if n, ok := fd.pick("collected", func(_ policymodel.Node, nd *fdNode) bool {
 		return nd.Ephemeral
@@ -2445,47 +3119,23 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		ops, focus = append(ops, fd.collectorOp(n, &collected)), n
+		device = n.Machine()
 	}
 
 	waits, focus := fd.raceWaits(at, focus)
 	ops = append(ops, waits...)
 
 	for range rapid.IntRange(max(1, 2-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
-		n := focus
+		n := fd.racerDraw(focus)
 
-		// Most are on the device of the race: apart they seldom meet.
-		switch uniform(fd.t, 8, "op on") {
-		case 0:
-			n, _ = fd.pick(
-				"another",
-				func(policymodel.Node, *fdNode) bool { return true },
-			)
-		case 1, 2:
-			n, _ = fd.pick("a sibling", func(o policymodel.Node, _ *fdNode) bool {
-				return o.Machine() == focus.Machine()
-			})
+		// A draw before may have taken time, and the collector the node.
+		if _, there := fd.w.Topology.Node(n.ID); !there {
+			fd.run.tally.steps[stepNames[stepRace]+": left out"]++
+
+			continue
 		}
 
-		var o *op
-
-		// One key for several devices, as `reusable` is for; a single-use
-		// one lets in one of them.
-		if len(fd.raceKeys) > 0 && uniform(fd.t, 3, "a key again") == 0 {
-			if rapid.Bool().Draw(fd.t, "on any device") {
-				n, _ = fd.pick(
-					"key on", func(policymodel.Node, *fdNode) bool { return true },
-				)
-			}
-
-			o = fd.loginDraw(
-				at,
-				n,
-				fd.raceKeys[uniform(fd.t, len(fd.raceKeys), "raced key")],
-			)
-		} else {
-			o = fd.opDraw(at, n)
-		}
-
+		o, n := fd.racingOpDraw(at, n)
 		if o == nil || o.client != nil &&
 			slices.ContainsFunc(ops, func(p *op) bool { return p.client == o.client }) {
 			fd.run.tally.steps[stepNames[stepRace]+": left out"]++
@@ -2503,7 +3153,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	// A client's own request may end the session of its node, or a deletion, or
 	// its connection breaks.
 	collected = fd.breaks || slices.ContainsFunc(ops, func(o *op) bool {
-		return o.machine == focus.Machine() && (o.client != nil || o.name == "a deletion")
+		return o.machine == device && (o.client != nil || o.name == "a deletion")
 	})
 
 	return ops, focus
@@ -2569,8 +3219,10 @@ func (fd *frontDoor) afterRace(
 	}
 
 	for _, o := range ops {
-		if o.skipped && o.again != nil {
-			o.again(at)
+		for ; o != nil; o = o.then {
+			if o.skipped && o.again != nil {
+				o.again(at)
+			}
 		}
 	}
 
@@ -2593,13 +3245,20 @@ func (fd *frontDoor) afterRace(
 	fd.quiet(at)
 	fd.sessions()
 
-	for _, n := range fd.w.Topology.Nodes {
+	for _, was := range fd.w.Topology.Nodes {
+		// The quiet after another's stream may have had the collector take it.
+		n, there := fd.w.Topology.Node(was.ID)
+		if !there {
+			continue
+		}
+
 		nd := fd.nodes[n.ID]
 		if n.Offline && !n.Expired && !nd.loggedOut && !nd.tc.Polling() &&
 			(held[n.ID] == nd.tc || slices.ContainsFunc(
 				ops, func(o *op) bool { return o.client == nd.tc },
 			)) {
-			if nd.keyID != "" && !fd.authKeys[nd.keyID].gone {
+			// Refused, it may hold a key it has yet to use.
+			if k := fd.authKeys[nd.keyID]; k != nil && !k.gone && k.used {
 				fd.keyFirstUsed(at, n.ID)
 			}
 
@@ -2725,5 +3384,40 @@ func TestOrdersExplainReads(t *testing.T) {
 			)
 			assert.Equal(t, tt.want, order != nil, "%v", diffs)
 		})
+	}
+}
+
+// TestReadsLagBehindAStoredLogin holds the gap that [op.beforeItsLogin] excuses.
+// Red means the server closed it: then delete both.
+func TestReadsLagBehindAStoredLogin(t *testing.T) {
+	srv := NewServer(t)
+	st := srv.State()
+	user := srv.CreateUser(t, "alice")
+	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+
+	keys, err := st.ListPreAuthKeys()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("the key: %d, %v", len(keys), err)
+	}
+
+	seen := -1
+
+	st.SetNodeInsertedHookForTesting(func() {
+		err := st.RevokePreAuthKey(keys[0].ID)
+		if err != nil {
+			t.Errorf("revoking the key: %v", err)
+		}
+
+		seen = st.ListNodes().Len()
+	})
+	t.Cleanup(func() { st.SetNodeInsertedHookForTesting(nil) })
+
+	NewClient(t, srv, "node", WithAuthKey(key))
+
+	if seen != 0 {
+		t.Errorf(
+			"after the end of a key that let a node in, %d nodes are listed, want 0",
+			seen,
+		)
 	}
 }

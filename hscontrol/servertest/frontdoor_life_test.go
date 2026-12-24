@@ -149,14 +149,7 @@ func (fd *frontDoor) browserLogin(
 	u uint,
 	tagged bool,
 ) statemodel.Login {
-	in := statemodel.Login{User: u, WasTagged: n.Tagged(), Tagged: tagged}
-
-	// oidc.use_expiry_from_token: "instead of node.expiry".
-	if fd.tokenExpiry && !fd.oidcExpiry.IsZero() {
-		in.Expiry = statemodel.ExpiryAt(&fd.oidcExpiry)
-	}
-
-	return in
+	return statemodel.Login{User: u, WasTagged: n.Tagged(), Tagged: tagged}
 }
 
 // keyLoginOf is a login of model node n's client with its key.

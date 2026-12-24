@@ -67,13 +67,6 @@ func (fd *frontDoor) profileClaims(sub string, token, info map[string]any) fdPro
 	return p
 }
 
-// profiled has user id hold profile p, its last login's.
-func (fd *frontDoor) profiled(id uint, p fdProfile) {
-	fd.apply(policymodel.SetEmail{ID: id, Email: p.email})
-	fd.apply(policymodel.SetDisplayName{ID: id, Name: p.name})
-	fd.apply(policymodel.SetPicture{ID: id, URL: p.picture})
-}
-
 // atProvider changes the display name at the identity provider for a user
 // the callback made, and reports whether it did.
 func (fd *frontDoor) atProvider(e policymodel.SetDisplayName) bool {

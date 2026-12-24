@@ -830,6 +830,12 @@ func (fd *frontDoor) judgeAPIKeys(
 		}
 		want.own, _ = fd.w.Topology.User(k.user)
 
+		if u, there := fd.w.Topology.User(k.by); there && k.by != 0 {
+			want.by = &apiv0.UserReference{
+				ID: strconv.FormatUint(uint64(u.ID), 10), LoginName: loginName(u),
+			}
+		}
+
 		if first, ok := fd.firstUsed[k.secret]; ok {
 			want.first = &first
 		}
