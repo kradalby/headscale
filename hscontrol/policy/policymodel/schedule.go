@@ -23,6 +23,10 @@ const rankedSteps = 512
 // one it holds: a statement does for a row another transaction has locked.
 const networkReads = 300
 
+// stuckReads is how often in a row the schedule must find that all wait for the
+// network, with nobody held, before it takes them to wait for ever.
+const stuckReads = 20
+
 // parkedSteps bounds the point a parked Run stops its goroutine at: about as
 // many as a login has.
 const parkedSteps = 32
@@ -49,6 +53,10 @@ type Schedule struct {
 	// the last.
 	stacks []byte
 	dump   string
+
+	// Stuck, if set, is called once all wait for the network for ever: what they
+	// wait for has to come from the test.
+	Stuck func()
 }
 
 type hold struct {
@@ -158,7 +166,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 	}()
 
-	next, steps, limit := 0, 0, scheduleSteps
+	next, steps, limit, stuck := 0, 0, scheduleSteps, 0
 
 	// ranks are the drawn ranks by goroutine; nil when choices are drawn.
 	var ranks map[string]int
@@ -237,8 +245,14 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 
 			// Nobody it could wait for is held, so the answer comes.
 			if network {
+				if stuck++; stuck == stuckReads && s.Stuck != nil {
+					s.Stuck()
+				}
+
 				continue
 			}
+
+			stuck = 0
 
 			// The bubble's clock moves only once nothing waits on a lock;
 			// a holder that waits on it never lets go.

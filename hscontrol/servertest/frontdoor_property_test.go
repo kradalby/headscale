@@ -955,6 +955,12 @@ func bestEffort() bool {
 // either the mock IdP or the schedule every database statement yields to.
 func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []ServerOption {
 	fd.sched = policymodel.NewSchedule(fd.t)
+	// A statement can wait for a row of a COMMIT that is still on its way.
+	fd.sched.Stuck = func() {
+		if fd.late != nil && fd.lostCommit() {
+			fd.late.arrive()
+		}
+	}
 	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
 	fd.commits = &atomic.Int64{}
