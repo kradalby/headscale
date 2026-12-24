@@ -272,7 +272,7 @@ var codes = map[Code]codeInfo{
 	CodeUnhealthy: {
 		http.StatusServiceUnavailable,
 		"The server is not healthy",
-		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, and a policy write or dry run while another policy check runs.",
+		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and an approval of a node while the server does not know what the database holds of its device.",
 		[]string{
 			"`reasons`: one entry for each failed check, `{code, message, details}`; the codes are under [Reasons of unhealthy](#reasons)",
 		},
@@ -730,6 +730,7 @@ const (
 	//nolint:gosec // a code, not a secret
 	ReasonCredentialCheckBusy HealthCode = "credential_check_busy"
 	ReasonAuthRequestsFull    HealthCode = "auth_requests_full"
+	ReasonDeviceUnsure        HealthCode = "device_unsure"
 	ReasonPolicyCheckBusy     HealthCode = "policy_check_busy"
 )
 
@@ -738,6 +739,7 @@ var healthReasons = map[HealthCode]string{ //nolint:gosec // messages, not secre
 	ReasonDatabaseUnreachable: "The database does not answer.",
 	ReasonCredentialCheckBusy: "Every slot for checking an old-format credential hash stayed busy, so the credential was not checked.",
 	ReasonAuthRequestsFull:    "The server holds as many waiting auth requests as it may.",
+	ReasonDeviceUnsure:        "The database may hold a login or an approval of the device that the server has not read yet, so nothing was decided. Try again.",
 	ReasonPolicyCheckBusy:     "Another policy check ran for as long as this one could wait, so the policy was not checked.",
 }
 
@@ -758,6 +760,7 @@ var healthCodes = []HealthCode{
 	ReasonAuthRequestsFull,
 	ReasonCredentialCheckBusy,
 	ReasonDatabaseUnreachable,
+	ReasonDeviceUnsure,
 	ReasonPolicyCheckBusy,
 	"node_expiry_invalid",
 	"node_name_invalid",

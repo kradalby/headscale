@@ -2,6 +2,7 @@ package apiv0
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -23,6 +25,21 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
+
+// An approval that was not decided is to be sent again: neither done nor a fault.
+func TestApprovalRefusedDeviceUnsure(t *testing.T) {
+	err := approvalRefused(
+		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
+	)
+
+	p, ok := errors.AsType[*Problem](err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusServiceUnavailable, p.Status)
+	//nolint:forcetypeassert
+	reason := p.Details["reasons"].([]HealthMessage)[0]
+	require.Equal(t, ReasonDeviceUnsure, reason.Code)
+	require.Contains(t, reason.Message, "nothing was decided")
+}
 
 const nodesPolicy = `{
 	"tagOwners": {"tag:ci": [], "tag:build": [], "tag:web": ["tag:ci"], "tag:unused": []},

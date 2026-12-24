@@ -1,6 +1,8 @@
 package state
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -9,6 +11,13 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+)
+
+// ErrDeviceUnsure is a decision on a device that was not taken, as the database
+// may have a login or an earlier decision that the server does not know yet.
+var ErrDeviceUnsure = errors.New(
+	"a login or an approval of the device may be stored and is not read yet; " +
+		"nothing was decided, try again",
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -39,11 +48,16 @@ func (s *State) SetNodeApproval(
 	// whole or not at all.
 	defer s.lockRegistration(node.MachineKey())()
 
+	// A node whose insert is still on its way would miss the decision.
+	if _, lost := s.lostJoins.Load(node.MachineKey()); lost {
+		return types.NodeView{}, ErrDeviceUnsure
+	}
+
 	// The row is stored before memory has the decision. Every other write that
 	// checks a revision holds this from the check until its own is visible.
 	unlock, err := s.lockRow(id)
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
 	}
 	defer unlock()
 

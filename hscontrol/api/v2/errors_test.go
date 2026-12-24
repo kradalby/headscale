@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +44,21 @@ func TestMapErrorPolicyCheckBusy(t *testing.T) {
 	var headersErr huma.HeadersError
 	require.ErrorAs(t, err, &headersErr)
 	assert.Equal(t, "10", headersErr.GetHeaders().Get("Retry-After"))
+}
+
+// An approval that was not decided is to be sent again.
+func TestMapErrorDeviceUnsure(t *testing.T) {
+	t.Parallel()
+
+	err := mapError(
+		"setting device authorization",
+		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
+	)
+
+	var statusErr huma.StatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+	assert.Equal(t, state.ErrDeviceUnsure.Error(), err.Error())
 }
 
 // TestMapErrorClassifiesVanishedNode pins that a node whose row a lifetime

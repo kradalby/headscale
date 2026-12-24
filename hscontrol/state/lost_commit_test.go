@@ -617,6 +617,54 @@ func TestNoJoinOnAnUnreadDecision(t *testing.T) {
 	require.True(t, errorIsUnknown(err), "%v", err)
 }
 
+// TestNoDecisionBesideALateJoin: an administrator is not told that an approval
+// is taken back while a node may still join the device with it.
+func TestNoDecisionBesideALateJoin(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+	theirs := bob.key(true)
+
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine := key.NewMachine().Public()
+	node, err := alice.join(machine, alice.key(true))
+	require.NoError(t, err)
+
+	p.fault(commitFault{late: time.Second})
+
+	_, err = bob.join(machine, theirs)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.ErrorIs(t, err, ErrDeviceUnsure)
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.True(t, held.Approved(), "nothing was decided")
+
+	require.Eventually(t, func() bool {
+		_, err = s.SetNodeApproval(node.ID(), "", false)
+
+		return !errors.Is(err, ErrDeviceUnsure)
+	}, 15*time.Second, 50*time.Millisecond)
+	require.NoError(t, err)
+
+	rows, err := s.db.ListNodes()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	for _, row := range rows {
+		held, ok := s.GetNodeByID(row.ID)
+		require.True(t, ok)
+		assert.False(t, row.Approved)
+		assert.False(t, held.Approved())
+	}
+}
+
 // TestUnknownLoginIsNotWrittenOver: a login whose outcome the server missed is
 // not written over by the session before it, and memory shows nothing that such a
 // session asked for. The first write of the node after the database is back takes

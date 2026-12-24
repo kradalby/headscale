@@ -249,6 +249,13 @@ func mapError(msg string, err error) error {
 			http.Header{"Retry-After": {"10"}},
 		)
 
+	// Its cause can name the database, which is not for the answer.
+	case errors.Is(err, state.ErrDeviceUnsure):
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(state.ErrDeviceUnsure.Error()),
+			http.Header{"Retry-After": {"10"}},
+		)
+
 	// A refused policy is answered with its own reason as the message.
 	case errors.Is(err, state.ErrInvalidPolicy):
 		message, data := policyRefusal(err)
