@@ -2774,22 +2774,6 @@ type loginAnswer struct {
 	user uint
 }
 
-// stands reports whether an approval of pair lets a check of src pass without
-// asking, all through at, and whether it may, for some of it or in doubt.
-func (fd *frontDoor) stands(
-	pair fdSSHPair,
-	g policymodel.SSHGrant,
-	src policymodel.Node,
-	at statemodel.Window,
-) (bool, bool) {
-	a, ok := fd.approvals[pair]
-	if !ok || g.Period <= 0 || a.owner != sshOwner(src) || fd.expired(src) {
-		return false, false
-	}
-
-	return !a.unknown && at.To.Sub(a.from) < g.Period, at.From.Sub(a.to) <= g.Period
-}
-
 // checkRight reports whether got answers a check of which the model wants want.
 // itsOwn: its source has the owner and login it had; atOnce: its key expired at
 // the instant it was asked, at which a key works.
@@ -3024,10 +3008,10 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		o.node, o.machine = p.src.ID, p.src.Machine()
 
 		// The owner and the login it was asked for, and no key that lapsed
-		// since, let it in; else a person is asked again.
+		// since, let it in; else a person is asked again, whatever else was
+		// approved of the pair: a follow-up is about its own check alone.
 		src, there := m.w.Topology.Node(p.src.ID)
 		g, _ := policymodel.RefOf(m.w).SSH(p.src.ID, dst.ID, p.login)
-		stands, doubt := m.stands(pair, g, src, o.at)
 
 		// A server that restarted knows of no check, and asks anew.
 		itsOwn := !w.lost && there && m.holds(p.src.ID, srcKey) && sshOwner(src) == owner
@@ -3037,7 +3021,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		switch {
 		case !there || !g.Check:
 			want = "refuse"
-		case stands, itsOwn && (late || !m.expired(src)):
+		case itsOwn && (late || !m.expired(src)):
 			want = "accept"
 		}
 
@@ -3071,8 +3055,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 			}
 
 			got := checkAnswer(action)
-			if !checkRight(got, want, itsOwn, atOnce) &&
-				(!doubt || want != "hold" || got != "accept") {
+			if !checkRight(got, want, itsOwn, atOnce) {
 				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
 			}
 
