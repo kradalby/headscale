@@ -3452,7 +3452,20 @@ func (s *State) publishRegistration(
 			n.LastSeen = candidate.LastSeen
 		}
 
-		s.approveForLogin(was.View(), n)
+		// The login decided on its routes with its owner. A later moment, with
+		// other users, decides again only on what a report changed since.
+		if slices.Equal(n.AnnouncedRoutes(), candidate.AnnouncedRoutes()) &&
+			slices.Equal(n.ApprovedRoutes, prior.ApprovedRoutes) &&
+			slices.Equal(n.AutoApprovedRoutes, prior.AutoApprovedRoutes) {
+			n.ApprovedRoutes = candidate.ApprovedRoutes
+			n.AutoApprovedRoutes = candidate.AutoApprovedRoutes
+
+			if len(n.AllApprovedRoutes()) == 0 {
+				n.Unhealthy = false
+			}
+		} else {
+			s.approveForLogin(was.View(), n)
+		}
 	}
 
 	snap, _ := s.world.updateNodes(updates, nil, nil)

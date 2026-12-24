@@ -3,6 +3,7 @@ package state
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 
@@ -653,5 +654,97 @@ func TestLoginApprovesInItsOwnWrite(t *testing.T) {
 				assert.Equal(t, types.Prefixes{route}, row.ApprovedRoutes)
 			})
 		}
+	}
+}
+
+// TestLoginDecidesOnRoutesOnce: a login that takes a router over has its routes
+// approved for its user as the login found that user, also when a second user of
+// the name comes before the login is served.
+func TestLoginDecidesOnRoutesOnce(t *testing.T) {
+	route := netip.MustParsePrefix("10.0.1.0/24")
+
+	for _, by := range []string{"key", "browser"} {
+		t.Run(by, func(t *testing.T) {
+			s, alice, _ := loginState(t)
+
+			_, err := s.SetPolicy([]byte(`{
+				"tagOwners": {"tag:none": []},
+				"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@"]}}
+			}`))
+			require.NoError(t, err)
+
+			mk := key.NewMachine().Public()
+			node, err := s.loginForTest(mk, alice)
+			require.NoError(t, err)
+			_, err = s.SetNodeTags(node.ID(), []string{"tag:none"})
+			require.NoError(t, err)
+			announce(t, s, node.ID(), route)
+			require.Empty(t, approvedRoutes(t, s, node.ID()))
+
+			hi := &tailcfg.Hostinfo{
+				Hostname:    "router",
+				RoutableIPs: []netip.Prefix{route},
+			}
+			pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+
+			var second sync.Once
+
+			updates := s.db.DB.Callback().Update()
+			require.NoError(t, updates.After("gorm:update").Register(
+				"test:second_alice",
+				func(tx *gorm.DB) {
+					if tx.Statement.Table != "nodes" {
+						return
+					}
+
+					second.Do(func() {
+						users := slices.Clone(s.Snapshot().Users())
+						assert.NoError(t, s.world.SetUsers(append(
+							users,
+							types.User{ID: 1000, Name: alice.Name},
+						)))
+					})
+				},
+			))
+			t.Cleanup(func() { _ = updates.Remove("test:second_alice") })
+
+			if by == "key" {
+				_, err = s.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  key.NewNode().Public(),
+						Hostinfo: hi,
+					},
+					mk,
+				)
+			} else {
+				id := types.MustAuthID()
+				require.NoError(t, s.SetAuthCacheEntry(
+					id,
+					types.NewRegisterAuthRequest(&types.RegistrationData{
+						MachineKey: mk,
+						NodeKey:    key.NewNode().Public(),
+						Hostname:   hi.Hostname,
+						Hostinfo:   hi,
+					}),
+				))
+
+				_, err = s.HandleNodeFromAuthPath(
+					id,
+					types.UserID(alice.ID),
+					nil,
+					util.RegisterMethodOIDC,
+				)
+			}
+
+			require.NoError(t, err)
+
+			after, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
+			require.False(t, after.IsTagged())
+			assert.Equal(t, []netip.Prefix{route}, after.ApprovedRoutes().AsSlice())
+			assert.Equal(t, []netip.Prefix{route}, approvedRoutes(t, s, node.ID()))
+		})
 	}
 }
