@@ -3514,11 +3514,12 @@ func (fd *frontDoor) race(at string) {
 
 	fd.afterRace(at, ops, held)
 
-	// What broke the connections was the server's end, half the time.
+	// What broke the connections was the server's end, half the time. One that
+	// lost a COMMIT's answer starts again too, to read what is stored.
 	unsure := fd.lostCommit()
 	fd.unsure = nil
 
-	if fd.breaks && (unsure || rapid.Bool().Draw(fd.t, "it was a restart")) {
+	if unsure || fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
 		fd.settle(at)
 		fd.restart(at, false)
 	}
@@ -3639,10 +3640,11 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 	return fd.loginDraw(at, n, k), n
 }
 
-// drawLostCommit has, half the time, the answer to one COMMIT of the race be lost
-// with the connection to the database, which cannot be asked for it either.
+// drawLostCommit has the answer to one COMMIT of the race be lost with the
+// connection to the database, which cannot be asked for it either. The clients'
+// connections have no part in it: they may break in the same race or stand.
 func (fd *frontDoor) drawLostCommit() {
-	if fd.forgetful && uniform(fd.t, 2, "a COMMIT gets no answer") == 0 {
+	if fd.patient && fd.forgetful && uniform(fd.t, 3, "a COMMIT gets no answer") == 0 {
 		fd.unsure = &atomic.Bool{}
 		fd.commits.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
 	}
@@ -3677,9 +3679,9 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.breaks = fd.patient && uniform(fd.t, 6, "the connections break") == 0
 	if fd.breaks {
 		ops = append(ops, fd.breakOp())
-
-		fd.drawLostCommit()
 	}
+
+	fd.drawLostCommit()
 
 	// The collector's timer fires for a node whose client went away, and may
 	// come back just then, or be back already: a session that ends can arm the
@@ -3843,7 +3845,7 @@ func (fd *frontDoor) afterRace(
 ) {
 	// A request whose answer was lost, and the end of a stream that broke, the
 	// server takes in its own time.
-	if fd.breaks {
+	if fd.breaks || fd.lostCommit() {
 		for id := range fd.nodes {
 			fd.speaks(id)
 		}
