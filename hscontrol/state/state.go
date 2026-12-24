@@ -4206,7 +4206,15 @@ func (s *State) HandleNodeFromPreAuthKey(
 	defer unlockOwners()
 
 	pak, err := s.GetPreAuthKey(regReq.Auth.AuthKey)
-	if err != nil {
+
+	// Only of a key that is not there: another error says nothing of the key.
+	gone := errors.Is(err, hsdb.ErrPreAuthKeyFailedToParse) ||
+		errors.Is(err, gorm.ErrRecordNotFound)
+	if err != nil && !gone {
+		return types.NodeView{}, err
+	}
+
+	if gone {
 		_, restarts := restartingNode(s.Snapshot(), machineKey, regReq.NodeKey)
 		if !restarts {
 			return types.NodeView{}, err
