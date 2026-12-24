@@ -1,6 +1,10 @@
 package policymodel
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,4 +189,55 @@ func TestScheduleHoldsPointsUnderLocks(t *testing.T) {
 			note("waiter")
 		})
 	}, "waiter holder", "waits holder waiter")
+}
+
+// A lock whose holder waits on the clock ends the test with its text: the
+// bubble's clock stands still, so neither goroutine can be ended.
+func TestScheduleEndsStuckRun(t *testing.T) {
+	const child = "HEADSCALE_TEST_STUCK_SCHEDULE"
+
+	if os.Getenv(child) == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		//nolint:gosec // this test itself
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+
+		cmd.Env = append(os.Environ(), child+"=1")
+
+		out, err := cmd.CombinedOutput()
+		if err == nil || ctx.Err() != nil ||
+			!strings.Contains(string(out), "stuck: a goroutine waits on a lock") {
+			t.Fatalf("a stuck run ends with %v (%v):\n%s", err, ctx.Err(), out)
+		}
+
+		return
+	}
+
+	// Something to wait for outside, as a test binary has: without it the
+	// runtime itself sees that nothing can go on.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt)
+
+	runs := rapid.Custom(func(rt *rapid.T) bool {
+		ClockCase(t, func() {
+			var lock sync.Mutex
+
+			op := func() {
+				lock.Lock()
+				defer lock.Unlock()
+
+				<-time.After(time.Second)
+			}
+
+			NewSchedule(rt).Run("stuck", nil, op, op)
+		})
+
+		return true
+	})
+
+	// Off, a schedule runs one op after the other.
+	for seed := range 50 {
+		runs.Example(seed)
+	}
 }

@@ -243,11 +243,11 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 			// The bubble's clock moves only once nothing waits on a lock;
 			// a holder that waits on it never lets go.
 			if locked {
-				s.t.Fatalf(
+				crash(fmt.Sprintf(
 					"%s: a goroutine waits on a lock whose holder waits on the clock or another goroutine:\n%s",
 					label,
 					s.dump,
-				)
+				))
 			}
 
 			// Whatever runs waits on time or on another goroutine;
@@ -322,6 +322,14 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.t.Logf("%s: release %s", label, h.point)
 		close(h.release)
 	}
+}
+
+// crash ends the process with text. An op that waits on a lock for ever cannot be
+// ended, nor its bubble, so a failure of the test would wait for them for ever.
+func crash(text string) {
+	go func() { panic(text) }()
+
+	select {}
 }
 
 // goroutineName is the name of the calling goroutine in a stack dump.
