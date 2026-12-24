@@ -349,7 +349,7 @@ type State struct {
 	rows rowLocks[lockorder.Rows]
 	// doubts are the devices of which the database may hold more than memory.
 	doubts *xsync.Map[device, *deviceDoubt]
-	// learners are the running [State.learn].
+	// learners are the running [State.learn] and [State.storeDevice].
 	learners sync.WaitGroup
 	// beforeLearn, for tests, holds back [State.learn].
 	beforeLearn func()
@@ -801,7 +801,11 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 
 // Close gracefully shuts down the [State] instance and releases all resources.
 func (s *State) Close() error {
+	// See [State.startLearner].
+	s.durableMu.Lock()
 	s.closed()
+	s.durableMu.Unlock()
+
 	s.pings.drain()
 
 	s.authCacheMu.Lock()

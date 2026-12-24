@@ -129,7 +129,18 @@ func (s *State) doubt(dev device, add func(d *deviceDoubt)) {
 	if !known {
 		log.Warn().EmbedObject(dev).
 			Msg("the database did not say whether it stored a write of the device: its writes are refused until it is asked again")
-		s.learners.Go(func() { s.learn(dev) })
+		s.startLearner(func() { s.learn(dev) })
+	}
+}
+
+// startLearner runs do beside the caller, unless the State closes: no learner
+// may start while [State.Close] waits for them.
+func (s *State) startLearner(do func()) {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	if s.closing.Err() == nil {
+		s.learners.Go(do)
 	}
 }
 
@@ -399,7 +410,7 @@ func (s *State) settleDevice(dev device) error {
 		return ErrDeviceUnsure
 	}
 
-	s.learners.Go(func() { s.storeDevice(dev) })
+	s.startLearner(func() { s.storeDevice(dev) })
 
 	log.Info().EmbedObject(dev).
 		Msg("read what the database holds of the device: its writes go on")

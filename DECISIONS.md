@@ -73,10 +73,11 @@ database cannot say, within a few seconds or at all, how the write ended
   refused, until its rows are read again, by its next login or in the
   background as soon as the database answers. Memory then takes what the lost
   write did, if it was stored, and nothing else: a login is published as an
-  answered one is, on top of what memory got since. A client sends a refused
-  report again. A report that memory had before the doubt is not refused but
-  failed: it is served, its client gets an error, and it is stored once, in
-  the background, after the doubt.
+  answered one is, on top of what memory got since. A report or
+  control address that comes during a doubt is refused and never stored; the
+  client sends it again. One that memory had before the doubt is failed, as if
+  its own statement had: it is served, its client gets an error, and it is
+  stored after the doubt.
 - a change of a user: the next refresh of the users reads it
 
 ### Maps follow the expiry sweep

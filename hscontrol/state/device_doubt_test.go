@@ -431,6 +431,21 @@ func TestCloseWaitsForTheLearners(t *testing.T) {
 	assert.True(t, ended.Load())
 }
 
+// TestNoLearnerStartsAfterTheEnd: a write that ends as the server does has nobody
+// ask how, as nobody waits for that one.
+func TestNoLearnerStartsAfterTheEnd(t *testing.T) {
+	d := newDoubtNode(t)
+
+	var started atomic.Bool
+
+	d.beforeLearn = func() { started.Store(true) }
+
+	require.NoError(t, d.Close())
+	d.startOther()
+	d.learners.Wait()
+	assert.False(t, started.Load())
+}
+
 // TestStoringALearnedNodeSurvivesAPanic: a panic below the write that follows a
 // doubt ends neither the server nor its use of the database.
 func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
