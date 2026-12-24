@@ -140,6 +140,15 @@ func TestLedgerNeedsASession(t *testing.T) {
 
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
+
+	// Another client took the node, and was sent none: no matter what the one
+	// before it had been sent.
+	ended := fd.ended[id]
+	fd.live[id], nd.maps = true, 3
+	nd.tc = NewClient(t, srv, "other", WithoutPoll())
+
+	fd.ledger()
+	require.Equal(t, ended, fd.ended[id])
 }
 
 // TestNewUserIDs holds what the front door takes for the ID of a new user, on

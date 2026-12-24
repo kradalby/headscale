@@ -195,8 +195,10 @@ type fdNode struct {
 	// life is what else the model holds of the node
 	// ([frontDoor.Life]).
 	life statemodel.Life
-	// maps is how many maps the client had been sent at the last settle.
-	maps int
+	// maps is how many maps counted, its client then, had been sent at the last
+	// settle.
+	maps    int
+	counted *TestClient
 	// mapped is whether its client ever sent a map request.
 	mapped bool
 	// contact is when the server was next at rest after its client was
@@ -7107,7 +7109,7 @@ func (fd *frontDoor) ledger() {
 		fd.held[n.ID] = !n.Offline
 
 		if nd := fd.nodes[n.ID]; nd != nil {
-			nd.maps = nd.tc.UpdateCount()
+			nd.maps, nd.counted = nd.tc.UpdateCount(), nd.tc
 		}
 	}
 
@@ -7119,8 +7121,15 @@ func (fd *frontDoor) ledger() {
 // recorded; of one that left before its first map only the server knows,
 // by its session start, as [frontDoor.elect] reads who connected when.
 func (fd *frontDoor) opened(id types.NodeID) bool {
-	if nd := fd.nodes[id]; nd != nil && nd.tc.UpdateCount() != nd.maps {
-		return true
+	if nd := fd.nodes[id]; nd != nil {
+		before := 0
+		if nd.counted == nd.tc {
+			before = nd.maps
+		}
+
+		if nd.tc.UpdateCount() != before {
+			return true
+		}
 	}
 
 	nv, ok := fd.srv.State().GetNodeByID(id)
