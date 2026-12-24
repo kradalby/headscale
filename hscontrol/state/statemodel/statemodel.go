@@ -240,7 +240,9 @@ func lastSeenDiff(l Level, e tailcfg.NodeView, self bool) string {
 	); !self && !ok && life.says("Created") &&
 		!e.Online().GetOr(false) {
 		seen, has := e.LastSeen().GetOk()
-		if !has || seen.Before(life.Created.From) || seen.After(time.Now()) {
+		// PostgreSQL stores microseconds, and a restart reads them.
+		from := life.Created.From.Truncate(time.Microsecond)
+		if !has || seen.Before(from) || seen.After(time.Now()) {
 			return fmt.Sprintf(
 				"last seen %v (%t), and it joined between %s and %s",
 				seen,
