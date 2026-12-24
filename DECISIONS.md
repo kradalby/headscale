@@ -78,7 +78,14 @@ database cannot say, within a few seconds or at all, how the write ended
   client sends it again. One that memory had before the doubt is failed, as if
   its own statement had: it is served, its client gets an error, and it is
   stored after the doubt.
-- a change of a user: the next refresh of the users reads it
+- a change of a user: the users are read again within the expiry sweep
+- the end of a user: the server reads in the background whether the user is
+  gone, as soon as the database answers, and then does all that a deletion
+  does. Until then the nodes of the user are served, and no write of them is
+  stored
+- the deletion of an auth key: it logs nothing in from then on, as a login
+  reads the row. Nodes in memory lose it at once if the database answers the
+  next read, else when the deletion is repeated
 - a backfill of addresses: the rows are read at once. If the database is still
   away the backfill fails, and the next one gives memory what the rows have.
   Until then another write of the node can put its old addresses back into the

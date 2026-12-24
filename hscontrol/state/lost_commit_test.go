@@ -1285,6 +1285,121 @@ func TestUnknownDeletionIsFinished(t *testing.T) {
 	}
 }
 
+// TestUnknownEndOfAUser: a user whose deletion is stored though its COMMIT got no
+// answer is gone with all that is the user's, without anyone asking, and one whose
+// deletion is not stored loses nothing.
+func TestUnknownEndOfAUser(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]commitFault{
+		"stored":     {},
+		"late":       {late: 200 * time.Millisecond},
+		"not stored": {drop: true},
+		"away":       {down: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, bob := doubtfulState(t)
+			owned, err := s.loginForTest(key.NewMachine().Public(), alice.user)
+			require.NoError(t, err)
+			made, err := s.loginForTest(key.NewMachine().Public(), bob.user)
+			require.NoError(t, err)
+
+			// A tagged node that alice made.
+			setRow(t, s, made.ID(), "created_by_user_id", alice.user.ID)
+			setRow(t, s, made.ID(), "user_id", nil)
+			setRow(t, s, made.ID(), "tags", `["tag:a"]`)
+			s.world.UpdateNodes(map[types.NodeID]UpdateNodeFunc{
+				made.ID(): func(n *types.Node) {
+					n.UserID, n.User, n.Tags = nil, nil, []string{"tag:a"}
+					n.CreatedByUserID = new(alice.user.ID)
+				},
+			})
+
+			p.fault(fault)
+
+			_, err = s.DeleteUserIf(types.UserID(alice.user.ID), true, false, "")
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+			p.reach(true)
+
+			knows := func(id uint) bool {
+				return slices.ContainsFunc(
+					s.Snapshot().Users(),
+					func(u types.User) bool { return u.ID == id },
+				)
+			}
+
+			if fault.drop {
+				s.learners.Wait()
+				assert.True(t, knows(alice.user.ID))
+
+				_, ok := s.GetNodeByID(owned.ID())
+				assert.True(t, ok)
+
+				held, _ := s.GetNodeByID(made.ID())
+				assert.True(t, held.CreatedByUserID().Valid())
+
+				return
+			}
+
+			require.Eventually(t, func() bool {
+				return !knows(alice.user.ID)
+			}, 20*time.Second, 10*time.Millisecond)
+
+			_, ok := s.GetNodeByID(owned.ID())
+			assert.False(t, ok)
+
+			held, ok := s.GetNodeByID(made.ID())
+			require.True(t, ok)
+			assert.False(t, held.CreatedByUserID().Valid())
+			assert.False(t, s.ipAlloc.InUseForTesting(owned.IPv4().Get()))
+			assert.True(t, knows(bob.user.ID))
+		})
+	}
+}
+
+// TestEndOfAUserFreesNoAddressTwice: a node of a user whose end is not known yet
+// is deleted by an administrator. Its address is another node's when the end of
+// the user is known.
+func TestEndOfAUserFreesNoAddressTwice(t *testing.T) {
+	s, alice, bob := loginState(t)
+	node, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+
+	del, err := s.destroyUser(types.UserID(alice.ID), true, "")
+	require.NoError(t, err)
+	require.ErrorIs(t, s.DeleteNode(node), ErrNodeNotInNodeStore)
+
+	heir, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+
+	// The allocator came round to it.
+	del.Nodes[0].IPv4 = new(heir.IPv4().Get())
+
+	require.NoError(t, s.tryLearnUserDeletion(del))
+	assert.True(t, s.ipAlloc.InUseForTesting(heir.IPv4().Get()))
+}
+
+// TestUnknownChangeOfAUserIsRead: a new name of a user that is stored though its
+// COMMIT got no answer is in force after the next sweep.
+func TestUnknownChangeOfAUserIsRead(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+	p.fault(commitFault{})
+
+	_, err := s.RenameUser(types.UserID(alice.user.ID), "carol")
+	require.True(t, errorIsUnknown(err), "%v", err)
+	s.CatchUpPolicyUsers()
+	assert.True(t, slices.ContainsFunc(
+		s.Snapshot().Users(),
+		func(u types.User) bool { return u.Name == "carol" },
+	))
+}
+
 // TestUnknownBackfillIsServed: the addresses that a backfill stored are in memory
 // though its COMMIT got no answer, and those it did not store are free. If the
 // database is away then, the next backfill does it, which has nothing to store.
@@ -1408,7 +1523,11 @@ func TestLearnSurvivesAPanic(t *testing.T) {
 			}
 		}))
 
-	require.ErrorIs(t, s.tryLearn(device{machine: machine}), errLearnPanic)
+	require.ErrorIs(
+		t,
+		notPanicking(func() error { return s.tryLearn(device{machine: machine}) }),
+		errLearnPanic,
+	)
 	require.True(t, s.stillInDoubt(device{machine: machine}))
 	require.NoError(t, s.tryLearn(device{machine: machine}))
 	assert.Len(t, s.Snapshot().profiles(machine), 1)

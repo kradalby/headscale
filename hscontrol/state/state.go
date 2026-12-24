@@ -870,6 +870,8 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	defer s.userUpdateMu.Unlock()
 
 	err := s.db.Write(func(tx *gorm.DB) error { return tx.Save(&user).Error })
+	s.userWriteEnded(err)
+
 	if err != nil {
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
@@ -882,6 +884,14 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	log.Info().Str(zf.UserName, user.Name).Msg("user created")
 
 	return &user, nil
+}
+
+// userWriteEnded has the users read again if err, the end of a write of one, says
+// that it may be stored.
+func (s *State) userWriteEnded(err error) {
+	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.policyUsersStale.Store(true)
+	}
 }
 
 // UpdateUser modifies an existing user using the provided update function within a transaction.
@@ -940,6 +950,8 @@ func (s *State) writeUser(
 
 		return user, nil
 	})
+	s.userWriteEnded(err)
+
 	if err != nil {
 		return nil, err
 	}
@@ -2817,13 +2829,14 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 	deleteErr := s.db.DeletePreAuthKey(id)
 	// A key that is not there can be one whose deletion was stored without an
 	// answer: memory still has it then.
-	if deleteErr != nil && !errors.Is(deleteErr, hsdb.ErrPreAuthKeyNotFound) {
+	if deleteErr != nil && !errors.Is(deleteErr, hsdb.ErrPreAuthKeyNotFound) &&
+		!errors.Is(deleteErr, hsdb.ErrCommitUnknown) {
 		return deleteErr
 	}
 
 	_, err := s.db.GetPreAuthKeyByID(id)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
+		return errors.Join(deleteErr, err)
 	}
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -5514,10 +5527,22 @@ func (s *State) DeleteUserIf(
 	defer unlockOwners()
 
 	del, err := s.destroyUser(userID, withNodes, expect)
+	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.startLearner(func() { s.learnUserDeletion(del) })
+	}
+
 	if err != nil {
 		return nil, err
 	}
 
+	s.userDeleted(del, unlockOwners)
+
+	return del, nil
+}
+
+// userDeleted does the rest of del, which is stored. The caller holds ownersMu,
+// which unlockOwners releases.
+func (s *State) userDeleted(del *UserDeletion, unlockOwners func()) {
 	s.forgetDeletedUser(del)
 
 	unlockOwners()
@@ -5528,12 +5553,10 @@ func (s *State) DeleteUserIf(
 		Int(zf.UserAPIKeyCount, len(del.APIKeys)).
 		Msg("user deleted")
 
-	err = s.publishDeletedUser(del.User.ID)
+	err := s.publishDeletedUser(del.User.ID)
 	if err != nil {
 		log.Error().Err(err).Msg("refreshing users after deletion")
 	}
-
-	return del, nil
 }
 
 // CreateOAuthClientIf makes the client c describes when check passes, and
@@ -5690,6 +5713,8 @@ func (s *State) CreateLocalUser(user types.User) (*types.User, error) {
 
 		return hsdb.CreateUser(tx, user)
 	})
+	s.userWriteEnded(err)
+
 	if err != nil {
 		return nil, err
 	}
@@ -6336,13 +6361,20 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 	uid := del.User.ID
 	gone := set.SetOf(del.AuthKeys)
 
-	var made []types.NodeID
+	var (
+		made []types.NodeID
+		held set.Set[types.NodeID]
+	)
 
 	s.world.update(func(nodes *nodeEdit) {
 		// A retried batch runs this again.
-		made = nil
+		made, held = nil, make(set.Set[types.NodeID])
 
 		for _, n := range del.Nodes {
+			if _, ok := nodes.Get(n.ID); ok {
+				held.Add(n.ID)
+			}
+
 			nodes.Delete(n.ID)
 		}
 
@@ -6386,13 +6418,19 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 
 				if d.join != nil && d.join.ID == n.ID {
 					next.join = nil
+
+					held.Add(n.ID)
 				}
 
 				return next, xsync.UpdateOp
 			},
 		)
 
-		s.finishNodeDeletion(n.View())
+		// Another deletion that found the row gone took the node out of memory, and
+		// its addresses can be another node's by now.
+		if held.Contains(n.ID) {
+			s.finishNodeDeletion(n.View())
+		}
 	}
 }
 

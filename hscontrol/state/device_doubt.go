@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v5"
@@ -192,6 +193,15 @@ func (s *State) learn(dev device) {
 		s.beforeLearn()
 	}
 
+	s.untilAnswered(
+		func() error { return s.tryLearn(dev) },
+		func(e *zerolog.Event) { e.EmbedObject(dev) },
+	)
+}
+
+// untilAnswered runs ask until the database answers it or the State closes.
+// about says in the log what it asks about.
+func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) {
 	wait := backoff.NewExponentialBackOff()
 	wait.MaxInterval = maxLearnInterval
 
@@ -200,15 +210,15 @@ func (s *State) learn(dev device) {
 	// Fails only when the State closes.
 	_, _ = backoff.Retry(
 		s.closing,
-		func() (struct{}, error) { return struct{}{}, s.tryLearn(dev) },
+		func() (struct{}, error) { return struct{}{}, notPanicking(ask) },
 		backoff.WithBackOff(wait),
 		backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, _ time.Duration) {
 			if time.Since(logged) >= learnLogInterval {
 				logged = time.Now()
 
-				log.Warn().EmbedObject(dev).Err(err).
-					Msg("reading what the database holds of the device: trying again")
+				log.Warn().Func(about).Err(err).
+					Msg("reading what the database holds: trying again")
 			}
 		}),
 	)
@@ -269,17 +279,21 @@ func (s *State) storeBehind(db *gorm.DB, node types.NodeView) error {
 	return err
 }
 
-var errLearnPanic = errors.New("reading what the database holds of a device panicked")
+var errLearnPanic = errors.New("reading what the database holds panicked")
 
-func (s *State) tryLearn(dev device) (err error) {
-	// No request handler is above this to do it.
+// notPanicking is ask for a learner: no request handler is above it to recover.
+func notPanicking(ask func() error) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("%w: %v", errLearnPanic, p)
 		}
 	}()
 
-	err = s.askFirst(dev)
+	return ask()
+}
+
+func (s *State) tryLearn(dev device) error {
+	err := s.askFirst(dev)
 	if err != nil {
 		return err
 	}
@@ -469,6 +483,77 @@ const (
 	maxRowWait = 500 * time.Millisecond
 )
 
+// boundRowWait has tx wait for a row no longer than maxRowWait.
+func boundRowWait(tx *gorm.DB) error {
+	if tx.Name() != "postgres" {
+		return nil
+	}
+
+	// A stricter limit of the administrator stays.
+	limit := maxRowWait.Milliseconds()
+
+	return tx.Exec(
+		"SELECT set_config('lock_timeout', ?, true) FROM pg_settings "+
+			"WHERE CASE WHEN name = 'lock_timeout' "+
+			"THEN setting::int NOT BETWEEN 1 AND ? ELSE false END",
+		strconv.FormatInt(limit, 10),
+		limit,
+	).Error
+}
+
+// learnUserDeletion finds out whether del, a deletion whose COMMIT got no answer,
+// is stored, however long the database is away, and does the rest of it if so.
+// Until then the nodes of the user are served, but no write of them is stored: it
+// finds no row, or no user.
+func (s *State) learnUserDeletion(del *UserDeletion) {
+	s.untilAnswered(
+		func() error { return s.tryLearnUserDeletion(del) },
+		func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(del.User.ID)) },
+	)
+}
+
+func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
+	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	defer cancel()
+
+	// A deletion on its way has the row locked. Once it has ended the answer
+	// stays: no user gets the ID again.
+	users, err := hsdb.Read(
+		s.db.DB.WithContext(ctx),
+		func(tx *gorm.DB) ([]types.User, error) {
+			err := boundRowWait(tx)
+			if err != nil {
+				return nil, err
+			}
+
+			var users []types.User
+
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Find(&users, "id = ?", del.User.ID).Error
+
+			return users, err
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("reading a user who may be deleted: %w", err)
+	}
+
+	if len(users) > 0 {
+		log.Info().Uint64(zf.UserID, uint64(del.User.ID)).Msg("the user was not deleted")
+
+		return nil
+	}
+
+	s.ownersMu.Lock()
+
+	unlockOwners := sync.OnceFunc(s.ownersMu.Unlock)
+	defer unlockOwners()
+
+	s.userDeleted(del, unlockOwners)
+
+	return nil
+}
+
 // readDevice returns the rows of dev, and of the nodes in doubt, as every
 // write that is still on its way leaves them: it waits for those, and fails if
 // that takes too long.
@@ -479,20 +564,9 @@ func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) 
 	return hsdb.Read(
 		s.db.DB.WithContext(ctx),
 		func(tx *gorm.DB) (types.Nodes, error) {
-			if tx.Name() == "postgres" {
-				// A stricter limit of the administrator stays.
-				limit := maxRowWait.Milliseconds()
-
-				err := tx.Exec(
-					"SELECT set_config('lock_timeout', ?, true) FROM pg_settings "+
-						"WHERE CASE WHEN name = 'lock_timeout' "+
-						"THEN setting::int NOT BETWEEN 1 AND ? ELSE false END",
-					strconv.FormatInt(limit, 10),
-					limit,
-				).Error
-				if err != nil {
-					return nil, err
-				}
+			err := boundRowWait(tx)
+			if err != nil {
+				return nil, err
 			}
 
 			// Reading does not see an insert whose COMMIT is still on its way. One
