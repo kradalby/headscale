@@ -63,6 +63,9 @@ type op struct {
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
 
+	// canRun, if set, says whether it can still be drawn.
+	canRun func() bool
+
 	// streams: its client opens a stream.
 	streams bool
 
@@ -133,7 +136,7 @@ var raceKinds = []string{
 	"no expiry", "a deadline", "a deletion", "a decision on the device",
 	"a key's end", "a user's end", "a user's rename", "a policy",
 	"the expiry sweep", "the collector", "an approved ssh check",
-	"the connections break",
+	"the connections break", "a login left open",
 }
 
 // raceRare are those a deep run may miss, for all that is known: it says so,
@@ -1196,6 +1199,9 @@ type loginOp struct {
 	// as is who it logs in as, in the model it is applied to: user, or nobody
 	// once they are deleted, whose tagged keys still work.
 	as uint
+	// url is of a login that waits for a person already, wait what it is then.
+	url  string
+	wait *fdWait
 	// rejects: the person asked says no.
 	rejects bool
 
@@ -1277,14 +1283,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply}
-	// Once told, a client is logged in: what then fails is its report.
-	l.op.failed = func() error {
-		if l.told != nil {
-			return nil
-		}
-
-		return l.err
-	}
+	l.op.failed = l.unanswered
 	l.op.user = l.user.ID
 	fd.raceUsers = append(fd.raceUsers, l.user)
 
@@ -1397,15 +1396,20 @@ func (l *loginOp) run() {
 		defer func() { l.client.onTold = nil }()
 	}
 
-	l.err = l.client.login(
-		ctx,
-		l.client.Persist(),
-		secret,
-		controlclient.LoginInteractive,
-		hi,
-		approve,
-		false,
-	)
+	if l.url != "" {
+		l.err = l.client.resumeLogin(ctx, l.url, approve)
+	} else {
+		l.err = l.client.login(
+			ctx,
+			l.client.Persist(),
+			secret,
+			controlclient.LoginInteractive,
+			hi,
+			approve,
+			false,
+		)
+	}
+
 	l.told = l.client.told
 	l.said = answeredSince(l.client, attempts)
 
@@ -1461,7 +1465,9 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	}
 
 	out := loginOutcome{refused: true}
-	if !gone && !l.rejects {
+
+	forgotten := l.wait != nil && l.wait.lost
+	if !gone && !l.rejects && !forgotten {
 		out = m.loginOutcome(machine, l.user, k, l.tags)
 	}
 
@@ -1816,7 +1822,10 @@ func (fd *frontDoor) heardOf(id types.NodeID) {
 }
 
 func (l *loginOp) judgeRefused() string {
-	if l.told != nil || l.err == nil || errors.Is(l.err, errLoginStartedOver) {
+	// Of a login the server forgot the client starts over.
+	forgotten := l.wait != nil && l.wait.lost
+	if l.told != nil || l.err == nil ||
+		errors.Is(l.err, errLoginStartedOver) && !forgotten {
 		return fmt.Sprintf("%s is let in, not refused: %v", l.op.name, l.err)
 	}
 
@@ -1859,6 +1868,22 @@ type loginAnswer struct {
 	registerAnswer
 
 	user uint
+}
+
+// stands reports whether an approval of pair lets a check of src pass without
+// asking, all through at, and whether it may, for some of it or in doubt.
+func (fd *frontDoor) stands(
+	pair fdSSHPair,
+	g policymodel.SSHGrant,
+	src policymodel.Node,
+	at statemodel.Window,
+) (bool, bool) {
+	a, ok := fd.approvals[pair]
+	if !ok || g.Period <= 0 || a.owner != sshOwner(src) || fd.expired(src) {
+		return false, false
+	}
+
+	return !a.unknown && at.To.Sub(a.from) < g.Period, at.From.Sub(a.to) <= g.Period
 }
 
 // checkRight reports whether got answers a check of which the model wants want.
@@ -1943,9 +1968,110 @@ func (fd *frontDoor) checkable(at string) (sshPair, policymodel.Node, bool) {
 	return fd.checkedPair(covered), dst, true
 }
 
+// fdWait is what a client asked for and a person has to answer: an SSH check, or
+// a login in a browser. It may stay open over steps, whatever they do to what it
+// is about; op has the person answer it, and its client see the end.
+type fdWait struct {
+	op     *op
+	opened time.Time
+	// nodes must be there still for op to be drawn; client speaks for it.
+	nodes  []types.NodeID
+	client *TestClient
+	// lost: the server restarted since, and forgot it.
+	lost bool
+	// draws, if set, draws what the answer needs, when it comes.
+	draws func()
+}
+
+// loginWait has a new client of n's device ask for a login in a browser, and
+// leaves it open. Who the person logs in as is drawn once they answer.
+func (fd *frontDoor) loginWait(at string, n policymodel.Node) *fdWait {
+	nd := fd.nodes[n.ID]
+	l := &loginOp{
+		fd: fd, near: n, host: nd.host, client: fd.sibling(nd.tc, persist.Persist{}),
+		fresh: true,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	url, err := l.client.openLogin(ctx, fd.hostinfo(n, true))
+	if err != nil || url == "" {
+		fd.t.Fatalf("%s: a login on n%d's device: %q, %v", at, n.ID, url, err)
+	}
+
+	l.url = url
+	l.op = &op{
+		name: "a login left open", client: l.client, run: l.run, apply: l.apply,
+		failed: l.unanswered,
+	}
+	l.wait = &fdWait{
+		op: l.op, opened: time.Now(), nodes: []types.NodeID{n.ID}, client: l.client,
+	}
+	l.op.canRun = func() bool {
+		return slices.ContainsFunc(fd.w.Topology.Users, fd.loginUser)
+	}
+	l.wait.draws = func() {
+		us := slices.DeleteFunc(
+			slices.Clone(fd.w.Topology.Users),
+			func(u policymodel.User) bool { return !fd.loginUser(u) },
+		)
+		l.user = us[uniform(fd.t, len(us), "the open login as")]
+		l.op.user = l.user.ID
+		fd.raceUsers = append(fd.raceUsers, l.user)
+	}
+
+	return l.wait
+}
+
+// unanswered is what a login failed with before its client was told who it is:
+// once told, a client is logged in, and what then fails is its report.
+func (l *loginOp) unanswered() error {
+	if l.told != nil {
+		return nil
+	}
+
+	return l.err
+}
+
+// fdWaits bounds how many are open at once, and fdWaitAge how old one may get:
+// the server gives up on one after a quarter of an hour.
+const (
+	fdWaits   = 3
+	fdWaitAge = 10 * time.Minute
+)
+
+// takes reports whether err is how the server answers a person's approval: it
+// refuses that of a wait it forgot.
+func (w *fdWait) takes(err error) bool {
+	return w.lost && refused(err) || !w.lost && err == nil
+}
+
+// answerable takes a wait whose end can be drawn now, and forgets those whose
+// end no longer can. It returns nil for none.
+func (fd *frontDoor) answerable() *fdWait {
+	fd.waits = slices.DeleteFunc(fd.waits, func(w *fdWait) bool {
+		return time.Since(w.opened) > fdWaitAge ||
+			slices.ContainsFunc(
+				w.nodes,
+				func(id types.NodeID) bool { return fd.nodes[id] == nil },
+			)
+	})
+
+	for i, w := range fd.waits {
+		if w.op.canRun == nil || w.op.canRun() {
+			fd.waits = slices.Delete(slices.Clone(fd.waits), i, i+1)
+
+			return w
+		}
+	}
+
+	return nil
+}
+
 // checkOp opens an SSH check, which a person then approves and its destination
-// asks after, in the race. It returns its source too, nil for no pair.
-func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
+// asks after, in a race. It returns its source too, nil for no pair.
+func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	var none policymodel.Node
 
 	p, dst, ok := fd.checkable(at)
@@ -1969,6 +2095,8 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 		answer, wait error
 	)
 
+	w := &fdWait{opened: time.Now(), nodes: []types.NodeID{p.src.ID, dst.ID}, client: tc}
+
 	o := &op{name: "an approved ssh check", client: tc, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
@@ -1982,6 +2110,8 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 		action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
 	}}
 
+	o.canRun = func() bool { return fd.nodes[dst.ID].tc == tc && tc.Polling() }
+	w.draws = func() { dstKey = fd.keys[dst.ID].node }
 	// Whether the server noted the approval no read tells: it stays in doubt.
 	o.failed = func() error { return errors.Join(answer, wait) }
 	o.happened = func() bool { return true }
@@ -1991,20 +2121,20 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 
 		// The owner and the login it was asked for, and no key that lapsed
 		// since, let it in; else a person is asked again.
-		want := "refuse"
 		src, there := m.w.Topology.Node(p.src.ID)
 		g, _ := policymodel.RefOf(m.w).SSH(p.src.ID, dst.ID, p.login)
-		a, stands := m.approvals[pair]
-		stands = stands && g.Period > 0 && a.owner == sshOwner(src) && !m.expired(src)
+		stands, doubt := m.stands(pair, g, src, o.at)
 
-		itsOwn := there && m.holds(p.src.ID, srcKey) && sshOwner(src) == owner
+		// A server that restarted knows of no check, and asks anew.
+		itsOwn := !w.lost && there && m.holds(p.src.ID, srcKey) && sshOwner(src) == owner
+
+		want := "hold"
 
 		switch {
 		case !there || !g.Check:
+			want = "refuse"
 		case stands, itsOwn && (late || !m.expired(src)):
 			want = "accept"
-		default:
-			want = "hold"
 		}
 
 		// A key works at the instant it expires, at which a bubble's clock may
@@ -2032,7 +2162,7 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 
 		return func(*frontDoor) string {
 			switch {
-			case answer != nil:
+			case !w.takes(answer):
 				return fmt.Sprintf("%s: the approval answers %v", o.name, answer)
 			case !asks:
 				return ""
@@ -2041,7 +2171,8 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 			}
 
 			got := checkAnswer(action)
-			if !checkRight(got, want, itsOwn, atOnce) {
+			if !checkRight(got, want, itsOwn, atOnce) &&
+				(!doubt || want != "hold" || got != "accept") {
 				return fmt.Sprintf("%s: %s, not %s", o.name, got, want)
 			}
 
@@ -2049,7 +2180,9 @@ func (fd *frontDoor) checkOp(at string) (*op, policymodel.Node) {
 		}
 	}
 
-	return o, p.src
+	w.op = o
+
+	return w, p.src
 }
 
 // userOp renames or deletes u: "delete" refuses a user who has nodes.
@@ -2259,9 +2392,36 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops, focus = append(ops, fd.collectorOp(n, &collected)), n
 	}
 
+	if w := fd.answerable(); w != nil && rapid.Bool().Draw(fd.t, "a wait ends") {
+		n, _ := fd.w.Topology.Node(w.nodes[0])
+		w.op.machine, w.op.node = n.Machine(), n.ID
+
+		if w.draws != nil {
+			w.draws()
+		}
+
+		ops, focus = append(ops, w.op), n
+
+		fd.run.tally.step(
+			fmt.Sprintf("a wait ends: %s, forgotten %t", w.op.kind(), w.lost),
+		)
+	} else if w != nil {
+		fd.waits = append(fd.waits, w)
+	}
+
+	if len(fd.waits) < fdWaits && uniform(fd.t, 6, "a login waits") == 0 {
+		fd.waits = append(fd.waits, fd.loginWait(at, focus))
+	}
+
 	if uniform(fd.t, 6, "an ssh check waits") == 0 {
-		if o, src := fd.checkOp(at); o != nil {
-			ops, focus = append(ops, o), src
+		w, src := fd.checkOp(at)
+
+		switch {
+		case w == nil:
+		case len(fd.waits) < fdWaits && rapid.Bool().Draw(fd.t, "it stays open"):
+			fd.waits = append(fd.waits, w)
+		default:
+			ops, focus = append(ops, w.op), src
 		}
 	}
 

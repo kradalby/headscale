@@ -315,6 +315,9 @@ type frontDoor struct {
 	raceUsers []policymodel.User
 	// renamed are the operations of a race that renamed a user, by user.
 	renamed map[uint]*op
+	// waits are what clients asked for in a step before and a person has not
+	// answered.
+	waits []*fdWait
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// watch looks at a fork after each operation done to it.
@@ -5857,6 +5860,11 @@ func (fd *frontDoor) restart(at string, turn bool) {
 	)
 	fd.restarted = time.Now()
 	fd.listen()
+
+	// It remembers nothing that waits for a person.
+	for _, w := range fd.waits {
+		w.lost = true
+	}
 
 	for _, nd := range fd.nodes {
 		nd.life.Restarted()

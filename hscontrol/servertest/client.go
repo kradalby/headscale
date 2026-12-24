@@ -700,6 +700,41 @@ func (c *TestClient) tryLogin(
 		)
 	}
 
+	return c.loginEnds(ctx, err)
+}
+
+// openLogin asks for a login in a browser, as hi, and leaves it open: a person
+// has the URL it returns.
+func (c *TestClient) openLogin(
+	ctx context.Context,
+	hi *tailcfg.Hostinfo,
+) (string, error) {
+	direct, err := c.newDirect(c.Persist(), "", hi)
+	if err != nil {
+		return "", err
+	}
+
+	c.direct.Close()
+	c.direct = direct
+
+	return direct.TryLogin(ctx, controlclient.LoginInteractive|c.loginFlags)
+}
+
+// resumeLogin waits for the login that openLogin left at url, once approve has
+// a person answer it.
+func (c *TestClient) resumeLogin(
+	ctx context.Context,
+	url string,
+	approve func(authID string) error,
+) error {
+	c.told, c.reported, c.triedLogin = nil, false, time.Now()
+
+	return c.loginEnds(ctx, c.waitLogin(ctx, url, approve))
+}
+
+// loginEnds takes the end of a login, err or the client's new state, which it
+// then reports.
+func (c *TestClient) loginEnds(ctx context.Context, err error) error {
 	if err != nil {
 		c.mu.Lock()
 		c.registers = append(c.registers, testcapture.RegisterAttempt{Err: err.Error()})
