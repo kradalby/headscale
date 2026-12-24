@@ -2476,7 +2476,7 @@ func BenchmarkPublishRegistrationUnchangedOwner(b *testing.B) {
 			b.ReportAllocs()
 
 			for b.Loop() {
-				_, err := s.publishRegistration(node, candidate)
+				_, err := s.publishRegistration(node, candidate, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -2529,7 +2529,7 @@ func BenchmarkPublishRegistrationChangedOwner(b *testing.B) {
 				candidate.UserID = &newOwner.ID
 				candidate.User = newOwner
 
-				_, err := s.publishRegistration(node, candidate)
+				_, err := s.publishRegistration(node, candidate, nil)
 				if err != nil {
 					b.Fatal(err)
 				}

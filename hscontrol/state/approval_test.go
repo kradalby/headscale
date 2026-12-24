@@ -1143,3 +1143,76 @@ func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
 		})
 	}
 }
+
+// TestLoginApprovesADeviceAtOnce: a login that approves its device gives every
+// profile of it the decision in one step, so no reader sees half a device
+// approved.
+func TestLoginApprovesADeviceAtOnce(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		for _, login := range []approvalLogin{loginPreapprovedKey, loginManual} {
+			t.Run(fmt.Sprintf("%v/known=%t", login, known), func(t *testing.T) {
+				s, alice, bob := loginState(t)
+				s.SetDeviceApprovalForTesting(true)
+
+				// The reader may miss the moment, so it gets several.
+				for range 20 {
+					requireOneDecision(t, s, alice, bob, login, known)
+				}
+			})
+		}
+	}
+}
+
+// requireOneDecision logs alice in on a waiting device of bob's, and of hers if
+// it is known, beside a reader that compares its profiles.
+func requireOneDecision(
+	t *testing.T,
+	s *State,
+	alice, bob *types.User,
+	login approvalLogin,
+	known bool,
+) {
+	t.Helper()
+
+	mk := key.NewMachine().Public()
+	other, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+
+	if known {
+		_, err := s.loginForTest(mk, alice)
+		require.NoError(t, err)
+	}
+
+	requireApproval(t, s, false, other.ID())
+
+	stop, half := make(chan struct{}), make(chan bool, 1)
+
+	go func() {
+		for {
+			approved := map[bool]bool{}
+			for _, n := range s.Snapshot().GetNodesByMachineKey(mk) {
+				approved[n.Approved()] = true
+			}
+
+			if len(approved) > 1 {
+				half <- true
+
+				return
+			}
+
+			select {
+			case <-stop:
+				half <- false
+
+				return
+			default:
+			}
+		}
+	}()
+
+	node := approvalLoginAs(t, s, alice, login, mk, key.NewNode().Public())
+
+	close(stop)
+	require.False(t, <-half, "half a device is approved")
+	requireApproval(t, s, true, node.ID(), other.ID())
+}

@@ -3338,14 +3338,11 @@ func (s *State) applyAuthNodeUpdate(
 	})
 	if err != nil {
 		s.loginEnded(prior.ID, err)
-		s.publishAdmitted(siblings, err)
 
 		return types.NodeView{}, err
 	}
 
-	updatedNodeView, err := s.publishRegistration(prior, candidate)
-	s.publishAdmitted(siblings, err)
-
+	updatedNodeView, err := s.publishRegistration(prior, candidate, siblings)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -3383,13 +3380,17 @@ func mergeFields(cur, was, want reflect.Value, skip ...string) {
 	}
 }
 
-// publishRegistration merges a durable registration into the latest node.
+// publishRegistration merges a durable registration into the latest node, and
+// approves with it the other profiles of the device that the registration
+// approved: a device has one decision.
 // The caller holds the node's row lock: expiry, ownership and row deletion cannot race,
 // but map updates, sessions and user refreshes remain live during the SQL write.
 func (s *State) publishRegistration(
 	prior, candidate *types.Node,
+	approved []types.NodeID,
 ) (types.NodeView, error) {
-	node, ok := s.world.UpdateNode(prior.ID, func(n *types.Node) {
+	updates := s.approvalUpdates(approved, true)
+	updates[prior.ID] = func(n *types.Node) {
 		was := types.Node{NodeKey: n.NodeKey, Hostinfo: n.Hostinfo}
 
 		n.NodeKey = candidate.NodeKey
@@ -3452,7 +3453,11 @@ func (s *State) publishRegistration(
 		}
 
 		s.approveForLogin(was.View(), n)
-	})
+	}
+
+	snap, _ := s.world.updateNodes(updates, nil, nil)
+
+	node, ok := snap.GetNode(prior.ID)
 	if !ok {
 		return types.NodeView{}, fmt.Errorf(
 			"%w: %d",
@@ -3712,8 +3717,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		s.nodeInserted()
 	}
 
-	node := s.world.PutNewNode(nodeToRegister, name)
-	s.publishApproval(siblings, true)
+	node := s.world.PutNewNode(nodeToRegister, name, s.approvalUpdates(siblings, true))
 
 	// The published index now owns the claim. Release it before name repair
 	// takes a row lock, since reauthentication takes those locks in reverse.
@@ -4531,9 +4535,7 @@ func (s *State) reregisterNodeWithPAK(
 		)
 	}
 
-	updatedNodeView, err := s.publishRegistration(prior, candidate)
-	s.publishAdmitted(siblings, err)
-
+	updatedNodeView, err := s.publishRegistration(prior, candidate, siblings)
 	if err != nil {
 		return types.NodeView{}, err
 	}

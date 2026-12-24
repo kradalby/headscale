@@ -1,7 +1,6 @@
 package state
 
 import (
-	"errors"
 	"maps"
 	"slices"
 
@@ -117,6 +116,17 @@ func (s *State) approvedAsNew(snap *Snapshot, machine key.MachinePublic) bool {
 // returns the nodes it was new to. The rows can have it before memory does:
 // the outcome of the write that stored it may have stayed unknown.
 func (s *State) publishApproval(ids []types.NodeID, approved bool) []types.NodeID {
+	updates := s.approvalUpdates(ids, approved)
+	s.world.UpdateNodes(updates)
+
+	return slices.Sorted(maps.Keys(updates))
+}
+
+// approvalUpdates are the edits of ids that give memory a decision it lacks.
+func (s *State) approvalUpdates(
+	ids []types.NodeID,
+	approved bool,
+) map[types.NodeID]UpdateNodeFunc {
 	snap := s.Snapshot()
 	updates := make(map[types.NodeID]UpdateNodeFunc, len(ids))
 
@@ -126,17 +136,5 @@ func (s *State) publishApproval(ids []types.NodeID, approved bool) []types.NodeI
 		}
 	}
 
-	s.world.UpdateNodes(updates)
-
-	return slices.Sorted(maps.Keys(updates))
-}
-
-// publishAdmitted publishes the approval a login gave the other profiles of
-// its device, where err is what the login's write returned. A node deleted
-// between the commit and its publish leaves them approved in the database;
-// any other error rolled the approval back.
-func (s *State) publishAdmitted(siblings []types.NodeID, err error) {
-	if err == nil || errors.Is(err, ErrNodeNotInNodeStore) {
-		s.publishApproval(siblings, true)
-	}
+	return updates
 }
