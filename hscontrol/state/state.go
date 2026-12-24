@@ -2778,12 +2778,14 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 	s.ownersMu.Lock()
 	defer s.ownersMu.Unlock()
 
-	err := s.db.DeletePreAuthKey(id)
-	if err != nil {
-		return err
+	deleteErr := s.db.DeletePreAuthKey(id)
+	// A key that is not there can be one whose deletion was stored without an
+	// answer: memory still has it then.
+	if deleteErr != nil && !errors.Is(deleteErr, hsdb.ErrPreAuthKeyNotFound) {
+		return deleteErr
 	}
 
-	_, err = s.db.GetPreAuthKeyByID(id)
+	_, err := s.db.GetPreAuthKeyByID(id)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -2798,7 +2800,7 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 		}
 	})
 
-	return nil
+	return deleteErr
 }
 
 // CreateOAuthClient creates a new OAuth client-credentials client, returning the

@@ -486,6 +486,40 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	assert.False(t, held.Approved(), "in memory")
 }
 
+// TestUnknownKeyDeletionIsPublishedByARetry: the deletion of an auth key was
+// stored without an answer. The next try says that the key is not there, and
+// memory no longer has it either.
+func TestUnknownKeyDeletionIsPublishedByARetry(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	node, err := l.join(key.NewMachine().Public(), l.key(true))
+	require.NoError(t, err)
+
+	id := node.AuthKeyID().Get()
+
+	p.fault(commitFault{})
+
+	err = s.DeletePreAuthKey(id)
+
+	require.True(t, p.happened())
+	require.True(t, errorIsUnknown(err), "%v", err)
+	require.ErrorIs(t, s.DeletePreAuthKey(id), db.ErrPreAuthKeyNotFound)
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.False(t, held.AuthKeyID().Valid(), "in memory")
+	assert.False(t, held.AuthKey().Valid(), "in memory")
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	assert.Nil(t, row.AuthKeyID, "in the database")
+}
+
 // TestUnknownDecisionReachesAJoin: a decision on a device whose outcome the
 // server missed holds for a user who joins the device next, and for the profiles
 // that are there, also when the one it named is deleted first.
