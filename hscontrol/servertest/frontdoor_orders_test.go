@@ -65,7 +65,7 @@ type op struct {
 
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
-	// early are the operations a read may come before though it was sent after
+	// early are the operations that o may come before though it was sent after
 	// their answer ([op.beforeItsLogin]).
 	early []*op
 	// first is what the server writes in a transaction of its own before it
@@ -160,20 +160,16 @@ func lostAnswer(err error) bool {
 // that o did.
 func (o *op) before(p *op) bool { return o.answered < p.sent }
 
-// beforeItsLogin are those of ops that knew of a login before the read o could:
-// a login stores its node and its use of the key in one transaction, and puts
-// the node in memory after it. In between, who ends that key, or is refused as it
-// is used up, has an answer that is after the login, and a read sent then does not
-// show it. The read must still show one state of an order. Broken connections write
-// nothing, so they may come before that answer too, for the reads after them.
+// beforeItsLogin are those of ops that knew of a login before a read sent with o
+// could: a login stores its node and its use of the key in one transaction, and
+// puts the node in memory after it. In between, who ends that key, or is refused
+// as it is used up, has an answer that is after the login, and a read sent then
+// does not show it. The read must still show one state of an order, and what
+// else came before it then came before that answer too ([unread]).
 //
 // TestReadsLagBehindAStoredLogin turns red once the server closes the gap; this
 // goes with it.
 func (o *op) beforeItsLogin(ops []*op) []*op {
-	if o.read == nil && !o.breaks {
-		return nil
-	}
-
 	return slices.DeleteFunc(slices.Clone(ops), func(p *op) bool {
 		return p.sawKey == nil || !p.sawKey() ||
 			!slices.ContainsFunc(ops, func(login *op) bool { return login.stored(p, o) })
@@ -185,6 +181,21 @@ func (o *op) beforeItsLogin(ops []*op) []*op {
 func (o *op) stored(p, read *op) bool {
 	return o != p && o.tookKey != nil && o.tookKey() && o.key == p.key &&
 		o.sent < p.answered && read.sent < o.answered
+}
+
+// unread reports whether p, answered before an operation of order was sent, comes
+// after that one with no read behind it that p may come after: only a read tells
+// that what p knew of was not in memory yet.
+func unread(order []*op, p *op) bool {
+	for i, o := range order {
+		if p.before(o) && !slices.ContainsFunc(order[i:], func(r *op) bool {
+			return r.read != nil && slices.Contains(r.early, p)
+		}) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // raceKinds are the operations a race draws, by [op.kind].
@@ -256,7 +267,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		})
 	}
 
-	var asked, unread []*op
+	var asked, unheard []*op
 
 	if len(reads) > 0 {
 		fns = append(fns, func() {
@@ -271,7 +282,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 				// What it would have shown nobody knows.
 				if o.lost {
-					unread = append(unread, o)
+					unheard = append(unheard, o)
 
 					continue
 				}
@@ -329,7 +340,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	for _, o := range slices.Concat(all, unread) {
+	for _, o := range slices.Concat(all, unheard) {
 		if o.lost && !o.cutBy(ops) {
 			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
 		}
@@ -562,7 +573,7 @@ func (fd *frontDoor) explain(
 			if slices.ContainsFunc(
 				rest,
 				func(p *op) bool { return p.before(o) && !slices.Contains(o.early, p) || p.leads == o },
-			) {
+			) || unread(order, o) {
 				continue
 			}
 
@@ -3685,11 +3696,34 @@ func TestOrdersExplainReads(t *testing.T) {
 		return &op{name: "a read", sent: sent, answered: answered, read: r}
 	}
 
+	// A login under way from 1 to 9 has the deletion's key, which refused says is
+	// used up. The rename at 5 is in memory, what the login did is not.
+	yes, no := func() bool { return true }, func() bool { return false }
+	late := func(more ...*op) []*op {
+		login := deletion(1, 9)
+		login.name, login.key, login.tookKey, login.sawKey = "a login", "1", yes, no
+
+		refused := &op{
+			name: "refused", key: "1", tookKey: no, sawKey: yes, sent: 2, answered: 3,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				_, there := m.w.Topology.Node(id)
+				m.unsent = map[bool]string{true: "refused with no login before it"}[there]
+
+				return func(*frontDoor) string { return "" }
+			},
+		}
+
+		return append([]*op{login, refused}, more...)
+	}
+
 	for _, tt := range []struct {
 		name string
 		ops  []*op
 		want bool
 	}{
+		{"late", late(read(4, 5, there("web"))), true},
+		{"late, after a write", late(rename(4, 5), read(6, 7, there("db"))), true},
+		{"late, after a write it misses", late(rename(4, 5), read(6, 7, there("web"))), false},
 		{"gone, then there", []*op{deletion(1, 9), read(2, 3, gone), read(4, 5, there("web"))}, false},
 		{"there, then gone", []*op{deletion(1, 9), read(2, 3, there("web")), read(4, 5, gone)}, true},
 		{"gone before it was asked to go", []*op{read(1, 2, gone), deletion(3, 4)}, false},
@@ -3699,10 +3733,14 @@ func TestOrdersExplainReads(t *testing.T) {
 		{"a name nobody gave", []*op{rename(1, 9), read(2, 3, there("n7"))}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			for _, o := range tt.ops {
+				o.early = o.beforeItsLogin(tt.ops)
+			}
+
 			_, order, diffs := fd.explain(
 				tt.ops,
 				nil,
-				func(*frontDoor, []func(*frontDoor) string) string { return "" },
+				func(m *frontDoor, _ []func(*frontDoor) string) string { return m.unsent },
 			)
 			assert.Equal(t, tt.want, order != nil, "%v", diffs)
 		})
@@ -3777,12 +3815,6 @@ func TestLagExcuse(t *testing.T) {
 			got := read.beforeItsLogin([]*op{tt.p, tt.with})
 			assert.Equal(t, tt.want, slices.Contains(got, tt.p))
 			assert.NotContains(t, got, tt.with)
-
-			breaks := &op{sent: 5, answered: 6, breaks: true}
-			assert.Equal(t, got, breaks.beforeItsLogin([]*op{tt.p, tt.with}))
-
-			write := &op{sent: 5, answered: 6}
-			assert.Empty(t, write.beforeItsLogin([]*op{tt.p, tt.with}))
 		})
 	}
 }
