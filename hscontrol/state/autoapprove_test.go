@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -659,9 +660,14 @@ func TestLoginApprovesInItsOwnWrite(t *testing.T) {
 
 // TestLoginDecidesOnRoutesOnce: a login that takes a router over has its routes
 // approved for its user as the login found that user, also when a second user of
-// the name comes before the login is served.
+// the name comes before the login is served and the node reports the same routes
+// in another order.
 func TestLoginDecidesOnRoutesOnce(t *testing.T) {
-	route := netip.MustParsePrefix("10.0.1.0/24")
+	routes := []netip.Prefix{
+		netip.MustParsePrefix("10.0.1.0/24"),
+		netip.MustParsePrefix("10.0.2.0/24"),
+	}
+	reordered := []netip.Prefix{routes[1], routes[0]}
 
 	for _, by := range []string{"key", "browser"} {
 		t.Run(by, func(t *testing.T) {
@@ -678,17 +684,22 @@ func TestLoginDecidesOnRoutesOnce(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.SetNodeTags(node.ID(), []string{"tag:none"})
 			require.NoError(t, err)
-			announce(t, s, node.ID(), route)
+			announce(t, s, node.ID(), routes...)
 			require.Empty(t, approvedRoutes(t, s, node.ID()))
+
+			before, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
 
 			hi := &tailcfg.Hostinfo{
 				Hostname:    "router",
-				RoutableIPs: []netip.Prefix{route},
+				RoutableIPs: routes,
 			}
 			pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
 			require.NoError(t, err)
 
 			var second sync.Once
+
+			reported := make(chan error, 1)
 
 			updates := s.db.DB.Callback().Update()
 			require.NoError(t, updates.After("gorm:update").Register(
@@ -704,6 +715,31 @@ func TestLoginDecidesOnRoutesOnce(t *testing.T) {
 							users,
 							types.User{ID: 1000, Name: alice.Name},
 						)))
+
+						// Its row waits for the login, memory does not.
+						go func() {
+							reported <- s.UpdateNodeFromMapRequest(
+								t.Context(),
+								before.ID(),
+								tailcfg.MapRequest{
+									NodeKey:  before.NodeKey(),
+									DiscoKey: before.DiscoKey(),
+									Hostinfo: &tailcfg.Hostinfo{
+										Hostname:    before.Hostname(),
+										RoutableIPs: reordered,
+									},
+								},
+							)
+						}()
+
+						assert.Eventually(t, func() bool {
+							n, ok := s.GetNodeByID(before.ID())
+
+							return ok && slices.Equal(
+								reordered,
+								n.Hostinfo().RoutableIPs().AsSlice(),
+							)
+						}, 10*time.Second, time.Millisecond)
 					})
 				},
 			))
@@ -743,8 +779,9 @@ func TestLoginDecidesOnRoutesOnce(t *testing.T) {
 			after, ok := s.GetNodeByID(node.ID())
 			require.True(t, ok)
 			require.False(t, after.IsTagged())
-			assert.Equal(t, []netip.Prefix{route}, after.ApprovedRoutes().AsSlice())
-			assert.Equal(t, []netip.Prefix{route}, approvedRoutes(t, s, node.ID()))
+			assert.ElementsMatch(t, routes, after.ApprovedRoutes().AsSlice())
+			require.NoError(t, <-reported)
+			assert.ElementsMatch(t, routes, approvedRoutes(t, s, node.ID()))
 		})
 	}
 }

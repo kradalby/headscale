@@ -3461,9 +3461,9 @@ func (s *State) publishRegistration(
 
 		// The login decided on its routes with its owner. A later moment, with
 		// other users, decides again only on what a report changed since.
-		if slices.Equal(n.AnnouncedRoutes(), candidate.AnnouncedRoutes()) &&
-			slices.Equal(n.ApprovedRoutes, prior.ApprovedRoutes) &&
-			slices.Equal(n.AutoApprovedRoutes, prior.AutoApprovedRoutes) {
+		if samePrefixes(n.AnnouncedRoutes(), candidate.AnnouncedRoutes()) &&
+			samePrefixes(n.ApprovedRoutes, prior.ApprovedRoutes) &&
+			samePrefixes(n.AutoApprovedRoutes, prior.AutoApprovedRoutes) {
 			n.ApprovedRoutes = candidate.ApprovedRoutes
 			n.AutoApprovedRoutes = candidate.AutoApprovedRoutes
 
@@ -5134,6 +5134,11 @@ func registrationPreservesRouteInputs(before, node types.NodeView) bool {
 
 func sortedPrefixes(p []netip.Prefix) []netip.Prefix {
 	return slices.SortedFunc(slices.Values(p), netip.Prefix.Compare)
+}
+
+// samePrefixes reports whether a and b hold the same prefixes, in any order.
+func samePrefixes(a, b []netip.Prefix) bool {
+	return slices.Equal(sortedPrefixes(a), sortedPrefixes(b))
 }
 
 // approveForLogin gives n, which a login makes of before, the announced routes
