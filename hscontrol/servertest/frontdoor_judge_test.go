@@ -490,7 +490,8 @@ func freshNetmap(
 // no history: which router is primary, and which peer carries a subnet
 // route in AllowedIPs, may change. A peer's capability version is what its
 // client last reported to the running server, so a peer that has not come
-// back carries none. Everything else must not.
+// back carries none. Times are as the database keeps them. Everything else must
+// not change.
 func durable(nm *netmap.NetworkMap) string {
 	strip := func(n tailcfg.NodeView) string {
 		if !n.Valid() {
@@ -499,6 +500,8 @@ func durable(nm *netmap.NetworkMap) string {
 
 		c := n.AsStruct()
 		c.Online, c.LastSeen, c.PrimaryRoutes, c.Cap = nil, nil, nil, 0
+		c.Created = c.Created.Truncate(statemodel.StoredTo)
+		c.KeyExpiry = c.KeyExpiry.Truncate(statemodel.StoredTo)
 		c.AllowedIPs = slices.DeleteFunc(
 			slices.Clone(c.AllowedIPs),
 			func(q netip.Prefix) bool {
