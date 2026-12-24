@@ -4168,7 +4168,14 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 	pak, err := s.GetPreAuthKey(regReq.Auth.AuthKey)
 	if err != nil {
-		return types.NodeView{}, err
+		_, restarts := restartingNode(s.Snapshot(), machineKey, regReq.NodeKey)
+		if !restarts {
+			return types.NodeView{}, err
+		}
+
+		// A node that restarts needs no key, so one deleted since, as with
+		// its user, does not stop it. This one is nobody's and logs nothing in.
+		pak = &types.PreAuthKey{Reusable: true, Revoked: &time.Time{}}
 	}
 
 	// Other machines may log in with the same key at once. Of a single-use key

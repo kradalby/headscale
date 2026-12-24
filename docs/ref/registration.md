@@ -98,7 +98,7 @@ administrator creates an auth key upfront and this auth key can then be used to 
 best suited for automation.
 
 An unexpired node can restart with its unchanged node key, regardless of the auth key it presents, including a previously
-used, expired, revoked or different key. This wakes the existing identity without changing ownership, tags or expiry.
+used, expired, revoked, deleted or different key. This wakes the existing identity without changing ownership, tags or expiry.
 Changing those fields requires fresh authorized reauthentication with a new node key. A node's ephemeral lifetime is
 fixed when it is created; reauthentication does not change it. An expired node, including an admin-expired tagged node,
 requires fresh authorization and cannot use the unchanged-key wake path.
