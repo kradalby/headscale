@@ -2270,8 +2270,10 @@ func (l *loginOp) answers(
 func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) string {
 	l.op.node = n.ID
 
+	// Its report came with the answer.
 	if l.told != nil && l.op.then == nil {
 		m.heardOf(n.ID)
+		m.keys[n.ID] = fdKeys{node: m.keys[n.ID].node, disco: l.client.discoKey}
 	}
 
 	var (
