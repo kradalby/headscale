@@ -553,7 +553,7 @@ var v2KeyFields = statemodel.Fields[*apiv2.Key, v1KeyWant]{
 			return join(
 				sameJSON("id", a.ID, w.id),
 				sameJSON("keyType", a.KeyType, "auth"),
-				sameJSON("description", a.Description, ""),
+				sameJSON("description", a.Description, w.k.about),
 				sameJSON("capabilities", a.Capabilities, caps),
 				sameJSON("tags", a.Tags, tags),
 				// "A user-owned key reports its owner, a tagged key its creator."

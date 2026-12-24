@@ -452,10 +452,10 @@ type apiKey struct {
 	first    *time.Time
 	referred bool
 	// kept is how long a revoked record is kept, 0 for ever.
-	kept time.Duration
-	// about is its description, by who owns the credential that made it.
+	kept  time.Duration
 	about string
-	by    *apiv0.UserReference
+	// by owns the credential that made it.
+	by *apiv0.UserReference
 	// asked is when it was read; expired is when an administrator had it
 	// expire, instead of its own time.
 	asked   time.Time
@@ -826,6 +826,7 @@ func (fd *frontDoor) judgeAPIKeys(
 			k:        k,
 			referred: referred[keyID(id)],
 			kept:     fd.srv.cfg.Credentials.RevokedRetention,
+			about:    k.about,
 			asked:    time.Now(),
 		}
 		want.own, _ = fd.w.Topology.User(k.user)

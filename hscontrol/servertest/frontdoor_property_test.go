@@ -243,6 +243,7 @@ type fdKey struct {
 	ephemeral     bool
 	anyExpiry     bool
 	tags          []int
+	about         string
 	expiry        time.Time
 	made, revoked statemodel.Window
 	// firstUse is when a race first used it; [frontDoor.firstUsed] has the rest.
@@ -452,7 +453,9 @@ type frontDoor struct {
 	// expiry asked of the key it made; racing while a race runs, whose
 	// order says what became of the nodes' lives.
 	sent, keyExpiry time.Time
-	racing          bool
+	// keyAbout is the description of the key being made.
+	keyAbout string
+	racing   bool
 	// keyBy is who owns the API key that made it, 0 for nobody.
 	keyBy uint
 	// creds are the case's API keys and OAuth clients, nil before the first.
@@ -2406,6 +2409,7 @@ func (fd *frontDoor) makeKeyV0(at string, body map[string]any) (string, string) 
 
 	fd.keyExpiry = time.Now().Add(10 * 365 * 24 * time.Hour)
 	v0["expiry"] = fd.keyExpiry
+	fd.describes(v0)
 
 	var out struct {
 		ID    string `json:"id"`
@@ -2452,6 +2456,17 @@ func (fd *frontDoor) makeKeyV0(at string, body map[string]any) (string, string) 
 	fd.run.tally.edits["Key: v0"]++
 
 	return out.ID, out.Key
+}
+
+// describes gives the key that body makes a description, or none. 50 characters are
+// the most (v0 `CreateAuthKeyBody.description`).
+func (fd *frontDoor) describes(body map[string]any) {
+	texts := []string{"", "CI runners", "\"a\" \\ <b> 'c';", strings.Repeat("\u00e9", 50)}
+	fd.keyAbout = texts[uniform(fd.t, len(texts), "key description")]
+
+	if fd.keyAbout != "" {
+		body["description"] = fd.keyAbout
+	}
 }
 
 // pasted is key as a person pastes it, whitespace around it included,
@@ -4552,8 +4567,9 @@ func (fd *frontDoor) minted(nd *fdNode) {
 		expiry:    fd.keyExpiry,
 		made:      statemodel.Window{From: fd.sent, To: time.Now()},
 		by:        fd.keyBy,
+		about:     fd.keyAbout,
 	}
-	fd.keyExpiry, fd.keyBy = time.Time{}, 0
+	fd.keyExpiry, fd.keyBy, fd.keyAbout = time.Time{}, 0, ""
 
 	if nd.Tagged {
 		k.tags = slices.Clone(nd.keyTags)
@@ -4674,6 +4690,11 @@ func (fd *frontDoor) tokenKey(
 		}}},
 	}
 
+	fd.describes(body)
+
+	about := fd.keyAbout
+	fd.keyAbout = ""
+
 	var out struct {
 		ID  string `json:"id"`
 		Key string `json:"key"`
@@ -4703,7 +4724,7 @@ func (fd *frontDoor) tokenKey(
 
 	fd.authKeys[out.ID] = &fdKey{
 		token: true, reusable: reusable, ephemeral: ephemeral, secret: out.Key,
-		tags: slices.Clone(tags), anyExpiry: true,
+		tags: slices.Clone(tags), anyExpiry: true, about: about,
 		made: statemodel.Window{From: from, To: time.Now()},
 	}
 

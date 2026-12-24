@@ -2337,17 +2337,19 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 		rapid.IntRange(0, 3).Draw(fd.t, "preapproved key") == 3
 	if preapproved {
 		fd.keyExpiry = time.Now().Add(24 * time.Hour)
+		v0 := map[string]any{
+			"userId":      body["user"],
+			"reusable":    k.reusable,
+			"ephemeral":   k.keyEphemeral,
+			"preapproved": true,
+			"expiry":      fd.keyExpiry,
+		}
+		fd.describes(v0)
 		fd.mustAPI(
 			at,
 			http.MethodPost,
 			"/api/headscale/v0/auth-keys",
-			map[string]any{
-				"userId":      body["user"],
-				"reusable":    k.reusable,
-				"ephemeral":   k.keyEphemeral,
-				"preapproved": true,
-				"expiry":      fd.keyExpiry,
-			},
+			v0,
 			&out.PreAuthKey,
 		)
 	} else {
