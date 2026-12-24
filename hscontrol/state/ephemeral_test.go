@@ -927,8 +927,16 @@ func TestEphemeralGCFreesTheAddressesItsRecheckSaw(t *testing.T) {
 		return stackContains("(*State).DeleteEphemeralNode(", "[sync.Mutex.Lock")
 	}, 5*time.Second, time.Millisecond, "the GC must park on session admission")
 
-	_, err := s.BackfillNodeIPs()
-	require.NoError(t, err)
+	// A backfill does not run with the admission lock that this test holds.
+	backfilledErr := make(chan error, 1)
+
+	go func() {
+		_, err := s.BackfillNodeIPs()
+
+		backfilledErr <- err
+	}()
+
+	require.NoError(t, <-backfilledErr)
 
 	backfilled, ok := s.GetNodeByID(eph.ID())
 	require.True(t, ok)
@@ -948,6 +956,55 @@ func TestEphemeralGCFreesTheAddressesItsRecheckSaw(t *testing.T) {
 	assert.False(t, used, "the teardown must free the address the re-check saw")
 
 	requireNodeGone(t, s, eph.ID())
+}
+
+// TestBackfillBesideTheEndOfAUser: no node gets an address while its user is
+// deleted, which frees only the addresses that it read.
+func TestBackfillBesideTheEndOfAUser(t *testing.T) {
+	s, err := NewState(t.Context(), postgresTestConfig(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	user := s.CreateUserForTest("alice")
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	node, err := s.loginForTest(key.NewMachine().Public(), user)
+	require.NoError(t, err)
+	stripIPv6(t, s, node.ID())
+
+	var once sync.Once
+
+	var changes []string
+
+	backfilled := make(chan error, 1)
+
+	require.NoError(t, s.db.DB.Callback().Delete().Before("gorm:delete").
+		Register("backfill_beside", func(*gorm.DB) {
+			once.Do(func() {
+				ended := make(chan struct{})
+
+				go func() {
+					var err error
+
+					changes, err = s.BackfillNodeIPs()
+
+					close(ended)
+
+					backfilled <- err
+				}()
+
+				// It ends here only if nothing holds it back.
+				select {
+				case <-ended:
+				case <-time.After(500 * time.Millisecond):
+				}
+			})
+		}))
+
+	_, err = s.DeleteUserIf(types.UserID(user.ID), true, false, "")
+	require.NoError(t, err)
+	require.NoError(t, <-backfilled)
+	assert.Empty(t, changes)
 }
 
 // TestDeleteFinishesADeadWinners: a delete that dropped the row and died before

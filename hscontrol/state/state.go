@@ -2135,6 +2135,10 @@ func (s *State) RenameNode(
 
 // BackfillNodeIPs assigns IP addresses to nodes that don't have them.
 func (s *State) BackfillNodeIPs() ([]string, error) {
+	// The end of a user frees the addresses that its nodes have as it reads them.
+	s.ownersMu.RLock()
+	defer s.ownersMu.RUnlock()
+
 	// Hold every row until memory has the new addresses, or a concurrent
 	// persist writes the old ones back from memory in between.
 	defer s.rows.lockAll()()
