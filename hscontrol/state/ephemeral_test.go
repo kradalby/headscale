@@ -950,64 +950,46 @@ func TestEphemeralGCFreesTheAddressesItsRecheckSaw(t *testing.T) {
 	requireNodeGone(t, s, eph.ID())
 }
 
-// TestDeleteRemovesWorldNodeOrphanedByADeadWinner pins the recovery from a
-// delete that dropped the row and died before removing the world node: a
-// later delete must complete the world removal (the node would otherwise
-// orphan in peers' maps until restart) without running the teardown a second
-// time.
-func TestDeleteRemovesWorldNodeOrphanedByADeadWinner(t *testing.T) {
-	dbPath, s, _ := persistTestSetup(t)
-	_ = dbPath
-
+// TestDeleteFinishesADeadWinners: a delete that dropped the row and died before
+// it removed the graph node is finished by a later one, which also frees the
+// addresses.
+func TestDeleteFinishesADeadWinners(t *testing.T) {
+	_, s, _ := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
-
-	eph := registerEphemeralNode(t, s, "orphan-target")
 
 	deleted := make(chan types.NodeID, 4)
 
 	s.OnNodeDeleted(func(id types.NodeID) { deleted <- id })
 
-	// The state a dead winner leaves behind: row dropped, world node alive,
-	// teardown never ran.
-	require.NoError(t, s.db.DeleteNode(eph.AsStruct()))
+	for name, del := range map[string]func(types.NodeView) error{
+		"admin":     s.DeleteNode,
+		"admin-if":  func(n types.NodeView) error { return s.DeleteNodeIf(n.ID(), "") },
+		"collector": func(n types.NodeView) error { _, err := s.DeleteEphemeralNode(n.ID()); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := registerEphemeralNode(t, s, "orphan-target")
+			require.NoError(t, s.db.DeleteNode(node.AsStruct()))
 
-	view, ok := s.GetNodeByID(eph.ID())
-	require.True(t, ok)
+			require.NoError(t, del(node))
 
-	// The admin delete completes the world removal, and reports the row
-	// it found gone.
-	require.ErrorIs(t, s.DeleteNode(view), ErrNodeNotInNodeStore)
+			_, ok := s.GetNodeByID(node.ID())
+			require.False(t, ok)
+			require.Equal(t, node.ID(), <-deleted)
 
-	_, ok = s.GetNodeByID(eph.ID())
-	require.False(
-		t,
-		ok,
-		"a delete arriving for a dead winner's node must remove it from memory",
-	)
-	require.Empty(
-		t,
-		deleted,
-		"no teardown may run: the row was not this delete's to drop",
-	)
+			used, err := s.ipAlloc.IsUsedForTest(node.IPv4().Get())
+			require.NoError(t, err)
+			require.False(t, used)
 
-	// The GC path completes it the same way.
-	eph2 := registerEphemeralNode(t, s, "orphan-target-2")
-	require.NoError(t, s.db.DeleteNode(eph2.AsStruct()))
-
-	gone, err := s.DeleteEphemeralNode(eph2.ID())
-	require.NoError(t, err)
-	require.False(t, gone, "the row was already dropped")
-
-	_, ok = s.GetNodeByID(eph2.ID())
-	require.False(t, ok, "the GC must complete a dead winner's world removal")
-	require.Empty(t, deleted, "still no teardown: the addresses heal at restart")
+			// The winner goes on after all.
+			require.False(t, s.removeNode(node.ID()))
+			require.Empty(t, deleted, "the teardown runs once")
+		})
+	}
 }
 
-// TestDeleteOutcomeNeverReportsDroppedRowWithAnError pins the tri-state's
-// contract: the outcome is meaningful only when the error is nil, and the
-// zero value must be safe — a future caller that reads the outcome first
-// must never be told it owns a teardown for a row it failed to drop.
-func TestDeleteOutcomeNeverReportsDroppedRowWithAnError(t *testing.T) {
+// TestFailedRowDeleteKeepsTheNode: a delete whose row write failed takes nothing
+// out of memory.
+func TestFailedRowDeleteKeepsTheNode(t *testing.T) {
 	dbPath, s, _ := persistTestSetup(t)
 	_ = dbPath
 
@@ -1031,23 +1013,10 @@ func TestDeleteOutcomeNeverReportsDroppedRowWithAnError(t *testing.T) {
 	view, ok := s.GetNodeByID(eph.ID())
 	require.True(t, ok)
 
-	outcome, _, err := s.deleteNodeRow(view)
-	require.Error(t, err)
-	assert.NotEqual(
-		t,
-		deleteDroppedRow,
-		outcome,
-		"a failed row write must not claim the teardown",
-	)
+	require.Error(t, s.DeleteNode(view))
 
-	outcome, _, err = s.deleteEphemeralRow(view)
+	_, err := s.DeleteEphemeralNode(view.ID())
 	require.Error(t, err)
-	assert.NotEqual(
-		t,
-		deleteDroppedRow,
-		outcome,
-		"a failed row write must not claim the teardown",
-	)
 
 	// The failed deletes leave the node alive on both paths, in memory and
 	// in its row: a write that errored must not have dropped the row

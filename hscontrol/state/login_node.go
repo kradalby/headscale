@@ -48,7 +48,7 @@ func (s *State) takeOver(login func() (types.NodeID, error)) error {
 
 		switch {
 		case chosen != 0 && errors.Is(err, ErrNodeNotInNodeStore):
-			s.world.DeleteNode(chosen)
+			s.removeNode(chosen)
 		case errors.Is(err, ErrLoginNodeChanged):
 			attempts++
 		default:

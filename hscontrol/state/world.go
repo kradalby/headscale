@@ -249,6 +249,50 @@ func keepOfflineSince(old, n *types.Node) {
 	}
 }
 
+// update applies fn to node id, if there is one.
+func (e *nodeEdit) update(id types.NodeID, fn UpdateNodeFunc) {
+	cur, ok := e.Get(id)
+	if !ok {
+		return
+	}
+
+	next := cur.Clone()
+	fn(next)
+	// The callback owns a deep copy. Restore immutable route slices
+	// only after it returns, when their values are unchanged.
+	if len(cur.ApprovedRoutes) > 0 &&
+		slices.Equal(cur.ApprovedRoutes, next.ApprovedRoutes) {
+		next.ApprovedRoutes = cur.ApprovedRoutes
+	}
+
+	if len(cur.AutoApprovedRoutes) > 0 &&
+		slices.Equal(cur.AutoApprovedRoutes, next.AutoApprovedRoutes) {
+		next.AutoApprovedRoutes = cur.AutoApprovedRoutes
+	}
+
+	if cur.Hostinfo != nil && next.Hostinfo != nil &&
+		len(cur.Hostinfo.RoutableIPs) > 0 &&
+		slices.Equal(cur.Hostinfo.RoutableIPs, next.Hostinfo.RoutableIPs) {
+		next.Hostinfo.RoutableIPs = cur.Hostinfo.RoutableIPs
+	}
+
+	if next.GivenName != cur.GivenName {
+		next.GivenName = uniqueGivenName(e, id, next.GivenName)
+	}
+
+	e.Set(id, next)
+}
+
+// putNew stores n, a new node that was decided on at an earlier moment. If
+// another node has its name by now, again decides on it anew.
+func (e *nodeEdit) putNew(n types.Node, again func(nodes *nodeEdit, n *types.Node)) {
+	if n.GivenName == "" || e.nameTaken(n.ID, n.GivenName) {
+		again(e, &n)
+	}
+
+	e.Set(n.ID, &n)
+}
+
 // currentUser is the users list's copy of u, or u when the list has it as it is
 // or not at all: a user created by the write's own registration is not listed
 // until the refresh that follows.
@@ -2592,19 +2636,10 @@ func (w *world) PutNewNode(
 ) types.NodeView {
 	snap := w.update(func(nodes *nodeEdit) {
 		for id, fn := range updates {
-			if cur, ok := nodes.Get(id); ok {
-				next := cur.Clone()
-				fn(next)
-				nodes.Set(id, next)
-			}
+			nodes.update(id, fn)
 		}
 
-		stored := n
-		if n.GivenName == "" || nodes.nameTaken(n.ID, n.GivenName) {
-			again(nodes, &stored)
-		}
-
-		nodes.Set(n.ID, &stored)
+		nodes.putNew(n, again)
 	})
 
 	nv, _ := snap.GetNode(n.ID)
@@ -2711,40 +2746,27 @@ func (w *world) updateNodes(
 				pre[id] = cur.View()
 			}
 
-			next := cur.Clone()
-			fn(next)
-			// The callback owns a deep copy. Restore immutable route slices
-			// only after it returns, when their values are unchanged.
-			if len(cur.ApprovedRoutes) > 0 &&
-				slices.Equal(cur.ApprovedRoutes, next.ApprovedRoutes) {
-				next.ApprovedRoutes = cur.ApprovedRoutes
-			}
-
-			if len(cur.AutoApprovedRoutes) > 0 &&
-				slices.Equal(cur.AutoApprovedRoutes, next.AutoApprovedRoutes) {
-				next.AutoApprovedRoutes = cur.AutoApprovedRoutes
-			}
-
-			if cur.Hostinfo != nil && next.Hostinfo != nil &&
-				len(cur.Hostinfo.RoutableIPs) > 0 &&
-				slices.Equal(cur.Hostinfo.RoutableIPs, next.Hostinfo.RoutableIPs) {
-				next.Hostinfo.RoutableIPs = cur.Hostinfo.RoutableIPs
-			}
-
-			if next.GivenName != cur.GivenName {
-				next.GivenName = uniqueGivenName(nodes, id, next.GivenName)
-			}
-
-			nodes.Set(id, next)
+			nodes.update(id, fn)
 		}
 	})
 
 	return snap, applied
 }
 
-// DeleteNode removes the node with id.
-func (w *world) DeleteNode(id types.NodeID) {
-	w.update(func(nodes *nodeEdit) { nodes.Delete(id) })
+// DeleteNode removes the node with id. It returns what it took out, if there was
+// one: of several calls only one does.
+func (w *world) DeleteNode(id types.NodeID) (types.NodeView, bool) {
+	var (
+		node *types.Node
+		ok   bool
+	)
+
+	w.update(func(nodes *nodeEdit) {
+		node, ok = nodes.Get(id)
+		nodes.Delete(id)
+	})
+
+	return node.View(), ok
 }
 
 // SetGivenName renames a node to exactly name, rejecting an invalid label

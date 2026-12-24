@@ -879,6 +879,7 @@ func TestRegistrationErrorsAnswered(t *testing.T) {
 		"ErrAuthRequestKind":                    CodeAuthRequestKind,
 		"ErrRequestedTagsInvalidOrNotPermitted": CodeTagsNotPermitted,
 		"ErrNodeKeyInUse":                       CodeRegistrationRefused,
+		"ErrDeviceUnsure":                       CodeUnhealthy,
 		// types.ValidateHostinfo
 		"ErrHostinfoTooLarge": CodeRegistrationRefused,
 		// the read of the user

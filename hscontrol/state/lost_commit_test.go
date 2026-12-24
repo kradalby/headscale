@@ -420,6 +420,21 @@ func TestWriteLearnsHowItsCommitEnded(t *testing.T) {
 	}
 }
 
+// onceSettled runs write until no doubt of the device refuses it.
+func onceSettled(t *testing.T, write func() error) error {
+	t.Helper()
+
+	var err error
+
+	require.Eventually(t, func() bool {
+		err = write()
+
+		return !errors.Is(err, ErrDeviceUnsure)
+	}, 15*time.Second, 20*time.Millisecond)
+
+	return err
+}
+
 func errorIsUnknown(err error) bool { return errors.Is(err, db.ErrCommitUnknown) }
 
 // TestWritesWithoutCommitStatus: a server without the functions that tell how a
@@ -480,8 +495,13 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	require.True(t, p.happened())
 	require.True(t, errorIsUnknown(err), "%v", err)
 
-	node, err = s.SetNodeApproval(node.ID(), "", false)
-	require.NoError(t, err)
+	id := node.ID()
+
+	require.NoError(t, onceSettled(t, func() error {
+		node, err = s.SetNodeApproval(id, "", false)
+
+		return err
+	}))
 	assert.False(t, node.Approved(), "the answer")
 
 	held, ok := s.GetNodeByID(node.ID())
@@ -571,7 +591,9 @@ func TestUnknownDecisionReachesAJoin(t *testing.T) {
 			require.True(t, errorIsUnknown(err), "%v", err)
 
 			if decision == "withdrawn, node deleted" {
-				require.NoError(t, s.DeleteNodeIf(named.ID(), ""))
+				require.NoError(t, onceSettled(t, func() error {
+					return s.DeleteNodeIf(named.ID(), "")
+				}))
 			}
 
 			joined, err := carol.join(machine, carol.key(false))
@@ -614,7 +636,7 @@ func TestNoJoinOnAnUnreadDecision(t *testing.T) {
 	require.True(t, errorIsUnknown(err), "%v", err)
 
 	_, err = bob.join(node.MachineKey(), theirs)
-	require.True(t, errorIsUnknown(err), "%v", err)
+	require.ErrorIs(t, err, ErrDeviceUnsure)
 }
 
 // TestNoDecisionBesideALateJoin: an administrator is not told that an approval
@@ -646,12 +668,11 @@ func TestNoDecisionBesideALateJoin(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, held.Approved(), "nothing was decided")
 
-	require.Eventually(t, func() bool {
-		_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.NoError(t, onceSettled(t, func() error {
+		_, err := s.SetNodeApproval(node.ID(), "", false)
 
-		return !errors.Is(err, ErrDeviceUnsure)
-	}, 15*time.Second, 50*time.Millisecond)
-	require.NoError(t, err)
+		return err
+	}))
 
 	rows, err := s.db.ListNodes()
 	require.NoError(t, err)
@@ -732,9 +753,9 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			p.reach(true)
 
 			if by == "expiry" {
-				require.NoError(t, write())
+				require.NoError(t, onceSettled(t, write))
 			} else {
-				require.ErrorIs(t, write(), ErrNodeKeyNotCurrent)
+				require.ErrorIs(t, onceSettled(t, write), ErrNodeKeyNotCurrent)
 			}
 
 			row, err := s.db.GetNodeByID(before.ID())
@@ -810,9 +831,7 @@ func TestUnknownJoinIsFound(t *testing.T) {
 					}
 
 					require.Eventually(t, func() bool {
-						_, running := s.learning.Load(machine)
-
-						return !running
+						return !s.stillInDoubt(machine)
 					}, 10*time.Second, 10*time.Millisecond)
 				case "login":
 					_, err = alice.join(machine, authKey)
@@ -937,7 +956,7 @@ func TestHeldRowStallsNoOtherDevice(t *testing.T) {
 
 					return err
 				})
-				require.True(t, errorIsUnknown(err), "%v", err)
+				require.ErrorIs(t, err, ErrDeviceUnsure)
 			}
 
 			release()
@@ -967,8 +986,8 @@ func TestUnknownJoinEndsWithItsUser(t *testing.T) {
 	machine := key.NewMachine().Public()
 	mine, theirs := l.key(true), bob.key(true)
 
-	// So that only this test settles it.
-	s.learning.Store(machine, struct{}{})
+	// So that nothing else settles it.
+	s.beforeLearn = func() { <-s.closing.Done() }
 	p.fault(commitFault{down: true})
 
 	_, err := l.join(machine, mine)
@@ -1001,19 +1020,19 @@ func TestUnknownJoinKeepsItsNodeKey(t *testing.T) {
 	machine := key.NewMachine().Public()
 	authKey := l.key(true)
 
-	s.learning.Store(machine, struct{}{})
+	s.beforeLearn = func() { <-s.closing.Done() }
 	p.fault(commitFault{down: true})
 
 	_, err := l.join(machine, authKey)
 	require.True(t, errorIsUnknown(err), "%v", err)
 	p.reach(true)
 
-	lost, ok := s.lostJoins.Load(machine)
+	doubt, ok := s.doubts.Load(machine)
 	require.True(t, ok)
 
 	_, err = s.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
-			NodeKey: lost.NodeKey,
+			NodeKey: doubt.join.NodeKey,
 			Auth:    &tailcfg.RegisterResponseAuth{AuthKey: authKey},
 		},
 		key.NewMachine().Public(),
@@ -1061,8 +1080,11 @@ func TestUnknownLoginIsTakenOverWhole(t *testing.T) {
 			require.True(t, errorIsUnknown(err), "%v", err)
 			p.reach(true)
 
-			_, err = s.SetNodeKeyExpiryDisabled(before.ID(), true)
-			require.NoError(t, err)
+			require.NoError(t, onceSettled(t, func() error {
+				_, err := s.SetNodeKeyExpiryDisabled(before.ID(), true)
+
+				return err
+			}))
 
 			row, err := s.db.GetNodeByID(before.ID())
 			require.NoError(t, err)
@@ -1078,6 +1100,244 @@ func TestUnknownLoginIsTakenOverWhole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// doubtfulState is a State of two users where only the test ends a doubt, on a
+// server that cannot tell how a transaction ended.
+func doubtfulState(
+	t *testing.T,
+) (*State, *commitProxy, lostCommitLogins, lostCommitLogins) {
+	t.Helper()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	s.beforeLearn = func() { <-s.closing.Done() }
+
+	alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	return s, p, alice, bob
+}
+
+// TestDeviceWriteAsksShortly: the write of a device, whose caller holds locks,
+// does not wait for the outcome as long as other writes do.
+func TestDeviceWriteAsksShortly(t *testing.T) {
+	t.Parallel()
+
+	s, p, _ := lostCommitState(t, nil)
+	alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	authKey := alice.key(true)
+	held := make(chan struct{})
+
+	t.Cleanup(func() { close(held) })
+	p.fault(commitFault{held: held})
+
+	start := time.Now()
+	_, err := alice.join(key.NewMachine().Public(), authKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	assert.Less(t, time.Since(start), 4*time.Second)
+}
+
+// TestDeviceIsSettledInOneStep: the approval that a lost login stored and the
+// rest of it come to memory together, for every profile of the device.
+func TestDeviceIsSettledInOneStep(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, bob := doubtfulState(t)
+	s.SetDeviceApprovalForTesting(true)
+
+	machine := key.NewMachine().Public()
+	mine, err := alice.join(machine, alice.key(true))
+	require.NoError(t, err)
+	theirs, err := bob.join(machine, bob.key(true))
+	require.NoError(t, err)
+
+	preapproved := alice.keyFrom(db.NewPreAuthKey{Preapproved: true})
+
+	p.fault(commitFault{})
+
+	_, err = alice.join(machine, preapproved)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	// Any profile of the device is refused, not that of the login alone.
+	_, err = s.SetNodeKeyExpiryDisabled(theirs.ID(), true)
+	require.ErrorIs(t, err, ErrDeviceUnsure)
+
+	rev := s.Snapshot().Rev()
+	require.NoError(t, s.tryLearn(machine))
+	assert.Equal(t, rev+1, s.Snapshot().Rev())
+
+	for _, n := range []types.NodeView{mine, theirs} {
+		held, ok := s.GetNodeByID(n.ID())
+		require.True(t, ok)
+		assert.True(t, held.Approved())
+		assert.Equal(t, n.ID() == mine.ID(), held.NodeKey() != n.NodeKey())
+	}
+}
+
+// TestDoubtEndsWithItsUser: a lost login keeps no node key from others once its
+// user is deleted.
+func TestDoubtEndsWithItsUser(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+	machine, authKey := key.NewMachine().Public(), alice.key(true)
+	node, err := alice.join(machine, authKey)
+	require.NoError(t, err)
+
+	p.fault(commitFault{})
+
+	_, err = alice.join(machine, authKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	doubt, ok := s.doubts.Load(machine)
+	require.True(t, ok)
+
+	nodeKey, other := doubt.nodes[node.ID()].candidate.NodeKey, key.NewMachine().Public()
+	require.True(t, s.nodeKeyTaken(nodeKey, other))
+
+	_, err = s.DeleteUserIf(types.UserID(alice.user.ID), true, false, "")
+	require.NoError(t, err)
+	assert.False(t, s.nodeKeyTaken(nodeKey, other))
+	require.NoError(t, s.tryLearn(machine))
+	assert.False(t, s.stillInDoubt(machine))
+}
+
+// TestDoubtOfADeviceWithoutAKey: a legacy node without a machine key is settled
+// by its ID.
+func TestDoubtOfADeviceWithoutAKey(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+	node, err := alice.join(key.NewMachine().Public(), alice.key(true))
+	require.NoError(t, err)
+
+	id := node.ID()
+	require.NoError(t, s.db.DB.Model(&types.Node{}).Where("id = ?", id).
+		Update("machine_key", nil).Error)
+	s.world.UpdateNodes(map[types.NodeID]UpdateNodeFunc{
+		id: func(n *types.Node) { n.MachineKey = key.MachinePublic{} },
+	})
+
+	p.fault(commitFault{})
+
+	_, err = s.SetNodeApproval(id, "", false)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	require.NoError(t, s.tryLearn(key.MachinePublic{}))
+
+	held, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+	assert.False(t, held.Approved())
+}
+
+// TestUnknownDeletionIsFinished: a node whose deletion was stored without an
+// answer leaves memory, and its addresses are free.
+func TestUnknownDeletionIsFinished(t *testing.T) {
+	t.Parallel()
+
+	for name, del := range map[string]func(*State, types.NodeView) error{
+		"admin":    (*State).DeleteNode,
+		"admin-if": func(s *State, n types.NodeView) error { return s.DeleteNodeIf(n.ID(), "") },
+		"collector": func(s *State, n types.NodeView) error {
+			_, err := s.DeleteEphemeralNode(n.ID())
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, _ := doubtfulState(t)
+			node, err := alice.join(
+				key.NewMachine().Public(),
+				alice.keyFrom(db.NewPreAuthKey{Ephemeral: true}),
+			)
+			require.NoError(t, err)
+
+			p.fault(commitFault{})
+
+			err = del(s, node)
+			require.True(t, errorIsUnknown(err), "%v", err)
+			require.ErrorIs(t, del(s, node), ErrDeviceUnsure)
+			require.NoError(t, s.tryLearn(node.MachineKey()))
+
+			_, ok := s.GetNodeByID(node.ID())
+			assert.False(t, ok)
+
+			used, err := s.ipAlloc.IsUsedForTest(node.IPv4().Get())
+			require.NoError(t, err)
+			assert.False(t, used)
+		})
+	}
+}
+
+// TestLostRestartWithAnEmptyList: a client that restarts under its node key and
+// sends an empty list, which the row holds as none, has its report in memory.
+func TestLostRestartWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+	authKey := alice.key(true)
+	login := func(hostname string) (types.NodeView, error) {
+		return s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				NodeKey: nodeKey,
+				Auth:    &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+				Hostinfo: &tailcfg.Hostinfo{
+					Hostname: hostname,
+					Services: []tailcfg.Service{},
+				},
+			},
+			machine,
+		)
+	}
+
+	node, err := login("device")
+	require.NoError(t, err)
+
+	p.fault(commitFault{})
+
+	_, err = login("renamed")
+	require.True(t, errorIsUnknown(err), "%v", err)
+	require.NoError(t, s.tryLearn(machine))
+
+	held, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.Equal(t, "renamed", held.Hostname())
+}
+
+// TestLearnSurvivesAPanic: a panic below the background read ends neither the
+// server nor the doubt.
+func TestLearnSurvivesAPanic(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+	machine, authKey := key.NewMachine().Public(), alice.key(true)
+
+	p.fault(commitFault{})
+
+	_, err := alice.join(machine, authKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	panicked := false
+
+	require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").
+		Register("panic_once", func(*gorm.DB) {
+			if !panicked {
+				panicked = true
+
+				panic("once")
+			}
+		}))
+
+	require.ErrorIs(t, s.tryLearn(machine), errLearnPanic)
+	require.True(t, s.stillInDoubt(machine))
+	require.NoError(t, s.tryLearn(machine))
+	assert.Len(t, s.Snapshot().profiles(machine), 1)
 }
 
 // TestEveryStoredFieldOfALoginIsTakenOver fails for a stored node field that a

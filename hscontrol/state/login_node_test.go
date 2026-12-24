@@ -1283,9 +1283,7 @@ func TestLoginOfAGoneRow(t *testing.T) {
 			old, err := s.loginForTest(mk, alice)
 			require.NoError(t, err)
 
-			outcome, _, err := s.deleteNodeRow(old)
-			require.NoError(t, err)
-			require.NotEqual(t, deleteAlreadyGone, outcome)
+			require.NoError(t, s.deleteNodeRow(old))
 
 			_, ok := s.GetNodeByID(old.ID())
 			require.True(t, ok, "precondition: the graph still has it")
@@ -1305,8 +1303,7 @@ func TestLoginOfAGoneRow(t *testing.T) {
 			require.NotEqual(t, old.ID(), got.ID())
 
 			// The delete goes on where it was.
-			s.world.DeleteNode(old.ID())
-			s.finishNodeDeletion(old)
+			s.removeNode(old.ID())
 
 			_, err = s.db.GetNodeByID(old.ID())
 			require.ErrorIs(t, err, gorm.ErrRecordNotFound)

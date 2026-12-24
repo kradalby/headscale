@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -334,17 +335,12 @@ type State struct {
 	// always converges on the in-memory node rather than being clobbered by a
 	// stale caller snapshot or resurrected by an update racing with deletion.
 	rows rowLocks[lockorder.Rows]
-	// unsureRows are the nodes whose row may hold a write that memory lacks;
-	// see [State.lockRow].
-	unsureRows *xsync.Map[types.NodeID, *lostLogin]
-	// lostJoins are the new nodes that may be stored though memory lacks them,
-	// one per device: its next login first settles it.
-	lostJoins *xsync.Map[key.MachinePublic, *types.Node]
-	// learning are the devices that [State.learnLater] asks about, until
-	// closing ends.
-	learning *xsync.Map[key.MachinePublic, struct{}]
-	closing  context.Context //nolint:containedctx // the life of the State
-	closed   context.CancelFunc
+	// doubts are the devices of which the database may hold more than memory.
+	doubts *xsync.Map[key.MachinePublic, *deviceDoubt]
+	// beforeLearn, for tests, holds back [State.learn].
+	beforeLearn func()
+	closing     context.Context //nolint:containedctx // the life of the State
+	closed      context.CancelFunc
 
 	// admission serialises session admission and lifetime deletes per node:
 	// a Connect arriving while its row is being removed must wait or find
@@ -735,9 +731,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		sshCheckAuth:  make(map[sshCheckPair]sshCheckAuthRecord),
 		registerLocks: xsync.NewMap[key.MachinePublic, *registrationLock](),
 		claimLocks:    xsync.NewMap[key.NodePublic, *registrationLock](),
-		unsureRows:    xsync.NewMap[types.NodeID, *lostLogin](),
-		lostJoins:     xsync.NewMap[key.MachinePublic, *types.Node](),
-		learning:      xsync.NewMap[key.MachinePublic, struct{}](),
+		doubts:        xsync.NewMap[key.MachinePublic, *deviceDoubt](),
 
 		beforeAuthWrite: func() {},
 
@@ -1349,8 +1343,8 @@ func (s *State) DeleteNode(node types.NodeView) error {
 }
 
 func (s *State) deleteNode(node types.NodeView) error {
-	outcome, fresh, err := s.deleteNodeRow(node)
-	if err != nil {
+	err := s.deleteNodeRow(node)
+	if err != nil && !errors.Is(err, hsdb.ErrNodeNotFound) {
 		return err
 	}
 
@@ -1361,82 +1355,56 @@ func (s *State) deleteNode(node types.NodeView) error {
 	// ErrNodeNotInNodeStore (persistNodeLocked), and holding it would keep
 	// concurrent deletes out of one group commit. The window between the row
 	// delete and this write is deliberate and short.
-	//
-	// The row write's own winner owns the teardown — a second one could free
-	// a reallocated address — but a winner that died before removing the
-	// world node would orphan it in peers' maps until restart, and the world
-	// delete is idempotent, so every delete completes it.
-	s.world.DeleteNode(node.ID())
-	s.forgetDurable(node.ID())
-
-	// The delete that dropped the row answers for it; this one found the
-	// node gone, as a later delete would.
-	if outcome == deleteAlreadyGone {
+	if !s.removeNode(node.ID()) && err != nil {
 		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
 	}
-
-	s.finishNodeDeletion(fresh)
 
 	return nil
 }
 
-// deleteNodeRow re-reads the node under the row write's lock and drops the
-// row, reporting what it found. The re-read is what makes the teardown free
-// the addresses the delete actually saw: the caller's view can go stale
-// behind the lock (an address backfill landing in between would otherwise be
-// freed from the stale addresses and leak until restart). The lock is scoped
-// with a deferred unlock, so a panic in the driver or a callback cannot leak
-// it for the life of the process. The outcome is meaningful only when the
-// error is nil.
-func (s *State) deleteNodeRow(
-	node types.NodeView,
-) (deleteOutcome, types.NodeView, error) {
+// removeNode takes node id, whose row is gone, out of the graph, and reports
+// whether it was there. Whoever takes it out frees its addresses, once: the one
+// who deleted the row may never have learned that it did, or have died.
+func (s *State) removeNode(id types.NodeID) bool {
+	node, ok := s.world.DeleteNode(id)
+	if ok {
+		s.finishNodeDeletion(node)
+	}
+
+	return ok
+}
+
+// deleteNodeRow drops the row of node. The lock is scoped with a deferred
+// unlock, so a panic in the driver or a callback cannot leak it for the life of
+// the process. A row that is already gone is [hsdb.ErrNodeNotFound].
+func (s *State) deleteNodeRow(node types.NodeView) error {
 	if !node.Valid() {
-		return deleteRefused, types.NodeView{}, ErrNodeNotInNodeStore
+		return ErrNodeNotInNodeStore
 	}
 
 	unlock, err := s.lockRow(node.ID())
 	if err != nil {
-		return deleteRefused, types.NodeView{}, err
+		return err
 	}
 	defer unlock()
 
-	current, ok := s.GetNodeByID(node.ID())
-	if !ok {
-		// The world node is gone while the row may not be (test setups and
-		// duplicate deletes); the row write still goes through the caller's view.
-		current = node
-	}
-
-	err = s.db.DeleteNode(current.AsStruct())
-	if err != nil {
-		// Both spellings mean another delete already dropped the row: its
-		// caller owns the teardown, and this one must not run it again.
-		if errors.Is(err, gorm.ErrRecordNotFound) ||
-			errors.Is(err, hsdb.ErrNodeNotFound) {
-			return deleteAlreadyGone, types.NodeView{}, nil
-		}
-
-		return deleteRefused, types.NodeView{}, err
-	}
-
-	return deleteDroppedRow, current, nil
+	return s.deleteRowLocked(node)
 }
 
-// deleteOutcome says what a delete's row write found. It is meaningful only
-// when the accompanying error is nil.
-type deleteOutcome int
+// deleteRowLocked is [State.deleteNodeRow] for a caller holding the row lock.
+func (s *State) deleteRowLocked(node types.NodeView) error {
+	_, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (struct{}, error) {
+		return struct{}{}, hsdb.DeleteNode(tx, node.AsStruct())
+	})
+	s.deviceWriteEnded(node.MachineKey(), node.ID(), nil, err)
 
-const (
-	// deleteRefused: nothing was written — the lifetime re-check refused,
-	// or the row write failed. The zero value, so a caller that reads the
-	// outcome before the error can never be told it owns a teardown.
-	deleteRefused deleteOutcome = iota
-	// deleteDroppedRow: this caller deleted the row and owns the teardown.
-	deleteDroppedRow
-	// deleteAlreadyGone: another delete had already dropped the row.
-	deleteAlreadyGone
-)
+	return err
+}
+
+// deviceDB is the database for a write of a device. If its COMMIT gets no
+// answer the database is asked only shortly, as the caller holds locks: then the
+// device is in doubt.
+func (s *State) deviceDB() *gorm.DB { return hsdb.AskAtMost(s.db.DB, time.Second) }
 
 // DeleteEphemeralNode removes a node only if it is still ephemeral and idle.
 func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
@@ -1458,34 +1426,13 @@ func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 	// every persist stall behind this delete while it is waited out.
 	defer s.admission.lock(id)()
 
-	outcome, fresh, err := s.deleteEphemeralRow(node)
-	if err != nil {
+	tried, err := s.deleteEphemeralRow(node)
+	if !tried || err != nil && !errors.Is(err, hsdb.ErrNodeNotFound) {
 		return false, err
 	}
 
-	if outcome == deleteRefused {
-		return false, nil
-	}
-
-	// Keep session admission excluded until the node is gone from memory
-	// too. This completes a dead winner's world removal as well: the world
-	// delete is idempotent, and the node would otherwise orphan in peers'
-	// maps until restart.
-	s.world.DeleteNode(id)
-
-	if outcome == deleteAlreadyGone {
-		log.Debug().
-			Caller().
-			Str(zf.Component, "ephemeral-gc").
-			EmbedObject(node).
-			Msg("node already deleted")
-
-		return false, nil
-	}
-
-	s.finishNodeDeletion(fresh)
-
-	return true, nil
+	// Keep session admission excluded until the node is gone from memory too.
+	return s.removeNode(id), nil
 }
 
 // ephemeralDeleteCandidate re-checks the node's lifetime under its row lock and
@@ -1527,45 +1474,30 @@ func ephemeralSkip(id types.NodeID, node types.NodeView, ok bool) bool {
 }
 
 // deleteEphemeralRow re-checks the lifetime under the row lock — the node may
-// have changed since the candidate was picked — and writes the durable
-// delete, returning the view the re-check read for the teardown. The lock is
-// scoped to the row write with a deferred unlock, so a panic in the driver
-// or a callback cannot leak it for the life of the process. The outcome is
-// meaningful only when the error is nil.
-func (s *State) deleteEphemeralRow(
-	candidate types.NodeView,
-) (deleteOutcome, types.NodeView, error) {
+// have changed since the candidate was picked — and drops the row, or reports
+// that it did not try.
+func (s *State) deleteEphemeralRow(candidate types.NodeView) (bool, error) {
 	unlock, err := s.lockRow(candidate.ID())
 	if err != nil {
-		return deleteRefused, types.NodeView{}, err
+		return false, err
 	}
 	defer unlock()
 
 	node, ok := s.GetNodeByID(candidate.ID())
 	if ephemeralSkip(candidate.ID(), node, ok) {
-		return deleteRefused, types.NodeView{}, nil
+		return false, nil
 	}
 
 	// The timer behind this delete is spent: one that runs is newer.
 	if timers := s.ephemeralTimers.Load(); timers != nil && timers.Armed(node.ID()) {
-		return deleteRefused, types.NodeView{}, nil
+		return false, nil
 	}
 
-	err = s.db.DeleteNode(node.AsStruct())
-	if err != nil {
-		// Both spellings mean another delete already dropped the row.
-		if errors.Is(err, gorm.ErrRecordNotFound) ||
-			errors.Is(err, hsdb.ErrNodeNotFound) {
-			return deleteAlreadyGone, types.NodeView{}, nil
-		}
-
-		return deleteRefused, types.NodeView{}, err
-	}
-
-	return deleteDroppedRow, node, nil
+	return true, s.deleteRowLocked(node)
 }
 
 func (s *State) finishNodeDeletion(node types.NodeView) {
+	s.forgetDurable(node.ID())
 	s.ipAlloc.FreeIPs(node.IPs())
 
 	if fn := s.onNodeDeleted.Load(); fn != nil {
@@ -1911,9 +1843,8 @@ func (s *State) LogoutNode(
 
 	// A login that memory lacks may have replaced the key of this logout. None
 	// can from here on: a login holds the registration lock.
-	err := s.settleIfUnsure(node.ID())
-	if err != nil {
-		return types.NodeView{}, err
+	if s.inDoubt(node.ID()) {
+		return types.NodeView{}, ErrDeviceUnsure
 	}
 
 	current, ok := s.GetNodeByID(node.ID())
@@ -3791,8 +3722,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		if err != nil {
 			// No later write of the node brings its approval, and a restart
 			// takes the one that the row has.
-			s.unsureRows.LoadOrStore(node.ID(), nil)
-			s.learnLater(params.MachineKey)
+			s.doubt(params.MachineKey, func(*deviceDoubt) {})
 
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}
@@ -4132,7 +4062,7 @@ func (s *State) writeLogin(
 	user *types.User,
 	write func(tx *gorm.DB) ([]types.NodeID, error),
 ) ([]types.NodeID, error) {
-	return hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+	return hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
 		siblings, err := write(tx)
 		if err != nil || user == nil {
 			return siblings, err
@@ -4769,9 +4699,8 @@ func (s *State) UpdateNodeFromMapRequest(
 	)
 
 	// A login that memory lacks may have replaced the key of this request.
-	err := s.settleIfUnsure(id)
-	if err != nil {
-		return err
+	if s.inDoubt(id) {
+		return ErrDeviceUnsure
 	}
 
 	// Only for the debug line below; a concurrent writer can move it too.
@@ -4917,7 +4846,7 @@ func (s *State) UpdateNodeFromMapRequest(
 			Msg("primary route assignment shifted after MapRequest")
 	}
 
-	err = s.persistReport(updatedNode)
+	err := s.persistReport(updatedNode)
 	if err != nil {
 		return err
 	}
@@ -5651,7 +5580,6 @@ func (s *State) SetPolicyTagsReadHookForTesting(fn func()) {
 }
 
 // DeleteNodeIf holds the row lock from the revision check through graph removal.
-// Only the caller that deletes the row releases its addresses.
 func (s *State) DeleteNodeIf(nodeID types.NodeID, revision string) error {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
@@ -5671,18 +5599,14 @@ func (s *State) DeleteNodeIf(nodeID types.NodeID, revision string) error {
 		return ErrNodeRevisionChanged
 	}
 
-	err = s.db.DeleteNode(current.AsStruct())
-	if errors.Is(err, hsdb.ErrNodeNotFound) {
-		return nodeWriteRefused(nodeID, ErrNodeNotFound)
-	}
-
-	if err != nil {
+	err = s.deleteRowLocked(current)
+	if err != nil && !errors.Is(err, hsdb.ErrNodeNotFound) {
 		return err
 	}
 
-	s.world.DeleteNode(nodeID)
-	s.forgetDurable(nodeID)
-	s.finishNodeDeletion(current)
+	if !s.removeNode(nodeID) && err != nil {
+		return nodeWriteRefused(nodeID, ErrNodeNotFound)
+	}
 
 	return nil
 }
@@ -6264,13 +6188,26 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 	})
 
 	for _, n := range del.Nodes {
-		// This frees its addresses, once. The caller holds ownersMu, as one who
-		// settles a join does.
-		if lost, ok := s.lostJoins.Load(n.MachineKey); ok && lost.ID == n.ID {
-			s.lostJoins.Delete(n.MachineKey)
-		}
+		// This frees its addresses, once, and its node key. The caller holds
+		// ownersMu, as one who settles the device does.
+		s.doubts.Compute(
+			n.MachineKey,
+			func(d *deviceDoubt, ok bool) (*deviceDoubt, xsync.ComputeOp) {
+				if !ok {
+					return nil, xsync.CancelOp
+				}
 
-		s.forgetDurable(n.ID)
+				next := &deviceDoubt{join: d.join, nodes: maps.Clone(d.nodes)}
+				delete(next.nodes, n.ID)
+
+				if d.join != nil && d.join.ID == n.ID {
+					next.join = nil
+				}
+
+				return next, xsync.UpdateOp
+			},
+		)
+
 		s.finishNodeDeletion(n.View())
 	}
 }

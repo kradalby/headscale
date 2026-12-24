@@ -1110,7 +1110,7 @@ func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
 				done := make(chan error, 1)
 
 				go func() {
-					_, _, err := s.deleteNodeRow(last)
+					err := s.deleteNodeRow(last)
 					done <- err
 				}()
 
@@ -1253,8 +1253,11 @@ func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 	profiles := s.Snapshot().profiles(mk)
 	require.Len(t, profiles, 1)
 
-	_, err = s.RenameNode(profiles[0], "renamed")
-	require.NoError(t, err)
+	require.NoError(t, onceSettled(t, func() error {
+		_, err := s.RenameNode(profiles[0], "renamed")
+
+		return err
+	}))
 
 	held, ok := s.GetNodeByID(profiles[0])
 	require.True(t, ok)

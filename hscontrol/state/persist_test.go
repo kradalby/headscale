@@ -7376,38 +7376,6 @@ func TestCredentialCreatesHoldThePolicy(t *testing.T) {
 	require.ErrorIs(t, err, errRefused)
 }
 
-// TestDeleteNodeIfAfterAnotherDelete: a guarded delete that finds the row
-// gone, because an old delete removed it and has not reached the NodeStore
-// yet, frees nothing: that delete frees the addresses, once, and a node
-// registered between the two never shares an address.
-func TestDeleteNodeIfAfterAnotherDelete(t *testing.T) {
-	s, node := deleteRaceSetup(t)
-
-	// The old delete's row delete commits; it has not reached the NodeStore.
-	require.NoError(t, s.db.DeleteNode(node.AsStruct()))
-
-	err := s.DeleteNodeIf(node.ID(), "")
-	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
-
-	_, _, err = s.ipAlloc.Next()
-	require.ErrorIs(
-		t,
-		err,
-		db.ErrCouldNotAllocateIP,
-		"the guarded delete freed nothing",
-	)
-
-	// The old delete goes on.
-	s.world.DeleteNode(node.ID())
-	s.ipAlloc.FreeIPs(node.IPs())
-
-	_, _, err = s.ipAlloc.Next()
-	require.NoError(t, err)
-
-	_, _, err = s.ipAlloc.Next()
-	require.ErrorIs(t, err, db.ErrCouldNotAllocateIP, "freed once")
-}
-
 // TestDeleteNodeIfKeepsNodeWholeOnDBFailure: when the row delete fails, the
 // node is as it would be had nobody tried. A write the node made while the
 // row was being deleted stays, its name does not move, the delete returns
@@ -7568,7 +7536,7 @@ func TestDeleteNodeIfPanicGivesClaimBack(t *testing.T) {
 // TestDeleteNodeIfRacingDeleteNoDataRace runs a guarded delete and an old
 // delete of one node at once, for the race detector: the node ends deleted
 // and its address free. It cannot see a second free, which removes from a
-// set; TestDeleteNodeIfAfterAnotherDelete holds that.
+// set; TestDeleteFinishesADeadWinners holds that.
 func TestDeleteNodeIfRacingDeleteNoDataRace(t *testing.T) {
 	for range 50 {
 		s, node := deleteRaceSetup(t)
@@ -7595,7 +7563,7 @@ func TestDeleteNodeRowOfNoNode(t *testing.T) {
 	_, s, _ := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
 
-	_, _, err := s.deleteNodeRow(types.NodeView{})
+	err := s.deleteNodeRow(types.NodeView{})
 	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
 }
 
