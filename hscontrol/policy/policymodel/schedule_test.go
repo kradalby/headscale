@@ -11,60 +11,62 @@ import (
 	"pgregory.net/rapid"
 )
 
-// minReachCases is the fewest cases a run draws for its reach to be
-// judged.
-const minReachCases = 100
+// reachesOrders holds the schedule to reach each order of want: what run, given a
+// schedule, reports in turn through its note. The draws are fixed ones, so
+// whether it does is no matter of luck.
+func reachesOrders(
+	t *testing.T,
+	run func(s *Schedule, note func(string)),
+	want ...string,
+) {
+	t.Helper()
+
+	order := rapid.Custom(func(rt *rapid.T) string {
+		var got []string
+
+		ClockCase(t, func() {
+			var mu sync.Mutex
+
+			run(NewSchedule(rt), func(what string) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				got = append(got, what)
+			})
+		})
+
+		return strings.Join(got, " ")
+	})
+
+	orders := map[string]int{}
+	for seed := range 500 {
+		orders[order.Example(seed)]++
+	}
+
+	for _, w := range want {
+		if orders[w] == 0 {
+			t.Errorf("never reached %q; reached %v", w, orders)
+		}
+	}
+
+	t.Log(orders)
+}
 
 // A schedule reaches the orders of two ops' points that interleave them,
 // not only the order they start in.
-func TestRapidScheduleReachesInterleavings(t *testing.T) {
-	orders, cases := map[string]bool{}, 0
-
-	rapid.Check(t, func(rt *rapid.T) {
-		cases++
-
-		ClockCase(t, func() {
-			s := NewSchedule(rt)
-
-			var (
-				mu  sync.Mutex
-				got []string
-			)
-
-			op := func(name string) func() {
-				return func() {
-					for _, p := range []string{"1", "2"} {
-						s.Yield(name + p)
-
-						mu.Lock()
-
-						got = append(got, name+p)
-						mu.Unlock()
-					}
+func TestScheduleReachesInterleavings(t *testing.T) {
+	reachesOrders(t, func(s *Schedule, note func(string)) {
+		op := func(name string) func() {
+			return func() {
+				for _, p := range []string{"1", "2"} {
+					s.Yield(name + p)
+					note(name + p)
 				}
 			}
-
-			s.Run("ab", nil, op("a"), op("b"))
-
-			if len(got) != 4 {
-				rt.Fatalf("ops passed %v", got)
-			}
-
-			orders[strings.Join(got, " ")] = true
-		})
-	})
-
-	// A run of a few cases says nothing of reach: the pull request's
-	// soak budget draws two.
-	if cases < minReachCases {
-		return
-	}
-
-	for _, want := range []string{"a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2"} {
-		if !orders[want] {
-			t.Errorf("never reached %q; reached %v", want, orders)
 		}
-	}
+
+		s.Run("ab", nil, op("a"), op("b"))
+	}, "a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2")
 }
 
 // Past the step cap a Run lets goroutines still held at a point go, so
@@ -163,57 +165,24 @@ func TestRapidScheduleFailureWaitsForOps(t *testing.T) {
 // schedule, which synctest alone does not count as waiting: the run goes
 // on, and reaches the waiter's op waiting on the holder as well as ending
 // before it.
-func TestRapidScheduleHoldsPointsUnderLocks(t *testing.T) {
-	orders, cases := map[string]bool{}, 0
+func TestScheduleHoldsPointsUnderLocks(t *testing.T) {
+	reachesOrders(t, func(s *Schedule, note func(string)) {
+		var lock sync.Mutex
 
-	rapid.Check(t, func(rt *rapid.T) {
-		cases++
-
-		ClockCase(t, func() {
-			s := NewSchedule(rt)
-
-			var (
-				lock sync.Mutex
-				mu   sync.Mutex
-				got  []string
-			)
-
-			done := func(name string) {
-				mu.Lock()
-
-				got = append(got, name)
-				mu.Unlock()
+		s.Run("locked", nil, func() {
+			s.Yield("before the lock")
+			lock.Lock()
+			s.Yield("under the lock")
+			lock.Unlock()
+			note("holder")
+		}, func() {
+			if !lock.TryLock() {
+				note("waits")
+				lock.Lock()
 			}
 
-			s.Run("locked", nil, func() {
-				s.Yield("before the lock")
-				lock.Lock()
-				s.Yield("under the lock")
-				lock.Unlock()
-				done("holder")
-			}, func() {
-				if !lock.TryLock() {
-					done("waits")
-					lock.Lock()
-				}
-
-				lock.Unlock()
-				done("waiter")
-			})
-
-			orders[strings.Join(got, " ")] = true
+			lock.Unlock()
+			note("waiter")
 		})
-	})
-
-	// A run of a few cases says nothing of reach: the pull request's
-	// soak budget draws two.
-	if cases < minReachCases {
-		return
-	}
-
-	for _, want := range []string{"waiter holder", "waits holder waiter"} {
-		if !orders[want] {
-			t.Errorf("never reached %q; reached %v", want, orders)
-		}
-	}
+	}, "waiter holder", "waits holder waiter")
 }

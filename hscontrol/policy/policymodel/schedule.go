@@ -107,6 +107,8 @@ type opDone struct {
 // property observes the system between steps of the interleaving. An op's
 // panic, which is how rapid fails, is raised again on the caller's
 // goroutine once every op ended.
+//
+//nolint:gocyclo // one loop, one branch per way it can go on
 func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	// Off, no two ops overlap: rarely, as the shrinker finds 0 whatever its share.
 	on := rapid.IntRange(0, 7).Draw(s.t, label+": scheduled") > 0
