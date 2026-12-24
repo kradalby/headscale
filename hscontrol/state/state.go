@@ -178,6 +178,16 @@ var ErrNodeKeyInUse = errors.New("node key already in use by another machine")
 type sshCheckAuthRecord struct {
 	at  time.Time
 	src types.NodeView
+	// policy is the revision of the policy the check was approved under; the
+	// approval stands only while that policy is in force.
+	policy uint64
+}
+
+// SSHCheck is the check rule of an SSH login, as one policy has it.
+type SSHCheck struct {
+	// Period is how long an approval lets later logins in unasked.
+	Period time.Duration
+	policy uint64
 }
 
 type sshCheckPair struct {
@@ -330,6 +340,8 @@ type State struct {
 	// Ref: https://github.com/tailscale/tailscale/issues/7125
 	sshCheckAuth map[sshCheckPair]sshCheckAuthRecord
 	sshCheckMu   lockorder.RWMutex[lockorder.Leaf]
+	// sshCheckRecorded, for tests, runs as an approved check is recorded.
+	sshCheckRecorded func()
 
 	// rows serialises node-row persistence and deletion so the database
 	// always converges on the in-memory node rather than being clobbered by a
@@ -2214,6 +2226,18 @@ func (s *State) SSHCheckParams(
 	return s.Snapshot().Policy().SSHCheckParams(srcNodeID, dstNodeID, localUser)
 }
 
+// SSHCheck is [State.SSHCheckParams] with the policy that has the rule, both
+// of one snapshot.
+func (s *State) SSHCheck(
+	srcNodeID, dstNodeID types.NodeID,
+	localUser string,
+) (SSHCheck, bool) {
+	snap := s.Snapshot()
+	period, ok := snap.Policy().SSHCheckParams(srcNodeID, dstNodeID, localUser)
+
+	return SSHCheck{Period: period, policy: snap.policyRevision()}, ok
+}
+
 // Filter returns the current network filter rules and matches: the rules
 // every node's filter is reduced from, see [Snapshot.Filter].
 func (s *State) Filter() ([]tailcfg.FilterRule, []matcher.Match) {
@@ -2968,8 +2992,14 @@ func (s *State) DeleteAuthCacheEntryForTest(id types.AuthID) {
 // node in, and if so records it for auto-approval. It is for the owner and the
 // login the source had when the check was asked: with either changed, or the
 // node key expired since, someone else could use what that owner approved. A
-// source that was expired already is let in, but not recorded.
-func (s *State) AcceptSSHCheck(check *types.SSHCheckBinding) bool {
+// source that was expired already is let in, but not recorded. The record
+// holds for the policy rule is of: one approved as the policy changed holds
+// for the policy that asked for it, not for the one that came after.
+func (s *State) AcceptSSHCheck(rule SSHCheck, check *types.SSHCheckBinding) bool {
+	if s.sshCheckRecorded != nil {
+		s.sshCheckRecorded()
+	}
+
 	s.sshCheckMu.Lock()
 	defer s.sshCheckMu.Unlock()
 
@@ -2983,12 +3013,21 @@ func (s *State) AcceptSSHCheck(check *types.SSHCheckBinding) bool {
 	}
 
 	pair := sshCheckPair{Src: check.SrcNodeID, Dst: check.DstNodeID}
-	s.sshCheckAuth[pair] = sshCheckAuthRecord{at: time.Now(), src: check.Src}
+	s.sshCheckAuth[pair] = sshCheckAuthRecord{
+		at: time.Now(), src: check.Src, policy: rule.policy,
+	}
 
 	return true
 }
 
-// SetLastSSHAuthForTest records an SSH check of src for dst as approved now.
+// SetSSHCheckRecordedHookForTesting runs fn as [State.AcceptSSHCheck]
+// starts; nil removes it.
+func (s *State) SetSSHCheckRecordedHookForTesting(fn func()) {
+	s.sshCheckRecorded = fn
+}
+
+// SetLastSSHAuthForTest records an SSH check of src for dst as approved now,
+// under the policy in force.
 func (s *State) SetLastSSHAuthForTest(src, dst types.NodeID) {
 	s.sshCheckMu.Lock()
 	defer s.sshCheckMu.Unlock()
@@ -2999,18 +3038,23 @@ func (s *State) SetLastSSHAuthForTest(src, dst types.NodeID) {
 	}
 
 	s.sshCheckAuth[sshCheckPair{Src: src, Dst: dst}] = sshCheckAuthRecord{
-		at: time.Now(), src: node,
+		at: time.Now(), src: node, policy: s.Snapshot().policyRevision(),
 	}
 }
 
-// GetLastSSHAuth returns when src last authenticated for SSH check
-// to dst.
+// GetLastSSHAuth is [State.LastSSHAuth] under the policy in force.
 func (s *State) GetLastSSHAuth(src, dst types.NodeID) (time.Time, bool) {
+	return s.LastSSHAuth(SSHCheck{policy: s.Snapshot().policyRevision()}, src, dst)
+}
+
+// LastSSHAuth returns when src last authenticated for SSH check to dst,
+// while the policy it was approved under is the one check is of.
+func (s *State) LastSSHAuth(check SSHCheck, src, dst types.NodeID) (time.Time, bool) {
 	s.sshCheckMu.RLock()
 	defer s.sshCheckMu.RUnlock()
 
 	record, ok := s.sshCheckAuth[sshCheckPair{Src: src, Dst: dst}]
-	if !ok {
+	if !ok || record.policy != check.policy {
 		return time.Time{}, false
 	}
 
@@ -3023,7 +3067,8 @@ func (s *State) GetLastSSHAuth(src, dst types.NodeID) (time.Time, bool) {
 }
 
 // ClearSSHCheckAuth clears all recorded SSH check auth times.
-// Called when the policy changes to ensure stale auth times don't grant access.
+// Called when the policy changes: approvals given under the one before no
+// longer stand.
 func (s *State) ClearSSHCheckAuth() {
 	s.sshCheckMu.Lock()
 	defer s.sshCheckMu.Unlock()

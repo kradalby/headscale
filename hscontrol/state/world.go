@@ -3327,6 +3327,10 @@ func (s *Snapshot) ListPeers(id types.NodeID) views.Slice[types.NodeView] {
 // [Snapshot.RoutesForPeer].
 func (s *Snapshot) Policy() policy.PolicyManager { return s.s.Get(s.w.policy).pm }
 
+// policyRevision names the policy of s: it changes when what the policy
+// means does, and only then.
+func (s *Snapshot) policyRevision() uint64 { return graph.ChangedAt(s.s, s.w.policyMeaning) }
+
 // FilterForNode returns the packet filter of node id: the policy's
 // templates written for it in IP form, with membership from the postings.
 // Callers share one slice, across commits that cannot change it. Under the

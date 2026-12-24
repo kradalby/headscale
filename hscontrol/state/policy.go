@@ -539,6 +539,8 @@ func (s *State) commitPolicyLocked(p *PreparedPolicy, check bool) (bool, bool, e
 func (s *State) policyInForce(doc *PolicyDocument, p *PreparedPolicy, changed bool) {
 	s.policyKept(doc, p)
 
+	// Approvals of SSH checks stand only under the policy they were given
+	// under, so those are dead weight now.
 	if changed {
 		s.ClearSSHCheckAuth()
 	}
