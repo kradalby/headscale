@@ -944,8 +944,8 @@ func (p *pbtWorld) leave(n policymodel.Node) {
 		p.produce(id, "logout", func() error {
 			now := time.Now()
 
-			left, err := p.s.LogoutNode(nv, &now)
-			if err == nil && left.Valid() {
+			_, err := p.s.LogoutNode(nv, &now)
+			if _, left := p.s.GetNodeByID(id); err == nil && left {
 				err = fmt.Errorf("an ephemeral node logging out %w", errNotDeleted)
 			}
 

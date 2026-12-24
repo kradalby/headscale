@@ -4500,6 +4500,43 @@ func TestRestartWithAKeyThatIsGone(t *testing.T) {
 	refused(rotated, machineKey)
 }
 
+// TestLogoutAnswersTheApprovalItDeleted: the logout of an ephemeral node answers
+// with the approval the node had as it was deleted, also when an admin changed
+// it since the logout began.
+func TestLogoutAnswersTheApprovalItDeleted(t *testing.T) {
+	app := createTestApp(t)
+	user := app.state.CreateUserForTest("logout-approval")
+	machineKey := key.NewMachine().Public()
+
+	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, true, nil, nil)
+	require.NoError(t, err)
+
+	req := tailcfg.RegisterRequest{
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		NodeKey:  key.NewNode().Public(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "logout-approval"},
+	}
+	read, err := app.state.HandleNodeFromPreAuthKey(req, machineKey)
+	require.NoError(t, err)
+	require.True(t, read.Approved())
+
+	app.state.SetDeviceApprovalForTesting(true)
+
+	_, err = app.state.SetNodeApproval(read.ID(), "", false)
+	require.NoError(t, err)
+
+	resp, err := app.handleLogout(
+		read,
+		tailcfg.RegisterRequest{NodeKey: req.NodeKey, Expiry: time.Unix(123, 0)},
+		machineKey,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, &tailcfg.RegisterResponse{NodeKeyExpired: true}, resp)
+
+	_, ok := app.state.GetNodeByID(read.ID())
+	assert.False(t, ok)
+}
+
 // TestLateFollowupOfAnExpiredNodeStartsOver sends the follow-up as a client does.
 // Told only that its key expired, a client repeats the same follow-up for ever.
 func TestLateFollowupOfAnExpiredNodeStartsOver(t *testing.T) {

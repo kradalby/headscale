@@ -310,11 +310,11 @@ func (h *Headscale) handleLogout(
 	}
 
 	// An ephemeral node is deleted. It was authorised to log out; Tailscale
-	// answers so too.
-	if !updatedNode.Valid() {
+	// answers so too. An admin may have decided on it since node was read.
+	if updatedNode.IsEphemeral() {
 		return &tailcfg.RegisterResponse{
 			NodeKeyExpired:    true,
-			MachineAuthorized: node.Approved(),
+			MachineAuthorized: updatedNode.Approved(),
 		}, nil
 	}
 

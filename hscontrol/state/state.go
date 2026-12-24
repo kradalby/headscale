@@ -1886,7 +1886,8 @@ func (s *State) ListEphemeralNodes() views.Slice[types.NodeView] {
 // LogoutNode applies a client logout only to its still-current registration.
 // The initial checks run unlocked for the early returns; the expiry write
 // re-reads the node under its row lock and re-decides (logoutExpiry), so an
-// admin write landing between the two cannot be stamped over.
+// admin write landing between the two cannot be stamped over. An ephemeral node
+// is deleted, and returned as it was.
 func (s *State) LogoutNode(
 	node types.NodeView,
 	expiry *time.Time,
@@ -1915,7 +1916,7 @@ func (s *State) LogoutNode(
 		defer s.ownersMu.RUnlock()
 		defer s.admission.lock(current.ID())()
 
-		return types.NodeView{}, s.deleteNode(current)
+		return current, s.deleteNode(current)
 	}
 
 	if current.IsExpired() {
