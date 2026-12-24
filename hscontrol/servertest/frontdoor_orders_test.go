@@ -302,7 +302,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	// The quiet after them runs the sweep and the collector on the model.
-	before := fd.fork()
+	before, from := fd.fork(), time.Now()
 
 	before.racers = map[*TestClient]int{}
 
@@ -359,7 +359,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
-		m.collected(before, fd)
+		m.collected(before, fd, from)
 		m.settleClock()
 		m.sessions()
 
@@ -800,10 +800,25 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 }
 
 // collected takes from this model the nodes the collector took from was, which
-// is now after.
-func (fd *frontDoor) collected(was, after *frontDoor) {
+// is now after, in a race that began at from.
+func (fd *frontDoor) collected(was, after *frontDoor, from time.Time) {
 	for id := range was.nodes {
 		if _, held := after.nodes[id]; !held && fd.nodes[id] != nil {
+			fd.forget(id)
+		}
+	}
+
+	// One the operations made, too, if they took as long: an operation that
+	// waits for an answer that broke off does.
+	since := from.Add(fd.inactivity())
+
+	for id, nd := range maps.Clone(fd.nodes) {
+		if was.nodes[id] != nil || !nd.Ephemeral || nd.tc.Polling() ||
+			time.Now().Before(since) {
+			continue
+		}
+
+		if _, there := fd.srv.State().GetNodeByID(id); !there {
 			fd.forget(id)
 		}
 	}
@@ -2487,7 +2502,8 @@ type fdFreed struct {
 // newNode is what the other nodes decide of node id, which login l makes with
 // hostname on machine: its label, and whether it waits for approval. The server
 // decides both on one state before it stores the node, so it may be the state
-// before a deletion that ran while the login did.
+// before a deletion or a rename that ran while the login did: a name was taken
+// when it was chosen.
 func (fd *frontDoor) newNode(
 	id types.NodeID,
 	hostname string,
