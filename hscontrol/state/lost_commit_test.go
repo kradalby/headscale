@@ -831,7 +831,7 @@ func TestUnknownJoinIsFound(t *testing.T) {
 					}
 
 					require.Eventually(t, func() bool {
-						return !s.stillInDoubt(machine)
+						return !s.stillInDoubt(device{machine: machine})
 					}, 10*time.Second, 10*time.Millisecond)
 				case "login":
 					_, err = alice.join(machine, authKey)
@@ -1027,7 +1027,7 @@ func TestUnknownJoinKeepsItsNodeKey(t *testing.T) {
 	require.True(t, errorIsUnknown(err), "%v", err)
 	p.reach(true)
 
-	doubt, ok := s.doubts.Load(machine)
+	doubt, ok := s.doubts.Load(device{machine: machine})
 	require.True(t, ok)
 
 	_, err = s.HandleNodeFromPreAuthKey(
@@ -1167,7 +1167,7 @@ func TestDeviceIsSettledInOneStep(t *testing.T) {
 	require.ErrorIs(t, err, ErrDeviceUnsure)
 
 	rev := s.Snapshot().Rev()
-	require.NoError(t, s.tryLearn(machine))
+	require.NoError(t, s.tryLearn(device{machine: machine}))
 	assert.Equal(t, rev+1, s.Snapshot().Rev())
 
 	for _, n := range []types.NodeView{mine, theirs} {
@@ -1193,17 +1193,17 @@ func TestDoubtEndsWithItsUser(t *testing.T) {
 	_, err = alice.join(machine, authKey)
 	require.True(t, errorIsUnknown(err), "%v", err)
 
-	doubt, ok := s.doubts.Load(machine)
+	doubt, ok := s.doubts.Load(device{machine: machine})
 	require.True(t, ok)
 
-	nodeKey, other := doubt.nodes[node.ID()].candidate.NodeKey, key.NewMachine().Public()
+	nodeKey, other := doubt.nodes[node.ID()], key.NewMachine().Public()
 	require.True(t, s.nodeKeyTaken(nodeKey, other))
 
 	_, err = s.DeleteUserIf(types.UserID(alice.user.ID), true, false, "")
 	require.NoError(t, err)
 	assert.False(t, s.nodeKeyTaken(nodeKey, other))
-	require.NoError(t, s.tryLearn(machine))
-	assert.False(t, s.stillInDoubt(machine))
+	require.NoError(t, s.tryLearn(device{machine: machine}))
+	assert.False(t, s.stillInDoubt(device{machine: machine}))
 }
 
 // TestDoubtOfADeviceWithoutAKey: a legacy node without a machine key is settled
@@ -1226,7 +1226,7 @@ func TestDoubtOfADeviceWithoutAKey(t *testing.T) {
 
 	_, err = s.SetNodeApproval(id, "", false)
 	require.True(t, errorIsUnknown(err), "%v", err)
-	require.NoError(t, s.tryLearn(key.MachinePublic{}))
+	require.NoError(t, s.tryLearn(device{node: id}))
 
 	held, ok := s.GetNodeByID(id)
 	require.True(t, ok)
@@ -1262,7 +1262,7 @@ func TestUnknownDeletionIsFinished(t *testing.T) {
 			err = del(s, node)
 			require.True(t, errorIsUnknown(err), "%v", err)
 			require.ErrorIs(t, del(s, node), ErrDeviceUnsure)
-			require.NoError(t, s.tryLearn(node.MachineKey()))
+			require.NoError(t, s.tryLearn(device{machine: node.MachineKey()}))
 
 			_, ok := s.GetNodeByID(node.ID())
 			assert.False(t, ok)
@@ -1303,7 +1303,7 @@ func TestLostRestartWithAnEmptyList(t *testing.T) {
 
 	_, err = login("renamed")
 	require.True(t, errorIsUnknown(err), "%v", err)
-	require.NoError(t, s.tryLearn(machine))
+	require.NoError(t, s.tryLearn(device{machine: machine}))
 
 	held, ok := s.GetNodeByID(node.ID())
 	require.True(t, ok)
@@ -1334,9 +1334,9 @@ func TestLearnSurvivesAPanic(t *testing.T) {
 			}
 		}))
 
-	require.ErrorIs(t, s.tryLearn(machine), errLearnPanic)
-	require.True(t, s.stillInDoubt(machine))
-	require.NoError(t, s.tryLearn(machine))
+	require.ErrorIs(t, s.tryLearn(device{machine: machine}), errLearnPanic)
+	require.True(t, s.stillInDoubt(device{machine: machine}))
+	require.NoError(t, s.tryLearn(device{machine: machine}))
 	assert.Len(t, s.Snapshot().profiles(machine), 1)
 }
 
@@ -1396,8 +1396,9 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 	}
 	candidate.User.ID = 1
 
-	got := prior.Clone()
-	s.registered(prior, candidate)(got)
+	answered, read := prior.Clone(), prior.Clone()
+	s.registered(prior, candidate)(answered)
+	asStored(candidate)(read)
 
 	for f := range reflect.TypeFor[types.Node]().Fields() {
 		if f.Tag.Get("gorm") == "-" || unchanged[f.Name] != "" {
@@ -1415,7 +1416,8 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 			"%s: have the login of this test change it, or say why none does",
 			f.Name,
 		)
-		assert.Equal(t, field(candidate), field(got), f.Name)
+		assert.Equal(t, field(candidate), field(answered), f.Name)
+		assert.Equal(t, field(candidate), field(read), f.Name)
 	}
 }
 

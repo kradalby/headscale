@@ -432,7 +432,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		if err != nil {
-			return nil, huma.Error500InternalServerError("deleting node", err)
+			return nil, mapError("deleting node", err)
 		}
 
 		return &deleteNodeOutput{}, nil
@@ -578,6 +578,10 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		node, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
+		if errors.Is(err, state.ErrDeviceUnsure) {
+			return nil, mapError("setting tags", err)
+		}
+
 		if err != nil {
 			return nil, huma.Error400BadRequest("setting tags", err)
 		}

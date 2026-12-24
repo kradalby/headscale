@@ -231,10 +231,16 @@ func mapError(msg string, err error) error {
 		errors.Is(err, state.ErrAuthCacheClosed):
 		return huma.Error503ServiceUnavailable(msg, err)
 
-	case errors.Is(err, state.ErrPolicyCheckBusy),
-		errors.Is(err, state.ErrDeviceUnsure):
+	case errors.Is(err, state.ErrPolicyCheckBusy):
 		return huma.ErrorWithHeaders(
 			huma.Error503ServiceUnavailable(msg, err),
+			http.Header{"Retry-After": {"10"}},
+		)
+
+	// Its cause can name the database, which is not for the answer.
+	case errors.Is(err, state.ErrDeviceUnsure):
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(msg, state.ErrDeviceUnsure),
 			http.Header{"Retry-After": {"10"}},
 		)
 

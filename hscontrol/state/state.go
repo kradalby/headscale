@@ -336,9 +336,14 @@ type State struct {
 	// stale caller snapshot or resurrected by an update racing with deletion.
 	rows rowLocks[lockorder.Rows]
 	// doubts are the devices of which the database may hold more than memory.
-	doubts *xsync.Map[key.MachinePublic, *deviceDoubt]
+	doubts *xsync.Map[device, *deviceDoubt]
+	// learners are the running [State.learn].
+	learners sync.WaitGroup
 	// beforeLearn, for tests, holds back [State.learn].
 	beforeLearn func()
+	// betweenKeyReads, for tests, runs between the reads of
+	// [State.nodeKeyTaken].
+	betweenKeyReads func()
 	closing     context.Context //nolint:containedctx // the life of the State
 	closed      context.CancelFunc
 
@@ -734,7 +739,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		sshCheckAuth:  make(map[sshCheckPair]sshCheckAuthRecord),
 		registerLocks: xsync.NewMap[key.MachinePublic, *registrationLock](),
 		claimLocks:    xsync.NewMap[key.NodePublic, *registrationLock](),
-		doubts:        xsync.NewMap[key.MachinePublic, *deviceDoubt](),
+		doubts:        xsync.NewMap[device, *deviceDoubt](),
 
 		beforeAuthWrite: func() {},
 
@@ -794,6 +799,7 @@ func (s *State) Close() error {
 	// would never expire and its WaitForAuth caller would hang.
 	s.authCache.Purge()
 	s.authCache.Close()
+	s.learners.Wait()
 
 	err := s.db.Close()
 	if err != nil {
@@ -1425,7 +1431,7 @@ func (s *State) deleteRowLocked(node types.NodeView) error {
 	_, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (struct{}, error) {
 		return struct{}{}, hsdb.DeleteNode(tx, node.AsStruct())
 	})
-	s.deviceWriteEnded(node.MachineKey(), node.ID(), nil, err)
+	s.deviceWriteEnded(node.MachineKey(), node.ID(), key.NodePublic{}, err)
 
 	return err
 }
@@ -3327,7 +3333,7 @@ func (s *State) applyAuthNodeUpdate(
 		s.deviceWriteEnded(
 			prior.MachineKey,
 			prior.ID,
-			&lostLogin{prior: prior, candidate: candidate},
+			candidate.NodeKey,
 			err,
 		)
 
@@ -3754,7 +3760,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		if err != nil {
 			// No later write of the node brings its approval, and a restart
 			// takes the one that the row has.
-			s.doubt(params.MachineKey, func(*deviceDoubt) {})
+			s.doubt(device{machine: params.MachineKey}, func(*deviceDoubt) {})
 
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}
@@ -3965,6 +3971,11 @@ func (s *State) registerAuthRequest(
 	// Lookup existing nodes
 	machineKey := regData.MachineKey
 
+	err := s.askFirst(device{machine: machineKey})
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
 	// Serialise registration for this machine so concurrent auth callbacks
 	// resolve to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
@@ -3977,7 +3988,7 @@ func (s *State) registerAuthRequest(
 	unlockOwners := sync.OnceFunc(s.ownersMu.RUnlock)
 	defer unlockOwners()
 
-	err := s.settleDevice(machineKey)
+	err = s.settleDevice(device{machine: machineKey})
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -4192,6 +4203,11 @@ func (s *State) HandleNodeFromPreAuthKey(
 	regReq tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
 ) (types.NodeView, error) {
+	err := s.askFirst(device{machine: machineKey})
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
 	// Serialise registration for this machine so concurrent restarts resolve
 	// to a single node rather than racing the find-then-create section.
 	defer s.lockRegistration(machineKey)()
@@ -4204,7 +4220,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 	unlockOwners := sync.OnceFunc(s.ownersMu.RUnlock)
 	defer unlockOwners()
 
-	err := s.settleDevice(machineKey)
+	err = s.settleDevice(device{machine: machineKey})
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -4575,7 +4591,7 @@ func (s *State) reregisterNodeWithPAK(
 		s.deviceWriteEnded(
 			prior.MachineKey,
 			prior.ID,
-			&lostLogin{prior: prior, candidate: candidate},
+			candidate.NodeKey,
 			err,
 		)
 
@@ -4730,11 +4746,6 @@ func (s *State) UpdateNodeFromMapRequest(
 		updateErr   error
 	)
 
-	// A login that memory lacks may have replaced the key of this request.
-	if s.inDoubt(id) {
-		return ErrDeviceUnsure
-	}
-
 	// Only for the debug line below; a concurrent writer can move it too.
 	prevPrimaries := s.Snapshot().PrimariesRev()
 
@@ -4747,6 +4758,12 @@ func (s *State) UpdateNodeFromMapRequest(
 		stored, ok := nodes.Get(id)
 		if !ok {
 			updateErr = fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
+			return
+		}
+		// A login that memory lacks may have replaced the key of this request.
+		// Asked here, so that no doubt ends without what a report changed.
+		if s.stillInDoubt(deviceOf(stored.MachineKey, id)) {
+			updateErr = ErrDeviceUnsure
 			return
 		}
 		// Noise authentication precedes this write; reauthentication may have replaced its key.
@@ -4905,6 +4922,12 @@ func (s *State) persistReport(node types.NodeView) error {
 	err := s.persistNode(node)
 	if err != nil {
 		return fmt.Errorf("saving to database: %w", err)
+	}
+
+	// The end of a doubt took the row for the node, and the report out of it.
+	now, ok := s.GetNodeByID(node.ID())
+	if ok && now.ReportGen() < node.ReportGen() {
+		return ErrDeviceUnsure
 	}
 
 	return nil
@@ -5193,11 +5216,21 @@ func (s *State) SetLastControlAddress(id types.NodeID, addr netip.Addr) error {
 		return nil
 	}
 
+	var unsure bool
+
 	node, ok = s.world.UpdateNode(id, func(n *types.Node) {
-		n.LastControlAddress = &addr
+		// As in [State.UpdateNodeFromMapRequest].
+		unsure = s.stillInDoubt(deviceOf(n.MachineKey, id))
+		if !unsure {
+			n.LastControlAddress = &addr
+		}
 	})
 	if !ok {
 		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
+	}
+
+	if unsure {
+		return ErrDeviceUnsure
 	}
 
 	err := s.persistNode(node)
@@ -6225,7 +6258,7 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 		// This frees its addresses, once, and its node key. The caller holds
 		// ownersMu, as one who settles the device does.
 		s.doubts.Compute(
-			n.MachineKey,
+			deviceOf(n.MachineKey, n.ID),
 			func(d *deviceDoubt, ok bool) (*deviceDoubt, xsync.ComputeOp) {
 				if !ok {
 					return nil, xsync.CancelOp

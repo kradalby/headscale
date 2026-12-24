@@ -1,9 +1,7 @@
 package state
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,7 +12,9 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/puzpuzpuz/xsync/v4"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -29,6 +29,21 @@ var ErrDeviceUnsure = errors.New(
 		"nothing was changed, try again",
 )
 
+// device names what one doubt is about: a machine or, as legacy nodes without a
+// machine key have nothing in common, one of those.
+type device struct {
+	machine key.MachinePublic
+	node    types.NodeID
+}
+
+func deviceOf(machine key.MachinePublic, id types.NodeID) device {
+	if machine.IsZero() {
+		return device{node: id}
+	}
+
+	return device{machine: machine}
+}
+
 // deviceDoubt is what the database may hold of a device though memory lacks it:
 // the outcome of a write stayed unknown ([hsdb.ErrCommitUnknown]). Until
 // [State.settleDevice] ends it, no row of the device is written: a write of a
@@ -37,14 +52,9 @@ var ErrDeviceUnsure = errors.New(
 type deviceDoubt struct {
 	// join is a new node.
 	join *types.Node
-	// nodes are the nodes that the write was of, with the login it was, or nil
-	// for a deletion or a decision on the device.
-	nodes map[types.NodeID]*lostLogin
-}
-
-// lostLogin is a login that replaced prior by candidate.
-type lostLogin struct {
-	prior, candidate *types.Node
+	// nodes are the nodes that the write was of, with the node key that it was
+	// to give, or the zero key for a deletion or a decision on the device.
+	nodes map[types.NodeID]key.NodePublic
 }
 
 // deviceWriteEnded starts a doubt of machine when err, the end of a write of its
@@ -53,13 +63,13 @@ type lostLogin struct {
 func (s *State) deviceWriteEnded(
 	machine key.MachinePublic,
 	id types.NodeID,
-	login *lostLogin,
+	nodeKey key.NodePublic,
 	err error,
 ) {
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
-		s.doubt(machine, func(d *deviceDoubt) {
-			if d.nodes[id] == nil {
-				d.nodes[id] = login
+		s.doubt(deviceOf(machine, id), func(d *deviceDoubt) {
+			if d.nodes[id].IsZero() {
+				d.nodes[id] = nodeKey
 			}
 		})
 	}
@@ -68,23 +78,26 @@ func (s *State) deviceWriteEnded(
 // joinEnded is [State.deviceWriteEnded] for the insert of node.
 func (s *State) joinEnded(node *types.Node, err error) {
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
-		s.doubt(node.MachineKey, func(d *deviceDoubt) { d.join = node })
+		s.doubt(
+			device{machine: node.MachineKey},
+			func(d *deviceDoubt) { d.join = node },
+		)
 	}
 }
 
-// doubt adds to the doubt of machine, and has the database asked as soon as it
+// doubt adds to the doubt of dev, and has the database asked as soon as it
 // answers, so that a device whose client does not come back is known too.
-func (s *State) doubt(machine key.MachinePublic, add func(d *deviceDoubt)) {
+func (s *State) doubt(dev device, add func(d *deviceDoubt)) {
 	// A lost login may have created its user (OIDC), which the policy must see.
 	s.policyUsersStale.Store(true)
 
 	var known bool
 
 	s.doubts.Compute(
-		machine,
+		dev,
 		func(d *deviceDoubt, ok bool) (*deviceDoubt, xsync.ComputeOp) {
 			known = ok
-			next := &deviceDoubt{nodes: map[types.NodeID]*lostLogin{}}
+			next := &deviceDoubt{nodes: map[types.NodeID]key.NodePublic{}}
 
 			if ok {
 				next.join = d.join
@@ -98,20 +111,31 @@ func (s *State) doubt(machine key.MachinePublic, add func(d *deviceDoubt)) {
 	)
 
 	if !known {
-		go s.learn(machine)
+		log.Warn().EmbedObject(dev).
+			Msg("the database did not say whether it stored a write of the device: its writes are refused until it is asked again")
+		s.learners.Go(func() { s.learn(dev) })
 	}
+}
+
+func (dev device) MarshalZerologObject(e *zerolog.Event) {
+	if dev.machine.IsZero() {
+		e.Uint64(zf.NodeID, dev.node.Uint64())
+	} else {
+		e.Str(zf.MachineKey, dev.machine.ShortString())
+	}
+}
+
+func (s *State) stillInDoubt(dev device) bool {
+	_, unsure := s.doubts.Load(dev)
+
+	return unsure
 }
 
 // inDoubt reports whether the database may hold more of node id than memory.
 func (s *State) inDoubt(id types.NodeID) bool {
 	node, ok := s.GetNodeByID(id)
-	if !ok {
-		return false
-	}
 
-	_, unsure := s.doubts.Load(node.MachineKey())
-
-	return unsure
+	return ok && s.stillInDoubt(deviceOf(node.MachineKey(), id))
 }
 
 // lockRow takes the lock of node id's row, unless its device is in doubt.
@@ -127,12 +151,16 @@ func (s *State) lockRow(id types.NodeID) (func(), error) {
 	return unlock, nil
 }
 
-// maxLearnInterval bounds how long after the database is back [State.learn]
-// asks it.
-const maxLearnInterval = 10 * time.Second
+const (
+	// maxLearnInterval bounds how long after the database is back
+	// [State.learn] asks it.
+	maxLearnInterval = 10 * time.Second
+	// learnLogInterval is how often it says that the database does not answer.
+	learnLogInterval = 5 * time.Minute
+)
 
-// learn ends the doubt of machine, however long the database is away.
-func (s *State) learn(machine key.MachinePublic) {
+// learn ends the doubt of dev, however long the database is away.
+func (s *State) learn(dev device) {
 	if s.beforeLearn != nil {
 		s.beforeLearn()
 	}
@@ -140,39 +168,76 @@ func (s *State) learn(machine key.MachinePublic) {
 	wait := backoff.NewExponentialBackOff()
 	wait.MaxInterval = maxLearnInterval
 
-	// Fails only when the State closes.
-	_, _ = backoff.Retry(
+	var logged time.Time
+
+	_, err := backoff.Retry(
 		s.closing,
-		func() (struct{}, error) { return struct{}{}, s.tryLearn(machine) },
+		func() (struct{}, error) { return struct{}{}, s.tryLearn(dev) },
 		backoff.WithBackOff(wait),
 		backoff.WithMaxElapsedTime(0),
+		backoff.WithNotify(func(err error, _ time.Duration) {
+			if time.Since(logged) >= learnLogInterval {
+				logged = time.Now()
+
+				log.Warn().EmbedObject(dev).Err(err).
+					Msg("reading what the database holds of the device: trying again")
+			}
+		}),
 	)
+	// Fails only when the State closes.
+	if err == nil {
+		s.storeDevice(dev)
+	}
+}
+
+// storeDevice writes the rows of dev that lack what memory has: a name, as
+// another node took the stored one, or a report that was refused. It is an
+// ordinary write, without the locks of [State.tryLearn]. If it fails, the next
+// report of the node writes the row.
+func (s *State) storeDevice(dev device) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Error().
+				EmbedObject(dev).
+				Any("panic", p).
+				Msg("storing the nodes of the device")
+		}
+	}()
+
+	ids := s.Snapshot().profiles(dev.machine)
+	if dev.machine.IsZero() {
+		ids = []types.NodeID{dev.node}
+	}
+
+	for _, id := range ids {
+		node, ok := s.GetNodeByID(id)
+		if !ok {
+			continue
+		}
+
+		err := s.persistReport(node)
+		if err != nil && !errors.Is(err, ErrNodeNotInNodeStore) {
+			log.Error().Err(err).EmbedObject(node).Msg("storing the node")
+		}
+	}
 }
 
 var errLearnPanic = errors.New("reading what the database holds of a device panicked")
 
-func (s *State) tryLearn(machine key.MachinePublic) (err error) {
+func (s *State) tryLearn(dev device) (err error) {
 	// No request handler is above this to do it.
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("%w: %v", errLearnPanic, p)
-			log.Error().Err(err).Msg("trying again")
 		}
 	}()
 
-	doubt, ok := s.doubts.Load(machine)
-	if !ok {
-		return nil
-	}
-
-	// First without the locks below: writes of the policy and of users queue
-	// behind those, and every login behind them.
-	_, err = s.readDevice(machine, doubt)
+	err = s.askFirst(dev)
 	if err != nil {
 		return err
 	}
 
-	defer s.lockRegistration(machine)()
+	defer s.lockRegistration(dev.machine)()
 
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
@@ -180,71 +245,101 @@ func (s *State) tryLearn(machine key.MachinePublic) (err error) {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
 
-	return s.settleDevice(machine)
+	return s.settleDevice(dev)
 }
 
-// settleDevice ends the doubt of machine, if there is one: it gives memory what
-// the database holds of the device, in one step. The caller holds the
-// registration lock of machine and ownersMu, and no lock of a row or a node key.
-func (s *State) settleDevice(machine key.MachinePublic) error {
-	doubt, ok := s.doubts.Load(machine)
+// askFirst is the read of [State.settleDevice] without its locks, for a caller
+// about to take them: writes of the policy and of users queue behind those, and
+// every login behind them, so a database that does not answer is found here.
+func (s *State) askFirst(dev device) error {
+	doubt, ok := s.doubts.Load(dev)
 	if !ok {
 		return nil
 	}
 
-	rows, err := s.readDevice(machine, doubt)
+	_, err := s.readDevice(dev, doubt)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
 	}
 
-	// Nothing writes the rows from here on. A login or a decision needs the
-	// registration lock, and any other write is refused.
+	return nil
+}
+
+// settleDevice ends the doubt of dev, if there is one: it gives memory what the
+// database holds of the device, in one step. The caller holds the registration
+// lock of the machine and ownersMu, and no lock of a row or a node key.
+func (s *State) settleDevice(dev device) error {
+	doubt, ok := s.doubts.Load(dev)
+	if !ok {
+		return nil
+	}
+
+	rows, err := s.readDevice(dev, doubt)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
+	}
+
 	var (
 		joined  *types.Node
-		logins  []*types.Node
 		updates = make(map[types.NodeID]UpdateNodeFunc, len(rows))
 		gone    = slices.Concat(
 			slices.Collect(maps.Keys(doubt.nodes)),
-			s.Snapshot().profiles(machine),
+			s.Snapshot().profiles(dev.machine),
 		)
 	)
 
 	for _, row := range rows {
 		gone = slices.DeleteFunc(gone, func(id types.NodeID) bool { return id == row.ID })
 
-		if doubt.join != nil && row.ID == doubt.join.ID {
+		_, written := doubt.nodes[row.ID]
+
+		switch {
+		case doubt.join != nil && row.ID == doubt.join.ID:
 			joined = row
-
-			continue
-		}
-
-		updates[row.ID] = func(n *types.Node) { n.Approved = row.Approved }
-
-		if login := doubt.nodes[row.ID]; login.storedIn(row) {
-			stored := login.asStored(row)
-			logins = append(logins, stored)
-			updates[row.ID] = s.settled(login.prior, stored)
+		case written:
+			// Its row was locked until the doubt was there, so no other write of
+			// it is under way.
+			updates[row.ID] = asStored(row)
+		default:
+			// A decision needs the registration lock.
+			updates[row.ID] = func(n *types.Node) { n.Approved = row.Approved }
 		}
 	}
 
 	deleted := s.world.settle(joined, updates, gone, s.decideAgain)
 
+	for _, row := range rows {
+		// Another node had its name.
+		if n, ok := s.GetNodeByID(row.ID); ok && n.GivenName() != row.GivenName {
+			s.rowBehind(row.ID)
+		}
+	}
+
 	if doubt.join != nil && joined == nil {
 		s.ipAlloc.FreeIPs(doubt.join.IPs())
 	}
 
+	// Before the collector may write the rows: its timer can be spent.
+	if timers := s.ephemeralTimers.Load(); timers != nil {
+		for _, row := range rows {
+			if row.IsEphemeral() {
+				timers.Arm(row.ID)
+			}
+		}
+	}
+
 	// Only now: a check of a node key reads the doubts, then the graph.
-	s.doubts.Compute(
-		machine,
+	_, unsure := s.doubts.Compute(
+		dev,
 		func(now *deviceDoubt, _ bool) (*deviceDoubt, xsync.ComputeOp) {
 			if now == doubt {
 				return nil, xsync.DeleteOp
 			}
 
 			// A deletion that was under way before the doubt ended unknown.
-			next := &deviceDoubt{nodes: map[types.NodeID]*lostLogin{}}
+			next := &deviceDoubt{nodes: map[types.NodeID]key.NodePublic{}}
 			for id := range now.nodes {
-				next.nodes[id] = nil
+				next.nodes[id] = key.NodePublic{}
 			}
 
 			return next, xsync.UpdateOp
@@ -255,51 +350,37 @@ func (s *State) settleDevice(machine key.MachinePublic) error {
 		s.finishNodeDeletion(node)
 	}
 
-	if joined != nil {
-		logins = append(logins, joined)
-	}
-
-	for _, stored := range logins {
-		s.finishSettled(stored)
-	}
-
-	if s.stillInDoubt(machine) {
+	if unsure {
 		return ErrDeviceUnsure
 	}
+
+	log.Info().EmbedObject(dev).
+		Msg("read what the database holds of the device: its writes go on")
 
 	return nil
 }
 
-func (s *State) stillInDoubt(machine key.MachinePublic) bool {
-	_, unsure := s.doubts.Load(machine)
-
-	return unsure
-}
-
-// finishSettled ends the login that its row holds as stored.
-func (s *State) finishSettled(stored *types.Node) {
-	defer s.rows.lock(stored.ID)()
-
-	node, ok := s.GetNodeByID(stored.ID)
-	if !ok {
-		return
-	}
-
-	// Fails only for a node that was deleted since.
-	_, _ = s.storeSettled(node, stored)
-}
-
-// settled is [State.registered] for a login that its row holds as stored.
-func (s *State) settled(prior, stored *types.Node) UpdateNodeFunc {
-	adopt := s.registered(prior, stored)
-
+// asStored makes a node what row has, as a restart would, but for what is only
+// in memory. A report that the row lacks was refused, so its client sends it
+// again.
+func asStored(row *types.Node) UpdateNodeFunc {
 	return func(n *types.Node) {
-		adopt(n)
+		was := *n
+		*n = *row
 
-		// Not merged: the key or the user of either login can be deleted since,
-		// which the row knows.
-		n.AuthKeyID, n.AuthKey = stored.AuthKeyID, stored.AuthKey
-		n.CreatedByUserID = stored.CreatedByUserID
+		if was.LastSeen != nil &&
+			(n.LastSeen == nil || n.LastSeen.Before(*was.LastSeen)) {
+			n.LastSeen = was.LastSeen
+		}
+
+		n.ActiveSessions = was.ActiveSessions
+		n.SessionEpoch = was.SessionEpoch
+		n.SessionStart = was.SessionStart
+		n.OfflineSince = was.OfflineSince
+		n.ExpiryApplied = was.ExpiryApplied
+		n.CapVer = was.CapVer
+		n.IsOnline = new(n.ShouldBeOnline())
+		n.Unhealthy = was.Unhealthy && len(n.AllApprovedRoutes()) > 0
 	}
 }
 
@@ -354,13 +435,10 @@ const (
 	maxRowWait = 500 * time.Millisecond
 )
 
-// readDevice returns the rows of machine, and of the nodes in doubt, as every
+// readDevice returns the rows of dev, and of the nodes in doubt, as every
 // write that is still on its way leaves them: it waits for those, and fails if
 // that takes too long.
-func (s *State) readDevice(
-	machine key.MachinePublic,
-	doubt *deviceDoubt,
-) (types.Nodes, error) {
+func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) {
 	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
 	defer cancel()
 
@@ -397,11 +475,10 @@ func (s *State) readDevice(
 			}
 
 			rows := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id")
-			// An empty legacy key identifies no device.
-			if machine.IsZero() {
-				rows = rows.Where("id IN ?", slices.Collect(maps.Keys(doubt.nodes)))
+			if dev.machine.IsZero() {
+				rows = rows.Where("id = ?", dev.node)
 			} else {
-				rows = rows.Where("machine_key = ?", machine.String())
+				rows = rows.Where("machine_key = ?", dev.machine.String())
 			}
 
 			return hsdb.ListNodes(rows)
@@ -413,8 +490,8 @@ func (s *State) readDevice(
 // have it by a login whose outcome is unknown. A doubt ends after the graph has
 // what was stored, so the graph is read last.
 func (s *State) nodeKeyTaken(nodeKey key.NodePublic, machine key.MachinePublic) bool {
-	for other, doubt := range s.doubts.All() {
-		if other == machine {
+	for dev, doubt := range s.doubts.All() {
+		if dev.machine == machine {
 			continue
 		}
 
@@ -422,41 +499,18 @@ func (s *State) nodeKeyTaken(nodeKey key.NodePublic, machine key.MachinePublic) 
 			return true
 		}
 
-		for _, login := range doubt.nodes {
-			if login != nil && login.candidate.NodeKey == nodeKey {
+		for _, given := range doubt.nodes {
+			if !given.IsZero() && given == nodeKey {
 				return true
 			}
 		}
 	}
 
+	if s.betweenKeyReads != nil {
+		s.betweenKeyReads()
+	}
+
 	n, ok := s.Snapshot().GetNodeByNodeKey(nodeKey)
 
 	return ok && n.MachineKey() != machine
-}
-
-// storedIn reports whether row holds l. The node key of a login is new. A client
-// that restarts keeps its own: then nothing is lost unless what it reported is.
-func (l *lostLogin) storedIn(row *types.Node) bool {
-	return l != nil && row.NodeKey == l.candidate.NodeKey &&
-		(l.candidate.NodeKey != l.prior.NodeKey ||
-			sameStored(row.Hostinfo, l.candidate.Hostinfo))
-}
-
-// sameStored compares as the database has them: an empty list is stored as none.
-func sameStored(a, b any) bool {
-	x, errX := json.Marshal(a)
-	y, errY := json.Marshal(b)
-
-	return errX == nil && errY == nil && bytes.Equal(x, y)
-}
-
-// asStored is l as row holds it: a user or a key can be deleted since. What
-// reports change without a write is as the login found it, not as row has it.
-func (l *lostLogin) asStored(row *types.Node) *types.Node {
-	node := *row
-	node.DiscoKey = l.candidate.DiscoKey
-	node.Endpoints = l.candidate.Endpoints
-	node.LastSeen = l.candidate.LastSeen
-
-	return &node
 }
