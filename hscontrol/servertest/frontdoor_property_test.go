@@ -551,6 +551,10 @@ func fdSteps() int {
 // fdMaxNodes bounds the start world: every node is a real client.
 const fdMaxNodes = 10
 
+// fdSmallSteps is how many times the steps of another case a small one has: they
+// cost less.
+const fdSmallSteps = 4
+
 //nolint:gocyclo // one case of every step, read top to bottom
 func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	t.Helper()
@@ -566,6 +570,18 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	fd := newFrontDoor(rt, tb, run, opts)
 
 	start := policymodel.Worlds().Draw(rt, "start")
+
+	// Races of a large world seldom meet on one device twice. A small case has a
+	// device or two, and races alone.
+	small := uniform(rt, 4, "a small world") == 0
+	if small {
+		fd.patient = true
+
+		for _, n := range slices.Clone(start.Topology.Nodes[min(2, len(start.Topology.Nodes)):]) {
+			start = start.Apply(policymodel.Leave{ID: n.ID})
+		}
+	}
+
 	if !run.slice.Holds(policymodel.Scenario{Start: start}) {
 		run.outside++
 
@@ -598,6 +614,13 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	}
 
 	steps := uniform(rt, run.steps+1, "steps")
+
+	if small {
+		race := weights[stepRace]
+		clear(weights[:])
+		weights[stepRace] = max(race, 1)
+		steps *= fdSmallSteps
+	}
 
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
