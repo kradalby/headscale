@@ -3975,6 +3975,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 	}
 
+	if len(ops) == 0 {
+		if join, n := fd.joinRedecided(at); len(join) > 0 {
+			ops, focus = join, n
+		}
+	}
+
 	for range rapid.IntRange(min(max(1, 2-len(ops)), orderLimit-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
 		n := fd.racerDraw(focus)
 
@@ -4045,6 +4051,51 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 	o.machine, o.node = n.Machine(), n.ID
 
 	return o, n
+}
+
+// joinRedecided has a new profile join an approved device while the only node of
+// that is deleted, and another node takes the name that the new one is to get.
+// The server then decides on the join again, and stores that in a second write.
+func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
+	if !fd.approval || len(fd.w.Topology.Users) == 0 ||
+		uniform(fd.t, 4, "a join is decided on again") > 0 {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("the only node", func(n policymodel.Node, _ *fdNode) bool {
+		return !n.Pending && !slices.ContainsFunc(
+			fd.w.Topology.Nodes,
+			func(o policymodel.Node) bool {
+				return o.ID != n.ID && o.Machine() == n.Machine()
+			},
+		)
+	})
+	if !some {
+		return nil, n
+	}
+
+	namer, some := fd.pick(
+		"who takes the name",
+		func(o policymodel.Node, _ *fdNode) bool {
+			return o.Machine() != n.Machine()
+		},
+	)
+	if !some {
+		return nil, n
+	}
+
+	l := fd.loginOf(at, n, nil, true)
+	l.op.machine, l.op.node = n.Machine(), n.ID
+
+	gone := fd.deletionOp(n.ID)
+	gone.machine, gone.node = n.Machine(), n.ID
+
+	rename := fd.renameOp(namer.ID, fd.uniqueName(0, l.host))
+	rename.machine, rename.node = namer.Machine(), namer.ID
+
+	fd.run.tally.step("a join is decided on again")
+
+	return []*op{l.op, gone, rename}, n
 }
 
 // raceWaits answers a check or login that waits, and opens others. It returns
