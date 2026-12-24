@@ -26,7 +26,7 @@ func Points(s *state.State, at func(point string) error) error {
 		return err
 	}
 
-	pool := &pointPool{db: sqlDB, at: at}
+	pool := &pointPool{db: sqlDB, at: at, postgres: gdb.Name() == "postgres"}
 	gdb.ConnPool = pool
 	gdb.Statement.ConnPool = pool
 
@@ -59,8 +59,9 @@ func Points(s *state.State, at func(point string) error) error {
 
 // pointPool hands gorm transactions whose commit is a point.
 type pointPool struct {
-	db *sql.DB
-	at func(string) error
+	db       *sql.DB
+	at       func(string) error
+	postgres bool
 }
 
 func (p *pointPool) PrepareContext(ctx context.Context, q string) (*sql.Stmt, error) {
@@ -96,6 +97,19 @@ func (p *pointPool) BeginTx(
 	tx, err := p.db.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
+	}
+
+	// at may hold a transaction for as long as other writes take, on a clock of
+	// its own. PostgreSQL reads the real one, and would cut the session.
+	if p.postgres {
+		_, err = tx.ExecContext(
+			ctx,
+			"SET LOCAL idle_in_transaction_session_timeout = '5min'; "+
+				"SET LOCAL lock_timeout = '5min'",
+		)
+		if err != nil {
+			return nil, errors.Join(err, tx.Rollback())
+		}
 	}
 
 	return &pointTx{Tx: tx, at: p.at}, nil
