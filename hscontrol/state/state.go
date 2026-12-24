@@ -1356,7 +1356,8 @@ func (s *State) forgetDurable(id types.NodeID) {
 
 // DeleteNode permanently removes a node and cleans up associated resources.
 // Of concurrent deletes of one node, one that finds the row already gone
-// returns [ErrNodeNotInNodeStore].
+// returns [ErrNodeNotInNodeStore], also if it is the one that takes the node out
+// of memory.
 func (s *State) DeleteNode(node types.NodeView) error {
 	if s.deleteNodeStarted != nil {
 		s.deleteNodeStarted()
@@ -1381,7 +1382,9 @@ func (s *State) deleteNode(node types.NodeView) error {
 	// ErrNodeNotInNodeStore (persistNodeLocked), and holding it would keep
 	// concurrent deletes out of one group commit. The window between the row
 	// delete and this write is deliberate and short.
-	if !s.removeNode(node.ID()) && err != nil {
+	s.removeNode(node.ID())
+
+	if err != nil {
 		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
 	}
 
@@ -5633,7 +5636,9 @@ func (s *State) DeleteNodeIf(nodeID types.NodeID, revision string) error {
 		return err
 	}
 
-	if !s.removeNode(nodeID) && err != nil {
+	s.removeNode(nodeID)
+
+	if err != nil {
 		return nodeWriteRefused(nodeID, ErrNodeNotFound)
 	}
 

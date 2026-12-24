@@ -1009,7 +1009,8 @@ func TestBackfillBesideTheEndOfAUser(t *testing.T) {
 
 // TestDeleteFinishesADeadWinners: a delete that dropped the row and died before
 // it removed the graph node is finished by a later one, which also frees the
-// addresses.
+// addresses. An admin's still answers that the node is gone: the winner can be
+// alive, and says that it deleted.
 func TestDeleteFinishesADeadWinners(t *testing.T) {
 	_, s, _ := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
@@ -1018,16 +1019,32 @@ func TestDeleteFinishesADeadWinners(t *testing.T) {
 
 	s.OnNodeDeleted(func(id types.NodeID) { deleted <- id })
 
-	for name, del := range map[string]func(types.NodeView) error{
-		"admin":     s.DeleteNode,
-		"admin-if":  func(n types.NodeView) error { return s.DeleteNodeIf(n.ID(), "") },
-		"collector": func(n types.NodeView) error { _, err := s.DeleteEphemeralNode(n.ID()); return err },
+	for name, tt := range map[string]struct {
+		del  func(types.NodeView) error
+		want error
+	}{
+		"admin": {
+			del:  s.DeleteNode,
+			want: ErrNodeNotInNodeStore,
+		},
+		"admin-if": {
+			del:  func(n types.NodeView) error { return s.DeleteNodeIf(n.ID(), "") },
+			want: ErrNodeNotInNodeStore,
+		},
+		"collector": {
+			del: func(n types.NodeView) error { _, err := s.DeleteEphemeralNode(n.ID()); return err },
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			node := registerEphemeralNode(t, s, "orphan-target")
 			require.NoError(t, s.db.DeleteNode(node.AsStruct()))
 
-			require.NoError(t, del(node))
+			err := tt.del(node)
+			if tt.want == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.want)
+			}
 
 			_, ok := s.GetNodeByID(node.ID())
 			require.False(t, ok)
