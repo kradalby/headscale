@@ -358,9 +358,12 @@ type State struct {
 	// its node's number is durable, whichever request wrote the row: an
 	// identical retry changes nothing in memory, while the write of the
 	// report it repeats may still be in flight, or may have failed.
+	// behind holds the nodes whose row lacks something else that memory has:
+	// the name or routes that a login got, or what a failed write was to store.
 	reportSeq atomic.Uint64
 	durableMu lockorder.Mutex[lockorder.Leaf]
 	durable   map[types.NodeID]uint64
+	behind    set.Set[types.NodeID]
 
 	// beforeAuthWrite, for tests, runs just before a re-auth writes the
 	// node: where a check made ahead of the write would already be stale.
@@ -1263,9 +1266,20 @@ func (s *State) persistNodeLocked(
 	// Include the current expiry so a later successful write heals a failed expiry write.
 	columns := append(slices.Clip(nodeUpdateColumns), extraColumns...)
 
-	result := s.db.DB.Select(columns).Updates(nodePtr)
-	if result.Error != nil {
-		return types.NodeView{}, fmt.Errorf("saving node: %w", result.Error)
+	var stored int64
+
+	// The transaction that gorm opens for a lone statement stays open, with its
+	// connection, if the statement panics.
+	err := s.db.DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Select(columns).Updates(nodePtr)
+		stored = result.RowsAffected
+
+		return result.Error
+	})
+	if err != nil {
+		s.rowBehind(node.ID())
+
+		return types.NodeView{}, fmt.Errorf("saving node: %w", err)
 	}
 
 	// The lifetime deletes drop the row before the world node, so a write
@@ -1273,13 +1287,13 @@ func (s *State) persistNodeLocked(
 	// count matched rows even when values are unchanged; report the row
 	// gone instead of a no-op dressed as success, and record nothing
 	// durable for a node being deleted.
-	if result.RowsAffected == 0 {
+	if stored == 0 {
 		s.forgetDurable(node.ID())
 
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
 	}
 
-	// The row now holds every report fresh holds.
+	// The row now holds what fresh holds.
 	s.markDurable(fresh)
 
 	return fresh, nil
@@ -1300,8 +1314,8 @@ func nodeRow(n, was *types.Node) *types.Node {
 	return &row
 }
 
-// markDurable records that the row holds node's reports. The caller holds
-// the node's row lock, so the writes it records land in order.
+// markDurable records that the row holds node. The caller holds the node's row
+// lock, so the writes it records land in order.
 func (s *State) markDurable(node types.NodeView) {
 	s.durableMu.Lock()
 	defer s.durableMu.Unlock()
@@ -1311,14 +1325,25 @@ func (s *State) markDurable(node types.NodeView) {
 	}
 
 	s.durable[node.ID()] = max(s.durable[node.ID()], node.ReportGen())
+	s.behind.Delete(node.ID())
 }
 
-// isDurable reports whether a row write covered node's reports.
+// rowBehind records that memory has more of node id than its row. The caller
+// holds the node's row lock, or no write of the row can be under way.
+func (s *State) rowBehind(id types.NodeID) {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	s.behind.Make()
+	s.behind.Add(id)
+}
+
+// isDurable reports whether a row write covered node.
 func (s *State) isDurable(node types.NodeView) bool {
 	s.durableMu.Lock()
 	defer s.durableMu.Unlock()
 
-	return s.durable[node.ID()] >= node.ReportGen()
+	return s.durable[node.ID()] >= node.ReportGen() && !s.behind.Contains(node.ID())
 }
 
 func (s *State) forgetDurable(id types.NodeID) {
@@ -1326,6 +1351,7 @@ func (s *State) forgetDurable(id types.NodeID) {
 	defer s.durableMu.Unlock()
 
 	delete(s.durable, id)
+	s.behind.Delete(id)
 }
 
 // DeleteNode permanently removes a node and cleans up associated resources.
@@ -3469,7 +3495,6 @@ func (s *State) storeSettled(
 		case err != nil:
 			// The login is stored and in force, so it did not fail. The next
 			// report of the node writes what its row lacks.
-			s.forgetDurable(node.ID())
 			log.Error().Err(err).EmbedObject(node).
 				Msg("storing the name or routes that a login got")
 		default:

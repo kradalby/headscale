@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1699,4 +1700,65 @@ func TestKeyOfADeletedMakerActsForNobody(t *testing.T) {
 			assert.Equal(t, operated.ID(), again.ID(), "the operator's keys keep theirs")
 		})
 	}
+}
+
+// TestReportWritesTheNameThatALoginGot: a second name that a login could not
+// store is stored by the node's next report, though it says nothing new.
+func TestReportWritesTheNameThatALoginGot(t *testing.T) {
+	s, _, bob := loginState(t)
+
+	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+	_, err = s.RenameNode(holder.ID(), "taken")
+	require.NoError(t, err)
+
+	machine := key.NewMachine().Public()
+	_, err = s.loginForTest(machine, bob)
+	require.NoError(t, err)
+
+	_, made, err := s.CreateAuthKeyIf(
+		db.NewPreAuthKey{User: bob.TypedID()},
+		func(TagPolicy) error { return nil },
+	)
+	require.NoError(t, err)
+
+	writes := 0
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("fail_second", func(tx *gorm.DB) {
+			if tx.Statement.Table != "nodes" ||
+				!slices.Contains(tx.Statement.Selects, "GivenName") {
+				return
+			}
+
+			writes++
+			if writes == 2 {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	hostinfo, nodeKey := &tailcfg.Hostinfo{Hostname: "taken"}, key.NewNode().Public()
+	node, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  nodeKey,
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+			Hostinfo: hostinfo,
+		},
+		machine,
+	)
+	require.NoError(t, err)
+	require.Equal(t, 2, writes)
+
+	req := tailcfg.MapRequest{NodeKey: nodeKey, Hostinfo: hostinfo}
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req))
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	assert.NotEqual(t, "taken", node.GivenName())
+	assert.Equal(t, node.GivenName(), row.GivenName)
+
+	stored := writes
+
+	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req))
+	assert.Equal(t, stored, writes, "once")
 }
