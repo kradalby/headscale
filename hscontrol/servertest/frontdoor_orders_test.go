@@ -2402,7 +2402,11 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		// Another operation deleted it since, or the server made none: then the
 		// model is left with one node too many.
 		if len(m.new) == 0 {
-			ids := slices.AppendSeq([]types.NodeID{0}, maps.Keys(m.nodes))
+			// No ID is given twice, also not that of a node gone since.
+			ids := slices.AppendSeq(
+				[]types.NodeID{max(m.w.Topology.NextID, 1) - 1},
+				maps.Keys(m.nodes),
+			)
 			m.new = []types.NodeID{slices.Max(ids) + 1}
 		}
 
