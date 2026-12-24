@@ -34,6 +34,9 @@ type commitFault struct {
 	answers bool
 	// down has the database out of reach from then on.
 	down bool
+	// held leaves the COMMIT out as a cut network does: the server keeps the
+	// session, and its locks, until held is closed.
+	held <-chan struct{}
 	// seen runs before all that.
 	seen func()
 }
@@ -236,6 +239,14 @@ func (p *commitProxy) breakAt(
 		f.seen()
 	}
 
+	if f.held != nil {
+		_ = client.Close()
+
+		<-f.held
+
+		return
+	}
+
 	if f.late > 0 {
 		_ = client.Close()
 
@@ -310,6 +321,9 @@ func TestWriteLearnsHowItsCommitEnded(t *testing.T) {
 	cancelled, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	cut := make(chan struct{})
+	defer close(cut)
+
 	for _, tt := range []struct {
 		name    string
 		fault   commitFault
@@ -326,6 +340,11 @@ func TestWriteLearnsHowItsCommitEnded(t *testing.T) {
 		{
 			name:  "commit-lost",
 			fault: commitFault{drop: true},
+			fails: true,
+		},
+		{
+			name:  "network-cut",
+			fault: commitFault{held: cut},
 			fails: true,
 		},
 		{
@@ -744,6 +763,105 @@ func TestUnknownJoinIsFound(t *testing.T) {
 				assert.Equal(t, name != "not-stored", taken)
 			})
 		}
+	}
+}
+
+// TestHeldRowStallsNoOtherDevice: while the session of a lost login still holds
+// its row, the policy is written and other devices log in.
+func TestHeldRowStallsNoOtherDevice(t *testing.T) {
+	t.Parallel()
+
+	for _, lost := range []string{"join", "login"} {
+		t.Run(lost, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, cfg := lostCommitState(t, func(cfg *types.Config) {
+				cfg.Policy.Mode = types.PolicyModeDB
+			})
+			s = withoutCommitStatus(t, s, cfg)
+			alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			machine, authKey, theirs := key.NewMachine().
+				Public(),
+				alice.key(
+					true,
+				), bob.key(
+					true,
+				)
+
+			if lost == "login" {
+				_, err := alice.join(machine, authKey)
+				require.NoError(t, err)
+			}
+
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+
+			t.Cleanup(release)
+			p.fault(commitFault{held: held})
+
+			_, err := alice.join(machine, authKey)
+			require.True(t, errorIsUnknown(err), "%v", err)
+
+			bounded := func(what string, do func() error) error {
+				t.Helper()
+
+				done := make(chan error, 1)
+
+				go func() { done <- do() }()
+
+				select {
+				case err := <-done:
+					return err
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "stalled", what)
+
+					return nil
+				}
+			}
+
+			// Past more than one try of the server to read the row.
+			for range 3 {
+				require.NoError(t, bounded("a policy write", func() error {
+					_, _, err := s.UpdatePolicy([]byte(`{"acls":[]}`))
+
+					return err
+				}))
+				require.NoError(t, bounded("the end of another user", func() error {
+					user, err := s.CreateUser(types.User{Name: "carol"})
+					if err != nil {
+						return err
+					}
+
+					_, err = s.DeleteUserIf(types.UserID(user.ID), true, false, "")
+
+					return err
+				}))
+				require.NoError(t, bounded("another device", func() error {
+					_, err := bob.join(key.NewMachine().Public(), theirs)
+
+					return err
+				}))
+
+				err = bounded("a login on the device", func() error {
+					_, err := alice.join(machine, authKey)
+
+					return err
+				})
+				require.True(t, errorIsUnknown(err), "%v", err)
+			}
+
+			release()
+
+			require.Eventually(t, func() bool {
+				_, err := alice.join(machine, authKey)
+
+				return err == nil
+			}, 10*time.Second, 50*time.Millisecond)
+		})
 	}
 }
 

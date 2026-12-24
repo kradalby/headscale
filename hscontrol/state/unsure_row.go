@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/cenkalti/backoff/v5"
@@ -95,7 +96,16 @@ func (s *State) learnLater(machine key.MachinePublic) {
 		// Fails only when the State closes.
 		_, _ = backoff.Retry(
 			s.closing,
-			func() (struct{}, error) { return struct{}{}, s.learn(machine) },
+			func() (struct{}, error) {
+				// Without the locks of learn: writes of the policy and of users
+				// queue behind those, and every login behind them.
+				err := s.askDevice(machine)
+				if err != nil {
+					return struct{}{}, err
+				}
+
+				return struct{}{}, s.learn(machine)
+			},
 			backoff.WithBackOff(wait),
 			backoff.WithMaxElapsedTime(0),
 		)
@@ -105,6 +115,46 @@ func (s *State) learnLater(machine key.MachinePublic) {
 // maxLearnInterval bounds how long after the database is back
 // [State.learnLater] asks it.
 const maxLearnInterval = 10 * time.Second
+
+// maxRowWait bounds how long a read of an unsure row waits for its lock, which
+// a login may still hold whose connection broke. The caller can hold locks that
+// every login needs.
+const maxRowWait = 500 * time.Millisecond
+
+// readRows runs fn, which locks rows, in a transaction. If a lock is not free
+// within [maxRowWait] the rows cannot be read.
+func (s *State) readRows(fn func(tx *gorm.DB) error) error {
+	return s.db.Write(func(tx *gorm.DB) error {
+		if tx.Name() == "postgres" {
+			err := tx.Exec(
+				"SELECT set_config('lock_timeout', ?, true)",
+				strconv.FormatInt(maxRowWait.Milliseconds(), 10),
+			).Error
+			if err != nil {
+				return err
+			}
+		}
+
+		return fn(tx)
+	})
+}
+
+// askDevice reports whether the database can be read for what is unsure of
+// machine. The caller needs no lock.
+func (s *State) askDevice(machine key.MachinePublic) error {
+	return s.readRows(func(tx *gorm.DB) error {
+		if lost, ok := s.lostJoins.Load(machine); ok {
+			_, err := joinStored(tx, lost.ID)
+			if err != nil {
+				return err
+			}
+		}
+
+		_, err := lockDevice(tx, machine)
+
+		return err
+	})
+}
 
 func (s *State) learn(machine key.MachinePublic) error {
 	defer s.lockRegistration(machine)()
@@ -156,19 +206,10 @@ func (s *State) settleJoin(machine key.MachinePublic) error {
 
 	var row *types.Node
 
-	err := s.db.Write(func(tx *gorm.DB) error {
-		// Reading does not see an insert whose COMMIT is still on its way; one
-		// of the same ID waits for it.
-		free := tx.Exec(
-			"INSERT INTO nodes (id) VALUES (?) ON CONFLICT DO NOTHING",
-			lost.ID,
-		)
-		if free.Error != nil {
-			return free.Error
-		}
-
-		if free.RowsAffected > 0 {
-			return tx.Exec("DELETE FROM nodes WHERE id = ?", lost.ID).Error
+	err := s.readRows(func(tx *gorm.DB) error {
+		stored, err := joinStored(tx, lost.ID)
+		if err != nil || !stored {
+			return err
 		}
 
 		rows, err := lockDevice(tx, machine)
@@ -236,6 +277,24 @@ func (s *State) settleJoin(machine key.MachinePublic) error {
 	}
 
 	return err
+}
+
+// joinStored reports whether the insert of node id is stored. Reading does not
+// see one whose COMMIT is still on its way; an insert of the same ID waits for
+// it, and is taken back. No other node can have the ID, then or later: it came
+// from the sequence, which gives out no value twice, also when the transaction
+// that took it is rolled back.
+func joinStored(tx *gorm.DB, id types.NodeID) (bool, error) {
+	free := tx.Exec("INSERT INTO nodes (id) VALUES (?) ON CONFLICT DO NOTHING", id)
+	if free.Error != nil {
+		return false, free.Error
+	}
+
+	if free.RowsAffected == 0 {
+		return true, nil
+	}
+
+	return false, tx.Exec("DELETE FROM nodes WHERE id = ?", id).Error
 }
 
 // lockDevice returns the nodes of machine as stored. Their rows stay locked
@@ -334,7 +393,7 @@ func (s *State) settleRow(id types.NodeID) error {
 
 	var stored *types.Node
 
-	err := s.db.Write(func(tx *gorm.DB) error {
+	err := s.readRows(func(tx *gorm.DB) error {
 		rows, err := lockDevice(tx, node.MachineKey())
 		if err != nil {
 			return err
