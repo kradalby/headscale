@@ -368,6 +368,9 @@ type frontDoor struct {
 	commits   *atomic.Int64
 	late      *fdLate
 	fails     bool
+	// onlyLogged: the write that failed is one the server only logs. The next
+	// write of the node stores it (DECISIONS.md, "What is durable is served").
+	onlyLogged bool
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -915,10 +918,11 @@ func (fd *frontDoor) fault(point string) error {
 	if fd.fails {
 		kind, _, _ := strings.Cut(point, " ")
 		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
-			bestEffort() || fd.commits.Add(-1) != 0 {
+			fd.commits.Add(-1) != 0 {
 			return nil
 		}
 
+		fd.onlyLogged = bestEffort()
 		fd.unsure.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
@@ -943,7 +947,7 @@ func (fd *frontDoor) fault(point string) error {
 
 // bestEffort reports whether the write under way is one that the server only logs
 // if it fails, and nobody waits for: when a session ended, and from where a client
-// comes. The next write of the node has it too.
+// comes.
 func bestEffort() bool {
 	stack := string(debug.Stack())
 

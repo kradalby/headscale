@@ -738,10 +738,15 @@ func (fd *frontDoor) retries(at string, ops []*op) {
 		}
 
 		for ; o != nil; o = o.then {
-			if o.lost && o.retry != nil && !lostAnswer(o.failed()) {
+			if o.lost && o.retry != nil {
 				o.lost = o.retry() != nil
 			}
 		}
+	}
+
+	// No other write failed, so this hides none.
+	if fd.onlyLogged {
+		fd.writesAll()
 	}
 
 	fd.quiet(at)
@@ -752,17 +757,44 @@ func (fd *frontDoor) retries(at string, ops []*op) {
 // ask for the same again would do it after what came since.
 func (o *op) stores(fd *frontDoor, id types.NodeID) *op {
 	o.retry = func() error {
-		if nv, ok := fd.srv.State().GetNodeByID(id); ok {
-			_, err := fd.srv.State().RenameNode(id, nv.GivenName())
-			if err != nil {
-				fd.t.Fatalf("n%d cannot be stored: %v", id, err)
-			}
-		}
+		fd.writes(id)
 
 		return o.failed()
 	}
 
 	return o
+}
+
+// writes has the server write the row of node id, if it is there.
+func (fd *frontDoor) writes(id types.NodeID) {
+	nv, ok := fd.srv.State().GetNodeByID(id)
+	if !ok {
+		return
+	}
+
+	_, err := fd.srv.State().RenameNode(id, nv.GivenName())
+	if err != nil {
+		fd.t.Fatalf("n%d cannot be stored: %v", id, err)
+	}
+}
+
+func (fd *frontDoor) writesAll() {
+	for _, nv := range fd.srv.State().ListNodes().All() {
+		fd.writes(nv.ID())
+	}
+}
+
+// writesOf is [frontDoor.writes] of the node that tc's login is on. Whether a
+// report whose connection broke was done stays open: tc does not send it again.
+func (fd *frontDoor) writesOf(tc *TestClient) {
+	k := tc.Persist().PrivateNodeKey
+	if k.IsZero() {
+		return
+	}
+
+	if nv, ok := fd.srv.State().GetNodeByNodeKey(k.Public()); ok {
+		fd.writes(nv.ID())
+	}
 }
 
 // lostCommit reports whether the server lost the answer to a COMMIT in the race
@@ -1752,7 +1784,11 @@ func (fd *frontDoor) reportOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 	}, failed: func() error { return err }}
 
 	o.retry = func() error {
-		o.run()
+		if lostAnswer(err) {
+			fd.writesOf(tc)
+		} else {
+			o.run()
+		}
 
 		return err
 	}
@@ -2328,6 +2364,12 @@ func (l *loginOp) thenReports() {
 		again:  l.reportsAgain,
 		undone: l.called,
 		retry: func() error {
+			if lostAnswer(l.err) {
+				l.fd.writesOf(l.client)
+
+				return l.err
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 			defer cancel()
 
@@ -3115,6 +3157,11 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 }
 
 func (l *loginOp) heals() {
+	// It got a node all the same, and its client does not know which.
+	if lostAnswer(l.err) {
+		l.fd.writesAll()
+	}
+
 	if l.told == nil || l.err != nil {
 		return
 	}
@@ -3809,7 +3856,7 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 // clients' connections have no part in it: they may break in the same race or
 // stand.
 func (fd *frontDoor) drawFault() {
-	fd.unsure, fd.late, fd.fails = nil, nil, false
+	fd.unsure, fd.late, fd.fails, fd.onlyLogged = nil, nil, false, false
 
 	if !fd.patient || uniform(fd.t, 3, "the database fails") > 0 {
 		return
