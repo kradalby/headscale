@@ -2,7 +2,9 @@ package state
 
 import (
 	"net/netip"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -56,6 +59,53 @@ func setRow(t *testing.T, s *State, id types.NodeID, column string, value any) {
 
 	require.NoError(t, s.db.DB.Model(&types.Node{}).Where("id = ?", id).
 		Update(column, value).Error)
+}
+
+// failNodeWrite has the next write of a node fail.
+func failNodeWrite(t *testing.T, s *State) {
+	t.Helper()
+
+	var failed atomic.Bool
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register(t.Name(), func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" && !failed.Swap(true) {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+}
+
+// stored waits until nothing of node id is left to store, and returns its row.
+func (d doubtNode) stored(t *testing.T, id types.NodeID) types.NodeView {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		held, ok := d.GetNodeByID(id)
+
+		return ok && d.isDurable(held)
+	}, 5*time.Second, time.Millisecond)
+
+	row, err := d.db.GetNodeByID(id)
+	require.NoError(t, err)
+
+	return row.View()
+}
+
+// onYield runs do once, as a goroutine with the function in on its stack comes
+// to the yield point at.
+func onYield(t *testing.T, at, in string, do func()) {
+	t.Helper()
+
+	var done atomic.Bool
+
+	t.Cleanup(util.SetYield(func(now string) {
+		if now == at && !done.Load() &&
+			strings.Contains(string(debug.Stack()), in) &&
+			done.CompareAndSwap(false, true) {
+			do()
+		}
+	}))
+	t.Cleanup(func() { assert.True(t, done.Load(), "%s in %s", at, in) })
 }
 
 func inTime(t *testing.T, what string, do func() error) {
@@ -522,4 +572,94 @@ func TestBackfillThatFailsGivesNoAddress(t *testing.T) {
 	require.ErrorIs(t, err, errInjectedNodeUpdate)
 	require.True(t, given.IsValid())
 	assert.False(t, d.ipAlloc.InUseForTesting(given))
+}
+
+// TestExpiryThatIsNotStoredIsStoredLater: the next report stores an expiry whose
+// own write failed, also if it has nothing new itself.
+func TestExpiryThatIsNotStoredIsStoredLater(t *testing.T) {
+	d := newDoubtNode(t)
+	id := d.node.ID()
+	until := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+	failNodeWrite(t, d.State)
+
+	_, err := d.ExpireNodeAt(id, until)
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+	require.NoError(t, d.UpdateNodeFromMapRequest(
+		t.Context(),
+		id,
+		tailcfg.MapRequest{NodeKey: d.node.NodeKey()},
+	))
+
+	row, err := d.db.GetNodeByID(id)
+	require.NoError(t, err)
+	require.NotNil(t, row.Expiry)
+	assert.True(t, row.Expiry.Equal(until))
+}
+
+// TestCreatorIsStoredWithTheTags: the write that stores the tags of a node after
+// their own write failed stores who may take the node back.
+func TestCreatorIsStoredWithTheTags(t *testing.T) {
+	d := newDoubtNode(t)
+	id := d.node.ID()
+
+	// A node from before the creator was recorded.
+	setRow(t, d.State, id, "created_by_user_id", nil)
+	d.world.UpdateNodes(map[types.NodeID]UpdateNodeFunc{
+		id: func(n *types.Node) { n.CreatedByUserID = nil },
+	})
+	failNodeWrite(t, d.State)
+
+	_, err := d.SetNodeTags(id, []string{"tag:alice"})
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+
+	_, err = d.RenameNode(id, "after")
+	require.NoError(t, err)
+
+	row := d.stored(t, id)
+	require.True(t, row.IsTagged())
+	require.True(t, row.CreatedByUserID().Valid())
+	assert.Equal(t, d.node.UserID().Get(), row.CreatedByUserID().Get())
+}
+
+// TestCreatorIsNotStoredAfterItsEnd: a write that read the creator of a node
+// before that user ended, and stores it after, does not leave it there.
+func TestCreatorIsNotStoredAfterItsEnd(t *testing.T) {
+	d := newDoubtNode(t)
+	id, uid := d.node.ID(), types.UserID(d.node.UserID().Get())
+
+	_, err := d.SetNodeTags(id, []string{"tag:alice"})
+	require.NoError(t, err)
+	failNodeWrite(t, d.State)
+
+	_, err = d.RenameNode(id, "failed")
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+
+	ended := make(chan error, 1)
+
+	onYield(t, "state: snapshot read", ".persistNodeLocked(", func() {
+		go func() {
+			_, err := d.DeleteUserIf(uid, true, false, "")
+
+			ended <- err
+		}()
+
+		require.Eventually(t, func() bool {
+			held, _ := d.GetNodeByID(id)
+
+			return !held.CreatedByUserID().Valid()
+		}, 5*time.Second, time.Millisecond)
+	})
+
+	_, err = d.RenameNode(id, "after")
+	require.NoError(t, err)
+	require.NoError(t, <-ended)
+
+	held, _ := d.GetNodeByID(id)
+	require.NoError(t, d.UpdateNodeFromMapRequest(
+		t.Context(),
+		id,
+		tailcfg.MapRequest{NodeKey: held.NodeKey()},
+	))
+	assert.False(t, d.stored(t, id).CreatedByUserID().Valid())
 }

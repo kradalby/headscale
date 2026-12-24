@@ -1284,6 +1284,11 @@ func (s *State) persistNodeLocked(
 	// Include the current expiry so a later successful write heals a failed expiry write.
 	columns := append(slices.Clip(nodeUpdateColumns), extraColumns...)
 
+	// The write that failed can have been the one of a new creator.
+	if s.isBehind(node.ID()) {
+		columns = append(columns, "CreatedByUserID")
+	}
+
 	var stored int64
 
 	// The transaction that gorm opens for a lone statement stays open, with its
@@ -1354,6 +1359,13 @@ func (s *State) rowBehind(id types.NodeID) {
 
 	s.behind.Make()
 	s.behind.Add(id)
+}
+
+func (s *State) isBehind(id types.NodeID) bool {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	return s.behind.Contains(id)
 }
 
 // isDurable reports whether a row write covered node.
@@ -2076,6 +2088,8 @@ func (s *State) updateNodeExpiryLocked(
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, nodeID)
 		}
+
+		s.rowBehind(nodeID)
 
 		return types.NodeView{}, fmt.Errorf("setting node expiry in database: %w", err)
 	}
@@ -6281,7 +6295,12 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 	uid := del.User.ID
 	gone := set.SetOf(del.AuthKeys)
 
+	var made []types.NodeID
+
 	s.world.update(func(nodes *nodeEdit) {
+		// A retried batch runs this again.
+		made = nil
+
 		for _, n := range del.Nodes {
 			nodes.Delete(n.ID)
 		}
@@ -6291,6 +6310,10 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 				continue
 			}
 
+			if n.CreatedByUserID != nil && *n.CreatedByUserID == uid {
+				made = append(made, n.ID)
+			}
+
 			next := n.Clone()
 			forgetUser(next, uid, gone)
 			// Metadata no map shows: not a write of the node, which would
@@ -6298,6 +6321,14 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 			nodes.MapEdit.Set(next.ID, next)
 		}
 	})
+
+	// A write of what a row lacked can have put the creator back, from memory,
+	// after the user was gone from the rows.
+	for _, id := range made {
+		unlock := s.rows.lock(id)
+		s.rowBehind(id)
+		unlock()
+	}
 
 	for _, n := range del.Nodes {
 		// This frees its addresses, once, and its node key. The caller holds
