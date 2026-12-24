@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
+	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,7 +122,12 @@ func TestServerCloseWaitsForLastSeenPersistence(t *testing.T) {
 	durable, err := h.Server.State().DB().GetNodeByID(id)
 	require.NoError(t, err)
 	require.NotNil(t, durable.LastSeen)
-	assert.Equal(t, live.LastSeen().Get().UnixNano(), durable.LastSeen.UnixNano())
+	assert.WithinDuration(
+		t,
+		live.LastSeen().Get().Truncate(statemodel.StoredTo),
+		*durable.LastSeen,
+		0,
+	)
 }
 
 // TestConnectionLifecycle exercises the core node lifecycle:
