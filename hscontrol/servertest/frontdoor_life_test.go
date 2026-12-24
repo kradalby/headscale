@@ -49,7 +49,7 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 	}
 
 	// The one address of the in-memory network; another is reach.
-	if nd.mapped {
+	if nd.mapped || nd.called {
 		l.Address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	}
 
@@ -303,7 +303,7 @@ func (fd *frontDoor) userRemoved(u uint) {
 		}
 
 		if k.maker == u {
-			k.maker = 0
+			k.maker, k.makerGone = 0, true
 		}
 	}
 }

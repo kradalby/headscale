@@ -161,6 +161,9 @@ type fdNode struct {
 	// bare is what the login in a browser that made it said of its host, until
 	// its client sends a map request: a name and a system.
 	bare *tailcfg.Hostinfo
+	// called: a map request of its client arrived, and broke off before the
+	// server took what it says.
+	called bool
 
 	tc *TestClient
 	// reusable: a single-use key is spent by the registration, and a login
@@ -214,6 +217,9 @@ type fdArm struct {
 // for a tagged key), whether a node joined with it, and whether it was
 // deleted, with its user or by an admin.
 type fdKey struct {
+	// makerGone: the user who made it was deleted, so it acts for nobody.
+	makerGone bool
+
 	token, reusable, used, gone bool
 	preapproved                 bool
 	user                        uint

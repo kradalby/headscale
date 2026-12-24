@@ -32,10 +32,11 @@ func loginWho(u uint) loginmodel.Who {
 }
 
 // loginMaker is who a login with key k acts for: "for a tagged key its maker",
-// the server's operator for one that records none.
+// the server's operator for one that records none. One whose maker was deleted
+// takes no node, as one an OAuth client made.
 func loginMaker(k *fdKey) loginmodel.Who {
 	switch {
-	case k.token:
+	case k.token, k.makerGone:
 		return loginmodel.OAuth
 	case k.maker == 0 && len(k.tags) > 0:
 		return loginmodel.Operator

@@ -1400,6 +1400,7 @@ func (l *loginOp) thenReports() {
 		name: "its report", client: l.client, apply: l.reports, turn: l.op.turn,
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
+		undone: l.called,
 	}
 	l.op.then.starts()
 }
@@ -1843,6 +1844,15 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 		}
 
 		return ""
+	}
+}
+
+// called has a report that broke off leave the address it came from, if the
+// server got that far: it notes that first, in a write of its own.
+func (l *loginOp) called(m *frontDoor) {
+	nv, ok := l.fd.srv.State().GetNodeByID(l.op.node)
+	if nd := m.nodes[l.op.node]; ok && nd != nil && nv.LastControlAddress().Valid() {
+		nd.called = true
 	}
 }
 
