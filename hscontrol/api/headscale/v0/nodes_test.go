@@ -26,10 +26,13 @@ import (
 	"tailscale.com/types/key"
 )
 
-// An approval that was not decided is to be sent again: neither done nor a fault.
-func TestApprovalRefusedDeviceUnsure(t *testing.T) {
-	err := approvalRefused(
+// A write of a device in doubt is to be sent again: neither done nor a fault.
+func TestMapErrorDeviceUnsure(t *testing.T) {
+	err := mapError(
+		t.Context(),
 		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
+		[]Code{CodeUnhealthy},
+		nil,
 	)
 
 	p, ok := errors.AsType[*Problem](err)
@@ -38,7 +41,7 @@ func TestApprovalRefusedDeviceUnsure(t *testing.T) {
 	//nolint:forcetypeassert
 	reason := p.Details["reasons"].([]HealthMessage)[0]
 	require.Equal(t, ReasonDeviceUnsure, reason.Code)
-	require.Contains(t, reason.Message, "nothing was decided")
+	require.Contains(t, reason.Message, "nothing was changed")
 }
 
 const nodesPolicy = `{

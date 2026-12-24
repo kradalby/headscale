@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 )
@@ -272,7 +273,7 @@ var codes = map[Code]codeInfo{
 	CodeUnhealthy: {
 		http.StatusServiceUnavailable,
 		"The server is not healthy",
-		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and an approval of a node while the server does not know what the database holds of its device.",
+		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and a write of a node while the server does not know what the database holds of its device.",
 		[]string{
 			"`reasons`: one entry for each failed check, `{code, message, details}`; the codes are under [Reasons of unhealthy](#reasons)",
 		},
@@ -445,6 +446,13 @@ func mapError(ctx context.Context, err error, declared []Code, own []answer) err
 		// The credential was revoked while its request ran; the write it
 		// asked for was refused.
 		p, ok = unauthorized(), true
+	}
+
+	if !ok && errors.Is(err, state.ErrDeviceUnsure) {
+		p, ok = unhealthy(
+			"The device was not changed; try again.",
+			ReasonDeviceUnsure,
+		), true
 	}
 
 	if !ok {
@@ -739,7 +747,7 @@ var healthReasons = map[HealthCode]string{ //nolint:gosec // messages, not secre
 	ReasonDatabaseUnreachable: "The database does not answer.",
 	ReasonCredentialCheckBusy: "Every slot for checking an old-format credential hash stayed busy, so the credential was not checked.",
 	ReasonAuthRequestsFull:    "The server holds as many waiting auth requests as it may.",
-	ReasonDeviceUnsure:        "The database may hold a login or an approval of the device that the server has not read yet, so nothing was decided. Try again.",
+	ReasonDeviceUnsure:        "The database may hold an earlier write of the device that the server has not read yet, so nothing was changed. Try again.",
 	ReasonPolicyCheckBusy:     "Another policy check ran for as long as this one could wait, so the policy was not checked.",
 }
 

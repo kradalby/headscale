@@ -491,19 +491,6 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 	})
 }
 
-// approvalRefused is the problem of an approval that the server could not
-// decide yet; any other error passes.
-func approvalRefused(err error) error {
-	if errors.Is(err, state.ErrDeviceUnsure) {
-		return unhealthy(
-			"The approval of the device was not changed; try again.",
-			ReasonDeviceUnsure,
-		)
-	}
-
-	return err
-}
-
 // registerNodeActions registers the actions on a node and the writes of its
 // approval, tags and routes.
 func registerNodeActions(api huma.API, b Backend, tags []string) {
@@ -522,7 +509,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 
 		nv, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
 		if err != nil {
-			return nil, about(approvalRefused(err), nodeObject(id, b.State))
+			return nil, about(err, nodeObject(id, b.State))
 		}
 
 		return b.nodeOutput(ctx, id, nv)
