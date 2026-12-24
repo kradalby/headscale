@@ -166,7 +166,7 @@ func TestSettledNameIsStoredWithoutTheLocks(t *testing.T) {
 
 	d.login(t)
 	require.Eventually(t, func() bool {
-		return stackContains("(*State).storeDevice(", "[sync.Mutex.Lock")
+		return stackContains("(*State).tryStoreRows(", "[sync.Mutex.Lock")
 	}, 5*time.Second, time.Millisecond, "the name is about to be stored")
 	require.False(t, s.stillInDoubt(dev))
 
@@ -446,11 +446,11 @@ func TestNoLearnerStartsAfterTheEnd(t *testing.T) {
 	assert.False(t, started.Load())
 }
 
-// TestStoringALearnedNodeSurvivesAPanic: a panic below the write that follows a
-// doubt ends neither the server nor its use of the database.
-func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
+// TestStoringSurvivesAPanic: a panic below the write of what a row lacks
+// ends neither the server nor its use of the database.
+func TestStoringSurvivesAPanic(t *testing.T) {
 	d := newDoubtNode(t)
-	s, node, dev := d.State, d.node, d.dev
+	s, node := d.State, d.node
 
 	var panicked atomic.Bool
 
@@ -460,14 +460,8 @@ func TestStoringALearnedNodeSurvivesAPanic(t *testing.T) {
 				panic("once")
 			}
 		}))
-	d.startOther()
-	require.NoError(t, s.tryLearn(dev))
 	s.rowBehind(node.ID())
-	inTime(t, "the write", func() error {
-		s.storeDevice(dev)
-
-		return nil
-	})
+	d.stored(t, node.ID())
 	require.True(t, panicked.Load())
 	inTime(t, "another write", func() error {
 		_, err := s.SetNodeKeyExpiryDisabled(node.ID(), true)
@@ -614,8 +608,8 @@ func TestBackfillThatFailsGivesNoAddress(t *testing.T) {
 	assert.False(t, d.ipAlloc.InUseForTesting(given))
 }
 
-// TestExpiryThatIsNotStoredIsStoredLater: the next report stores an expiry whose
-// own write failed, also if it has nothing new itself.
+// TestExpiryThatIsNotStoredIsStoredLater: an expiry whose own write failed is
+// stored without anyone asking.
 func TestExpiryThatIsNotStoredIsStoredLater(t *testing.T) {
 	d := newDoubtNode(t)
 	id := d.node.ID()
@@ -625,16 +619,189 @@ func TestExpiryThatIsNotStoredIsStoredLater(t *testing.T) {
 
 	_, err := d.ExpireNodeAt(id, until)
 	require.ErrorIs(t, err, errInjectedNodeUpdate)
-	require.NoError(t, d.UpdateNodeFromMapRequest(
-		t.Context(),
+
+	expiry := d.stored(t, id).Expiry()
+	require.True(t, expiry.Valid())
+	assert.True(t, expiry.Get().Equal(until))
+}
+
+// TestStoredLoginIsKnownAfterOtherWrites: a login under the node key that the node
+// had is known to be stored, whatever else wrote the row since.
+func TestStoredLoginIsKnownAfterOtherWrites(t *testing.T) {
+	for name, write := range map[string]func(t *testing.T, tx *gorm.DB, n *types.Node){
+		"approval": func(t *testing.T, tx *gorm.DB, n *types.Node) {
+			t.Helper()
+
+			_, err := db.SetDeviceApproved(tx, n.MachineKey, n.ID, false)
+			require.NoError(t, err)
+			_, err = db.SetDeviceApproved(tx, n.MachineKey, n.ID, true)
+			require.NoError(t, err)
+		},
+		"addresses": func(t *testing.T, tx *gorm.DB, n *types.Node) {
+			t.Helper()
+			require.NoError(t, tx.Model(n).Select("ipv4", "ipv6").Updates(n).Error)
+		},
+		"key deletion": func(t *testing.T, tx *gorm.DB, n *types.Node) {
+			t.Helper()
+			require.NoError(
+				t,
+				tx.Model(&types.Node{}).Where("id = ?", n.ID).
+					Update("auth_key_id", nil).
+					Error,
+			)
+		},
+		"all of the row": func(t *testing.T, tx *gorm.DB, n *types.Node) {
+			t.Helper()
+
+			var row types.Node
+
+			require.NoError(t, tx.First(&row, n.ID).Error)
+			require.NoError(t, tx.Save(&row).Error)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoubtNode(t)
+			prior := d.node.AsStruct()
+			candidate := prior.Clone()
+			candidate.Hostname = "renamed"
+
+			_, err := db.Write(d.db.DB, func(tx *gorm.DB) (struct{}, error) {
+				return struct{}{}, writeLoginRow(
+					tx,
+					nodeUpdateColumns,
+					prior,
+					candidate,
+				)
+			})
+			require.NoError(t, err)
+			d.deviceWriteEnded(
+				prior.MachineKey,
+				prior.ID,
+				&lostLogin{prior: prior, candidate: candidate},
+				db.ErrCommitUnknown,
+			)
+			write(t, d.db.DB, prior)
+			require.NoError(t, d.tryLearn(d.dev))
+
+			held, ok := d.GetNodeByID(prior.ID)
+			require.True(t, ok)
+			assert.Equal(t, "renamed", held.Hostname())
+		})
+	}
+}
+
+// TestEndOfAUserKeepsWhatHasARow: a user whose first deletion was not stored is
+// deleted again, after a node got tags. Who asks how the first one ended leaves
+// that node alone.
+func TestEndOfAUserKeepsWhatHasARow(t *testing.T) {
+	d := newDoubtNode(t)
+	id, alice := d.node.ID(), types.UserID(d.node.UserID().Get())
+
+	contents, err := db.ReadUserContents(d.db.DB, alice)
+	require.NoError(t, err)
+	require.Len(t, contents.Nodes, 1)
+
+	lost := &UserDeletion{UserContents: *contents}
+
+	setRow(t, d.State, id, "user_id", nil)
+	setRow(t, d.State, id, "tags", `["tag:a"]`)
+	d.world.UpdateNodes(map[types.NodeID]UpdateNodeFunc{
+		id: func(n *types.Node) {
+			n.UserID, n.User, n.Tags = nil, nil, []string{"tag:a"}
+		},
+	})
+
+	_, err = d.DeleteUserIf(alice, true, false, "")
+	require.NoError(t, err)
+
+	// Nothing is known of the rows: it asks again.
+	var fixed atomic.Bool
+
+	require.NoError(t, d.db.DB.Callback().Query().Before("gorm:query").
+		Register("broken", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" && !fixed.Load() {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+	require.ErrorIs(t, d.tryLearnUserDeletion(lost), errInjectedNodeUpdate)
+
+	fixed.Store(true)
+
+	require.NoError(t, d.tryLearnUserDeletion(lost))
+
+	_, ok := d.GetNodeByID(id)
+	assert.True(t, ok)
+	assert.True(t, d.ipAlloc.InUseForTesting(d.node.IPv4().Get()))
+}
+
+// TestDeletedCreatorLeavesTheRow: a tagged node gets other tags while nobody knows
+// that the user who made it is gone. That write puts the user back in the row.
+func TestDeletedCreatorLeavesTheRow(t *testing.T) {
+	d := newDoubtNode(t)
+	id, alice := d.node.ID(), types.UserID(d.node.UserID().Get())
+
+	_, err := d.SetNodeTags(id, []string{"tag:alice"})
+	require.NoError(t, err)
+
+	lost, err := d.destroyUser(alice, true, "")
+	require.NoError(t, err)
+	_, err = d.SetNodeTags(id, []string{"tag:alice"})
+	require.NoError(t, err)
+	require.NoError(t, d.tryLearnUserDeletion(lost))
+	assert.False(t, d.stored(t, id).CreatedByUserID().Valid())
+}
+
+// TestRepeatedControlAddressIsStored: a control address whose write failed is not
+// taken for a stored one when it comes again.
+func TestRepeatedControlAddressIsStored(t *testing.T) {
+	d := newDoubtNode(t)
+	id, addr := d.node.ID(), netip.MustParseAddr("192.0.2.7")
+
+	held, ok := d.world.UpdateNode(
 		id,
-		tailcfg.MapRequest{NodeKey: d.node.NodeKey()},
-	))
+		func(n *types.Node) { n.LastControlAddress = &addr },
+	)
+	require.True(t, ok)
+	require.True(t, held.Valid())
+
+	// The write that failed, before anyone else came to store it.
+	d.durableMu.Lock()
+	d.storing = true
+	d.durableMu.Unlock()
+	d.rowBehind(id)
+
+	require.NoError(t, d.SetLastControlAddress(id, addr))
 
 	row, err := d.db.GetNodeByID(id)
 	require.NoError(t, err)
-	require.NotNil(t, row.Expiry)
-	assert.True(t, row.Expiry.Equal(until))
+	require.NotNil(t, row.LastControlAddress)
+	assert.Equal(t, addr, *row.LastControlAddress)
+}
+
+// TestOlderSSHCheckReplacesNoNewerOne: a check judged under a policy that has
+// been replaced lets its source in, and leaves the approval under the later one.
+func TestOlderSSHCheckReplacesNoNewerOne(t *testing.T) {
+	d := newDoubtNode(t)
+	id := d.node.ID()
+	now := d.Snapshot().policyRevision()
+	binding := &types.SSHCheckBinding{SrcNodeID: id, DstNodeID: id, Src: d.node}
+
+	require.Positive(t, now)
+	require.True(t, d.AcceptSSHCheck(SSHCheck{policy: now}, binding))
+	require.True(t, d.AcceptSSHCheck(SSHCheck{policy: now - 1}, binding))
+
+	_, ok := d.GetLastSSHAuth(id, id)
+	assert.True(t, ok)
+}
+
+// TestUserReadKeepsALaterMark: a mark that the users changed, which comes as they
+// are read, outlives that read.
+func TestUserReadKeepsALaterMark(t *testing.T) {
+	d := newDoubtNode(t)
+	d.beforeUsersPublish = func() { d.policyUsersStale.Store(true) }
+
+	require.NoError(t, d.refreshUsers())
+	assert.True(t, d.policyUsersStale.Load())
 }
 
 // TestCreatorIsStoredWithTheTags: the write that stores the tags of a node after
@@ -709,7 +876,6 @@ func TestCreatorIsNotStoredAfterItsEnd(t *testing.T) {
 func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
 	d := newDoubtNode(t)
 	d.startOther()
-	d.rowBehind(d.node.ID())
 
 	var writing atomic.Bool
 
@@ -719,9 +885,10 @@ func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
 	unlock := sync.OnceFunc(d.lockRegistration(d.dev.machine))
 	defer unlock()
 
+	d.rowBehind(d.node.ID())
 	require.NoError(t, d.settleDevice(d.dev))
 	require.Eventually(t, func() bool {
-		return stackContains("(*State).storeDevice(", "[sync.Mutex.Lock")
+		return stackContains("(*State).tryStoreRows(", "[sync.Mutex.Lock")
 	}, 5*time.Second, time.Millisecond)
 	assert.False(t, writing.Load())
 	unlock()
@@ -733,7 +900,6 @@ func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
 // end of the server while it waits for a connection.
 func TestCloseEndsTheStoring(t *testing.T) {
 	d := newDoubtNode(t)
-	d.rowBehind(d.node.ID())
 
 	pool, err := d.db.DB.DB()
 	require.NoError(t, err)
@@ -746,7 +912,7 @@ func TestCloseEndsTheStoring(t *testing.T) {
 
 	waited := pool.Stats().WaitCount
 
-	d.learners.Go(func() { d.storeDevice(d.dev) })
+	d.rowBehind(d.node.ID())
 	require.Eventually(t, func() bool {
 		return pool.Stats().WaitCount > waited
 	}, 5*time.Second, time.Millisecond)

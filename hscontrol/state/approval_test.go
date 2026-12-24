@@ -1236,12 +1236,11 @@ func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 
 		<-done
 
-		failed := false
+		var failed atomic.Bool
 
 		assert.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
 			Register("fail_second_approval", func(tx *gorm.DB) {
-				if tx.Statement.Table == "nodes" && !failed {
-					failed = true
+				if tx.Statement.Table == "nodes" && !failed.Swap(true) {
 					_ = tx.AddError(errInjectedNodeUpdate)
 				}
 			}))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrCommitUnknown is a write whose COMMIT got no answer, on a database that
@@ -103,6 +104,18 @@ func commit(db, tx *gorm.DB) error {
 	default:
 		return err
 	}
+}
+
+// AwaitInsert waits in tx, which must be rolled back, for an insert of id into
+// table whose COMMIT is still on its way: reading does not see it. One of the
+// same ID waits for it. No other row can have the ID, then or later: the sequence
+// gives out no value twice.
+func AwaitInsert(tx *gorm.DB, table string, id uint64) error {
+	return tx.Exec(
+		"INSERT INTO ? (id) VALUES (?) ON CONFLICT DO NOTHING",
+		clause.Table{Name: table},
+		id,
+	).Error
 }
 
 // serverError is an error that PostgreSQL answered, as pgx has it.

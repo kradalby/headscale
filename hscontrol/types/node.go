@@ -223,7 +223,9 @@ type Node struct {
 	AutoApprovedRoutes Prefixes `gorm:"column:auto_approved_routes;serializer:json"`
 
 	CreatedAt time.Time
-	UpdatedAt time.Time
+	// UpdatedAt is the time of the last login, by which the State knows whether
+	// one is stored. gorm would have every other write change it.
+	UpdatedAt time.Time `gorm:"autoUpdateTime:false"`
 	DeletedAt *time.Time
 
 	// IsOnline caches [Node.ShouldBeOnline]; read it through [Node.Online].

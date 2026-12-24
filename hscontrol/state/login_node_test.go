@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1722,7 +1723,7 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	writes := 0
+	var writes atomic.Int32
 
 	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
 		Register("fail_second", func(tx *gorm.DB) {
@@ -1731,8 +1732,7 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 				return
 			}
 
-			writes++
-			if writes == 2 {
+			if writes.Add(1) == 2 {
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
 		}))
@@ -1747,7 +1747,7 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 		machine,
 	)
 	require.NoError(t, err)
-	require.Equal(t, 2, writes)
+	require.EqualValues(t, 2, writes.Load())
 
 	req := tailcfg.MapRequest{NodeKey: nodeKey, Hostinfo: hostinfo}
 	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req))
@@ -1757,8 +1757,8 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 	assert.NotEqual(t, "taken", node.GivenName())
 	assert.Equal(t, node.GivenName(), row.GivenName)
 
-	stored := writes
+	stored := writes.Load()
 
 	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req))
-	assert.Equal(t, stored, writes, "once")
+	assert.Equal(t, stored, writes.Load(), "once")
 }

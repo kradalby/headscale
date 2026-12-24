@@ -509,10 +509,9 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	assert.False(t, held.Approved(), "in memory")
 }
 
-// TestUnknownKeyDeletionIsPublishedByARetry: the deletion of an auth key was
-// stored without an answer. The next try says that the key is not there, and
-// memory no longer has it either.
-func TestUnknownKeyDeletionIsPublishedByARetry(t *testing.T) {
+// TestUnknownKeyDeletionIsPublished: the deletion of an auth key was
+// stored without an answer. The row says so, and memory no longer has the key.
+func TestUnknownKeyDeletionIsPublished(t *testing.T) {
 	t.Parallel()
 
 	s, p, cfg := lostCommitState(t, nil)
@@ -527,11 +526,8 @@ func TestUnknownKeyDeletionIsPublishedByARetry(t *testing.T) {
 
 	p.fault(commitFault{})
 
-	err = s.DeletePreAuthKey(id)
-
+	require.NoError(t, s.DeletePreAuthKey(id))
 	require.True(t, p.happened())
-	require.True(t, errorIsUnknown(err), "%v", err)
-	require.ErrorIs(t, s.DeletePreAuthKey(id), db.ErrPreAuthKeyNotFound)
 
 	held, ok := s.GetNodeByID(node.ID())
 	require.True(t, ok)
@@ -1383,21 +1379,83 @@ func TestEndOfAUserFreesNoAddressTwice(t *testing.T) {
 	assert.True(t, s.ipAlloc.InUseForTesting(heir.IPv4().Get()))
 }
 
-// TestUnknownChangeOfAUserIsRead: a new name of a user that is stored though its
-// COMMIT got no answer is in force after the next sweep.
-func TestUnknownChangeOfAUserIsRead(t *testing.T) {
+// TestUnknownWriteOfAUserIsRead: a user whose write is stored though its COMMIT
+// got no answer is in force, also if the users are read before the COMMIT lands.
+func TestUnknownWriteOfAUserIsRead(t *testing.T) {
 	t.Parallel()
 
-	s, p, alice, _ := doubtfulState(t)
-	p.fault(commitFault{})
+	for name, write := range map[string]func(s *State, alice uint) error{
+		"rename": func(s *State, alice uint) error {
+			_, err := s.RenameUser(types.UserID(alice), "carol")
 
-	_, err := s.RenameUser(types.UserID(alice.user.ID), "carol")
-	require.True(t, errorIsUnknown(err), "%v", err)
-	s.CatchUpPolicyUsers()
-	assert.True(t, slices.ContainsFunc(
-		s.Snapshot().Users(),
-		func(u types.User) bool { return u.Name == "carol" },
-	))
+			return err
+		},
+		"create": func(s *State, _ uint) error {
+			_, err := s.CreateUser(types.User{Name: "carol"})
+
+			return err
+		},
+		"create local": func(s *State, _ uint) error {
+			_, err := s.CreateLocalUser(types.User{Name: "carol"})
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, _ := doubtfulState(t)
+			p.fault(commitFault{late: 300 * time.Millisecond})
+
+			err := write(s, alice.user.ID)
+			require.True(t, errorIsUnknown(err), "%v", err)
+			require.NoError(t, s.refreshUsers())
+			require.Eventually(t, func() bool {
+				s.CatchUpPolicyUsers()
+
+				return slices.ContainsFunc(
+					s.Snapshot().Users(),
+					func(u types.User) bool { return u.Name == "carol" },
+				)
+			}, 10*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+// TestUnknownPolicyIsPutInForce: a policy that is stored though its COMMIT got no
+// answer is in force without a restart, also if the row could not be read, or
+// was read before the COMMIT landed.
+func TestUnknownPolicyIsPutInForce(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]commitFault{
+		"late": {late: 300 * time.Millisecond},
+		"away": {down: true},
+	} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/first=%v", name, first), func(t *testing.T) {
+				t.Parallel()
+
+				s, p, _, _ := doubtfulState(t)
+
+				if !first {
+					_, _, err := s.UpdatePolicy([]byte(loginPolicy))
+					require.NoError(t, err)
+				}
+
+				wanted := `{"hosts": {"lost": "192.0.2.1"}}`
+
+				p.fault(fault)
+
+				_, _, err := s.UpdatePolicy([]byte(wanted))
+				require.True(t, errorIsUnknown(err), "%v", err)
+				p.reach(true)
+				require.Eventually(t, func() bool {
+					return s.Policy().Data == wanted
+				}, 20*time.Second, 10*time.Millisecond)
+			})
+		}
+	}
 }
 
 // TestUnknownBackfillIsServed: the addresses that a backfill stored are in memory

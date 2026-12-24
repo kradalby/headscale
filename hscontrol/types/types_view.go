@@ -286,6 +286,9 @@ func (v NodeView) AutoApprovedRoutes() views.Slice[netip.Prefix] {
 	return views.SliceOf(v.ж.AutoApprovedRoutes)
 }
 func (v NodeView) CreatedAt() time.Time { return v.ж.CreatedAt }
+
+// UpdatedAt is the time of the last login, by which the State knows whether
+// one is stored. gorm would have every other write change it.
 func (v NodeView) UpdatedAt() time.Time { return v.ж.UpdatedAt }
 func (v NodeView) DeletedAt() views.ValuePointer[time.Time] {
 	return views.ValuePointerOf(v.ж.DeletedAt)

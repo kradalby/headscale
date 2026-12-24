@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm/clause"
 	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
+	"tailscale.com/util/set"
 )
 
 // ErrDeviceUnsure is a write of a device that was not done, as the database may
@@ -64,7 +65,7 @@ type lostLogin struct {
 }
 
 // stored reports whether row has the login. Nobody else gives a node a new node
-// key. For a login under the old one it is the time of the write.
+// key. For a login under the old one it is the time, which only logins write.
 func (l *lostLogin) stored(row *types.Node) bool {
 	if l == nil || row.NodeKey != l.candidate.NodeKey {
 		return false
@@ -140,6 +141,11 @@ func (s *State) startLearner(do func()) {
 	s.durableMu.Lock()
 	defer s.durableMu.Unlock()
 
+	s.startLearnerLocked(do)
+}
+
+// startLearnerLocked is [State.startLearner] for a caller holding durableMu.
+func (s *State) startLearnerLocked(do func()) {
 	if s.closing.Err() == nil {
 		s.learners.Go(do)
 	}
@@ -183,6 +189,8 @@ const (
 	// maxLearnInterval bounds how long after the database is back
 	// [State.learn] asks it.
 	maxLearnInterval = 10 * time.Second
+	// storeDelay is how long after a failed write [State.storeRows] starts.
+	storeDelay = time.Second
 	// learnLogInterval is how often it says that the database does not answer.
 	learnLogInterval = 5 * time.Minute
 )
@@ -218,48 +226,71 @@ func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) {
 				logged = time.Now()
 
 				log.Warn().Func(about).Err(err).
-					Msg("reading what the database holds: trying again")
+					Msg("the database does not answer: trying again")
 			}
 		}),
 	)
 }
 
-// storeDevice writes the rows of dev that lack what memory has: a name, as
-// another node took the stored one, or a report that came before the doubt. It
-// starts once who ended the doubt is done: that one holds locks that every login
-// needs, and can wait for a connection to the database. If it fails, the next
-// report of the node writes the row.
-func (s *State) storeDevice(dev device) {
-	defer func() {
-		if p := recover(); p != nil {
-			log.Error().
-				EmbedObject(dev).
-				Any("panic", p).
-				Msg("storing the nodes of the device")
-		}
-	}()
+var errStillBehind = errors.New("rows lack what memory has")
 
-	s.lockRegistration(dev.machine)()
+// storeRows writes the rows that lack what memory has ([State.behind]), until
+// none does: an administrator who expired a node must not see a restart undo it.
+// What failed a write is seldom gone at once, and who retries it comes first.
+func (s *State) storeRows() {
+	select {
+	case <-s.closing.Done():
+		return
+	case <-time.After(storeDelay):
+	}
 
+	s.untilAnswered(
+		s.tryStoreRows,
+		func(e *zerolog.Event) { e.Str("writing", "nodes") },
+	)
+}
+
+func (s *State) tryStoreRows() error {
 	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
 	defer cancel()
 
-	ids := s.Snapshot().profiles(dev.machine)
-	if dev.machine.IsZero() {
-		ids = []types.NodeID{dev.node}
-	}
+	s.durableMu.Lock()
+	ids := s.behind.Slice()
+	s.durableMu.Unlock()
+
+	var failed error
 
 	for _, id := range ids {
 		node, ok := s.GetNodeByID(id)
 		if !ok {
+			s.forgetDurable(id)
+
 			continue
 		}
 
+		// Who ends a doubt holds up every login meanwhile: it goes first.
+		s.lockRegistration(node.MachineKey())()
+
 		err := s.storeBehind(s.db.DB.WithContext(ctx), node)
 		if err != nil && !errors.Is(err, ErrNodeNotInNodeStore) {
-			log.Error().Err(err).EmbedObject(node).Msg("storing the node")
+			failed = fmt.Errorf("storing node %d: %w", id, err)
 		}
 	}
+
+	if failed != nil {
+		return failed
+	}
+
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	if len(s.behind) > 0 {
+		return errStillBehind
+	}
+
+	s.storing = false
+
+	return nil
 }
 
 // storeBehind writes the row of node with db, if it lacks something.
@@ -424,8 +455,6 @@ func (s *State) settleDevice(dev device) error {
 		return ErrDeviceUnsure
 	}
 
-	s.startLearner(func() { s.storeDevice(dev) })
-
 	log.Info().EmbedObject(dev).
 		Msg("read what the database holds of the device: its writes go on")
 
@@ -549,7 +578,97 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 	unlockOwners := sync.OnceFunc(s.ownersMu.Unlock)
 	defer unlockOwners()
 
-	s.userDeleted(del, unlockOwners)
+	// Another deletion can have done it, after this one was not stored: a node that
+	// had a new owner by then is still there.
+	var kept []types.NodeID
+
+	err = s.db.DB.WithContext(ctx).Model(&types.Node{}).Pluck("id", &kept).Error
+	if err != nil {
+		return fmt.Errorf("reading which nodes a deleted user leaves: %w", err)
+	}
+
+	rows := set.SetOf(kept)
+	ended := *del
+	ended.Nodes = slices.DeleteFunc(
+		slices.Clone(del.Nodes),
+		func(n *types.Node) bool { return rows.Contains(n.ID) },
+	)
+
+	s.userDeleted(&ended, unlockOwners)
+
+	return nil
+}
+
+// learnUserWrite has the policy read the users once a write of user id, whose
+// COMMIT got no answer, has ended.
+func (s *State) learnUserWrite(id uint) {
+	s.untilAnswered(
+		func() error {
+			err := s.awaitWrite("users", uint64(id))
+			if err != nil {
+				return err
+			}
+
+			return s.refreshUsers()
+		},
+		func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(id)) },
+	)
+}
+
+// learnPolicy puts the stored policy in force once a write of row id, whose
+// COMMIT got no answer, has ended, as a restart would.
+func (s *State) learnPolicy(id uint) {
+	s.untilAnswered(
+		func() error {
+			err := s.awaitWrite("policies", uint64(id))
+			if err != nil {
+				return err
+			}
+
+			_, err = s.ReloadPolicy()
+			if errors.Is(err, ErrInvalidPolicy) {
+				log.Error().Err(err).Msg("the stored policy is not put in force")
+
+				return nil
+			}
+
+			return err
+		},
+		func(e *zerolog.Event) { e.Str("reading", "policy") },
+	)
+}
+
+// awaitWrite waits, as long as [boundRowWait] lets it, for a write of row id of
+// table that is still on its way.
+func (s *State) awaitWrite(table string, id uint64) error {
+	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	defer cancel()
+
+	_, err := hsdb.Read(
+		s.db.DB.WithContext(ctx),
+		func(tx *gorm.DB) (struct{}, error) {
+			err := boundRowWait(tx)
+			if err != nil {
+				return struct{}{}, err
+			}
+
+			err = hsdb.AwaitInsert(tx, table, id)
+			if err != nil {
+				return struct{}{}, err
+			}
+
+			var ids []uint64
+
+			return struct{}{}, tx.Table(table).
+				Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ?", id).
+				Pluck("id", &ids).
+				Error
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("waiting for a write of %s: %w", table, err)
+	}
 
 	return nil
 }
@@ -569,14 +688,8 @@ func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) 
 				return nil, err
 			}
 
-			// Reading does not see an insert whose COMMIT is still on its way. One
-			// of the same ID waits for it, and is rolled back. No other node can
-			// have the ID, then or later: the sequence gives out no value twice.
 			if doubt.join != nil {
-				err := tx.Exec(
-					"INSERT INTO nodes (id) VALUES (?) ON CONFLICT DO NOTHING",
-					doubt.join.ID,
-				).Error
+				err := hsdb.AwaitInsert(tx, "nodes", doubt.join.ID.Uint64())
 				if err != nil {
 					return nil, err
 				}

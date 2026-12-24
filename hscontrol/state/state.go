@@ -117,6 +117,7 @@ var ErrNodeAddressOutside = errors.New("node address is outside the Tailscale ra
 //     PreAuthKey references after a key has been deleted (#2862).
 //   - Approved: only a device approval write sets it, for every node of
 //     the device at once.
+//   - UpdatedAt: only a login writes it ([writeLoginRow]).
 //   - User: GORM association, not a real column.
 //   - IsOnline: runtime-only field (gorm:"-").
 //
@@ -142,7 +143,6 @@ var nodeUpdateColumns = []string{
 	"AutoApprovedRoutes",
 	"Ephemeral",
 	"LastControlAddress",
-	"UpdatedAt",
 }
 
 // ErrRegistrationExpired is returned when a registration has expired.
@@ -349,7 +349,7 @@ type State struct {
 	rows rowLocks[lockorder.Rows]
 	// doubts are the devices of which the database may hold more than memory.
 	doubts *xsync.Map[device, *deviceDoubt]
-	// learners are the running [State.learn] and [State.storeDevice].
+	// learners ask the database for the end of a write, or write again.
 	learners sync.WaitGroup
 	// beforeLearn, for tests, holds back [State.learn].
 	beforeLearn func()
@@ -377,11 +377,14 @@ type State struct {
 	// report it repeats may still be in flight, or may have failed.
 	// behind holds the nodes whose row lacks something else that memory has:
 	// the name or routes that a login got, or what a write that failed, or was not
-	// tried in a doubt, was to store. The next write of the row clears it.
+	// tried in a doubt, was to store. The next write of the row clears it, by
+	// [State.storeRows] if nobody else comes.
 	reportSeq atomic.Uint64
 	durableMu lockorder.Mutex[lockorder.Leaf]
 	durable   map[types.NodeID]uint64
 	behind    set.Set[types.NodeID]
+	// storing is whether [State.storeRows] runs.
+	storing bool
 
 	// beforeAuthWrite, for tests, runs just before a re-auth writes the
 	// node: where a check made ahead of the write would already be stale.
@@ -870,7 +873,7 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	defer s.userUpdateMu.Unlock()
 
 	err := s.db.Write(func(tx *gorm.DB) error { return tx.Save(&user).Error })
-	s.userWriteEnded(err)
+	s.userWriteEnded(user.ID, err)
 
 	if err != nil {
 		return nil, fmt.Errorf("creating user: %w", err)
@@ -886,11 +889,11 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	return &user, nil
 }
 
-// userWriteEnded has the users read again if err, the end of a write of one, says
-// that it may be stored.
-func (s *State) userWriteEnded(err error) {
+// userWriteEnded has the users read again if err, the end of a write of user id,
+// says that it may be stored.
+func (s *State) userWriteEnded(id uint, err error) {
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
-		s.policyUsersStale.Store(true)
+		s.startLearner(func() { s.learnUserWrite(id) })
 	}
 }
 
@@ -950,7 +953,7 @@ func (s *State) writeUser(
 
 		return user, nil
 	})
-	s.userWriteEnded(err)
+	s.userWriteEnded(uint(userID), err)
 
 	if err != nil {
 		return nil, err
@@ -1026,6 +1029,10 @@ func (s *State) refreshUsers() error {
 }
 
 func (s *State) refreshUsersLocked() error {
+	// Before the read: a mark that comes during it is of a write that the read can
+	// have missed.
+	s.policyUsersStale.Store(false)
+
 	users, err := s.ListAllUsers()
 	if err != nil {
 		s.policyUsersStale.Store(true)
@@ -1037,7 +1044,9 @@ func (s *State) refreshUsersLocked() error {
 	}
 
 	err = s.publishUsersLocked(users)
-	s.policyUsersStale.Store(err != nil)
+	if err != nil {
+		s.policyUsersStale.Store(true)
+	}
 
 	return err
 }
@@ -1282,7 +1291,7 @@ func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 }
 
 // errStoredLater is unlike [ErrDeviceUnsure] a change that is made: memory had it
-// before its device came in doubt, and [State.storeDevice] stores it.
+// before its device came in doubt, and [State.storeRows] stores it.
 var errStoredLater = errors.New(
 	"an earlier write of the device may be stored and is not read yet; " +
 		"the change is in force and is stored after that",
@@ -1403,6 +1412,11 @@ func (s *State) rowBehind(id types.NodeID) {
 
 	s.behind.Make()
 	s.behind.Add(id)
+
+	if !s.storing {
+		s.storing = true
+		s.startLearnerLocked(s.storeRows)
+	}
 }
 
 func (s *State) isBehind(id types.NodeID) bool {
@@ -2839,6 +2853,10 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 		return errors.Join(deleteErr, err)
 	}
 
+	if errors.Is(deleteErr, hsdb.ErrCommitUnknown) {
+		deleteErr = nil
+	}
+
 	s.world.update(func(nodes *nodeEdit) {
 		for _, n := range nodes.All() {
 			if n.AuthKeyID != nil && *n.AuthKeyID == id {
@@ -3048,8 +3066,8 @@ func (s *State) DeleteAuthCacheEntryForTest(id types.AuthID) {
 // login the source had when the check was asked: with either changed, or the
 // node key expired since, someone else could use what that owner approved. A
 // source that was expired already is let in, but not recorded. The record
-// holds for the policy rule is of: one approved as the policy changed holds
-// for the policy that asked for it, not for the one that came after.
+// holds for the policy that rule was read from, and does not replace one of a
+// later policy.
 func (s *State) AcceptSSHCheck(rule SSHCheck, check *types.SSHCheckBinding) bool {
 	if s.sshCheckRecorded != nil {
 		s.sshCheckRecorded()
@@ -3068,6 +3086,10 @@ func (s *State) AcceptSSHCheck(rule SSHCheck, check *types.SSHCheckBinding) bool
 	}
 
 	pair := sshCheckPair{Src: check.SrcNodeID, Dst: check.DstNodeID}
+	if s.sshCheckAuth[pair].policy > rule.policy {
+		return true
+	}
+
 	s.sshCheckAuth[pair] = sshCheckAuthRecord{
 		at: time.Now(), src: check.Src, policy: rule.policy,
 	}
@@ -3664,6 +3686,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		DiscoKey:        params.DiscoKey,
 		Hostinfo:        params.Hostinfo,
 		LastSeen:        new(time.Now()),
+		UpdatedAt:       time.Now(),
 		IsOnline: new(
 			false,
 		), // Explicitly offline until [State.Connect] is called
@@ -4232,8 +4255,7 @@ func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) 
 	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
 
 	result := tx.
-		Session(&gorm.Session{NowFunc: func() time.Time { return candidate.UpdatedAt }}).
-		Select(columns).
+		Select(append(slices.Clip(columns), "UpdatedAt")).
 		Updates(nodeRow(candidate, prior))
 	if result.Error != nil {
 		return fmt.Errorf("saving node: %w", result.Error)
@@ -5325,7 +5347,7 @@ func (s *State) SetLastControlAddress(id types.NodeID, addr netip.Addr) error {
 		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
 	}
 
-	if node.LastControlAddress().GetOr(netip.Addr{}) == addr {
+	if node.LastControlAddress().GetOr(netip.Addr{}) == addr && !s.isBehind(id) {
 		return nil
 	}
 
@@ -5713,7 +5735,9 @@ func (s *State) CreateLocalUser(user types.User) (*types.User, error) {
 
 		return hsdb.CreateUser(tx, user)
 	})
-	s.userWriteEnded(err)
+	if created != nil {
+		s.userWriteEnded(created.ID, err)
+	}
 
 	if err != nil {
 		return nil, err

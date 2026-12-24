@@ -914,8 +914,15 @@ func (s *State) storeLocked(
 		cause = fmt.Errorf("%w: %v", errPolicyStorePanic, storePanic)
 	}
 
+	lost := stored
+
 	stored, err = s.storedAfterError(readCtx, p.data, cause)
 	if err != nil {
+		if lost != nil && errors.Is(cause, hsdb.ErrCommitUnknown) {
+			//nolint:contextcheck // it outlives the caller
+			s.startLearner(func() { s.learnPolicy(lost.ID) })
+		}
+
 		return nil, storePanic, fmt.Errorf("storing policy: %w", err)
 	}
 

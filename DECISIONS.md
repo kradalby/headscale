@@ -57,10 +57,9 @@ A write committed to the database is served once it answers, whatever fails
 after the commit: a user write whose list refresh fails publishes the user
 it wrote. Memory may run ahead of the database only by a write whose own
 statement failed: node writes go to memory first, and a failed persist
-leaves the change served and unstored until the node's next report or other
-write, or a restart (`State.behind`). Nothing tries again by itself but the
-one write at the end of a doubt, below, so the time at which a session ended is
-best effort while the database is down. A refused write stores nothing, so no
+leaves the change served and unstored until another write of the node, or the
+server itself, stores it (`State.behind`). The server tries again within ten
+seconds until it can, so only a restart before that loses the change. A refused write stores nothing, so no
 reader and no restart sees it.
 `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
@@ -78,14 +77,19 @@ database cannot say, within a few seconds or at all, how the write ended
   client sends it again. One that memory had before the doubt is failed, as if
   its own statement had: it is served, its client gets an error, and it is
   stored after the doubt.
-- a change of a user: the users are read again within the expiry sweep
+- a change of a user: the server waits in the background until the write has
+  ended, and reads the users again
+- a policy: the write answers an error unless the row can be read and has it.
+  The server then waits in the background until the write has ended, and puts
+  the stored policy in force, as a restart would
 - the end of a user: the server reads in the background whether the user is
   gone, as soon as the database answers, and then does all that a deletion
-  does. Until then the nodes of the user are served, and no write of them is
+  does, but for nodes whose row is still there: they had another owner before a
+  later deletion of the user. Until then the nodes of the user are served, and no write of them is
   stored
 - the deletion of an auth key: it logs nothing in from then on, as a login
-  reads the row. Nodes in memory lose it at once if the database answers the
-  next read, else when the deletion is repeated
+  reads the row. If the database answers the next read, nodes in memory lose it
+  at once and the deletion succeeds, else that is so when it is repeated
 - a backfill of addresses: the rows are read at once. If the database is still
   away the backfill fails, and the next one gives memory what the rows have.
   Until then another write of the node can put its old addresses back into the
