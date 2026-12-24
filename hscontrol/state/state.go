@@ -3706,7 +3706,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 			// Omit the AuthKey association: only auth_key_id is persisted here, the
 			// credential row is owned by the credential CRUD and must not be
 			// upserted from this node's (possibly stale) in-memory copy (#2862).
-			err = tx.Omit("AuthKey").Save(&nodeToRegister).Error
+			err := tx.Omit("AuthKey").Save(&nodeToRegister).Error
 			if err != nil {
 				return nil, fmt.Errorf("saving node: %w", err)
 			}
@@ -3721,7 +3721,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 					return nil, fmt.Errorf("using pre auth key: %w", err)
 				}
 
-				// UsePreAuthKey marked the key used; refresh the node's in-memory
+				// ClaimPreAuthKey marked the key used; refresh the node's in-memory
 				// AuthKey so it matches the database.
 				nodeToRegister.AuthKey = params.PreAuthKey.AsCredential()
 			}
@@ -4530,7 +4530,7 @@ func (s *State) reregisterNodeWithPAK(
 		node.AuthKeyID = &pak.ID
 		node.CreatedByUserID = keyUser(pak)
 		// If this registration will consume a single-use key (the tx below
-		// calls UsePreAuthKey under the same condition), reflect that in the
+		// calls ClaimPreAuthKey under the same condition), reflect that in the
 		// cached AuthKey so the in-memory copy matches the database.
 		if !pak.Reusable && !pak.Used {
 			node.AuthKey.Used = true
@@ -4630,7 +4630,7 @@ func (s *State) persistPAKReregistration(
 
 		// Only mark the key used on the *first* registration. On
 		// re-registration the same key is already used and the
-		// atomic compare-and-set in [hsdb.UsePreAuthKey] would otherwise
+		// atomic compare-and-set in [hsdb.ClaimPreAuthKey] would otherwise
 		// reject it as "authkey already used", locking out containers
 		// that restart with the same one-shot key.
 		if reauth {

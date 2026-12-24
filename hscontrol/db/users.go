@@ -277,7 +277,8 @@ func DestroyUserContents(tx *gorm.DB, c *UserContents) error {
 		return fmt.Errorf("deleting the keys of the user: %w", err)
 	}
 
-	// The keys left are tagged: older code has their maker as the owner.
+	// The keys left are tagged, or another user's. Older code has the maker of a
+	// tagged one as its owner.
 	err = tx.Model(&types.Credential{}).
 		Where(
 			"kind = ? AND (user_id = ? OR created_by_user_id = ?)",
