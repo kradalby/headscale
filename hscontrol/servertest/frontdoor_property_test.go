@@ -335,6 +335,11 @@ type frontDoor struct {
 	// numbered are the IDs the server gave users the step at hand makes, by
 	// the ID the step drew.
 	numbered map[uint]uint
+	// racers are the clients that may have spoken in the race an order is of,
+	// each with how often it had registered before.
+	racers map[*TestClient]int
+	// unsent is of an order: a node that has a node key no client sent, or "".
+	unsent string
 	// usersFrom is the lowest ID a user made in a race may have, in the models
 	// of its orders; 0 outside one.
 	usersFrom uint
@@ -346,7 +351,7 @@ type frontDoor struct {
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// watch looks at a fork after each operation done to it.
-	watch []func()
+	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
 	// at rest, by a login or a map request.
 	spokeMu sync.Mutex

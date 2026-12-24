@@ -45,6 +45,8 @@ type op struct {
 	// had by then: a bubble's clock may stand still between two.
 	at             statemodel.Window
 	sent, answered int64
+	// began and ended are when it was under way, also when its answer was lost.
+	began, ended int64
 
 	// machine is the device it is on; node the node it writes, 0 for none, as
 	// the last model it was applied to has it.
@@ -76,6 +78,9 @@ type op struct {
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
 
+	// breaks: it breaks every connection.
+	breaks bool
+
 	// streams: its client opens a stream.
 	streams bool
 
@@ -95,15 +100,20 @@ type op struct {
 
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
-	// logsIn is that it is a login or a restart.
-	logsIn bool
+	// tookKey is, of a login, whether it used its key, or may have when its
+	// answer was lost; sawKey whether the answer says what became of the key: it
+	// ended, or a login had used it up.
+	tookKey, sawKey func() bool
 	// saw is what a login's client was told, for the log.
 	saw string
 	// turn counts the race's requests and answers.
 	turn *atomic.Int64
 }
 
-func (o *op) starts() { o.at.From, o.sent = time.Now(), o.turn.Add(1) }
+func (o *op) starts() {
+	o.at.From, o.sent = time.Now(), o.turn.Add(1)
+	o.began = o.sent
+}
 
 // orAnswers has o take another answer too, which other accepts, where when holds
 // of the model at its place.
@@ -118,11 +128,19 @@ func (o *op) orAnswers(
 
 func (o *op) ends() {
 	o.at.To, o.answered = time.Now(), o.turn.Add(1)
+	o.ended = o.answered
 
 	// The server may go on with it for as long as it likes.
 	if o.failed != nil && lostAnswer(o.failed()) {
 		o.lost, o.answered = true, math.MaxInt64
 	}
+}
+
+// cutBy reports whether o was under way when one of ops broke the connections.
+func (o *op) cutBy(ops []*op) bool {
+	return slices.ContainsFunc(ops, func(p *op) bool {
+		return p.breaks && p.began < o.ended && o.began < p.ended
+	})
 }
 
 // lostAnswer reports whether err is a connection that broke, not an answer.
@@ -144,23 +162,29 @@ func (o *op) before(p *op) bool { return o.answered < p.sent }
 
 // beforeItsLogin are those of ops that knew of a login before the read o could:
 // a login stores its node and its use of the key in one transaction, and puts
-// the node in memory after it. In between, who ends that key or is refused with
-// it has an answer that is after the login, and a read sent then does not show
-// it. The read must still show one state of an order.
+// the node in memory after it. In between, who ends that key, or is refused as it
+// is used up, has an answer that is after the login, and a read sent then does not
+// show it. The read must still show one state of an order. Broken connections write
+// nothing, so they may come before that answer too, for the reads after them.
 //
 // TestReadsLagBehindAStoredLogin turns red once the server closes the gap; this
 // goes with it.
 func (o *op) beforeItsLogin(ops []*op) []*op {
-	if o.read == nil {
+	if o.read == nil && !o.breaks {
 		return nil
 	}
 
 	return slices.DeleteFunc(slices.Clone(ops), func(p *op) bool {
-		return p.key == "" || !slices.ContainsFunc(ops, func(login *op) bool {
-			return login != p && login.logsIn && login.key == p.key &&
-				login.sent < p.answered && o.sent < login.answered
-		})
+		return p.sawKey == nil || !p.sawKey() ||
+			!slices.ContainsFunc(ops, func(login *op) bool { return login.stored(p, o) })
 	})
+}
+
+// stored reports whether the login o may have had its node in the database and
+// not yet in memory both when p saw its key and when the read was sent.
+func (o *op) stored(p, read *op) bool {
+	return o != p && o.tookKey != nil && o.tookKey() && o.key == p.key &&
+		o.sent < p.answered && read.sent < o.answered
 }
 
 // raceKinds are the operations a race draws, by [op.kind].
@@ -232,7 +256,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		})
 	}
 
-	var asked []*op
+	var asked, unread []*op
 
 	if len(reads) > 0 {
 		fns = append(fns, func() {
@@ -246,7 +270,9 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 				o.ends()
 
 				// What it would have shown nobody knows.
-				if o.lost && fd.breaks {
+				if o.lost {
+					unread = append(unread, o)
+
 					continue
 				}
 
@@ -267,6 +293,18 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// The quiet after them runs the sweep and the collector on the model.
 	before := fd.fork()
 
+	before.racers = map[*TestClient]int{}
+
+	for _, nd := range before.nodes {
+		before.racers[nd.tc] = len(nd.tc.RegisterAttempts())
+	}
+
+	for _, o := range ops {
+		if o.client != nil {
+			before.racers[o.client] = len(o.client.RegisterAttempts())
+		}
+	}
+
 	fd.racing = true
 	fd.concurrently(at+": "+shape, nil, fns...)
 	fd.quiet(at)
@@ -283,17 +321,17 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	slices.Sort(before.new)
 	before.newNodeIDs(at+": "+shape, before.new...)
 
-	for _, o := range ops {
-		if o.lost && !fd.breaks {
-			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
-		}
-	}
-
 	all := slices.Concat(ops, asked)
 
 	for _, o := range ops {
 		if o.then != nil {
 			all = append(all, o.then)
+		}
+	}
+
+	for _, o := range slices.Concat(all, unread) {
+		if o.lost && !o.cutBy(ops) {
+			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
 		}
 	}
 
@@ -442,9 +480,9 @@ func (fd *frontDoor) explain(
 
 		var judges []func(*frontDoor) string
 
-		saw := func() {
+		saw := func(o *op) {
 			for _, see := range m.watch {
-				see()
+				see(o)
 			}
 		}
 
@@ -469,7 +507,7 @@ func (fd *frontDoor) explain(
 
 			if o.first != nil && !split {
 				o.first(m)
-				saw()
+				saw(o)
 			}
 
 			judge := o.apply(m)
@@ -477,7 +515,7 @@ func (fd *frontDoor) explain(
 				judges = append(judges, judge)
 			}
 
-			saw()
+			saw(o)
 		}
 
 		return m, judges, ""
@@ -684,6 +722,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		spoke:        map[types.NodeID]bool{},
 		new:          slices.Clone(fd.new),
 		usersFrom:    fd.nextUserID(),
+		racers:       fd.racers,
 	}
 
 	for id, nd := range fd.nodes {
@@ -780,6 +819,10 @@ func (fd *frontDoor) sessions() {
 func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 	if len(fd.new) > 0 {
 		return fmt.Sprintf("the server made %v besides", fd.new)
+	}
+
+	if fd.unsent != "" {
+		return fd.unsent
 	}
 
 	held, err := fd.srv.State().GetPolicy()
@@ -1137,7 +1180,8 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 // each client its stream.
 func (fd *frontDoor) breakOp() *op {
 	return &op{
-		name: "the connections break", all: true, run: fd.srv.BreakConnections,
+		name: "the connections break", all: true, breaks: true,
+		run: fd.srv.BreakConnections,
 		apply: func(*frontDoor) func(*frontDoor) string {
 			return func(*frontDoor) string { return "" }
 		},
@@ -1662,7 +1706,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
-	l.op.failed, l.op.logsIn = l.unanswered, true
+	l.op.failed, l.op.tookKey, l.op.sawKey = l.unanswered, l.tookKey, l.sawKeyUsed
 	l.op.user = l.user.ID
 
 	fd.raceUsers = append(fd.raceUsers, l.user)
@@ -1863,7 +1907,27 @@ func (l *loginOp) run() {
 	// apart only once its answer is lost.
 	if l.key != nil && l.told != nil && lostAnswer(l.err) {
 		l.thenReports()
+
+		l.op.then.began = l.op.began
 	}
+}
+
+// tookKey reports whether the login used its key: a restart under a node key
+// that lives does not, and says so by keeping it.
+func (l *loginOp) tookKey() bool {
+	if l.op.lost {
+		_, kept := l.fd.srv.State().GetNodeByNodeKey(l.held)
+
+		return !kept
+	}
+
+	return l.told != nil && l.told.PrivateNodeKey.Public() != l.held
+}
+
+// sawKeyUsed reports whether the login was refused as its key is used up.
+func (l *loginOp) sawKeyUsed() bool {
+	return !l.op.lost && l.told == nil && l.err != nil &&
+		strings.Contains(l.err.Error(), "already used")
 }
 
 // approveAs completes the login authID as u, as [frontDoor.approveNow] does
@@ -1975,14 +2039,21 @@ func (l *loginOp) nobody(m *frontDoor) bool {
 }
 
 // answers has m tell l, each time something changes, what its client could be
-// told as the holder of node id, and whether the node's key has ended.
+// told as the holder of node id, and whether the node's key has ended: until the
+// first operation that was sent once the client had its answer.
 func (l *loginOp) answers(
 	m *frontDoor,
 	id types.NodeID,
 	was *[]loginAnswer,
 	expired *bool,
 ) {
-	m.watch = append(m.watch, func() {
+	over := false
+
+	m.watch = append(m.watch, func(o *op) {
+		if over = over || l.op.before(o); over {
+			return
+		}
+
 		n, ok := m.w.Topology.Node(id)
 		if ok && m.nodes[id].tc == l.client && (n.Expired ||
 			!n.Deadline.IsZero() && !n.Deadline.After(l.op.at.To)) {
@@ -2023,8 +2094,19 @@ func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) strin
 		m.heardOf(n.ID)
 	}
 
+	var (
+		was     []loginAnswer
+		expired bool
+	)
+
+	l.answers(m, n.ID, &was, &expired)
+
 	return func(m *frontDoor) string {
-		if l.unanswered() == nil || !m.holds(n.ID, l.held) {
+		if l.told != nil {
+			return l.saidOne(was)
+		}
+
+		if l.err == nil || !m.holds(n.ID, l.held) {
 			return ""
 		}
 
@@ -2069,7 +2151,7 @@ func (l *loginOp) begins(m *frontDoor) {
 
 	see()
 
-	m.watch = append(m.watch, see)
+	m.watch = append(m.watch, func(*op) { see() })
 }
 
 // rekeyed reports whether the client, told that its key had ended, logged in
@@ -2144,6 +2226,8 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	// client knows: the server alone can say it.
 	if l.op.lost {
 		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
+			m.sentKey(nv)
+
 			// Its disco key comes with its client's reports.
 			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: m.keys[id].disco}
 		}
@@ -2176,6 +2260,8 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 
 		// Under the key it had before, its old client took it back since.
 		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok && nv.NodeKey() != was {
+			m.sentKey(nv)
+
 			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: nv.DiscoKey()}
 		}
 	}
@@ -2206,6 +2292,24 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	}
 
 	nd.tc = l.client
+}
+
+// sentKey holds the node key the server has for nv, which a login took in the
+// race, to those its clients registered under meanwhile.
+func (fd *frontDoor) sentKey(nv types.NodeView) {
+	for tc, before := range fd.racers {
+		for _, r := range tc.RegisterAttempts()[before:] {
+			if r.NodeKey == nv.NodeKey().ShortString() {
+				return
+			}
+		}
+	}
+
+	fd.unsent = fmt.Sprintf(
+		"n%d has node key %s, which no client of the race sent",
+		nv.ID(),
+		nv.NodeKey().ShortString(),
+	)
 }
 
 // sibling is another client of tc's device, which holds the login p.
@@ -2534,10 +2638,21 @@ func (l *loginOp) judge(
 		return fmt.Sprintf("%s is let in and then turned away: %v", name, l.err)
 	}
 
+	return l.saidOne(was)
+}
+
+// saidOne is how what the client was told is none of was, or "".
+func (l *loginOp) saidOne(was []loginAnswer) string {
 	//nolint:gosec // small
 	got := loginAnswer{registerAnswer: l.said, user: uint(l.told.UserProfile.ID)}
 	if !slices.Contains(was, got) {
-		return fmt.Sprintf("%s is told %+v, and its node was %+v", name, got, was)
+		return fmt.Sprintf(
+			"%s as u%d is told %+v, and its node was %+v",
+			l.op.name,
+			l.user.ID,
+			got,
+			was,
+		)
 	}
 
 	return ""
@@ -2963,8 +3078,12 @@ func (fd *frontDoor) policyOp() *op {
 
 // keyOp ends auth key id.
 func (fd *frontDoor) keyOp(id string) *op {
+	var err error
+
 	o := fd.admin("a key's end", func() error {
-		return fd.send(http.MethodDelete, "/api/headscale/v0/auth-keys/"+id, nil, nil)
+		err = fd.send(http.MethodDelete, "/api/headscale/v0/auth-keys/"+id, nil, nil)
+
+		return err
 	}, func(m *frontDoor) bool {
 		return !m.authKeys[id].gone || !m.authKeys[id].revoked.From.IsZero()
 	}, func(m *frontDoor, during statemodel.Window) {
@@ -2974,7 +3093,7 @@ func (fd *frontDoor) keyOp(id string) *op {
 
 		m.keyEnded(id)
 	})
-	o.key = id
+	o.key, o.sawKey = id, func() bool { return err == nil }
 
 	return o
 }
@@ -3495,5 +3614,102 @@ func TestReadsLagBehindAStoredLogin(t *testing.T) {
 			"after the end of a key that let a node in, %d nodes are listed, want 0",
 			seen,
 		)
+	}
+}
+
+// TestLagExcuse holds [op.beforeItsLogin] to the gap: a read may come before the
+// answer of who saw a key used while the login that used it was under way.
+func TestLagExcuse(t *testing.T) {
+	yes := func() bool { return true }
+	no := func() bool { return false }
+	login := func(sent, answered int64, took, saw func() bool) *op {
+		return &op{sent: sent, answered: answered, key: "1", tookKey: took, sawKey: saw}
+	}
+	end := func(key string, saw func() bool) *op {
+		return &op{sent: 2, answered: 3, key: key, sawKey: saw}
+	}
+
+	for _, tt := range []struct {
+		name    string
+		p, with *op
+		want    bool
+	}{
+		{"a key's end", end("1", yes), login(1, 9, yes, no), true},
+		{"a key's end that is refused", end("1", no), login(1, 9, yes, no), false},
+		{"the end of another key", end("2", yes), login(1, 9, yes, no), false},
+		{"a login refused the used key", login(2, 3, no, yes), login(1, 9, yes, no), true},
+		{"a login let in", login(2, 3, yes, no), login(1, 9, yes, no), false},
+		{"a login let in, and one refused", login(2, 3, yes, no), login(1, 9, no, yes), false},
+		{"a restart that needs no key", end("1", yes), login(1, 9, no, no), false},
+		{"a login that has answered", end("1", yes), login(1, 4, yes, no), false},
+		{"a login sent after", end("1", yes), login(4, 9, yes, no), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			read := &op{sent: 5, answered: 6, read: &fdRead{}}
+
+			got := read.beforeItsLogin([]*op{tt.p, tt.with})
+			assert.Equal(t, tt.want, slices.Contains(got, tt.p))
+			assert.NotContains(t, got, tt.with)
+
+			breaks := &op{sent: 5, answered: 6, breaks: true}
+			assert.Equal(t, got, breaks.beforeItsLogin([]*op{tt.p, tt.with}))
+
+			write := &op{sent: 5, answered: 6}
+			assert.Empty(t, write.beforeItsLogin([]*op{tt.p, tt.with}))
+		})
+	}
+}
+
+// TestLoginAnswersEnd: what an operation does that was sent once a login had its
+// answer does not explain that answer.
+func TestLoginAnswersEnd(t *testing.T) {
+	const id types.NodeID = 7
+
+	held := key.NewNode()
+
+	for _, tt := range []struct {
+		name string
+		sent int64
+		want []loginAnswer
+	}{
+		{
+			"during the login",
+			2,
+			[]loginAnswer{
+				{user: 1},
+				{authorized: true, user: 1},
+			},
+		},
+		{
+			"after its answer",
+			4,
+			[]loginAnswer{{user: 1}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := &TestClient{}
+			l := &loginOp{
+				op:     &op{sent: 1, answered: 3},
+				client: tc, told: &persist.Persist{PrivateNodeKey: held},
+			}
+
+			m := &frontDoor{
+				nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
+				keys:  map[types.NodeID]fdKeys{id: {node: held.Public()}},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1, Pending: true}}
+
+			var (
+				was     []loginAnswer
+				expired bool
+			)
+
+			l.answers(m, id, &was, &expired)
+			m.watch[0](l.op)
+			m.editModel(policymodel.SetPending{ID: id})
+			m.watch[0](&op{sent: tt.sent})
+
+			assert.Equal(t, tt.want, was)
+		})
 	}
 }
