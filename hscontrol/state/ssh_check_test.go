@@ -82,6 +82,19 @@ func TestSSHCheckAuthClear(t *testing.T) {
 	require.False(t, ok)
 }
 
+// TestSSHCheckAuthKeptUnderItsPolicy records an approval under the policy in
+// force before the write that published it tidies the approvals: it stays.
+// The write tidies after it publishes, so a check can come in between.
+func TestSSHCheckAuthKeptUnderItsPolicy(t *testing.T) {
+	s := newTestStateForSSHCheck(t)
+
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(2))
+	s.dropStaleSSHCheckAuth()
+
+	_, ok := s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
+	require.True(t, ok)
+}
+
 func TestSSHCheckAuthConcurrent(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 

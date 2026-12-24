@@ -2340,9 +2340,7 @@ func (s *State) setPolicy(pol []byte) (bool, error) {
 		return false, err
 	}
 
-	// Clear SSH check auth times so stale approvals don't persist if
-	// checkPeriod rules were modified or removed.
-	s.ClearSSHCheckAuth()
+	s.dropStaleSSHCheckAuth()
 
 	return true, nil
 }
@@ -3110,6 +3108,22 @@ func (s *State) LastSSHAuth(check SSHCheck, src, dst types.NodeID) (time.Time, b
 	}
 
 	return record.at, true
+}
+
+// dropStaleSSHCheckAuth drops the approvals given under a policy no longer in
+// force. One given under the policy in force stays: a check can see a new
+// policy before the write that published it tidies up.
+func (s *State) dropStaleSSHCheckAuth() {
+	policy := s.Snapshot().policyRevision()
+
+	s.sshCheckMu.Lock()
+	defer s.sshCheckMu.Unlock()
+
+	for pair, record := range s.sshCheckAuth {
+		if record.policy != policy {
+			delete(s.sshCheckAuth, pair)
+		}
+	}
 }
 
 // ClearSSHCheckAuth clears all recorded SSH check auth times.
