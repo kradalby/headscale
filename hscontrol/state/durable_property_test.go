@@ -68,10 +68,11 @@ type dbLevel struct {
 	faults   []bool
 	opFaults []dbFault
 	// lost says of which ops the answer to the first commit is lost.
-	// asks of which the write asks next how that commit ended.
-	lost, asks map[int]bool
-	armed      atomic.Bool
-	npoints    atomic.Int64
+	lost map[int]bool
+	// asks are the goroutines whose next statement asks how a commit ended.
+	asks    map[uint64]bool
+	armed   atomic.Bool
+	npoints atomic.Int64
 
 	mu sync.Mutex
 	// op is the op each goroutine runs, by goroutine; faulted the
@@ -258,7 +259,7 @@ func (l *dbLevel) point(point string) error {
 		// ended, so its caller is told of no fault. SQLite is no server
 		// whose answer can be lost.
 		if mine && l.lost[op] && l.cfg.Database.Type == types.DatabasePostgres {
-			l.lost[op], l.asks[op] = false, true
+			l.lost[op], l.asks[g] = false, true
 			l.tally.add("fault: a commit's answer lost")
 
 			return errLost
@@ -269,8 +270,8 @@ func (l *dbLevel) point(point string) error {
 
 	// The write asks how its commit ended, holding locks. Failed, it would ask
 	// again by the clock, which cannot move while others wait for those.
-	if mine && l.asks[op] {
-		l.asks[op] = false
+	if l.asks[g] {
+		l.asks[g] = false
 
 		return nil
 	}
@@ -292,6 +293,11 @@ func (l *dbLevel) point(point string) error {
 	}
 
 	l.faulted[g] = true
+
+	// A commit that fails without the server's word on it is asked for too.
+	if point == "commit" && l.cfg.Database.Type == types.DatabasePostgres {
+		l.asks[g] = true
+	}
 
 	l.tally.add("fault: " + point)
 
@@ -645,7 +651,7 @@ func (l *dbLevel) batch(at string) {
 		}
 	}
 
-	l.lost, l.asks = map[int]bool{}, map[int]bool{}
+	l.lost, l.asks = map[int]bool{}, map[uint64]bool{}
 	for i := range ops {
 		l.lost[i] = rapid.IntRange(0, 3).Draw(l.t, "commit's answer lost") == 0
 	}
