@@ -1,6 +1,7 @@
 package servertest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,11 +18,13 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
@@ -66,9 +70,6 @@ type op struct {
 
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
-	// early are the operations that o may come before though it was sent after
-	// their answer ([op.beforeItsLogin]).
-	early []*op
 	// first is what the server writes in a transaction of its own before it
 	// does the rest, nil for nothing; leads is the operation o is the first of.
 	first func(m *frontDoor)
@@ -101,10 +102,6 @@ type op struct {
 
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
-	// tookKey is, of a login, whether it used its key, or may have when its
-	// answer was lost; sawKey whether the answer says what became of the key: it
-	// ended, or a login had used it up.
-	tookKey, sawKey func() bool
 	// saw is what a login's client was told, for the log.
 	saw string
 	// turn counts the race's requests and answers.
@@ -161,42 +158,185 @@ func lostAnswer(err error) bool {
 // that o did.
 func (o *op) before(p *op) bool { return o.answered < p.sent }
 
-// beforeItsLogin are those of ops that knew of a login before a read sent with o
-// could: a login stores its node and its use of the key in one transaction, and
-// puts the node in memory after it. In between, who ends that key, or is refused
-// as it is used up, has an answer that is after the login, and a read sent then
-// does not show it. The read must still show one state of an order, and what
-// else came before it then came before that answer too ([unread]).
+// fdStored is a write of an order and the model before it.
 //
-// TestReadsLagBehindAStoredLogin turns red once the server closes the gap; this
-// goes with it.
-func (o *op) beforeItsLogin(ops []*op) []*op {
-	return slices.DeleteFunc(slices.Clone(ops), func(p *op) bool {
-		return p.sawKey == nil || !p.sawKey() ||
-			!slices.ContainsFunc(ops, func(login *op) bool { return login.stored(p, o) })
-	})
+// A write has two moments within its own request: it is stored in the database,
+// and later it is shown, by memory. An answer that reads the database may follow
+// from a write that no list shows yet, so an order is the one the writes were
+// stored in, and a read, which is of memory alone, may miss those before it that
+// were not answered when it was sent ([frontDoor.missing]). A read that misses an
+// answered write, or shows what was never stored, has no order.
+//
+// TestReadsLagBehindAStoredLogin and TestLoginOutlivesItsTags turn red once the
+// server stores and shows a write at one moment; this goes with them.
+type fdStored struct {
+	by  *op
+	was *frontDoor
+	// nodes and users are those it changed.
+	nodes []types.NodeID
+	users []uint
 }
 
-// stored reports whether the login o may have had its node in the database and
-// not yet in memory both when p saw its key and when the read was sent.
-func (o *op) stored(p, read *op) bool {
-	return o != p && o.tookKey != nil && o.tookKey() && o.key == p.key &&
-		o.sent < p.answered && read.sent < o.answered
-}
+// changed notes what became of w in m, the model after it.
+func (w *fdStored) changed(m *frontDoor) {
+	now := time.Now()
 
-// unread reports whether p, answered before an operation of order was sent, comes
-// after that one with no read behind it that p may come after: only a read tells
-// that what p knew of was not in memory yet.
-func unread(order []*op, p *op) bool {
-	for i, o := range order {
-		if p.before(o) && !slices.ContainsFunc(order[i:], func(r *op) bool {
-			return r.read != nil && slices.Contains(r.early, p)
-		}) {
-			return true
+	// Whose name a node shows is the user's, not the node's.
+	was := w.was.fork()
+	was.w.Topology.Users = m.w.Topology.Users
+
+	same := func(id types.NodeID) bool {
+		a, before := was.w.Topology.Node(id)
+		b, after := m.w.Topology.Node(id)
+
+		return before == after && (!after || reflect.DeepEqual(a, b) &&
+			was.nodes[id].life.Expiry == m.nodes[id].life.Expiry &&
+			maps.Equal(was.shows(a, now), m.shows(b, now)))
+	}
+
+	for _, n := range slices.Concat(was.w.Topology.Nodes, m.w.Topology.Nodes) {
+		if !same(n.ID) && !slices.Contains(w.nodes, n.ID) {
+			w.nodes = append(w.nodes, n.ID)
 		}
 	}
 
-	return false
+	for _, u := range slices.Concat(w.was.w.Topology.Users, m.w.Topology.Users) {
+		a, before := w.was.w.Topology.User(u.ID)
+		b, after := m.w.Topology.User(u.ID)
+
+		if (before != after || a != b) && !slices.Contains(w.users, u.ID) {
+			w.users = append(w.users, u.ID)
+		}
+	}
+}
+
+// wrote reports whether w and o changed one node or one user.
+func (w *fdStored) wrote(o *fdStored) bool {
+	return slices.ContainsFunc(w.nodes, func(id types.NodeID) bool {
+		return slices.Contains(o.nodes, id)
+	}) || slices.ContainsFunc(w.users, func(id uint) bool {
+		return slices.Contains(o.users, id)
+	})
+}
+
+// missing is this model as memory has it without those of stored that misses
+// says, or nil: who writes a node or a user waits until the write before it is
+// shown.
+func (fd *frontDoor) missing(stored []fdStored, misses uint) *frontDoor {
+	m := fd.fork()
+
+	for i := range slices.Backward(stored) {
+		w := &stored[i]
+		if misses&(1<<i) == 0 {
+			continue
+		}
+
+		for j := i + 1; j < len(stored); j++ {
+			if misses&(1<<j) == 0 && w.wrote(&stored[j]) {
+				return nil
+			}
+		}
+
+		for _, id := range w.nodes {
+			m.w.Topology.Nodes = slices.DeleteFunc(
+				slices.Clone(m.w.Topology.Nodes),
+				func(n policymodel.Node) bool { return n.ID == id },
+			)
+
+			if n, there := w.was.w.Topology.Node(id); there {
+				m.w.Topology.Nodes = append(m.w.Topology.Nodes, n)
+				m.nodes[id], m.keys[id] = w.was.nodes[id], w.was.keys[id]
+			}
+		}
+
+		for _, id := range w.users {
+			m.w.Topology.Users = slices.DeleteFunc(
+				slices.Clone(m.w.Topology.Users),
+				func(u policymodel.User) bool { return u.ID == id },
+			)
+
+			if u, there := w.was.w.Topology.User(id); there {
+				m.w.Topology.Users = append(m.w.Topology.Users, u)
+			}
+		}
+	}
+
+	return m
+}
+
+// fdLag is what the reads of an order so far may have missed: each a set of the
+// first seen writes that no later read may add to.
+//
+// Unless on, no read misses anything.
+type fdLag struct {
+	on     bool
+	stored []fdStored
+	missed []uint
+	seen   int
+}
+
+// stores does o, a write, to m, and notes it.
+func (l *fdLag) stores(m *frontDoor, o *op, do func()) {
+	if !l.on {
+		do()
+
+		return
+	}
+
+	w := fdStored{by: o, was: m.fork()}
+
+	do()
+	w.changed(m)
+	l.stored = append(l.stored, w)
+}
+
+// read is how o, a read, differs from every state that memory may have been in
+// at its place in the order that m is of, or "".
+func (l *fdLag) read(m *frontDoor, o *op, collected map[types.NodeID]bool) string {
+	if !l.on {
+		return m.readDiffers(o.read, collected)
+	}
+
+	var could uint
+
+	for i, w := range l.stored {
+		if !w.by.before(o) && len(w.nodes)+len(w.users) > 0 {
+			could |= 1 << i
+		}
+	}
+
+	var (
+		missed []uint
+		differ string
+	)
+
+	// Each subset of could, and nothing at the last.
+	for misses := could; ; misses = (misses - 1) & could {
+		old := misses & (1<<l.seen - 1)
+		if l.seen == 0 || slices.ContainsFunc(
+			l.missed,
+			func(before uint) bool { return old&^before == 0 },
+		) {
+			if at := m.missing(l.stored, misses); at != nil {
+				differ = at.readDiffers(o.read, collected)
+				if differ == "" {
+					missed = append(missed, misses)
+				}
+			}
+		}
+
+		if misses == 0 {
+			break
+		}
+	}
+
+	if len(missed) > 0 {
+		l.missed, l.seen = missed, len(l.stored)
+
+		return ""
+	}
+
+	return cmp.Or(differ, "a read shows a write again that the one before it missed")
 }
 
 // raceKinds are the operations a race draws, by [op.kind].
@@ -355,10 +495,6 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	for _, o := range all {
-		o.early = o.beforeItsLogin(ops)
-	}
-
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
 		m.collected(before, fd, from)
 		m.settleClock()
@@ -486,11 +622,17 @@ func (fd *frontDoor) explain(
 	// split has the first write of an operation and the rest be two.
 	split := false
 
+	// late has the reads miss what was stored and not shown yet.
+	late := false
+
 	// play does order to a fork, up to a read that shows something else.
 	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
 		m := fd.fork()
 
-		var judges []func(*frontDoor) string
+		var (
+			judges []func(*frontDoor) string
+			lag    = fdLag{on: late}
+		)
 
 		saw := func(o *op) {
 			for _, see := range m.watch {
@@ -510,26 +652,26 @@ func (fd *frontDoor) explain(
 			}
 
 			if o.read != nil {
-				if d := m.readDiffers(o.read, collected); d != "" {
+				if d := lag.read(m, o, collected); d != "" {
 					return m, nil, d
 				}
 
 				continue
 			}
 
-			m.doing = o
+			lag.stores(m, o, func() {
+				if o.first != nil && !split {
+					o.first(m)
+					saw(o)
+				}
 
-			if o.first != nil && !split {
-				o.first(m)
+				judge := o.apply(m)
+				if !o.lost {
+					judges = append(judges, judge)
+				}
+
 				saw(o)
-			}
-
-			judge := o.apply(m)
-			if !o.lost {
-				judges = append(judges, judge)
-			}
-
-			saw(o)
+			})
 		}
 
 		return m, judges, ""
@@ -573,8 +715,8 @@ func (fd *frontDoor) explain(
 		for i, o := range rest {
 			if slices.ContainsFunc(
 				rest,
-				func(p *op) bool { return p.before(o) && !slices.Contains(o.early, p) || p.leads == o },
-			) || unread(order, o) {
+				func(p *op) bool { return p.before(o) || p.leads == o },
+			) {
 				continue
 			}
 
@@ -608,11 +750,22 @@ func (fd *frontDoor) explain(
 
 	won, order := walk(nil, ops)
 
-	// Another operation may have come between an operation's two writes. The
-	// orders are many more then, so they are tried only when none above fits.
-	if parts := firsts(ops); won == nil && len(parts) > 0 {
-		split = true
-		won, order = walk(nil, append(parts, ops...))
+	// Another operation may have come between an operation's two writes, and a
+	// read between the moments of one. What fits is many more then, so it is
+	// tried only when none above fits.
+	parts := firsts(ops)
+	split = len(parts) > 0
+
+	if won == nil && split {
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
+	}
+
+	if late = true; won == nil {
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
+
+		if won != nil {
+			fd.run.tally.steps["race: a read misses what is stored"]++
+		}
 	}
 
 	// What came furthest says most.
@@ -1027,7 +1180,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 					return present(m) && (holder == 0 || holder == id)
 				},
-				func(m *frontDoor, _ statemodel.Window) { m.relabel(id, name) },
+				func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
 				refusal{present, http.StatusBadRequest},
 			)
 		},
@@ -1113,26 +1266,11 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 // forget takes node id from the model.
 func (fd *frontDoor) forget(id types.NodeID) {
-	if nd := fd.nodes[id]; fd.doing != nil && nd != nil {
-		n, _ := fd.w.Topology.Node(id)
-		fd.freed = append(fd.freed, fdFreed{nd.name, n.Machine(), n.Pending, fd.doing})
-	}
-
 	fd.editModel(policymodel.Leave{ID: id})
 	delete(fd.nodes, id)
 	delete(fd.keys, id)
 	delete(fd.idle, id)
 	delete(fd.gone, id)
-}
-
-// relabel gives node id its label, and frees the one it had.
-func (fd *frontDoor) relabel(id types.NodeID, name string) {
-	nd := fd.nodes[id]
-	if fd.doing != nil && nd.name != name {
-		fd.freed = append(fd.freed, fdFreed{name: nd.name, by: fd.doing})
-	}
-
-	nd.name = name
 }
 
 // holds reports whether node id is there under node key k.
@@ -1765,7 +1903,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
-	l.op.failed, l.op.tookKey, l.op.sawKey = l.unanswered, l.tookKey, l.sawKeyUsed
+	l.op.failed = l.unanswered
 	l.op.user = l.user.ID
 
 	fd.raceUsers = append(fd.raceUsers, l.user)
@@ -1969,24 +2107,6 @@ func (l *loginOp) run() {
 
 		l.op.then.began = l.op.began
 	}
-}
-
-// tookKey reports whether the login used its key: a restart under a node key
-// that lives does not, and says so by keeping it.
-func (l *loginOp) tookKey() bool {
-	if l.op.lost {
-		_, kept := l.fd.srv.State().GetNodeByNodeKey(l.held)
-
-		return !kept
-	}
-
-	return l.told != nil && l.told.PrivateNodeKey.Public() != l.held
-}
-
-// sawKeyUsed reports whether the login was refused as its key is used up.
-func (l *loginOp) sawKeyUsed() bool {
-	return !l.op.lost && l.told == nil && l.err != nil &&
-		strings.Contains(l.err.Error(), "already used")
 }
 
 // approveAs completes the login authID as u, as [frontDoor.approveNow] does
@@ -2471,8 +2591,18 @@ func (l *loginOp) join(
 		n.User = 0
 	}
 
-	name, pending := m.newNode(id, nd.host, near.Machine(), l)
-	n.Pending = pending
+	// The device's decision, else the setting's.
+	known := false
+
+	for _, o := range m.w.Topology.Nodes {
+		if o.Machine() == near.Machine() {
+			n.Pending, known = o.Pending, true
+		}
+	}
+
+	if !known {
+		n.Pending = m.approval
+	}
 
 	if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
 		n.V4, n.V6 = nv.IPv4().Get(), nv.IPv6().Get()
@@ -2484,8 +2614,7 @@ func (l *loginOp) join(
 
 	m.nodes[id] = nd
 	m.editModel(policymodel.Join{Node: n})
-
-	nd.name = name
+	nd.name = m.uniqueName(id, nd.host)
 	nd.contact = time.Now()
 	nd.life = statemodel.Life{Created: l.op.at}
 	nd.life.LoggedIn(l.login(m, false, n.Tagged()))
@@ -2496,91 +2625,6 @@ func (l *loginOp) join(
 	}
 
 	return id
-}
-
-// fdFreed is what a node held that by deleted or renamed, in the order at hand.
-type fdFreed struct {
-	name string
-	// machine is the device it was deleted from, 0 for a rename.
-	machine types.NodeID
-	pending bool
-	by      *op
-}
-
-// newNode is what the other nodes decide of node id, which login l makes with
-// hostname on machine: its label, and whether it waits for approval. The server
-// decides both on one state before it stores the node, so it may be the state
-// before a deletion or a rename that ran while the login did: a name was taken
-// when it was chosen.
-func (fd *frontDoor) newNode(
-	id types.NodeID,
-	hostname string,
-	machine types.NodeID,
-	l *loginOp,
-) (string, bool) {
-	name, pending := fd.decided(id, hostname, machine, nil)
-
-	nv, ok := fd.srv.State().GetNodeByID(id)
-	if !ok {
-		return name, pending
-	}
-
-	is := func(name string, pending bool) bool {
-		return nv.GivenName() == name && (nv.Approved() != pending || l.byHand())
-	}
-
-	if is(name, pending) {
-		return name, pending
-	}
-
-	for i, f := range slices.Backward(fd.freed) {
-		if f.by.before(l.op) {
-			break
-		}
-
-		if then, waits := fd.decided(
-			id,
-			hostname,
-			machine,
-			fd.freed[i:],
-		); is(
-			then,
-			waits,
-		) {
-			fd.run.tally.step("a new node was decided on beside a name freed since")
-
-			return then, waits
-		}
-	}
-
-	return name, pending
-}
-
-// decided is what [frontDoor.newNode] tells, with what freed holds there yet.
-func (fd *frontDoor) decided(
-	id types.NodeID,
-	hostname string,
-	machine types.NodeID,
-	freed []fdFreed,
-) (string, bool) {
-	// The device's decision, else the setting's.
-	held, pending := map[string]bool{}, fd.approval
-
-	for _, f := range freed {
-		held[f.name] = true
-
-		if f.machine == machine {
-			pending = f.pending
-		}
-	}
-
-	for _, o := range fd.w.Topology.Nodes {
-		if o.Machine() == machine {
-			pending = o.Pending
-		}
-	}
-
-	return fd.freeName(id, hostname, held), pending
 }
 
 // used notes that a node took the login's key; a login that failed took none.
@@ -2654,7 +2698,7 @@ func (fd *frontDoor) rehosted(id types.NodeID, host string) {
 	nd.host = host
 
 	if derived {
-		fd.relabel(id, fd.uniqueName(id, host))
+		nd.name = fd.uniqueName(id, host)
 	}
 }
 
@@ -3215,7 +3259,7 @@ func (fd *frontDoor) keyOp(id string) *op {
 
 		m.keyEnded(id)
 	})
-	o.key, o.sawKey = id, func() bool { return err == nil }
+	o.key = id
 
 	return o
 }
@@ -3688,7 +3732,11 @@ func TestOrdersExplainReads(t *testing.T) {
 	w.Topology.Users = []policymodel.User{{ID: 1, Name: "alice"}}
 	w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}}
 
-	fd := &frontDoor{w: w, nodes: map[types.NodeID]*fdNode{id: {name: "web"}}}
+	fd := &frontDoor{
+		w: w, nodes: map[types.NodeID]*fdNode{id: {name: "web"}},
+		run:  &fdRun{tally: newFDTally()},
+		keys: map[types.NodeID]fdKeys{},
+	}
 
 	kind := fdReads[slices.IndexFunc(
 		fdReads, func(k fdReadKind) bool { return k.name == "v0 node" },
@@ -3726,24 +3774,58 @@ func TestOrdersExplainReads(t *testing.T) {
 		return &op{name: "a read", sent: sent, answered: answered, read: r}
 	}
 
-	// A login under way from 1 to 9 has the deletion's key, which refused says is
-	// used up. The rename at 5 is in memory, what the login did is not.
-	yes, no := func() bool { return true }, func() bool { return false }
+	// A deletion under way from 1 to 9 is stored, for who is refused at 3 knew of
+	// it, and no read needs to show it before its answer.
 	late := func(more ...*op) []*op {
-		login := deletion(1, 9)
-		login.name, login.key, login.tookKey, login.sawKey = "a login", "1", yes, no
-
 		refused := &op{
-			name: "refused", key: "1", tookKey: no, sawKey: yes, sent: 2, answered: 3,
+			name: "refused", sent: 2, answered: 3,
 			apply: func(m *frontDoor) func(*frontDoor) string {
 				_, there := m.w.Topology.Node(id)
-				m.unsent = map[bool]string{true: "refused with no login before it"}[there]
+				m.unsent = map[bool]string{true: "refused with nothing deleted"}[there]
 
 				return func(*frontDoor) string { return "" }
 			},
 		}
 
-		return append([]*op{login, refused}, more...)
+		return append([]*op{deletion(1, 9), refused}, more...)
+	}
+	alicia := &op{
+		name: "a user's rename", sent: 4, answered: 5,
+		apply: func(m *frontDoor) func(*frontDoor) string {
+			m.editModel(policymodel.RenameUser{ID: 1, Name: "alicia"})
+
+			return func(*frontDoor) string { return "" }
+		},
+	}
+	// Who is told of the name db needs the rename before it; the next name of the
+	// node can then not be shown before db was.
+	renames := []*op{
+		rename(1, 9),
+		{
+			name:     "told db",
+			sent:     2,
+			answered: 3,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				m.unsent = strings.TrimPrefix(m.nodes[id].name, "db")
+
+				return func(*frontDoor) string { return "" }
+			},
+		},
+		{
+			name:     "another name",
+			sent:     4,
+			answered: 5,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				m.nodes[id].name = "n7"
+
+				return func(*frontDoor) string { return "" }
+			},
+		},
+	}
+	of := func(user string) *fdRead {
+		return &fdRead{kind: kind, id: id, nodes: map[types.NodeID]fdShown{
+			id: {"name": "web", "owner": "user 1 " + user},
+		}}
 	}
 
 	for _, tt := range []struct {
@@ -3752,8 +3834,14 @@ func TestOrdersExplainReads(t *testing.T) {
 		want bool
 	}{
 		{"late", late(read(4, 5, there("web"))), true},
-		{"late, after a write", late(rename(4, 5), read(6, 7, there("db"))), true},
-		{"late, after a write it misses", late(rename(4, 5), read(6, 7, there("web"))), false},
+		{"late, once it is answered", late(read(10, 11, there("web"))), false},
+		{"late, a name nobody gave", late(read(4, 5, there("n7"))), false},
+		{"late, twice", late(read(4, 5, there("web")), read(6, 7, there("web"))), true},
+		{"shown, then late", late(read(4, 5, gone), read(6, 7, there("web"))), false},
+		{"late, after another write", late(alicia, read(6, 7, of("alicia"))), true},
+		{"late, after one it misses", late(alicia, read(6, 7, of("alice"))), false},
+		{"a later name", append(renames, read(6, 7, there("n7"))), true},
+		{"the name before both", append(renames, read(6, 7, there("web"))), false},
 		{"gone, then there", []*op{deletion(1, 9), read(2, 3, gone), read(4, 5, there("web"))}, false},
 		{"there, then gone", []*op{deletion(1, 9), read(2, 3, there("web")), read(4, 5, gone)}, true},
 		{"gone before it was asked to go", []*op{read(1, 2, gone), deletion(3, 4)}, false},
@@ -3763,10 +3851,6 @@ func TestOrdersExplainReads(t *testing.T) {
 		{"a name nobody gave", []*op{rename(1, 9), read(2, 3, there("n7"))}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, o := range tt.ops {
-				o.early = o.beforeItsLogin(tt.ops)
-			}
-
 			_, order, diffs := fd.explain(
 				tt.ops,
 				nil,
@@ -3777,7 +3861,7 @@ func TestOrdersExplainReads(t *testing.T) {
 	}
 }
 
-// TestReadsLagBehindAStoredLogin holds the gap that [op.beforeItsLogin] excuses.
+// TestReadsLagBehindAStoredLogin holds the gap that [fdStored] allows.
 // Red means the server closed it: then delete both.
 func TestReadsLagBehindAStoredLogin(t *testing.T) {
 	srv := NewServer(t)
@@ -3812,39 +3896,163 @@ func TestReadsLagBehindAStoredLogin(t *testing.T) {
 	}
 }
 
-// TestLagExcuse holds [op.beforeItsLogin] to the gap: a read may come before the
-// answer of who saw a key used while the login that used it was under way.
-func TestLagExcuse(t *testing.T) {
-	yes := func() bool { return true }
-	no := func() bool { return false }
-	login := func(sent, answered int64, took, saw func() bool) *op {
-		return &op{sent: sent, answered: answered, key: "1", tookKey: took, sawKey: saw}
+// TestLoginOutlivesItsTags shows the gap that [fdStored] allows: a login
+// takes a node for the tags its user owned when it chose, though a list showed
+// before it that they own them no more.
+func TestLoginOutlivesItsTags(t *testing.T) {
+	var stored atomic.Pointer[func()]
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		require.NoError(tb, statemodel.Points(s, func(point string) error {
+			if point == "committed" {
+				if f := stored.Swap(nil); f != nil {
+					(*f)()
+				}
+			}
+
+			return nil
+		}))
+	}))
+	st := srv.State()
+	alice, bob := srv.CreateUser(t, "alice"), srv.CreateUser(t, "bob")
+
+	_, err := st.SetPolicy([]byte(`{"tagOwners": {"tag:b": ["alice@", "bob@"]}}`))
+	require.NoError(t, err)
+
+	tagged := srv.CreateTaggedPreAuthKey(t, types.UserID(bob.ID), []string{"tag:b"})
+	c := NewClient(t, srv, "node", WithAuthKey(tagged))
+	node := st.ListNodes().At(0)
+	own := srv.CreatePreAuthKey(t, types.UserID(alice.ID))
+
+	shown := false
+	rename := func() {
+		done := make(chan bool, 1)
+
+		go func() {
+			_, err := st.RenameUser(types.UserID(alice.ID), "alicia")
+			if err != nil {
+				t.Errorf("renaming alice: %v", err)
+			}
+
+			nv, _ := st.GetNodeByID(node.ID())
+
+			user, _ := st.GetUserByID(types.UserID(alice.ID))
+			done <- user != nil && user.Name == "alicia" &&
+				nv.NodeKey() == node.NodeKey()
+		}()
+
+		// Without the gap the rename waits for the login.
+		select {
+		case shown = <-done:
+		case <-time.After(5 * time.Second):
+		}
 	}
-	end := func(key string, saw func() bool) *op {
-		return &op{sent: 2, answered: 3, key: key, sawKey: saw}
-	}
+	stored.Store(&rename)
+
+	NewClient(
+		t,
+		srv,
+		"again",
+		WithUser(alice),
+		WithAuthKey(own),
+		WithMachineOf(c),
+	)
+
+	nv, _ := st.GetNodeByID(node.ID())
+
+	assert.True(t, shown, "the rename is shown before the login")
+	assert.NotEqual(t, node.NodeKey(), nv.NodeKey(), "the login took the node")
+
+	// The rename is sent at 2 and answered at 3, the login answered at 9.
+	kind := fdReads[slices.IndexFunc(
+		fdReads, func(k fdReadKind) bool { return k.name == "v0 node" },
+	)]
 
 	for _, tt := range []struct {
-		name    string
-		p, with *op
-		want    bool
+		name  string
+		sent  int64
+		owner int
+		want  bool
 	}{
-		{"a key's end", end("1", yes), login(1, 9, yes, no), true},
-		{"a key's end that is refused", end("1", no), login(1, 9, yes, no), false},
-		{"the end of another key", end("2", yes), login(1, 9, yes, no), false},
-		{"a login refused the used key", login(2, 3, no, yes), login(1, 9, yes, no), true},
-		{"a login let in", login(2, 3, yes, no), login(1, 9, yes, no), false},
-		{"a login let in, and one refused", login(2, 3, yes, no), login(1, 9, no, yes), false},
-		{"a restart that needs no key", end("1", yes), login(1, 9, no, no), false},
-		{"a login that has answered", end("1", yes), login(1, 4, yes, no), false},
-		{"a login sent after", end("1", yes), login(4, 9, yes, no), false},
+		{name: "a login under way", sent: 1, want: true},
+		{name: "a login sent after the answer", sent: 4},
+		{name: "a user who never owned the tag", sent: 1, owner: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			read := &op{sent: 5, answered: 6, read: &fdRead{}}
+			user := policymodel.User{ID: alice.ID, Name: "alice"}
+			fd := &frontDoor{
+				srv:      srv,
+				run:      &fdRun{tally: newFDTally()},
+				keys:     map[types.NodeID]fdKeys{},
+				nodes:    map[types.NodeID]*fdNode{node.ID(): {name: "web"}},
+				authKeys: map[string]*fdKey{"1": {maker: alice.ID, reusable: true}},
+			}
+			fd.w.Topology.Users = []policymodel.User{user}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: node.ID(), Tags: []int{1}}}
+			fd.w.Policy.TagOwners[1] = []policymodel.Sel{
+				{Kind: policymodel.SelUser, I: tt.owner},
+			}
 
-			got := read.beforeItsLogin([]*op{tt.p, tt.with})
-			assert.Equal(t, tt.want, slices.Contains(got, tt.p))
-			assert.NotContains(t, got, tt.with)
+			nothing := func(*frontDoor) string { return "" }
+			ops := []*op{
+				{
+					name:     "a user's rename",
+					sent:     2,
+					answered: 3,
+					apply: func(m *frontDoor) func(*frontDoor) string {
+						m.editModel(policymodel.RenameUser{ID: alice.ID, Name: "alicia"})
+
+						return nothing
+					},
+				},
+				{
+					name:     "a read",
+					sent:     5,
+					answered: 6,
+					read: &fdRead{
+						kind: kind,
+						id:   node.ID(),
+						nodes: map[types.NodeID]fdShown{
+							node.ID(): {"name": "web"},
+						},
+					},
+				},
+			}
+
+			l := &loginOp{near: fd.w.Topology.Nodes[0]}
+			l.op = &op{
+				name: "a login with a key", sent: tt.sent, answered: 9,
+				apply: func(m *frontDoor) func(*frontDoor) string {
+					k := m.authKeys["1"]
+					out := m.loginOutcome(node.ID(), l.user, k, nil)
+					m.nodes[node.ID()].name = "taken"
+
+					return func(*frontDoor) string {
+						if out.id != node.ID() {
+							return "it took another"
+						}
+
+						return ""
+					}
+				},
+			}
+
+			_, order, _ := fd.explain(
+				append(ops, l.op),
+				nil,
+				func(m *frontDoor, judges []func(*frontDoor) string) string {
+					for _, judge := range judges {
+						if d := judge(m); d != "" {
+							return d
+						}
+					}
+
+					return ""
+				},
+			)
+			assert.Equal(t, tt.want, order != nil, orderName(order))
 		})
 	}
 }
@@ -3899,54 +4107,6 @@ func TestLoginAnswersEnd(t *testing.T) {
 			m.watch[0](&op{sent: tt.sent})
 
 			assert.Equal(t, tt.want, was)
-		})
-	}
-}
-
-// TestNewNodeIsDecidedOnOneState holds [frontDoor.newNode] to a deletion that ran
-// beside the login, and to the state before it for the name and the approval alike.
-func TestNewNodeIsDecidedOnOneState(t *testing.T) {
-	srv := NewServer(t)
-	user := srv.CreateUser(t, "alice")
-	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
-	other := srv.CreatePreAuthKey(t, types.UserID(user.ID))
-
-	NewClient(t, srv, "web", WithAuthKey(key))
-	NewClient(t, srv, "other", WithAuthKey(other), WithHostname("web"))
-
-	// The last to join: web-1, approved.
-	id := srv.State().ListNodes().At(1).ID()
-	beside, before := &op{sent: 1, answered: 6}, &op{sent: 1, answered: 4}
-
-	for _, tt := range []struct {
-		name    string
-		freed   []fdFreed
-		want    string
-		pending bool
-	}{
-		{"nothing was deleted", nil, "web", true},
-		{"its device's node, beside it", []fdFreed{{"web", 1, false, beside}}, "web-1", false},
-		{"its device's node, before it", []fdFreed{{"web", 1, false, before}}, "web", true},
-		{"a waiting device's node", []fdFreed{{"web", 1, true, beside}}, "web", true},
-		{"another device's node", []fdFreed{{"web", 2, false, beside}}, "web", true},
-		{"a node of another name", []fdFreed{{"db", 1, false, beside}}, "web", true},
-		{"a rename, beside it", []fdFreed{{name: "web", by: beside}, {"db", 1, false, beside}}, "web-1", false},
-		{"a rename, before it", []fdFreed{{name: "web", by: before}}, "web", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			fd := &frontDoor{
-				srv:      srv,
-				run:      &fdRun{tally: newFDTally()},
-				freed:    tt.freed,
-				approval: true,
-			}
-
-			l := &loginOp{fd: fd, key: &fdNode{}, op: &op{sent: 5, answered: 9}}
-			fd.authKeys = map[string]*fdKey{"": {}}
-
-			name, pending := fd.newNode(id, "web", 1, l)
-			assert.Equal(t, tt.want, name)
-			assert.Equal(t, tt.pending, pending)
 		})
 	}
 }
