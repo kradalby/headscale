@@ -135,6 +135,7 @@ func TestSQLiteMigrationAndDataValidation(t *testing.T) {
 				}
 
 				requireUpgradeKeepsAdmission(t, hsdb, nodes)
+				requireAwaitsInserts(t, hsdb)
 
 				// Pre-auth key ids are preserved, so every node keeps its key.
 				for _, n := range nodes {
@@ -550,6 +551,23 @@ func TestConstraints(t *testing.T) {
 	}
 }
 
+// requireAwaitsInserts holds that the database takes the insert of [AwaitInsert]
+// for a free ID and a used one: a column that must have a value would have the
+// server try for ever.
+func requireAwaitsInserts(t *testing.T, hsdb *HSDatabase) {
+	t.Helper()
+
+	for _, table := range []string{"nodes", "users", "policies"} {
+		tx := hsdb.DB.Begin()
+		require.NoError(t, AwaitInsert(tx, table, 1<<40), table)
+		require.NoError(t, AwaitInsert(tx, table, 1<<40), table)
+		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
+// TestAwaitInsertIsTaken is requireAwaitsInserts for a new database.
+func TestAwaitInsertIsTaken(t *testing.T) { eachDB(t, requireAwaitsInserts) }
+
 // TestPostgresMigrationAndDataValidation tests specific PostgreSQL migration scenarios
 // and validates data integrity after migration. All migrations that require data validation
 // should be added here.
@@ -587,6 +605,7 @@ func TestPostgresMigrationAndDataValidation(t *testing.T) {
 				}
 
 				requireUpgradeKeepsAdmission(t, hsdb, nodes)
+				requireAwaitsInserts(t, hsdb)
 
 				legacy, err := hsdb.GetPreAuthKey(legacyPlaintextKey)
 				require.NoError(t, err)

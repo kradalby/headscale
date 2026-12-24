@@ -625,6 +625,44 @@ func TestExpiryThatIsNotStoredIsStoredLater(t *testing.T) {
 	assert.True(t, expiry.Get().Equal(until))
 }
 
+// TestOneRowKeepsNoOtherUnstored: a node whose row cannot be written keeps none
+// of the others from theirs, and gets its own once it can.
+func TestOneRowKeepsNoOtherUnstored(t *testing.T) {
+	d := newDoubtNode(t)
+	broken := d.node.ID()
+	ids := make([]types.NodeID, 21)
+	ids[0] = broken
+
+	for i := range ids[1:] {
+		node, err := d.loginForTest(key.NewMachine().Public(), d.bob)
+		require.NoError(t, err)
+
+		ids[i+1] = node.ID()
+	}
+
+	var fixed atomic.Bool
+
+	require.NoError(t, d.db.DB.Callback().Update().Before("gorm:update").
+		Register("broken", func(tx *gorm.DB) {
+			n, ok := tx.Statement.Dest.(*types.Node)
+			if ok && n.ID == broken && !fixed.Load() {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	for _, id := range ids {
+		d.rowBehind(id)
+	}
+
+	for _, id := range ids[1:] {
+		d.stored(t, id)
+	}
+
+	assert.True(t, d.isBehind(broken))
+	fixed.Store(true)
+	d.stored(t, broken)
+}
+
 // TestStoredLoginIsKnownAfterOtherWrites: a login under the node key that the node
 // had is known to be stored, whatever else wrote the row since.
 func TestStoredLoginIsKnownAfterOtherWrites(t *testing.T) {

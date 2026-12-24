@@ -260,7 +260,14 @@ func (s *State) tryStoreRows() error {
 
 	var failed error
 
+	// In no order, so that no row that takes all the time keeps out the others.
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			failed = ctx.Err()
+
+			break
+		}
+
 		node, ok := s.GetNodeByID(id)
 		if !ok {
 			s.forgetDurable(id)
