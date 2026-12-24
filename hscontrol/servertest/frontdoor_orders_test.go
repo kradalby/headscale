@@ -723,9 +723,24 @@ func (fd *frontDoor) reloads(at string) bool {
 		return false
 	}
 
-	fd.run.tally.step("the answer to a COMMIT is lost")
+	fd.run.tally.step(
+		fmt.Sprintf("the answer to a COMMIT is lost, late %t", fd.late != nil),
+	)
+
+	if fd.late != nil {
+		fd.late.arrive()
+	}
+
 	// The server asks after such a write again by itself, in its own time.
 	<-time.After(2 * time.Second)
+
+	if d := fd.recovered(); d != "" {
+		<-time.After(10 * time.Second)
+
+		if d = fd.recovered(); d != "" {
+			fd.t.Fatalf("%s: after a lost answer to a COMMIT: %s", at, d)
+		}
+	}
 
 	// A server that starts again knows no session before.
 	fd.sat = map[types.NodeID]bool{}
@@ -742,6 +757,42 @@ func (fd *frontDoor) reloads(at string) bool {
 	fd.quiet(at)
 
 	return true
+}
+
+// recovered is how memory differs from the rows in what a client or an
+// administrator was let have, or "": the server reads both by itself once the
+// database answers. A node whose deletion was lost is there until it is deleted
+// again (DECISIONS.md).
+func (fd *frontDoor) recovered() string {
+	rows, err := fd.srv.State().DB().ListNodes()
+	if err != nil {
+		return err.Error()
+	}
+
+	for _, row := range rows {
+		nv, ok := fd.srv.State().GetNodeByID(row.ID)
+
+		switch {
+		case !ok:
+			return fmt.Sprintf("n%d is stored and not served", row.ID)
+		case nv.Approved() != row.Approved:
+			return fmt.Sprintf(
+				"n%d: approved %t is stored, %t served",
+				row.ID,
+				row.Approved,
+				nv.Approved(),
+			)
+		case nv.NodeKey() != row.NodeKey:
+			return fmt.Sprintf(
+				"n%d: key %s is stored, %s served",
+				row.ID,
+				row.NodeKey.ShortString(),
+				nv.NodeKey().ShortString(),
+			)
+		}
+	}
+
+	return ""
 }
 
 // explained bounds the differences of orders a failure lists.
@@ -768,11 +819,20 @@ func (o *op) done(order []*op, not map[*op]bool) []bool {
 	):
 		// Its first write was not done, so the rest was not.
 		return []bool{false}
+	case o.failed != nil && notDecided(o.failed()):
+		return []bool{false}
 	case o.happened != nil:
 		return []bool{o.happened()}
 	}
 
 	return []bool{true, false}
+}
+
+// notDecided reports whether err says that a decision on a device was not taken,
+// for the server did not know what is stored of it.
+func notDecided(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "device_unsure") ||
+		strings.Contains(err.Error(), state.ErrDeviceUnsure.Error()))
 }
 
 // explain looks for an order of ops that real time allows and that does to a
@@ -3517,7 +3577,7 @@ func (fd *frontDoor) race(at string) {
 	// What broke the connections was the server's end, half the time. One that
 	// lost a COMMIT's answer starts again too, to read what is stored.
 	unsure := fd.lostCommit()
-	fd.unsure = nil
+	fd.unsure, fd.late = nil, nil
 
 	if unsure || fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
 		fd.settle(at)
@@ -3645,7 +3705,11 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 // connections have no part in it: they may break in the same race or stand.
 func (fd *frontDoor) drawLostCommit() {
 	if fd.patient && fd.forgetful && uniform(fd.t, 3, "a COMMIT gets no answer") == 0 {
-		fd.unsure = &atomic.Bool{}
+		fd.unsure, fd.late = &atomic.Bool{}, nil
+		if rapid.Bool().Draw(fd.t, "it arrives late") {
+			fd.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
+		}
+
 		fd.commits.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
 	}
 }

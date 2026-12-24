@@ -359,10 +359,12 @@ type frontDoor struct {
 	breaks bool
 	// forgetful: the case's database cannot tell how a transaction ended, as a
 	// PostgreSQL that is away cannot. unsure is of a race that loses the answer
-	// to the commits-th COMMIT, and set once it did.
+	// to the commits-th COMMIT, and set once it did. late, not nil, has that
+	// COMMIT arrive after its connection broke.
 	forgetful bool
 	unsure    *atomic.Bool
 	commits   *atomic.Int64
+	late      *fdLate
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -856,6 +858,50 @@ func uniform(t *rapid.T, n int, label string) int {
 	return v % n
 }
 
+// fdLate is a COMMIT that is on its way when its connection breaks, and arrives
+// after so many points of the race, or once it is over.
+type fdLate struct {
+	points  atomic.Int64
+	arrives chan struct{}
+	arrive  func()
+}
+
+func newFDLate(points int) *fdLate {
+	l := &fdLate{arrives: make(chan struct{})}
+	l.points.Store(int64(points))
+	l.arrive = sync.OnceFunc(func() { close(l.arrives) })
+
+	return l
+}
+
+// losesCommit fails the COMMIT of the race whose answer is lost.
+func (fd *frontDoor) losesCommit(point string) error {
+	at := "committed"
+	if fd.late != nil {
+		at = "commit"
+	}
+
+	if !fd.racing || fd.unsure == nil {
+		return nil
+	}
+
+	if fd.late != nil && fd.unsure.Load() && fd.late.points.Add(-1) == 0 {
+		fd.late.arrive()
+	}
+
+	if point != at || fd.commits.Add(-1) != 0 {
+		return nil
+	}
+
+	fd.unsure.Store(true)
+
+	if fd.late != nil {
+		return &statemodel.LateCommitError{Err: errCommitAnswer, Arrives: fd.late.arrives}
+	}
+
+	return errCommitAnswer
+}
+
 // serverOptions builds the server a case runs: the options drawn, and
 // either the mock IdP or the schedule every database statement yields to.
 func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []ServerOption {
@@ -881,14 +927,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 			err := statemodel.Points(s, func(point string) error {
 				util.Yield("db: " + point)
 
-				if point == "committed" && fd.racing && fd.unsure != nil &&
-					fd.commits.Add(-1) == 0 {
-					fd.unsure.Store(true)
-
-					return errCommitAnswer
-				}
-
-				return nil
+				return fd.losesCommit(point)
 			})
 			if err != nil {
 				tb.Fatalf("points: %v", err)

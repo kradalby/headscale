@@ -16,7 +16,8 @@ import (
 // transaction and what it then does in memory with the connection free.
 // An error at returns before a statement or a commit fails it, as the
 // database would. One after a commit is what a caller gets whose connection
-// broke when the write was stored, and before the database said so.
+// broke when the write was stored, and before the database said so; a
+// [LateCommitError] before it is one whose COMMIT was still on its way.
 func Points(s *state.State, at func(point string) error) error {
 	gdb := s.DB().DB
 
@@ -100,14 +101,47 @@ func (p *pointPool) BeginTx(
 	return &pointTx{Tx: tx, at: p.at}, nil
 }
 
+// LateCommitError fails a commit with Err at once and has the database do it once
+// Arrives is closed: what the write locked stays so until then.
+type LateCommitError struct {
+	Err     error
+	Arrives <-chan struct{}
+}
+
+func (l *LateCommitError) Error() string { return l.Err.Error() }
+
+func (l *LateCommitError) Unwrap() error { return l.Err }
+
 type pointTx struct {
 	*sql.Tx
 
 	at func(string) error
+	// late: the commit is on its way, and nothing takes it back.
+	late bool
+}
+
+func (t *pointTx) Rollback() error {
+	if t.late {
+		return nil
+	}
+
+	return t.Tx.Rollback()
 }
 
 func (t *pointTx) Commit() error {
 	err := t.at("commit")
+	if late, ok := errors.AsType[*LateCommitError](err); ok {
+		t.late = true
+
+		go func() {
+			<-late.Arrives
+
+			_ = t.Tx.Commit()
+		}()
+
+		return late
+	}
+
 	if err != nil {
 		return errors.Join(err, t.Rollback())
 	}
