@@ -153,14 +153,14 @@ var stepNames = [numSteps]string{
 // fdNode is a model node's client and how it joined, which a login, a
 // relogin and the stored judge need; its Key is "" after a login.
 type fdNode struct {
+	statemodel.Joined
+
 	// unknownKey: a login took the node in a race and was told nothing, so
 	// nobody knows the node key it has.
 	unknownKey bool
 	// bare is what the login in a browser that made it said of its host, until
 	// its client sends a map request: a name and a system.
 	bare *tailcfg.Hostinfo
-
-	statemodel.Joined
 
 	tc *TestClient
 	// reusable: a single-use key is spent by the registration, and a login
@@ -519,7 +519,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	tb.Cleanup(cancel)
 
 	opts := policymodel.DrawOptions(rt)
-	fd := newFrontDoor(rt, tb, run, opts, oidc)
+	fd := newFrontDoor(rt, tb, run, opts)
 
 	start := policymodel.Worlds().Draw(rt, "start")
 	if !run.slice.Holds(policymodel.Scenario{Start: start}) {
@@ -641,7 +641,6 @@ func newFrontDoor(
 	tb *caseTB,
 	run *fdRun,
 	opts policymodel.Options,
-	oidc bool,
 ) *frontDoor {
 	fd := &frontDoor{
 		t: rt, tb: tb, run: run,
@@ -5369,7 +5368,7 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 
 	fd.mustAPI(at, http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
 
-	nd.Key, nd.keyID = "", ""
+	fd.keyEnded(id)
 	fd.authKeys[id].gone = true
 	removed := statemodel.Window{From: fd.sent, To: time.Now()}
 

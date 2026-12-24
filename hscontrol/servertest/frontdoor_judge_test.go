@@ -165,7 +165,6 @@ func (fd *frontDoor) quiet(at string) {
 // the clock moves on and the sweep commits it. It reports whether the
 // sweep expired a node.
 func (fd *frontDoor) sweep() bool {
-
 	// The sweep commits: the history reads the commit before it, or a
 	// route the sweep strands falls back to an older holder.
 	fd.elect()

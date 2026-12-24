@@ -36,6 +36,7 @@ func (fd *frontDoor) lifeOf(n policymodel.Node, l statemodel.Life) *statemodel.L
 
 	l.Machine, l.Node, l.Disco = nd.tc.MachineKey(), k.node, k.disco
 	l.Host, l.Name = fd.hostinfo(n, true), nd.name
+
 	if nd.bare != nil && !nd.mapped {
 		l.Host = nd.bare
 	}
@@ -271,6 +272,16 @@ func (fd *frontDoor) keyRemoved(id string) {
 	for _, nd := range fd.nodes {
 		if nd.life.AuthKey == keyID(id) {
 			nd.life.AuthKey = 0
+		}
+	}
+}
+
+// keyEnded has no node log in with key id again, of all that joined with it.
+// Whose key it was its record still says.
+func (fd *frontDoor) keyEnded(id string) {
+	for _, nd := range fd.nodes {
+		if nd.keyID == id {
+			nd.Key, nd.keyID = "", ""
 		}
 	}
 }

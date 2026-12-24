@@ -214,7 +214,7 @@ func TestRapidLoginsAtOnce(t *testing.T) {
 			tb.Cleanup(cancel)
 
 			opts := policymodel.DrawOptions(rt)
-			fd := newFrontDoor(rt, tb, run, opts, false)
+			fd := newFrontDoor(rt, tb, run, opts)
 			fd.v2 = false // its writes are judged by the case's own nodes
 			start := policymodel.Worlds().Draw(rt, "start")
 			start.Topology.Nodes = nil

@@ -153,7 +153,7 @@ func TestRapidCredentialsEnd(t *testing.T) {
 			tb.Cleanup(cancel)
 
 			opts := policymodel.DrawOptions(rt)
-			fd := newFrontDoor(rt, tb, run, opts, false)
+			fd := newFrontDoor(rt, tb, run, opts)
 			fd.v2 = false
 
 			start := policymodel.Worlds().Draw(rt, "start")

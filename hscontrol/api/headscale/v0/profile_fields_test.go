@@ -18,6 +18,8 @@ import (
 // another spelling is one the API does not know, whatever it holds.
 //
 // Bound: a reason is held to a substring.
+//
+//nolint:gocyclo // one branch per shape of body and kind of wrong value
 func TestRapidUserFieldTypes(t *testing.T) {
 	b, api, auth := usersAPI(t)
 	alice := b.State.CreateUserForTest("alice")

@@ -1534,6 +1534,47 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 		l.renew(m, out)
 	}
 
+	l.holds(m, id)
+
+	// It is answered at some moment after it took the node, all at once, with
+	// what the node is by then, while it is its own.
+	var was []loginAnswer
+
+	m.watch = append(m.watch, func() {
+		n, ok := m.w.Topology.Node(id)
+		if !ok || l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public()) {
+			return
+		}
+
+		a := loginAnswer{
+			user:       n.User,
+			authorized: !n.Pending,
+		}
+
+		if n.Tagged() {
+			a.user = types.TaggedDevices.ID
+		}
+
+		// A key works at the instant it expires, where the clock may stand.
+		e := m.nodes[id].life.Expiry
+		if !m.expired(n) || e.Set && !e.At.To.Before(l.op.at.From) {
+			was = append(was, a)
+		}
+
+		if m.expired(n) {
+			a.expired = true
+			was = append(was, a)
+		}
+	})
+
+	l.op.node = id
+
+	return func(m *frontDoor) string { return l.judge(m, id, was) }
+}
+
+// holds has the login's client hold node id, and whoever held it before, or
+// that client's node before, no more.
+func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	m.nodes[id].unknownKey = l.told == nil
 
 	// Its answer lost, the node has the key the client made for it, which no
@@ -1585,41 +1626,6 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	}
 
 	nd.tc = l.client
-
-	// It is answered at some moment after it took the node, all at once, with
-	// what the node is by then, while it is its own.
-	var was []loginAnswer
-
-	m.watch = append(m.watch, func() {
-		n, ok := m.w.Topology.Node(id)
-		if !ok || l.told == nil || !m.holds(id, l.told.PrivateNodeKey.Public()) {
-			return
-		}
-
-		a := loginAnswer{
-			user:       n.User,
-			authorized: !n.Pending,
-		}
-
-		if n.Tagged() {
-			a.user = types.TaggedDevices.ID
-		}
-
-		// A key works at the instant it expires, where the clock may stand.
-		e := m.nodes[id].life.Expiry
-		if !m.expired(n) || e.Set && !e.At.To.Before(l.op.at.From) {
-			was = append(was, a)
-		}
-
-		if m.expired(n) {
-			a.expired = true
-			was = append(was, a)
-		}
-	})
-
-	l.op.node = id
-
-	return func(m *frontDoor) string { return l.judge(m, id, was) }
 }
 
 // sibling is another client of tc's device, which holds the login p.
@@ -1789,6 +1795,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 
 	if l.key != nil {
 		nd.bare = nil
+
 		l.describes(m, id)
 	}
 
@@ -2328,12 +2335,7 @@ func (fd *frontDoor) keyOp(id string) *op {
 			k.gone, k.revoked = true, during
 		}
 
-		// No node logs in with it again; whose it was its record still says.
-		for _, nd := range m.nodes {
-			if nd.keyID == id {
-				nd.Key, nd.keyID = "", ""
-			}
-		}
+		m.keyEnded(id)
 	})
 	o.key = id
 
@@ -2435,38 +2437,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops, focus = append(ops, fd.collectorOp(n, &collected)), n
 	}
 
-	if w := fd.answerable(); w != nil && rapid.Bool().Draw(fd.t, "a wait ends") {
-		n, _ := fd.w.Topology.Node(w.nodes[0])
-		w.op.machine, w.op.node = n.Machine(), n.ID
-
-		if w.draws != nil {
-			w.draws()
-		}
-
-		ops, focus = append(ops, w.op), n
-
-		fd.run.tally.step(
-			fmt.Sprintf("a wait ends: %s, forgotten %t", w.op.kind(), w.lost),
-		)
-	} else if w != nil {
-		fd.waits = append(fd.waits, w)
-	}
-
-	if len(fd.waits) < fdWaits && uniform(fd.t, 6, "a login waits") == 0 {
-		fd.waits = append(fd.waits, fd.loginWait(at, focus))
-	}
-
-	if uniform(fd.t, 6, "an ssh check waits") == 0 {
-		w, src := fd.checkOp(at)
-
-		switch {
-		case w == nil:
-		case len(fd.waits) < fdWaits && rapid.Bool().Draw(fd.t, "it stays open"):
-			fd.waits = append(fd.waits, w)
-		default:
-			ops, focus = append(ops, w.op), src
-		}
-	}
+	waits, focus := fd.raceWaits(at, focus)
+	ops = append(ops, waits...)
 
 	for range rapid.IntRange(max(1, 2-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
 		n := focus
@@ -2523,6 +2495,50 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	collected = fd.breaks || slices.ContainsFunc(ops, func(o *op) bool {
 		return o.machine == focus.Machine() && (o.client != nil || o.name == "a deletion")
 	})
+
+	return ops, focus
+}
+
+// raceWaits answers a check or login that waits, and opens others. It returns
+// the operations a race gets of it, and the node the race is then on.
+func (fd *frontDoor) raceWaits(
+	at string,
+	focus policymodel.Node,
+) ([]*op, policymodel.Node) {
+	var ops []*op
+
+	if w := fd.answerable(); w != nil && rapid.Bool().Draw(fd.t, "a wait ends") {
+		n, _ := fd.w.Topology.Node(w.nodes[0])
+		w.op.machine, w.op.node = n.Machine(), n.ID
+
+		if w.draws != nil {
+			w.draws()
+		}
+
+		ops, focus = append(ops, w.op), n
+
+		fd.run.tally.step(
+			fmt.Sprintf("a wait ends: %s, forgotten %t", w.op.kind(), w.lost),
+		)
+	} else if w != nil {
+		fd.waits = append(fd.waits, w)
+	}
+
+	if len(fd.waits) < fdWaits && uniform(fd.t, 6, "a login waits") == 0 {
+		fd.waits = append(fd.waits, fd.loginWait(at, focus))
+	}
+
+	if uniform(fd.t, 6, "an ssh check waits") == 0 {
+		w, src := fd.checkOp(at)
+
+		switch {
+		case w == nil:
+		case len(fd.waits) < fdWaits && rapid.Bool().Draw(fd.t, "it stays open"):
+			fd.waits = append(fd.waits, w)
+		default:
+			ops, focus = append(ops, w.op), src
+		}
+	}
 
 	return ops, focus
 }
