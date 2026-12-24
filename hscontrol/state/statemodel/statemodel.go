@@ -116,7 +116,7 @@ func Stored(l Level) string {
 	for _, row := range rows {
 		nv, _ := snap.GetNode(row.ID)
 
-		if d := rowDiff(row, nv.AsStruct()); d != "" {
+		if d := rowDiff(row, asStored(nv.AsStruct())); d != "" {
 			return fmt.Sprintf(
 				"persisted: n%d's row differs from the node in memory: %s",
 				row.ID,
@@ -288,6 +288,24 @@ func storedDiff(
 	}
 
 	return nodeFields.Diff(got, w)
+}
+
+// StoredTo is the step of the times the database keeps, zero for exact ones:
+// PostgreSQL drops what is below a microsecond, SQLite nothing. A level on
+// PostgreSQL whose clock is finer sets it before its cases.
+var StoredTo time.Duration
+
+// asStored has n's times as the database keeps them.
+func asStored(n *types.Node) *types.Node {
+	n.CreatedAt = n.CreatedAt.Truncate(StoredTo)
+
+	for _, at := range []**time.Time{&n.Expiry, &n.LastSeen, &n.OfflineSince} {
+		if *at != nil {
+			*at = new((*at).Truncate(StoredTo))
+		}
+	}
+
+	return n
 }
 
 // rowDiff is how row, as the database holds it, differs from n in memory.

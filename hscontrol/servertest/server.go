@@ -217,6 +217,10 @@ func WithOIDC(idp *MockIDP, set ...func(*types.OIDCConfig)) ServerOption {
 	return func(c *serverConfig) { c.idp, c.oidcSet = idp, set }
 }
 
+// testDatabase, where this package's tests set it, puts each new server's
+// database elsewhere than in a SQLite file.
+var testDatabase func(tb testing.TB, cfg *types.DatabaseConfig)
+
 // NewServer creates and starts a Headscale test server.
 // The server is fully functional and accepts real Tailscale control
 // protocol connections over Noise.
@@ -242,6 +246,11 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 	cfg.Prefixes.V6 = &prefixV6
 	cfg.Database.Type = types.DatabaseSqlite
 	cfg.Database.Sqlite.Path = tmpDir + "/headscale_test.db"
+
+	if testDatabase != nil {
+		testDatabase(tb, &cfg.Database)
+	}
+
 	cfg.Policy.Mode = types.PolicyModeDB
 
 	// Tests never reach pkgs.tailscale.com.

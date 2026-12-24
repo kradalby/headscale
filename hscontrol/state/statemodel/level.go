@@ -43,8 +43,10 @@ type Level interface {
 // From and no later than To.
 type Window struct{ From, To time.Time }
 
-// Holds reports whether t falls in w.
-func (w Window) Holds(t time.Time) bool { return !t.Before(w.From) && !t.After(w.To) }
+// Holds reports whether t, which the database may have kept, falls in w.
+func (w Window) Holds(t time.Time) bool {
+	return !t.Before(w.From.Truncate(StoredTo)) && !t.After(w.To)
+}
 
 // Moment is the moment l is at, as the reference reads it; a level adds
 // what only it knows (routes it left unheld).

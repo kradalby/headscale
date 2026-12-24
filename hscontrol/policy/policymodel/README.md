@@ -181,6 +181,7 @@ shapes of its start world can select its cases.
 | `HEADSCALE_SIDES_SEED`, `HEADSCALE_HUB_SEED`                                    | Replay the clock-seeded tests; a failure prints the value                                        |
 | `HEADSCALE_PBT_JUDGES`, `HEADSCALE_PBT_SHAPES`                                  | Run a slice: the named judges, over cases holding one of the named shapes (`via-*` for a prefix) |
 | `HEADSCALE_TEST_CAPABILITY_SOURCES=false`, `HEADSCALE_TEST_FILTER_CHUNKS=false` | Turn a policy option off in tests that follow the default                                        |
+| `HEADSCALE_TEST_POSTGRES=1`                                                     | Keep the servers of `servertest` on PostgreSQL, not SQLite                                       |
 
 Deep runs of the mapper package need a long `-timeout`.
 
