@@ -18,6 +18,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"pgregory.net/rapid"
@@ -2282,12 +2283,13 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	m.nodes[id].unknownKey = l.told == nil
 
 	// Its answer lost, the node has the key the client made for it, which no
-	// client knows: the server alone can say it.
+	// client knows: the server alone can say it, unless another took the node
+	// since. Its disco key comes with its client's reports.
 	if l.op.lost {
-		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
-			m.sentKey(nv)
+		m.keys[id] = fdKeys{disco: m.keys[id].disco}
 
-			// Its disco key comes with its client's reports.
+		if nv, ok := l.fd.srv.State().GetNodeByID(id); ok &&
+			m.registered(l.client, nv.NodeKey()) {
 			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: m.keys[id].disco}
 		}
 	}
@@ -2353,14 +2355,20 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	nd.tc = l.client
 }
 
+// sent reports whether tc sent node key k in a login of the race.
+func (fd *frontDoor) registered(tc *TestClient, k key.NodePublic) bool {
+	return slices.ContainsFunc(
+		tc.RegisterAttempts()[fd.racers[tc]:],
+		func(r testcapture.RegisterAttempt) bool { return r.NodeKey == k.ShortString() },
+	)
+}
+
 // sentKey holds the node key the server has for nv, which a login took in the
 // race, to those its clients registered under meanwhile.
 func (fd *frontDoor) sentKey(nv types.NodeView) {
-	for tc, before := range fd.racers {
-		for _, r := range tc.RegisterAttempts()[before:] {
-			if r.NodeKey == nv.NodeKey().ShortString() {
-				return
-			}
+	for tc := range fd.racers {
+		if fd.registered(tc, nv.NodeKey()) {
+			return
 		}
 	}
 
