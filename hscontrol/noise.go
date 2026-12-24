@@ -1203,11 +1203,11 @@ func (ns *noiseServer) RegistrationHandler(
 				return regErr(err)
 			}
 
-			// A fault of the server, whose text can name the database. With HTTP 200
-			// the client would show it and end the login; now it tries again.
-			statusCode = http.StatusInternalServerError
+			var text string
 
-			return &tailcfg.RegisterResponse{Error: "internal server error"}
+			statusCode, text = registrationFault(err)
+
+			return &tailcfg.RegisterResponse{Error: text}
 		}
 
 		return resp
@@ -1230,6 +1230,18 @@ func (ns *noiseServer) RegistrationHandler(
 	if flusher, ok := writer.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// registrationFault is the answer to a login that a fault of the server ended,
+// whose text can name the database. With HTTP 200 the client would show it and
+// end the login; now it tries again. It does so after 503 as after 500, but with
+// a Retry-After it would tell its user of a rate limit.
+func registrationFault(err error) (int, string) {
+	if errors.Is(err, state.ErrDeviceUnsure) {
+		return http.StatusServiceUnavailable, state.ErrDeviceUnsure.Error()
+	}
+
+	return http.StatusInternalServerError, "internal server error"
 }
 
 // getAndValidateNode retrieves the node from the in-memory NodeStore using the

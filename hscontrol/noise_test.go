@@ -31,6 +31,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/dns/dnstest"
 	"github.com/juanfont/headscale/hscontrol/mapper"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -627,6 +628,18 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 			assert.Contains(t, resp.Error, tt.text)
 		})
 	}
+}
+
+func TestRegistrationFault(t *testing.T) {
+	cause := db.ErrCommitUnknown
+
+	code, text := registrationFault(fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
+	assert.Equal(t, http.StatusServiceUnavailable, code)
+	assert.Equal(t, state.ErrDeviceUnsure.Error(), text)
+
+	code, text = registrationFault(cause)
+	assert.Equal(t, http.StatusInternalServerError, code)
+	assert.Equal(t, "internal server error", text)
 }
 
 func TestRegistrationHandler_RegistrationPayloadLimit(t *testing.T) {
