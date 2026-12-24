@@ -1587,6 +1587,21 @@ func (l *loginOp) signsIn(m *frontDoor) {
 
 	l.user, _ = m.w.Topology.User(id)
 	l.op.user = id
+
+	for _, o := range m.w.Topology.Users {
+		if o.ID != id && o.Name == l.user.Name {
+			m.renames(l.op, o.ID)
+		}
+	}
+}
+
+// renames notes that o changed whom the name of user id names.
+func (fd *frontDoor) renames(o *op, id uint) {
+	if fd.renamed == nil {
+		fd.renamed = map[uint]*op{}
+	}
+
+	fd.renamed[id] = o
 }
 
 // madeAs is the ID of the user the callback made of a person new to m: the
@@ -2047,7 +2062,8 @@ func (l *loginOp) nobody(m *frontDoor) bool {
 		(!there || !u.OIDC() && u.Name != l.user.Name || !m.loginUser(u))
 
 	// The administrator who approves names a user, whom the server looks up
-	// first: a rename that was not over by then leaves them who they are.
+	// first: a rename that was not over by then leaves them who they are, and so
+	// does another user of that name.
 	if o := m.renamed[l.user.ID]; gone && there && o != nil && !o.before(l.op) &&
 		l.told != nil {
 		gone = false
@@ -3105,11 +3121,7 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 		}, func(m *frontDoor, _ statemodel.Window) {
 			m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
 
-			if m.renamed == nil {
-				m.renamed = map[uint]*op{}
-			}
-
-			m.renamed[u.ID] = o
+			m.renames(o, u.ID)
 		}, refusal{exists, http.StatusConflict})
 	} else {
 		o = fd.admin("a user's end", func() error {
