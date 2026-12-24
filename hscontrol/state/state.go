@@ -5619,7 +5619,7 @@ func keyUser(k *types.PreAuthKey) *uint {
 	}
 
 	uid := cmp.Or(k.UserID, k.CreatedByUserID)
-	if uid == nil {
+	if uid == nil || *uid == types.MakerGone {
 		return nil
 	}
 
@@ -5891,10 +5891,11 @@ func forgetUser(n *types.Node, uid uint, gone set.Set[uint64]) {
 	key := *n.AuthKey
 	if key.UserID != nil && *key.UserID == uid {
 		key.UserID, key.User = nil, nil
+		key.CreatedByUserID = new(types.MakerGone)
 	}
 
 	if key.CreatedByUserID != nil && *key.CreatedByUserID == uid {
-		key.CreatedByUserID = nil
+		key.CreatedByUserID = new(types.MakerGone)
 	}
 
 	n.AuthKey = &key
