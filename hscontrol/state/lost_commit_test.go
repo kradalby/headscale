@@ -1521,6 +1521,41 @@ func TestUnknownBackfillIsServed(t *testing.T) {
 	}
 }
 
+// TestUnknownBackfillBesideADeletion: a node that ends during a backfill whose
+// COMMIT got no answer does not have the addresses of the others taken for free.
+func TestUnknownBackfillBesideADeletion(t *testing.T) {
+	t.Parallel()
+
+	s, p, alice, _ := doubtfulState(t)
+
+	ids := make([]types.NodeID, 2)
+	for i := range ids {
+		node, err := s.loginForTest(key.NewMachine().Public(), alice.user)
+		require.NoError(t, err)
+		stripIPv6(t, s, node.ID())
+
+		ids[i] = node.ID()
+	}
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("delete", func(tx *gorm.DB) {
+			if n, ok := tx.Statement.Model.(*types.Node); ok && n.ID == ids[1] {
+				_ = tx.AddError(tx.Session(&gorm.Session{NewDB: true}).
+					Exec("DELETE FROM nodes WHERE id = ?", n.ID).Error)
+			}
+		}))
+	p.fault(commitFault{})
+
+	_, err := s.BackfillNodeIPs()
+	require.NoError(t, err)
+	require.True(t, p.happened())
+
+	held, ok := s.GetNodeByID(ids[0])
+	require.True(t, ok)
+	require.True(t, held.IPv6().Valid())
+	assert.True(t, s.ipAlloc.InUseForTesting(held.IPv6().Get()))
+}
+
 // TestLostRestartWithAnEmptyList: a client that restarts under its node key and
 // sends an empty list, which the row holds as none, has its report in memory.
 func TestLostRestartWithAnEmptyList(t *testing.T) {
