@@ -343,9 +343,10 @@ func TestWriteLearnsHowItsCommitEnded(t *testing.T) {
 			fails: true,
 		},
 		{
-			name:  "network-cut",
-			fault: commitFault{held: cut},
-			fails: true,
+			name:    "network-cut",
+			fault:   commitFault{held: cut},
+			fails:   true,
+			unknown: true,
 		},
 		{
 			name:   "commit-late",

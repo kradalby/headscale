@@ -24,13 +24,6 @@ const (
 	commitAskEvery   = 50 * time.Millisecond
 )
 
-// endUnheardCommit has PostgreSQL end the transaction it is asked in when no
-// COMMIT follows. If the network is cut before the COMMIT gets there, the
-// server would else keep the session, and its locks, until TCP gives it up,
-// by default hours later. It is shorter than [commitAskTimeout], so that the
-// question after it finds the transaction ended.
-const endUnheardCommit = `set_config('idle_in_transaction_session_timeout', '3s', true)`
-
 // commitStatus is the gorm plugin of a PostgreSQL server that can tell how a
 // transaction ended. Only a database that has it is asked.
 type commitStatus struct{}
@@ -44,11 +37,9 @@ func (commitStatus) Initialize(*gorm.DB) error { return nil }
 // speaks its protocol. They are looked for here, as calling a missing one in a
 // transaction would fail the write.
 func useCommitStatus(db *gorm.DB) error {
-	var status, timeout sql.NullString
+	var status sql.NullString
 
-	err := db.Raw(
-		"SELECT txid_status(txid_current_if_assigned()), "+endUnheardCommit,
-	).Row().Scan(&status, &timeout)
+	err := db.Raw("SELECT txid_status(txid_current_if_assigned())").Scan(&status).Error
 	if _, refused := errors.AsType[serverError](err); refused {
 		log.Info().Err(err).
 			Msg("the database cannot tell how a transaction ended: the outcome of a write that loses its connection at COMMIT stays unknown")
@@ -78,13 +69,9 @@ func commit(db, tx *gorm.DB) error {
 	}
 
 	// Unset for a transaction that wrote nothing.
-	var (
-		id      sql.NullInt64
-		timeout string
-	)
+	var id sql.NullInt64
 
-	err := tx.Raw("SELECT txid_current_if_assigned(), "+endUnheardCommit).
-		Row().Scan(&id, &timeout)
+	err := tx.Raw("SELECT txid_current_if_assigned()").Scan(&id).Error
 	if err != nil {
 		return fmt.Errorf("before COMMIT: %w", err)
 	}
