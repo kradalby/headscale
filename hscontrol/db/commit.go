@@ -24,6 +24,14 @@ const (
 	commitAskEvery   = 50 * time.Millisecond
 )
 
+const commitAskSetting = "headscale:commit-ask-at-most"
+
+// AskAtMost is db for writes that ask no longer than limit how their COMMIT
+// ended.
+func AskAtMost(db *gorm.DB, limit time.Duration) *gorm.DB {
+	return db.Set(commitAskSetting, limit).Session(&gorm.Session{})
+}
+
 // commitStatus is the gorm plugin of a PostgreSQL server that can tell how a
 // transaction ended. Only a database that has it is asked.
 type commitStatus struct{}
@@ -126,9 +134,14 @@ var errStillOpen = errors.New("the transaction has not ended")
 //
 //nolint:contextcheck // a caller that has gone must not stop the question
 func committed(db *gorm.DB, id int64) (bool, error) {
+	limit := commitAskTimeout
+	if set, ok := db.Get(commitAskSetting); ok {
+		limit, _ = set.(time.Duration)
+	}
+
 	ctx, cancel := context.WithTimeout(
 		context.WithoutCancel(db.Statement.Context),
-		commitAskTimeout,
+		limit,
 	)
 	defer cancel()
 
