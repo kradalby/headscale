@@ -509,6 +509,15 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			}
 			require.Error(t, write(), "the database is still away")
 
+			unchanged, ok := s.GetNodeByID(before.ID())
+			require.True(t, ok)
+			assert.Equal(
+				t,
+				before.KeyExpiryDisabled(),
+				unchanged.KeyExpiryDisabled(),
+				"a refused decision is not served",
+			)
+
 			p.reach(true)
 			require.NoError(t, write())
 

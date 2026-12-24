@@ -1217,9 +1217,13 @@ func (s *State) persistNode(node types.NodeView) error {
 	// The same re-read also guards against the node having been deleted (e.g.
 	// ephemeral logout) between the caller's update and this persist: a missing
 	// node means we must not re-insert it.
-	defer s.lockRow(node.ID())()
+	unlock, err := s.lockRow(node.ID())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
-	_, err := s.persistNodeLocked(node)
+	_, err = s.persistNodeLocked(node)
 
 	return err
 }
@@ -1240,10 +1244,6 @@ func (s *State) persistNodeLocked(
 			Msg("Node no longer exists in memory, skipping database persist to prevent race condition")
 
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
-	}
-
-	if s.rowUnsure(node.ID()) {
-		return types.NodeView{}, fmt.Errorf("saving node: %w", errRowUnsure)
 	}
 
 	committed := fresh.AsStruct()
@@ -1379,7 +1379,12 @@ func (s *State) deleteNodeRow(
 	if !node.Valid() {
 		return deleteRefused, types.NodeView{}, ErrNodeNotInNodeStore
 	}
-	defer s.lockRow(node.ID())()
+
+	unlock, err := s.lockRow(node.ID())
+	if err != nil {
+		return deleteRefused, types.NodeView{}, err
+	}
+	defer unlock()
 
 	current, ok := s.GetNodeByID(node.ID())
 	if !ok {
@@ -1388,7 +1393,7 @@ func (s *State) deleteNodeRow(
 		current = node
 	}
 
-	err := s.db.DeleteNode(current.AsStruct())
+	err = s.db.DeleteNode(current.AsStruct())
 	if err != nil {
 		// Both spellings mean another delete already dropped the row: its
 		// caller owns the teardown, and this one must not run it again.
@@ -1472,7 +1477,11 @@ func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 // returns the node to delete, or an invalid view if it is gone, no longer
 // ephemeral, or has a live session.
 func (s *State) ephemeralDeleteCandidate(id types.NodeID) (types.NodeView, error) {
-	defer s.lockRow(id)()
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	node, ok := s.GetNodeByID(id)
 	if ephemeralSkip(id, node, ok) {
@@ -1511,7 +1520,11 @@ func ephemeralSkip(id types.NodeID, node types.NodeView, ok bool) bool {
 func (s *State) deleteEphemeralRow(
 	candidate types.NodeView,
 ) (deleteOutcome, types.NodeView, error) {
-	defer s.lockRow(candidate.ID())()
+	unlock, err := s.lockRow(candidate.ID())
+	if err != nil {
+		return deleteRefused, types.NodeView{}, err
+	}
+	defer unlock()
 
 	node, ok := s.GetNodeByID(candidate.ID())
 	if ephemeralSkip(candidate.ID(), node, ok) {
@@ -1523,7 +1536,7 @@ func (s *State) deleteEphemeralRow(
 		return deleteRefused, types.NodeView{}, nil
 	}
 
-	err := s.db.DeleteNode(node.AsStruct())
+	err = s.db.DeleteNode(node.AsStruct())
 	if err != nil {
 		// Both spellings mean another delete already dropped the row.
 		if errors.Is(err, gorm.ErrRecordNotFound) ||
@@ -1926,7 +1939,11 @@ func (s *State) logoutExpiry(
 	stale types.NodeView,
 	expiry *time.Time,
 ) (types.NodeView, error) {
-	defer s.lockRow(stale.ID())()
+	unlock, err := s.lockRow(stale.ID())
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	current, ok := s.GetNodeByID(stale.ID())
 	if !ok {
@@ -1969,7 +1986,11 @@ func (s *State) SetNodeExpiry(
 	// A re-auth stages and persists a whole row under the row lock: an
 	// expiry must not land between staging and publication and be
 	// overwritten.
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	return s.updateNodeExpiryLocked(nodeID, func(node *types.Node) {
 		node.Expiry = expiry
@@ -1988,7 +2009,11 @@ func (s *State) ExpireNodeAt(
 		return types.NodeView{}, err
 	}
 
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	return s.updateNodeExpiryLocked(nodeID, expireAt(expiry))
 }
@@ -2006,7 +2031,11 @@ func (s *State) SetNodeKeyExpiryDisabled(
 	nodeID types.NodeID,
 	disabled bool,
 ) (types.NodeView, error) {
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	return s.updateNodeExpiryLocked(nodeID, func(node *types.Node) {
 		node.KeyExpiryDisabled = disabled
@@ -2099,7 +2128,11 @@ func (s *State) RenameNode(
 		return types.NodeView{}, fmt.Errorf("%w: %w", ErrGivenNameInvalid, err)
 	}
 
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	view, err := s.world.SetGivenName(nodeID, newName)
 	if err != nil {
@@ -3138,11 +3171,11 @@ func (s *State) applyAuthNodeUpdate(
 
 	// Held through publication so a concurrent persistNode cannot overwrite
 	// the durable registration with the old identity still in memory.
-	defer s.lockRow(params.ExistingNode.ID())()
-
-	if s.rowUnsure(params.ExistingNode.ID()) {
-		return types.NodeView{}, errRowUnsure
+	unlock, err := s.lockRow(params.ExistingNode.ID())
+	if err != nil {
+		return types.NodeView{}, err
 	}
+	defer unlock()
 
 	// Claim the rotated key across the staged write: a fresh registration
 	// claiming it must finish its insert first, so the check below sees it.
@@ -4314,11 +4347,11 @@ func (s *State) reregisterNodeWithPAK(
 
 	// Held through publication so a concurrent persistNode cannot overwrite
 	// the durable registration with the old identity still in memory.
-	defer s.lockRow(existingNode.ID())()
-
-	if s.rowUnsure(existingNode.ID()) {
-		return types.NodeView{}, errRowUnsure
+	unlock, err := s.lockRow(existingNode.ID())
+	if err != nil {
+		return types.NodeView{}, err
 	}
+	defer unlock()
 
 	// Claim the rotated key across the staged write: a fresh registration
 	// claiming it must finish its insert first, so the check below sees it.
@@ -4836,7 +4869,12 @@ func (s *State) BringNodeExpiryForward(
 	if err != nil {
 		return types.NodeView{}, err
 	}
-	defer s.lockRow(nodeID)()
+
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	var refused bool
 
@@ -5494,7 +5532,12 @@ func (s *State) SetPolicyTagsReadHookForTesting(fn func()) {
 func (s *State) DeleteNodeIf(nodeID types.NodeID, revision string) error {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
-	defer s.lockRow(nodeID)()
+
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	current, ok := s.Snapshot().GetNode(nodeID)
 	if !ok {
@@ -5505,7 +5548,7 @@ func (s *State) DeleteNodeIf(nodeID types.NodeID, revision string) error {
 		return ErrNodeRevisionChanged
 	}
 
-	err := s.db.DeleteNode(current.AsStruct())
+	err = s.db.DeleteNode(current.AsStruct())
 	if errors.Is(err, hsdb.ErrNodeNotFound) {
 		return nodeWriteRefused(nodeID, ErrNodeNotFound)
 	}
@@ -5583,7 +5626,11 @@ func (s *State) SetApprovedRoutesIf(
 	// TODO(kradalby): In principle we should call the AutoApprove logic here
 	// because even if the CLI removes an auto-approved route, it will be added
 	// back automatically.
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	n, err := s.editNodeIf(
 		nodeID,
@@ -5983,7 +6030,11 @@ func (s *State) PatchNode(
 
 	reset := p.Name != nil && *p.Name == ""
 
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	n, err := s.editNodeIf(
 		nodeID,
@@ -6188,7 +6239,11 @@ func (s *State) setNodeTags(
 
 	// Held across both writes, as by SetNodeExpiry: a re-auth must not
 	// publish staged ownership over a later admin retag.
-	defer s.lockRow(nodeID)()
+	unlock, err := s.lockRow(nodeID)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	n, err := s.editNodeIf(
 		nodeID,

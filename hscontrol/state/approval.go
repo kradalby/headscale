@@ -42,7 +42,11 @@ func (s *State) SetNodeApproval(
 
 	// The row is stored before memory has the decision. Every other write that
 	// checks a revision holds this from the check until its own is visible.
-	defer s.lockRow(id)()
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	node, ok = s.GetNodeByID(id)
 	if !ok {

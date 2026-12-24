@@ -6,7 +6,6 @@ import (
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -14,19 +13,25 @@ import (
 // lockRow takes the lock of node id's row, and first gives memory what the row
 // holds if a login on it ended unknown ([hsdb.ErrCommitUnknown]). A write of the
 // node as memory has it could otherwise put the old node key back beside what
-// else that login stored.
-func (s *State) lockRow(id types.NodeID) func() {
+// else that login stored. While the row cannot be read the node takes no write,
+// neither to its row nor in memory, where the login would undo it later.
+func (s *State) lockRow(id types.NodeID) (func(), error) {
 	unlock := s.rows.lock(id)
 
 	if s.rowUnsure(id) {
 		err := s.settleRow(id)
 		if err != nil {
-			log.Warn().Err(err).Uint64("node.id", id.Uint64()).
-				Msg("a login on the node may be stored, and its row cannot be read")
+			unlock()
+
+			return nil, fmt.Errorf(
+				"%w: a login on the node may be stored, and its row cannot be read: %w",
+				hsdb.ErrCommitUnknown,
+				err,
+			)
 		}
 	}
 
-	return unlock
+	return unlock, nil
 }
 
 // loginEnded marks the row of node id as unsure when err, the end of a login on
@@ -38,14 +43,12 @@ func (s *State) loginEnded(id types.NodeID, err error) {
 }
 
 // rowUnsure reports whether the row of node id may hold a login that memory
-// lacks. No such row may be written.
+// lacks.
 func (s *State) rowUnsure(id types.NodeID) bool {
 	_, unsure := s.unsureRows.Load(id)
 
 	return unsure
 }
-
-var errRowUnsure = fmt.Errorf("an earlier login on the node: %w", hsdb.ErrCommitUnknown)
 
 // settleRow gives memory the login that the row of node id holds, if it has one,
 // and the approval that it gave the device. The rows stay locked in the database
