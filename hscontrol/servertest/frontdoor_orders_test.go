@@ -2577,7 +2577,7 @@ func (l *loginOp) join(
 		// Nobody knows its client yet.
 		hi := l.fd.hostinfo(l.near, true)
 		n.Client = policymodel.Unknown
-		nd.bare = &tailcfg.Hostinfo{Hostname: hi.Hostname, OS: hi.OS}
+		nd.bare = &tailcfg.Hostinfo{Hostname: l.host, OS: hi.OS}
 	} else {
 		n.Client, n.Announced = near.Client, slices.Clone(near.Announced)
 		c := *l.key
