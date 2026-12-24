@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -353,6 +354,12 @@ type frontDoor struct {
 	waits []*fdWait
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
+	// forgetful: the case's database cannot tell how a transaction ended, as a
+	// PostgreSQL that is away cannot. unsure is of a race that loses the answer
+	// to the commits-th COMMIT, and set once it did.
+	forgetful bool
+	unsure    *atomic.Bool
+	commits   *atomic.Int64
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -852,6 +859,9 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 	fd.sched = policymodel.NewSchedule(fd.t)
 	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
+	fd.commits = &atomic.Int64{}
+	fd.forgetful = testDatabase != nil && rapid.Bool().Draw(fd.t, "a forgetful database")
+
 	srvOpts := []ServerOption{
 		WithEphemeralTimeout(time.Hour),
 		WithBatchDelay(opts.BatchDelay),
@@ -861,8 +871,19 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		OnBoot(func(tb testing.TB, s *state.State) {
 			tb.Helper()
 
+			if fd.forgetful {
+				delete(s.DB().DB.Plugins, "headscale:commit-status")
+			}
+
 			err := statemodel.Points(s, func(point string) error {
 				util.Yield("db: " + point)
+
+				if point == "committed" && fd.racing && fd.unsure != nil &&
+					fd.commits.Add(-1) == 0 {
+					fd.unsure.Store(true)
+
+					return errCommitAnswer
+				}
 
 				return nil
 			})
@@ -6510,6 +6531,8 @@ func (fd *frontDoor) send(method, path string, body, out any) error {
 	return nil
 }
 
+var errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
+
 // fdRefusalError is an API answer outside 2xx.
 type fdRefusalError struct {
 	method, path string
@@ -6551,7 +6574,7 @@ func isProblem(err error, status int, code string) bool {
 // fault, so no request may fail on the server's side; outside 2xx it is
 // a refusal, which the caller judges.
 func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
-	if status/100 == 5 {
+	if status/100 == 5 && !fd.lostCommit() {
 		fd.t.Fatalf(
 			"%s %s: %d with no fault injected: %s",
 			method,
@@ -7040,7 +7063,11 @@ func (fd *frontDoor) mustCollect(
 		armed = fd.restarted
 	}
 
-	if due := armed.Add(fdGrace + timeout + time.Second); now.After(due) {
+	// The answer to its deletion may be the one that was lost ([frontDoor.reloads]).
+	if due := armed.Add(
+		fdGrace + timeout + time.Second,
+	); now.After(due) &&
+		!fd.lostCommit() {
 		fd.t.Fatalf(
 			"%s: ephemeral n%d is still stored %v after its timer was last armed, past the inactivity timeout %v and the reconnect grace",
 			at,

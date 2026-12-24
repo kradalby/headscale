@@ -108,8 +108,10 @@ type op struct {
 	then *op
 	// saw is what a login's client was told, for the log.
 	saw string
-	// turn counts the race's requests and answers.
-	turn *atomic.Int64
+	// turn counts the race's requests and answers, and unsure is set once the
+	// server lost the answer to a COMMIT ([frontDoor.unsure]).
+	turn   *atomic.Int64
+	unsure *atomic.Bool
 }
 
 func (o *op) starts() {
@@ -133,9 +135,29 @@ func (o *op) ends() {
 	o.ended = o.answered
 
 	// The server may go on with it for as long as it likes.
-	if o.failed != nil && lostAnswer(o.failed()) {
+	if o.failed != nil && o.lostWith(o.failed()) {
 		o.lost, o.answered = true, math.MaxInt64
 	}
+}
+
+// unsureOf reports whether err is the server not knowing whether o was done, for
+// it lost the answer to a COMMIT: its own failure, or v1's 400 for every error.
+func (o *op) unsureOf(err error) bool {
+	return err != nil && o.unsure != nil && o.unsure.Load() &&
+		(!refused(err) || strings.Contains(err.Error(), errCommitAnswer.Error()))
+}
+
+// lostWith reports whether err leaves it open whether o was done.
+func (o *op) lostWith(err error) bool { return lostAnswer(err) || o.unsureOf(err) }
+
+// firstLost is the first of errs that leaves it open whether o was done, else the
+// first one there is.
+func (o *op) firstLost(errs ...error) error {
+	if i := slices.IndexFunc(errs, o.lostWith); i >= 0 {
+		return errs[i]
+	}
+
+	return cmp.Or(errs...)
 }
 
 // cutBy reports whether o was under way when one of ops broke the connections.
@@ -474,7 +496,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	for _, o := range ops {
 		fns = append(fns, func() {
-			o.turn = &turn
+			o.turn, o.unsure = &turn, fd.unsure
 			o.starts()
 			o.run()
 
@@ -541,6 +563,8 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = false
 
+	reloaded := fd.reloads(at)
+
 	// The nodes the operations made, by the IDs the server gave them.
 	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
 		if !was[nv.ID()] {
@@ -560,7 +584,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	for _, o := range slices.Concat(all, unheard) {
-		if o.lost && !o.cutBy(ops) {
+		if o.lost && !o.cutBy(ops) && !o.unsureOf(o.failed()) {
 			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
 		}
 	}
@@ -574,6 +598,12 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
+		if reloaded {
+			for _, nd := range m.nodes {
+				nd.life.Restarted()
+			}
+		}
+
 		m.collected(before, fd)
 		m.settleClock()
 		m.sessions()
@@ -584,65 +614,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	won, order, diffs := before.explain(all, collected, end)
 
 	if won == nil {
-		for _, o := range all {
-			fd.t.Logf(
-				"%s: %s on n%d of u%d with key %q: %v to %v, turns %d to %d %s",
-				at,
-				o.name,
-				o.node,
-				o.user,
-				o.key,
-				o.at.From,
-				o.at.To,
-				o.sent,
-				o.answered,
-				o.saw,
-			)
-		}
-
-		for id, nd := range before.nodes {
-			fd.t.Logf(
-				"%s: n%d before: key %s, %+v",
-				at,
-				id,
-				before.keys[id].node.ShortString(),
-				nd.life,
-			)
-		}
-
-		fd.t.Logf("%s: before:\n%s", at, before.w.Topology.GoString())
-		fd.t.Logf("%s: the policy before: %s", at, before.policyDoc)
-		fd.t.Logf("%s: the server after:", at)
-
-		users, _ := fd.srv.State().ListAllUsers()
-		for _, u := range users {
-			fd.t.Logf(
-				"u%d %s <%s> %s",
-				u.ID,
-				u.Name,
-				u.Email,
-				u.ProviderIdentifier.String,
-			)
-		}
-
-		for _, n := range fd.srv.State().ListNodes().All() {
-			by, _ := n.LoginUser()
-			fd.t.Logf(
-				"n%d of u%d by u%d tags %v key %s",
-				n.ID(),
-				n.TypedUserID(),
-				by,
-				n.Tags().AsSlice(),
-				n.NodeKey().ShortString(),
-			)
-		}
-
-		fd.t.Fatalf(
-			"%s: %s at once: what the server holds and answered is no order of them: %s",
-			at,
-			shape,
-			strings.Join(diffs, "; "),
-		)
+		fd.noOrder(at, shape, all, before, diffs)
 	}
 
 	for _, o := range order {
@@ -668,6 +640,101 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// A write that lands before another elects its node for a moment; it then
 	// holds routes the history never saw it take.
 	fd.strand()
+}
+
+// noOrder fails a race that no order of ops explains, with what the server and
+// the model before held.
+func (fd *frontDoor) noOrder(
+	at, shape string,
+	all []*op,
+	before *frontDoor,
+	diffs []string,
+) {
+	for _, o := range all {
+		fd.t.Logf(
+			"%s: %s on n%d of u%d with key %q: %v to %v, turns %d to %d %s",
+			at,
+			o.name,
+			o.node,
+			o.user,
+			o.key,
+			o.at.From,
+			o.at.To,
+			o.sent,
+			o.answered,
+			o.saw,
+		)
+	}
+
+	for id, nd := range before.nodes {
+		fd.t.Logf(
+			"%s: n%d before: key %s, %+v",
+			at,
+			id,
+			before.keys[id].node.ShortString(),
+			nd.life,
+		)
+	}
+
+	fd.t.Logf("%s: before:\n%s", at, before.w.Topology.GoString())
+	fd.t.Logf("%s: the policy before: %s", at, before.policyDoc)
+	fd.t.Logf("%s: the server after:", at)
+
+	users, _ := fd.srv.State().ListAllUsers()
+	for _, u := range users {
+		fd.t.Logf(
+			"u%d %s <%s> %s",
+			u.ID,
+			u.Name,
+			u.Email,
+			u.ProviderIdentifier.String,
+		)
+	}
+
+	for _, n := range fd.srv.State().ListNodes().All() {
+		by, _ := n.LoginUser()
+		fd.t.Logf(
+			"n%d of u%d by u%d tags %v key %s",
+			n.ID(),
+			n.TypedUserID(),
+			by,
+			n.Tags().AsSlice(),
+			n.NodeKey().ShortString(),
+		)
+	}
+
+	fd.t.Fatalf(
+		"%s: %s at once: what the server holds and answered is no order of them: %s",
+		at,
+		shape,
+		strings.Join(diffs, "; "),
+	)
+}
+
+// lostCommit reports whether the server lost the answer to a COMMIT in the race
+// at hand.
+func (fd *frontDoor) lostCommit() bool { return fd.unsure != nil && fd.unsure.Load() }
+
+// reloads starts the server again after a race that lost the answer to a COMMIT,
+// and reports whether it did: memory lacks what that write stored, so what the
+// server holds is what it loads.
+func (fd *frontDoor) reloads(at string) bool {
+	if !fd.lostCommit() {
+		return false
+	}
+
+	fd.run.tally.step("the answer to a COMMIT is lost")
+	// The server asks after such a write again by itself, in its own time.
+	<-time.After(2 * time.Second)
+	fd.srv.RestartWith(
+		fd.tb,
+		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
+	)
+	fd.restarted, fd.records = time.Now(), nil
+	fd.listen()
+	fd.quiet(at)
+
+	return true
 }
 
 // explained bounds the differences of orders a failure lists.
@@ -1416,12 +1483,12 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 
 	o := &op{name: "the collector", node: n.ID, machine: n.Machine(), run: func() {
 		deleted, err = fd.srv.App.CollectEphemeralForTest(n.ID)
-	}}
+	}, failed: func() error { return err }}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		nd := m.nodes[n.ID]
 		may := nd != nil && nd.Ephemeral
 
-		if may && deleted {
+		if may && (deleted || o.lost) {
 			m.forget(n.ID)
 		}
 
@@ -2109,7 +2176,8 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 func (l *loginOp) thenReports() {
 	l.op.ends()
 	l.op.then = &op{
-		name: "its report", client: l.client, apply: l.reports, turn: l.op.turn,
+		name: "its report", client: l.client, apply: l.reports,
+		turn: l.op.turn, unsure: l.op.unsure,
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
 		undone: l.called,
@@ -2199,7 +2267,7 @@ func (l *loginOp) run() {
 
 	// The report after a login with a key says what the login did, and counts
 	// apart only once its answer is lost.
-	if l.key != nil && l.told != nil && lostAnswer(l.err) {
+	if l.key != nil && l.told != nil && l.op.lostWith(l.err) {
 		l.thenReports()
 
 		l.op.at.To, l.op.answered, l.op.ended = toldAt, told, told
@@ -3216,7 +3284,8 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	o.canRun = func() bool { return fd.nodes[dst.ID].tc == tc && tc.Polling() }
 	w.draws = func() { dstKey = fd.keys[dst.ID].node }
 	// Whether the server noted the approval no read tells: it stays in doubt.
-	o.failed = func() error { return errors.Join(answer, wait) }
+	// Either request may lose its answer, whatever the other was told.
+	o.failed = func() error { return o.firstLost(answer, wait) }
 	o.happened = func() bool { return true }
 
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
@@ -3439,7 +3508,10 @@ func (fd *frontDoor) race(at string) {
 	fd.afterRace(at, ops, held)
 
 	// What broke the connections was the server's end, half the time.
-	if fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
+	unsure := fd.lostCommit()
+	fd.unsure = nil
+
+	if fd.breaks && (unsure || rapid.Bool().Draw(fd.t, "it was a restart")) {
 		fd.settle(at)
 		fd.restart(at, false)
 	}
@@ -3560,6 +3632,15 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 	return fd.loginDraw(at, n, k), n
 }
 
+// drawLostCommit has, half the time, the answer to one COMMIT of the race be lost
+// with the connection to the database, which cannot be asked for it either.
+func (fd *frontDoor) drawLostCommit() {
+	if fd.forgetful && uniform(fd.t, 2, "a COMMIT gets no answer") == 0 {
+		fd.unsure = &atomic.Bool{}
+		fd.commits.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
+	}
+}
+
 // raceOps draws the operations of a race, and the node most of them are on.
 func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.steps[stepNames[stepRace]]++
@@ -3589,6 +3670,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.breaks = fd.patient && uniform(fd.t, 6, "the connections break") == 0
 	if fd.breaks {
 		ops = append(ops, fd.breakOp())
+
+		fd.drawLostCommit()
 	}
 
 	// The collector's timer fires for a node whose client went away, and may
