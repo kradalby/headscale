@@ -1205,6 +1205,66 @@ func TestJoinThatGetsAnotherName(t *testing.T) {
 	}
 }
 
+// TestJoinWhoseSecondApprovalIsNotStored: a new node is decided on again as it
+// gets another name. If that is not stored, memory keeps to the row, as a
+// restart does.
+func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
+	s, alice, bob := loginState(t)
+	mk := key.NewMachine().Public()
+
+	last, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+
+	other, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+	other, err = s.RenameNode(other.ID(), "other")
+	require.NoError(t, err)
+
+	s.SetDeviceApprovalForTesting(true)
+
+	s.nodeInserted = func() {
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
+
+			_, err := s.RenameNode(other.ID(), last.GivenName()+"-1")
+			assert.NoError(t, err)
+		}()
+
+		<-done
+
+		failed := false
+
+		assert.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+			Register("fail_second_approval", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" && !failed {
+					failed = true
+					_ = tx.AddError(errInjectedNodeUpdate)
+				}
+			}))
+	}
+
+	_, err = s.loginForTest(mk, bob)
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+
+	profiles := s.Snapshot().profiles(mk)
+	require.Len(t, profiles, 1)
+
+	_, err = s.RenameNode(profiles[0], "renamed")
+	require.NoError(t, err)
+
+	held, ok := s.GetNodeByID(profiles[0])
+	require.True(t, ok)
+
+	row, err := s.db.GetNodeByID(profiles[0])
+	require.NoError(t, err)
+	assert.Equal(t, row.Approved, held.Approved())
+	assert.Equal(t, "renamed", row.GivenName)
+}
+
 // TestLoginApprovesADeviceAtOnce: a login that approves its device gives every
 // profile of it the decision in one step, so no reader sees half a device
 // approved.

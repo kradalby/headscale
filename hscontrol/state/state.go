@@ -3789,6 +3789,11 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		// The registration lock keeps every other decision on the device out.
 		err := s.persistNode(node, "Approved")
 		if err != nil {
+			// No later write of the node brings its approval, and a restart
+			// takes the one that the row has.
+			s.unsureRows.LoadOrStore(node.ID(), nil)
+			s.learnLater(params.MachineKey)
+
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}
 	}
