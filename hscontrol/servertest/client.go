@@ -1114,10 +1114,8 @@ func (c *TestClient) Reconnect(tb testing.TB) {
 // fataled, so many clients can log out concurrently.
 func (c *TestClient) LogoutAndDisconnect(ctx context.Context) error {
 	err := c.direct.TryLogout(ctx)
-	if err != nil {
-		return fmt.Errorf("servertest: TryLogout(%s): %w", c.Name, err)
-	}
 
+	// Refused or not, a client has forgotten its key by now and ends its stream.
 	if c.pollCancel != nil {
 		c.pollCancel()
 
@@ -1130,6 +1128,10 @@ func (c *TestClient) LogoutAndDisconnect(ctx context.Context) error {
 				ctx.Err(),
 			)
 		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("servertest: TryLogout(%s): %w", c.Name, err)
 	}
 
 	return nil
