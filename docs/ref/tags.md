@@ -59,3 +59,6 @@ over that node: the user must own every tag of the node in `tagOwners`, or be th
 no older node on the device may qualify, such as an older node of the same user. Otherwise the login takes the older
 node, or adds a new node, and leaves the tagged one as it is, see
 [log in again on the same device](registration.md#log-in-again-on-the-same-device).
+
+The login leaves key expiry as it was, normally off for a tagged node. The owner of a tag can therefore turn key expiry off
+for their own devices, see [the note there](registration.md#log-in-again-on-the-same-device) for how an administrator turns it on again.

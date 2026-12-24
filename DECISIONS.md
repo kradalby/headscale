@@ -100,6 +100,15 @@ login, an administrator's too, takes over only a node its user last logged
 in or owns every tag of (`docs/ref/registration.md`, "Log in again on the
 same device").
 
+### An admin can turn key expiry on after the tags are gone
+
+As on Tailscale, a login that takes the tags off a node leaves key expiry off,
+also after later logins, so the owner of a tag can do this to their own node.
+Unlike Tailscale, which answers OK and leaves it off, an admin who turns key
+expiry on (`headscale nodes set <node> --expiry 90d`, or v2's
+`keyExpiryDisabled: false`) gets it on. See `docs/ref/registration.md`, "Log in
+again on the same device".
+
 ## Working decisions
 
 ### Policy writes
