@@ -499,3 +499,27 @@ func TestJoinStoresTheNameItGot(t *testing.T) {
 		return err == nil && row.GivenName == held.GivenName()
 	}, 5*time.Second, 5*time.Millisecond)
 }
+
+// TestBackfillThatFailsGivesNoAddress: the addresses of a backfill that is rolled
+// back can be given again.
+func TestBackfillThatFailsGivesNoAddress(t *testing.T) {
+	d := newDoubtNode(t)
+	old := d.node.IPv6().Get()
+	stripIPv6(t, d.State, d.node.ID())
+	d.ipAlloc.FreeIPs([]netip.Addr{old})
+
+	var given netip.Addr
+
+	require.NoError(t, d.db.DB.Callback().Update().Before("gorm:update").
+		Register("fail_backfill", func(tx *gorm.DB) {
+			if n, ok := tx.Statement.Model.(*types.Node); ok && n.IPv6 != nil {
+				given = *n.IPv6
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	_, err := d.BackfillNodeIPs()
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+	require.True(t, given.IsValid())
+	assert.False(t, d.ipAlloc.InUseForTesting(given))
+}

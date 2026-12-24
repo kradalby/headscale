@@ -350,8 +350,9 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 // TODO(0.33): remove with /api/v1, the only caller of State.BackfillNodeIPs.
 func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 	var (
-		err error
-		ret []string
+		err   error
+		ret   []string
+		given []netip.Addr
 	)
 
 	err = db.Write(func(tx *gorm.DB) error {
@@ -381,6 +382,7 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				}
 
 				node.IPv4 = ret4
+				given = append(given, *ret4)
 				changed = true
 
 				ret = append(
@@ -402,6 +404,7 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				}
 
 				node.IPv6 = ret6
+				given = append(given, *ret6)
 				changed = true
 
 				ret = append(
@@ -462,6 +465,10 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 		return nil
 	})
+	// If the outcome is unknown, a row may have them.
+	if err != nil && !errors.Is(err, ErrCommitUnknown) && i != nil {
+		i.FreeIPs(given)
+	}
 
 	return ret, err
 }
