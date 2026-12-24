@@ -2075,6 +2075,13 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 
 	if rapid.Bool().Draw(fd.t, "login of another profile") {
 		l.client, l.fresh = fd.sibling(nd.tc, persist.Persist{}), true
+
+		// Two that come under one hostname compete for its names.
+		if other, some := fd.pick(
+			"a hostname of", func(policymodel.Node, *fdNode) bool { return true },
+		); some && rapid.Bool().Draw(fd.t, "another's hostname") {
+			l.host = fd.nodes[other.ID].host
+		}
 	} else {
 		l.client = nd.tc
 	}
@@ -2261,7 +2268,7 @@ func (l *loginOp) run() {
 	fd := l.fd
 
 	hi := fd.hostinfo(l.near, true)
-	hi.RequestTags = tagNames(l.tags)
+	hi.Hostname, hi.RequestTags = l.host, tagNames(l.tags)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
