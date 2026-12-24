@@ -79,3 +79,29 @@ func TestCellOf(t *testing.T) {
 
 	t.Logf("%d cells", n)
 }
+
+// TestBrowserLoginExpiredBeforeItsAnswer: an admin expires the node between the
+// login and the client's follow-up. The client is told that it is in or, later,
+// sent to another login.
+func TestBrowserLoginExpiredBeforeItsAnswer(t *testing.T) {
+	w := NewWorld()
+	w = Login{Machine: 1, User: Alice, NodeKey: 1}.Apply(w)[0]
+
+	again := Login{Machine: 1, User: Alice, NodeKey: 2, OldNodeKey: 1}
+	in := Answer{Verdict: LoggedIn, Authorized: true, User: Alice}
+
+	for _, o := range []Together{
+		{A: again, B: Expire{Node: 1}},
+		{A: Expire{Node: 1}, B: again},
+	} {
+		told := map[bool][]Answer{}
+
+		for _, after := range o.Apply(w) {
+			expired := after.byNodeKey(2).Expired()
+			told[expired] = append(told[expired], after.Answers...)
+		}
+
+		require.Equal(t, []Answer{in, {Verdict: LogInAgain}}, told[true])
+		require.Equal(t, []Answer{in, in}, told[false])
+	}
+}

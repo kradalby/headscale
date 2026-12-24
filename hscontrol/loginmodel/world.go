@@ -352,7 +352,8 @@ const (
 	// LoggedIn is the node the client now is.
 	LoggedIn
 	// LogInAgain sends a client that waited for its browser login to another
-	// one, as its node is gone already.
+	// one, as its node is gone or expired already. Told of an expired key it
+	// would ask the same again for ever.
 	LogInAgain
 )
 

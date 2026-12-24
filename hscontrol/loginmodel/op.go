@@ -312,10 +312,10 @@ func (o Together) Apply(w *World) []*World {
 
 			switch n := both.byNodeKey(l.NodeKey); {
 			case late.Answers[at].Verdict != LoggedIn:
+			case l.Key == 0 && (n == nil || n.Expired()):
+				late.Answers[at] = Answer{Verdict: LogInAgain}
 			case n != nil:
 				late.Answers[at] = answer(n)
-			case l.Key == 0:
-				late.Answers[at] = Answer{Verdict: LogInAgain}
 			default:
 				late.Answers[at] = Answer{} // its node is gone already
 			}
