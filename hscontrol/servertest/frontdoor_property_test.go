@@ -341,6 +341,9 @@ type frontDoor struct {
 	// racers are the clients that may have spoken in the race an order is of,
 	// each with how often it had registered before.
 	racers map[*TestClient]int
+	// sat are the nodes that had a session open since the last settle, noted
+	// when the server started again before the next.
+	sat map[types.NodeID]bool
 	// unsent is of an order: a node that has a node key no client sent, or "".
 	unsent string
 	// usersFrom is the lowest ID a user made in a race may have, in the models
@@ -7130,7 +7133,7 @@ func (fd *frontDoor) ledger() {
 		}
 	}
 
-	fd.settled = now
+	fd.settled, fd.sat = now, nil
 }
 
 // opened reports whether id, offline at the last settle, had a session
@@ -7151,7 +7154,7 @@ func (fd *frontDoor) opened(id types.NodeID) bool {
 
 	nv, ok := fd.srv.State().GetNodeByID(id)
 
-	return ok && !nv.SessionStart().Before(fd.settled)
+	return fd.sat[id] || ok && !nv.SessionStart().Before(fd.settled)
 }
 
 // caseTB is the outer test as one rapid case uses it: what the case

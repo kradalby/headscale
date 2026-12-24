@@ -726,6 +726,13 @@ func (fd *frontDoor) reloads(at string) bool {
 	fd.run.tally.step("the answer to a COMMIT is lost")
 	// The server asks after such a write again by itself, in its own time.
 	<-time.After(2 * time.Second)
+
+	// A server that starts again knows no session before.
+	fd.sat = map[types.NodeID]bool{}
+	for id := range fd.nodes {
+		fd.sat[id] = fd.opened(id)
+	}
+
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
