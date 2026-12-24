@@ -3232,6 +3232,18 @@ func (s *Snapshot) GetNodesByMachineKey(machineKey key.MachinePublic) []types.No
 	return s.gather(ids)
 }
 
+// profiles is the IDs of the nodes of one device. An empty legacy key
+// identifies no device.
+func (s *Snapshot) profiles(machineKey key.MachinePublic) []types.NodeID {
+	if machineKey.IsZero() {
+		return nil
+	}
+
+	ids, _ := s.index().byMachineKey.Groups.Get(machineKey)
+
+	return ids
+}
+
 // gather returns the views of ids, skipping any no longer stored.
 func (s *Snapshot) gather(ids []types.NodeID) []types.NodeView {
 	nodes := s.nodes()

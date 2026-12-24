@@ -61,6 +61,8 @@ func (s *State) SetNodeApproval(
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
+		s.deviceWriteEnded(node.MachineKey(), id, err)
+
 		return types.NodeView{}, err
 	}
 

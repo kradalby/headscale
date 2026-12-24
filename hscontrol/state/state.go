@@ -334,7 +334,7 @@ type State struct {
 	// always converges on the in-memory node rather than being clobbered by a
 	// stale caller snapshot or resurrected by an update racing with deletion.
 	rows rowLocks[lockorder.Rows]
-	// unsureRows are the nodes whose row may hold a login that memory lacks;
+	// unsureRows are the nodes whose row may hold a write that memory lacks;
 	// see [State.lockRow].
 	unsureRows *xsync.Map[types.NodeID, struct{}]
 	// admission serialises session admission and lifetime deletes per node:
@@ -1894,6 +1894,13 @@ func (s *State) LogoutNode(
 ) (types.NodeView, error) {
 	defer s.lockRegistration(node.MachineKey())()
 
+	// A login that memory lacks may have replaced the key of this logout. None
+	// can from here on: a login holds the registration lock.
+	err := s.settleIfUnsure(node.ID())
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
 	current, ok := s.GetNodeByID(node.ID())
 	if !ok {
 		return types.NodeView{}, ErrNodeNotInNodeStore
@@ -3337,7 +3344,7 @@ func (s *State) applyAuthNodeUpdate(
 		return s.admit(tx, candidate)
 	})
 	if err != nil {
-		s.loginEnded(prior.ID, err)
+		s.deviceWriteEnded(prior.MachineKey, prior.ID, err)
 
 		return types.NodeView{}, err
 	}
@@ -3509,6 +3516,13 @@ func (s *State) publishRegistration(
 // createAndSaveNewNode creates a new node, allocates IPs, saves to DB, and adds it to memory.
 // It preserves netinfo from an existing node if one is provided (for faster DERP connectivity).
 func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, error) {
+	// The node inherits what memory has of its device. Before the claim, as row
+	// locks come first.
+	err := s.settleDevice(params.MachineKey)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
 	// A NodeKey claim is exclusive per key, held until the row is inserted
 	// and published: a re-auth rotating onto this key (applyAuthNodeUpdate,
 	// reregisterNodeWithPAK, which claim it under the row lock) must not have
@@ -3637,7 +3651,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// Validate before saving
-	err := validateNodeOwnership(&nodeToRegister)
+	err = validateNodeOwnership(&nodeToRegister)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -3715,6 +3729,8 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		},
 	)
 	if err != nil {
+		s.deviceWriteEnded(params.MachineKey, 0, err)
+
 		// The graph never had the node, and its row is rolled back. If it may
 		// be there it holds its addresses, and a server does not start with two
 		// nodes of one address.
@@ -4540,7 +4556,7 @@ func (s *State) reregisterNodeWithPAK(
 
 	siblings, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
-		s.loginEnded(prior.ID, err)
+		s.deviceWriteEnded(prior.MachineKey, prior.ID, err)
 
 		return types.NodeView{}, fmt.Errorf(
 			"writing node to database: %w",
@@ -4693,6 +4709,12 @@ func (s *State) UpdateNodeFromMapRequest(
 		updateErr   error
 	)
 
+	// A login that memory lacks may have replaced the key of this request.
+	err := s.settleIfUnsure(id)
+	if err != nil {
+		return err
+	}
+
 	// Only for the debug line below; a concurrent writer can move it too.
 	prevPrimaries := s.Snapshot().PrimariesRev()
 
@@ -4836,7 +4858,7 @@ func (s *State) UpdateNodeFromMapRequest(
 			Msg("primary route assignment shifted after MapRequest")
 	}
 
-	err := s.persistReport(updatedNode)
+	err = s.persistReport(updatedNode)
 	if err != nil {
 		return err
 	}

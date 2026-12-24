@@ -8,10 +8,11 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"tailscale.com/types/key"
 )
 
 // lockRow takes the lock of node id's row, and first gives memory what the row
-// holds if a login on it ended unknown ([hsdb.ErrCommitUnknown]). A write of the
+// holds if a login or a decision on it ended unknown ([hsdb.ErrCommitUnknown]). A write of the
 // node as memory has it could otherwise put the old node key back beside what
 // else that login stored. While the row cannot be read the node takes no write,
 // neither to its row nor in memory, where the login would undo it later.
@@ -24,7 +25,7 @@ func (s *State) lockRow(id types.NodeID) (func(), error) {
 			unlock()
 
 			return nil, fmt.Errorf(
-				"%w: a login on the node may be stored, and its row cannot be read: %w",
+				"%w: a login or an approval may be stored, and the row cannot be read: %w",
 				hsdb.ErrCommitUnknown,
 				err,
 			)
@@ -34,16 +35,62 @@ func (s *State) lockRow(id types.NodeID) (func(), error) {
 	return unlock, nil
 }
 
-// loginEnded marks the row of node id as unsure when err, the end of a login on
-// it, says that the login may be stored. The caller holds the row.
-func (s *State) loginEnded(id types.NodeID, err error) {
-	if errors.Is(err, hsdb.ErrCommitUnknown) {
+// deviceWriteEnded marks the rows of machine, and of node id if it is not 0, as
+// unsure when err, the end of a login or a decision on the device, says that it
+// may be stored. Every profile is marked: one can be deleted while the others
+// still lack the decision. The caller holds the registration lock of machine.
+func (s *State) deviceWriteEnded(
+	machine key.MachinePublic,
+	id types.NodeID,
+	err error,
+) {
+	if !errors.Is(err, hsdb.ErrCommitUnknown) {
+		return
+	}
+
+	if id != 0 {
 		s.unsureRows.Store(id, struct{}{})
+	}
+
+	for _, profile := range s.Snapshot().profiles(machine) {
+		s.unsureRows.Store(profile, struct{}{})
 	}
 }
 
-// rowUnsure reports whether the row of node id may hold a login that memory
-// lacks.
+// settleDevice gives memory what the unsure rows of machine hold, for a login
+// that inherits from them. The caller holds the registration lock of machine,
+// and no lock of a row or a node key.
+func (s *State) settleDevice(machine key.MachinePublic) error {
+	for _, profile := range s.Snapshot().profiles(machine) {
+		err := s.settleIfUnsure(profile)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// settleIfUnsure gives memory what the row of node id holds if that is unsure:
+// for a caller that decides on the node before it takes the row. The caller
+// holds no row lock.
+func (s *State) settleIfUnsure(id types.NodeID) error {
+	if !s.rowUnsure(id) {
+		return nil
+	}
+
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return err
+	}
+
+	unlock()
+
+	return nil
+}
+
+// rowUnsure reports whether the row of node id may hold a login or a
+// decision that memory lacks.
 func (s *State) rowUnsure(id types.NodeID) bool {
 	_, unsure := s.unsureRows.Load(id)
 

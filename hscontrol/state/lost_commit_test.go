@@ -464,13 +464,111 @@ func TestUnknownWithdrawalIsPublishedByARetry(t *testing.T) {
 	assert.False(t, held.Approved(), "in memory")
 }
 
+// TestUnknownDecisionReachesAJoin: a decision on a device whose outcome the
+// server missed holds for a user who joins the device next, and for the profiles
+// that are there, also when the one it named is deleted first.
+func TestUnknownDecisionReachesAJoin(t *testing.T) {
+	t.Parallel()
+
+	for _, decision := range []string{"withdrawn", "withdrawn, node deleted", "approved by a login"} {
+		t.Run(decision, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, cfg := lostCommitState(t, nil)
+			s = withoutCommitStatus(t, s, cfg)
+			login := func(name string) lostCommitLogins {
+				return lostCommitLogins{t: t, s: s, user: s.CreateUserForTest(name)}
+			}
+			alice, bob, carol := login("alice"), login("bobby"), login("carol")
+
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			approved := decision == "approved by a login"
+			s.SetDeviceApprovalForTesting(approved)
+
+			machine := key.NewMachine().Public()
+			named, err := alice.join(machine, alice.key(true))
+			require.NoError(t, err)
+
+			stays := named
+			if !approved {
+				stays, err = bob.join(machine, bob.key(true))
+				require.NoError(t, err)
+			}
+
+			require.Equal(t, !approved, stays.Approved())
+
+			preapproved := bob.keyFrom(db.NewPreAuthKey{Preapproved: true})
+
+			p.fault(commitFault{})
+
+			if approved {
+				_, err = bob.join(machine, preapproved)
+			} else {
+				_, err = s.SetNodeApproval(named.ID(), "", false)
+			}
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+
+			if decision == "withdrawn, node deleted" {
+				require.NoError(t, s.DeleteNodeIf(named.ID(), ""))
+			}
+
+			joined, err := carol.join(machine, carol.key(false))
+			require.NoError(t, err)
+			assert.Equal(t, approved, joined.Approved(), "the answer")
+
+			var rows []types.Node
+			require.NoError(t, s.db.DB.Find(&rows).Error)
+
+			for _, row := range rows {
+				assert.Equal(t, approved, row.Approved, "the row of node %d", row.ID)
+			}
+
+			held, ok := s.GetNodeByID(stays.ID())
+			require.True(t, ok)
+			assert.Equal(t, approved, held.Approved(), "in memory")
+		})
+	}
+}
+
+// TestNoJoinOnAnUnreadDecision: while a decision on the device may be stored and
+// cannot be read, no user joins it.
+func TestNoJoinOnAnUnreadDecision(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	node, err := l.join(key.NewMachine().Public(), l.key(true))
+	require.NoError(t, err)
+
+	p.fault(commitFault{down: true})
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	_, err = s.createAndSaveNewNode(newNodeParams{
+		User:           *l.user,
+		MachineKey:     node.MachineKey(),
+		NodeKey:        key.NewNode().Public(),
+		Hostname:       "device",
+		RegisterMethod: "oidc",
+	})
+	require.True(t, errorIsUnknown(err), "%v", err)
+}
+
 // TestUnknownLoginIsNotWrittenOver: a login whose outcome the server missed is
-// not written over by the session before it. The first write of the node's row
-// after the database is back takes the login over instead.
+// not written over by the session before it, and memory shows nothing that such a
+// session asked for. The first write of the node after the database is back takes
+// the login over instead; a client that still has the old node key is refused.
 func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 	t.Parallel()
 
-	for _, by := range []string{"report", "expiry"} {
+	for _, by := range []string{"report", "expiry", "logout"} {
 		t.Run(by, func(t *testing.T) {
 			t.Parallel()
 
@@ -479,7 +577,10 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
 
 			machine := key.NewMachine().Public()
-			before, err := l.join(machine, l.key(true))
+			before, err := l.join(machine, l.keyFrom(db.NewPreAuthKey{
+				Reusable:  true,
+				Ephemeral: by == "logout",
+			}))
 			require.NoError(t, err)
 
 			single := l.key(false)
@@ -492,8 +593,13 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			require.True(t, errorIsUnknown(err), "%v", err)
 
 			write := func() error {
-				if by == "expiry" {
+				switch by {
+				case "expiry":
 					_, err := s.SetNodeKeyExpiryDisabled(before.ID(), true)
+
+					return err
+				case "logout":
+					_, err := s.LogoutNode(before, new(time.Now()))
 
 					return err
 				}
@@ -517,9 +623,15 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 				unchanged.KeyExpiryDisabled(),
 				"a refused decision is not served",
 			)
+			assert.Empty(t, unchanged.Hostinfo().OS(), "nor a refused report")
 
 			p.reach(true)
-			require.NoError(t, write())
+
+			if by == "expiry" {
+				require.NoError(t, write())
+			} else {
+				require.ErrorIs(t, write(), ErrNodeKeyNotCurrent)
+			}
 
 			row, err := s.db.GetNodeByID(before.ID())
 			require.NoError(t, err)
@@ -535,10 +647,10 @@ func TestUnknownLoginIsNotWrittenOver(t *testing.T) {
 			if by == "expiry" {
 				assert.True(t, held.KeyExpiryDisabled())
 				assert.True(t, row.KeyExpiryDisabled)
-			} else {
-				assert.Equal(t, "linux", held.Hostinfo().OS())
-				assert.Equal(t, "linux", row.Hostinfo.OS)
 			}
+
+			assert.Empty(t, held.Hostinfo().OS())
+			assert.Empty(t, row.Hostinfo.OS)
 		})
 	}
 }
@@ -553,7 +665,16 @@ type lostCommitLogins struct {
 func (l lostCommitLogins) key(reusable bool) string {
 	l.t.Helper()
 
-	pak, err := l.s.CreatePreAuthKey(l.user.TypedID(), reusable, false, nil, nil)
+	return l.keyFrom(db.NewPreAuthKey{Reusable: reusable})
+}
+
+// keyFrom is a key like k of the user.
+func (l lostCommitLogins) keyFrom(k db.NewPreAuthKey) string {
+	l.t.Helper()
+
+	k.User = l.user.TypedID()
+
+	_, pak, err := l.s.CreateAuthKeyIf(k, func(TagPolicy) error { return nil })
 	require.NoError(l.t, err)
 
 	return pak.Key
