@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"go4.org/netipx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"tailscale.com/net/tsaddr"
 )
 
@@ -353,6 +355,8 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 		err   error
 		ret   []string
 		given []netip.Addr
+		// last is the node that changed last, as its row is to be.
+		last *types.Node
 	)
 
 	err = db.Write(func(tx *gorm.DB) error {
@@ -449,6 +453,8 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 			}
 
 			if changed {
+				last = node
+
 				// Use Updates() with Select() to only update IP fields, avoiding overwriting
 				// other fields like Expiry. We need Select() because Updates() alone skips
 				// zero values, but we DO want to update IPv4/IPv6 to nil when removing them.
@@ -465,12 +471,38 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 		return nil
 	})
+	if errors.Is(err, ErrCommitUnknown) && last != nil {
+		stored, askErr := db.hasAddressesOf(last)
+
+		switch {
+		case askErr != nil:
+			err = errors.Join(err, askErr)
+		case stored:
+			err = nil
+		default:
+			i.FreeIPs(given)
+		}
+	}
+
 	// If the outcome is unknown, a row may have them.
 	if err != nil && !errors.Is(err, ErrCommitUnknown) && i != nil {
 		i.FreeIPs(given)
 	}
 
 	return ret, err
+}
+
+// hasAddressesOf reports whether the row of node has its addresses, after a write
+// of it that is still on its way has ended: that one has the row locked.
+func (db *HSDatabase) hasAddressesOf(node *types.Node) (bool, error) {
+	rows, err := Read(db.DB, func(tx *gorm.DB) (types.Nodes, error) {
+		return ListNodes(tx.Clauses(clause.Locking{Strength: "UPDATE"}), node.ID)
+	})
+	if err != nil {
+		return false, fmt.Errorf("reading what a backfill stored: %w", err)
+	}
+
+	return len(rows) == 1 && slices.Equal(rows[0].IPs(), node.IPs()), nil
 }
 
 // InUseForTesting reports whether ip is handed out.

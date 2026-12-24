@@ -2215,10 +2215,8 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 		return nil, err
 	}
 
-	if len(changes) == 0 {
-		return changes, nil
-	}
-
+	// Also if no row changed: they can have had it from a backfill whose end the
+	// database could not tell.
 	nodes, err := s.db.ListNodes()
 	if err != nil {
 		return changes, fmt.Errorf("refreshing nodes after IP backfill: %w", err)

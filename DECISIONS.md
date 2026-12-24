@@ -79,6 +79,10 @@ database cannot say, within a few seconds or at all, how the write ended
   its own statement had: it is served, its client gets an error, and it is
   stored after the doubt.
 - a change of a user: the next refresh of the users reads it
+- a backfill of addresses: the rows are read at once. If the database is still
+  away the backfill fails, and the next one gives memory what the rows have.
+  Until then another write of the node can put its old addresses back into the
+  row, and new addresses that no row got stay taken until a restart
 
 ### Maps follow the expiry sweep
 

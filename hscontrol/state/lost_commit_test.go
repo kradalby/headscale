@@ -1285,6 +1285,69 @@ func TestUnknownDeletionIsFinished(t *testing.T) {
 	}
 }
 
+// TestUnknownBackfillIsServed: the addresses that a backfill stored are in memory
+// though its COMMIT got no answer, and those it did not store are free. If the
+// database is away then, the next backfill does it, which has nothing to store.
+func TestUnknownBackfillIsServed(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]commitFault{
+		"stored":     {},
+		"late":       {late: 200 * time.Millisecond},
+		"not stored": {drop: true},
+		"away":       {down: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, _ := doubtfulState(t)
+			node, err := s.loginForTest(key.NewMachine().Public(), alice.user)
+			require.NoError(t, err)
+			stripIPv6(t, s, node.ID())
+
+			var given netip.Addr
+
+			require.NoError(t, s.db.DB.Callback().Update().After("gorm:update").
+				Register("given", func(tx *gorm.DB) {
+					if n, ok := tx.Statement.Model.(*types.Node); ok && n.IPv6 != nil {
+						given = *n.IPv6
+					}
+				}))
+
+			p.fault(fault)
+
+			_, err = s.BackfillNodeIPs()
+
+			require.True(t, p.happened())
+
+			if fault.drop || fault.down {
+				require.True(t, errorIsUnknown(err), "%v", err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			if fault.down {
+				p.reach(true)
+
+				changes, err := s.BackfillNodeIPs()
+				require.NoError(t, err)
+				require.Empty(t, changes)
+			}
+
+			held, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.Equal(t, row.IPs(), held.IPs())
+			assert.Equal(t, !fault.drop, held.IPv6().Valid())
+
+			require.True(t, given.IsValid())
+			assert.Equal(t, !fault.drop, s.ipAlloc.InUseForTesting(given))
+		})
+	}
+}
+
 // TestLostRestartWithAnEmptyList: a client that restarts under its node key and
 // sends an empty list, which the row holds as none, has its report in memory.
 func TestLostRestartWithAnEmptyList(t *testing.T) {
