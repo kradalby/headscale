@@ -3124,7 +3124,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 			m.approvals[pair] = fdApproval{
 				from: o.at.From, to: o.at.To, owner: owner, login: p.login,
-				unknown: atOnce || o.lost ||
+				unknown: atOnce || o.lost || m.policyRaces(o.at) ||
 					answer == nil && wait == nil && checkAnswer(action) == "hold",
 			}
 		}
@@ -3242,9 +3242,9 @@ func (fd *frontDoor) policyOp() *op {
 		w.Policy = next
 
 		return len(policymodel.NewView(w).AmbiguousRefs()) == 0
-	}, func(m *frontDoor, _ statemodel.Window) {
+	}, func(m *frontDoor, during statemodel.Window) {
 		m.w.Policy = next
-		m.policyWritten(doc)
+		m.policyRaced(doc, during)
 	}, refusal{func(*frontDoor) bool { return true }, http.StatusBadRequest})
 	o.all = true
 

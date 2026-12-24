@@ -363,7 +363,10 @@ type frontDoor struct {
 	// policyDoc the policy document the server last took.
 	approvals map[fdSSHPair]fdApproval
 	policyDoc string
-	elections *policymodel.Elections
+	// policyRace is when a policy write that changed the document ran in
+	// the order being played; zero outside one.
+	policyRace statemodel.Window
+	elections  *policymodel.Elections
 	// ended is when each node's last session ended, as far as the front
 	// door can tell: between the settle before the step that took it
 	// offline and the settle after; live is who the model had online

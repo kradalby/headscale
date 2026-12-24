@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
+	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
@@ -117,6 +118,37 @@ func (fd *frontDoor) policyWritten(doc string) {
 	}
 
 	fd.policyDoc = doc
+}
+
+// policyRaced is policyWritten for a write that ran during, beside other
+// operations: an approval recorded while it ran may have come on either side
+// of it, and is in doubt, not gone. A check that ends after it began asks the
+// same.
+func (fd *frontDoor) policyRaced(doc string, during statemodel.Window) {
+	if doc != fd.policyDoc {
+		for k, a := range fd.approvals {
+			if a.to.Before(during.From) {
+				delete(fd.approvals, k)
+
+				continue
+			}
+
+			a.unknown = true
+			fd.approvals[k] = a
+		}
+
+		fd.policyRace = during
+	}
+
+	fd.policyDoc = doc
+}
+
+// policyRaces reports whether a policy write that changed the document ran
+// during part of at.
+func (fd *frontDoor) policyRaces(at statemodel.Window) bool {
+	r := fd.policyRace
+
+	return !r.From.IsZero() && !at.From.After(r.To) && !r.From.After(at.To)
 }
 
 // sshWant is what a poll, made between p0 and p1, for src logging in to
