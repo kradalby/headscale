@@ -4695,9 +4695,8 @@ func BenchmarkRegistrationUsers(b *testing.B) {
 // users must not fail the request. The client would see an error for a
 // node that exists and retry a registration that already happened.
 func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
-	// failUserListsAfterSave fails every users query once a node row is
-	// created, which reaches the refresh but not the registration's own
-	// lookups.
+	// failUserListsAfterSave fails every users query once a login is stored,
+	// which reaches the refresh but not the registration's own lookups.
 	failUserListsAfterSave := func(t *testing.T, s *State) *atomic.Int32 {
 		t.Helper()
 
@@ -4706,21 +4705,13 @@ func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
 			failed atomic.Int32
 		)
 
-		gdb := s.DB().DB
+		// Else the login has nothing to refresh.
+		s.policyUsersStale.Store(true)
+
+		s.nodeInserted = func() { saved.Store(true) }
 		require.NoError(
 			t,
-			gdb.Callback().
-				Create().
-				After("gorm:create").
-				Register("test:node-saved", func(tx *gorm.DB) {
-					if tx.Statement.Table == "nodes" {
-						saved.Store(true)
-					}
-				}),
-		)
-		require.NoError(
-			t,
-			gdb.Callback().
+			s.DB().DB.Callback().
 				Query().
 				Before("gorm:query").
 				Register("test:fail-users", func(tx *gorm.DB) {
@@ -4758,9 +4749,9 @@ func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
 		require.True(t, node.Valid())
 		assert.EqualValues(
 			t,
-			2,
+			1,
 			failed.Load(),
-			"the read in the login's own write fails, and so does the refresh after it",
+			"the refresh after the login fails",
 		)
 
 		stored, ok := s.GetNodeByNodeKey(nodeKey)
@@ -4801,15 +4792,76 @@ func TestCommittedRegistrationSurvivesUserRefreshFailure(t *testing.T) {
 		require.True(t, node.Valid())
 		assert.EqualValues(
 			t,
-			2,
+			1,
 			failed.Load(),
-			"the read in the login's own write fails, and so does the refresh after it",
+			"the refresh after the login fails",
 		)
 
 		stored, ok := s.GetNodeByNodeKey(nodeKey)
 		require.True(t, ok)
 		assert.Equal(t, node.ID(), stored.ID())
 	})
+}
+
+// TestLoginThatCannotReadItsUser: the read of the user is part of the login's
+// write, so a login whose read fails is not stored, says why, and leaves its key
+// unused.
+func TestLoginThatCannotReadItsUser(t *testing.T) {
+	for _, database := range []string{"sqlite", "postgres"} {
+		t.Run(database, func(t *testing.T) {
+			cfg := persistTestConfig(t.TempDir() + "/state.db")
+			if database == "postgres" {
+				cfg = postgresTestConfig(t)
+			}
+
+			s, err := NewState(t.Context(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Close() })
+
+			user := s.CreateUserForTest("alice")
+			pak, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+			require.NoError(t, err)
+
+			var stored atomic.Bool
+
+			gdb := s.DB().DB
+			require.NoError(t, gdb.Callback().Create().After("gorm:create").Register(
+				"test:node-stored",
+				func(tx *gorm.DB) { stored.Store(tx.Statement.Table == "nodes") },
+			))
+			// The database refuses the read, which on PostgreSQL ends the
+			// transaction.
+			require.NoError(t, gdb.Callback().Query().Before("gorm:query").Register(
+				"test:no-users",
+				func(tx *gorm.DB) {
+					if tx.Statement.Table == "users" && stored.Load() {
+						tx.Statement.Table = "no_users"
+					}
+				},
+			))
+
+			login := func() error {
+				_, err := s.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  key.NewNode().Public(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+					},
+					key.NewMachine().Public(),
+				)
+
+				return err
+			}
+
+			require.ErrorContains(t, login(), "no_users")
+			assert.Zero(t, s.ListNodes().Len())
+
+			stored.Store(false)
+			require.NoError(t, gdb.Callback().Query().Remove("test:no-users"))
+			require.NoError(t, login())
+			assert.Equal(t, 1, s.ListNodes().Len())
+		})
+	}
 }
 
 // TestRetriedReportIsDurableBeforeAcknowledged pins D22: a lite map report

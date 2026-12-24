@@ -1871,7 +1871,7 @@ var (
 // TestEphemeralGCArmedWhenPolicyRefreshFails pins that a node saved by a
 // registration whose user refresh then fails still registers and gets its
 // timer: the client may never poll, and no session would ever arm one. The
-// refresh's user listing is made to fail once the node row exists.
+// refresh's user listing is made to fail once the login is stored.
 func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	t.Parallel()
 
@@ -1883,27 +1883,19 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 	pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, true, nil, nil)
 	require.NoError(t, err)
 
-	var saved atomic.Bool
+	var saved, failed atomic.Bool
 
-	gdb := app.state.DB().DB
+	app.state.SetNodeInsertedHookForTesting(func() { saved.Store(true) })
 	require.NoError(
 		t,
-		gdb.Callback().
-			Create().
-			After("gorm:create").
-			Register("test:node-saved", func(tx *gorm.DB) {
-				if tx.Statement.Table == "nodes" {
-					saved.Store(true)
-				}
-			}),
-	)
-	require.NoError(
-		t,
-		gdb.Callback().
+		app.state.DB().
+			DB.Callback().
 			Query().
 			Before("gorm:query").
 			Register("test:fail-users", func(tx *gorm.DB) {
 				if saved.Load() && tx.Statement.Table == "users" {
+					failed.Store(true)
+
 					_ = tx.AddError(errInjectedListUsers)
 				}
 			}),
@@ -1926,6 +1918,7 @@ func TestEphemeralGCArmedWhenPolicyRefreshFails(t *testing.T) {
 		key.NewMachine().Public(),
 	)
 	require.NoError(t, err, "a committed registration does not fail on the refresh (D29)")
+	require.True(t, failed.Load(), "test sanity: the refresh failed")
 
 	nodeView, ok := app.state.GetNodeByNodeKey(nodeKey.Public())
 	require.True(t, ok, "test sanity: the node must be saved")
@@ -3729,21 +3722,11 @@ func TestEphemeralGCArmedAtRegistration(t *testing.T) {
 			if name == "policy failure" {
 				var saved atomic.Bool
 
-				gdb := app.state.DB().DB
+				app.state.SetNodeInsertedHookForTesting(func() { saved.Store(true) })
 				require.NoError(
 					t,
-					gdb.Callback().
-						Create().
-						After("gorm:create").
-						Register("gc:node-saved", func(tx *gorm.DB) {
-							if tx.Statement.Table == "nodes" {
-								saved.Store(true)
-							}
-						}),
-				)
-				require.NoError(
-					t,
-					gdb.Callback().
+					app.state.DB().
+						DB.Callback().
 						Query().
 						Before("gorm:query").
 						Register("gc:fail-refresh", func(tx *gorm.DB) {

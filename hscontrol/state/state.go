@@ -4135,10 +4135,8 @@ func (s *State) writeLogin(
 
 		stored, err := hsdb.GetUserByID(tx, types.UserID(user.ID))
 		if err != nil {
-			// No reason to undo the login: the refresh after it asks again.
-			s.policyUsersStale.Store(true)
-
-			return siblings, nil //nolint:nilerr // see above
+			// PostgreSQL stores nothing of a transaction that had an error.
+			return siblings, fmt.Errorf("reading the user of the login: %w", err)
 		}
 
 		*user = *stored
