@@ -104,6 +104,13 @@ type op struct {
 	// client does then once the race is over.
 	skipped bool
 	again   func(at string)
+	// retry has what the server serves of o be stored too, where it is served
+	// first, and returns the answer to o now. Nil for a write that is stored first:
+	// one that fails must leave nothing.
+	retry func() error
+	// heals has a login's client report once more: a name or routes that the
+	// login got besides and that were not stored are written with it.
+	heals func()
 
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
@@ -145,7 +152,8 @@ func (o *op) ends() {
 // it lost the answer to a COMMIT: its own failure, or v1's 400 for every error.
 func (o *op) unsureOf(err error) bool {
 	return err != nil && o.unsure != nil && o.unsure.Load() &&
-		(!refused(err) || strings.Contains(err.Error(), errCommitAnswer.Error()))
+		(!refused(err) || strings.Contains(err.Error(), errCommitAnswer.Error()) ||
+			strings.Contains(err.Error(), errWriteFails.Error()))
 }
 
 // lostWith reports whether err leaves it open whether o was done.
@@ -564,6 +572,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = false
 
+	if fd.lostCommit() && fd.fails {
+		fd.retries(at, ops)
+	}
+
 	for _, o := range ops {
 		o.polls = o.streams && o.client.Polling()
 	}
@@ -716,6 +728,43 @@ func (fd *frontDoor) noOrder(
 	)
 }
 
+// retries has what the server serves before it is stored be stored after a write
+// that failed: until then the row lacks it. A login, a deletion, a decision on a
+// device and all but the nodes are stored first.
+func (fd *frontDoor) retries(at string, ops []*op) {
+	for _, o := range ops {
+		if o.heals != nil {
+			o.heals()
+		}
+
+		for ; o != nil; o = o.then {
+			if o.lost && o.retry != nil && !lostAnswer(o.failed()) {
+				o.lost = o.retry() != nil
+			}
+		}
+	}
+
+	fd.quiet(at)
+}
+
+// stores is for an operation that memory has before the row of node id does. Its
+// next write brings the row what it lacks, here a rename to the name it has: to
+// ask for the same again would do it after what came since.
+func (o *op) stores(fd *frontDoor, id types.NodeID) *op {
+	o.retry = func() error {
+		if nv, ok := fd.srv.State().GetNodeByID(id); ok {
+			_, err := fd.srv.State().RenameNode(id, nv.GivenName())
+			if err != nil {
+				fd.t.Fatalf("n%d cannot be stored: %v", id, err)
+			}
+		}
+
+		return o.failed()
+	}
+
+	return o
+}
+
 // lostCommit reports whether the server lost the answer to a COMMIT in the race
 // at hand.
 func (fd *frontDoor) lostCommit() bool { return fd.unsure != nil && fd.unsure.Load() }
@@ -729,8 +778,17 @@ func (fd *frontDoor) reloads(at string) bool {
 	}
 
 	fd.run.tally.step(
-		fmt.Sprintf("the answer to a COMMIT is lost, late %t", fd.late != nil),
+		fmt.Sprintf(
+			"the database fails: a write %t, a late COMMIT %t",
+			fd.fails,
+			fd.late != nil,
+		),
 	)
+
+	// The server knows that the write failed, and what it holds stands.
+	if fd.fails {
+		return false
+	}
 
 	if fd.late != nil {
 		fd.late.arrive()
@@ -1372,7 +1430,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
 				m.nodes[id].life.Expired(during)
 				m.sshDoubt(id)
-			})
+			}).stores(fd, id)
 		},
 		func() *op {
 			return fd.admin(
@@ -1408,7 +1466,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				},
 				func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
 				refusal{present, http.StatusBadRequest},
-			)
+			).stores(fd, id)
 		},
 		func() *op {
 			return fd.admin("no expiry", fd.through(
@@ -1418,7 +1476,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			), present, func(m *frontDoor, _ statemodel.Window) {
 				m.editModel(policymodel.SetExpired{ID: id, Expired: false})
 				m.nodes[id].life.NeverExpires()
-			})
+			}).stores(fd, id)
 		},
 		func() *op {
 			at := time.Now().Add(rapid.SampledFrom([]time.Duration{
@@ -1439,7 +1497,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 				if !at.After(time.Now()) {
 					m.sshDoubt(id)
 				}
-			})
+			}).stores(fd, id)
 		},
 	)
 
@@ -1463,7 +1521,8 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 					return status == http.StatusBadRequest &&
 						(strings.Contains(msg, "node not found") ||
 							strings.Contains(msg, "node no longer exists"))
-				}, func(m *frontDoor) bool { return !present(m) })
+				}, func(m *frontDoor) bool { return !present(m) }).
+				stores(fd, id)
 		})
 	}
 
@@ -1675,7 +1734,7 @@ func (fd *frontDoor) routesOp(
 			ID: n.ID, Routes: policymodel.Without(was.Approved, want),
 		})
 		m.editModel(policymodel.Approve{ID: n.ID, Routes: want})
-	})
+	}).stores(fd, n.ID)
 }
 
 // reportOp is a client's report of its endpoints under node key k.
@@ -1691,6 +1750,12 @@ func (fd *frontDoor) reportOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 		tc.Direct().SetEndpoints(eps)
 		err = tc.Direct().SendUpdate(ctx)
 	}, failed: func() error { return err }}
+
+	o.retry = func() error {
+		o.run()
+
+		return err
+	}
 
 	// The client has them still, and its next update says so.
 	o.again = func(at string) {
@@ -1755,6 +1820,8 @@ func (fd *frontDoor) logoutOp(
 		err = tc.LogoutAndDisconnect(ctx)
 		said = answeredSince(tc, before)
 	}, failed: func() error { return err }}
+
+	o.stores(fd, id)
 
 	// The client forgets its login whatever it is told.
 	o.undone = func(m *frontDoor) {
@@ -1899,7 +1966,7 @@ func (l *loginOp) throughProvider() *op {
 	l.op = &op{
 		name: name, client: l.client, run: l.run, apply: l.apply, first: l.signsIn,
 	}
-	l.op.failed = l.unanswered
+	l.op.failed, l.op.heals = l.unanswered, l.heals
 
 	// The provider has one answer at a time: another login of the race is the
 	// same person's, on two devices at once.
@@ -2138,7 +2205,7 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 	}
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
-	l.op.failed = l.unanswered
+	l.op.failed, l.op.heals = l.unanswered, l.heals
 	l.op.user = l.user.ID
 
 	fd.raceUsers = append(fd.raceUsers, l.user)
@@ -2260,6 +2327,14 @@ func (l *loginOp) thenReports() {
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
 		undone: l.called,
+		retry: func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+			defer cancel()
+
+			l.err = l.client.report(ctx)
+
+			return l.err
+		},
 	}
 	l.op.then.starts()
 }
@@ -3039,6 +3114,18 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	}
 }
 
+func (l *loginOp) heals() {
+	if l.told == nil || l.err != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	// The node may be gone by now, or another's.
+	_ = l.client.report(ctx)
+}
+
 // called has a report that broke off leave the address it came from, if the
 // server got that far: it notes that first, in a write of its own.
 func (l *loginOp) called(m *frontDoor) {
@@ -3258,6 +3345,7 @@ func (fd *frontDoor) loginWait(at string, n policymodel.Node) *fdWait {
 	l.op = &op{
 		name: "a login left open", client: l.client, run: l.run, apply: l.apply,
 		failed: l.unanswered,
+		heals:  l.heals,
 	}
 	l.wait = &fdWait{
 		op: l.op, opened: time.Now(), nodes: []types.NodeID{n.ID}, client: l.client,
@@ -3593,7 +3681,7 @@ func (fd *frontDoor) race(at string) {
 	// What broke the connections was the server's end, half the time. One that
 	// lost a COMMIT's answer starts again too, to read what is stored.
 	unsure := fd.lostCommit()
-	fd.unsure, fd.late = nil, nil
+	fd.unsure, fd.late, fd.fails = nil, nil, false
 
 	if unsure || fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
 		fd.settle(at)
@@ -3716,12 +3804,23 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 	return fd.loginDraw(at, n, k), n
 }
 
-// drawLostCommit has the answer to one COMMIT of the race be lost with the
-// connection to the database, which cannot be asked for it either. The clients'
-// connections have no part in it: they may break in the same race or stand.
-func (fd *frontDoor) drawLostCommit() {
-	if fd.patient && fd.forgetful && uniform(fd.t, 3, "a COMMIT gets no answer") == 0 {
-		fd.unsure, fd.late = &atomic.Bool{}, nil
+// drawFault has one write of the race fail, or the answer to one COMMIT be lost
+// with the connection to a database that cannot be asked for it either. The
+// clients' connections have no part in it: they may break in the same race or
+// stand.
+func (fd *frontDoor) drawFault() {
+	fd.unsure, fd.late, fd.fails = nil, nil, false
+
+	if !fd.patient || uniform(fd.t, 3, "the database fails") > 0 {
+		return
+	}
+
+	fd.unsure = &atomic.Bool{}
+	fd.fails = !fd.forgetful || uniform(fd.t, 3, "a write fails") == 0
+
+	if fd.fails {
+		fd.commits.Store(int64(1 + uniform(fd.t, 12, "which write")))
+	} else {
 		if rapid.Bool().Draw(fd.t, "it arrives late") {
 			fd.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
 		}
@@ -3761,7 +3860,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops = append(ops, fd.breakOp())
 	}
 
-	fd.drawLostCommit()
+	fd.drawFault()
 
 	// The collector's timer fires for a node whose client went away, and may
 	// come back just then, or be back already: a session that ends can arm the

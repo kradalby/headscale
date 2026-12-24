@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,11 +361,13 @@ type frontDoor struct {
 	// forgetful: the case's database cannot tell how a transaction ended, as a
 	// PostgreSQL that is away cannot. unsure is of a race that loses the answer
 	// to the commits-th COMMIT, and set once it did. late, not nil, has that
-	// COMMIT arrive after its connection broke.
+	// COMMIT arrive after its connection broke. fails has the commits-th write
+	// or COMMIT fail instead, which the database says and any may do.
 	forgetful bool
 	unsure    *atomic.Bool
 	commits   *atomic.Int64
 	late      *fdLate
+	fails     bool
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -897,8 +900,9 @@ func newFDLate(points int) *fdLate {
 	return l
 }
 
-// losesCommit fails the COMMIT of the race whose answer is lost.
-func (fd *frontDoor) losesCommit(point string) error {
+// fault fails the write of the race that is drawn to fail, or the COMMIT whose
+// answer is lost.
+func (fd *frontDoor) fault(point string) error {
 	at := "committed"
 	if fd.late != nil {
 		at = "commit"
@@ -906,6 +910,18 @@ func (fd *frontDoor) losesCommit(point string) error {
 
 	if !fd.racing || fd.unsure == nil {
 		return nil
+	}
+
+	if fd.fails {
+		kind, _, _ := strings.Cut(point, " ")
+		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
+			bestEffort() || fd.commits.Add(-1) != 0 {
+			return nil
+		}
+
+		fd.unsure.Store(true)
+
+		return fmt.Errorf("%w: %s", errWriteFails, point)
 	}
 
 	if fd.late != nil && fd.unsure.Load() && fd.late.points.Add(-1) == 0 {
@@ -923,6 +939,16 @@ func (fd *frontDoor) losesCommit(point string) error {
 	}
 
 	return errCommitAnswer
+}
+
+// bestEffort reports whether the write under way is one that the server only logs
+// if it fails, and nobody waits for: when a session ended, and from where a client
+// comes. The next write of the node has it too.
+func bestEffort() bool {
+	stack := string(debug.Stack())
+
+	return strings.Contains(stack, "(*State).Disconnect(") ||
+		strings.Contains(stack, "recordLastControlAddress(")
 }
 
 // serverOptions builds the server a case runs: the options drawn, and
@@ -950,7 +976,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 			err := statemodel.Points(s, func(point string) error {
 				util.Yield("db: " + point)
 
-				return fd.losesCommit(point)
+				return fd.fault(point)
 			})
 			if err != nil {
 				tb.Fatalf("points: %v", err)
@@ -6596,7 +6622,10 @@ func (fd *frontDoor) send(method, path string, body, out any) error {
 	return nil
 }
 
-var errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
+var (
+	errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
+	errWriteFails   = errors.New("the database refuses the write")
+)
 
 // fdRefusalError is an API answer outside 2xx.
 type fdRefusalError struct {
