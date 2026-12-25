@@ -2164,8 +2164,33 @@ func (fd *frontDoor) decided(id types.NodeID) string {
 	})
 }
 
+// fdSeen is a node as a program read it once: its revision, and what of it moves
+// that.
+type fdSeen struct{ revision, is string }
+
+// readNodes has a program read each node that it does not know yet, for a guarded
+// write in this race or in a later one ([frontDoor.patchOp]).
+func (fd *frontDoor) readNodes() {
+	for _, n := range fd.w.Topology.Nodes {
+		nd := fd.nodes[n.ID]
+		if _, known := fd.reads[n.ID]; known || nd == nil {
+			continue
+		}
+
+		// The bounds of an expiry can close later while the revision stays.
+		if e := nd.life.Expiry; e.Set && !e.At.From.Equal(e.At.To) {
+			continue
+		}
+
+		if nv, ok := fd.srv.State().GetNodeByID(n.ID); ok {
+			fd.reads[n.ID] = fdSeen{revision: nv.Revision(), is: fd.decided(n.ID)}
+		}
+	}
+}
+
 // patchOp is v0's write of a node: its name, its expiry or both at once, or neither
-// where one of them is refused. It may hold for the node as it is now alone.
+// where one of them is refused. It may hold for the node alone as it is now, or as a
+// program read it before other writes.
 func (fd *frontDoor) patchOp(id types.NodeID) *op {
 	const (
 		stays = "stays"
@@ -2209,16 +2234,29 @@ func (fd *frontDoor) patchOp(id types.NodeID) *op {
 		method, path, body = http.MethodPost, path+"/expire", nil
 	}
 
-	if nv, ok := fd.srv.State().GetNodeByID(id); ok &&
-		rapid.Bool().Draw(fd.t, "if it is unchanged") {
+	guard := rapid.SampledFrom([]string{"since before", "since now", "no"}).
+		Draw(fd.t, "if it is unchanged")
+	read, known := fd.reads[id]
+
+	if nv, ok := fd.srv.State().GetNodeByID(id); ok && guard != "no" {
 		revision = nv.Revision()
+
+		if known && guard == "since before" {
+			if read.revision != revision {
+				guard = "since before, changed"
+			}
+
+			revision, is = read.revision, read.is
+
+			delete(fd.reads, id)
+		}
 	}
 
 	fd.run.tally.step(fmt.Sprintf(
-		"a v0 write of a node: expiry %s, name %t, guarded %t",
+		"a v0 write of a node: expiry %s, name %t, if unchanged: %s",
 		expiry,
 		renamed,
-		revision != "",
+		guard,
 	))
 
 	var o *op
@@ -4916,6 +4954,7 @@ func (fd *frontDoor) drawFault() {
 func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.steps[stepNames[stepRace]]++
 	fd.model()
+	fd.readNodes()
 
 	focus, ok := fd.pick("racer", func(policymodel.Node, *fdNode) bool { return true })
 	if !ok {

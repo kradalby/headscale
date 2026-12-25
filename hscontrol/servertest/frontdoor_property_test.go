@@ -477,6 +477,9 @@ type frontDoor struct {
 	// each user's creation time as first read.
 	revisions map[types.NodeID]fdRevision
 	userMade  map[uint]time.Time
+	// reads are the nodes as a program read them, for a write that holds only if
+	// they did not change.
+	reads map[types.NodeID]fdSeen
 	// profiles are what the identity provider says of each subject that
 	// logged in, beside its name and e-mail.
 	profiles map[string]fdProfile
@@ -780,6 +783,7 @@ func newFrontDoor(
 		authKeys:  map[string]*fdKey{},
 		spoke:     map[types.NodeID]bool{},
 		revisions: map[types.NodeID]fdRevision{},
+		reads:     map[types.NodeID]fdSeen{},
 		userMade:  map[uint]time.Time{},
 		numbered:  map[uint]uint{},
 		profiles:  map[string]fdProfile{},
