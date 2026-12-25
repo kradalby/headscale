@@ -109,8 +109,19 @@ func (fd *frontDoor) heard(id types.NodeID) {
 	fd.speaks(id)
 
 	if nd := fd.nodes[id]; nd != nil {
-		nd.mapped, nd.unheard = true, false
-		nd.life.CapVer = tailcfg.CurrentCapabilityVersion
+		nd.arrived(true)
+	}
+}
+
+// arrived notes a map request of the node's client, which leaves the address it came
+// from even if it broke off before the server took what it says.
+func (nd *fdNode) arrived(taken bool) {
+	nd.unheard = false
+
+	if taken {
+		nd.mapped, nd.life.CapVer = true, tailcfg.CurrentCapabilityVersion
+	} else {
+		nd.called = true
 	}
 }
 

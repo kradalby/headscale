@@ -3397,7 +3397,7 @@ func (l *loginOp) heals() {
 func (l *loginOp) called(m *frontDoor) {
 	nv, ok := l.fd.srv.State().GetNodeByID(l.op.node)
 	if nd := m.nodes[l.op.node]; ok && nd != nil && nv.LastControlAddress().Valid() {
-		nd.called = true
+		nd.arrived(false)
 	}
 }
 
@@ -3424,8 +3424,7 @@ func (l *loginOp) reportsAgain(at string) {
 
 // heardOf notes a map request of node id's client.
 func (fd *frontDoor) heardOf(id types.NodeID) {
-	nd := fd.nodes[id]
-	nd.mapped, nd.unheard, nd.life.CapVer = true, false, tailcfg.CurrentCapabilityVersion
+	fd.nodes[id].arrived(true)
 	fd.spoke[id] = true
 }
 
