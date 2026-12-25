@@ -1070,4 +1070,14 @@ func TestPreAuthKeysByID(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	require.Equal(t, pak.ID, keys[pak.ID].ID)
+
+	// More than one statement can name, and the stored one last.
+	many := make([]uint64, 0, 40000)
+	for i := range uint64(cap(many)) {
+		many = append(many, pak.ID+uint64(cap(many))-1-i)
+	}
+
+	keys, err = db.PreAuthKeysByID(many)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
 }

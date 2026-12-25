@@ -1641,14 +1641,14 @@ func TestStoredPolicyIsAdopted(t *testing.T) {
 		"acls": [],
 		"tests": [{"src": "a", "accept": ["b:22"]}]
 	}`
-	_, err = s.db.SetPolicy(stored)
+	row, err := s.db.SetPolicy(stored)
 	require.NoError(t, err)
 
 	_, err = s.ReloadPolicy()
 	require.ErrorIs(t, err, ErrInvalidPolicy)
 	require.Empty(t, s.Policy().Data)
 
-	require.NoError(t, s.adoptStoredPolicy())
+	s.learnPolicy(row.ID)
 	assert.Equal(t, stored, s.Policy().Data)
 	assert.False(t, s.PolicyNotStored())
 	assert.NoError(t, s.PolicySourceError())

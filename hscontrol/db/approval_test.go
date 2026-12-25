@@ -164,6 +164,19 @@ func TestWritesOfNodesLockInIDOrder(t *testing.T) {
 				).Error)
 			}
 
+			// An index can give the order that a write does not ask for.
+			for _, scan := range []string{"indexscan", "indexonlyscan", "bitmapscan"} {
+				require.NoError(t, db.DB.Exec(
+					"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_"+
+						scan+" = off', current_database()); END $$",
+				).Error)
+			}
+
+			// Only a new connection has the settings.
+			pool, err := db.DB.DB()
+			require.NoError(t, err)
+			pool.SetMaxIdleConns(0)
+
 			hold := db.DB.Begin()
 			defer hold.Rollback()
 
@@ -186,7 +199,7 @@ func TestWritesOfNodesLockInIDOrder(t *testing.T) {
 				return err == nil && waits > 0
 			}, 10*time.Second, 10*time.Millisecond)
 
-			err := db.Write(func(tx *gorm.DB) error {
+			err = db.Write(func(tx *gorm.DB) error {
 				return tx.Exec(
 					"SELECT id FROM nodes WHERE id = ? FOR UPDATE NOWAIT",
 					second.ID,
@@ -223,10 +236,11 @@ func TestNodesAtStart(t *testing.T) {
 
 		// SQLite has one writer, and no COMMIT that outlives its server.
 		if db.DB.Name() == "postgres" {
+			// Of a node that the start itself does not write, so waits for no other way.
 			late := db.DB.Begin()
 			require.NoError(t, late.Exec(
 				"UPDATE nodes SET ipv4 = '100.64.0.99' WHERE id = ?",
-				node.ID,
+				kept.ID,
 			).Error)
 			time.AfterFunc(200*time.Millisecond, func() { late.Commit() })
 		}
@@ -246,7 +260,7 @@ func TestNodesAtStart(t *testing.T) {
 		require.Equal(t, user.ID, *of(kept.ID).CreatedByUserID)
 
 		if db.DB.Name() == "postgres" {
-			require.Equal(t, "100.64.0.99", of(node.ID).IPv4.String())
+			require.Equal(t, "100.64.0.99", of(kept.ID).IPv4.String())
 		}
 	})
 }

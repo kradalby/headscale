@@ -5122,6 +5122,32 @@ func TestAskedExpiryThatPassed(t *testing.T) {
 	}
 }
 
+// TestLoginAgainWithASession: a device whose key expired while its session was open is
+// online again as soon as it logs in, not only when it opens another session.
+func TestLoginAgainWithASession(t *testing.T) {
+	s := newRetagTestState(t)
+	user := s.CreateUserForTest("returning")
+	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	c := registerForPAKRereg(t, s, pak)
+	id := c.node.ID()
+	require.NotZero(t, s.Connect(id))
+
+	expired, err := s.SetNodeExpiry(id, new(time.Now().Add(-time.Minute)))
+	require.NoError(t, err)
+	require.False(t, expired.Online())
+
+	c.regReq.NodeKey = key.NewNode().Public()
+	_, err = s.HandleNodeFromPreAuthKey(c.regReq, c.machineKey)
+	require.NoError(t, err)
+
+	node, ok := s.GetNodeByID(id)
+	require.True(t, ok)
+	assert.False(t, node.IsExpired())
+	assert.True(t, node.Online())
+}
+
 func TestPAKWakeAcceptsRequestedTags(t *testing.T) {
 	s := newRetagTestState(t)
 	user := s.CreateUserForTest("wake-tags-user")

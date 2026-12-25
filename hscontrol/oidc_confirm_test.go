@@ -237,7 +237,13 @@ func TestRegisterConfirmReloadOfASpentLink(t *testing.T) {
 // earlier write may be stored changes nothing. The page says so and what to do,
 // which works; the cause stays in the log.
 func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
-	refuse := func(t *testing.T, gdb *gorm.DB, table string, told error) func() {
+	refuse := func(
+		t *testing.T,
+		gdb *gorm.DB,
+		table string,
+		told error,
+		learned func(),
+	) func() {
 		t.Helper()
 
 		const name = "in_doubt"
@@ -251,7 +257,10 @@ func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
 				}
 			}))
 
-		return func() { require.NoError(t, gdb.Callback().Create().Remove(name)) }
+		return func() {
+			require.NoError(t, gdb.Callback().Create().Remove(name))
+			learned()
+		}
 	}
 
 	unsure := func(t *testing.T, status int, body, advice string) {
@@ -268,6 +277,7 @@ func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
 
 		b := newOIDCBrowser(t, options...)
 		gdb := b.app.state.DB().DB
+		learned := b.app.state.WaitLearnedForTest
 
 		confirm := func(page string, form url.Values) (int, string) {
 			//nolint:noctx // test client
@@ -284,7 +294,7 @@ func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
 
 		_, link := b.pendingNode(t)
 
-		settled := refuse(t, gdb, "users", state.ErrUserUnsure)
+		settled := refuse(t, gdb, "users", state.ErrUserUnsure, learned)
 
 		b.idp.QueueUser(&mockoidc.MockUser{Subject: "a", PreferredUsername: "a"})
 
@@ -295,7 +305,7 @@ func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
 		// The link the device shows is still good.
 		page, form := b.confirmForm(t, link, "a")
 
-		settled = refuse(t, gdb, "nodes", state.ErrDeviceUnsure)
+		settled = refuse(t, gdb, "nodes", state.ErrDeviceUnsure, learned)
 
 		status, body = confirm(page.String(), form)
 		unsure(t, status, body, "Go back and try again")

@@ -2767,6 +2767,10 @@ func (s *State) UpdatePolicyManagerNodesForTest() error {
 	return nil
 }
 
+// WaitLearnedForTest returns when no write is in doubt any more, so a test can
+// go on once the database answers again.
+func (s *State) WaitLearnedForTest() { s.learners.Wait() }
+
 // SkipAddressForTest takes the next node address out of the pool, so a test
 // can register its next node at an address of its choosing.
 func (s *State) SkipAddressForTest() error {
@@ -5221,7 +5225,6 @@ func (s *State) judgeAskedTags(n *types.Node, asked []string) {
 	if len(asked) == 0 || slices.ContainsFunc(asked, refused) {
 		n.KeyExpiryDisabled = false
 		n.Expiry = new(time.Now().Add(-askedTagsPast).UTC())
-		n.IsOnline = new(n.ShouldBeOnline())
 		s.clearSSHCheckAuthForNode(n.ID)
 
 		logger.Warn().
@@ -5326,7 +5329,6 @@ func (s *State) BringNodeExpiryForward(
 			return
 		}
 
-		n.IsOnline = new(n.ShouldBeOnline())
 		if n.IsExpired() {
 			s.clearSSHCheckAuthForNode(nodeID)
 		}
