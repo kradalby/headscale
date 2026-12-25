@@ -1141,6 +1141,8 @@ func (r *stepReplay) relogin(
 	if a.Kind == "restart" {
 		require.Contains(t, r.keys, a.Key, "%s: restart with unknown key", step.Name)
 
+		r.hostinfo[a.Node].RequestTags = requestTags(a, r.hostinfo[a.Node].RequestTags)
+
 		return cl.RestartWithKey(ctx, r.keys[a.Key], r.hostinfo[a.Node].Clone())
 	}
 

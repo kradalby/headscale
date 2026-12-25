@@ -47,38 +47,14 @@ var reauthSkipReasons = map[string]string{
 	"ephemeral-lifecycle/late-expired/late-exp/text":        refusalText,
 	"ephemeral-lifecycle/late-expired/late-exp/legacy-text": refusalText,
 
-	"reauth-user/a8-convert/u-convert/owner":                                   tagsAwake,
-	"reauth-user/a8-convert/obs/filter":                                        tagsAwake,
-	"reauth-user/a8-convert/t-server/filter":                                   tagsAwake,
-	"reauth-wake-tags/wt-owned-spent-restart/wt-owned-spent/owner":             tagsAwake,
-	"reauth-wake-tags/wt-owned-spent-restart/obs/filter":                       tagsAwake,
-	"reauth-wake-tags/wt-owned-own-restart/wt-owned-own/owner":                 tagsAwake,
-	"reauth-wake-tags/wt-owned-own-restart/obs/filter":                         tagsAwake,
-	"reauth-wake-tags/wt-foreign-restart/wt-foreign/expiry":                    tagsAwake,
-	"reauth-wake-tags/wt-foreign-restart/wt-foreign/peer-obs":                  tagsAwake,
-	"reauth-wake-tags/wt-foreign-restart/obs/filter":                           tagsAwake,
-	"reauth-wake-tags/wt-more-restart/wt-more/expiry":                          tagsAwake,
-	"reauth-wake-tags/wt-more-restart/wt-more/expiry-switch":                   tagsAwake,
-	"reauth-wake-tags/wt-more-restart/wt-more/peer-obs":                        tagsAwake,
-	"reauth-wake-tags/wt-owned-nokey-relogin/wt-owned-nokey/owner":             tagsAwake,
-	"reauth-wake-tags/wt-owned-nokey-relogin/obs/filter":                       tagsAwake,
-	"reauth-wake-tags/wt-owned-spent-tsnet-restart/wt-owned-spent-tsnet/owner": tagsAwake,
-	"reauth-wake-tags/wt-owned-spent-tsnet-restart/obs/filter":                 tagsAwake,
-	"reauth-wake-tags/wt-owned-own-tsnet-restart/wt-owned-own-tsnet/owner":     tagsAwake,
-	"reauth-wake-tags/wt-owned-own-tsnet-restart/obs/filter":                   tagsAwake,
-	"reauth-wake-tags/wt-foreign-tsnet-restart/wt-foreign-tsnet/expiry":        tagsAwake,
-	"reauth-wake-tags/wt-foreign-tsnet-restart/wt-foreign-tsnet/peer-obs":      tagsAwake,
-	"reauth-wake-tags/wt-foreign-tsnet-restart/obs/filter":                     tagsAwake,
-	"reauth-wake-tags/wt-more-tsnet-restart/wt-more-tsnet/expiry":              tagsAwake,
-	"reauth-wake-tags/wt-more-tsnet-restart/wt-more-tsnet/expiry-switch":       tagsAwake,
-	"reauth-wake-tags/wt-more-tsnet-restart/wt-more-tsnet/peer-obs":            tagsAwake,
+	"reauth-wake-tags/wt-foreign-restart/obs/filter":       expiredSource,
+	"reauth-wake-tags/wt-foreign-tsnet-restart/obs/filter": expiredSource,
 }
 
 const (
-	refusalText = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
-	tagsAwake   = "TAGS_AWAKE: SaaS takes the tags a node asks for under its own node key, with any key or none " +
-		"(reauth-wake-tags), and expires its node key when they are not its to take; headscale applies " +
-		"requested tags only at login"
+	refusalText   = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
+	expiredSource = "EXPIRED_SOURCE: SaaS leaves a device whose key expired a day ago out of the filters; " +
+		"headscale keeps it in, as it does one whose key expired just now, and as SaaS does that one"
 )
 
 // reauthNotCompared lists, by key prefix, checks left out: SaaS's answer

@@ -4681,6 +4681,13 @@ func (s *State) reregisterNodeWithPAK(
 		// what an earlier run wrote into it.
 		hostinfo := validHostinfo.Clone()
 		hostinfo.NetInfo = preserveNetInfo(prior.View(), prior.ID, validHostinfo)
+
+		// This is no login: the map request that follows is judged by what the
+		// client asked for before ([State.judgeAskedTags]).
+		if !reauth && prior.Hostinfo != nil {
+			hostinfo.RequestTags = prior.Hostinfo.RequestTags
+		}
+
 		node.Hostinfo = hostinfo
 
 		// Preserve online state during re-registration so a live node does
@@ -4927,6 +4934,26 @@ func (s *State) UpdateNodeFromMapRequest(
 		updateErr   error
 	)
 
+	// Other tags than the client asked for last can change the owner: under the
+	// locks that a login holds too.
+	tagsHeld := false
+
+	if node, ok := s.GetNodeByID(id); ok && asksOtherTags(node, req.Hostinfo) {
+		s.policyMu.RLock()
+		defer s.policyMu.RUnlock()
+
+		s.ownersMu.RLock()
+		defer s.ownersMu.RUnlock()
+
+		unlock, err := s.lockRow(id)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+
+		tagsHeld = true
+	}
+
 	// Only for the debug line below; a concurrent writer can move it too.
 	prevPrimaries := s.Snapshot().PrimariesRev()
 
@@ -4957,6 +4984,12 @@ func (s *State) UpdateNodeFromMapRequest(
 		err := ctx.Err()
 		if err != nil {
 			updateErr = fmt.Errorf("map request: %w", err)
+			return
+		}
+
+		otherTags := asksOtherTags(stored.View(), req.Hostinfo)
+		if otherTags && !tagsHeld {
+			updateErr = errAskedTagsMoved
 			return
 		}
 
@@ -5035,8 +5068,12 @@ func (s *State) UpdateNodeFromMapRequest(
 			setHostname(currentNode, newHostinfo.Hostname)
 		}
 
+		if otherTags {
+			s.judgeAskedTags(currentNode, req.Hostinfo.RequestTags)
+		}
+
 		// Every report comes here.
-		if delta.routesChanged {
+		if delta.routesChanged || otherTags {
 			routeChange = s.judgeRoutes(stored.View(), currentNode)
 		}
 
@@ -5047,6 +5084,10 @@ func (s *State) UpdateNodeFromMapRequest(
 		nodes.Set(id, currentNode)
 	})
 
+	if errors.Is(updateErr, errAskedTagsMoved) {
+		return s.UpdateNodeFromMapRequest(ctx, id, req)
+	}
+
 	if updateErr != nil {
 		return updateErr
 	}
@@ -5054,6 +5095,10 @@ func (s *State) UpdateNodeFromMapRequest(
 	updatedNode, ok := snap.GetNode(id)
 	if !ok {
 		return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
+	}
+
+	if tagsHeld && updatedNode.IsExpired() {
+		s.clearSSHCheckAuthForNode(id)
 	}
 
 	// SubnetRoutes = announced ∩ approved, so a Hostinfo update can
@@ -5068,7 +5113,13 @@ func (s *State) UpdateNodeFromMapRequest(
 			Msg("primary route assignment shifted after MapRequest")
 	}
 
-	err := s.persistReport(updatedNode)
+	var err error
+	if tagsHeld {
+		_, err = s.persistNodeLocked(updatedNode, "CreatedByUserID")
+	} else {
+		err = s.persistReport(updatedNode)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -5080,6 +5131,73 @@ func (s *State) UpdateNodeFromMapRequest(
 		Msg("processed MapRequest")
 
 	return nil
+}
+
+var errAskedTagsMoved = errors.New("the tags the client asked for last changed")
+
+// asksOtherTags reports whether a client that sends hi asks for other tags than it did
+// last, in any order. What it asked last is in the stored Hostinfo. A node without one
+// asks for nothing new, and so does one whose row holds a request that an older version
+// stored and left unanswered: an upgrade alone expires no node.
+func asksOtherTags(node types.NodeView, hi *tailcfg.Hostinfo) bool {
+	return hi != nil && node.Hostinfo().Valid() &&
+		!sameTags(node.Hostinfo().RequestTags().AsSlice(), hi.RequestTags)
+}
+
+func sameTags(a, b []string) bool {
+	return set.SetOf(a).Equal(set.SetOf(b))
+}
+
+// askedTagsPast is how long ago the key of a node expired that asked for tags it may
+// not have, as on Tailscale SaaS.
+const askedTagsPast = 24 * time.Hour
+
+// judgeAskedTags answers, as Tailscale SaaS does, a client that asks for other tags
+// under its live node key: the node takes them if its owner may give each of them, else
+// its key expires. The owner is its user, or the tags it has now: a tagged node may keep
+// a tag only if one of them owns it. Key expiry stays as it is with the tags. The caller
+// holds the row of n, ownersMu and policyMu.
+func (s *State) judgeAskedTags(n *types.Node, asked []string) {
+	if sameTags(n.Tags, asked) {
+		return
+	}
+
+	pm := s.policyManager()
+
+	mayGive := func(tag string) bool {
+		if n.IsTagged() {
+			return pm.TagsMayGive(n.Tags, tag)
+		}
+
+		return pm.UserCanHaveTag(n.User.View(), tag)
+	}
+
+	logger := log.With().EmbedObject(n).Strs(zf.RequestTags, asked).Logger()
+
+	refused := func(tag string) bool { return !mayGive(tag) }
+
+	// Without tags to ask for, a tagged node has no owner to go back to.
+	if len(asked) == 0 || slices.ContainsFunc(asked, refused) {
+		n.KeyExpiryDisabled = false
+		n.Expiry = new(time.Now().Add(-askedTagsPast).UTC())
+		n.IsOnline = new(n.ShouldBeOnline())
+		s.clearSSHCheckAuthForNode(n.ID)
+
+		logger.Warn().
+			Msg("the client asks for tags the node may not have: its key expires, log in again")
+
+		return
+	}
+
+	if n.UserID != nil {
+		n.CreatedByUserID = new(*n.UserID)
+	}
+
+	n.Tags = slices.Compact(slices.Sorted(slices.Values(asked)))
+	n.UserID = nil
+	n.User = nil
+
+	logger.Info().Msg("the node takes the tags its client asks for")
 }
 
 // persistReport writes the row of a node a map request updated, unless a

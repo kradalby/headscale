@@ -1671,6 +1671,25 @@ func (pm *PolicyManager) TagOwnedByTags(tag string, ownerTags []string) bool {
 	return slices.Contains(pm.TagsOwnedByTags(ownerTags), tag)
 }
 
+// TagsMayGive reports whether the policy names one of ownerTags, or autogroup:tagged,
+// as an owner of tag. One of ownerTags does not own itself unless the policy says so.
+func (pm *PolicyManager) TagsMayGive(ownerTags []string, tag string) bool {
+	if pm == nil || pm.pol == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(pm.pol.TagOwners[Tag(tag)], func(owner Owner) bool {
+		switch o := owner.(type) {
+		case *AutoGroup:
+			return o.Is(AutoGroupTagged) && len(ownerTags) > 0
+		case *Tag:
+			return slices.Contains(ownerTags, string(*o))
+		default:
+			return false
+		}
+	})
+}
+
 // TagsOwnedByTags returns every tag a credential holding ownerTags may apply:
 // ownerTags, and each tag directly owned by them or autogroup:tagged, one step and no
 // further. Sorted, without duplicates. It is the one place of that rule:
@@ -1684,17 +1703,8 @@ func (pm *PolicyManager) TagsOwnedByTags(ownerTags []string) []string {
 	out := slices.Clone(ownerTags)
 
 	if pm.pol != nil {
-		for tag, owners := range pm.pol.TagOwners {
-			if slices.ContainsFunc(owners, func(owner Owner) bool {
-				switch o := owner.(type) {
-				case *AutoGroup:
-					return o.Is(AutoGroupTagged) && len(ownerTags) > 0
-				case *Tag:
-					return slices.Contains(ownerTags, string(*o))
-				default:
-					return false
-				}
-			}) {
+		for tag := range pm.pol.TagOwners {
+			if pm.TagsMayGive(ownerTags, string(tag)) {
 				out = append(out, string(tag))
 			}
 		}

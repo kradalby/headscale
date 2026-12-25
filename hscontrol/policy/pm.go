@@ -46,6 +46,10 @@ type PolicyManager interface {
 	// auth keys it mints.
 	TagOwnedByTags(tag string, ownerTags []string) bool
 
+	// TagsMayGive reports whether one of ownerTags, or autogroup:tagged, is an
+	// owner of tag. Holding a tag is not owning it.
+	TagsMayGive(ownerTags []string, tag string) bool
+
 	// NodeCanApproveRoute reports whether the given node can approve the given route.
 	NodeCanApproveRoute(node types.NodeView, route netip.Prefix) bool
 
