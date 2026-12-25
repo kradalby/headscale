@@ -3053,6 +3053,7 @@ func (s *State) SetAuthCacheEntry(id types.AuthID, entry *types.AuthRequest) err
 		binding := entry.SSHCheckBinding()
 		binding.Src, _ = s.GetNodeByID(binding.SrcNodeID)
 		binding.SrcExpired = binding.Src.Valid() && binding.Src.IsExpired()
+		binding.Policy = s.Snapshot().policyRevision()
 	} else {
 		s.authCacheRegularEntries.Add(1)
 	}
@@ -3098,9 +3099,9 @@ func (s *State) DeleteAuthCacheEntryForTest(id types.AuthID) {
 // login the source had when the check was asked: with either changed, or the
 // node key expired since, someone else could use what that owner approved. A
 // source that was expired already is let in, but not recorded. The record
-// holds for the policy that rule was read from, and does not replace one of a
+// holds for the policy the check was asked under, and does not replace one of a
 // later policy.
-func (s *State) AcceptSSHCheck(rule SSHCheck, check *types.SSHCheckBinding) bool {
+func (s *State) AcceptSSHCheck(check *types.SSHCheckBinding) bool {
 	if s.sshCheckRecorded != nil {
 		s.sshCheckRecorded()
 	}
@@ -3118,12 +3119,12 @@ func (s *State) AcceptSSHCheck(rule SSHCheck, check *types.SSHCheckBinding) bool
 	}
 
 	pair := sshCheckPair{Src: check.SrcNodeID, Dst: check.DstNodeID}
-	if s.sshCheckAuth[pair].policy > rule.policy {
+	if s.sshCheckAuth[pair].policy > check.Policy {
 		return true
 	}
 
 	s.sshCheckAuth[pair] = sshCheckAuthRecord{
-		at: time.Now(), src: check.Src, policy: rule.policy,
+		at: time.Now(), src: check.Src, policy: check.Policy,
 	}
 
 	return true

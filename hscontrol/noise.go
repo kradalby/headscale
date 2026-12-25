@@ -807,12 +807,12 @@ func (ns *noiseServer) sshActionFollowUp(
 
 	// The policy may have changed while the user authenticated, and the
 	// client won't drop a connection still waiting on its check.
-	check, ok := ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
+	_, ok = ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
 	if !ok {
 		return sshActionDeny(reqLog, action), nil
 	}
 
-	if !ns.headscale.state.AcceptSSHCheck(check, binding) {
+	if !ns.headscale.state.AcceptSSHCheck(binding) {
 		return sessionGone("SSH check source changed since it was asked; re-delegating")
 	}
 

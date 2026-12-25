@@ -1775,12 +1775,22 @@ func TestSSHActionFollowUp_HoldsForTheOwnerAsked(t *testing.T) {
 	}
 }
 
-// TestSSHActionFollowUp_ApprovalHeldToItsPolicy changes the policy between
-// the follow-up's check of the rule and the record of the approval. The
-// approval was given under the policy before: a later login under the new
-// one is asked again.
+// TestSSHActionFollowUp_ApprovalHeldToItsPolicy changes the policy after a check
+// was asked: before its approval, or between the follow-up's check of the rule and the
+// record. A later login under the new policy is asked again.
 func TestSSHActionFollowUp_ApprovalHeldToItsPolicy(t *testing.T) {
 	t.Parallel()
+
+	for _, approvedFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved-first=%v", approvedFirst), func(t *testing.T) {
+			t.Parallel()
+			sshApprovalUnderAnotherPolicy(t, approvedFirst)
+		})
+	}
+}
+
+func sshApprovalUnderAnotherPolicy(t *testing.T, approvedFirst bool) {
+	t.Helper()
 
 	const userName = "ssh-policy-user"
 
@@ -1796,8 +1806,6 @@ func TestSSHActionFollowUp_ApprovalHeldToItsPolicy(t *testing.T) {
 
 	auth, ok := app.state.GetAuthCacheEntry(authID)
 	require.True(t, ok)
-	auth.FinishAuth(types.AuthVerdict{})
-
 	// Another check rule for the pair, which nobody approved.
 	after := strings.Replace(
 		sshCheckPolicy(userName),
@@ -1807,10 +1815,18 @@ func TestSSHActionFollowUp_ApprovalHeldToItsPolicy(t *testing.T) {
 	)
 	require.NotEqual(t, sshCheckPolicy(userName), after)
 
-	app.state.SetSSHCheckRecordedHookForTesting(func() {
+	change := func() {
 		_, err := app.state.SetPolicy([]byte(after))
 		require.NoError(t, err)
-	})
+	}
+
+	if approvedFirst {
+		app.state.SetSSHCheckRecordedHookForTesting(change)
+	} else {
+		change()
+	}
+
+	auth.FinishAuth(types.AuthVerdict{})
 
 	ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
 

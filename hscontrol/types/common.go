@@ -128,6 +128,9 @@ type SSHCheckBinding struct {
 	// SrcExpired is whether its node key had expired by then. Src cannot say:
 	// it answers for the time it is read.
 	SrcExpired bool
+	// Policy is the revision of the policy in force then, which State sets too: who
+	// approves the check has seen no later one.
+	Policy uint64
 }
 
 // PendingRegistrationConfirmation captures the server-side state needed

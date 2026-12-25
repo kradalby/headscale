@@ -823,11 +823,14 @@ func TestOlderSSHCheckReplacesNoNewerOne(t *testing.T) {
 	d := newDoubtNode(t)
 	id := d.node.ID()
 	now := d.Snapshot().policyRevision()
-	binding := &types.SSHCheckBinding{SrcNodeID: id, DstNodeID: id, Src: d.node}
 
 	require.Positive(t, now)
-	require.True(t, d.AcceptSSHCheck(SSHCheck{policy: now}, binding))
-	require.True(t, d.AcceptSSHCheck(SSHCheck{policy: now - 1}, binding))
+
+	for _, asked := range []uint64{now, now - 1} {
+		require.True(t, d.AcceptSSHCheck(&types.SSHCheckBinding{
+			SrcNodeID: id, DstNodeID: id, Src: d.node, Policy: asked,
+		}))
+	}
 
 	_, ok := d.GetLastSSHAuth(id, id)
 	assert.True(t, ok)

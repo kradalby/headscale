@@ -685,10 +685,11 @@ func TestRapidSSHApprovalsFollowThePolicy(t *testing.T) {
 	var version int
 
 	rapid.Check(t, func(rt *rapid.T) {
-		// Rules that follow-ups read and have not recorded yet, by the policy.
+		// Checks that were asked and are not recorded yet.
 		type followUp struct {
-			rule SSHCheck
-			of   int
+			// asked is the revision of the policy, of its version.
+			asked uint64
+			of    int
 		}
 
 		var (
@@ -713,11 +714,8 @@ func TestRapidSSHApprovalsFollowThePolicy(t *testing.T) {
 
 		rt.Repeat(map[string]func(*rapid.T){
 			"a policy": policy,
-			"a follow-up reads the rule": func(*rapid.T) {
-				rule, ok := s.SSHCheck(src.ID(), dst.ID(), "root")
-				require.True(rt, ok)
-
-				open = append(open, followUp{rule, version})
+			"a check is asked": func(*rapid.T) {
+				open = append(open, followUp{s.Snapshot().policyRevision(), version})
 			},
 			"a follow-up records": func(rt *rapid.T) {
 				if len(open) == 0 {
@@ -728,8 +726,8 @@ func TestRapidSSHApprovalsFollowThePolicy(t *testing.T) {
 				f := open[i]
 				open = slices.Delete(open, i, i+1)
 
-				require.True(rt, s.AcceptSSHCheck(f.rule, &types.SSHCheckBinding{
-					SrcNodeID: src.ID(), DstNodeID: dst.ID(), Src: src,
+				require.True(rt, s.AcceptSSHCheck(&types.SSHCheckBinding{
+					SrcNodeID: src.ID(), DstNodeID: dst.ID(), Src: src, Policy: f.asked,
 				}))
 
 				approved = approved || f.of == version
