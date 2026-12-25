@@ -201,6 +201,56 @@ func (v *View) DeviceOwnsTag(n Node, t int) bool {
 	return slices.Contains(v.World.Policy.TagOwners[t], Sel{Kind: SelTagged})
 }
 
+// Asked is what a map request of n does that asks for the tags now, where its
+// client's last request asked for was.
+type Asked struct {
+	// Tags are the tags the device gets, nil when it keeps what it has.
+	Tags []int
+	// Expires: its key expires at once, also one that has no expiry.
+	Expires bool
+	// Refused: the policy takes the device, a user's, for nobody's from now on, or
+	// still.
+	Refused bool
+}
+
+// Asks is what happens to n (node-tags-ask captures). Only another set than the last
+// one counts, and one that n has does nothing. A tagged device's own tags must own
+// every tag it asks for, those it keeps too, one step and no further; a user must be
+// allowed to give each. Else the key expires, also where a tagged device asks for
+// none; a user's device that asks for none gets nothing for it. A user's device whose
+// ask is refused stays so for as long as the ask does, whatever its user may give by
+// then (node-policy-ask captures).
+func (v *View) Asks(n Node, was, now []int) Asked {
+	set := func(ts []int) []int { return slices.Compact(slices.Sorted(slices.Values(ts))) }
+	was, now = set(was), set(now)
+
+	switch {
+	case slices.Equal(was, now):
+		return Asked{Refused: n.Refused}
+	case slices.Equal(now, set(n.Tags)):
+		return Asked{}
+	}
+
+	owned := func(t int) bool {
+		if !n.Tagged() {
+			return v.UserOwnsTag(n.User, t)
+		}
+
+		return slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
+			return o.Kind == SelTagged || o.Kind == SelTag && slices.Contains(n.Tags, o.I)
+		})
+	}
+
+	switch {
+	case len(now) == 0:
+		return Asked{Expires: n.Tagged()}
+	case !slices.ContainsFunc(now, func(t int) bool { return !owned(t) }):
+		return Asked{Tags: now}
+	}
+
+	return Asked{Expires: true, Refused: !n.Tagged()}
+}
+
 func (v *View) names(s Sel, n Node) bool {
 	owned := func(refs ...int) bool {
 		if n.Tagged() || n.Refused {
