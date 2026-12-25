@@ -233,6 +233,16 @@ statement to running outside the graph lock and every leaf lock: those guard
 memory only, and a statement under one stalls each holder
 (`hscontrol/lockorder`). Benchmarks are not held to it.
 
+PostgreSQL also locks rows. The deletes of a user and of a key lock the user,
+then nodes by ID, then keys (`TestKeyAndUserDeleteLockOrder`).
+TODO: a login does not keep that order. It locks its node before its user, by
+the foreign key; a pre-approved key before the device's other nodes; and those
+nodes in no order. Only a delete of a user or key can wait in the other
+direction, and `ownersMu` keeps every delete out while a login runs; two logins
+of one device wait for its registration lock. A delete that runs without
+`ownersMu`, or a second process on the database, needs the login to follow the
+order first.
+
 ### Deliver reported endpoint changes
 
 Main suppressed STUN-only changes and endpoint removals. Graph publishes every
