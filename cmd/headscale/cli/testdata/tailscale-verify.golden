@@ -6,6 +6,8 @@ The tailnet can be imported.
 
 A setting is compared with a Headscale at its defaults; `headscale tailscale import --dry-run` compares it with the server.
 
+- [ ] `device.tagged-expiry` Tagged devices with key expiry: A login with a tagged auth key turns key expiry off, as on Tailscale. Once the device is back, set it again: `headscale nodes set <node> --expiry <time>`.
+  - `device router`
 - [ ] `dns.nameservers` Global nameservers
   - `dns.nameservers.global`: `["192.0.2.53","2001:db8::53"], the server has []`
 - [ ] `dns.splitDNS` Split DNS
@@ -20,11 +22,11 @@ A setting is compared with a Headscale at its defaults; `headscale tailscale imp
   - `node.expiry`: `4320h, the server has 0s`
 - [ ] `settings.httpsEnabled` HTTPS certificates: Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
   - `settings: httpsEnabled`: `true`
-- [ ] `key.auth` Auth keys: Make each key again and give it to whatever enrols devices with it.
+- [ ] `key.auth` Auth keys: Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.
   - `key kDDDDDDDD11CNTRL`: `headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'`
 - [ ] `key.api` API access tokens: Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.
   - `key kAAAAAAAA11CNTRL`: `headscale api keys create --user alice@example.com --expiry 90d`
-- [ ] `key.oauth` OAuth clients: Make each client again and give its secret to the tools that use it.
+- [ ] `key.oauth` OAuth clients: Make each client again and give its secret to the tools that use it. A description over 50 characters is cut.
   - `key kCCCCCCCC11CNTRL`: `headscale api oauth-clients create devices:core --tags tag:router --description operator`
 
 The settings above, for the configuration file of the server:
@@ -86,7 +88,7 @@ node:
   - `policy: ssh[0].src[0]`: `autogroup:member`
 - [x] `device.stable-id` Stable node IDs: An exit node a client picked and API clients that keep nodeId go on working. A stable ID another node of this server holds refuses the import.
   - `device router`
-- [x] `device.tags` Tagged devices: A tagged device that logs in again interactively loses its tags; enrol it with a tagged auth key.
+- [x] `device.tags` Tagged devices: Bring it back with a tagged auth key; a login of a user makes a second device beside it, with other addresses, to delete.
   - `device router`
 - [x] `device.subnet-routes` Subnet routes: Approvals come over as an admin's: a route auto-approved on Tailscale stays approved after its router withdraws it.
   - `device router`

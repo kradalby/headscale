@@ -385,7 +385,8 @@ func verifyText(tb testing.TB, _ *fixture, _ result) string {
 
 // importWarnings is what an import of the fake's tailnet leaves out or
 // leaves to the admin.
-const importWarnings = `warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
+const importWarnings = `warning: by-hand: Tagged devices with key expiry (device router). A login with a tagged auth key turns key expiry off, as on Tailscale. Once the device is back, set it again: ` + "`headscale nodes set <node> --expiry <time>`" + `.
+warning: lost: Ephemeral devices (device laptop). Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
 warning: lost: Custom posture attributes (device router). Headscale stores no posture attributes.
 warning: lost: Devices shared in from other tailnets (device shared). Headscale has one tailnet and no sharing: the device stays in its own tailnet.
 warning: lost: User roles (user alice@example.com, user bob@example.org). Headscale has no roles: every user is a member.
@@ -402,9 +403,9 @@ warning: by-hand: Device approval (node.device_approval: true, the server has fa
 warning: by-hand: Key expiry (node.expiry: 4320h, the server has 0s). Set it before the clients log in to Headscale: a device that logs in again takes its expiry from node.expiry, and 0s is never.
 warning: by-hand: HTTPS certificates (settings: httpsEnabled: true). Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
 warning: lost: Joining other tailnets (settings: usersRoleAllowedToJoinExternalTailnets: admin). Headscale has one tailnet.
-warning: by-hand: Auth keys (key kDDDDDDDD11CNTRL: headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'). Make each key again and give it to whatever enrols devices with it.
+warning: by-hand: Auth keys (key kDDDDDDDD11CNTRL: headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'). Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.
 warning: by-hand: API access tokens (key kAAAAAAAA11CNTRL: headscale api keys create --user alice@example.com --expiry 90d). Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.
-warning: by-hand: OAuth clients (key kCCCCCCCC11CNTRL: headscale api oauth-clients create devices:core --tags tag:router --description operator). Make each client again and give its secret to the tools that use it.
+warning: by-hand: OAuth clients (key kCCCCCCCC11CNTRL: headscale api oauth-clients create devices:core --tags tag:router --description operator). Make each client again and give its secret to the tools that use it. A description over 50 characters is cut.
 warning: lost: Webhooks (webhooks: 1). Headscale sends no webhooks.
 warning: lost: Log streaming (log streams: 1). Headscale streams no audit or flow logs.
 warning: not read, so not checked: /tailnet/-/logging/network/stream (404).
@@ -485,10 +486,10 @@ func TestTailscaleKeyCommands(t *testing.T) {
 	require.Zero(t, r.code, r.stderr)
 
 	// Harmless should the quoting break: the shell exits, and the test fails.
-	// A control is shown escaped, so that is what a copy gives.
+	// Headscale takes no control character, so a copy gives a space.
 	const (
 		description = "it's for c:\\ci\t; exit 3"
-		copied      = `it's for c:\ci\x09; exit 3`
+		copied      = `it's for c:\ci ; exit 3`
 	)
 
 	s := tailnetSnapshot(t)
