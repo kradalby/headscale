@@ -176,6 +176,81 @@ func (o *op) unsureOf(err error) bool {
 // lostWith reports whether err leaves it open whether o was done.
 func (o *op) lostWith(err error) bool { return lostAnswer(err) || o.unsureOf(err) }
 
+// unexcused is the first of ops whose answer was lost to no fault that it met, nil
+// for none. A server that fails a request says so for a reason: the write or COMMIT
+// that failed was its own, or its device is in doubt after a COMMIT unanswered, and
+// then it names that. The failure of one is no excuse for another.
+func (f *fdFaults) unexcused(ops []*op) *op {
+	var struck []fdStrike
+	if f != nil {
+		struck = slices.Clone(f.struck)
+	}
+
+	// Those that name the fault are known to have met it.
+	mine := func(o *op) bool {
+		err := o.failed().Error()
+
+		return strings.Contains(err, errWriteFails.Error()) ||
+			strings.Contains(err, errCommitAnswer.Error())
+	}
+	failed := slices.DeleteFunc(slices.Clone(ops), func(o *op) bool { return !o.lost })
+
+	slices.SortStableFunc(failed, func(a, b *op) int {
+		if m := mine(a); m != mine(b) {
+			return map[bool]int{true: -1, false: 1}[m]
+		}
+
+		return cmp.Compare(a.ended, b.ended)
+	})
+
+	for _, o := range failed {
+		if inDoubt(o.failed()) && f != nil && f.noAnswer.Load() ||
+			lostAnswer(o.failed()) && o.cutBy(ops) {
+			continue
+		}
+
+		i := slices.IndexFunc(struck, func(s fdStrike) bool {
+			return o.began < s.turn && s.turn < o.ended &&
+				(mine(o) || s.api || s.request && o.client != nil)
+		})
+		if i < 0 {
+			if f != nil && f.noAnswer.Load() && unnamedDoubt(o) &&
+				slices.ContainsFunc(f.struck, func(s fdStrike) bool {
+					return s.turn < o.ended
+				}) {
+				continue
+			}
+
+			return o
+		}
+
+		struck = slices.Delete(struck, i, i+1)
+	}
+
+	return nil
+}
+
+// unnamedDoubt reports whether o failed as one does that the server refuses, or stores
+// later, for a device in doubt, and answers with a plain 500.
+//
+// TODO(state/unnamed-doubt): a report gets 503, and a write that is in force gets 503
+// with the reason device_unsure from every API. Then this goes.
+func unnamedDoubt(o *op) bool {
+	err := o.failed()
+	if r, ok := errors.AsType[*fdRefusalError](err); ok {
+		return r.status == http.StatusInternalServerError &&
+			(strings.HasPrefix(r.path, "/api/headscale/v0/nodes/") ||
+				strings.HasPrefix(r.path, "/api/v2/device/"))
+	}
+
+	return strings.HasSuffix(o.name, " report") &&
+		strings.Contains(err.Error(), "initial fetch failed 500")
+}
+
+// inDoubt reports whether err says that the server does not know what is stored of
+// the device yet.
+func inDoubt(err error) bool { return notDecided(err) || storedLater(err) }
+
 // firstLost is the first of errs that leaves it open whether o was done, else the
 // first one there is.
 func (o *op) firstLost(errs ...error) error {
@@ -764,6 +839,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
+	if fd.faults != nil {
+		fd.faults.turn = &turn
+	}
+
 	fd.racing, fd.raced = true, true
 	fd.injected.Store(fd.faults)
 	fd.concurrently(at+": "+shape, nil, fns...)
@@ -778,6 +857,24 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = false
 	fd.injected.Store(nil)
+
+	sent := slices.Concat(ops, asked, unheard)
+
+	for _, o := range ops {
+		if o.then != nil {
+			sent = append(sent, o.then)
+		}
+	}
+
+	if o := fd.faults.unexcused(sent); o != nil {
+		fd.t.Fatalf(
+			"%s: %s: %s loses its answer: %v",
+			at,
+			shape,
+			o.name,
+			o.failed(),
+		)
+	}
 
 	if fd.faultMet() && !fd.faults.noAnswer.Load() {
 		fd.recovers(at)
@@ -813,12 +910,6 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	for _, o := range ops {
 		if o.then != nil {
 			all = append(all, o.then)
-		}
-	}
-
-	for _, o := range slices.Concat(all, unheard) {
-		if o.lost && !o.cutBy(ops) && !o.unsureOf(o.failed()) {
-			fd.t.Fatalf("%s: %s: %s loses its answer: %v", at, shape, o.name, o.failed())
 		}
 	}
 
@@ -1067,6 +1158,10 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 	}
 
 	for _, what := range fd.faults.meets {
+		if what == fdDecides && fd.faults.joined.Load() {
+			what = fdDecidesJoin
+		}
+
 		fd.run.tally.step(fdInDoubt + what)
 	}
 
@@ -5498,14 +5593,24 @@ func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
 	return []*op{l.op, gone, rename}, n
 }
 
-const fdTagOwnerEnds = "the end of who may give its tag"
+const (
+	fdTagOwnerEnds = "the end of who may give its tag"
+	fdDecides      = "a decision on it"
+	fdDecidesJoin  = "a decision on it while a join is unknown"
+)
 
 // doubtMeets are what a device in doubt meets ([frontDoor.doubted]), which a deep run
 // on PostgreSQL must have had each of.
 var doubtMeets = []string{
-	"a policy", "a deletion", "a decision on it while a join is unknown",
-	"a decision on it", fdTagOwnerEnds, "the end of its old key",
-	"the end of its new key", "the same login", "a change of its user",
+	"a policy",
+	"a deletion",
+	fdDecidesJoin,
+	fdDecides,
+	fdTagOwnerEnds,
+	"the end of its old key",
+	"the end of its new key",
+	"the same login",
+	"a change of its user",
 	"a deletion of another profile",
 }
 
@@ -5531,16 +5636,10 @@ func (fd *frontDoor) doubted(at string) ([]*op, policymodel.Node) {
 	draw := map[string]func() *op{}
 	may := func(name string, o func() *op) { what, draw[name] = append(what, name), o }
 
-	decides := func() *op { return fd.decisionOp(n) }
-
 	may("a policy", fd.policyOp)
 	may("a deletion", func() *op { return fd.deletionOp(n.ID) })
 
-	if l.fresh {
-		may("a decision on it while a join is unknown", decides)
-	} else {
-		may("a decision on it", decides)
-	}
+	may(fdDecides, func() *op { return fd.decisionOp(n) })
 
 	if len(l.tags) > 0 {
 		may(fdTagOwnerEnds, func() *op {
@@ -5845,6 +5944,142 @@ func TestALoginByNameHoldsTheUser(t *testing.T) {
 	fd.w.Topology.Users = []policymodel.User{alice, another}
 	l.op.first(fd)
 	assert.True(t, l.nobody(fd), "the name reaches two")
+}
+
+// TestAFaultExcusesWhomItMet: a request that the server fails while a fault met
+// another is not excused by it.
+func TestAFaultExcusesWhomItMet(t *testing.T) {
+	failed := func(client bool, began, ended int64, err error) *op {
+		o := &op{
+			name: "an op", began: began, ended: ended, lost: true,
+			failed: func() error { return err },
+		}
+		if client {
+			o.client = &TestClient{}
+		}
+
+		return o
+	}
+	internal := &fdRefusalError{status: http.StatusInternalServerError}
+	doubt := &fdRefusalError{
+		status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
+	}
+	unnamed := &fdRefusalError{
+		path: "/api/headscale/v0/nodes/1", status: http.StatusInternalServerError,
+	}
+	api := fdStrike{turn: 5, api: true, request: true}
+
+	for _, tt := range []struct {
+		name     string
+		struck   []fdStrike
+		noAnswer bool
+		ops      []*op
+		want     int
+	}{
+		{
+			"its own",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 1, 9, internal)},
+			-1,
+		},
+		{
+			"none",
+			nil,
+			false,
+			[]*op{failed(false, 1, 9, internal)},
+			0,
+		},
+		{
+			"before it",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 6, 9, internal)},
+			0,
+		},
+		{
+			"after it",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 1, 4, internal)},
+			0,
+		},
+		{
+			"another beside",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 1, 7, internal), failed(false, 2, 8, internal)},
+			1,
+		},
+		{
+			"another beside one that names it",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 1, 7, internal), failed(false, 2, 8, errWriteFails)},
+			0,
+		},
+		{
+			"two for two",
+			[]fdStrike{api, {turn: 6, request: true}},
+			true,
+			[]*op{failed(false, 1, 7, internal), failed(true, 2, 8, internal)},
+			-1,
+		},
+		{
+			"a client's",
+			[]fdStrike{{turn: 5, request: true}},
+			false,
+			[]*op{failed(false, 1, 9, internal)},
+			0,
+		},
+		{
+			"nobody's",
+			[]fdStrike{{turn: 5}},
+			false,
+			[]*op{failed(true, 1, 9, internal)},
+			0,
+		},
+		{
+			"in doubt",
+			[]fdStrike{api},
+			true,
+			[]*op{failed(false, 6, 9, doubt), failed(true, 6, 9, doubt)},
+			-1,
+		},
+		{
+			"in no doubt",
+			[]fdStrike{api},
+			false,
+			[]*op{failed(false, 6, 9, doubt)},
+			0,
+		},
+		{
+			"unnamed",
+			[]fdStrike{api},
+			true,
+			[]*op{failed(false, 6, 9, unnamed)},
+			-1,
+		},
+		{
+			"unnamed before",
+			[]fdStrike{api},
+			true,
+			[]*op{failed(false, 1, 4, unnamed)},
+			0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fdFaults{struck: tt.struck}
+			f.noAnswer.Store(tt.noAnswer)
+
+			var want *op
+			if tt.want >= 0 {
+				want = tt.ops[tt.want]
+			}
+
+			assert.Same(t, want, f.unexcused(tt.ops))
+		})
+	}
 }
 
 // TestARefusedLoginIsAnswered: while a COMMIT is in doubt, an error of the server

@@ -964,6 +964,38 @@ type fdFaults struct {
 	// durable is served").
 	failed     atomic.Int64
 	onlyLogged atomic.Bool
+	// joined: the COMMIT unanswered was of a new node.
+	joined atomic.Bool
+
+	// turn counts the race's requests and answers; struck are the writes that failed
+	// and the COMMITs unanswered.
+	turn   *atomic.Int64
+	mu     sync.Mutex
+	struck []fdStrike
+}
+
+// fdStrike is a statement that a fault met: when, by [fdFaults].turn, and whose. api
+// says that it was of a request to the API, and request that it was of any.
+type fdStrike struct {
+	turn         int64
+	api, request bool
+}
+
+// strikes notes that the statement under way on this goroutine meets a fault.
+func (f *fdFaults) strikes() {
+	stack := string(debug.Stack())
+	api := strings.Contains(stack, "/hscontrol/api/")
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.struck = append(f.struck, fdStrike{
+		turn: f.turn.Add(
+			1,
+		),
+		api:     api,
+		request: api || strings.Contains(stack, ".ServeHTTP("),
+	})
 }
 
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
@@ -994,6 +1026,7 @@ func (fd *frontDoor) fault(point string) error {
 
 		f.onlyLogged.Store(bestEffort())
 		f.failed.Store(time.Now().UnixNano())
+		f.strikes()
 		f.met.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
@@ -1012,6 +1045,8 @@ func (fd *frontDoor) fault(point string) error {
 		return nil
 	}
 
+	f.joined.Store(inCall("(*State).createAndSaveNewNode"))
+	f.strikes()
 	f.noAnswer.Store(true)
 	f.met.Store(true)
 
