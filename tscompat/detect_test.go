@@ -208,6 +208,40 @@ func TestFieldSpellings(t *testing.T) {
 	)
 }
 
+// TestLoginNames: what ssh users names is a login on the device, not a user or
+// a service of the tailnet, whatever it looks like.
+func TestLoginNames(t *testing.T) {
+	s := &Snapshot{Policy: `{"ssh": [{"action": "accept",
+		"src": ["autogroup:member"], "dst": ["autogroup:self"],
+		"users": ["svc:deploy", "autogroup:admin", "git@github", " autogroup:nonroot "]}]}`}
+
+	require.Empty(t, usesOf(s, "policy.selector.svc"))
+	require.Empty(t, usesOf(s, "policy.autogroup.roles"))
+	require.Empty(t, usesOf(s, "policy.selector.provider-user"))
+	require.Len(t, usesOf(s, "policy.autogroup.nonroot"), 1)
+}
+
+// TestUnknownKeysByArea: a row of the policy does not make a setting known, nor
+// the other way round.
+func TestUnknownKeysByArea(t *testing.T) {
+	fs := unknownKeys(&Snapshot{
+		Policy:   `{"devicesApprovalOn": true}`,
+		Settings: map[string]any{"ssh": true},
+	})
+	require.Len(t, fs, 2)
+	require.Equal(t, "policy.unknown", fs[0].ID)
+	require.Equal(t, "settings.unknown", fs[1].ID)
+}
+
+// TestFieldCompareAllocates: every row compares every field of a policy, so a
+// name without separators must cost nothing.
+func TestFieldCompareAllocates(t *testing.T) {
+	require.Zero(
+		t,
+		testing.AllocsPerRun(100, func() { sameField("tagOwners", "tagowners") }),
+	)
+}
+
 // TestEmptyIPPool: Headscale refuses a pool only when it names a prefix.
 func TestEmptyIPPool(t *testing.T) {
 	for pool, want := range map[string]int{

@@ -271,16 +271,20 @@ func policyLine(line, col int) string {
 func unknownKeys(s *Snapshot) []Finding {
 	top, _ := s.policyTree().(map[string]any)
 
+	fields := append(policyFields(), rowKeys(prefix("Policy"))...)
+	setRows := rowKeys(equal("Settings"))
+
 	var policy, sets []Use
 
 	for _, k := range slices.Sorted(maps.Keys(top)) {
-		if !strings.HasPrefix(k, "#") && !known(k, sameField, policyFields()...) {
+		known := func(field string) bool { return sameField(field, k) }
+		if !strings.HasPrefix(k, "#") && !slices.ContainsFunc(fields, known) {
 			policy = append(policy, Use{Where: policyWhere([]string{k})})
 		}
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(s.Settings)) {
-		if !known(k, sameSetting) {
+		if !slices.Contains(setRows, k) {
 			sets = append(
 				sets,
 				Use{Where: "settings: " + k, What: fmt.Sprint(s.Settings[k])},
@@ -301,27 +305,19 @@ func unknownKeys(s *Snapshot) []Finding {
 	return fs
 }
 
-// sameSetting compares as the rows look a setting up.
-func sameSetting(a, b string) bool { return a == b }
-
-// known reports whether a row names k as its Tailscale key, or fields has it.
-func known(k string, same func(a, b string) bool, fields ...string) bool {
-	eq := func(n string) bool { return same(n, k) }
-
-	if slices.ContainsFunc(fields, eq) {
-		return true
-	}
+// rowKeys are the Tailscale keys the rows of areas name.
+func rowKeys(areas func(name string) bool) []string {
+	var keys []string
 
 	for _, a := range Matrix {
-		if slices.ContainsFunc(
-			a.Features,
-			func(f Feature) bool { return eq(f.Tailscale) },
-		) {
-			return true
+		if areas(a.Name) {
+			for _, f := range a.Features {
+				keys = append(keys, f.Tailscale)
+			}
 		}
 	}
 
-	return false
+	return keys
 }
 
 // policyFields are the top-level keys Headscale's policy parser reads.

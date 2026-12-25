@@ -72,7 +72,12 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:nonroot",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(equal("autogroup:nonroot")),
+		Uses: policyValue(
+			trimmed(equal("autogroup:nonroot")),
+			"ssh",
+			"*",
+			"users",
+		),
 		Example: `{"tagOwners": {"tag:s": ["alice@example.com"]},
 			"ssh": [{"action": "accept", "src": ["alice@example.com"], "dst": ["tag:s"],
 			"users": ["autogroup:nonroot"]}]}`,

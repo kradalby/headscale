@@ -49,12 +49,12 @@ func policyValue(match func(string) bool, path ...string) Detector {
 
 // selectorFields are, by section of the policy, the fields of its rules
 // that name users, devices or addresses; nil for a section that holds
-// nothing else. Other strings, such as those of app capabilities, are data a
-// selector detector must not read.
+// nothing else. Other strings, such as those of app capabilities and the login
+// names of ssh users, are data a selector detector must not read.
 var selectorFields = map[string][]string{
 	"acls":          {"src", "dst", "users", "ports"},
 	"grants":        {"src", "dst", "via"},
-	"ssh":           {"src", "dst", "users", "recorder"},
+	"ssh":           {"src", "dst", "recorder"},
 	"nodeAttrs":     {"target"},
 	"tests":         {"src", "user", "accept", "allow", "deny"},
 	"sshTests":      {"src", "dst"},
@@ -76,10 +76,13 @@ var portFields = map[string][]string{
 var trimFields = map[string][]string{
 	"acls":      {"src", "users"},
 	"grants":    {"src", "dst"},
-	"ssh":       {"src", "dst", "users"},
+	"ssh":       {"src", "dst"},
 	"nodeAttrs": {"target"},
 	"sshTests":  {"src", "dst"},
 }
+
+// fieldSeparators is built once: every row compares every field of the policy.
+var fieldSeparators = strings.NewReplacer("_", "", "-", "")
 
 // sameField reports whether the policy parser reads a and b as one field: it
 // ignores case, "_" and "-" in the name of a field. The name of a capability,
@@ -89,9 +92,10 @@ func sameField(a, b string) bool {
 		return a == b
 	}
 
-	plain := strings.NewReplacer("_", "", "-", "")
-
-	return strings.EqualFold(plain.Replace(a), plain.Replace(b))
+	return strings.EqualFold(
+		fieldSeparators.Replace(a),
+		fieldSeparators.Replace(b),
+	)
 }
 
 // inField reports whether path is in one of fields; a section with nil is
@@ -152,6 +156,11 @@ func anyOf(ds ...Detector) Detector {
 }
 
 // Matchers for policyValue.
+
+// trimmed is match for a field whose spaces Headscale's parser trims.
+func trimmed(match func(string) bool) func(string) bool {
+	return func(s string) bool { return match(strings.TrimSpace(s)) }
+}
 
 func equal(vs ...string) func(string) bool {
 	return func(s string) bool { return slices.Contains(vs, s) }
