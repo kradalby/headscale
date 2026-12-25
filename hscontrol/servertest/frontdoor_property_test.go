@@ -326,6 +326,8 @@ type frontDoor struct {
 	// server last came up, which arms every ephemeral node's timer.
 	armed     map[types.NodeID]fdArm
 	restarted time.Time
+	// failedAt is when a write last failed.
+	failedAt time.Time
 	// gone is when each node the model holds was first seen deleted.
 	gone map[types.NodeID]time.Time
 	// at is the step running, for what the clock's moves judge.
@@ -939,6 +941,7 @@ func (fd *frontDoor) fault(point string) error {
 		}
 
 		fd.onlyLogged = bestEffort()
+		fd.failedAt = time.Now()
 		fd.unsure.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
@@ -7219,6 +7222,12 @@ func (fd *frontDoor) mustCollect(
 	armed := fd.armed[id].at
 	if fd.restarted.After(armed) {
 		armed = fd.restarted
+	}
+
+	// The write that failed when its timer had run out can be its deletion: the
+	// collector then waits the timeout again.
+	if !fd.failedAt.Before(armed.Add(timeout)) {
+		armed = fd.failedAt
 	}
 
 	// The answer to its deletion may be the one that was lost ([frontDoor.reloads]).
