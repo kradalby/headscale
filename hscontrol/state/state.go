@@ -3883,12 +3883,15 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		// The registration lock keeps every other decision on the device out.
 		err := s.persistNode(node, "Approved")
 		if err != nil {
-			// No later write of the node brings its approval, and the row can have
-			// one that nobody gave the device as it is now.
-			s.doubt(
-				device{machine: params.MachineKey},
-				func(d *deviceDoubt) { d.decided = true },
-			)
+			// The name is stored later, as what any node's row lacks. No later write
+			// brings an approval, and the row has one that nobody gave the device as
+			// it is now.
+			if node.Approved() != nodeToRegister.Approved {
+				s.doubt(
+					device{machine: params.MachineKey},
+					func(d *deviceDoubt) { d.decided = true },
+				)
+			}
 
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}
