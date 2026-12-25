@@ -803,13 +803,7 @@ func (c *TestClient) waitLogin(
 	done := make(chan error, 1)
 
 	go func() {
-		next, err := c.direct.WaitLoginURL(ctx, url)
-		if err == nil && next != "" {
-			// The server told the client to start over: it is not logged in.
-			err = fmt.Errorf("%w: %q", errLoginStartedOver, next)
-		}
-
-		done <- err
+		done <- c.waitLoginURL(ctx, url)
 	}()
 
 	// The URL ends in the auth ID: /register/<id>.
@@ -827,7 +821,28 @@ func (c *TestClient) waitLogin(
 		return err
 	}
 
-	return <-done
+	err = <-done
+	if err != nil && strings.Contains(err.Error(), errOtherMachine) {
+		// It asked while another device had its node key. As after every error,
+		// tailscaled asks again, and the approval has given it the key.
+		err = c.waitLoginURL(ctx, url)
+	}
+
+	return err
+}
+
+// errOtherMachine is how the server refuses a node key of another device's node.
+const errOtherMachine = "node exists with a different machine key"
+
+// waitLoginURL asks once how the login at url ended.
+func (c *TestClient) waitLoginURL(ctx context.Context, url string) error {
+	next, err := c.direct.WaitLoginURL(ctx, url)
+	if err == nil && next != "" {
+		// The server told the client to start over: it is not logged in.
+		err = fmt.Errorf("%w: %q", errLoginStartedOver, next)
+	}
+
+	return err
 }
 
 // RegisterAttempts returns the client's /machine/register exchanges as
