@@ -2011,16 +2011,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		func() *op { return fd.routesOp(n, path, present) },
 		func() *op { return fd.renameOp(id, fd.nodeName("raced node name")) },
 		func() *op { return fd.patchOp(id) },
-		func() *op {
-			return fd.admin("no expiry", fd.through(
-				http.MethodPost,
-				path+"/expire",
-				map[string]any{"disableExpiry": true},
-			), present, func(m *frontDoor, _ statemodel.Window) {
-				m.editModel(policymodel.SetExpired{ID: id, Expired: false})
-				m.nodes[id].life.NeverExpires()
-			}).stores(fd, id)
-		},
+		func() *op { return fd.noExpiryOp(id) },
 		func() *op {
 			at := time.Now().Add(rapid.SampledFrom([]time.Duration{
 				time.Hour, -time.Minute,
@@ -2070,6 +2061,10 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		})
 	}
 
+	if nd.life.NoExpiry {
+		out = append(out, func() *op { return fd.expiryOnOp(id) })
+	}
+
 	if nd.loggedOut {
 		return out
 	}
@@ -2084,6 +2079,19 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		func() *op { return fd.reportOp(id, nd.tc, held) },
 		func() *op { return fd.logoutOp("a logout", id, nd.tc, held) },
 	)
+
+	if !fd.expired(n) {
+		// TODO(kradalby): expiry/set-expire-key: a client that joined with a key sends
+		// it with every request until its program starts again. Tailscale stores the
+		// time all the same, and we answer that all is well and leave the expiry. Until
+		// the server stores it, one that has no key any more asks.
+		// TODO(kradalby): expiry/set-expire-login: once its key has ended, a client that
+		// asks makes a new one: the time comes with a login, and the new key ends at
+		// the earlier of it and node.expiry from now, if that is set.
+		out = append(out, func() *op {
+			return fd.soonerOp(id, fd.sibling(nd.tc, nd.tc.Persist()), held)
+		})
+	}
 
 	// A logout an earlier request of the machine still carries.
 	out = append(out, func() *op {
@@ -2658,6 +2666,178 @@ func (fd *frontDoor) logoutOp(
 	}
 
 	return o
+}
+
+// soonerOp has the client of node id, under node key k, ask for an earlier expiry, as
+// `tailscale debug set-expire` does. It is stored, also while an administrator keeps
+// expiry off, and then counts once it is on again; one that is not earlier is
+// refused, and one under a key that ended or that no node has changes nothing
+// (testdata/steps/expiry.hujson).
+func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
+	at := time.Now().Add(rapid.SampledFrom([]time.Duration{
+		time.Minute, time.Minute, time.Minute, 30 * time.Minute, 2 * time.Hour,
+	}).Draw(fd.t, "sooner")).Truncate(time.Microsecond)
+
+	var err error
+
+	o := &op{
+		name:   "an earlier expiry",
+		client: tc,
+		run: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+			defer cancel()
+
+			err = tc.SetExpirySooner(ctx, at)
+		},
+		failed: func() error {
+			if refusesSooner(err) {
+				return nil
+			}
+
+			return err
+		},
+	}
+	o.stores(fd, id)
+	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		refused := refusesSooner(err)
+		want := false
+
+		if n, there := m.w.Topology.Node(id); there && m.holds(id, k) && !m.expired(n) {
+			life := &m.nodes[id].life
+
+			switch e := life.Expiry; {
+			case !e.Set || at.Before(e.At.From):
+			case at.Before(e.At.To) || life.NoExpiry:
+				// Of a time within the bounds of what is known the answer tells.
+				// TODO(kradalby): expiry/set-expire-later-off: Tailscale stores a later
+				// time while expiry is off, and we refuse it. Hold it to that once
+				// the server does.
+				want = refused
+			default:
+				want = true
+			}
+
+			if !want {
+				if !life.NoExpiry {
+					m.editModel(policymodel.SetDeadline{ID: id, At: at})
+				}
+
+				life.Expiry = statemodel.ExpiryAt(&at)
+			}
+		}
+
+		return func(*frontDoor) string {
+			if err != nil && !refused || refused != want {
+				return fmt.Sprintf(
+					"an earlier expiry %v is refused %t, not %t: %v",
+					at,
+					refused,
+					want,
+					err,
+				)
+			}
+
+			return ""
+		}
+	}
+
+	return o
+}
+
+// expiryOnOp turns the expiry of node id on: the time that it has counts again, and one
+// that passed meanwhile ends its key at that moment.
+func (fd *frontDoor) expiryOnOp(id types.NodeID) *op {
+	return fd.admin("expiry on", func() error {
+		return fd.send(
+			http.MethodPost,
+			fmt.Sprintf("/api/v2/device/%d/key", id),
+			map[string]any{"keyExpiryDisabled": false},
+			nil,
+		)
+	}, func(m *frontDoor) bool {
+		return m.nodes[id] != nil
+	}, func(m *frontDoor, _ statemodel.Window) {
+		life := &m.nodes[id].life
+		if !life.NoExpiry {
+			return
+		}
+
+		life.NoExpiry = false
+
+		switch e := life.Expiry; {
+		case !e.Set:
+			return
+		case e.At.From.Equal(e.At.To):
+			m.editModel(policymodel.SetDeadline{ID: id, At: e.At.From})
+		default:
+			// The moment of an administrator's "now".
+			m.editModel(policymodel.SetExpired{ID: id, Expired: true})
+		}
+
+		if n, ok := m.w.Topology.Node(id); ok && m.expired(n) {
+			m.sshDoubt(id)
+		}
+	}).stores(fd, id)
+}
+
+// asksWhileOff has an administrator turn the expiry of n off, and its client ask for
+// one all the same, which passes or not before this returns.
+func (fd *frontDoor) asksWhileOff(at string, n policymodel.Node) {
+	nd := fd.nodes[n.ID]
+	if nd.loggedOut || fd.expired(n) ||
+		uniform(fd.t, 5, "a time asked while expiry is off") > 0 {
+		return
+	}
+
+	alone := func(o *op) {
+		o.machine, o.node = n.Machine(), n.ID
+		ops := []*op{o}
+
+		fd.orders(at, ops, nil, n.ID)
+		fd.afterRace(at, ops, nil)
+	}
+
+	fd.faults = nil
+
+	alone(fd.noExpiryOp(n.ID))
+	alone(fd.soonerOp(n.ID, fd.sibling(nd.tc, nd.tc.Persist()), fd.keys[n.ID].node))
+
+	what := "a time asked while expiry is off"
+
+	if e := nd.life.Expiry; e.Set && time.Until(e.At.To) < 2*time.Minute &&
+		uniform(fd.t, 4, "it passes") > 0 {
+		for time.Now().Before(e.At.To.Add(time.Second)) {
+			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+			fd.model()
+		}
+
+		what += ", and passed"
+	}
+
+	fd.run.tally.step(what)
+}
+
+// noExpiryOp turns the expiry of node id off.
+func (fd *frontDoor) noExpiryOp(id types.NodeID) *op {
+	return fd.admin("no expiry", fd.through(
+		http.MethodPost,
+		fmt.Sprintf("/api/v1/node/%d/expire", id),
+		map[string]any{"disableExpiry": true},
+	), func(m *frontDoor) bool {
+		return m.nodes[id] != nil
+	}, func(m *frontDoor, _ statemodel.Window) {
+		m.editModel(policymodel.SetExpired{ID: id, Expired: false})
+		m.nodes[id].life.NeverExpires()
+	}).stores(fd, id)
+}
+
+// refusesSooner reports whether err says that an expiry was not earlier.
+//
+// TODO(kradalby): expiry/set-expire-refusal: Tailscale answers 403 and "can't extend
+// key expiry", and we 200 with an error in it. Hold it to that alone once the server says so.
+func refusesSooner(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "extending key is not allowed") ||
+		strings.Contains(err.Error(), "http 403: can't extend key expiry"))
 }
 
 // registerAnswer is what a registration was answered of the node key and the
@@ -4973,6 +5153,14 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.raceKeys, fd.raceUsers = nil, nil
 	fd.provided = nil
 
+	fd.asksWhileOff(at, focus)
+
+	// The time that passed may have ended it.
+	focus, ok = fd.w.Topology.Node(focus.ID)
+	if !ok {
+		return nil, focus
+	}
+
 	var ops []*op
 
 	// A session that ends for good is offline only once the reconnect grace is
@@ -5459,6 +5647,14 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 
 	if uniform(fd.t, 6, "the policy") == 0 {
 		return fd.policyOp()
+	}
+
+	if fd.nodes[n.ID].life.NoExpiry && uniform(fd.t, 6, "expiry on") == 0 {
+		return fd.expiryOnOp(n.ID)
+	}
+
+	if uniform(fd.t, 8, "a v0 write") == 0 {
+		return fd.patchOp(n.ID)
 	}
 
 	if uniform(fd.t, 12, "the sweep") == 0 {
