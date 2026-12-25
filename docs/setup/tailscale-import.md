@@ -24,10 +24,11 @@ tailnet uses:
 - **Fix in Tailscale before the import**: what blocks. The import refuses to
   run until the tailnet stops using it.
 - **Set in Headscale by hand**: what Headscale has and the import
-  cannot set. DNS and the tailnet settings come as a part of the configuration
-  file, ready to paste, and each auth key, API key and OAuth client that still
-  works comes as the command that makes it again. The secrets are new: hand
-  them out again.
+  cannot set. The DNS and tailnet settings the API gives come as a part of the
+  configuration file, ready to paste, and each auth key, API key and OAuth
+  client that still works comes as the command that makes it again; a client
+  without a scope Headscale knows has none. The secrets are new: hand them out
+  again.
 - **Lost**: what Headscale has no place for.
 - **Carried over**: what the import brings.
 - **Not checked**: what the API key could not read.
@@ -112,7 +113,9 @@ the old server knows, so do these by hand:
 
 - **`node.expiry`** comes in whole days, and one under a day reads as never.
   Copy it from the configuration file of the old server before the import. The
-  date of each device comes over exactly.
+  date of each device comes over.
+- **DNS** is not in it. Copy the `dns` part of the configuration file of the old
+  server before clients connect.
 - **Users** with an email come under it alone, without their user name or
   provider identifier. Before the import, write the email in the policy where
   it has the user name (`alice@`), and bind the users again after it.
@@ -155,7 +158,7 @@ headscale auth keys create tag:server --reusable --expiry 7d
     which Tailscale's API does not give. A login of an imported user that is
     not bound therefore creates a second user. When both have the same email,
     the policy finds two users for it and matches neither: every rule that
-    names the user stops working, for the imported devices too.
+    names the user by that email stops working, for the imported devices too.
 
 Bind each imported user to its identity before it logs in, in one of two ways:
 
