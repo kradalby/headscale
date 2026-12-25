@@ -1114,6 +1114,8 @@ func (fd *frontDoor) explain(
 
 		for _, o := range order {
 			if not[o] {
+				m.notes(o, "not done")
+
 				if o.undone != nil {
 					o.undone(m)
 				}
@@ -1154,7 +1156,7 @@ func (fd *frontDoor) explain(
 	}
 
 	differs := func(order []*op, d string) {
-		diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 200)])
+		diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 800)])
 	}
 
 	var walk func(order, rest []*op) (*frontDoor, []*op)
@@ -1477,7 +1479,12 @@ func (fd *frontDoor) sessions() {
 // fits is how the server and the answers differ from this model, or "".
 func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 	if len(fd.new) > 0 {
-		return fmt.Sprintf("the server made %v besides", fd.new)
+		// Before the judges: one of a login that this model refuses says less.
+		return fmt.Sprintf(
+			"the server made %v besides: %s",
+			fd.new,
+			strings.Join(fd.did, "; "),
+		)
 	}
 
 	if fd.unsent != "" {
@@ -2693,6 +2700,8 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	if n, ok := m.w.Topology.Node(near.ID); ok && !l.held.IsZero() &&
 		m.holds(n.ID, l.held) && !l.rekeyed() &&
 		(!m.expired(n) || l.woke(m.nodes[n.ID].life)) {
+		m.notes(l.op, fmt.Sprintf("starts n%d again", n.ID))
+
 		return l.wakes(m, n)
 	}
 
@@ -2705,14 +2714,18 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	}
 
 	if out.refused {
+		m.notes(l.op, "refused, "+l.refusedFor(k, gone))
+
 		return func(*frontDoor) string { return l.judgeRefused() }
 	}
 
 	id := out.id
 	if id == 0 {
 		id = l.join(m, near, out)
+		m.notes(l.op, fmt.Sprintf("makes n%d%s", id, l.with()))
 	} else {
 		l.renew(m, out)
+		m.notes(l.op, fmt.Sprintf("takes n%d%s", id, l.with()))
 	}
 
 	l.holds(m, id)
@@ -3116,6 +3129,45 @@ func (l *loginOp) login(m *frontDoor, wasTagged, tagged bool) statemodel.Login {
 
 // byToken reports whether the node's key ends with the login's ID token.
 func (l *loginOp) byToken() bool { return l.claims != nil && l.fd.tokenExpiry }
+
+// notes keeps what o, if it is a login, did to this model beside what it was told.
+func (fd *frontDoor) notes(o *op, did string) {
+	if o.saw != "" {
+		fd.did = append(fd.did, fmt.Sprintf("%s (%s): %s", o.name, o.saw, did))
+	}
+}
+
+// with names the auth key the login came with, if any.
+func (l *loginOp) with() string {
+	if l.key == nil {
+		return ""
+	}
+
+	return " with key " + l.key.keyID
+}
+
+// refusedFor is why the model refuses the login, whose auth key is k by then, or
+// whose user is gone.
+func (l *loginOp) refusedFor(k *fdKey, gone bool) string {
+	switch {
+	case gone:
+		return fmt.Sprintf("u%d is not there under that name", l.user.ID)
+	case l.rejects:
+		return "a person rejects it"
+	case l.wait != nil && l.wait.lost:
+		return "the server forgot it"
+	case k == nil:
+		return fmt.Sprintf("u%d may not log in so", l.user.ID)
+	case k.gone:
+		return "key " + l.key.keyID + " is gone"
+	case k.expired():
+		return "key " + l.key.keyID + " has expired"
+	case k.used && !k.reusable:
+		return "key " + l.key.keyID + " is used up"
+	}
+
+	return "key " + l.key.keyID + " is good, but not for this"
+}
 
 // newID is the ID of the node the login makes in m: that of a node the server made
 // in the race, or one the server shows nowhere. An operation deleted that node since,
@@ -5004,6 +5056,33 @@ func TestJoinerGoneSince(t *testing.T) {
 			}).newID(&frontDoor{new: m.new, joined: []types.NodeID{gone, there}}))
 		})
 	}
+}
+
+// TestBesidesSaysWhatLoginsDid: a node that no login of the model made comes with
+// what each login was told and what the model had it do.
+func TestBesidesSaysWhatLoginsDid(t *testing.T) {
+	fd := &frontDoor{
+		new:      []types.NodeID{25},
+		nodes:    map[types.NodeID]*fdNode{1: {}},
+		authKeys: map[string]*fdKey{"3": {used: true, maker: 1, user: 1}},
+	}
+	fd.w.Topology.Users = []policymodel.User{{ID: 1}}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: 1, User: 1}}
+
+	l := &loginOp{near: fd.w.Topology.Nodes[0], key: &fdNode{keyID: "3"}}
+	l.op = &op{name: "a login with a key", saw: "let in true"}
+
+	_ = l.apply(fd)
+	fd.notes(&op{name: "a restart", saw: "let in false"}, "not done")
+	fd.notes(&op{name: "a user's rename"}, "not done")
+
+	assert.Equal(
+		t,
+		"the server made [25] besides: "+
+			"a login with a key (let in true): refused, key 3 is used up; "+
+			"a restart (let in false): not done",
+		fd.fits(nil),
+	)
 }
 
 // TestLoginOutlivesItsTags shows the gap that [fdStored] allows: a login
