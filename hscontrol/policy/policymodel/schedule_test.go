@@ -288,6 +288,58 @@ func TestScheduleFindsWaiterOnce(t *testing.T) {
 	}
 }
 
+// What a run waits for may come to be only after it was found stuck, before others
+// went on or while nobody did: it is found stuck again.
+func TestScheduleIsStuckAgain(t *testing.T) {
+	ran := rapid.Custom(func(rt *rapid.T) int {
+		times := 0
+
+		ClockCase(t, func() {
+			a, b, err := socketpair()
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			defer a.Close()
+			defer b.Close()
+
+			read := func() {
+				_, err := a.Read(make([]byte, 1))
+				if err != nil {
+					t.Error(err)
+				}
+			}
+
+			s := NewSchedule(rt)
+			s.Stuck = func() {
+				// The first time it has nothing to let go yet.
+				if times++; times > 1 {
+					_, err := b.Write([]byte{0})
+					if err != nil {
+						t.Error(err)
+					}
+				}
+			}
+
+			s.Run("stuck", nil, func() {
+				read()
+				s.Yield("goes on")
+				read()
+			})
+		})
+
+		return times
+	})
+
+	for seed := range 5 {
+		if times := ran.Example(seed); times != 3 {
+			t.Errorf("found stuck %d times, not 3", times)
+		}
+	}
+}
+
 // socketpair are two ends of a connection whose reads wait for the network.
 func socketpair() (*os.File, *os.File, error) {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)

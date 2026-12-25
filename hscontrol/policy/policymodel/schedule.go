@@ -63,8 +63,8 @@ type Schedule struct {
 	// reads counts the idle reads.
 	reads int
 
-	// Stuck, if set, is called once all wait for the network for ever: what they
-	// wait for has to come from the test.
+	// Stuck, if set, is called each time that all wait for the network and seem to do
+	// so for ever: what they wait for has to come from the test.
 	Stuck func()
 }
 
@@ -286,7 +286,8 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 			if network {
 				s.Freed()
 
-				if stuck++; stuck == stuckReads && s.Stuck != nil {
+				// What it lets go may come to be only later, so it is asked again.
+				if stuck++; stuck%stuckReads == 0 && s.Stuck != nil {
 					s.Stuck()
 				}
 
@@ -317,6 +318,8 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 
 		steps++
+
+		stuck = 0
 
 		// Starting the next op is choice 0, so a schedule shrinks toward
 		// the ops started first and the held released oldest first.
