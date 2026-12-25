@@ -1001,6 +1001,12 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		fd.run.tally.step(fdInDoubt + what)
 	}
 
+	for _, o := range ops {
+		if o.lost {
+			fd.doubts[o.machine] = time.Now().Add(fdAsksAgain)
+		}
+	}
+
 	fd.recovers(at)
 
 	if fd.faults.fails {
@@ -1021,6 +1027,7 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		fd.sat[id] = fd.opened(id)
 	}
 
+	fd.stopsUnsure()
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
@@ -1032,6 +1039,25 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 	return true, true
 }
 
+// fdAsksAgain bounds how long after the database answers again the server may first
+// ask it: its longest wait, and half of that at random.
+const fdAsksAgain = 15 * time.Second
+
+// stopsUnsure notes, of a server about to stop, the nodes with a session whose
+// device may be in doubt still: the end of the session is in memory alone, and a
+// restart loses it (DECISIONS.md, "What is durable is served").
+func (fd *frontDoor) stopsUnsure() {
+	for _, n := range fd.w.Topology.Nodes {
+		nv, ok := fd.srv.State().GetNodeByID(n.ID)
+		if ok && nv.ActiveSessions() > 0 && nv.LastSeen().Valid() &&
+			time.Now().Before(fd.doubts[n.Machine()]) {
+			fd.untold[n.ID] = nv.LastSeen().Get()
+		}
+	}
+
+	clear(fd.doubts)
+}
+
 // recovers waits until the server has asked after a write that got no answer, and
 // done one that failed again, by itself and in its own time: then the rows hold what
 // memory has.
@@ -1041,10 +1067,10 @@ func (fd *frontDoor) recovers(at string) {
 	if d := statemodel.Persisted(fd.srv.State()); d != "" {
 		wait := 10 * time.Second
 
-		// It asked in vain for so long that it now asks every 15 seconds at most, and
+		// It asked in vain for so long that it now asks as seldom as it ever does, and
 		// as seldom writes the rows that it could not write meanwhile.
 		if fd.faults.doubt {
-			wait = 30 * time.Second
+			wait = 2 * fdAsksAgain
 		}
 
 		<-time.After(wait)

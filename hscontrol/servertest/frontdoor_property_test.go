@@ -359,6 +359,11 @@ type frontDoor struct {
 	// goesOn: the server lost the answer to a COMMIT and did not start again since, so
 	// that memory alone can be wrong.
 	goesOn bool
+	// doubts is until when the server may not know yet what is stored of a device, and
+	// untold when the nodes were last seen whose session ended with a server that did
+	// not ([frontDoor.stopsUnsure]).
+	doubts map[types.NodeID]time.Time
+	untold map[types.NodeID]time.Time
 	// lag is, of a model an order is played on, what memory may not show yet.
 	lag *fdLag
 	// sat are the nodes that had a session open since the last settle, noted
@@ -759,6 +764,8 @@ func newFrontDoor(
 		nodes:     map[types.NodeID]*fdNode{},
 		elections: policymodel.NewElections(),
 		ended:     map[types.NodeID]statemodel.Window{},
+		doubts:    map[types.NodeID]time.Time{},
+		untold:    map[types.NodeID]time.Time{},
 		live:      map[types.NodeID]bool{},
 		held:      map[types.NodeID]bool{},
 		unheld:    map[netip.Prefix]bool{},
@@ -6128,6 +6135,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.step(fmt.Sprintf("prefixes.v6 turned: set %t", !fd.onlyIPv4))
 	}
 
+	fd.stopsUnsure()
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) {
@@ -7336,7 +7344,19 @@ func (fd *frontDoor) ledger() {
 
 	for _, n := range fd.w.Topology.Nodes {
 		if n.Offline && fd.live[n.ID] && (fd.held[n.ID] || fd.opened(n.ID)) {
-			fd.ended[n.ID] = statemodel.Window{From: fd.settled, To: now}
+			ended := statemodel.Window{From: fd.settled, To: now}
+
+			// The end of the session was not stored: the row says what it said before.
+			seen, untold := fd.untold[n.ID]
+			if nv, ok := fd.srv.State().GetNodeByID(n.ID); untold && ok &&
+				nv.LastSeen().Valid() && !nv.LastSeen().Get().After(seen) {
+				ended = statemodel.Window{
+					From: nv.LastSeen().Get(),
+					To:   nv.LastSeen().Get(),
+				}
+			}
+
+			fd.ended[n.ID] = ended
 		}
 
 		fd.live[n.ID] = !n.Offline
@@ -7348,6 +7368,7 @@ func (fd *frontDoor) ledger() {
 	}
 
 	fd.settled, fd.sat = now, nil
+	clear(fd.untold)
 }
 
 // opened reports whether id, offline at the last settle, had a session

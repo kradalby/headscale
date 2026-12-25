@@ -141,6 +141,27 @@ func TestLedgerNeedsASession(t *testing.T) {
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
 
+	// A server that stopped while the device was in doubt may not have stored the end:
+	// then the node was last seen when the row said before.
+	seen := func() time.Time {
+		nv, ok := st.GetNodeByID(id)
+		require.True(t, ok)
+
+		return nv.LastSeen().Get()
+	}
+	from, fd.live[id] = fd.settled, true
+	fd.untold = map[types.NodeID]time.Time{id: seen()}
+
+	require.NoError(t, st.Disconnect(id, st.Connect(id)))
+	fd.ledger()
+	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
+
+	fd.live[id], nd.maps = true, -1
+	fd.untold[id] = seen()
+
+	fd.ledger()
+	require.Equal(t, statemodel.Window{From: seen(), To: seen()}, fd.ended[id])
+
 	// Another client took the node, and was sent none: no matter what the one
 	// before it had been sent.
 	ended := fd.ended[id]
