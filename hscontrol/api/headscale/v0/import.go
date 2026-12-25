@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,7 +112,7 @@ func registerImport(api huma.API, b Backend) {
 		Path:        Prefix + "/import",
 		Summary:     "Create users, a policy and nodes as another control server holds them",
 		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except one answered import_unsettled. " +
-			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
+			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused when the email and providerId given are its own. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
 		MaxBodyBytes: maxImportBody,
 	}
@@ -141,7 +142,7 @@ func registerImport(api huma.API, b Backend) {
 		case errors.Is(err, state.ErrImportUnsettled):
 			return nil, newProblem(
 				CodeImportUnsettled,
-				"The import was written, or may have been, but is not all in force. Restart Headscale to load what the database holds, then list the users and nodes before sending it again.",
+				"The import was written, or may have been, or one before it was, but is not all in force. Restart Headscale to load what the database holds, then list the users and nodes before sending it again.",
 			)
 		case err != nil:
 			return nil, policyInvalid(
@@ -269,7 +270,19 @@ func CheckImport(body []byte) ([]FieldError, error) {
 	}
 
 	errs := fromHumaError(em).Errors
-	nulls(reflect.ValueOf(&b).Elem(), "body", false, &errs)
+
+	var absent []FieldError
+
+	nulls(reflect.ValueOf(&b).Elem(), "body", false, &absent)
+
+	for _, e := range absent {
+		// The schema may have refused the null already.
+		if !slices.ContainsFunc(errs, func(have FieldError) bool {
+			return have.Location == e.Location
+		}) {
+			errs = append(errs, e)
+		}
+	}
 
 	if len(body) > maxImportBody {
 		errs = append(errs, FieldError{
@@ -331,13 +344,11 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 		}
 
 		if u.ProviderID.Set {
-			id, valid := types.ProviderIdentifier(u.ProviderID.Value)
+			id, message := checkProviderID(u.ProviderID.Value)
 
 			switch j, ok := identities[id]; {
-			case types.ValidateUserText(u.ProviderID.Value) != nil:
-				add(at+"providerId", hasControlCharacter)
-			case !valid:
-				add(at+"providerId", notProviderID)
+			case message != "":
+				add(at+"providerId", message)
 			case ok:
 				add(at+"providerId", "is also the providerId of "+j)
 			}

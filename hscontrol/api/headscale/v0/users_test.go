@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1170,23 +1171,61 @@ func TestSetUserProviderID(t *testing.T) {
 		decodeProblem(t, put(twin, ""), CodeNameTaken)
 	})
 
-	t.Run("expect an identifier that escaping made longer", func(t *testing.T) {
-		rec := put(erin, "https://idp.example.com/"+strings.Repeat("|", 2000))
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	t.Run("what a bind stores can be sent back", func(t *testing.T) {
+		const issuer = "https://idp.example.com/"
 
-		body, err := json.Marshal(map[string]string{
-			"providerId": "",
-			"expect":     decodeUser(t, rec.Body.Bytes()).ProviderID,
-		})
-		require.NoError(t, err)
+		send := func(u *types.User, id, expect string) *httptest.ResponseRecorder {
+			// Every character as an escape, the longest a client may send.
+			escaped := func(s string) string {
+				var b strings.Builder
+				for _, r := range s {
+					fmt.Fprintf(&b, `\u%04x`, r)
+				}
 
-		rec = api.Put(
-			userPath(erin, "")+"/provider-id",
-			auth,
-			"Content-Type: application/json",
-			bytes.NewReader(body),
-		)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				return b.String()
+			}
+
+			return api.Put(
+				userPath(u, "")+"/provider-id",
+				auth,
+				"Content-Type: application/json",
+				strings.NewReader(
+					`{"providerId":"`+escaped(id)+`","expect":"`+escaped(expect)+`"}`,
+				),
+			)
+		}
+
+		for name, tt := range map[string]struct {
+			char    string
+			escaped int
+		}{
+			"ASCII":     {"|", 3},
+			"multibyte": {"\u20ac", 9},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fits := issuer + strings.Repeat(
+					tt.char,
+					(maxProviderID-len(issuer))/tt.escaped,
+				)
+				rec := send(erin, fits, "")
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				stored := decodeUser(t, rec.Body.Bytes()).ProviderID
+
+				rec = send(erin, stored, stored)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				rec = send(erin, "", stored)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				p := decodeProblem(t, put(erin, fits+tt.char), CodeInvalidField)
+				require.Equal(
+					t,
+					[]FieldError{
+						{Location: "body.providerId", Message: providerIDTooLong},
+					},
+					p.Errors,
+				)
+			})
+		}
 	})
 
 	for name, tt := range map[string]struct{ id, message string }{

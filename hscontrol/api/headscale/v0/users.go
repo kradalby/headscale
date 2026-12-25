@@ -81,11 +81,11 @@ type UpdateUserBody struct {
 }
 
 // SetUserProviderIDBody is the body of PUT /users/{id}/provider-id. Expect
-// is a stored text, which escaping made longer than the one that was sent or
-// that a login gave; the limit of the body holds it.
+// has room for a longer identifier than a bind takes, as a login has no such
+// limit.
 type SetUserProviderIDBody struct {
 	ProviderID string           `doc:"The issuer, a slash and the subject, as the providerId of a user that logged in shows it; \"\" unbinds the user."                                        json:"providerId"      maxLength:"2048"`
-	Expect     Optional[string] `doc:"The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write." json:"expect,omitzero" maxLength:"16384"`
+	Expect     Optional[string] `doc:"The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write." json:"expect,omitzero" maxLength:"8192"`
 }
 
 // notProviderID refuses an identifier no login stores, as
@@ -93,23 +93,40 @@ type SetUserProviderIDBody struct {
 const notProviderID = "is not an http or https issuer, a slash and a subject, " +
 	"as a login stores them"
 
-// Resolve refuses an identifier a login could never store.
-func (in *setUserProviderIDInput) Resolve(_ huma.Context) []error {
-	id := in.Body.ProviderID
+// maxProviderID is the most bytes of an identifier as it is stored, which
+// escaping can make longer than the one that was sent. It is the limit of the
+// field too, so a caller can send back what the server shows.
+const maxProviderID = 2048
 
-	var message string
+const providerIDTooLong = "is longer than 2048 bytes as a login stores it"
+
+// checkProviderID is id as it is stored, or what is wrong with it.
+func checkProviderID(id string) (string, string) {
+	if types.ValidateUserText(id) != nil {
+		return "", hasControlCharacter
+	}
+
+	stored, ok := types.ProviderIdentifier(id)
 
 	switch {
-	case id == "":
-		return nil
-	case types.ValidateUserText(id) != nil:
-		message = hasControlCharacter
-	default:
-		if _, ok := types.ProviderIdentifier(id); ok {
-			return nil
-		}
+	case !ok:
+		return "", notProviderID
+	case len(stored) > maxProviderID:
+		return "", providerIDTooLong
+	}
 
-		message = notProviderID
+	return stored, ""
+}
+
+// Resolve refuses an identifier a login could never store.
+func (in *setUserProviderIDInput) Resolve(_ huma.Context) []error {
+	if in.Body.ProviderID == "" {
+		return nil
+	}
+
+	_, message := checkProviderID(in.Body.ProviderID)
+	if message == "" {
+		return nil
 	}
 
 	e := FieldError{Location: "body.providerId", Message: message}
@@ -133,6 +150,10 @@ func (in *updateUserInput) Resolve(_ huma.Context) []error {
 
 // maxUserBody bounds a user body: four short texts.
 const maxUserBody = 16 << 10
+
+// maxProviderIDBody holds both identifiers of [SetUserProviderIDBody] at
+// their limits, with every character as a JSON escape.
+const maxProviderIDBody = 64 << 10
 
 // tokenCannotChangeUserNameOrEmail keeps a token from moving a policy rule.
 // A rule names a user by its name or its email; a token that could change
@@ -388,7 +409,7 @@ func registerUsers(api huma.API, b Backend) {
 			"An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. " +
 			"No OAuth access token may call this.",
 		Tags:         []string{"Users"},
-		MaxBodyBytes: maxUserBody,
+		MaxBodyBytes: maxProviderIDBody,
 	}, needs(scope.Users).withTokenRules(&tokenCannotSetUserProviderID), []answer{
 		userNotFound,
 		onError(
