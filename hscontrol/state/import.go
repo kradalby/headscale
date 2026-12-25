@@ -974,6 +974,9 @@ func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 		node.CreatedByUserID = new(owner.ID)
 	} else {
 		node.Tags = slices.Compact(slices.Sorted(slices.Values(n.Tags)))
+		// As one that joined with an auth key: anyone's login could take a
+		// tagged node that joined by login, and its addresses and routes.
+		node.RegisterMethod = util.RegisterMethodAuthKey
 	}
 
 	return node

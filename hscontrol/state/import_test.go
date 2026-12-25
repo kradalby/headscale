@@ -1591,3 +1591,33 @@ func TestPolicyUsersReadBounded(t *testing.T) {
 		require.True(t, bounded)
 	})
 }
+
+// TestImportedTaggedNodeNotClaimed: nobody is known to have joined an
+// imported tagged node, so a login on its machine adds a device beside it.
+func TestImportedTaggedNodeNotClaimed(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		_, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+
+		bob, _, err := s.CreateUser(types.User{Name: "bob"})
+		require.NoError(t, err)
+
+		server := in.Nodes[1]
+		got := approvalLoginAs(
+			t,
+			s,
+			bob,
+			loginManual,
+			server.MachineKey,
+			key.NewNode().Public(),
+		)
+		require.NotEqual(t, server.IPv4, got.IPv4().Get())
+
+		tagged, ok := s.GetNodeByNodeKey(server.NodeKey)
+		require.True(t, ok)
+		require.True(t, tagged.IsTagged())
+	})
+}
