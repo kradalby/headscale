@@ -691,3 +691,19 @@ func TestImportNullProviderID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, p.Errors, errs)
 }
+
+// TestImportManyTags: a node may have as many tags as an edit gives it.
+func TestImportManyTags(t *testing.T) {
+	for n, ok := range map[int]bool{256: true, 257: false} {
+		tags := make([]string, n)
+		for i := range tags {
+			tags[i] = "tag:t" + strconv.Itoa(i)
+		}
+
+		errs, err := CheckImport([]byte(importBody(t, func(body map[string]any) {
+			nodeOf(body, 1)["tags"] = tags
+		})))
+		require.NoError(t, err)
+		require.Equal(t, ok, len(errs) == 0, "%d: %+v", n, errs)
+	}
+}
