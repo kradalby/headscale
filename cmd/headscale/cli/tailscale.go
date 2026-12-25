@@ -33,7 +33,7 @@ const apiKeyEnv = "TAILSCALE_API_KEY"
 
 type verifyIn struct {
 	Tailnet string `default:"-"                         flag:"tailnet" help:"The tailnet, as the Tailscale API names it; - is the API key's own"`
-	APIURL  string `default:"https://api.tailscale.com" flag:"api-url" help:"The Tailscale API, without /api/v2; a Headscale serves it too"`
+	APIURL  string `default:"https://api.tailscale.com" flag:"api-url" help:"The server of the Tailscale API; a Headscale serves it too"`
 }
 
 // verifyOut is what verify prints: the report, and whether it lets the
@@ -114,7 +114,7 @@ var errBlocked = errors.New(
 
 type importIn struct {
 	Tailnet string `default:"-"                         flag:"tailnet"                                                help:"The tailnet, as the Tailscale API names it; - is the API key's own"`
-	APIURL  string `default:"https://api.tailscale.com" flag:"api-url"                                                help:"The Tailscale API, without /api/v2; a Headscale serves it too"`
+	APIURL  string `default:"https://api.tailscale.com" flag:"api-url"                                                help:"The server of the Tailscale API; a Headscale serves it too"`
 	DryRun  bool   `flag:"dry-run"                      help:"Run every check, this server's too, and change nothing"`
 }
 
