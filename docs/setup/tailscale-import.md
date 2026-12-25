@@ -173,8 +173,8 @@ or a name such as `alice@github` that the login changed can then stop finding
 them. Compare it with `headscale users list` after the login, and write in the
 policy what the user has now.
 
-When a second user was made anyway: find it in `headscale users list`. It has a
-provider and owns the node the login made; its name and email can differ from
-those of the imported user. Delete that node (`headscale nodes delete`), then
-that user (`headscale users delete`), bind the imported user, and log the device
-in again.
+When a second user was made anyway: find it by its `providerId` in
+`headscale users list -o json`; its name and email can differ from those of the
+imported user. When the login got as far as making a node, delete that node
+(`headscale nodes delete`). Then delete the second user by its ID
+(`headscale users delete`), bind the imported user, and log the device in again.
