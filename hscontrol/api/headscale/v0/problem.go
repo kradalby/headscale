@@ -450,7 +450,7 @@ func mapError(ctx context.Context, err error, declared []Code, own []answer) err
 
 	if !ok && errors.Is(err, state.ErrDeviceUnsure) {
 		p, ok = unhealthy(
-			"The device was not changed; try again.",
+			"Nothing was changed; try again.",
 			ReasonDeviceUnsure,
 		), true
 	}

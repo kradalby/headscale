@@ -1039,6 +1039,8 @@ func (s *State) refreshUsersLocked() error {
 		return fmt.Errorf("listing users for policy update: %w", err)
 	}
 
+	users = append(users, s.ownersNotIn(users)...)
+
 	if s.beforeUsersPublish != nil {
 		s.beforeUsersPublish()
 	}
@@ -1049,6 +1051,27 @@ func (s *State) refreshUsersLocked() error {
 	}
 
 	return err
+}
+
+// ownersNotIn is each user that owns a node in memory and is not among stored. A
+// deletion is stored before memory has it, long before if its COMMIT got no answer:
+// until its nodes leave too, they keep their owner.
+func (s *State) ownersNotIn(stored []types.User) []types.User {
+	ids := make(set.Set[uint], len(stored))
+	for _, u := range stored {
+		ids.Add(u.ID)
+	}
+
+	var owners []types.User
+
+	snap := s.Snapshot()
+	for _, u := range snap.Users() {
+		if !ids.Contains(u.ID) && snap.ListNodesByUser(types.UserID(u.ID)).Len() > 0 {
+			owners = append(owners, u)
+		}
+	}
+
+	return owners
 }
 
 // publishWrittenUser hands the world the users once a write of user has
@@ -5554,6 +5577,14 @@ func (s *State) DeleteUserIf(
 	unlockOwners := sync.OnceFunc(s.ownersMu.Unlock)
 	defer unlockOwners()
 
+	// Its row can have tags already, or be gone: the deletion would leave it, and
+	// it would be served without an owner.
+	for _, n := range s.Snapshot().ListNodesByUser(userID).All() {
+		if s.stillInDoubt(deviceOf(n.MachineKey(), n.ID())) {
+			return nil, ErrDeviceUnsure
+		}
+	}
+
 	del, err := s.destroyUser(userID, withNodes, expect)
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
 		s.startLearner(func() { s.learnUserDeletion(del) })
@@ -5712,6 +5743,13 @@ func (s *State) destroyUser(
 		c, err := hsdb.LockUserContents(tx, userID)
 		if err != nil {
 			return err
+		}
+
+		// Its tags are in force and not stored yet.
+		for _, n := range c.Nodes {
+			if held, ok := s.GetNodeByID(n.ID); ok && held.IsTagged() {
+				return ErrDeviceUnsure
+			}
 		}
 
 		del, err = deletionOf(c, withNodes, expect)

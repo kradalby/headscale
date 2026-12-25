@@ -156,9 +156,9 @@ type UserContents struct {
 // [holdUser], waits for tx and then finds the user gone. Its keys' rows are
 // locked too, so the hourly removal of revoked credentials, which skips a
 // held row, leaves them to this delete: what it reports is what it removed.
-// SQLite has one writer. Nodes
-// come and go only through State, which orders them against the delete
-// itself.
+// So are its nodes' rows: State orders the writes of nodes against the delete, but
+// the COMMIT of one can come late, after State gave up on its answer.
+// SQLite has one writer.
 func LockUserContents(tx *gorm.DB, uid types.UserID) (*UserContents, error) {
 	return userContents(tx, uid, true)
 }
@@ -169,7 +169,7 @@ func ReadUserContents(rx *gorm.DB, uid types.UserID) (*UserContents, error) {
 }
 
 // userContents reads the user and what its delete removes; with lock, the
-// rows of the user and its keys are locked for update.
+// rows are locked for update.
 func userContents(tx *gorm.DB, uid types.UserID, lock bool) (*UserContents, error) {
 	q := func() *gorm.DB {
 		if lock {
@@ -184,12 +184,10 @@ func userContents(tx *gorm.DB, uid types.UserID, lock bool) (*UserContents, erro
 		return nil, err
 	}
 
-	nodes, err := ListNodesByUser(tx, uid)
+	nodes, err := ListNodesByUser(q().Order("id"), uid)
 	if err != nil {
 		return nil, err
 	}
-
-	slices.SortFunc(nodes, func(a, b *types.Node) int { return cmp.Compare(a.ID, b.ID) })
 
 	var keys []types.Credential
 

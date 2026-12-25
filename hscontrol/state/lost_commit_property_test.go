@@ -263,7 +263,8 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 
 				_, err := s.DeleteUserIf(uid, withNodes, false, "")
 				if !errors.Is(err, db.ErrUserNotFound) &&
-					!errors.Is(err, db.ErrUserStillHasNodes) {
+					!errors.Is(err, db.ErrUserStillHasNodes) &&
+					!errors.Is(err, ErrDeviceUnsure) {
 					require.NoError(rt, err)
 				}
 			},

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"net/netip"
 	"runtime/debug"
 	"slices"
@@ -957,6 +958,106 @@ func TestCloseEndsTheStoring(t *testing.T) {
 	inTime(t, "the end of the server", d.Close)
 }
 
+// TestUserOfANodeInDoubtStays: a user is not deleted, with nodes or without,
+// while the row of one may have tags already, or be gone: the node would be served
+// without an owner. The deletion works once the doubt has ended.
+func TestUserOfANodeInDoubtStays(t *testing.T) {
+	for _, withNodes := range []bool{false, true} {
+		for what, write := range map[string]func(*testing.T, doubtNode){
+			"tags": func(t *testing.T, d doubtNode) {
+				t.Helper()
+				setRow(t, d.State, d.node.ID(), "user_id", nil)
+				setRow(t, d.State, d.node.ID(), "tags", `["tag:alice"]`)
+				d.login(t)
+			},
+			"deletion": func(t *testing.T, d doubtNode) {
+				t.Helper()
+				require.NoError(t, d.db.DB.Delete(&types.Node{}, d.node.ID()).Error)
+				d.startOther()
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, with nodes %v", what, withNodes), func(t *testing.T) {
+				d := newDoubtNode(t)
+				uid := types.UserID(d.node.UserID().Get())
+				write(t, d)
+
+				_, err := d.DeleteUserIf(uid, withNodes, false, "")
+				require.ErrorIs(t, err, ErrDeviceUnsure)
+
+				held, ok := d.GetNodeByID(d.node.ID())
+				require.True(t, ok)
+				assert.True(t, held.User().Valid())
+
+				_, err = d.GetUserByID(uid)
+				require.NoError(t, err)
+
+				require.NoError(t, d.tryLearn(d.dev))
+				_, err = d.DeleteUserIf(uid, withNodes, false, "")
+				require.NoError(t, err)
+
+				held, ok = d.GetNodeByID(d.node.ID())
+				assert.Equal(t, what == "tags", ok)
+				assert.Equal(t, ok, ok && held.IsTagged())
+			})
+		}
+	}
+}
+
+// TestUserDeletionLeavesATaggedNode: a node has tags which its row lacks, as the
+// write failed. Its former user is deleted once the row has them, without the node.
+func TestUserDeletionLeavesATaggedNode(t *testing.T) {
+	for _, withNodes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with nodes %v", withNodes), func(t *testing.T) {
+			d := newDoubtNode(t)
+			id, uid := d.node.ID(), types.UserID(d.node.UserID().Get())
+
+			d.world.UpdateNodes(map[types.NodeID]UpdateNodeFunc{
+				id: func(n *types.Node) {
+					n.UserID, n.User, n.Tags = nil, nil, []string{"tag:alice"}
+				},
+			})
+
+			_, err := d.DeleteUserIf(uid, withNodes, false, "")
+			require.ErrorIs(t, err, ErrDeviceUnsure)
+
+			held, ok := d.GetNodeByID(id)
+			require.True(t, ok)
+
+			require.NoError(t, d.persistNode(held))
+			_, err = d.DeleteUserIf(uid, withNodes, false, "")
+			require.NoError(t, err)
+
+			row, err := d.db.GetNodeByID(id)
+			require.NoError(t, err)
+			assert.True(t, row.IsTagged())
+		})
+	}
+}
+
+// TestNodeKeepsItsUserUntilItLeaves: the users are read again after the deletion
+// of one was stored, before the server knows of it and takes the nodes along.
+func TestNodeKeepsItsUserUntilItLeaves(t *testing.T) {
+	d := newDoubtNode(t)
+	uid := types.UserID(d.node.UserID().Get())
+
+	del, err := d.destroyUser(uid, true, "")
+	require.NoError(t, err)
+	require.NoError(t, d.refreshUsers())
+
+	held, ok := d.GetNodeByID(d.node.ID())
+	require.True(t, ok)
+	assert.True(t, held.User().Valid())
+
+	require.NoError(t, d.tryLearnUserDeletion(del))
+
+	_, ok = d.GetNodeByID(d.node.ID())
+	assert.False(t, ok)
+	assert.False(t, slices.ContainsFunc(
+		d.Snapshot().Users(),
+		func(u types.User) bool { return u.ID == uint(uid) },
+	))
+}
+
 // TestNothingIsLeftToStoreOfADeletedNode: a change that is refused as its node
 // ends does not have the node remembered.
 func TestNothingIsLeftToStoreOfADeletedNode(t *testing.T) {
@@ -965,10 +1066,13 @@ func TestNothingIsLeftToStoreOfADeletedNode(t *testing.T) {
 	d.startOther()
 
 	onYield(t, "state: snapshot read", ".inDoubt(", func() {
-		inTime(t, "the end of the user", func() error {
-			_, err := d.DeleteUserIf(types.UserID(d.node.UserID().Get()), true, false, "")
+		inTime(t, "the end of the node", func() error {
+			err := d.db.DB.Delete(&types.Node{}, id).Error
+			if err != nil {
+				return err
+			}
 
-			return err
+			return d.tryLearn(d.dev)
 		})
 	})
 	require.ErrorIs(t, d.persistNode(d.node), ErrNodeNotInNodeStore)

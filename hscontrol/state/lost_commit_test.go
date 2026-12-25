@@ -1193,25 +1193,23 @@ func TestDeviceIsSettledInOneStep(t *testing.T) {
 	}
 }
 
-// TestDoubtEndsWithItsUser: a lost login keeps no node key from others once its
-// user is deleted.
+// TestDoubtEndsWithItsUser: a lost join keeps no node key from others once its
+// user is deleted with the nodes that the rows have.
 func TestDoubtEndsWithItsUser(t *testing.T) {
 	t.Parallel()
 
 	s, p, alice, _ := doubtfulState(t)
 	machine, authKey := key.NewMachine().Public(), alice.key(true)
-	node, err := alice.join(machine, authKey)
-	require.NoError(t, err)
 
 	p.fault(commitFault{})
 
-	_, err = alice.join(machine, authKey)
+	_, err := alice.join(machine, authKey)
 	require.True(t, errorIsUnknown(err), "%v", err)
 
 	doubt, ok := s.doubts.Load(device{machine: machine})
 	require.True(t, ok)
 
-	nodeKey, other := doubt.nodes[node.ID()].candidate.NodeKey, key.NewMachine().Public()
+	nodeKey, other := doubt.join.NodeKey, key.NewMachine().Public()
 	require.True(t, s.nodeKeyTaken(nodeKey, other))
 
 	_, err = s.DeleteUserIf(types.UserID(alice.user.ID), true, false, "")
