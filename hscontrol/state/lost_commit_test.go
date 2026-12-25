@@ -30,6 +30,8 @@ type commitFault struct {
 	drop bool
 	// late passes it on only after the client's side is closed.
 	late time.Duration
+	// lands does so once it is closed.
+	lands <-chan struct{}
 	// answers passes the server's answer on. Else the connection breaks.
 	answers bool
 	// down has the database out of reach from then on.
@@ -247,6 +249,12 @@ func (p *commitProxy) breakAt(
 		<-f.held
 
 		return
+	}
+
+	if f.lands != nil {
+		_ = client.Close()
+
+		<-f.lands
 	}
 
 	if f.late > 0 {
