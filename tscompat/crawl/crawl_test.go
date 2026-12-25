@@ -348,6 +348,28 @@ func TestTailnetEmptyLists(t *testing.T) {
 	require.Empty(t, snap.Users)
 }
 
+// TestTailnetNoUserOfAll: a Headscale that knows no type "all" has no user of
+// it; its users are read without a type.
+func TestTailnetNoUserOfAll(t *testing.T) {
+	inner := fakeAPI{key: testKey}.start(t).Config.Handler
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("type") == "all" {
+				_, _ = w.Write([]byte(`{"users": []}`))
+
+				return
+			}
+
+			inner.ServeHTTP(w, r)
+		}),
+	)
+	t.Cleanup(srv.Close)
+
+	snap, err := Tailnet(t.Context(), Config{BaseURL: srv.URL, APIKey: testKey})
+	require.NoError(t, err)
+	require.NotEmpty(t, snap.Users)
+}
+
 func TestTailnetWrongKey(t *testing.T) {
 	srv := fakeAPI{key: "the-right-one"}.start(t)
 

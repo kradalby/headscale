@@ -40,6 +40,14 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 		return nil, err
 	}
 
+	// Headscale 0.30 before its release answers no user to a type it lacks.
+	if len(snap.Users) == 0 {
+		err = list(ctx, c, t+"/users", "users", &snap.Users)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	policy, err := c.raw(ctx, t+"/acl", "application/hujson")
 	if err != nil {
 		return nil, err
