@@ -348,6 +348,8 @@ type frontDoor struct {
 	// racers are the clients that may have spoken in the race an order is of,
 	// each with how often it had registered before.
 	racers map[*TestClient]int
+	// lag is, of a model an order is played on, what memory may not show yet.
+	lag *fdLag
 	// sat are the nodes that had a session open since the last settle, noted
 	// when the server started again before the next.
 	sat map[types.NodeID]bool
@@ -2828,7 +2830,7 @@ func (fd *frontDoor) login(
 		fd.t.Fatalf("%s: n%d logs in as u%d: %v", at, id, u.ID, err)
 	}
 
-	fd.rehosted(id, hi.Hostname)
+	fd.rehosted(nil, id, hi.Hostname)
 	fd.registeredByHand(id)
 
 	fd.answered(at, id, nd.tc)

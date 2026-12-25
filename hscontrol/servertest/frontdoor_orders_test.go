@@ -464,6 +464,30 @@ func (l *fdLag) answers(m *frontDoor, o *op) bool {
 	return true
 }
 
+// nameFor is the name that login o gives node id under host. It is chosen before
+// the login is stored and among the names memory holds, which can be of a node
+// whose deletion or rename is stored already.
+func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
+	name := fd.uniqueName(id, host)
+
+	nv, ok := fd.srv.State().GetNodeByID(id)
+	if o == nil || fd.lag == nil || !fd.lag.on || !ok || nv.GivenName() == name {
+		return name
+	}
+
+	could := fd.lag.unanswered(o)
+	for misses := could; misses > 0; misses = (misses - 1) & could {
+		at := fd.missing(fd.lag.stored, misses)
+		if at != nil && at.uniqueName(id, host) == nv.GivenName() {
+			fd.run.tally.steps["race: a login avoids a name that is free since"]++
+
+			return nv.GivenName()
+		}
+	}
+
+	return name
+}
+
 // unconfirmed reports whether o, a read, would miss with misses what a write
 // before it was told is so: one that changed nothing, as another had written the
 // same, and was answered though that was not shown.
@@ -1074,6 +1098,8 @@ func (fd *frontDoor) explain(
 			judges []func(*frontDoor) string
 			lag    = fdLag{on: late}
 		)
+
+		m.lag = &lag
 
 		saw := func(o *op) {
 			for _, see := range m.watch {
@@ -3165,7 +3191,7 @@ func (l *loginOp) join(
 
 	m.nodes[id] = nd
 	m.editModel(policymodel.Join{Node: n})
-	nd.name = m.uniqueName(id, nd.host)
+	nd.name = m.nameFor(l.op, id, nd.host)
 	nd.contact = time.Now()
 	nd.life = statemodel.Life{Created: l.op.at}
 	nd.life.LoggedIn(l.login(m, false, n.Tagged()))
@@ -3221,7 +3247,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 
 	// The client says of itself what near's does: its name, which a derived
 	// one follows, its kind and its routes.
-	m.rehosted(id, l.host)
+	m.rehosted(l.op, id, l.host)
 
 	if l.key != nil {
 		nd.bare = nil
@@ -3238,8 +3264,9 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 	}
 }
 
-// rehosted has node id's client call itself host, which a derived name follows.
-func (fd *frontDoor) rehosted(id types.NodeID, host string) {
+// rehosted has node id's client call itself host, which a derived name follows, in
+// login o of a race.
+func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 	nd := fd.nodes[id]
 	if host == nd.host {
 		return
@@ -3254,7 +3281,7 @@ func (fd *frontDoor) rehosted(id types.NodeID, host string) {
 	}
 
 	if derived {
-		nd.name = fd.uniqueName(id, host)
+		nd.name = fd.nameFor(o, id, host)
 	}
 }
 
@@ -4836,6 +4863,38 @@ func TestReadsLagBehindAStoredLogin(t *testing.T) {
 			seen,
 		)
 	}
+}
+
+// TestLoginAvoidsNameFreeSince: a login names its node on what memory holds, which
+// can be a node that is deleted already, until that is answered.
+func TestLoginAvoidsNameFreeSince(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+	NewClient(t, srv, "web", WithAuthKey(key))
+
+	made := srv.State().ListNodes().At(0)
+	_, err := srv.State().RenameNode(made.ID(), "web-1")
+	require.NoError(t, err)
+
+	const gone types.NodeID = 7
+
+	was := &frontDoor{
+		srv: srv, run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{gone: {name: "web"}},
+	}
+	was.w.Topology.Nodes = []policymodel.Node{{ID: gone}}
+
+	now := was.fork()
+	now.forget(gone)
+
+	deletion := &op{sent: 1, answered: 3}
+	stored := fdStored{by: deletion, was: was, nodes: []types.NodeID{gone}}
+	now.lag = &fdLag{on: true, stored: []fdStored{stored}}
+
+	assert.Equal(t, "web-1", now.nameFor(&op{sent: 2}, made.ID(), "web"), "beside it")
+	assert.Equal(t, "web", now.nameFor(&op{sent: 4}, made.ID(), "web"), "after it")
+	assert.Equal(t, "db", now.nameFor(&op{sent: 2}, made.ID(), "db"), "another name")
 }
 
 // TestLoginOutlivesItsTags shows the gap that [fdStored] allows: a login
