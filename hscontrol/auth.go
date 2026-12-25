@@ -188,17 +188,6 @@ func (h *Headscale) handleRegister(
 		)
 	}
 
-	// A client that was not restarted since it joined sends its auth key with
-	// every request. Under a live node key that key logs nothing in, so an asked
-	// expiry is the whole of the request, as without the key.
-	if isAuthKey(req) && !req.Expiry.IsZero() {
-		node, ok := h.state.GetNodeByNodeKey(req.NodeKey)
-		if ok && node.MachineKey() == machineKey && !node.IsExpired() {
-			//nolint:contextcheck // what a logout stores outlives the request
-			return h.handleLogout(node, req, machineKey)
-		}
-	}
-
 	// Pre authenticated keys are handled slightly different than interactive
 	// logins as they can be done fully sync and we can respond to the node with
 	// the result as it is waiting.
@@ -603,6 +592,10 @@ func (h *Headscale) handleRegisterWithAuthKey(
 		// The client shows this text to the user as it is.
 		if errors.Is(err, state.ErrRequestedTagsInvalidOrNotPermitted) {
 			return nil, NewHTTPError(http.StatusBadRequest, err.Error(), nil)
+		}
+
+		if errors.Is(err, state.ErrExpiryExtension) {
+			return nil, NewHTTPError(http.StatusForbidden, err.Error(), err)
 		}
 
 		if errors.Is(err, state.ErrLoginNodeChanged) {

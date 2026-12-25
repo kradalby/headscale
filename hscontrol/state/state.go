@@ -4522,6 +4522,13 @@ func (s *State) registerNodeWithPAK(
 		return types.NodeView{}, err
 	}
 
+	// A client that was not restarted since it joined sends its auth key with
+	// every request. Under a live node key that key logs nothing in, so an asked
+	// expiry is the whole of the request, as without the key.
+	if !reauth && !regReq.Expiry.IsZero() {
+		return s.BringNodeExpiryForward(existing.ID(), regReq.NodeKey, regReq.Expiry)
+	}
+
 	// Preserve the raw hostname as reported by the client. Sanitisation
 	// for the DNS label lives on node.GivenName, not on node.Hostname;
 	// see HOSTNAME.md.
@@ -5248,9 +5255,10 @@ func peerChangePersistWorthy(peerChange tailcfg.PeerChange) bool {
 }
 
 // BringNodeExpiryForward stores the expiry the client of nodeKey asks for, as
-// Tailscale SaaS does. While key expiry is on it may only be earlier than the
-// stored one, else [ErrExpiryExtension]. While it is off any time is stored, and
-// counts once an admin turns key expiry on.
+// Tailscale SaaS does. While key expiry is on it may not be later than the stored
+// one, else [ErrExpiryExtension]: a client that got no answer asks for the same
+// again. While it is off any time is stored, and counts once an admin turns key
+// expiry on.
 func (s *State) BringNodeExpiryForward(
 	nodeID types.NodeID,
 	nodeKey key.NodePublic,
@@ -5314,7 +5322,8 @@ func mayAskExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) err
 	case node.NodeKey != nodeKey:
 		return ErrNodeKeyNotCurrent
 	case node.KeyExpiryDisabled, node.Expiry == nil, node.Expiry.IsZero(),
-		asked.Before(*node.Expiry):
+		// A restart reads what PostgreSQL keeps of the stored time.
+		!asked.Truncate(time.Microsecond).After(node.Expiry.Truncate(time.Microsecond)):
 		return nil
 	default:
 		return ErrExpiryExtension

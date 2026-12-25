@@ -6597,6 +6597,9 @@ func TestBringNodeExpiryForwardDecidesInWriter(t *testing.T) {
 	require.True(t, node.Expiry().Valid(), "an earlier expiry turns expiry on")
 	assert.True(t, soon.Equal(node.Expiry().Get()))
 
+	_, err = s.BringNodeExpiryForward(nodeID, read.NodeKey(), soon.Add(time.Nanosecond))
+	require.NoError(t, err, "the same time, as PostgreSQL keeps it")
+
 	_, err = s.BringNodeExpiryForward(nodeID, read.NodeKey(), soon.Add(time.Minute))
 	require.ErrorIs(t, err, ErrExpiryExtension, "a later expiry")
 

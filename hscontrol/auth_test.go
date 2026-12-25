@@ -5296,7 +5296,6 @@ func TestGitHubIssue2830_ExistingNodeCanReregisterWithUsedPreAuthKey(t *testing.
 		Hostinfo: &tailcfg.Hostinfo{
 			Hostname: "issue-2830-test-node",
 		},
-		Expiry: time.Now().Add(24 * time.Hour),
 	}
 
 	// Same MachineKey

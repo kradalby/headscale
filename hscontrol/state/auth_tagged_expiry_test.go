@@ -212,6 +212,7 @@ func TestTaggedReauthWithReusedUserPAK(t *testing.T) {
 	// Container restart: the same node re-registers with the SAME, now-used
 	// one-shot TS_AUTHKEY. The machine key proves identity, so this must
 	// succeed. It currently fails with "authkey already used".
+	regReq.Expiry = time.Time{}
 	second, err := s.HandleNodeFromPreAuthKey(regReq, machineKey.Public())
 	require.NoError(
 		t,
@@ -346,6 +347,7 @@ func TestReusableUserPAKReauthOnTaggedNodeNoDuplicate(t *testing.T) {
 	_, err = s.SetNodeTags(first.ID(), []string{"tag:foo"})
 	require.NoError(t, err)
 
+	regReq.Expiry = time.Time{}
 	second, err := s.HandleNodeFromPreAuthKey(regReq, machineKey.Public())
 	require.NoError(t, err)
 	require.True(t, second.IsTagged())
@@ -1582,8 +1584,16 @@ func TestInvalidPAKRestartCannotExtendExpiry(t *testing.T) {
 
 			for _, requested := range []time.Time{time.Now().Add(48 * time.Hour), {}} {
 				c.regReq.Expiry = requested
-				live, err := s.HandleNodeFromPreAuthKey(c.regReq, c.machineKey)
-				require.NoError(t, err, "unchanged-key restarts remain supported")
+
+				_, err := s.HandleNodeFromPreAuthKey(c.regReq, c.machineKey)
+				if requested.IsZero() {
+					require.NoError(t, err, "unchanged-key restarts remain supported")
+				} else {
+					require.ErrorIs(t, err, ErrExpiryExtension)
+				}
+
+				live, ok := s.GetNodeByID(c.node.ID())
+				require.True(t, ok)
 				require.True(t, live.Expiry().Valid())
 				assert.Equal(
 					t,
@@ -2780,7 +2790,8 @@ func registerForPAKRereg(t *testing.T, s *State, k *types.PreAuthKeyNew) pakRere
 	node, err := s.HandleNodeFromPreAuthKey(regReq, machineKey)
 	require.NoError(t, err)
 
-	regReq.Hostinfo = &tailcfg.Hostinfo{Hostname: "h1"}
+	// A client that restarts asks for no expiry.
+	regReq.Hostinfo, regReq.Expiry = &tailcfg.Hostinfo{Hostname: "h1"}, time.Time{}
 
 	return pakReregCase{s: s, machineKey: machineKey, node: node, regReq: regReq}
 }
@@ -4921,7 +4932,12 @@ func TestPAKWakeupKeepsScheduledExpiry(t *testing.T) {
 					}
 
 					_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
-					require.NoError(t, err)
+					if requestExpiry {
+						require.ErrorIs(t, err, ErrExpiryExtension)
+					} else {
+						require.NoError(t, err)
+					}
+
 					ns, row := c.fields(t)
 					assert.Equal(t, scheduled.UnixNano(), ns.Expiry)
 					assert.Equal(t, scheduled.UnixNano(), row.Expiry)
@@ -4981,7 +4997,9 @@ func TestPAKWakeupKeepsOIDCRegistration(t *testing.T) {
 	assert.Nil(t, stored.AuthKeyID)
 }
 
-func TestPAKSameNodeKeyLoginKeepsExpiry(t *testing.T) {
+// TestPAKSameNodeKeyAsksExpiry: under a live node key an auth key logs nothing in, so
+// the expiry sent with it is one that the client asks for, whoever saw the node live.
+func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 	s := newRetagTestState(t)
 	user := s.CreateUserForTest("same-key-user")
 	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
@@ -4993,14 +5011,27 @@ func TestPAKSameNodeKeyLoginKeepsExpiry(t *testing.T) {
 	require.NoError(t, err)
 
 	req := c.regReq
-	req.Expiry = time.Now().AddDate(1, 0, 0)
+	req.Expiry = scheduled.Add(-time.Hour)
 
 	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
 	require.NoError(t, err)
 
+	sooner := req.Expiry
 	ns, row := c.fields(t)
-	assert.Equal(t, scheduled.UnixNano(), ns.Expiry, "same node key")
-	assert.Equal(t, scheduled.UnixNano(), row.Expiry, "same node key")
+	assert.Equal(t, sooner.UnixNano(), ns.Expiry, "same node key, an earlier time")
+	assert.Equal(t, sooner.UnixNano(), row.Expiry, "same node key, an earlier time")
+
+	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
+	require.NoError(t, err, "the same again, by a client that got no answer")
+
+	req.Expiry = time.Now().AddDate(1, 0, 0)
+
+	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
+	require.ErrorIs(t, err, ErrExpiryExtension)
+
+	ns, row = c.fields(t)
+	assert.Equal(t, sooner.UnixNano(), ns.Expiry, "same node key, a later time")
+	assert.Equal(t, sooner.UnixNano(), row.Expiry, "same node key, a later time")
 
 	req.NodeKey = key.NewNode().Public()
 	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
@@ -5009,6 +5040,16 @@ func TestPAKSameNodeKeyLoginKeepsExpiry(t *testing.T) {
 	ns, row = c.fields(t)
 	assert.Equal(t, req.Expiry.UnixNano(), ns.Expiry, "new node key")
 	assert.Equal(t, req.Expiry.UnixNano(), row.Expiry, "new node key")
+
+	// It passed while the request waited for its turn.
+	req.Expiry = time.Now().Add(-time.Second)
+	node, err := s.HandleNodeFromPreAuthKey(req, c.machineKey)
+	require.NoError(t, err)
+	assert.True(t, node.IsExpired())
+
+	ns, row = c.fields(t)
+	assert.Equal(t, req.Expiry.UnixNano(), ns.Expiry, "a time that has passed")
+	assert.Equal(t, req.Expiry.UnixNano(), row.Expiry, "a time that has passed")
 }
 
 func TestPAKWakeAcceptsRequestedTags(t *testing.T) {
@@ -5505,7 +5546,6 @@ func TestTaggedPAKWakesPresentedTaggedNode(t *testing.T) {
 				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
 				NodeKey:  want.NodeKey(),
 				Hostinfo: &tailcfg.Hostinfo{Hostname: "multi"},
-				Expiry:   time.Now().Add(24 * time.Hour),
 			},
 			mk,
 		)
@@ -5574,7 +5614,6 @@ func TestPAKRestartUnderSharedNodeKeyWakesResolvedNode(t *testing.T) {
 						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
 						NodeKey:  nk,
 						Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
-						Expiry:   time.Now().Add(24 * time.Hour),
 					},
 					mk,
 				)
