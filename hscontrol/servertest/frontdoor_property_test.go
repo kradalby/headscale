@@ -215,7 +215,8 @@ type fdNode struct {
 // fdArm is what last re-armed a node's collector timer, as far as the
 // front door can tell: a session ending, a stream opening, or a register
 // exchange (`hscontrol/poll.go`, `hscontrol/auth.go`), each seen at the
-// first look after it.
+// first look after it. A login of another client under the node's own key
+// counts at the login's own time ([loginOp.wakes]).
 type fdArm struct {
 	at      time.Time
 	tc      *TestClient
@@ -361,6 +362,13 @@ type frontDoor struct {
 	undecided string
 	// did is what the logins of an order did, for the text of a failure.
 	did []string
+	// moved are the logins of an order that took a node key from another node.
+	moved []*loginOp
+	// steps are those of an order that count once it is the one that happened.
+	steps []string
+	// asOf is when the operation at hand of an order was done: the server may take
+	// long after a race to find out what is stored, and a key end meanwhile.
+	asOf time.Time
 	// goneSince has a joiner with no node of its own be gone, and unsure notes that
 	// its device has one it could have made ([loginOp.newID]).
 	goneSince bool
@@ -1676,7 +1684,16 @@ func (fd *frontDoor) model() {
 // the next write to the node applies it, as the sweep does (DECISIONS.md,
 // "Maps follow the expiry sweep").
 func (fd *frontDoor) expired(n policymodel.Node) bool {
-	return n.Expired || n.Due(time.Now())
+	return n.Expired || n.Due(fd.now())
+}
+
+// now is the time that the model stands at.
+func (fd *frontDoor) now() time.Time {
+	if !fd.asOf.IsZero() {
+		return fd.asOf
+	}
+
+	return time.Now()
 }
 
 // made counts an edit of kind by the path it took.
@@ -2796,7 +2813,7 @@ func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 		fd.t.Fatalf("%s: n%d's map request: %v", at, id, err)
 	}
 
-	fd.heard(id)
+	fd.says(id)
 }
 
 // connect opens id's map session.
@@ -2809,6 +2826,13 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 		fd.t.Fatalf("%s: n%d connects: %v", at, id, err)
 	}
 
+	fd.says(id)
+}
+
+// says notes a map request of node id's own client, which brings its disco key: a
+// client whose login got no answer may have sent none before.
+func (fd *frontDoor) says(id types.NodeID) {
+	fd.keys[id] = fdKeys{node: fd.keys[id].node, disco: fd.nodes[id].tc.discoKey}
 	fd.heard(id)
 }
 
