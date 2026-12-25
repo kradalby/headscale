@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/tscompat"
 	"github.com/stretchr/testify/require"
@@ -525,4 +527,31 @@ func TestTailscaleKeyCommands(t *testing.T) {
 	}
 
 	require.Equal(t, 3, ran, "an auth key, an API key and an OAuth client")
+}
+
+// TestRefusedImport: a refusal always says why, also one in a form this build
+// does not know.
+func TestRefusedImport(t *testing.T) {
+	t.Parallel()
+
+	refused := func(code clientv0.ProblemCode, details map[string]any) error {
+		return refusedImport(
+			&clientv0.ResponseError{
+				Problem: &clientv0.Problem{Code: code, Details: details},
+			},
+			clientv0.ImportBody{},
+		)
+	}
+
+	require.ErrorIs(
+		t,
+		refused(clientv0.ProblemCodePolicyReadOnly, map[string]any{"path": "/p"}),
+		errPolicyInFile,
+	)
+
+	_, ok := errors.AsType[*clientv0.ResponseError](refused(
+		clientv0.ProblemCodeImportRefused,
+		map[string]any{"refusals": "of another form"},
+	))
+	require.True(t, ok, "the server's own answer")
 }

@@ -146,17 +146,17 @@ the policy was set, and the nodes with their IDs.`,
 		"headscale tailscale import --force -o json",
 	},
 	Confirm: func(c command.Ctx, in importIn) (command.Prompt, error) {
-		s, body, err := importPlan(c, in)
-		if err != nil {
-			return command.Prompt{}, err
-		}
-
 		server, err := runningConfig(c, false)
 		if err != nil {
 			return command.Prompt{}, err
 		}
 
-		warn(c.Stderr(), tscompat.Verify(s, configTree(server)))
+		r, body, err := importPlan(c, in, configTree(server))
+		if err != nil {
+			return command.Prompt{}, err
+		}
+
+		warn(c.Stderr(), r)
 
 		if in.DryRun {
 			return command.Prompt{}, nil
@@ -179,7 +179,8 @@ the policy was set, and the nodes with their IDs.`,
 		}, nil
 	},
 	Run: func(c command.Ctx, in importIn) (clientv0.ImportResult, error) {
-		_, body, err := importPlan(c, in)
+		// What blocks is of the tailnet alone, whatever the server is set to.
+		_, body, err := importPlan(c, in, nil)
 		if err != nil {
 			return clientv0.ImportResult{}, err
 		}
@@ -226,30 +227,25 @@ var errNoAPIKey = errors.New(
 	"set TAILSCALE_API_KEY to an API key of the tailnet, or to file:<path> of a file that holds one.",
 )
 
-// importPlan is the tailnet and its import, or the error of a tailnet that
-// verify blocks.
+// importPlan is the import of the tailnet and its report against server, or
+// the error of a tailnet that verify blocks.
 func importPlan(
 	c command.Ctx,
 	in importIn,
-) (*tscompat.Snapshot, clientv0.ImportBody, error) {
+	server map[string]any,
+) (tscompat.Report, clientv0.ImportBody, error) {
 	s, err := readTailnet(c, in.Tailnet, in.APIURL)
 	if err != nil {
-		return nil, clientv0.ImportBody{}, err
+		return tscompat.Report{}, clientv0.ImportBody{}, err
 	}
 
-	// What blocks is of the tailnet alone, whatever the server is set to.
-	if r := tscompat.Verify(s, nil); r.Blocked() {
-		return nil, clientv0.ImportBody{}, blockedBy(r)
+	r := tscompat.Verify(s, server)
+	if r.Blocked() {
+		return tscompat.Report{}, clientv0.ImportBody{}, blockedBy(r)
 	}
 
-	return s, tscompat.Plan(s), nil
+	return r, tscompat.Plan(s), nil
 }
-
-// maxImportBody is the most the server takes in one request.
-//
-// shortcut: a whole tailnet in one request of 1 MiB, some thousands of
-// nodes, under cli.timeout; page the import when a tailnet outgrows it.
-const maxImportBody = 1 << 20
 
 // sendImport is the server's answer to body.
 func sendImport(
@@ -257,20 +253,6 @@ func sendImport(
 	body clientv0.ImportBody,
 	dryRun bool,
 ) (clientv0.ImportResult, error) {
-	b, err := json.Marshal(body)
-	if err != nil {
-		return clientv0.ImportResult{}, err
-	}
-
-	if len(b) > maxImportBody {
-		//nolint:err113 // a sentence of the CLI
-		return clientv0.ImportResult{}, errors.New(
-			"the tailnet is " + strconv.Itoa(
-				len(b)>>10,
-			) + " KiB as an import, more than the 1024 KiB the server takes in one request.",
-		)
-	}
-
 	res, err := clientv0.Got(c.API.ImportTailnetWithResponse(
 		c,
 		&clientv0.ImportTailnetParams{DryRun: new(dryRun)},
@@ -497,6 +479,12 @@ func configFragment(tree map[string]any) string {
 // body.nodes[2].ipv4.
 var importLocation = regexp.MustCompile(`^body\.(nodes|users)\[(\d+)\]\.?(.*)$`)
 
+//nolint:staticcheck // a sentence of the CLI
+var errPolicyInFile = errors.New(
+	"the server reads its policy from a file, so an import cannot set it. " +
+		"Set policy.mode: database in its configuration and restart it.",
+)
+
 // refusedImport is err with each refusal of the server said of the device or
 // the user of body it names; any other error as it is.
 func refusedImport(err error, body clientv0.ImportBody) error {
@@ -532,7 +520,14 @@ func refusedImport(err error, body clientv0.ImportBody) error {
 				importField(f.Location, body)+" "+table.Visible(f.Message, ""),
 			)
 		}
+	case clientv0.ProblemCodePolicyReadOnly:
+		return errPolicyInFile
 	default:
+		return err
+	}
+
+	// Details this build does not know: the error says more than no line.
+	if len(lines) == 0 {
 		return err
 	}
 
