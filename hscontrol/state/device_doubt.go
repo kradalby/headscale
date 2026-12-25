@@ -367,6 +367,16 @@ func (s *State) askFirst(dev device) error {
 	return nil
 }
 
+// takeKey is update, which leaves the node with the auth key of its row. Every
+// change of a key is stored first, so memory never knows better, and a deletion
+// can have taken from it the key that the login replaced.
+func takeKey(row *types.Node, update UpdateNodeFunc) UpdateNodeFunc {
+	return func(n *types.Node) {
+		update(n)
+		n.AuthKeyID, n.AuthKey = row.AuthKeyID, row.AuthKey
+	}
+}
+
 // settleDevice ends the doubt of dev, if there is one: it gives memory what the
 // database holds of the device, in one step. Of its nodes it changes only what
 // the lost write did: a login is published as if it had been answered, on top of
@@ -411,10 +421,13 @@ func (s *State) settleDevice(dev device) error {
 		case login.stored(row):
 			// The row and not the candidate: a user or key that it refers to can
 			// be gone since.
-			updates[row.ID] = s.registered(login.prior, row)
+			updates[row.ID] = takeKey(row, s.registered(login.prior, row))
 		default:
 			// A decision needs the registration lock.
-			updates[row.ID] = func(n *types.Node) { n.Approved = row.Approved }
+			updates[row.ID] = takeKey(
+				row,
+				func(n *types.Node) { n.Approved = row.Approved },
+			)
 		}
 	}
 
