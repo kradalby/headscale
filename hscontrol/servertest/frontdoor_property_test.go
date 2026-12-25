@@ -26,6 +26,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/dns/dnstest"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state"
@@ -6223,10 +6224,13 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.step(fmt.Sprintf("prefixes.v6 turned: set %t", !fd.onlyIPv4))
 	}
 
+	var double func(string)
+
 	fd.stopsUnsure()
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) {
+			double = fd.doubledKey(cfg)
 			cfg.Node.DeviceApproval = fd.approval
 
 			cfg.Prefixes.V6 = nil
@@ -6241,6 +6245,10 @@ func (fd *frontDoor) restart(at string, turn bool) {
 
 	for _, nd := range fd.nodes {
 		nd.life.Restarted()
+	}
+
+	if double != nil {
+		double(at)
 	}
 
 	fd.requireLoaded(at, stale)
@@ -6324,7 +6332,9 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.heard(id)
 	}
 
-	judge := fd.run.slice.Judges("restart") && fd.w.Topology.GoString() == model
+	// The peers of a node with another node key are told that.
+	judge := fd.run.slice.Judges("restart") && double == nil &&
+		fd.w.Topology.GoString() == model
 	if !judge {
 		fd.run.tally.steps[stepNames[stepServerRestart]+" (model moved)"]++
 	}
@@ -6360,6 +6370,93 @@ func (fd *frontDoor) restart(at string, turn bool) {
 
 		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
 		fd.apply(policymodel.SetOnline{ID: id, Online: false})
+	}
+}
+
+// doubledKey has two nodes come to have one node key in the database of cfg, as older
+// versions let them; nil for not. The next start is to part them: the machine that had
+// the key first keeps it, and of its nodes the one that logged in last. The other stays
+// as it is but for a node key that no client has. What it returns tells the model so,
+// once the server has started.
+func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
+	loser, some := fd.pick("whose node key is doubled", func(
+		_ policymodel.Node, nd *fdNode,
+	) bool {
+		return !nd.tc.Polling() && len(nd.extras) == 0
+	})
+	if !some || uniform(fd.t, 3, "a node key is doubled") > 0 {
+		return nil
+	}
+
+	db, err := hsdb.NewHeadscaleDatabaseShared(context.Background(), cfg)
+	if err != nil {
+		fd.t.Fatalf("a second handle on the database: %v", err)
+	}
+	defer db.Close()
+
+	login := func(id types.NodeID) time.Time {
+		var row types.Node
+
+		err := db.DB.Select("updated_at").First(&row, id).Error
+		if err != nil {
+			fd.t.Fatalf("the row of n%d: %v", id, err)
+		}
+
+		return row.UpdatedAt
+	}
+
+	holder, some := fd.pick("whose node key it is", func(
+		n policymodel.Node, nd *fdNode,
+	) bool {
+		if n.Machine() != loser.Machine() || n.ID == loser.ID {
+			return n.ID < loser.ID && !nd.unknownKey
+		}
+
+		return !nd.unknownKey && cmp.Or(
+			login(n.ID).Compare(login(loser.ID)),
+			cmp.Compare(n.ID, loser.ID),
+		) > 0
+	})
+	if !some {
+		return nil
+	}
+
+	held, was := fd.keys[holder.ID].node, fd.keys[loser.ID].node
+
+	err = db.DB.Exec(
+		"UPDATE nodes SET node_key = ? WHERE id = ?",
+		held.String(),
+		loser.ID,
+	).Error
+	if err != nil {
+		fd.t.Fatalf("n%d with the node key of n%d: %v", loser.ID, holder.ID, err)
+	}
+
+	fd.run.tally.step(fmt.Sprintf(
+		"a start with a node key doubled: one device %t",
+		loser.Machine() == holder.Machine(),
+	))
+
+	return func(at string) {
+		nv, ok := fd.srv.State().GetNodeByID(loser.ID)
+		if !ok || nv.NodeKey() == held || nv.NodeKey() == was || nv.NodeKey().IsZero() {
+			fd.t.Fatalf(
+				"%s: n%d and n%d had one node key %s: after the start n%d has %s",
+				at,
+				holder.ID,
+				loser.ID,
+				held,
+				loser.ID,
+				nv.NodeKey(),
+			)
+		}
+
+		nd := fd.nodes[loser.ID]
+		old := nd.tc
+		nd.tc, nd.loggedOut = fd.sibling(old, persist.Persist{}), true
+		old.cleanupOnce()
+
+		fd.keys[loser.ID] = fdKeys{node: nv.NodeKey(), disco: fd.keys[loser.ID].disco}
 	}
 }
 
