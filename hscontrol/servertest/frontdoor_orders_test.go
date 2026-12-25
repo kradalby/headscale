@@ -204,7 +204,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	})
 
 	for _, o := range failed {
-		if inDoubt(o.failed()) && f != nil && f.noAnswer.Load() ||
+		if inDoubt(o.failed()) && f != nil && f.unsaid.Load() ||
 			lostAnswer(o.failed()) && o.cutBy(ops) {
 			continue
 		}
@@ -214,7 +214,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 				(mine(o) || s.api || s.request && o.client != nil)
 		})
 		if i < 0 {
-			if f != nil && f.noAnswer.Load() && unnamedDoubt(o) &&
+			if f != nil && f.unsaid.Load() && unnamedDoubt(o) &&
 				slices.ContainsFunc(f.struck, func(s fdStrike) bool {
 					return s.turn < o.ended
 				}) {
@@ -6083,7 +6083,7 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fdFaults{struck: tt.struck}
-			f.noAnswer.Store(tt.noAnswer)
+			f.unsaid.Store(tt.noAnswer)
 
 			var want *op
 			if tt.want >= 0 {

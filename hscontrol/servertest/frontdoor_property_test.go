@@ -959,6 +959,10 @@ type fdFaults struct {
 	writes, answers atomic.Int64
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
+
+	// unsaid is set once a COMMIT failed, refused or unanswered: the server cannot
+	// tell the two apart, and holds the device in doubt after either.
+	unsaid atomic.Bool
 	// failed is when the write failed, 0 for none. onlyLogged: it is one the server
 	// only logs, and the next write of the node stores it (DECISIONS.md, "What is
 	// durable is served").
@@ -1027,6 +1031,7 @@ func (fd *frontDoor) fault(point string) error {
 		f.onlyLogged.Store(bestEffort())
 		f.failed.Store(time.Now().UnixNano())
 		f.strikes()
+		f.unsaid.Store(kind == "commit")
 		f.met.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
@@ -1048,6 +1053,7 @@ func (fd *frontDoor) fault(point string) error {
 	f.joined.Store(inCall("(*State).createAndSaveNewNode"))
 	f.strikes()
 	f.noAnswer.Store(true)
+	f.unsaid.Store(true)
 	f.met.Store(true)
 
 	if f.late != nil {
