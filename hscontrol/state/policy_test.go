@@ -1183,22 +1183,23 @@ func TestPolicyWriteHoldIsIndependentOfTests(t *testing.T) {
 		written <- err
 	}()
 
-	// A writer waiting for the lock keeps new readers out.
-	writerQueued := assert.Eventually(t, func() bool {
-		if s.policyMu.TryRLock() {
-			s.policyMu.RUnlock()
+	// A writer waiting for the lock keeps new readers out. It asks for the lock
+	// once the tests of its policy ran, which takes as long as the machine needs.
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
 
-			return false
+	for s.policyMu.TryRLock() {
+		s.policyMu.RUnlock()
+
+		select {
+		case err := <-written:
+			close(queued)
+			require.FailNow(t, "the write did not wait for the login", "%v", err)
+		case <-poll.C:
 		}
-
-		return true
-	}, 10*time.Second, time.Millisecond)
+	}
 
 	close(queued)
-
-	if !writerQueued {
-		return
-	}
 
 	asked := time.Now()
 
