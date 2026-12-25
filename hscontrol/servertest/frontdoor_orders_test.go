@@ -361,6 +361,29 @@ type fdLag struct {
 	// gone are the nodes a read missed since the collector takes them in the
 	// race: they do not come back.
 	gone map[types.NodeID]bool
+	// named is a node that the write at hand left another name, though it is not of
+	// that node ([fdLag.unshown]).
+	named types.NodeID
+}
+
+// unshown reports whether node id is of a login whose COMMIT got no answer, so that
+// memory may have lacked it when o came: a name it has in its row is free then.
+func (l *fdLag) unshown(o *op, id types.NodeID) bool {
+	if l == nil || !l.on {
+		return false
+	}
+
+	could := l.unanswered(o)
+
+	for i, w := range l.stored {
+		_, before := w.was.w.Topology.Node(id)
+		if could&(1<<i) != 0 && w.by.lost && !before && slices.Contains(w.nodes, id) {
+			// A read before that showed it has the name taken.
+			return l.may(1 << i)
+		}
+	}
+
+	return false
 }
 
 // stores does o, a write, to m, and notes it.
@@ -382,6 +405,11 @@ func (l *fdLag) stores(m *frontDoor, o *op, do func()) {
 
 	do()
 	w.changed(m)
+	w.nodes = slices.DeleteFunc(
+		w.nodes,
+		func(id types.NodeID) bool { return id == l.named },
+	)
+	l.named = 0
 	l.stored = append(l.stored, w)
 }
 
@@ -1805,7 +1833,9 @@ func (fd *frontDoor) deletionOp(id types.NodeID) *op {
 func (fd *frontDoor) renameOp(id types.NodeID, name string) *op {
 	present := func(m *frontDoor) bool { return m.nodes[id] != nil }
 
-	return fd.admin(
+	var o *op
+
+	o = fd.admin(
 		"a rename",
 		fd.through(
 			http.MethodPost,
@@ -1815,11 +1845,23 @@ func (fd *frontDoor) renameOp(id types.NodeID, name string) *op {
 		func(m *frontDoor) bool {
 			holder := m.nameHolder(name)
 
-			return present(m) && (holder == 0 || holder == id)
+			return present(m) &&
+				(holder == 0 || holder == id || m.lag.unshown(o, holder))
 		},
-		func(m *frontDoor, _ statemodel.Window) { m.nodes[id].name = name },
+		func(m *frontDoor, _ statemodel.Window) {
+			holder := m.nameHolder(name)
+			m.nodes[id].name = name
+
+			// It gets its name once it is shown, among those there then.
+			if holder != 0 && holder != id {
+				m.nodes[holder].name = m.uniqueName(holder, m.nodes[holder].host)
+				m.lag.named = holder
+			}
+		},
 		refusal{present, http.StatusBadRequest},
 	).stores(fd, id)
+
+	return o
 }
 
 // forget takes node id from the model.
@@ -5167,6 +5209,73 @@ func TestReadsLagBehindAStoredLogin(t *testing.T) {
 			"after the end of a key that let a node in, %d nodes are listed, want 0",
 			seen,
 		)
+	}
+}
+
+// TestRenameTakesNameOfUnshownLogin: a rename asks memory whether the name is free,
+// which can lack a login that is stored and got no answer.
+func TestRenameTakesNameOfUnshownLogin(t *testing.T) {
+	const id, made types.NodeID = 7, 8
+
+	was := &frontDoor{
+		run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{id: {name: "web", host: "web"}},
+	}
+	was.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+	joined := func(m *frontDoor) {
+		m.w.Topology.Nodes = append(
+			slices.Clone(m.w.Topology.Nodes),
+			policymodel.Node{ID: made},
+		)
+		m.nodes[made] = &fdNode{name: "db", host: "db"}
+	}
+
+	for name, tt := range map[string]struct {
+		login  op
+		strict bool
+		// shown is that a read before the rename showed the login.
+		shown bool
+		takes bool
+	}{
+		"no answer":          {login: op{sent: 1, answered: 9, lost: true}, takes: true},
+		"no answer, shown":   {login: op{sent: 1, answered: 9, lost: true}, shown: true},
+		"no answer, strict":  {login: op{sent: 1, answered: 9, lost: true}, strict: true},
+		"answered later":     {login: op{sent: 1, answered: 9}},
+		"answered before it": {login: op{sent: 1, answered: 2, lost: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, lag := was.fork(), &fdLag{on: !tt.strict}
+			m.lag = lag
+			lag.stores(m, &tt.login, func() { joined(m) })
+
+			if tt.shown {
+				lag.missed, lag.seen = []uint{0}, 1
+			}
+
+			o := was.renameOp(id, "db")
+			o.sent, o.answered = 3, 4
+
+			var judge func(*frontDoor) string
+
+			lag.stores(m, o, func() { judge = o.apply(m) })
+
+			if !tt.takes {
+				assert.Contains(t, judge(m), "answers 200, not 400")
+
+				return
+			}
+
+			assert.Empty(t, judge(m))
+			assert.Equal(t, "db", m.nodes[id].name)
+			assert.Equal(t, "db-1", m.nodes[made].name)
+
+			// A read may still miss the login, and shows the rename then.
+			at := m.missing(lag.stored, 1)
+			require.NotNil(t, at)
+			assert.Equal(t, "db", at.nodes[id].name)
+			assert.Len(t, at.w.Topology.Nodes, 1)
+		})
 	}
 }
 
