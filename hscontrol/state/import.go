@@ -103,8 +103,8 @@ type ImportNode struct {
 	User           string
 	Tags           []string
 	ApprovedRoutes []netip.Prefix
-	// AnnouncedRoutes is what the node announced elsewhere, for the check
-	// of the policy alone: nil judges it as announcing ApprovedRoutes.
+	// AnnouncedRoutes is what the node announced elsewhere, held until it
+	// announces here; nil for the same as ApprovedRoutes.
 	AnnouncedRoutes   []netip.Prefix
 	Expiry            time.Time
 	KeyExpiryDisabled bool
@@ -892,13 +892,6 @@ func (s *State) importedTailnet(
 
 	for _, n := range in.Nodes {
 		standIn := s.importedNode(n, owners[n.User])
-		// A route serves only once announced. The router announces it when it
-		// reconnects; until then the policy is judged as it will be.
-		standIn.Hostinfo.RoutableIPs = n.ApprovedRoutes
-		if n.AnnouncedRoutes != nil {
-			standIn.Hostinfo.RoutableIPs = n.AnnouncedRoutes
-		}
-
 		if standIn.ID == 0 {
 			nextNode++
 			standIn.ID = nextNode
@@ -945,6 +938,13 @@ func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 		IsOnline:          new(false),
 	}
 	node.CreatedAt = n.Created
+
+	// What it announced, as an offline router keeps it: the policy's tests
+	// judge a route by it, now and at each later policy write.
+	node.Hostinfo.RoutableIPs = slices.Clone(n.ApprovedRoutes)
+	if n.AnnouncedRoutes != nil {
+		node.Hostinfo.RoutableIPs = slices.Clone(n.AnnouncedRoutes)
+	}
 
 	if n.StableID != "" {
 		node.StoredStableID = new(n.StableID)

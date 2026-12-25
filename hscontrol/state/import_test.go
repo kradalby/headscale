@@ -619,7 +619,20 @@ func TestImportTailnetPolicy(t *testing.T) {
 				"tests": [{"src": "alice@", "accept": ["10.0.0.1:22"]}]
 			}`)
 
-			_, _, err := s.ImportTailnet(t.Context(), in, true)
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.NoError(t, err)
+
+			server, ok := s.GetNodeByNodeKey(in.Nodes[1].NodeKey)
+			require.True(t, ok)
+			require.Equal(
+				t,
+				in.Nodes[1].ApprovedRoutes,
+				s.GetNodePrimaryRoutes(server.ID()),
+				"as an offline router with no other for the route",
+			)
+
+			// An edit before the router is back is judged alike.
+			_, _, err = s.UpdatePolicy([]byte(*in.Policy + "// edited"))
 			require.NoError(t, err)
 		})
 	})

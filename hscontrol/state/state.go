@@ -6265,7 +6265,8 @@ func (s *State) updatePolicyManagerUsers() (change.Change, error) {
 	// read missed.
 	stale := s.policyUsersStale.Swap(false)
 
-	// An import waits for policyUsersMu while it holds registrations back.
+	// An import waits for policyUsersMu while it holds registrations back:
+	// for as many of these reads as came before it.
 	ctx, cancel := context.WithTimeout(context.Background(), policyUsersTimeout)
 	defer cancel()
 
