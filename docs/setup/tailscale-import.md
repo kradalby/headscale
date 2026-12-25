@@ -23,7 +23,7 @@ tailnet uses:
 
 - **Fix in Tailscale before the import**: what blocks. The import refuses to
   run until the tailnet stops using it.
-- **Set in Headscale after the import**: what Headscale has and the import
+- **Set in Headscale by hand**: what Headscale has and the import
   cannot set. DNS and the tailnet settings come as a part of the configuration
   file, ready to paste, and each auth key, API key and OAuth client that still
   works comes as the command that makes it again. The secrets are new: hand
@@ -103,8 +103,8 @@ devices, devices and users shared in from other tailnets, roles, DNS settings,
 keys, webhooks and log streams. Set DNS and the other by-hand settings in the
 configuration file before clients connect; the checklist of `verify` holds
 them. `node.expiry` matters most, and before the import: a device that has key
-expiry on and no date gets one from it then, and each device that logs in to
-Headscale takes its new date from it. The default is never.
+expiry on and no date gets one from it then, and each device a user logs in to
+Headscale with a new node key takes its new date from it. The default is never.
 
 `--api-url` reads a Headscale in place of Tailscale. That API says less than
 the old server knows, so do these by hand:
@@ -167,8 +167,9 @@ Bind each imported user to its identity before it logs in, in one of two ways:
 
 Check that your provider sends the email as verified. A login sets the user's
 name and email from the provider. Unless `oidc.require_verified_email` is off, it
-clears an email that is not verified, and a policy that names the user by email
-may then no longer find them.
+clears an email that is not verified. A policy that names the user by what the
+login changed, the email or a name such as `alice@github`, then no longer finds
+them: write the new one in the policy when they log in.
 
 When a second user was made anyway: delete the node the login made
 (`headscale nodes delete`), then the second user (`headscale users delete`;
