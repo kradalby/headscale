@@ -109,14 +109,14 @@ takes its date from it when neither the client nor the identity provider gives
 one. The default is never.
 
 `--api-url` reads a Headscale in place of Tailscale. That API says less than
-the old server knows, so do these by hand:
+the old server knows, so do these by hand. `headscale generate config --running`
+on the old server shows the settings in force, those from its environment too:
 
 - **`node.expiry`** comes in whole days, and one under a day reads as never.
-  Copy it from the configuration file of the old server before the import. The
-  date of each device comes over.
-- **DNS** is not in it. Before clients connect, set the `dns` settings of the
-  old server on the new one, those from its environment too, and copy the file
-  `dns.extra_records_path` names.
+  Give the new server the value of the old one before the import. The date of
+  each device comes over.
+- **DNS** is not in it. Before clients connect, give the new server the `dns`
+  settings of the old one, and copy the file `dns.extra_records_path` names.
 - **Users** with an email come under it alone, without their user name or
   provider identifier. Before the import, write the email in the policy where
   it has the user name (`alice@`), and bind the users again after it.
