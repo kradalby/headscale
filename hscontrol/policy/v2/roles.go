@@ -183,47 +183,34 @@ func (rs RoleSet) String() string {
 	return "{" + strings.Join(parts, " ") + "}"
 }
 
+// refusedRoles gives n, whose client asks for refused tags, the roles its user
+// gives it; other nodes have none.
+func (us *UserSets) refusedRoles(n *types.Node) (RoleSet, bool) {
+	if !n.AskRefused || n.IsTagged() {
+		return RoleSet{}, false
+	}
+
+	return us.roleSetOfView(n.View().WithoutRefusal()), true
+}
+
 // roleSetOf returns the roles n holds under us. Tagged nodes are owned by
 // their tags, so only untagged ones are members, have users or own: and
 // only by the user they carry, not the UserID they record, as the
 // compile matches users through the loaded user.
 func (us *UserSets) roleSetOf(n *types.Node) RoleSet {
-	var uid uint
-	if n.User != nil {
-		uid = n.User.ID
-	}
-
-	return us.roleSetFor(n.IsTagged(), views.SliceOf(n.Tags), uid, n.User != nil)
+	return us.roleSetOfView(n.View())
 }
 
 // roleSetOfView is roleSetOf for a node's view.
 func (us *UserSets) roleSetOfView(n types.NodeView) RoleSet {
-	u := n.User()
-
-	var uid uint
-	if u.Valid() {
-		uid = u.ID()
-	}
-
-	return us.roleSetFor(n.IsTagged(), n.Tags(), uid, u.Valid())
-}
-
-// roleSetFor is the roles of a node tagged with tags, or untagged with the
-// loaded user uid when it has one.
-func (us *UserSets) roleSetFor(
-	tagged bool,
-	tags views.Slice[string],
-	uid uint,
-	hasUser bool,
-) RoleSet {
 	t := us.table
 
 	var buf [8]Role
 
 	roles := buf[:0]
 
-	if tagged {
-		for _, tag := range tags.All() {
+	if n.IsTagged() {
+		for _, tag := range n.Tags().All() {
 			if id, ok := t.tags[tag]; ok {
 				roles = append(roles, SelectorRole(id))
 			}
@@ -232,12 +219,14 @@ func (us *UserSets) roleSetFor(
 		if t.hasTagged {
 			roles = append(roles, SelectorRole(t.tagged))
 		}
-	} else {
+	} else if n.IsMember() {
 		if t.hasMember {
 			roles = append(roles, SelectorRole(t.member))
 		}
 
-		if hasUser {
+		if u := n.PolicyUser(); u.Valid() {
+			uid := u.ID()
+
 			sels, _ := us.byUser.Get(uid)
 			for _, id := range sels {
 				roles = append(roles, SelectorRole(id))
@@ -255,7 +244,8 @@ func (us *UserSets) roleSetFor(
 // sameRoleFacts reports whether a and b hold the same roles under any
 // user sets: they read only tags and the loaded user's ID.
 func sameRoleFacts(a, b *types.Node) bool {
-	if !slices.Equal(a.Tags, b.Tags) || (a.User == nil) != (b.User == nil) {
+	if !slices.Equal(a.Tags, b.Tags) || (a.User == nil) != (b.User == nil) ||
+		a.AskRefused != b.AskRefused {
 		return false
 	}
 
@@ -270,7 +260,11 @@ type NodeMap = graph.Map[types.NodeID, *types.Node]
 // moved; a write to anything else, an endpoint or Hostinfo, recomputes
 // none.
 type Roles struct {
-	sets  *graph.Map[types.NodeID, RoleSet]
+	sets *graph.Map[types.NodeID, RoleSet]
+	// refused holds, of the nodes whose client asks for refused tags alone, the
+	// roles they would hold else: they see peers by them.
+	refused *graph.Map[types.NodeID, RoleSet]
+
 	users *UserSets
 	from  *NodeMap
 
@@ -279,7 +273,7 @@ type Roles struct {
 }
 
 // Same reports whether a and b give every node the same role set.
-func (r Roles) Same(o Roles) bool { return r.sets == o.sets }
+func (r Roles) Same(o Roles) bool { return r.sets == o.sets && r.refused == o.refused }
 
 // Of returns the role set of node id.
 func (r Roles) Of(id types.NodeID) (RoleSet, bool) { return r.sets.Get(id) }
@@ -345,40 +339,61 @@ func (r Roles) Update(
 	}
 
 	if len(touched) == 0 {
-		return Roles{sets: r.sets, users: us, from: nodes}
+		return Roles{sets: r.sets, refused: r.refused, users: us, from: nodes}
 	}
 
 	slices.Sort(touched)
 	touched = slices.Compact(touched)
 
 	e := r.sets.Edit()
+	refused := r.refused.Edit()
 	computed := 0
 
 	for _, id := range touched {
 		n, ok := nodes.Get(id)
 		if !ok {
 			e.Delete(id)
+			refused.Delete(id)
 
 			continue
 		}
 
 		e.Set(id, us.roleSetOf(n))
 
+		if rs, ok := us.refusedRoles(n); ok {
+			refused.Set(id, rs)
+		} else {
+			refused.Delete(id)
+		}
+
 		computed++
 	}
 
-	return Roles{sets: e.Done(), users: us, from: nodes, computed: computed}
+	return Roles{
+		sets:     e.Done(),
+		refused:  refused.Done(),
+		users:    us,
+		from:     nodes,
+		computed: computed,
+	}
 }
 
 // buildRoles computes every node's role set.
 func buildRoles(us *UserSets, nodes *NodeMap) Roles {
 	sets := make(map[types.NodeID]RoleSet, nodes.Len())
+	refused := map[types.NodeID]RoleSet{}
+
 	for id, n := range nodes.All() {
 		sets[id] = us.roleSetOf(n)
+
+		if rs, ok := us.refusedRoles(n); ok {
+			refused[id] = rs
+		}
 	}
 
 	return Roles{
 		sets:     graph.NewMap(graph.Same[RoleSet], sets),
+		refused:  graph.NewMap(graph.Same[RoleSet], refused),
 		users:    us,
 		from:     nodes,
 		computed: len(sets),

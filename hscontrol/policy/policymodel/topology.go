@@ -73,6 +73,10 @@ type Node struct {
 	// is registered but not part of the tailnet (docs/ref/registration.md,
 	// "Device approval").
 	Pending bool
+	// Refused is a user's device whose client asks for tags its user may
+	// not give: to the policy it is nobody's, and holds no tag either. Only
+	// what it lists itself, and the auto-approvers, still read its user.
+	Refused bool
 	// Device is the node whose device n is another profile of, one login
 	// of another user on the same machine; zero for a device of its own.
 	// The profiles of a device share its approval.
@@ -359,6 +363,7 @@ func (n Node) build(users types.Users) *types.Node {
 
 	tn := &types.Node{
 		Approved:   !n.Pending,
+		AskRefused: n.Refused && !n.Tagged(),
 		ID:         n.ID,
 		MachineKey: key.MachinePublicFromRaw32(mem.B(rawKey(1, n.Machine()))),
 		NodeKey:    key.NodePublicFromRaw32(mem.B(rawKey(2, n.ID))),
@@ -518,6 +523,10 @@ func (n Node) String() string {
 
 	if n.Offline {
 		b.WriteString(" offline")
+	}
+
+	if n.Refused {
+		b.WriteString(" refused")
 	}
 
 	if n.Pending {

@@ -68,8 +68,8 @@ func TestTaggedReauthKeepsExpiryOff(t *testing.T) {
 	require.NoError(t, err)
 	require.True(
 		t,
-		s.NodeCanHaveTag(seeded, "tag:foo"),
-		"precondition: tagged node must be permitted to re-advertise tag:foo",
+		s.policyManager().UserCanHaveTag(user.View(), "tag:foo"),
+		"precondition: the user who logs in may give tag:foo",
 	)
 
 	// Registration that re-advertises tag:foo and asks for an expiry.
@@ -1390,8 +1390,8 @@ func TestIssue3371_TaggedNodeInteractiveReloginAfterLogout(t *testing.T) {
 	require.NoError(t, err)
 	require.True(
 		t,
-		s.NodeCanHaveTag(seeded, "tag:foo"),
-		"precondition: tagged node is permitted to re-advertise tag:foo",
+		s.policyManager().UserCanHaveTag(user.View(), "tag:foo"),
+		"precondition: the user who logs in may give tag:foo",
 	)
 
 	// Interactive/OIDC relogin: the client re-advertises the same tag (rotating

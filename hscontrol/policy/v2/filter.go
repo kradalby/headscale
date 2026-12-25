@@ -518,7 +518,7 @@ func (prep *sshPrep) forNode(node types.NodeView) *tailcfg.SSHPolicy {
 		// Handle autogroup:self destinations.
 		// Tagged nodes can't match autogroup:self.
 		if cr.self && nodeHasUserIdentity(node) {
-			rules = append(rules, cr.userRules[node.User().ID()]...)
+			rules = append(rules, cr.userRules[node.PolicyUser().ID()]...)
 		}
 
 		// Handle other destinations.
@@ -544,8 +544,8 @@ func (prep *sshPrep) forNode(node types.NodeView) *tailcfg.SSHPolicy {
 						rules = append(rules, cr.rules(principals, 0, false)...)
 					}
 				}
-			} else if node.User().Valid() {
-				rules = append(rules, cr.userRules[node.User().ID()]...)
+			} else if node.PolicyUser().Valid() {
+				rules = append(rules, cr.userRules[node.PolicyUser().ID()]...)
 			}
 		}
 	}
@@ -683,11 +683,11 @@ func groupSourcesByUser(
 			continue
 		}
 
-		if !n.User().Valid() {
+		if !n.PolicyUser().Valid() {
 			continue
 		}
 
-		uid := n.User().ID()
+		uid := n.PolicyUser().ID()
 
 		if _, ok := userIPSets[uid]; !ok {
 			userIPSets[uid] = &netipx.IPSetBuilder{}

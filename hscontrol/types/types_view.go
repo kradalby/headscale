@@ -265,6 +265,11 @@ func (v NodeView) Expiry() views.ValuePointer[time.Time] { return views.ValuePoi
 // apart the same way.
 func (v NodeView) KeyExpiryDisabled() bool { return v.ж.KeyExpiryDisabled }
 
+// AskRefused says that the client of a user's device last asked for tags the
+// device may not have. As on Tailscale SaaS it is then nobody's to the policy,
+// until its client asks for others or logs in; see [Node.PolicyUser].
+func (v NodeView) AskRefused() bool { return v.ж.AskRefused }
+
 // LastSeen is when the node was last in contact with
 // headscale. It is best effort and not persisted.
 func (v NodeView) LastSeen() views.ValuePointer[time.Time] {
@@ -388,6 +393,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	Approved           bool
 	Expiry             *time.Time
 	KeyExpiryDisabled  bool
+	AskRefused         bool
 	LastSeen           *time.Time
 	ApprovedRoutes     Prefixes
 	AutoApprovedRoutes Prefixes

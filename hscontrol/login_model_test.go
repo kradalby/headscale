@@ -405,6 +405,31 @@ func (s *loginServer) Logout(machine, nodeKey int) error {
 	return err
 }
 
+func (s *loginServer) AskTags(nodeKey int, tags []string) error {
+	nk := s.nodeKey(nodeKey)
+
+	nv, ok := s.app.state.GetNodeByNodeKey(nk)
+	if !ok {
+		return nil
+	}
+
+	err := s.app.state.UpdateNodeFromMapRequest(
+		s.t.Context(),
+		nv.ID(),
+		tailcfg.MapRequest{
+			NodeKey:  nk,
+			Hostinfo: &tailcfg.Hostinfo{Hostname: nv.Hostname(), RequestTags: tags},
+		},
+	)
+
+	// A login at the same time replaced the node key.
+	if errors.Is(err, state.ErrNodeKeyChanged) {
+		return nil
+	}
+
+	return gone(err)
+}
+
 func (s *loginServer) Retag(node int, tags []string) error {
 	_, err := s.app.state.SetNodeTags(s.nodes[node], tags)
 
@@ -600,6 +625,7 @@ func (s *loginServer) seen(n *types.Node) (loginmodel.Seen, error) {
 		Tags:      n.Tags,
 		Ephemeral: n.Ephemeral,
 		NoExpiry:  n.KeyExpiryDisabled,
+		Refused:   n.AskRefused,
 	}
 
 	if !n.IsTagged() {
@@ -653,6 +679,7 @@ func (s *loginServer) seen(n *types.Node) (loginmodel.Seen, error) {
 		n.AuthKeyID,
 		out.Expires,
 		n.KeyExpiryDisabled,
+		n.AskRefused,
 		n.Approved,
 		out.Contact,
 		n.ApprovedRoutes,
@@ -767,6 +794,7 @@ func TestEveryStoredFieldIsJudged(t *testing.T) {
 			"RegisterMethod",
 			"CreatedByUserID",
 			"Tags",
+			"AskRefused",
 			"AuthKeyID",
 			"Ephemeral",
 			"Approved",
@@ -1113,4 +1141,86 @@ func TestBrowserTakeoverArmsDeletion(t *testing.T) {
 		run.Do(loginmodel.Login{Machine: 1, User: loginmodel.Alice, NodeKey: 2}),
 	)
 	require.True(t, s.app.ephemeralGC.IsScheduled(id))
+}
+
+// TestWhatEndsARefusedAsk: a user's device whose client asked for tags it may not
+// have stays refused through what is no login, and is not after one.
+func TestWhatEndsARefusedAsk(t *testing.T) {
+	alice := loginmodel.Alice
+	theirs, own := []string{loginmodel.TagBob}, []string{loginmodel.TagAlice}
+
+	tests := []struct {
+		name    string
+		then    []loginmodel.Op
+		refused bool
+	}{
+		{
+			name:    "nothing",
+			refused: true,
+		},
+		{
+			name:    "restart",
+			then:    []loginmodel.Op{loginmodel.Reload{}},
+			refused: true,
+		},
+		{
+			name: "auth key under the same node key",
+			then: []loginmodel.Op{
+				loginmodel.SetNoExpiry{Node: 1, Off: true},
+				loginmodel.Login{Machine: 1, Key: 1, NodeKey: 1},
+				loginmodel.Reload{},
+			},
+			refused: true,
+		},
+		{
+			name: "policy that lets the user give them",
+			then: []loginmodel.Op{
+				loginmodel.SetOwners{Tag: theirs[0], Owners: []string{string(alice)}},
+			},
+			refused: true,
+		},
+		{
+			name: "other tags",
+			then: []loginmodel.Op{loginmodel.AskTags{NodeKey: 1, Tags: own}},
+		},
+		{
+			name: "no tags",
+			then: []loginmodel.Op{loginmodel.AskTags{NodeKey: 1}},
+		},
+		{
+			name: "admin",
+			then: []loginmodel.Op{loginmodel.Retag{Node: 1, Tags: theirs}},
+		},
+		{
+			name: "login in a browser",
+			then: []loginmodel.Op{loginmodel.Login{Machine: 1, User: alice, NodeKey: 2}},
+		},
+		{
+			name: "auth key under a new node key",
+			then: []loginmodel.Op{loginmodel.Login{Machine: 1, Key: 1, NodeKey: 2}},
+		},
+	}
+
+	s := newLoginServer(t)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := s.start(t, loginmodel.NewWorld())
+
+			for _, op := range append(
+				[]loginmodel.Op{
+					loginmodel.Mint{
+						Key: loginmodel.Key{ID: 1, Maker: alice, Reusable: true},
+					},
+					loginmodel.Login{Machine: 1, User: alice, NodeKey: 1},
+					loginmodel.AskTags{NodeKey: 1, Tags: theirs},
+				},
+				tt.then...,
+			) {
+				require.NoError(t, run.Do(op))
+			}
+
+			require.Equal(t, tt.refused, run.World.Nodes[1].Refused)
+		})
+	}
 }

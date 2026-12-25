@@ -547,6 +547,73 @@ func TestUnknownKeyDeletionIsPublished(t *testing.T) {
 	assert.Nil(t, row.AuthKeyID, "in the database")
 }
 
+// TestUnknownRefusedAsk: the refusal of the tags a client asks for, and a login that
+// ends it, are the same in memory and in the row though their COMMIT got no answer.
+func TestUnknownRefusedAsk(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]commitFault{
+		"stored":     {},
+		"not stored": {drop: true},
+		"away":       {down: true},
+	} {
+		for _, login := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/login=%t", name, login), func(t *testing.T) {
+				t.Parallel()
+
+				s, p, cfg := lostCommitState(t, nil)
+				s = withoutCommitStatus(t, s, cfg)
+				l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+				require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+				machine, authKey := key.NewMachine().Public(), l.key(true)
+				node, err := l.join(machine, authKey)
+				require.NoError(t, err)
+
+				ask := func() error {
+					return s.UpdateNodeFromMapRequest(
+						t.Context(),
+						node.ID(),
+						tailcfg.MapRequest{
+							NodeKey: node.NodeKey(),
+							Hostinfo: &tailcfg.Hostinfo{
+								Hostname:    "device",
+								RequestTags: []string{"tag:none"},
+							},
+						},
+					)
+				}
+
+				if login {
+					require.NoError(t, ask())
+					p.fault(fault)
+
+					_, err = l.join(machine, authKey)
+					require.Error(t, err)
+				} else {
+					p.fault(fault)
+
+					_ = ask()
+				}
+
+				require.True(t, p.happened())
+				p.reach(true)
+				s.learners.Wait()
+
+				held, ok := s.GetNodeByID(node.ID())
+				require.True(t, ok)
+				assert.Equal(t, !login || fault.drop, held.AskRefused())
+				assert.Equal(t, !login || fault.drop, held.IsExpired())
+
+				row, err := s.db.GetNodeByID(node.ID())
+				require.NoError(t, err)
+				assert.Equal(t, held.AskRefused(), row.AskRefused)
+				assert.Equal(t, held.IsExpired(), row.IsExpired())
+			})
+		}
+	}
+}
+
 // TestUnknownEndOfAKey: an auth key whose deletion is stored though its COMMIT got
 // no answer is taken from its nodes without anyone asking, also if it could not be
 // read at once, and one whose deletion is not stored stays.
@@ -1763,6 +1830,7 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 		Hostname: "old", GivenName: "old",
 		Tags:     types.Strings{"tag:old"},
 		LastSeen: at(1), Expiry: at(1),
+		AskRefused: true, // which a login ends
 	}
 	routes := types.Prefixes{netip.MustParsePrefix("10.0.0.0/24")}
 	candidate := &types.Node{

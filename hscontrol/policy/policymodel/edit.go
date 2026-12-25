@@ -536,6 +536,8 @@ func (e Retag) apply(w *World) {
 		n.Tags, n.User = slices.Clone(e.Tags), 0
 	}
 
+	n.Refused = false
+
 	if !n.ownedAs(was) {
 		autoApprove(w, e.ID)
 	}
@@ -815,6 +817,27 @@ func (e SetOnline) String() string {
 	}
 
 	return fmt.Sprintf("n%d offline", e.ID)
+}
+
+// SetRefused marks a user's device as one whose client asks for tags its
+// user may not give, or takes the mark away: the ask is gone.
+type SetRefused struct {
+	ID      types.NodeID
+	Refused bool
+}
+
+func (e SetRefused) apply(w *World) {
+	if n := nodeIn(w, e.ID); n != nil {
+		n.Refused = e.Refused && !n.Tagged()
+	}
+}
+
+func (e SetRefused) undo(w World) (Edit, bool) {
+	return SetRefused{e.ID, w.mustNode(e.ID).Refused}, true
+}
+
+func (e SetRefused) String() string {
+	return fmt.Sprintf("n%d refused=%t", e.ID, e.Refused)
 }
 
 // SetPending approves the device a node runs on, or takes its approval

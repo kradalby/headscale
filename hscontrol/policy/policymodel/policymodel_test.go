@@ -1244,6 +1244,8 @@ func nodeTouch(e Edit) []string {
 		return node(e.ID, "Approved", "AutoApproved")
 	case SetClient:
 		return node(e.ID, "Client")
+	case SetRefused:
+		return node(e.ID, "Refused")
 	case SetExpired:
 		return node(e.ID, "Expired", "Deadline")
 	case SetDeadline:

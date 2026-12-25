@@ -828,6 +828,8 @@ func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
 		return
 	}
 
+	s = withRefusals(t, s)
+
 	sv, err := serve(nil, s.Start, policymodel.Change{})
 	if err != nil {
 		t.Fatalf("the start's policy is refused: %s", stableError(err))
@@ -860,6 +862,70 @@ func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
 
 		w = next
 	}
+}
+
+// The [policymodel.Prefixes] that hold the addresses of the first nodes.
+const overV4, overV6 = 2, 5
+
+// withRefusals is s where, in one case of three, clients ask for tags they
+// may not have: devices marked at the start, or marked and cleared on the way.
+func withRefusals(t *rapid.T, s policymodel.Scenario) policymodel.Scenario {
+	nodes := len(s.Start.Topology.Nodes)
+	if nodes == 0 || rapid.IntRange(0, 2).Draw(t, "refusals") != 2 {
+		return s
+	}
+
+	draw := func(label string) []policymodel.Edit {
+		devices := rapid.SliceOfN(rapid.IntRange(0, nodes-1), 0, 2).Draw(t, label)
+		out := make([]policymodel.Edit, 0, len(devices))
+
+		for _, i := range devices {
+			out = append(out, policymodel.SetRefused{
+				ID:      s.Start.Topology.Nodes[i].ID,
+				Refused: rapid.Bool().Draw(t, "refused"),
+			})
+		}
+
+		return out
+	}
+
+	start := draw("refused-at-start")
+
+	s.Steps = slices.Clone(s.Steps)
+	for i := range s.Steps {
+		s.Steps[i].Edits = append(
+			slices.Clip(s.Steps[i].Edits),
+			draw("refused-in-step")...,
+		)
+	}
+
+	// A router over a refused device and rules for each user's own devices: they
+	// meet in what the device sees of the router, and seldom do by chance.
+	if len(start) > 0 && nodes > 1 && !s.Start.Policy.AllowAll &&
+		rapid.Bool().Draw(t, "refused-routed") {
+		router := s.Start.Topology.Nodes[rapid.IntRange(0, nodes-1).Draw(t, "router")].ID
+		over := []int{rapid.SampledFrom([]int{overV4, overV6}).Draw(t, "over")}
+		start = append(
+			start,
+			policymodel.Announce{ID: router, Routes: over},
+			policymodel.Approve{ID: router, Routes: over},
+		)
+
+		all := policymodel.Sel{Kind: policymodel.SelAll}
+		self := policymodel.Sel{Kind: policymodel.SelSelf}
+
+		s.Start.Policy.ACLs = append(
+			slices.Clip(s.Start.Policy.ACLs),
+			policymodel.Rule{
+				Src: []policymodel.Sel{all},
+				Dst: []policymodel.Dest{{Sel: self}},
+			},
+		)
+	}
+
+	s.Start = s.Start.Apply(start...)
+
+	return s
 }
 
 // judgedCounts are what a property judged: cases, and cases with
@@ -967,6 +1033,8 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 		counts  judgedCounts
 		probes  int
 		classes policymodel.Verdicts
+		// fromNobody counts the capability rules that nobody was in the sources of.
+		fromNobody int
 	)
 
 	rapid.Check(t, func(t *rapid.T) {
@@ -999,6 +1067,24 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 
 				rep := classes.CompareAt(sv.ref, id, got, view, capForm)
 
+				if !capForm {
+					nobody, err := policymodel.SentFromNobody(got)
+					want := sv.ref.FromNobody(id)
+
+					if err != nil || !slices.Equal(want, nobody) {
+						t.Fatalf(
+							"after step %d n%d's filter grants from nobody %v, the reference %v: %v",
+							step,
+							id,
+							nobody,
+							want,
+							err,
+						)
+					}
+
+					fromNobody += len(want)
+				}
+
 				counts.judged++
 				probes += rep.Probes
 
@@ -1021,7 +1107,7 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 		})
 	})
 
-	t.Logf("%d probes; %v", probes, &classes)
+	t.Logf("%d probes; %d rules from nobody; %v", probes, fromNobody, &classes)
 	requireJudged(t, "served filters", counts, floorAddressForm)
 }
 
@@ -1173,6 +1259,19 @@ func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 
 					t.Fatalf(
 						"after step %d n%d is shown %v, the reference shows it %v",
+						step,
+						n.ID,
+						got,
+						want,
+					)
+				}
+			}
+
+			for _, n := range sv.list {
+				got, want := readersAndViewers(sv.peers, sv.list, n.ID)
+				if !slices.Equal(got, want) {
+					t.Fatalf(
+						"after step %d n%d has the readers %v, the views of %v hold it",
 						step,
 						n.ID,
 						got,

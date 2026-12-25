@@ -651,11 +651,11 @@ func (u *Username) resolve(
 		}
 
 		for _, node := range nodes.All() {
-			if node.IsTagged() || !node.User().Valid() {
+			if !node.PolicyUser().Valid() {
 				continue
 			}
 
-			if matchingUsers[node.User().ID()] {
+			if matchingUsers[node.PolicyUser().ID()] {
 				node.AppendToIPSet(&ips)
 			}
 		}
@@ -673,17 +673,8 @@ func (u *Username) resolve(
 	}
 
 	for _, node := range nodes.All() {
-		// Skip tagged nodes - they are identified by tags, not users
-		if node.IsTagged() {
-			continue
-		}
-
-		// Skip nodes without a user (defensive check for tests)
-		if !node.User().Valid() {
-			continue
-		}
-
-		if node.User().ID() == user.ID {
+		// Tagged nodes are identified by tags, not users.
+		if u := node.PolicyUser(); u.Valid() && u.ID() == user.ID {
 			node.AppendToIPSet(&ips)
 		}
 	}
@@ -1098,13 +1089,9 @@ func (ag *AutoGroup) resolve(
 
 	case AutoGroupMember:
 		for _, node := range nodes.All() {
-			// Skip if node is tagged
-			if node.IsTagged() {
-				continue
+			if node.IsMember() {
+				node.AppendToIPSet(&build)
 			}
-
-			// Node is a member if it is not tagged
-			node.AppendToIPSet(&build)
 		}
 
 		return build.IPSet()
@@ -1883,7 +1870,8 @@ func (ap AutoApproverPolicy) MarshalJSON() ([]byte, error) {
 
 // resolveAutoApprovers resolves the [AutoApprovers] to a map of [netip.Prefix] to [netipx.IPSet].
 // The resulting map can be used to quickly look up if a node can self-approve a route.
-// It is intended for internal use in a [PolicyManager].
+// It is intended for internal use in a [PolicyManager]. A node serves the routes of
+// its user also while the tags it asks for are refused, as on Tailscale SaaS.
 func resolveAutoApprovers(
 	p *Policy,
 	users types.Users,
@@ -1891,6 +1879,20 @@ func resolveAutoApprovers(
 ) (map[netip.Prefix]*netipx.IPSet, *netipx.IPSet, error) {
 	if p == nil {
 		return nil, nil, nil
+	}
+
+	if slices.ContainsFunc(nodes.AsSlice(), types.NodeView.AskRefused) {
+		all := nodes.AsSlice()
+		for i, n := range all {
+			all[i] = n.WithoutRefusal()
+		}
+
+		nodes = views.SliceOf(all)
+
+		// What p has resolved already is for the refused nodes, and the rest of
+		// the compile must not find what is resolved here.
+		p = p.withNodesByTag(nodes).withResolvedGroups(users, nodes)
+		p.aliases = nil
 	}
 
 	var err error

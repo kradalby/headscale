@@ -216,6 +216,10 @@ func TestTagsAskedAwake(t *testing.T) {
 			assert.ElementsMatch(t, tt.want, row.Tags)
 			assert.Equal(t, tt.expired, row.IsExpired())
 			assert.ElementsMatch(t, tt.asks, row.Hostinfo.RequestTags)
+			// Only a user's device can be nobody's: a tagged one keeps its tags.
+			refused := tt.expired && len(tt.want) == 0
+			assert.Equal(t, refused, got.AskRefused())
+			assert.Equal(t, refused, row.AskRefused)
 			require.NotNil(t, row.CreatedByUserID)
 			assert.Equal(t, alice.ID, *row.CreatedByUserID)
 
@@ -298,6 +302,213 @@ func TestAskedTagsTakenBack(t *testing.T) {
 			assert.Equal(t, expired.Expiry().Get(), got.Expiry().Get())
 			assert.False(t, got.IsTagged())
 			assert.Empty(t, got.RequestTags())
+		})
+	}
+}
+
+// TestRefusedAskSticks: a user's device whose client asks for a refused tag stays
+// refused until it asks for something else, logs in anew or is tagged by an admin, as
+// recorded from Tailscale (node-filter-ask, node-policy-ask-login).
+func TestRefusedAskSticks(t *testing.T) {
+	const (
+		refuses = `{"tagOwners": {"tag:prod": ["bob@"], "tag:own": ["alice@"]}}`
+		allows  = `{"tagOwners": {"tag:prod": ["alice@"], "tag:own": ["alice@"]}}`
+	)
+
+	type device struct {
+		pakReregCase
+
+		cfg *types.Config
+	}
+
+	ask := func(t *testing.T, d *device, tags ...string) {
+		t.Helper()
+
+		hi := d.regReq.Hostinfo.Clone()
+		hi.RequestTags = tags
+		require.NoError(t, d.s.UpdateNodeFromMapRequest(
+			t.Context(),
+			d.node.ID(),
+			tailcfg.MapRequest{NodeKey: d.regReq.NodeKey, Hostinfo: hi},
+		))
+	}
+	login := func(t *testing.T, d *device, tags ...string) {
+		t.Helper()
+
+		req := d.regReq
+		req.Hostinfo = req.Hostinfo.Clone()
+		req.Hostinfo.RequestTags = tags
+		_, err := d.s.HandleNodeFromPreAuthKey(req, d.machineKey)
+		require.NoError(t, err)
+	}
+	policy := func(t *testing.T, d *device, text string) {
+		t.Helper()
+
+		_, err := d.s.SetPolicy([]byte(text))
+		require.NoError(t, err)
+	}
+
+	for _, tt := range []struct {
+		name    string
+		after   func(t *testing.T, d *device)
+		refused bool
+		tags    []string
+		expired bool
+	}{
+		{
+			name:    "nothing",
+			after:   func(*testing.T, *device) {},
+			refused: true,
+			expired: true,
+		},
+		{
+			name: "a policy that allows it",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				policy(t, d, allows)
+			},
+			refused: true,
+			expired: true,
+		},
+		{
+			name: "a restart",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				require.NoError(t, d.s.Close())
+
+				var err error
+
+				d.s, err = NewState(t.Context(), d.cfg)
+				require.NoError(t, err)
+			},
+			refused: true,
+			expired: true,
+		},
+		{
+			name: "a wake-up, allowed by now",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				policy(t, d, allows)
+				_, err := d.s.SetNodeKeyExpiryDisabled(d.node.ID(), true)
+				require.NoError(t, err)
+				login(t, d, "tag:prod")
+				ask(t, d, "tag:prod")
+			},
+			refused: true,
+		},
+		{
+			name:    "expiry off",
+			refused: true,
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+
+				_, err := d.s.SetNodeKeyExpiryDisabled(d.node.ID(), true)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "the ask dropped",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				ask(t, d)
+			},
+			expired: true,
+		},
+		{
+			name: "the ask made again, allowed by now",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				ask(t, d)
+				policy(t, d, allows)
+				ask(t, d, "tag:prod")
+			},
+			tags:    []string{"tag:prod"},
+			expired: true,
+		},
+		{
+			name: "another refused ask",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				ask(t, d, "tag:none")
+			},
+			refused: true,
+			expired: true,
+		},
+		{
+			name: "an allowed ask",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				ask(t, d, "tag:own")
+			},
+			tags:    []string{"tag:own"},
+			expired: true,
+		},
+		{
+			name: "a login that asks for none",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+
+				d.regReq.NodeKey = key.NewNode().Public()
+				login(t, d)
+			},
+		},
+		{
+			name: "a login, allowed by now",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+				policy(t, d, allows)
+
+				d.regReq.NodeKey = key.NewNode().Public()
+				login(t, d, "tag:prod")
+			},
+			tags: []string{"tag:prod"},
+		},
+		{
+			name: "tags of an admin",
+			after: func(t *testing.T, d *device) {
+				t.Helper()
+
+				_, err := d.s.SetNodeTags(d.node.ID(), []string{"tag:own"})
+				require.NoError(t, err)
+			},
+			tags:    []string{"tag:own"},
+			expired: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+			s, err := NewState(t.Context(), cfg)
+			require.NoError(t, err)
+
+			alice := s.CreateUserForTest("alice")
+			s.CreateUserForTest("bob")
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+
+			d := &device{pakReregCase: registerForPAKRereg(t, s, pak), cfg: cfg}
+			defer func() { _ = d.s.Close() }()
+
+			policy(t, d, refuses)
+			ask(t, d, "tag:prod")
+
+			got, ok := d.s.GetNodeByID(d.node.ID())
+			require.True(t, ok)
+			require.True(t, got.AskRefused())
+			require.True(t, got.UserID().Valid(), "it stays its user's")
+
+			tt.after(t, d)
+
+			got, ok = d.s.GetNodeByID(d.node.ID())
+			require.True(t, ok)
+			assert.Equal(t, tt.refused, got.AskRefused())
+			assert.ElementsMatch(t, tt.tags, got.Tags().AsSlice())
+			assert.Equal(t, tt.expired, got.IsExpired())
+
+			row, err := d.s.db.GetNodeByID(d.node.ID())
+			require.NoError(t, err)
+			assert.Equal(t, tt.refused, row.AskRefused)
 		})
 	}
 }

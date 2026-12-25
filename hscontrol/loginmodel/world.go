@@ -21,6 +21,9 @@
 //   - B6: a user may give only the tags the user owns.
 //   - B7: a node whose key expiry is off gets no expiry at a login, and key
 //     expiry stays off. A login that gives tags turns it off.
+//   - T1: a client that asks for other tags under its node key gets them if its
+//     user, or a tag it has, may give each; else its key expires, and a user's
+//     device is refused until it asks again, a login takes it or an admin tags it.
 //
 // Headscale's own: a key without a user acts for the operator ([Operator]).
 //
@@ -69,8 +72,11 @@ const (
 	EndStamp
 	// LogoutStamp is when the node logged out.
 	LogoutStamp
-	// ContactStamp is when the client last registered, logged in or with a key.
+	// ContactStamp is when the client last registered, logged in or with a key, or
+	// asked for tags.
 	ContactStamp
+	// AskStamp is one a day past: the client asked for tags it may not have.
+	AskStamp
 	// UseStamp is when a key was first used.
 	UseStamp
 )
@@ -95,6 +101,10 @@ type Node struct {
 	// NoExpiry is key expiry turned off; Expires is then kept, unused.
 	NoExpiry bool
 	Expires  Stamp
+	// Asked are the tags its client asked for last. Refused says that its user may
+	// not give them, though no login ended that yet (T1).
+	Asked   []string
+	Refused bool
 	// Approved is the decision of its device: every node of a machine has the
 	// same.
 	Approved bool
@@ -121,7 +131,9 @@ const (
 
 // Expired reports whether the node's key has expired.
 func (n *Node) Expired() bool {
-	return !n.NoExpiry && (n.Expires.Kind == EndStamp || n.Expires.Kind == LogoutStamp)
+	past := []StampKind{EndStamp, LogoutStamp, AskStamp}
+
+	return !n.NoExpiry && slices.Contains(past, n.Expires.Kind)
 }
 
 // Tagged reports whether tags own the node.
@@ -285,10 +297,41 @@ func (w *World) Owns(user Who, tag string) bool {
 // tagOwnsTag reports whether one of held is, or directly owns, tag. Any tag
 // owns what autogroup:tagged owns.
 func (w *World) tagOwnsTag(held []string, tag string) bool {
-	return slices.Contains(held, tag) ||
-		slices.ContainsFunc(w.Owners[tag], func(owner string) bool {
-			return slices.Contains(held, owner) || owner == taggedOwners && len(held) > 0
-		})
+	return slices.Contains(held, tag) || w.namesTag(held, tag)
+}
+
+// namesTag is tagOwnsTag without that a tag is its own.
+func (w *World) namesTag(held []string, tag string) bool {
+	return slices.ContainsFunc(w.Owners[tag], func(owner string) bool {
+		return slices.Contains(held, owner) || owner == taggedOwners && len(held) > 0
+	})
+}
+
+// askTags is rule T1.
+func (w *World) askTags(n *Node, tags []string) {
+	n.Asked, n.Refused = tags, false
+
+	if slices.Equal(n.Tags, tags) {
+		return
+	}
+
+	mayNot := func(tag string) bool {
+		if n.Tagged() {
+			return !w.namesTag(n.Tags, tag)
+		}
+
+		return !w.Owns(n.User, tag)
+	}
+
+	if len(tags) == 0 || slices.ContainsFunc(tags, mayNot) {
+		n.Refused = !n.Tagged()
+		n.NoExpiry = false
+		n.Expires = Stamp{Kind: AskStamp, Step: w.step}
+
+		return
+	}
+
+	n.Tags = tags
 }
 
 // MayTake is rule R3: who may log node in.
@@ -452,6 +495,7 @@ func (w *World) keyLogin(l Login, k *Key) Answer {
 	}
 
 	n.NodeKey, n.User, n.Key, n.Method = l.NodeKey, k.Maker, k.ID, WithKey
+	n.Asked, n.Refused = sorted(l.Tags), false
 	k.Used = !k.Reusable
 
 	if k.FirstUsed.Kind == NoStamp {
@@ -508,14 +552,19 @@ func (w *World) browserLogin(l Login) Answer {
 	}
 
 	n.NodeKey, n.User = l.NodeKey, l.User
+	n.Asked, n.Refused = sorted(l.Tags), false
 	w.contact(n, l)
 
 	return answer(n)
 }
 
 func (w *World) contact(n *Node, l Login) {
-	w.Touched[n.ID] = true
+	w.seen(n)
 	n.Host = l.Host()
+}
+
+func (w *World) seen(n *Node) {
+	w.Touched[n.ID] = true
 	n.Contact = Stamp{Kind: ContactStamp, Step: w.step}
 }
 

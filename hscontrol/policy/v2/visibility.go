@@ -994,6 +994,29 @@ func UpdateSides(
 		return next
 	}
 
+	return moveSides(prev, roles, posts, approvals, nodes)
+}
+
+// ownWorld is s with node id holding rs: with the roles its user gives it, s as it
+// would be if the tags its client asks for were not refused. It is read for what id
+// sees and dropped.
+func (s Sides) ownWorld(id types.NodeID, rs RoleSet) Sides {
+	roles := s.roles
+	sets := roles.sets.Edit()
+	sets.Set(id, rs)
+	roles.sets = sets.Done()
+
+	return moveSides(s, roles, s.posts, s.approvals, s.from)
+}
+
+// moveSides is prev, whose plan and user sets still hold, brought up to date.
+func moveSides(
+	prev Sides,
+	roles Roles,
+	posts Postings,
+	approvals SubnetApprovals,
+	nodes *NodeMap,
+) Sides {
 	dirty := sideChanges(prev, roles, nodes)
 	approvalsMoved := !prev.approvals.Same(approvals)
 
@@ -1053,6 +1076,7 @@ func sideChanges(prev Sides, roles Roles, nodes *NodeMap) []types.NodeID {
 
 	if !prev.roles.Same(roles) {
 		dirty = append(dirty, graph.Changes(prev.roles.sets, roles.sets)...)
+		dirty = append(dirty, graph.Changes(prev.roles.refused, roles.refused)...)
 	}
 
 	return dirty
@@ -1653,7 +1677,8 @@ func sameSideFacts(a, b *types.Node) bool {
 	if !sameAddr(a.IPv4, b.IPv4) || !sameAddr(a.IPv6, b.IPv6) ||
 		a.IsTagged() != b.IsTagged() ||
 		(a.UserID == nil) != (b.UserID == nil) ||
-		a.UserID != nil && *a.UserID != *b.UserID {
+		a.UserID != nil && *a.UserID != *b.UserID ||
+		a.AskRefused != b.AskRefused {
 		return false
 	}
 
@@ -2126,6 +2151,10 @@ type keyedClasses struct {
 	// seen holds, per atom of some class, what its holders see.
 	seen  *graph.Map[Role, []types.NodeID]
 	views *graph.Map[RoleSet, []types.NodeID]
+	// own holds the views of the nodes whose client asks for refused tags. Such
+	// a node is nobody's to the others and sees what its user lets it, as on
+	// Tailscale SaaS: its view is that of the [Sides.ownWorld], not its class's.
+	own *graph.Map[types.NodeID, []types.NodeID]
 
 	// computed counts the views and atom views the update computed;
 	// total and seenTotal those every update up to it did.
@@ -2158,6 +2187,12 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 		next := *kc
 		next.sides, next.computed, next.seenComputed = s, 0, 0
 		next.looked = 0
+
+		// An own view reads more than the sets: what routes over its node.
+		if !kc.sides.Same(s) {
+			next.moveOwn(kc.own, newUnionPass())
+			next.total += next.computed
+		}
 
 		return &PeerClasses{keyed: &next}
 	}
@@ -2254,6 +2289,7 @@ func RolePeers(prev *PeerClasses, s Sides) *PeerClasses {
 	}
 
 	next.views = views.Done()
+	next.moveOwn(kc.own, pass)
 	next.total += next.computed
 	next.seenTotal += next.seenComputed
 	next.looked = pass.looked
@@ -2296,10 +2332,62 @@ func buildKeyed(s Sides, prev *keyedClasses) *keyedClasses {
 	}
 
 	kc.views = graph.NewMap(slices.Equal[[]types.NodeID], views)
+
+	own := graph.NewMap[types.NodeID](slices.Equal[[]types.NodeID], nil)
+	if prev != nil {
+		own = prev.own
+	}
+
+	kc.moveOwn(own, pass)
 	kc.total, kc.seenTotal = kc.computed, kc.seenComputed
 	kc.looked = pass.looked
 
 	return kc
+}
+
+// moveOwn brings the own views, prev before, up to date with the sides.
+func (kc *keyedClasses) moveOwn(
+	prev *graph.Map[types.NodeID, []types.NodeID],
+	pass *unionPass,
+) {
+	refused := kc.sides.roles.refused
+	if prev.Len() == 0 && refused.Len() == 0 {
+		kc.own = prev
+
+		return
+	}
+
+	own := prev.Edit()
+
+	for id := range prev.All() {
+		if _, ok := refused.Get(id); !ok {
+			own.Delete(id)
+		}
+	}
+
+	for id, roles := range refused.All() {
+		world := kc.sides.ownWorld(id, roles)
+		rs, _ := world.sets.Get(id)
+
+		links := map[Role]struct{}{}
+
+		for r := range rs.All() {
+			for _, l := range kc.adj.linksOf(r) {
+				links[l] = struct{}{}
+			}
+		}
+
+		lists := make([][]types.NodeID, 0, len(links))
+		for l := range links {
+			lists = append(lists, world.Holders(l))
+		}
+
+		own.Set(id, pass.union(lists))
+
+		kc.computed++
+	}
+
+	kc.own = own.Done()
 }
 
 // fill returns the atom views with those of the atoms of classes added.
@@ -2473,7 +2561,9 @@ func (p *unionPass) union(lists [][]types.NodeID) []types.NodeID {
 
 // readers returns the holders of every atom whose holders see one of id's
 // atoms: a view is the union of its atoms' views, each the holders of the
-// atoms they link to, so these are exactly the nodes whose view holds id.
+// atoms they link to, so with the own views these are exactly the nodes whose
+// view holds id. An own view holds all that its node's class sees: an owner more
+// adds sides to a rule and takes none.
 func (kc *keyedClasses) readers(id types.NodeID) [][]types.NodeID {
 	rs, ok := kc.sides.sets.Get(id)
 	if !ok {
@@ -2490,6 +2580,12 @@ func (kc *keyedClasses) readers(id types.NodeID) [][]types.NodeID {
 		}
 	}
 
+	for viewer, v := range kc.own.All() {
+		if _, ok := slices.BinarySearch(v, id); ok {
+			out = append(out, []types.NodeID{viewer})
+		}
+	}
+
 	return out
 }
 
@@ -2500,11 +2596,15 @@ func (kc *keyedClasses) view(id types.NodeID) []types.NodeID {
 	return v
 }
 
-// viewOf returns id's view and the side set it is keyed by.
+// viewOf returns id's view and its side set, which keys it but for an own one.
 func (kc *keyedClasses) viewOf(id types.NodeID) ([]types.NodeID, RoleSet) {
 	rs, ok := kc.sides.sets.Get(id)
 	if !ok {
 		return nil, RoleSet{}
+	}
+
+	if v, ok := kc.own.Get(id); ok {
+		return v, rs
 	}
 
 	v, _ := kc.views.Get(rs)
@@ -2512,8 +2612,8 @@ func (kc *keyedClasses) viewOf(id types.NodeID) ([]types.NodeID, RoleSet) {
 	return v, rs
 }
 
-// ViewAndSideSet is [PeerClasses.View] with the side set id's class is
-// keyed by, the one [Sides.Of] gives: classes keyed otherwise have none.
+// ViewAndSideSet is [PeerClasses.View] with id's side set, the one [Sides.Of]
+// gives: classes keyed otherwise have none.
 func (c *PeerClasses) ViewAndSideSet(id types.NodeID) ([]types.NodeID, RoleSet) {
 	if c == nil || c.keyed == nil {
 		return c.View(id), RoleSet{}
@@ -2541,7 +2641,8 @@ func (c *PeerClasses) SameKeyed(o *PeerClasses) bool {
 		return c == o
 	}
 
-	return c.keyed.views == o.keyed.views && c.keyed.sides.sets == o.keyed.sides.sets
+	return c.keyed.views == o.keyed.views && c.keyed.own == o.keyed.own &&
+		c.keyed.sides.sets == o.keyed.sides.sets
 }
 
 // changedSince returns the nodes whose view differs between old and kc: a
@@ -2568,10 +2669,20 @@ func (kc *keyedClasses) changedSince(old *keyedClasses) []types.NodeID {
 	for _, rs := range graph.Changes(old.views, kc.views) {
 		members, _ := kc.members.Groups.Get(rs)
 		for _, id := range members {
-			// A member that moved class was compared above.
-			if was, _ := old.sides.sets.Get(id); was == rs {
+			// A member that moved class was compared above, and an own view is below.
+			if was, _ := old.sides.sets.Get(id); was != rs {
+				continue
+			}
+
+			if _, own := kc.own.Get(id); !own {
 				out = append(out, id)
 			}
+		}
+	}
+
+	for _, id := range graph.Changes(old.own, kc.own) {
+		if differs(id) {
+			out = append(out, id)
 		}
 	}
 

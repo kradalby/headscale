@@ -6175,6 +6175,7 @@ var nodeFieldImpact = map[string]string{
 	"UserID":             "relation",
 	"User":               "relation",
 	"Tags":               "relation",
+	"AskRefused":         "relation",
 	"ApprovedRoutes":     "relation",
 	"Hostinfo":           "relation",
 	"Approved":           "relation",
@@ -6241,6 +6242,12 @@ func TestUpdateChangesReportsRelationFields(t *testing.T) {
 		{
 			name:         "tags",
 			mutate:       func(n *types.Node) { n.Tags = []string{"tag:x"}; n.UserID, n.User = nil, nil },
+			wantRelation: true,
+			wantElection: true,
+		},
+		{
+			name:         "refused ask",
+			mutate:       func(n *types.Node) { n.AskRefused = true },
 			wantRelation: true,
 			wantElection: true,
 		},

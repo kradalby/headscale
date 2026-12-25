@@ -1250,6 +1250,11 @@ func TestHasPolicyChangeFields(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "refused ask",
+			mutate: func(n *Node) { n.AskRefused = true },
+			want:   true,
+		},
+		{
 			name: "ipv4",
 			mutate: func(n *Node) {
 				ip := netip.MustParseAddr("100.64.0.2")
@@ -1315,6 +1320,7 @@ var nodePolicyInputs = map[string]bool{
 	"UserID":             true,
 	"User":               true,
 	"Tags":               true,
+	"AskRefused":         true,
 	"ApprovedRoutes":     true,
 	"Hostinfo":           true,
 	"Approved":           true,
@@ -2472,4 +2478,30 @@ func TestSameRenderComparesHostinfoWireFields(t *testing.T) {
 	missing := base.Clone()
 	missing.Hostinfo = nil
 	assert.False(t, base.View().SameRender(missing.View()))
+}
+
+// TestAskRefusedIsNotServed: that a client asks for refused tags changes whom the
+// policy finds in the device, and nothing that a client or an API reader is told of it.
+func TestAskRefusedIsNotServed(t *testing.T) {
+	t.Parallel()
+
+	user := User{
+		Name: "alice",
+		ID:   1,
+	}
+
+	plain := &Node{ID: 1, Hostname: "n", User: &user, UserID: &user.ID}
+	refused := plain.Clone()
+	refused.AskRefused = true
+
+	assert.Equal(t, plain.View().Revision(), refused.View().Revision())
+	assert.Equal(t, uint(1), refused.View().Owner().ID())
+	assert.True(t, plain.View().HasPolicyChange(refused.View()))
+
+	assert.Equal(t, uint(1), plain.View().PolicyUser().ID())
+	assert.False(t, refused.View().PolicyUser().Valid())
+	assert.True(t, plain.View().IsMember())
+	assert.False(t, refused.View().IsMember())
+	assert.Equal(t, uint(1), refused.View().WithoutRefusal().PolicyUser().ID())
+	assert.True(t, refused.AskRefused, "the node itself keeps the mark")
 }

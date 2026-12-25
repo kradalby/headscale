@@ -2949,7 +2949,7 @@ func (x *Expansion) cutSelf(c *cut, g int) {
 	case c.rc.routed:
 		uids = x.routedSelfUsers(c.rc)
 	case nodeHasUserIdentity(n):
-		uids = []uint{n.User().ID()}
+		uids = []uint{n.PolicyUser().ID()}
 	}
 
 	at := 0
@@ -2994,7 +2994,7 @@ func (x *Expansion) routedSelfUsers(rc receiver) []uint {
 	var uids []uint
 
 	for _, uid := range x.ownerIDs() {
-		own := nodeHasUserIdentity(rc.n) && rc.n.User().ID() == uid
+		own := nodeHasUserIdentity(rc.n) && rc.n.PolicyUser().ID() == uid
 		if own ||
 			slices.ContainsFunc(
 				x.posts.Nodes(OwnerRole(uid)),
@@ -3465,7 +3465,7 @@ func (x *Expansion) capFormSelf(
 	gt *GrantTemplate,
 	rc receiver,
 ) []formRule {
-	uid := rc.n.User().ID()
+	uid := rc.n.PolicyUser().ID()
 	named := x.selfNamed(g, uid)
 	srcs := x.srcIDs(g)
 

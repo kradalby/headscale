@@ -114,6 +114,7 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	Approved           bool
 	Expiry             *time.Time
 	KeyExpiryDisabled  bool
+	AskRefused         bool
 	LastSeen           *time.Time
 	ApprovedRoutes     Prefixes
 	AutoApprovedRoutes Prefixes

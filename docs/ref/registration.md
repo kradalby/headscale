@@ -170,6 +170,13 @@ The login also sets when the node key expires, whatever time the node had before
 node it gets no time. A login that gives the node tags, from the auth key or `--advertise-tags`, turns key expiry off. A
 login that gives a tagged node back to a user leaves key expiry as it is: turn it on if the node should expire.
 
+A client can also ask for other tags without a login, with `tailscale set --advertise-tags`. If the user may give each of
+them, the node takes them at once. If not, the node key expires. The policy then no longer finds the device by its user:
+rules for the user, for groups, `autogroup:member` and `autogroup:self` do not apply to it, also when an administrator
+turns its key expiry off. Only rules for `*` or for its address do. This ends when the client asks for no tags or for tags
+the user may give, when the user logs the device in again, or when an administrator sets its tags. A policy that allows
+the tags later does not end it. Tailscale does the same.
+
 !!! note "The owner of a tag can turn key expiry off for their own devices"
 
     A user who owns a tag in `tagOwners` can log a device in with that tag and then again without it. Key expiry is then

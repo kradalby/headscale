@@ -291,6 +291,12 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 			},
 		},
 		{
+			[]string{"AskRefused"},
+			func(n *types.Node, w nodeWant) string {
+				return same("ask refused", n.AskRefused, w.built.AskRefused)
+			},
+		},
+		{
 			[]string{"CreatedAt"},
 			func(n *types.Node, w nodeWant) string {
 				if !w.says("Created") || w.life.Created.Holds(n.CreatedAt) {

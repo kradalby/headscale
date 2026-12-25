@@ -203,7 +203,7 @@ func (v *View) DeviceOwnsTag(n Node, t int) bool {
 
 func (v *View) names(s Sel, n Node) bool {
 	owned := func(refs ...int) bool {
-		if n.Tagged() {
+		if n.Tagged() || n.Refused {
 			return false
 		}
 
@@ -226,7 +226,7 @@ func (v *View) names(s Sel, n Node) bool {
 	case SelTag:
 		return slices.Contains(n.Tags, s.I)
 	case SelMember:
-		return !n.Tagged()
+		return !n.Tagged() && !n.Refused
 	case SelTagged:
 		return n.Tagged()
 	case SelHost, SelPrefix:

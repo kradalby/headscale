@@ -30,6 +30,8 @@ func DrawOp(t *rapid.T, w *World) Op {
 	if len(w.Nodes) > 0 {
 		draws = append(
 			draws,
+			drawAskTags,
+			drawAskTags,
 			drawRetag,
 			drawRetag,
 			drawExpire,
@@ -121,6 +123,7 @@ func drawTogether(t *rapid.T, w *World) Op {
 	draws = append(
 		draws,
 		func(t *rapid.T, _ *World) Op { return Retag{Node: id, Tags: drawTags(t)} },
+		func(t *rapid.T, w *World) Op { return drawAskTagsOf(t, w.Nodes[id]) },
 		func(*rapid.T, *World) Op { return Delete{Node: id} },
 		func(*rapid.T, *World) Op { return Expire{Node: id, Enforce: true} },
 		func(_ *rapid.T, w *World) Op {
@@ -193,6 +196,22 @@ func drawEndKey(t *rapid.T, w *World) Op {
 
 func drawRetag(t *rapid.T, w *World) Op {
 	return Retag{Node: drawNode(t, w), Tags: drawTags(t)}
+}
+
+func drawAskTags(
+	t *rapid.T,
+	w *World,
+) Op {
+	return drawAskTagsOf(t, w.Nodes[drawNode(t, w)])
+}
+
+func drawAskTagsOf(t *rapid.T, n *Node) Op {
+	o := AskTags{NodeKey: n.NodeKey, Tags: drawTags(t)}
+	if slices.Equal(o.Tags, n.Asked) {
+		o.Tags = nil
+	}
+
+	return o
 }
 
 func drawExpire(t *rapid.T, w *World) Op {

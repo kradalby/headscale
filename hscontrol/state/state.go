@@ -135,6 +135,7 @@ var nodeUpdateColumns = []string{
 	"Tags",
 	"Expiry",
 	"KeyExpiryDisabled",
+	"AskRefused",
 	"LastSeen",
 	"ApprovedRoutes",
 	"AutoApprovedRoutes",
@@ -2338,11 +2339,6 @@ func (s *State) Filter() ([]tailcfg.FilterRule, []matcher.Match) {
 	return rules, matchers
 }
 
-// NodeCanHaveTag checks if a node is allowed to have a specific tag.
-func (s *State) NodeCanHaveTag(node types.NodeView, tag string) bool {
-	return s.policyManager().NodeCanHaveTag(node, tag)
-}
-
 // policyTester is the part of the v2 policy manager [policy.PolicyManager]
 // does not expose: the checks of setting a document, its user names and its
 // own tests.
@@ -3475,6 +3471,8 @@ func (s *State) applyAuthNodeUpdate(
 
 		processReauthTags(node, requestTags, params.User, oldTags)
 
+		node.AskRefused = false
+
 		// The login that keeps the device makes it its user's, as on
 		// Tailscale (tag-claim).
 		if params.User != nil {
@@ -3625,6 +3623,7 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 		n.CreatedByUserID = candidate.CreatedByUserID
 		n.Ephemeral = candidate.Ephemeral
 		n.Expiry, n.KeyExpiryDisabled = candidate.Expiry, candidate.KeyExpiryDisabled
+		n.AskRefused = candidate.AskRefused
 		// The device's decision changes only under its registration lock,
 		// which the registration holds.
 		n.Approved = candidate.Approved
@@ -4743,6 +4742,7 @@ func (s *State) reregisterNodeWithPAK(
 		}
 
 		node.NodeKey = regReq.NodeKey
+		node.AskRefused = false
 
 		node.RegisterMethod = util.RegisterMethodAuthKey
 
@@ -5199,10 +5199,13 @@ const askedTagsPast = 24 * time.Hour
 
 // judgeAskedTags answers, as Tailscale SaaS does, a client that asks for other tags
 // under its live node key: the node takes them if its owner may give each of them, else
-// its key expires. The owner is its user, or the tags it has now: a tagged node may keep
-// a tag only if one of them owns it. Key expiry stays as it is with the tags. The caller
-// holds the row of n, ownersMu and policyMu.
+// its key expires and the policy finds a user's device as nobody's. The owner is its
+// user, or the tags it has now: a tagged node may keep a tag only if one of them owns
+// it. Key expiry stays as it is with the tags. The caller holds the row of n, ownersMu
+// and policyMu.
 func (s *State) judgeAskedTags(n *types.Node, asked []string) {
+	n.AskRefused = false
+
 	if sameTags(n.Tags, asked) {
 		return
 	}
@@ -5224,6 +5227,7 @@ func (s *State) judgeAskedTags(n *types.Node, asked []string) {
 	// Without tags to ask for, a tagged node has no owner to go back to.
 	if len(asked) == 0 || slices.ContainsFunc(asked, refused) {
 		n.KeyExpiryDisabled = false
+		n.AskRefused = !n.IsTagged()
 		n.Expiry = new(time.Now().Add(-askedTagsPast).UTC())
 		s.clearSSHCheckAuthForNode(n.ID)
 
@@ -6771,6 +6775,7 @@ func (s *State) setNodeTags(
 			before := *node
 
 			node.Tags = validatedTags
+			node.AskRefused = false
 
 			// The user keeps the right to log the node in again, as on
 			// Tailscale SaaS; a node older than the record gets it here.

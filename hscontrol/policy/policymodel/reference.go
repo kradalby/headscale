@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -294,6 +295,9 @@ type RefNode struct {
 	// user the topology does not hold.
 	User uint
 	Tags []string
+	// Refused is a device whose client asks for tags it may not have: the
+	// rules read it as nobody's.
+	Refused bool
 	// Addrs holds the node's own addresses.
 	Addrs []netip.Addr
 	// Announced and Approved are the routes the node advertises and the
@@ -313,7 +317,7 @@ func (n RefNode) ServedRoutes() []netip.Prefix { return n.routes() }
 // owner is the user whose devices autogroup:self and the user's own
 // selectors name n among, or zero: a tagged device belongs to its tags.
 func (n RefNode) owner() uint {
-	if n.tagged() {
+	if n.tagged() || n.Refused {
 		return 0
 	}
 
@@ -507,7 +511,12 @@ func RefOf(w World) *Ref {
 			continue
 		}
 
-		rn := RefNode{ID: n.ID, Addrs: n.Addrs(), Unavailable: n.Offline || n.Expired}
+		rn := RefNode{
+			ID:          n.ID,
+			Addrs:       n.Addrs(),
+			Unavailable: n.Offline || n.Expired,
+			Refused:     n.Refused && !n.Tagged(),
+		}
 
 		if _, ok := w.Topology.User(n.User); ok {
 			rn.User = n.User
@@ -773,7 +782,7 @@ func identity(sel string) bool {
 func (r *Ref) member(n RefNode, sel string) bool {
 	switch {
 	case sel == "autogroup:member":
-		return !n.tagged()
+		return !n.tagged() && !n.Refused
 	case sel == "autogroup:tagged":
 		return n.tagged()
 	case strings.HasPrefix(sel, "tag:"):
@@ -1031,37 +1040,108 @@ func (r *Ref) Rules(id types.NodeID) []tailcfg.FilterRule {
 			out = append(out, fr)
 		}
 
-		// Quirk: app capabilities are granted at a node's own addresses,
-		// never at addresses it routes, subnet or exit (grant goldens a1,
-		// a3, c1-c6, k11-k25 with * at subnet routers; via goldens v84-v104
-		// with a subnet or a public prefix).
-		entries := rl.appDsts
-		if entries == nil {
-			entries = []*netipx.IPSet{dst}
-		}
-
-		var grants []tailcfg.CapGrant
-
-		for _, entry := range entries {
-			var own []netip.Prefix
-
-			for _, a := range n.Addrs {
-				if entry.Contains(a) {
-					own = append(own, netip.PrefixFrom(a, a.BitLen()))
-				}
-			}
-
-			if len(own) > 0 {
-				grants = append(grants, tailcfg.CapGrant{Dsts: own, CapMap: rl.app})
-			}
-		}
-
-		if len(rl.app) > 0 && len(grants) > 0 {
+		if grants := rl.grantsAt(n, dst); len(grants) > 0 {
 			out = append(out, tailcfg.FilterRule{SrcIPs: srcs, CapGrant: grants})
 		}
 	}
 
 	return out
+}
+
+// grantsAt is what rl grants at n, the destination of its addresses in dst.
+//
+// Quirk: app capabilities are granted at a node's own addresses, never at
+// addresses it routes, subnet or exit (grant goldens a1, a3, c1-c6, k11-k25
+// with * at subnet routers; via goldens v84-v104 with a subnet or a public
+// prefix).
+func (rl refRule) grantsAt(n RefNode, dst *netipx.IPSet) []tailcfg.CapGrant {
+	if len(rl.app) == 0 {
+		return nil
+	}
+
+	entries := rl.appDsts
+	if entries == nil {
+		entries = []*netipx.IPSet{dst}
+	}
+
+	var grants []tailcfg.CapGrant
+
+	for _, entry := range entries {
+		var own []netip.Prefix
+
+		for _, a := range n.Addrs {
+			if entry.Contains(a) {
+				own = append(own, netip.PrefixFrom(a, a.BitLen()))
+			}
+		}
+
+		if len(own) > 0 {
+			grants = append(grants, tailcfg.CapGrant{Dsts: own, CapMap: rl.app})
+		}
+	}
+
+	return grants
+}
+
+// FromNobody are the app capabilities granted at node id by rules whose sources
+// are no node now, a line for each rule.
+//
+// Quirk: such a rule is sent with empty sources, where one of ports is not sent
+// (node-policy-ask-login).
+func (r *Ref) FromNobody(id types.NodeID) []string {
+	n, ok := r.node(id)
+	if !ok {
+		return nil
+	}
+
+	var out []string
+
+	for _, rl := range r.rules {
+		if len(rl.src.Prefixes()) == 0 {
+			if grants := rl.grantsAt(n, r.dstsAt(rl, n)); len(grants) > 0 {
+				out = append(out, capNames(grants))
+			}
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// SentFromNobody is [Ref.FromNobody] of a filter in address form.
+func SentFromNobody(rules []tailcfg.FilterRule) ([]string, error) {
+	var out []string
+
+	for _, rule := range rules {
+		if len(rule.SrcIPs) > 0 {
+			continue
+		}
+
+		if len(rule.DstPorts) > 0 {
+			return nil, fmt.Errorf("%w: %v", errPortsFromNobody, rule)
+		}
+
+		out = append(out, capNames(rule.CapGrant))
+	}
+
+	slices.Sort(out)
+
+	return out, nil
+}
+
+var errPortsFromNobody = errors.New("a rule of ports without sources")
+
+func capNames(grants []tailcfg.CapGrant) string {
+	names := map[string]bool{}
+
+	for _, g := range grants {
+		for c := range g.CapMap {
+			names[string(c)] = true
+		}
+	}
+
+	return strings.Join(slices.Sorted(maps.Keys(names)), " ")
 }
 
 // Peers are the nodes node id is shown, in ID order. A node sees another
@@ -1072,10 +1152,24 @@ func (r *Ref) Rules(id types.NodeID) []tailcfg.FilterRule {
 // Quirk: an exit node also sees, one way, the sources of an app grant
 // whose destinations reach the internet (grant goldens: the sources do
 // not see the exit node).
+// A device whose client asks for refused tags still lists what it would
+// with none asked for, and is listed by its user's devices; to anyone else
+// it is nobody's (node-peers-ask).
 func (r *Ref) Peers(id types.NodeID) []types.NodeID {
 	n, ok := r.node(id)
 	if !ok {
 		return nil
+	}
+
+	if n.Refused {
+		nodes := slices.Clone(r.nodes)
+		for i := range nodes {
+			if nodes[i].ID == id {
+				nodes[i].Refused = false
+			}
+		}
+
+		n.Refused, r = false, newRef(r.doc, r.users, nodes, r.without)
 	}
 
 	var out []types.NodeID
@@ -1090,7 +1184,7 @@ func (r *Ref) Peers(id types.NodeID) []types.NodeID {
 }
 
 func (r *Ref) sees(n, m RefNode) bool {
-	if n.owner() != 0 && n.owner() == m.owner() {
+	if n.User != 0 && n.User == m.User && !n.tagged() && !m.tagged() {
 		return true
 	}
 

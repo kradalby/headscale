@@ -1192,6 +1192,195 @@ func TestKeyedClassesChanged(t *testing.T) {
 	require.Equal(t, []types.NodeID{5}, m.peers.Changed(prev))
 }
 
+// readersAndViewers returns the nodes that [PeerClasses.Readers] names for id, and
+// those of nodes whose view holds it, both sorted.
+func readersAndViewers(
+	peers *PeerClasses,
+	nodes types.Nodes,
+	id types.NodeID,
+) ([]types.NodeID, []types.NodeID) {
+	readers := slices.Concat(peers.Readers(id)...)
+	slices.Sort(readers)
+
+	var viewers []types.NodeID
+
+	for _, n := range nodes {
+		if slices.Contains(peers.View(n.ID), id) {
+			viewers = append(viewers, n.ID)
+		}
+	}
+
+	slices.Sort(viewers)
+
+	return slices.Compact(readers), viewers
+}
+
+// TestRefusedAskSeesAsItsUser: a node whose client asks for refused tags sees what it
+// would without the ask, also where that hangs on what another node holds of it, and
+// the others find it as nobody's. Each world is reached step by step and from scratch.
+func TestRefusedAskSeesAsItsUser(t *testing.T) {
+	alice, bob := &sideUsers[0], &sideUsers[1]
+
+	refused := func(n *types.Node) *types.Node {
+		n = n.Clone()
+		n.AskRefused = true
+
+		return n
+	}
+
+	self := `{"tagOwners": {"tag:r": []},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["autogroup:self:*"]}]}`
+
+	for _, tt := range []struct {
+		name   string
+		policy string
+		// nodes[0] is the one whose client asks.
+		nodes types.Nodes
+		sees  []types.NodeID
+		// seenBy still list it.
+		seenBy []types.NodeID
+	}{
+		{
+			name:   "router over it",
+			policy: self,
+			nodes: types.Nodes{
+				sideNode(1, alice, "100.64.0.1", "", nil),
+				sideNode(2, nil, "100.64.0.2", "", []string{"tag:r"}, "100.64.0.0/30"),
+			},
+			sees: []types.NodeID{2},
+		},
+		{
+			name:   "router over it and another of its user",
+			policy: self,
+			nodes: types.Nodes{
+				sideNode(1, alice, "100.64.0.1", "", nil),
+				sideNode(2, nil, "100.64.0.2", "", []string{"tag:r"}, "100.64.0.0/30"),
+				sideNode(3, alice, "100.64.0.9", "", nil),
+			},
+			sees:   []types.NodeID{2, 3},
+			seenBy: []types.NodeID{3},
+		},
+		{
+			name:   "it routes over another user's",
+			policy: self,
+			nodes: types.Nodes{
+				sideNode(1, alice, "100.64.0.1", "", nil, "100.64.0.8/30"),
+				sideNode(2, bob, "100.64.0.9", "", nil),
+			},
+			sees: []types.NodeID{2},
+			// By the address, which its route holds for whoever owns it.
+			seenBy: []types.NodeID{2},
+		},
+		{
+			name: "rule for its user",
+			policy: `{"tagOwners": {"tag:r": []},
+				"acls": [{"action": "accept", "src": ["alice@"], "dst": ["tag:r:*"]}]}`,
+			nodes: types.Nodes{
+				sideNode(1, alice, "100.64.0.1", "", nil),
+				sideNode(2, nil, "100.64.0.2", "", []string{"tag:r"}),
+			},
+			sees: []types.NodeID{2},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pol := []byte(tt.policy)
+			pm, err := NewPolicyManager(pol, sideUsers, tt.nodes.ViewSlice())
+			require.NoError(t, err)
+
+			m := newSideModel(t, pm, sideUsers, tt.nodes)
+			asked := append(types.Nodes{refused(tt.nodes[0])}, tt.nodes[1:]...)
+
+			check := func(m *sideModel, sees, seenBy []types.NodeID) {
+				t.Helper()
+
+				assert.ElementsMatch(t, sees, m.peers.Peers(1))
+
+				var by []types.NodeID
+
+				for _, n := range tt.nodes[1:] {
+					if slices.Contains(m.peers.Peers(n.ID), 1) {
+						by = append(by, n.ID)
+					}
+				}
+
+				assert.ElementsMatch(t, seenBy, by)
+
+				for _, n := range m.list {
+					readers, viewers := readersAndViewers(m.peers, m.list, n.ID)
+					assert.Equal(t, viewers, readers, "readers of n%d", n.ID)
+				}
+
+				_, err := m.audit()
+				require.NoError(t, err)
+			}
+
+			us := func() *UserSets { return NewUserSets(nil, m.t.sel, sideUsers) }
+			without := m.peers
+
+			m.step(t, us(), asked)
+			check(m, tt.sees, tt.seenBy)
+			assert.NotContains(t, m.peers.Changed(without), types.NodeID(1))
+
+			// Alone, it sees nobody; the others come back as they were.
+			m.step(t, us(), asked[:1])
+			check(m, nil, nil)
+			assert.Contains(t, m.peers.Changed(without), types.NodeID(1))
+
+			before := m.peers
+
+			m.step(t, us(), asked)
+			check(m, tt.sees, tt.seenBy)
+			assert.Contains(t, m.peers.Changed(before), types.NodeID(1))
+
+			m.step(t, us(), tt.nodes)
+			assert.Equal(t, without.Peers(1), m.peers.Peers(1))
+
+			pm, err = NewPolicyManager(pol, sideUsers, asked.ViewSlice())
+			require.NoError(t, err)
+			check(newSideModel(t, pm, sideUsers, asked), tt.sees, tt.seenBy)
+		})
+	}
+}
+
+// TestRefusedAskSeesLaterRoute: a router that comes to route over a refused node is
+// listed by it at once, though no side set moves.
+func TestRefusedAskSeesLaterRoute(t *testing.T) {
+	router := func(routes ...string) *types.Node {
+		return sideNode(2, nil, "100.64.0.9", "", []string{"tag:r"}, routes...)
+	}
+
+	asker := sideNode(1, &sideUsers[0], "100.64.0.1", "", nil)
+	asker.AskRefused = true
+
+	// Approved and not announced: the asker is a side of "*" by it all along.
+	other := sideNode(3, nil, "100.64.0.10", "", []string{"tag:r"}, "+100.64.0.0/30")
+
+	nodes := types.Nodes{asker, router("100.64.0.16/30"), other}
+	pol := []byte(`{"tagOwners": {"tag:r": []},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["autogroup:self:*"]}]}`)
+
+	pm, err := NewPolicyManager(pol, sideUsers, nodes.ViewSlice())
+	require.NoError(t, err)
+
+	m := newSideModel(t, pm, sideUsers, nodes)
+	require.Empty(t, m.peers.Peers(1))
+
+	before := m.sides
+	us := NewUserSets(nil, m.t.sel, sideUsers)
+
+	m.step(t, us, types.Nodes{
+		asker, router("100.64.0.16/30", "100.64.0.0/30"), other,
+	})
+	require.Same(t, before.sets, m.sides.sets, "setup: a side set moved")
+	require.Equal(t, []types.NodeID{2}, m.peers.Peers(1))
+
+	readers, viewers := readersAndViewers(m.peers, m.list, 2)
+	require.Equal(t, viewers, readers)
+
+	_, err = m.audit()
+	require.NoError(t, err)
+}
+
 // TestElectViaIncremental holds the incremental election over via plans
 // against one from scratch, across plan changes and touched routes.
 func TestElectViaIncremental(t *testing.T) {

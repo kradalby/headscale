@@ -713,9 +713,8 @@ func (pm *PolicyManager) SSHCheckParams(
 // IsTagged alone does not guard User().ID(): the node table can hold a
 // non-tagged node whose UserID is set but whose User association is nil.
 func sshNodesShareUser(srcNode, dstNode types.NodeView) bool {
-	return !srcNode.IsTagged() && !dstNode.IsTagged() &&
-		srcNode.User().Valid() && dstNode.User().Valid() &&
-		srcNode.User().ID() == dstNode.User().ID()
+	return nodeHasUserIdentity(srcNode) && nodeHasUserIdentity(dstNode) &&
+		srcNode.PolicyUser().ID() == dstNode.PolicyUser().ID()
 }
 
 // sshRuleAllowsUser reports whether rule lets src log in as localUser,
@@ -743,7 +742,7 @@ func (pm *PolicyManager) sshRuleAllowsUser(
 		return false
 	}
 
-	lp, ok := resolveLocalparts(rule.Users.LocalpartEntries(), pm.users)[srcNode.User().ID()]
+	lp, ok := resolveLocalparts(rule.Users.LocalpartEntries(), pm.users)[srcNode.PolicyUser().ID()]
 
 	return ok && lp == localUser
 }
@@ -949,8 +948,8 @@ func (c *PeerClasses) Readers(id types.NodeID) [][]types.NodeID {
 	return c.keyed.readers(id)
 }
 
-// Views returns every class's view, each once. They are shared and must
-// not be modified.
+// Views returns every class's view and every own one, each once. They are
+// shared and must not be modified.
 func (c *PeerClasses) Views() [][]types.NodeID {
 	if c == nil || c.keyed == nil {
 		return nil
@@ -968,7 +967,7 @@ func (c *PeerClasses) Views() [][]types.NodeID {
 	)
 
 	// Classes share views; each is listed once.
-	for _, v := range c.keyed.views.All() {
+	add := func(v []types.NodeID) {
 		if len(v) == 0 {
 			if !empty {
 				empty = true
@@ -976,7 +975,7 @@ func (c *PeerClasses) Views() [][]types.NodeID {
 				out = append(out, v)
 			}
 
-			continue
+			return
 		}
 
 		k := key{&v[0], len(v)}
@@ -985,6 +984,14 @@ func (c *PeerClasses) Views() [][]types.NodeID {
 
 			out = append(out, v)
 		}
+	}
+
+	for _, v := range c.keyed.views.All() {
+		add(v)
+	}
+
+	for _, v := range c.keyed.own.All() {
+		add(v)
 	}
 
 	return out
@@ -1130,8 +1137,6 @@ func (idx *sideIndex) inRange(r netipx.IPRange) []types.NodeID {
 // No session reads this map: the peers a client is sent come from the
 // graph's peer classes, and the sides audit holds those to this map. Every
 // listing here, the one-way ones included, is that oracle's reading.
-//
-//nolint:gocyclo // global and autogroup:self paths, each with a per-node matcher index
 func (pm *PolicyManager) BuildPeerMap(
 	nodes views.Slice[types.NodeView],
 ) map[types.NodeID][]types.NodeID {
@@ -1139,6 +1144,38 @@ func (pm *PolicyManager) BuildPeerMap(
 		return nil
 	}
 
+	ret := pm.buildPeerMap(nodes)
+
+	// A node whose client asks for refused tags is nobody's to the others and
+	// still lists what its user lets it, as on Tailscale SaaS.
+	for i, n := range nodes.All() {
+		if !n.AskRefused() {
+			continue
+		}
+
+		all := nodes.AsSlice()
+		all[i] = n.WithoutRefusal()
+
+		own, err := NewPolicyManagerFrom(nil, pm.src, pm.users, views.SliceOf(all))
+		if err != nil {
+			// The same document compiled for the same users before.
+			log.Error().Err(err).EmbedObject(n).Msg("compiling the peers of a node")
+
+			continue
+		}
+
+		ret[n.ID()] = own.buildPeerMap(views.SliceOf(all))[n.ID()]
+	}
+
+	return ret
+}
+
+// buildPeerMap is [PolicyManager.BuildPeerMap] of nodes as pm has them.
+//
+//nolint:gocyclo // global and autogroup:self paths, each with a per-node matcher index
+func (pm *PolicyManager) buildPeerMap(
+	nodes views.Slice[types.NodeView],
+) map[types.NodeID][]types.NodeID {
 	a := pm.addresses()
 
 	// Precompute each node's route ranges and exit-node status once; the
@@ -1399,7 +1436,7 @@ func (pm *PolicyManager) unreducedRules(node types.NodeView) []tailcfg.FilterRul
 			} else if nodeHasUserIdentity(
 				node,
 			) {
-				uids = []uint{node.User().ID()}
+				uids = []uint{node.PolicyUser().ID()}
 			}
 
 			for _, uid := range uids {
@@ -1439,7 +1476,7 @@ func (pm *PolicyManager) grantRulesFor(i int, node types.NodeView) []tailcfg.Fil
 		return nil
 	}
 
-	return pm.selfFor(i, node.User().ID()).rules
+	return pm.selfFor(i, node.PolicyUser().ID()).rules
 }
 
 type selfRulesKey struct {
@@ -1595,6 +1632,9 @@ func (pm *PolicyManager) NodeCanHaveTag(node types.NodeView, tag string) bool {
 		return false
 	}
 
+	// Refused tags do not keep the user from giving others.
+	node = node.WithoutRefusal()
+
 	// Check if tag exists in policy
 	owners, exists := pm.pol.TagOwners[Tag(tag)]
 	if !exists {
@@ -1624,7 +1664,7 @@ func (pm *PolicyManager) NodeCanHaveTag(node types.NodeView, tag string) bool {
 			continue
 		}
 
-		if node.User().Valid() && pm.userMatchesOwner(node.User(), owner) {
+		if u := node.PolicyUser(); u.Valid() && pm.userMatchesOwner(u, owner) {
 			return true
 		}
 	}
@@ -1849,7 +1889,7 @@ func (pm *PolicyManager) NodeCanApproveRoute(
 
 		autoMap, exitSet, err = resolveAutoApprovers(
 			pm.pol,
-			pm.usersWith(node.User()),
+			pm.usersWith(node.WithoutRefusal().PolicyUser()),
 			views.SliceOf([]types.NodeView{node}),
 		)
 		if err != nil {
@@ -3145,7 +3185,7 @@ func (pm *PolicyManager) siblingSelfSources(
 			continue
 		}
 
-		owner := router.User().ID()
+		owner := router.PolicyUser().ID()
 
 		for _, r := range router.SubnetRoutes() {
 			a.owners.in(r, func(o ownerAddr) {
@@ -3194,7 +3234,7 @@ func selfSourceOfSibling(
 	srcs map[uint]map[types.NodeID]bool,
 	viewer, peer types.NodeView,
 ) bool {
-	return nodeHasUserIdentity(viewer) && srcs[viewer.User().ID()][peer.ID()]
+	return nodeHasUserIdentity(viewer) && srcs[viewer.PolicyUser().ID()][peer.ID()]
 }
 
 // Three things make a node list another that does not list it back, as on

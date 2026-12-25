@@ -24,6 +24,7 @@ type Seen struct {
 	NoExpiry  bool
 	// Expires is zero for none.
 	Expires  time.Time
+	Refused  bool
 	Approved bool
 	Routes   []int
 	Key      int
@@ -56,6 +57,7 @@ type Server interface {
 	EndKey(key int, revoke bool) error
 	Login(l Login) (Answer, error)
 	Logout(machine, nodeKey int) error
+	AskTags(nodeKey int, tags []string) error
 	Retag(node int, tags []string) error
 	Expire(node int, enforce bool) error
 	SetApproval(on bool) error
@@ -275,6 +277,7 @@ func (r *Run) compareNode(
 		Ephemeral: n.Ephemeral,
 		NoExpiry:  n.NoExpiry,
 		Expires:   g.Expires,
+		Refused:   n.Refused,
 		Approved:  n.Approved,
 		Routes:    n.Routes,
 		Key:       n.Key,
@@ -343,6 +346,8 @@ func check(
 		from, to = from.Add(DefaultExpiry), to.Add(DefaultExpiry)
 	case EndStamp:
 		from = from.Add(-2 * time.Hour)
+	case AskStamp:
+		from, to = from.Add(-24*time.Hour), to.Add(-24*time.Hour)
 	case LogoutStamp, ContactStamp, UseStamp:
 	}
 

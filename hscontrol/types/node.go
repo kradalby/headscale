@@ -207,6 +207,11 @@ type Node struct {
 	// apart the same way.
 	KeyExpiryDisabled bool `gorm:"default:false"`
 
+	// AskRefused says that the client of a user's device last asked for tags the
+	// device may not have. As on Tailscale SaaS it is then nobody's to the policy,
+	// until its client asks for others or logs in; see [Node.PolicyUser].
+	AskRefused bool `gorm:"default:false"`
+
 	// LastSeen is when the node was last in contact with
 	// headscale. It is best effort and not persisted.
 	LastSeen *time.Time `gorm:"column:last_seen"`
@@ -399,6 +404,37 @@ func (node *Node) HasIP(i netip.Addr) bool {
 // When a node has tags, the tags define its identity (not the user).
 func (node *Node) IsTagged() bool {
 	return len(node.Tags) > 0
+}
+
+// PolicyUser is the user the policy finds the node by, or nil.
+func (node *Node) PolicyUser() *User {
+	if !node.IsMember() {
+		return nil
+	}
+
+	return node.User
+}
+
+// IsMember reports whether the policy takes the node for one of a member.
+func (node *Node) IsMember() bool { return !node.IsTagged() && !node.AskRefused }
+
+// PolicyUser is [Node.PolicyUser].
+func (nv NodeView) PolicyUser() UserView { return nv.ж.PolicyUser().View() }
+
+// IsMember is [Node.IsMember].
+func (nv NodeView) IsMember() bool { return nv.ж.IsMember() }
+
+// WithoutRefusal is the node as it is to its own user: for the routes it serves,
+// the tags it may ask for and the peers it lists.
+func (nv NodeView) WithoutRefusal() NodeView {
+	if !nv.Valid() || !nv.AskRefused() {
+		return nv
+	}
+
+	n := *nv.ж
+	n.AskRefused = false
+
+	return n.View()
 }
 
 // IsUserOwned returns true if node is owned by a user (not tagged).
@@ -1607,7 +1643,8 @@ func sameSlice[E comparable](a, b []E) bool {
 // and enabled exit routes because autogroup:internet and exit-node
 // reduction depend on which exit nodes are advertised-and-approved.
 func (nv NodeView) HasPolicyChange(other NodeView) bool {
-	if nv.Approved() != other.Approved() || nv.TypedUserID() != other.TypedUserID() {
+	if nv.Approved() != other.Approved() || nv.TypedUserID() != other.TypedUserID() ||
+		nv.AskRefused() != other.AskRefused() {
 		return true
 	}
 
@@ -1946,7 +1983,7 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		n.LastSeen, n.OfflineSince = nil, nil
 		// Maps read the owner's profile above, never credential/admin metadata.
 		n.User, n.AuthKey, n.AuthKeyID, n.CreatedByUserID = nil, nil, nil, nil
-		n.Expiry, n.KeyExpiryDisabled = nil, false
+		n.Expiry, n.KeyExpiryDisabled, n.AskRefused = nil, false, false
 		n.Hostinfo = nil
 		n.Unhealthy, n.ActiveSessions, n.SessionEpoch, n.ReportGen, n.UpdatedAt = false, 0, 0, 0, time.Time{}
 

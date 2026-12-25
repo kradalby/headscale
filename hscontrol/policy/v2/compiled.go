@@ -162,7 +162,7 @@ func buildUserNodeIndex(
 
 	for _, n := range nodes.All() {
 		if nodeHasUserIdentity(n) {
-			uid := n.User().ID()
+			uid := n.PolicyUser().ID()
 			idx[uid] = append(idx[uid], n)
 		}
 	}
@@ -244,7 +244,7 @@ func (o ownerIndex) in(p netip.Prefix, fn func(ownerAddr)) {
 
 // A user association alone does not establish ownership: tagged nodes may retain their creator.
 func nodeHasUserIdentity(node types.NodeView) bool {
-	return !node.IsTagged() && node.User().Valid()
+	return node.PolicyUser().Valid()
 }
 
 // compileNodeAttrs returns the per-node CapMap derived from policy
@@ -800,11 +800,11 @@ func ownSelfRules(
 	node types.NodeView,
 	userIdx userNodeIndex,
 ) keyedRules {
-	if node.IsTagged() || cg.self == nil || !node.User().Valid() {
+	if cg.self == nil || !nodeHasUserIdentity(node) {
 		return keyedRules{}
 	}
 
-	return userSelfRules(cg, node.User().ID(), userIdx)
+	return userSelfRules(cg, node.PolicyUser().ID(), userIdx)
 }
 
 // selfUsers returns, sorted, the users whose autogroup:self rules node holds:
@@ -817,11 +817,11 @@ func selfUsers(
 	userIdx userNodeIndex,
 	owners ownerIndex,
 ) []uint {
-	own := nodeHasUserIdentity(node) && len(userIdx[node.User().ID()]) > 0
+	own := nodeHasUserIdentity(node) && len(userIdx[node.PolicyUser().ID()]) > 0
 	// Oracle paths ask this of every node; only a router needs the lookup.
 	if len(routes) == 0 {
 		if own {
-			return []uint{node.User().ID()}
+			return []uint{node.PolicyUser().ID()}
 		}
 
 		return nil
@@ -829,7 +829,7 @@ func selfUsers(
 
 	users := map[uint]bool{}
 	if own {
-		users[node.User().ID()] = true
+		users[node.PolicyUser().ID()] = true
 	}
 
 	for _, r := range routes {
@@ -1355,8 +1355,8 @@ func diffNodes(prev, pm *PolicyManager) *nodeChange {
 			}
 
 			// User aliases resolve the loaded association, even without a foreign key.
-			if n.User().Valid() {
-				c.users[n.User().ID()] = struct{}{}
+			if n.PolicyUser().Valid() {
+				c.users[n.PolicyUser().ID()] = struct{}{}
 			}
 		}
 	}

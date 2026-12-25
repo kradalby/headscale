@@ -47,6 +47,12 @@ type (
 	Delete struct{ Node int }
 	// Logout is a client that logs out under NodeKey.
 	Logout struct{ Machine, NodeKey int }
+	// AskTags is a running client that asks, under NodeKey, for other tags than it
+	// asked for last.
+	AskTags struct {
+		NodeKey int
+		Tags    []string
+	}
 	// SetOwners changes the owners of a tag; Undefine drops the tag.
 	SetOwners struct {
 		Tag      string
@@ -144,7 +150,7 @@ func (o Retag) Apply(w *World) []*World {
 			}
 		}
 
-		n.Tags = sorted(o.Tags)
+		n.Tags, n.Refused = sorted(o.Tags), false
 	})
 }
 
@@ -260,6 +266,23 @@ func (o Logout) Send(
 	s Server,
 ) ([]Answer, error) {
 	return nil, s.Logout(o.Machine, o.NodeKey)
+}
+
+// Apply implements [Op]. A login may have replaced the node key.
+func (o AskTags) Apply(w *World) []*World {
+	return one(w, func(w *World) {
+		if n := w.byNodeKey(o.NodeKey); n != nil {
+			w.askTags(n, sorted(o.Tags))
+			w.seen(n)
+		}
+	})
+}
+
+// Send implements [Op].
+func (o AskTags) Send(
+	s Server,
+) ([]Answer, error) {
+	return nil, s.AskTags(o.NodeKey, o.Tags)
 }
 
 // Apply implements [Op].
