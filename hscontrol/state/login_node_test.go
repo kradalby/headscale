@@ -36,15 +36,15 @@ const loginPolicy = `{
 }`
 
 // loginState is a server with the policy above and the users it names.
-func loginState(t *testing.T) (*State, *types.User, *types.User) {
-	t.Helper()
+func loginState(tb testing.TB) (*State, *types.User, *types.User) {
+	tb.Helper()
 
-	s := newRetagTestState(t)
+	s := newRetagTestState(tb)
 	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
-	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+	require.NoError(tb, s.UpdatePolicyManagerUsersForTest())
 
 	_, err := s.SetPolicy([]byte(loginPolicy))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return s, alice, bob
 }

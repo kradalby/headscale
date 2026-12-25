@@ -31,14 +31,14 @@ type doubtNode struct {
 }
 
 // newDoubtNode has only the test end a doubt of the node.
-func newDoubtNode(t *testing.T) doubtNode {
-	t.Helper()
+func newDoubtNode(tb testing.TB) doubtNode {
+	tb.Helper()
 
-	s, alice, bob := loginState(t)
+	s, alice, bob := loginState(tb)
 	s.beforeLearn = func() { <-s.closing.Done() }
 
 	node, err := s.loginForTest(key.NewMachine().Public(), alice)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return doubtNode{
 		State: s,

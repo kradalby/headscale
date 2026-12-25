@@ -2181,13 +2181,13 @@ func TestExpiredTaggedNodeReauthRetags(t *testing.T) {
 
 // newRetagTestState builds a State with an empty policy (tagged-PAK tags need
 // no tagOwners entry).
-func newRetagTestState(t *testing.T) *State {
-	t.Helper()
+func newRetagTestState(tb testing.TB) *State {
+	tb.Helper()
 
-	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
-	s, err := NewState(t.Context(), cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
+	cfg := persistTestConfig(tb.TempDir() + "/headscale.db")
+	s, err := NewState(tb.Context(), cfg)
+	require.NoError(tb, err)
+	tb.Cleanup(func() { _ = s.Close() })
 
 	return s
 }

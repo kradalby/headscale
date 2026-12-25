@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -21,11 +22,29 @@ import (
 
 var errRowRefused = errors.New("the row is refused")
 
+// caseTB is the test as one of its cases uses it: what the case starts ends with it.
+type caseTB struct {
+	*testing.T
+
+	rt *rapid.T
+}
+
+func (c caseTB) Cleanup(f func()) { c.rt.Cleanup(f) }
+
+func (c caseTB) TempDir() string {
+	//nolint:usetesting // that of the test stays until the last case
+	dir, err := os.MkdirTemp("", "state-")
+	require.NoError(c.rt, err)
+	c.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return dir
+}
+
 // TestRapidCloseDoesNotWaitForAStalledDatabase: whichever statement that nobody
 // waits for stalls, a shutdown ends it.
 func TestRapidCloseDoesNotWaitForAStalledDatabase(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		d := newDoubtNode(t)
+		d := newDoubtNode(caseTB{t, rt})
 		s, node := d.State, d.node
 		s.beforeLearn = nil
 
@@ -105,7 +124,7 @@ func TestRapidReportBesideADoubt(t *testing.T) {
 	addr := netip.MustParseAddr("192.0.2.10")
 
 	rapid.Check(t, func(rt *rapid.T) {
-		d := newDoubtNode(t)
+		d := newDoubtNode(caseTB{t, rt})
 		s, node := d.State, d.node
 
 		if rapid.Bool().Draw(rt, "another profile reports") {
@@ -194,7 +213,7 @@ func TestRapidDoubtKeepsWhatMemoryHad(t *testing.T) {
 	route := netip.MustParsePrefix("10.9.0.0/24")
 
 	rapid.Check(t, func(rt *rapid.T) {
-		d := newDoubtNode(t)
+		d := newDoubtNode(caseTB{t, rt})
 		s, id := d.State, d.node.ID()
 
 		stripped := rapid.Bool().Draw(rt, "it has no IPv6 address")
