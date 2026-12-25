@@ -2,6 +2,7 @@ package hscontrol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/assets"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/templates"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
@@ -71,12 +73,16 @@ func httpUserError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	userMsg := ""
 
-	if herr, ok := errors.AsType[HTTPError](err); ok {
-		if herr.Code != 0 {
-			code = herr.Code
-		}
+	// Wherever err passed through, it is told as what it is.
+	told := state.Unsure(err)
+	if told != nil {
+		code, userMsg = http.StatusServiceUnavailable, unsureUserMsg(told)
+	}
 
-		userMsg = herr.UserMsg
+	if herr, ok := errors.AsType[HTTPError](err); ok {
+		if told == nil {
+			code, userMsg = cmp.Or(herr.Code, code), herr.UserMsg
+		}
 
 		log.Error().Err(errForLog(herr.Err)).Int(zf.Code, code).
 			Msgf("user msg: %s", herr.Msg)
@@ -101,6 +107,20 @@ func httpUserError(w http.ResponseWriter, err error) {
 	_, werr := w.Write([]byte(page.Render()))
 	if werr != nil {
 		log.Error().Err(werr).Msg("failed to write HTML error response")
+	}
+}
+
+// unsureUserMsg is what a person at a login page can do about told, of
+// [state.Unsure].
+func unsureUserMsg(told error) string {
+	switch {
+	case errors.Is(told, state.ErrStoredLater):
+		return "The change is made. You can close this window."
+	case errors.Is(told, state.ErrUserUnsure):
+		// The provider's answer that brought the user is spent.
+		return "Nothing was changed. Start the login again on your device in a moment."
+	default:
+		return "Nothing was changed. Go back and try again in a moment."
 	}
 }
 

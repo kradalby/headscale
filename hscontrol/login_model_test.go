@@ -844,6 +844,14 @@ func TestLoginCells(t *testing.T) {
 func TestPostgresLoginCells(t *testing.T) {
 	t.Parallel()
 
+	testLoginCells(t, []int{1, 0}, onPostgres(t))
+}
+
+// onPostgres is an option of [createTestApp]: each app has a new database on one
+// PostgreSQL, started here.
+func onPostgres(t *testing.T) func(*types.Config) {
+	t.Helper()
+
 	pg, err := postgrestest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
@@ -851,7 +859,7 @@ func TestPostgresLoginCells(t *testing.T) {
 
 	t.Cleanup(pg.Cleanup)
 
-	testLoginCells(t, []int{1, 0}, func(cfg *types.Config) {
+	return func(cfg *types.Config) {
 		dsn, err := pg.CreateDatabase(t.Context())
 		require.NoError(t, err)
 
@@ -873,7 +881,7 @@ func TestPostgresLoginCells(t *testing.T) {
 				Ssl:  "disable",
 			},
 		}
-	})
+	}
 }
 
 // cellShards run at the same time, each on servers of its own.

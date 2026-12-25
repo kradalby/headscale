@@ -16,6 +16,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/capver"
+	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -358,6 +360,17 @@ func TestHttpUserError(t *testing.T) {
 			err:          errTestUnexpected,
 			wantCode:     http.StatusInternalServerError,
 			wantContains: "Something went wrong. Please try again later.",
+		},
+		{
+			name: "a change stored later is made",
+			err: fmt.Errorf(
+				"%w: %w",
+				state.ErrStoredLater,
+				db.ErrCommitUnknown,
+			),
+			wantCode:       http.StatusServiceUnavailable,
+			wantContains:   "The change is made.",
+			wantNotContain: "database",
 		},
 		{
 			name:         "html_structure_present",

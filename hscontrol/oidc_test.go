@@ -1417,13 +1417,17 @@ type oidcBrowser struct {
 	client    *http.Client
 }
 
-func newOIDCBrowser(t *testing.T) *oidcBrowser {
+func newOIDCBrowser(t *testing.T, options ...func(*types.Config)) *oidcBrowser {
 	t.Helper()
 
-	return newOIDCBrowserWithPrefix(t, "")
+	return newOIDCBrowserWithPrefix(t, "", options...)
 }
 
-func newOIDCBrowserWithPrefix(t *testing.T, prefix string) *oidcBrowser {
+func newOIDCBrowserWithPrefix(
+	t *testing.T,
+	prefix string,
+	options ...func(*types.Config),
+) *oidcBrowser {
 	t.Helper()
 
 	idp, err := mockoidc.Run()
@@ -1433,7 +1437,7 @@ func newOIDCBrowserWithPrefix(t *testing.T, prefix string) *oidcBrowser {
 		_ = idp.Shutdown()
 	})
 
-	app := createTestApp(t)
+	app := createTestApp(t, options...)
 
 	// The provider derives its OIDC redirect_uri from the server URL, and
 	// the server serves the router the provider is registered on, so bind
