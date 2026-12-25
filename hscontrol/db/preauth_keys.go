@@ -13,7 +13,6 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"tailscale.com/util/set"
 )
 
@@ -617,23 +616,26 @@ func (hsdb *HSDatabase) GetPreAuthKeyByID(id uint64) (*types.PreAuthKey, error) 
 func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 	return tx.Transaction(func(db *gorm.DB) error {
 		// A login with the key may be about to commit. What follows must see its node.
-		res := db.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
-			Select("id").
-			Find(
+		err := holdNodesThenKeys(db, func(tx *gorm.DB) *gorm.DB {
+			return tx.Where("auth_key_id = ?", id)
+		}, func(tx *gorm.DB) error {
+			res := tx.Select("id").Find(
 				&[]types.Credential{},
 				"kind = ? AND id = ?",
 				types.CredentialPreAuthKey,
 				id,
 			)
-		if res.Error != nil {
+			if res.Error == nil && res.RowsAffected == 0 {
+				return ErrPreAuthKeyNotFound
+			}
+
 			return res.Error
+		})
+		if err != nil {
+			return err
 		}
 
-		if res.RowsAffected == 0 {
-			return ErrPreAuthKeyNotFound
-		}
-
-		res = db.Model(&types.Credential{}).
+		res := db.Model(&types.Credential{}).
 			Where("kind = ? AND id = ? AND ephemeral = ?", types.CredentialPreAuthKey, id, true).
 			Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
 			Update("revoked", gorm.Expr("COALESCE(revoked, ?)", revokedNow()))
@@ -646,7 +648,7 @@ func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 		}
 
 		// First, clear the foreign key reference on any nodes using this key
-		err := db.Model(&types.Node{}).
+		err = db.Model(&types.Node{}).
 			Where("auth_key_id = ?", id).
 			Update("auth_key_id", nil).Error
 		if err != nil {

@@ -1183,3 +1183,91 @@ func TestKeyDeleteSeesALoginThatCommitsLate(t *testing.T) {
 	})
 	t.Run("postgres", func(t *testing.T) { test(t, newPostgresTestDB(t)) })
 }
+
+// TestKeyAndUserDeleteLockOrder: logins, deletes of keys and deletes of the user who
+// has them, at once and without the locks of State, never deadlock. The nodes have
+// the user, or tags and one of the user's keys. Only PostgreSQL locks rows.
+func TestKeyAndUserDeleteLockOrder(t *testing.T) {
+	db := newPostgresTestDB(t)
+
+	for round := range 30 {
+		user := db.CreateUserForTest(fmt.Sprintf("user%d", round))
+		uid := types.UserID(user.ID)
+
+		keys := make([]*types.PreAuthKey, 0, 3)
+		nodes := make([]*types.Node, 0, 6)
+
+		for i := range cap(keys) {
+			made, err := db.CreatePreAuthKey(&uid, true, i == 0, nil, nil)
+			require.NoError(t, err)
+			key, err := db.GetPreAuthKeyByID(made.ID)
+			require.NoError(t, err)
+
+			keys = append(keys, key)
+		}
+
+		for i := range cap(nodes) {
+			node := db.CreateRegisteredNodeForTest(user, fmt.Sprintf("n%d-%d", round, i))
+			columns := map[string]any{"auth_key_id": keys[i%len(keys)].ID}
+
+			if i%2 == 0 {
+				columns["user_id"], columns["tags"] = nil, `["tag:a"]`
+				columns["created_by_user_id"] = uid
+			}
+
+			require.NoError(t, db.DB.Model(&types.Node{}).Where("id = ?", node.ID).
+				Updates(columns).Error)
+
+			nodes = append(nodes, node)
+		}
+
+		var ops []func() error
+
+		for i, node := range nodes {
+			key := keys[(i+round)%len(keys)]
+
+			ops = append(ops, func() error {
+				return db.Write(func(tx *gorm.DB) error {
+					err := tx.Model(&types.Node{}).Where("id = ?", node.ID).
+						Update("auth_key_id", key.ID).Error
+					if err != nil {
+						return err
+					}
+
+					return ClaimPreAuthKey(tx, key, false)
+				})
+			})
+		}
+
+		for _, key := range keys {
+			ops = append(ops, func() error { return db.DeletePreAuthKey(key.ID) })
+		}
+
+		ops = append(ops, func() error {
+			return db.Write(func(tx *gorm.DB) error {
+				c, err := LockUserContents(tx, uid)
+				if err != nil {
+					return err
+				}
+
+				return DestroyUserContents(tx, c)
+			})
+		})
+
+		errs := make(chan error, len(ops))
+
+		var wg sync.WaitGroup
+		for _, op := range ops {
+			wg.Go(func() { errs <- op() })
+		}
+
+		wg.Wait()
+		close(errs)
+
+		for err := range errs {
+			if err != nil {
+				require.NotContains(t, err.Error(), "deadlock", "round %d", round)
+			}
+		}
+	}
+}
