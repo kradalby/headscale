@@ -135,7 +135,8 @@ func (fd *frontDoor) quiet(at string) {
 		before := fd.srv.State().Snapshot().Rev()
 		busy := fd.busy()
 
-		if len(busy) == 0 && fd.srv.State().Snapshot().Rev() == before && !fd.sweep() {
+		if len(busy) == 0 && fd.srv.State().Snapshot().Rev() == before &&
+			!fd.sweep() && fd.unmoved(before) {
 			took := time.Since(start)
 			fd.run.tally.quiets++
 			fd.run.tally.quietAll += took
@@ -157,6 +158,14 @@ func (fd *frontDoor) quiet(at string) {
 
 		<-tick.C
 	}
+}
+
+// unmoved reports whether the server has done nothing since rev, also not at the
+// moment the clock moved on to, as the collector can.
+func (fd *frontDoor) unmoved(rev uint64) bool {
+	synctest.Wait()
+
+	return fd.srv.State().Snapshot().Rev() == rev
 }
 
 // sweep runs the expiry sweep the server's scheduled tasks run, which a
@@ -570,6 +579,10 @@ func (fd *frontDoor) requireStored(after string) {
 	if !fd.run.slice.Judges("stored") {
 		return
 	}
+
+	// The collector may have come since the last look.
+	synctest.Wait()
+	fd.collect(after, false)
 
 	if d := statemodel.Stored(fd); d != "" {
 		fd.t.Fatalf("after %s: %s", after, d)

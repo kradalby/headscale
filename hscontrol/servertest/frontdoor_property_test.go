@@ -6267,6 +6267,10 @@ func (fd *frontDoor) requireLoaded(at string, ended map[types.NodeID]chan struct
 		}
 	}
 
+	// What the collector took as the old server ended stays gone.
+	synctest.Wait()
+	fd.collect(at, false)
+
 	was := fd.w
 
 	defer func() { fd.w = was }()
@@ -6615,8 +6619,11 @@ func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 
 	// A real clock moves on between two requests; a bubble's stands still
 	// until the case moves it, so a write's "now", an expiry's, would
-	// still be now at the next request.
-	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+	// still be now at the next request. While a settled state is judged it stands
+	// still: every answer is then of one moment, before or after the collector.
+	if !fd.settling {
+		defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
+	}
 
 	from := time.Now()
 	if !fd.racing {
