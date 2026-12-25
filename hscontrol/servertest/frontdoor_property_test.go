@@ -382,6 +382,8 @@ type frontDoor struct {
 	// not ([frontDoor.stopsUnsure]).
 	doubts map[types.NodeID]time.Time
 	untold map[types.NodeID]time.Time
+	// sure is when the server has read every device again whose COMMIT failed last.
+	sure time.Time
 	// lag is, of a model an order is played on, what memory may not show yet.
 	lag *fdLag
 	// sat are the nodes that had a session open since the last settle, noted
@@ -7413,6 +7415,11 @@ func (fd *frontDoor) mustCollect(
 	armed := fd.armed[id].at
 	if fd.restarted.After(armed) {
 		armed = fd.restarted
+	}
+
+	// The server arms the timers of a device in doubt again once it has read it.
+	if fd.sure.After(armed) {
+		armed = fd.sure
 	}
 
 	// The write that failed when its timer had run out can be its deletion: the

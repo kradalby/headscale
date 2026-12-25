@@ -1152,6 +1152,10 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		),
 	)
 
+	if fd.faults.unsaid.Load() {
+		fd.sure = time.Now().Add(fdAsksAgain)
+	}
+
 	// The server knows that a write failed, and what it holds stands.
 	if !fd.faults.noAnswer.Load() {
 		return false, false
