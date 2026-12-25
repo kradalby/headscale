@@ -1481,6 +1481,7 @@ func drawEdits(t *rapid.T, w World) []Edit {
 	reuse := chance(t, 12, "reuse")
 	announce := chance(t, 12, "announce-approve")
 	withdraw := chance(t, 12, "withdraw-auto")
+	move := chance(t, 12, "move-auto")
 
 	switch {
 	case len(nodes) > 0 && reuse:
@@ -1491,6 +1492,8 @@ func drawEdits(t *rapid.T, w World) []Edit {
 		n := pickAny(t, auto, "withdrawer")
 
 		return []Edit{Withdraw{n.ID, drawHeld(t, n.AutoApproved)}}
+	case len(auto) > 0 && move:
+		return drawMoveAuto(t, w, pickAny(t, auto, "moved"))
 	}
 
 	// The gate sets only how long the list may grow: one edit or the
@@ -1509,6 +1512,38 @@ func drawEdits(t *rapid.T, w World) []Edit {
 
 		return e
 	}), 1, most).Draw(t, "edits")
+}
+
+// drawMoveAuto gives n, a route of which the auto-approvers approved, another
+// owner: half the time one they approve it for too, and half the time once they
+// stopped approving it, which alone takes no approval away.
+func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
+	r := pickAny(t, n.AutoApproved, "auto-route")
+	by := w.Policy.AutoApprovers
+
+	var tags []int
+
+	for i := range numTags {
+		if w.Policy.DefinesTag(i) && !slices.Equal(n.Tags, []int{i}) {
+			tags = append(tags, i)
+		}
+	}
+
+	if len(tags) == 0 {
+		return []Edit{drawEdit(t, w)}
+	}
+
+	move := Retag{ID: n.ID, Tags: []int{pickAny(t, tags, "to-tag")}}
+	both, lost := chance(t, 2, "both-approve"), chance(t, 2, "approvers-first")
+
+	switch {
+	case both:
+		return []Edit{SetAutoApprovers{approving(by, r, Sel{Kind: SelTag, I: move.Tags[0]})}, move}
+	case lost:
+		return []Edit{SetAutoApprovers{notApproving(by, r)}, move}
+	}
+
+	return []Edit{move}
 }
 
 // drawReuse deletes a node and registers another taking the freed
@@ -1748,6 +1783,14 @@ func Retags(w World, id types.NodeID) *rapid.Generator[Edit] {
 	})
 }
 
+// RetagOpen reports whether nothing says what an admin's retag of n onto tags does
+// to its routes: the same tags again, with a route that the auto-approvers
+// approved and may approve no longer. No capture shows whether that is judged
+// again as for a new owner (PBT.md), so no property draws it.
+func RetagOpen(n Node, tags []int) bool {
+	return len(n.AutoApproved) > 0 && n.ownedAs(Node{Tags: tags})
+}
+
 // drawRetag tags n with tags the policy defines, as an admin does; or,
 // for a tagged node, mostly, logs it in as a user, which untags it.
 func drawRetag(t *rapid.T, w World, n Node) (Edit, bool) {
@@ -1771,6 +1814,8 @@ func drawRetag(t *rapid.T, w World, n Node) (Edit, bool) {
 	}
 
 	switch {
+	case !untag && RetagOpen(n, tags):
+		return nil, false
 	case n.Tagged() && untag && len(w.Topology.Users) > 0:
 		return Retag{n.ID, nil, pickAny(t, w.Topology.Users, "login").ID}, true
 	case len(tags) > 0:

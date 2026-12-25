@@ -159,16 +159,47 @@ var proneShapes = []Shape{
 	},
 	{
 		Name: "retag-off-approver",
-		Why:  "a retag off the identity that auto-approved a route the node keeps",
-		Min:  0.006,
+		Why:  "an owner move off the only identity that auto-approved an announced route",
+		Min:  0.004,
 		Step: func(b, a *View, st Step) bool {
-			return slices.ContainsFunc(edits[Retag](st), func(e Retag) bool {
-				return len(e.Tags) > 0 && nodeMoved(b, a, e.ID, func(was, is Node) bool {
-					return slices.ContainsFunc(
-						was.AutoApproved,
-						func(r int) bool { return slices.Contains(is.Approved, r) && !a.Approvable(is, r) },
-					)
-				})
+			return ownerMovedRoute(b, a, st, func(was, is Node, r int) bool {
+				return b.Approvable(was, r) && slices.Contains(was.AutoApproved, r) &&
+					!slices.Contains(is.Approved, r)
+			})
+		},
+	},
+	{
+		Name: "move-between-approvers",
+		Why:  "an owner move of an auto-approved route onto an identity that has it auto-approved too",
+		Min:  0.004,
+		Step: func(b, a *View, st Step) bool {
+			return ownerMovedRoute(b, a, st, func(was, is Node, r int) bool {
+				return slices.Contains(was.AutoApproved, r) &&
+					slices.Contains(is.AutoApproved, r)
+			})
+		},
+	},
+	{
+		Name: "move-off-lost-approver",
+		Why:  "an owner move after the auto-approvers stopped approving an announced route",
+		Min:  0.002,
+		Step: func(b, a *View, st Step) bool {
+			return ownerMovedRoute(b, a, st, func(was, is Node, r int) bool {
+				return (!b.Approvable(was, r) || !a.Approvable(was, r)) &&
+					slices.Contains(was.AutoApproved, r) &&
+					!slices.Contains(is.Approved, r)
+			})
+		},
+	},
+	{
+		Name: "move-keeps-admin-route",
+		Why:  "an owner move with an admin's route that nobody auto-approves for the new owner",
+		Min:  0.004,
+		Step: func(b, a *View, st Step) bool {
+			return ownerMovedRoute(b, a, st, func(was, is Node, r int) bool {
+				return slices.Contains(was.Approved, r) &&
+					!slices.Contains(was.AutoApproved, r) &&
+					!a.Approvable(is, r)
 			})
 		},
 	},
@@ -305,6 +336,19 @@ func unapprovedInside(v *View, d Sel, n Node) bool {
 			return r < numRulePrefixes && p.Bits() <= Prefixes[r].Bits() &&
 				p.Contains(Prefixes[r].Addr())
 		})
+}
+
+// ownerMovedRoute reports whether st gave a node of b another owner, with
+// a route it announces that holds.
+func ownerMovedRoute(b, a *View, st Step, holds func(was, is Node, r int) bool) bool {
+	return slices.ContainsFunc(edits[Retag](st), func(e Retag) bool {
+		return nodeMoved(b, a, e.ID, func(was, is Node) bool {
+			return !is.ownedAs(was) && slices.ContainsFunc(
+				is.Announced,
+				func(r int) bool { return holds(was, is, r) },
+			)
+		})
+	})
 }
 
 // approvedAfterApproversMoved reports whether a step's auto-approvers

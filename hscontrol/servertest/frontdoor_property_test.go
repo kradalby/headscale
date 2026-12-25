@@ -5719,6 +5719,10 @@ func (fd *frontDoor) retagApprover(at string) bool {
 	r := pending[rapid.IntRange(0, len(pending)-1).Draw(fd.t, "pending")]
 	t := rapid.IntRange(0, len(policymodel.Tags)-1).Draw(fd.t, "approver-tag")
 
+	if policymodel.RetagOpen(n, []int{t}) {
+		return false
+	}
+
 	if !fd.w.Policy.DefinesTag(t) {
 		fd.edit(
 			at,

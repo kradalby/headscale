@@ -344,6 +344,12 @@ func approverScript(w World, who, way int) []Step {
 // document keys approvers by route.
 func approving(aa AutoApprovers, route int, by Sel) AutoApprovers {
 	aa = aa.clone()
+	if route == exit4 || route == exit6 {
+		aa.Exit = append(aa.Exit, by)
+
+		return aa
+	}
+
 	if i := slices.IndexFunc(
 		aa.Routes,
 		func(ra RouteApproval) bool { return ra.Route == route },
@@ -356,10 +362,28 @@ func approving(aa AutoApprovers, route int, by Sel) AutoApprovers {
 	return aa
 }
 
+// notApproving is aa without what approves route.
+func notApproving(aa AutoApprovers, route int) AutoApprovers {
+	aa = aa.clone()
+	if route == exit4 || route == exit6 {
+		aa.Exit = nil
+
+		return aa
+	}
+
+	aa.Routes = slices.DeleteFunc(aa.Routes, func(ra RouteApproval) bool {
+		p := Prefixes[ra.Route]
+
+		return p.Bits() <= Prefixes[route].Bits() && p.Overlaps(Prefixes[route])
+	})
+
+	return aa
+}
+
 // approverAwayScript is three steps on n: the auto-approvers come to
 // approve a route it does not announce for its own identity; it announces
 // the route, which they approve; it is retagged onto a tag the policy
-// defines that does not approve it, and the approval stays. None when n
+// defines that does not approve it, and the approval goes. None when n
 // has no identity a token names alone, or no route or tag is left.
 func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
 	by, ok := ownIdentity(v, n)

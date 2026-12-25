@@ -513,7 +513,9 @@ func (e Leave) String() string { return fmt.Sprintf("leave n%d", e.ID) }
 // Retag sets a node's tags, as an admin does (tags the policy defines;
 // the node loses its user, and auto-approval runs); or, with none, makes
 // it User's again, as a login of that user does, which renews its key
-// and runs auto-approval for the new owner.
+// and runs auto-approval for the new owner. What only the auto-approvers
+// approved goes if they do not approve it for the new owner, as on Tailscale:
+// a change of the policy alone takes no approval away, the next owner does.
 type Retag struct {
 	ID   types.NodeID
 	Tags []int
@@ -526,13 +528,33 @@ func (e Retag) apply(w *World) {
 		return
 	}
 
+	was := *n
+
 	if len(e.Tags) == 0 {
 		n.Tags, n.User, n.Expired, n.Deadline = nil, e.User, false, time.Time{}
 	} else {
 		n.Tags, n.User = slices.Clone(e.Tags), 0
 	}
 
+	if !n.ownedAs(was) {
+		v := NewView(*w)
+		gone := slices.DeleteFunc(
+			slices.Clone(n.AutoApproved),
+			func(r int) bool { return v.Approvable(*n, r) },
+		)
+		n.Approved = dropRoutes(n.Approved, gone)
+		n.AutoApproved = dropRoutes(n.AutoApproved, gone)
+	}
+
 	autoApprove(w, e.ID, false)
+}
+
+// ownedAs reports whether n has the tags of was, in any order, or its user.
+func (n Node) ownedAs(was Node) bool {
+	return n.User == was.User && slices.Equal(
+		slices.Sorted(slices.Values(n.Tags)),
+		slices.Sorted(slices.Values(was.Tags)),
+	)
 }
 
 // undo has none when a login renews an expired key, here or in the
