@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -33,13 +34,41 @@ var (
 )
 
 // callbackRefusedError says that the callback ended in no confirmation page.
-type callbackRefusedError struct{ status int }
+type callbackRefusedError struct {
+	status int
+	// says is what its page tells the person ([pageSays]).
+	says string
+}
 
 func (e *callbackRefusedError) Error() string {
 	return fmt.Sprintf(
-		"servertest: the callback does not reach the confirmation page: %d",
+		"servertest: the callback does not reach the confirmation page: %d%s",
 		e.status,
+		e.says,
 	)
+}
+
+// What a login page says of a write that the server does not know the end of.
+const (
+	pageUnchanged = "Nothing was changed."
+	pageMade      = "The change is made."
+)
+
+// pageSays is which of the two the page of a 503 says, or "": without either a person
+// does not know what to do.
+func pageSays(resp *http.Response) string {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return ""
+	}
+
+	page, _ := io.ReadAll(resp.Body)
+	for _, text := range []string{pageUnchanged, pageMade} {
+		if strings.Contains(string(page), text) {
+			return ": " + text
+		}
+	}
+
+	return ""
 }
 
 // DriveOIDCLogin completes the interactive login waiting on authID
@@ -168,7 +197,7 @@ func DriveOIDCLogin(
 	}
 
 	if csrfURL.Path == "" {
-		return &callbackRefusedError{status: resp.StatusCode}
+		return &callbackRefusedError{status: resp.StatusCode, says: pageSays(resp)}
 	}
 
 	var csrf string
@@ -215,7 +244,12 @@ func DriveOIDCLogin(
 	defer confirmed.Body.Close()
 
 	if confirmed.StatusCode != http.StatusOK {
-		return fmt.Errorf("the confirmation: %d", confirmed.StatusCode) //nolint:err113
+		//nolint:err113
+		return fmt.Errorf(
+			"the confirmation: %d%s",
+			confirmed.StatusCode,
+			pageSays(confirmed),
+		)
 	}
 
 	return nil

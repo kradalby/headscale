@@ -226,6 +226,7 @@ func (fd *frontDoor) loggedIn(id types.NodeID, in statemodel.Login) {
 	}
 
 	fd.speaks(id)
+	fd.refusal(id, false, refusedLogin)
 
 	if !fd.racing {
 		nd := fd.nodes[id]

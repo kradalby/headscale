@@ -187,6 +187,9 @@ type fdNode struct {
 	keyEphemeral bool
 	// keyTags are the tags its key carries.
 	keyTags []int
+	// asked are the tags its client asks for in every request (`tailscale set
+	// --advertise-tags`), and so those of its last one.
+	asked []int
 	// loggedOut is set once its client logged out: it holds no node key.
 	loggedOut bool
 	// extras are further map sessions of the node this step opened: the
@@ -335,7 +338,8 @@ type frontDoor struct {
 	clock bool
 	// idle is, for each node, the earliest its sessions can have ended:
 	// when it was last seen in one, or the settle before it was first
-	// seen without one.
+	// seen without one; or when a client was told since that it is the
+	// node ([loginOp.expected]).
 	idle map[types.NodeID]time.Time
 	// armed is, for each node, the latest its collector timer can have
 	// been armed by what the front door saw of it; restarted is when the
@@ -366,6 +370,9 @@ type frontDoor struct {
 	moved []*loginOp
 	// steps are those of an order that count once it is the one that happened.
 	steps []string
+	// order says that this is a fork, on which an order is played, and crowded that
+	// more than one operation is in it.
+	order, crowded bool
 	// asOf is when the operation at hand of an order was done: the server may take
 	// long after a race to find out what is stored, and a key end meanwhile.
 	asOf time.Time
@@ -978,8 +985,10 @@ func newFDLate(points int) *fdLate {
 type fdFaults struct {
 	fails, loses, failsNodes bool
 	doubt                    bool
-	meets                    []string
-	late                     *fdLate
+	// in is the call in which the COMMIT is that gets no answer, "" for any.
+	in    string
+	meets []string
+	late  *fdLate
 
 	writes, answers atomic.Int64
 	// met is set once either happened, and noAnswer once the answer was lost.
@@ -1087,7 +1096,7 @@ func (fd *frontDoor) fault(point string) error {
 		f.late.arrive()
 	}
 
-	if point != at || f.doubt && !inCall("(*State).HandleNodeFrom") ||
+	if point != at || !inCall(f.in) ||
 		f.answers.Add(-1) != 0 {
 		return nil
 	}
@@ -1664,6 +1673,10 @@ func nodeOf(e policymodel.Edit) types.NodeID {
 
 // apply applies e to the model.
 func (fd *frontDoor) apply(e policymodel.Edit) {
+	if e, ok := e.(policymodel.Retag); ok && len(e.Tags) > 0 {
+		fd.refusal(e.ID, false, refusedTagged)
+	}
+
 	fd.metOp(e)
 	fd.model()
 	fd.setWorld(fd.w.Apply(e))
@@ -1878,9 +1891,21 @@ func (fd *frontDoor) hostinfo(n policymodel.Node, routes bool) *tailcfg.Hostinfo
 		hi.Hostname = nd.host
 	}
 
+	if nd := fd.nodes[n.ID]; nd != nil {
+		hi.RequestTags = tagNames(nd.asked)
+	}
+
 	if !routes {
 		hi.RoutableIPs = nil
 	}
+
+	return hi
+}
+
+// loginHostinfo is [frontDoor.hostinfo] of a login that asks for tags, or for none.
+func (fd *frontDoor) loginHostinfo(n policymodel.Node, tags []int) *tailcfg.Hostinfo {
+	hi := fd.hostinfo(n, true)
+	hi.RequestTags = tagNames(tags)
 
 	return hi
 }
@@ -2833,8 +2858,12 @@ func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 	fd.says(id)
 }
 
-// connect opens id's map session.
+// connect opens id's map session. A login that was refused left its client asking for
+// other tags.
 func (fd *frontDoor) connect(at string, id types.NodeID) {
+	n, _ := fd.w.Topology.Node(id)
+	fd.nodes[id].tc.Direct().SetHostinfo(fd.hostinfo(n, true))
+
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
@@ -2963,7 +2992,7 @@ func (fd *frontDoor) login(
 
 	// The machine may have another name since its last login, which the login
 	// alone tells when the client is gone before its report.
-	hi := fd.hostinfo(n, true)
+	hi := fd.loginHostinfo(n, nil)
 	if uniform(fd.t, 3, "renamed machine") == 0 {
 		hi.Hostname = fmt.Sprintf("renamed%d", uniform(fd.t, 3, "machine name"))
 		fd.run.tally.edits["(a login of a renamed machine)"]++
@@ -2988,7 +3017,7 @@ func (fd *frontDoor) login(
 	fd.answered(at, id, nd.tc)
 	fd.tallyShared(n, "an interactive login")
 
-	nd.loggedOut = false
+	nd.loggedOut, nd.asked = false, nil
 
 	fd.loggedIn(id, fd.browserLogin(n, u.ID, false))
 
@@ -3048,7 +3077,7 @@ func (fd *frontDoor) keyLoginAway(
 		tc.Persist(),
 		fd.nodes[n.ID].Key,
 		controlclient.LoginInteractive,
-		fd.hostinfo(n, true),
+		fd.loginHostinfo(n, nil),
 		nil,
 		false,
 	)
@@ -4610,7 +4639,7 @@ func (fd *frontDoor) keyLogin(n policymodel.Node, key string) error {
 		fd.nodes[n.ID].tc.Persist(),
 		key,
 		controlclient.LoginInteractive,
-		fd.hostinfo(n, true),
+		fd.loginHostinfo(n, nil),
 		nil,
 	)
 }
@@ -4658,7 +4687,7 @@ func (fd *frontDoor) keyLoggedIn(at string, n policymodel.Node) {
 	fd.answered(at, n.ID, nd.tc)
 	fd.tallyShared(n, "a login with a key")
 
-	nd.loggedOut = false
+	nd.loggedOut, nd.asked = false, nil
 
 	fd.loggedIn(n.ID, fd.keyLoginOf(n))
 
@@ -5553,8 +5582,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 		n, _ = fd.w.Topology.Node(n.ID)
 	}
 
-	hi := fd.hostinfo(n, true)
-	hi.RequestTags = tagNames(a.tags)
+	hi := fd.loginHostinfo(n, a.tags)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -5612,7 +5640,7 @@ func (fd *frontDoor) reauthTags(at string) bool {
 	fd.answered(at, n.ID, nd.tc)
 	fd.tallyShared(n, "a login requesting tags")
 
-	nd.loggedOut = false
+	nd.loggedOut, nd.asked = false, a.tags
 
 	fd.loggedIn(n.ID, fd.browserLogin(n, a.u.ID, true))
 
@@ -7582,11 +7610,17 @@ func (fd *frontDoor) collect(at string, judge bool) {
 			}
 
 			fd.t.Fatalf(
-				"%s: ephemeral n%d was deleted at most %v after its last session or login, before the inactivity timeout %v",
+				"%s: ephemeral n%d was deleted at most %v after its last session or login, before the inactivity timeout %v: idle since %v, armed %v, gone %v, expired %t, its key ends %+v, asks for %v",
 				at,
 				n.ID,
 				idle,
 				timeout,
+				since,
+				fd.armed[n.ID].at,
+				gone,
+				n.Expired,
+				nd.life.Expiry,
+				tagNames(nd.asked),
 			)
 		}
 
@@ -7818,6 +7852,7 @@ func (c *caseTB) end() {
 const (
 	fdGoesOn  = "a server goes on after a COMMIT unanswered"
 	fdInDoubt = "a device in doubt meets "
+	fdKeyLost = "the lost removal of a key meets "
 )
 
 // fdTally counts what a run did.
@@ -7926,6 +7961,44 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 			if t.steps[fdInDoubt+what] == 0 {
 				tb.Errorf("no case had %s%s", fdInDoubt, what)
 			}
+		}
+
+		for _, what := range lostKeyMeets {
+			if t.steps[fdKeyLost+what] == 0 {
+				tb.Logf("no case had %s%s", fdKeyLost, what)
+			}
+		}
+
+		if !slices.ContainsFunc(lostKeyMeets, func(what string) bool {
+			return t.steps[fdKeyLost+what] > 0
+		}) {
+			tb.Errorf("no case lost the answer to the removal of a node's key")
+		}
+	}
+
+	if t.steps["a node key taken: its client streams true"] == 0 {
+		tb.Errorf("no login took the node key of an open stream")
+	}
+
+	// What becomes of a refused ask, and that the policy told: a race that has each
+	// is rarer than a run is long, for all that is known.
+	for _, how := range fdRefusals {
+		alone := t.steps[fdRefused+"alone: "+how]
+		raced := t.steps[fdRefused+"in a race: "+how]
+
+		switch {
+		case alone+raced == 0:
+			tb.Errorf("no case had %s%s", fdRefused, how)
+		case alone == 0:
+			tb.Logf("no case had %salone: %s", fdRefused, how)
+		case raced == 0:
+			tb.Logf("no case had %sin a race: %s", fdRefused, how)
+		}
+	}
+
+	for _, what := range fdRefusedMeets {
+		if t.steps[fdRefused+"seen in "+what] == 0 {
+			tb.Errorf("no case had %sseen in %s", fdRefused, what)
 		}
 	}
 
