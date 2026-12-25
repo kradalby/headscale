@@ -6101,10 +6101,6 @@ func (fd *frontDoor) restart(at string, turn bool) {
 	fd.run.tally.steps[stepNames[stepServerRestart]]++
 	fd.run.tally.restarts++
 
-	// A restart serves the configured extra records alone, which is none
-	// here; the published ones were the running server's own state.
-	fd.records = nil
-
 	held := map[types.NodeID]string{}
 	// stale is each held session's pollDone: the old server's stream.
 	stale := map[types.NodeID]chan struct{}{}
@@ -6149,25 +6145,13 @@ func (fd *frontDoor) restart(at string, turn bool) {
 			}
 		},
 	)
-	fd.restarted, fd.goesOn = time.Now(), false
-	fd.listen()
-
-	// It remembers nothing that waits for a person.
-	for _, w := range fd.waits {
-		w.lost = true
-	}
+	fd.startsAnew()
 
 	for _, nd := range fd.nodes {
 		nd.life.Restarted()
 	}
 
 	fd.requireLoaded(at, stale)
-
-	// The new server remembers no sessions, no one who held a route, and
-	// no SSH approval.
-	fd.elections = policymodel.NewElections()
-	clear(fd.approvals)
-	clear(fd.unheld)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -6285,6 +6269,22 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
 		fd.apply(policymodel.SetOnline{ID: id, Online: false})
 	}
+}
+
+// startsAnew has the model forget what a server that starts again does: who held a
+// route, the SSH approvals and all that waits for a person. The published extra
+// records were its own state too, and none are configured here.
+func (fd *frontDoor) startsAnew() {
+	fd.restarted, fd.records, fd.goesOn = time.Now(), nil, false
+	fd.elections = policymodel.NewElections()
+	clear(fd.approvals)
+	clear(fd.unheld)
+
+	for _, w := range fd.waits {
+		w.lost = true
+	}
+
+	fd.listen()
 }
 
 // requireLoaded holds what a server just started serves to the model with every

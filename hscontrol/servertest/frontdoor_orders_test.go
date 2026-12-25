@@ -809,6 +809,11 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
+		if reloaded {
+			m.elections = fd.elections
+			clear(m.approvals)
+		}
+
 		if lost {
 			for id, nd := range m.nodes {
 				if reloaded {
@@ -1060,8 +1065,7 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		fd.tb,
 		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
 	)
-	fd.restarted, fd.records, fd.goesOn = time.Now(), nil, false
-	fd.listen()
+	fd.startsAnew()
 	fd.quiet(at)
 
 	return true, true
