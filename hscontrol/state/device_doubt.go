@@ -440,8 +440,7 @@ func (s *State) settleDevice(dev device) error {
 		}
 
 		// Another node had its name, or a report announced other routes.
-		if n.GivenName() != row.GivenName ||
-			!slices.Equal(n.ApprovedRoutes().AsSlice(), row.ApprovedRoutes) {
+		if n.GivenName() != row.GivenName || !sameApprovals(n, row) {
 			s.rowBehind(row.ID)
 		}
 	}

@@ -3555,7 +3555,9 @@ func (s *State) publishRegistration(
 // stored, and keeps what reports, sessions and user refreshes changed since.
 func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 	return func(n *types.Node) {
-		was := types.Node{NodeKey: n.NodeKey, Hostinfo: n.Hostinfo}
+		was := types.Node{
+			NodeKey: n.NodeKey, Hostinfo: n.Hostinfo, Tags: n.Tags, UserID: n.UserID,
+		}
 
 		n.NodeKey = candidate.NodeKey
 		n.RegisterMethod = candidate.RegisterMethod
@@ -3646,7 +3648,7 @@ func (s *State) storeSettled(
 	// The graph settles what the row could not know: a suffix for a name that
 	// another node holds, and routes that a report announced since.
 	if node.GivenName() != stored.GivenName ||
-		!slices.Equal(node.ApprovedRoutes().AsSlice(), stored.ApprovedRoutes) {
+		!sameApprovals(node, stored) {
 		settled, err := s.persistNodeLocked(node)
 
 		switch {
@@ -5338,19 +5340,42 @@ func sortedPrefixes(p []netip.Prefix) []netip.Prefix {
 	return slices.SortedFunc(slices.Values(p), netip.Prefix.Compare)
 }
 
+// sameApprovals reports whether a and b have the same routes approved, by the same: a
+// route that only the policy approved can go with the owner.
+func sameApprovals(a types.NodeView, b *types.Node) bool {
+	return slices.Equal(a.ApprovedRoutes().AsSlice(), b.ApprovedRoutes) &&
+		samePrefixes(a.AutoApprovedRoutes().AsSlice(), b.AutoApprovedRoutes)
+}
+
 // samePrefixes reports whether a and b hold the same prefixes, in any order.
 func samePrefixes(a, b []netip.Prefix) bool {
 	return slices.Equal(sortedPrefixes(a), sortedPrefixes(b))
 }
 
-// approveForLogin gives n, which a login makes of before, the announced routes
-// that the policy lets its owner approve. As on Tailscale SaaS it does so for
-// a new node key or a change to the announced routes; a login that changes
-// neither approves nothing. It is part of the login's own write: after it, a
-// retag could have the routes judged for another owner.
+// approveForLogin is [State.approveForOwner] for n, which a login makes of before.
+// As on Tailscale SaaS it approves for a new node key, a change to the announced
+// routes or another owner; a login that changes none of them approves nothing. It is
+// part of the login's own write: after it, a retag could have the routes judged for
+// another owner.
 func (s *State) approveForLogin(before types.NodeView, n *types.Node) {
-	if registrationPreservesRouteInputs(before, n.View()) {
+	if sameOwner(before, n.View()) && registrationPreservesRouteInputs(before, n.View()) {
 		return
+	}
+
+	s.approveForOwner(before, n)
+}
+
+// approveForOwner gives n, made of before, the announced routes that the policy lets
+// its owner approve. What an administrator enabled stays. What only the policy
+// approved goes with the owner it was approved for, unless the new one has it too, as
+// on Tailscale SaaS.
+func (s *State) approveForOwner(before types.NodeView, n *types.Node) {
+	if !sameOwner(before, n.View()) {
+		n.ApprovedRoutes = slices.DeleteFunc(
+			slices.Clone(n.ApprovedRoutes),
+			func(r netip.Prefix) bool { return slices.Contains(n.AutoApprovedRoutes, r) },
+		)
+		n.AutoApprovedRoutes = nil
 	}
 
 	dropWithdrawnAutoApprovals(n)
@@ -6608,6 +6633,8 @@ func (s *State) setNodeTags(
 		revision,
 		true,
 		func(_ *nodeEdit, node *types.Node) error {
+			before := *node
+
 			node.Tags = validatedTags
 
 			// The user keeps the right to log the node in again, as on
@@ -6620,8 +6647,7 @@ func (s *State) setNodeTags(
 			node.UserID = nil
 			node.User = nil
 
-			// The new tags may approve announced routes, as on Tailscale SaaS.
-			s.approveAnnouncedRoutes(node)
+			s.approveForOwner(before.View(), node)
 
 			return nil
 		},

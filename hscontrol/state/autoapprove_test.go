@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -598,6 +599,17 @@ func TestLoginApprovesInItsOwnWrite(t *testing.T) {
 				// Runs once the login has published its node.
 				s.beforeUsersPublish = func() {
 					retag.Do(func() {
+						// Approved with the login. The tag takes it away again.
+						assert.Equal(
+							t,
+							[]netip.Prefix{route},
+							approvedRoutes(
+								t,
+								s,
+								s.Snapshot().GetNodesByMachineKey(mk)[0].ID(),
+							),
+						)
+
 						done := make(chan error, 1)
 
 						go func() {
@@ -648,11 +660,11 @@ func TestLoginApprovesInItsOwnWrite(t *testing.T) {
 				after, ok := s.GetNodeByID(node.ID())
 				require.True(t, ok)
 				require.True(t, after.IsTagged(), "the retag came after")
-				assert.Equal(t, []netip.Prefix{route}, approvedRoutes(t, s, node.ID()))
+				assert.Empty(t, approvedRoutes(t, s, node.ID()))
 
 				row, err := s.db.GetNodeByID(node.ID())
 				require.NoError(t, err)
-				assert.Equal(t, types.Prefixes{route}, row.ApprovedRoutes)
+				assert.Empty(t, row.ApprovedRoutes)
 			})
 		}
 	}
@@ -784,4 +796,284 @@ func TestLoginDecidesOnRoutesOnce(t *testing.T) {
 			assert.ElementsMatch(t, routes, approvedRoutes(t, s, node.ID()))
 		})
 	}
+}
+
+const ownerRoutesPolicy = `{
+	"tagOwners": {"tag:client": ["alice@"], "tag:prod": ["alice@"]},
+	"autoApprovers": {
+		"routes": {
+			"10.20.0.0/16": ["alice@"],
+			"10.21.0.0/16": ["tag:client"],
+			"10.22.0.0/16": ["tag:prod"],
+			"10.23.0.0/16": ["alice@", "tag:prod"]
+		},
+		"exitNode": ["tag:client"]
+	}
+}`
+
+// ownerRoutes has a router log in on a server with [ownerRoutesPolicy].
+type ownerRoutes struct {
+	*State
+
+	t       *testing.T
+	alice   *types.User
+	machine key.MachinePublic
+	// announced are a route for each entry of the policy, one that nobody approves,
+	// and the exit routes.
+	announced []netip.Prefix
+}
+
+func newOwnerRoutes(t *testing.T, s *State, alice *types.User) ownerRoutes {
+	t.Helper()
+
+	_, err := s.SetPolicy([]byte(ownerRoutesPolicy))
+	require.NoError(t, err)
+
+	r := ownerRoutes{
+		State:     s,
+		t:         t,
+		alice:     alice,
+		machine:   key.NewMachine().Public(),
+		announced: slices.Clone(tsaddr.ExitRoutes()),
+	}
+	for i := 20; i <= 24; i++ {
+		r.announced = append(r.announced, r.route(i))
+	}
+
+	return r
+}
+
+func (r ownerRoutes) route(i int) netip.Prefix {
+	return netip.MustParsePrefix(fmt.Sprintf("10.%d.1.0/24", i))
+}
+
+// login logs the router in, with a key that has tags or in a browser.
+func (r ownerRoutes) login(browser bool, tags ...string) (types.NodeView, error) {
+	r.t.Helper()
+
+	nodeKey := key.NewNode().Public()
+	hi := &tailcfg.Hostinfo{Hostname: "router", RoutableIPs: r.announced}
+
+	if browser {
+		hi.RequestTags = tags
+		id := types.MustAuthID()
+		require.NoError(r.t, r.SetAuthCacheEntry(
+			id,
+			types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: r.machine,
+				NodeKey:    nodeKey,
+				Hostname:   hi.Hostname,
+				Hostinfo:   hi,
+			}),
+		))
+
+		return r.HandleNodeFromAuthPath(id, types.UserID(r.alice.ID), nil, "oidc")
+	}
+
+	pak, err := r.CreatePreAuthKey(r.alice.TypedID(), true, false, nil, tags)
+	require.NoError(r.t, err)
+
+	return r.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth: &tailcfg.RegisterResponseAuth{
+				AuthKey: pak.Key,
+			},
+			NodeKey:  nodeKey,
+			Hostinfo: hi,
+		},
+		r.machine,
+	)
+}
+
+// approved holds the router to the routes that the policy gives its owner, and to
+// those of also, in memory and in its row.
+func (r ownerRoutes) approved(id types.NodeID, owner string, also ...netip.Prefix) {
+	r.t.Helper()
+
+	want := map[string][]netip.Prefix{
+		"":           {r.route(20), r.route(23)},
+		"tag:client": append(slices.Clone(tsaddr.ExitRoutes()), r.route(21)),
+		"tag:prod":   {r.route(22), r.route(23)},
+	}[owner]
+	want = append(want, also...)
+
+	assert.ElementsMatch(r.t, want, approvedRoutes(r.t, r.State, id))
+
+	row, err := r.db.GetNodeByID(id)
+	require.NoError(r.t, err)
+	assert.ElementsMatch(r.t, want, row.ApprovedRoutes.List())
+}
+
+// TestNewOwnerHasItsRoutes: the routes that only the policy approved are judged again
+// with every change of the owner, in the write that makes it, as recorded from
+// Tailscale (node-routes-owner).
+func TestNewOwnerHasItsRoutes(t *testing.T) {
+	const alice, client, prod = "", "tag:client", "tag:prod"
+
+	for _, by := range []string{"admin", "key", "browser"} {
+		for _, change := range [][2]string{
+			{alice, client},
+			{alice, prod},
+			{client, prod},
+			{prod, client},
+			{client, alice},
+			{prod, alice},
+		} {
+			if by == "admin" && change[1] == alice {
+				continue
+			}
+
+			t.Run(
+				fmt.Sprintf("%s: %q to %q", by, change[0], change[1]),
+				func(t *testing.T) {
+					s, user, _ := loginState(t)
+					r := newOwnerRoutes(t, s, user)
+
+					tags := func(owner string) []string {
+						if owner == alice {
+							return nil
+						}
+
+						return []string{owner}
+					}
+
+					node, err := r.login(false, tags(change[0])...)
+					require.NoError(t, err)
+					r.approved(node.ID(), change[0])
+
+					rev := s.Snapshot().Rev()
+
+					if by == "admin" {
+						_, err = s.SetNodeTags(node.ID(), tags(change[1]))
+						assert.Equal(t, rev+1, s.Snapshot().Rev())
+					} else {
+						var again types.NodeView
+
+						again, err = r.login(by == "browser", tags(change[1])...)
+						require.Equal(t, node.ID(), again.ID())
+					}
+
+					require.NoError(t, err)
+					r.approved(node.ID(), change[1])
+				},
+			)
+		}
+	}
+}
+
+// TestRoutesOfAnAdminOutliveTheOwner: what an administrator enabled stays with a new
+// owner, also what the policy approved before. What the administrator left out comes
+// back if the new owner has it.
+func TestRoutesOfAnAdminOutliveTheOwner(t *testing.T) {
+	s, alice, _ := loginState(t)
+	r := newOwnerRoutes(t, s, alice)
+	node, err := r.login(false)
+	require.NoError(t, err)
+
+	_, err = s.SetApprovedRoutes(node.ID(), []netip.Prefix{r.route(20), r.route(24)})
+	require.NoError(t, err)
+	_, err = s.SetNodeTags(node.ID(), []string{"tag:prod"})
+	require.NoError(t, err)
+	r.approved(node.ID(), "tag:prod", r.route(20), r.route(24))
+
+	_, err = s.SetNodeTags(node.ID(), []string{"tag:client"})
+	require.NoError(t, err)
+	r.approved(node.ID(), "tag:client", r.route(20), r.route(24))
+}
+
+// TestPolicyAloneChangesNoApproval: an entry that goes or comes back is seen when the
+// owner changes, not before.
+func TestPolicyAloneChangesNoApproval(t *testing.T) {
+	s, alice, _ := loginState(t)
+	r := newOwnerRoutes(t, s, alice)
+	node, err := r.login(false)
+	require.NoError(t, err)
+
+	set := func(policy string) {
+		t.Helper()
+
+		_, err := s.SetPolicy([]byte(policy))
+		require.NoError(t, err)
+	}
+
+	set(`{"tagOwners": {"tag:client": ["alice@"], "tag:prod": ["alice@"]}}`)
+	r.approved(node.ID(), "")
+
+	_, err = s.SetNodeTags(node.ID(), []string{"tag:prod"})
+	require.NoError(t, err)
+	assert.Empty(t, approvedRoutes(t, s, node.ID()))
+
+	set(ownerRoutesPolicy)
+	assert.Empty(t, approvedRoutes(t, s, node.ID()))
+
+	_, err = s.SetNodeTags(node.ID(), []string{"tag:client"})
+	require.NoError(t, err)
+	r.approved(node.ID(), "tag:client")
+}
+
+// TestReportBesideANewOwner: the node announces a route while a login that changes
+// its owner is stored. The policy gave the route to the owner before.
+func TestReportBesideANewOwner(t *testing.T) {
+	s, alice, _ := loginState(t)
+	r := newOwnerRoutes(t, s, alice)
+	node, err := r.login(false)
+	require.NoError(t, err)
+
+	prior := node.AsStruct()
+	candidate := prior.Clone()
+	candidate.UserID, candidate.User, candidate.Tags = nil, nil, []string{"tag:prod"}
+	candidate.NodeKey = key.NewNode().Public()
+	s.approveForLogin(prior.View(), candidate)
+
+	late := netip.MustParsePrefix("10.20.2.0/24")
+	n := prior.Clone()
+	n.Hostinfo.RoutableIPs = append(n.Hostinfo.RoutableIPs, late)
+	n.ApprovedRoutes = append(n.ApprovedRoutes, late)
+	n.AutoApprovedRoutes = append(n.AutoApprovedRoutes, late)
+
+	s.registered(prior, candidate)(n)
+	assert.ElementsMatch(
+		t,
+		[]netip.Prefix{r.route(22), r.route(23)},
+		n.ApprovedRoutes.List(),
+	)
+}
+
+// TestLostLoginGivesTheRoutesOfItsOwner: the login that changed the owner was stored
+// without an answer. The routes come with the owner as the server reads the row.
+func TestLostLoginGivesTheRoutesOfItsOwner(t *testing.T) {
+	t.Parallel()
+
+	s, p, l, _ := doubtfulState(t)
+	r := newOwnerRoutes(t, s, l.user)
+	node, err := r.login(false, "tag:client")
+	require.NoError(t, err)
+
+	pak, err := s.CreatePreAuthKey(
+		l.user.TypedID(),
+		true,
+		false,
+		nil,
+		[]string{"tag:prod"},
+	)
+	require.NoError(t, err)
+
+	p.fault(commitFault{})
+
+	_, err = s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:    &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey: key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname: "router", RoutableIPs: r.announced,
+			},
+		},
+		r.machine,
+	)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	rev := s.Snapshot().Rev()
+	require.NoError(t, s.tryLearn(device{machine: r.machine}))
+	assert.Equal(t, rev+1, s.Snapshot().Rev())
+	r.approved(node.ID(), "tag:prod")
 }
