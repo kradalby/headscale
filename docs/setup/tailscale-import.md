@@ -110,13 +110,15 @@ one. The default is never.
 
 `--api-url` reads a Headscale in place of Tailscale. That API says less than
 the old server knows, so do these by hand. `headscale generate config --running`
-on the old server shows the settings in force, those from its environment too:
+on the old server shows the settings in force, `HEADSCALE_*` variables included
+and secrets as `<redacted>`:
 
 - **`node.expiry`** comes in whole days, and one under a day reads as never.
   Give the new server the value of the old one before the import. The date of
   each device comes over.
 - **DNS** is not in it. Before clients connect, give the new server the `dns`
-  settings of the old one, and copy the file `dns.extra_records_path` names.
+  settings of the old one, the files they name, and what the command does not
+  show: secrets, and variables only the DNS provider reads.
 - **Users** with an email come under it alone, without their user name or
   provider identifier. Before the import, write the email in the policy where
   it has the user name (`alice@`), and bind the users again after it.
