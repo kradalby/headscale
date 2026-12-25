@@ -3405,6 +3405,13 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	nd := m.nodes[id]
 	nd.loggedOut = l.op.lost || startsOver
 
+	// A client whose login got no answer tries again under the same key, and holds
+	// it once that one is answered, whichever of the two is stored last.
+	if holds := l.client.Persist().PrivateNodeKey; l.op.lost && !holds.IsZero() {
+		nv, ok := l.fd.srv.State().GetNodeByID(id)
+		nd.loggedOut = !ok || nv.NodeKey() != holds.Public()
+	}
+
 	if l.op.then == nil && !l.op.lost && !startsOver {
 		m.heardOf(id)
 	}
