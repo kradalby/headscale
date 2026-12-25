@@ -509,6 +509,11 @@ func durable(nm *netmap.NetworkMap) string {
 			},
 		)
 
+		// Nothing but a route, of a peer without an address that the client sees.
+		if len(c.AllowedIPs) == 0 {
+			c.AllowedIPs = nil
+		}
+
 		return policymodel.ClientPeer(c.View())
 	}
 
