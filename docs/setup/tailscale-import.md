@@ -78,7 +78,8 @@ other import, and the machines of this one may not be able to register.
 
 - **Users**, by login name. A login that is an email address also becomes the
   user's email. GitHub (`name@github`) and passkey (`name@passkey`) logins keep
-  their name but can only log in again through a pre-auth key. An email login
+  their name and have no email: they come back with a pre-auth key, or log in
+  once bound with `headscale users bind`. An email login
   that is no valid Headscale user name, such as `alice+ops@example.com`, keeps
   the login as its email and gets it as name with `_` for each character a name
   cannot hold, less any a name cannot start with (`alice_ops@example.com`); the
@@ -92,23 +93,25 @@ other import, and the machines of this one may not be able to register.
   addresses, owner or tags, approved routes, key expiry and approval. Keeping
   the ID lets a running client switch servers without a restart: it knows the
   peers that have not moved yet by the same ID and key. Where the checklist
-  names a device under `device.id-lost`, restart the clients that move. Keeping the stable ID
-  (`nodeId`, such as `nL1Yo8ZY1f11CNTRL`) keeps an exit node a client picked,
-  and API clients that hold `nodeId`, working.
+  names a device under `device.id-lost`, restart the clients that move. Keeping
+  the stable ID (`nodeId`, such as `nL1Yo8ZY1f11CNTRL`) keeps an exit node a
+  client picked, and API clients that hold `nodeId`, working.
 
 What does not come over, and why, is in the "lost" and "by-hand" rows of
 [Tailscale compatibility](../ref/tailscale-compat.md): among them ephemeral
 devices, devices and users shared in from other tailnets, roles, DNS settings,
 keys, webhooks and log streams. Set DNS and the other by-hand settings in the
 configuration file before clients connect; the checklist of `verify` holds
-them. `node.expiry` matters most: a device that logs in to Headscale takes its
-new key expiry from it, and the default is never.
+them. `node.expiry` matters most, and before the import: a device that has key
+expiry on and no date gets one from it then, and each device that logs in to
+Headscale takes its new date from it. The default is never.
 
 `--api-url` reads a Headscale in place of Tailscale. That API says less than
 the old server knows, so do these by hand:
 
-- **Key expiry** comes in whole days, and one under a day reads as never. Copy
-  `node.expiry` from the configuration file of the old server.
+- **`node.expiry`** comes in whole days, and one under a day reads as never.
+  Copy it from the configuration file of the old server before the import. The
+  date of each device comes over exactly.
 - **Users** with an email come under it alone, without their user name or
   provider identifier. Before the import, write the email in the policy where
   it has the user name (`alice@`), and bind the users again after it.
@@ -116,6 +119,9 @@ the old server knows, so do these by hand:
   server and make them again.
 
 ## Point clients at Headscale
+
+Move subnet routers and exit nodes first: a client that moved reaches a device,
+and the routes behind it, only once that device has moved too.
 
 An imported node is waiting for its device. Log each device in to Headscale
 with a pre-auth key of its owner; it lands on its node by machine key and keeps
@@ -160,8 +166,9 @@ Bind each imported user to its identity before it logs in, in one of two ways:
   logged in.
 
 Check that your provider sends the email as verified. A login sets the user's
-email from it and clears one that is not verified, and a policy that names the
-user by email then no longer finds them.
+name and email from the provider. Unless `oidc.require_verified_email` is off, it
+clears an email that is not verified, and a policy that names the user by email
+may then no longer find them.
 
 When a second user was made anyway: delete the node the login made
 (`headscale nodes delete`), then the second user (`headscale users delete`;
