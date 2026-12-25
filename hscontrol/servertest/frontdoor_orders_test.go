@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -4138,23 +4139,54 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 	w := &fdWait{opened: time.Now(), nodes: []types.NodeID{p.src.ID, dst.ID}, client: tc}
 
+	// The destination asks and waits before the approval comes, or asks after it.
+	waits := rapid.Bool().Draw(fd.t, "the destination waits for the approval")
+
 	o := &op{
 		name:     "an approved ssh check",
 		client:   tc,
 		memory:   true,
 		approves: true,
-		run: func() {
-			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-			defer cancel()
+	}
+	o.run = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
 
+		approve := func() {
 			answer = fd.send(
 				http.MethodPost,
 				"/api/v1/auth/approve",
 				map[string]any{"authId": auth.Raw()},
 				nil,
 			)
+		}
+		ask := func() {
 			action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
-		},
+		}
+
+		if !waits {
+			approve()
+			ask()
+
+			return
+		}
+
+		var asked sync.WaitGroup
+
+		asked.Go(ask)
+
+		// A person takes a moment, in which the others are done: what was so
+		// before the approval lets nobody in.
+		<-time.After(time.Millisecond)
+
+		from, sent := time.Now(), o.turn.Add(1)
+
+		approve()
+		asked.Wait()
+
+		if action != nil && action.Accept {
+			o.at.From, o.sent = from, sent
+		}
 	}
 
 	o.canRun = func() bool { return fd.nodes[dst.ID].tc == tc && tc.Polling() }
@@ -5091,6 +5123,16 @@ func (fd *frontDoor) raceWaits(
 				focus, _ = fd.w.Topology.Node(w.nodes[1])
 			}
 		}
+	}
+
+	// The rule that asks for the check may end before the person approves.
+	if rules := fd.w.Policy.SSH; len(rules) > 0 &&
+		slices.ContainsFunc(ops, func(o *op) bool { return o.approves }) &&
+		rapid.Bool().Draw(fd.t, "an ssh rule ends") {
+		i := uniform(fd.t, len(rules), "the ssh rule that ends")
+		ops = append(ops, fd.policyWrite(fd.w.Apply(policymodel.SetSSH{
+			Rules: slices.Delete(slices.Clone(rules), i, i+1),
+		}).Policy))
 	}
 
 	return ops, focus
