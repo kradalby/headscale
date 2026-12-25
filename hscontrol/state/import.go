@@ -197,6 +197,13 @@ func (s *State) ImportTailnet(
 	}
 
 	if dryRun {
+		ctx, cancel := context.WithTimeout(ctx, importTxTimeout)
+		defer cancel()
+
+		// No import may commit or end unsettled between the reads.
+		s.policyMu.RLock()
+		defer s.policyMu.RUnlock()
+
 		if s.importUnsettled.Load() {
 			return nil, nil, ErrImportUnsettled
 		}
@@ -245,6 +252,9 @@ func (s *State) ImportTailnet(
 		}
 
 		result, changes, policyChanged, err = s.applyImport(ctx, in, prep)
+		if errors.Is(err, ErrImportUnsettled) {
+			s.importUnsettled.Store(true)
+		}
 
 		return err
 	}()
@@ -458,7 +468,8 @@ func (s *State) applyImport(
 
 	// The wait for a connection and the statements end with the caller,
 	// the commit only with its own bound: a caller that leaves never makes
-	// the outcome unknown.
+	// the outcome unknown. SQLite's own wait for another writer, its busy
+	// timeout, does not end with the caller.
 	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), importTxTimeout)
 	defer cancel()
 
@@ -493,8 +504,6 @@ func (s *State) applyImport(
 		// or each would get a second row, and no other machine may take
 		// their node keys, until a restart reads what is.
 		held = false
-
-		s.importUnsettled.Store(true)
 
 		for _, n := range in.Nodes {
 			s.unsettledMachines.Store(n.MachineKey, struct{}{})

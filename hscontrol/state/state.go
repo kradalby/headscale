@@ -420,8 +420,8 @@ type State struct {
 	unsettledMachines *xsync.Map[key.MachinePublic, struct{}]
 	// unsettledNodeKeys are their node keys, which no machine may take.
 	unsettledNodeKeys *xsync.Map[key.NodePublic, struct{}]
-	// importUnsettled is set, under policyMu, with the two; no import runs
-	// until a restart. See [ErrImportUnsettled].
+	// importUnsettled is set, under policyMu, by an import that ended in
+	// [ErrImportUnsettled]; no import runs until a restart.
 	importUnsettled atomic.Bool
 
 	// singleUseKeyLocks orders first uses across machines without retaining
@@ -6255,18 +6255,28 @@ func (s *State) CatchUpPolicyUsers() change.Change {
 // updatePolicyManagerUsers pushes the current user list into the policy
 // manager, rebuilds peer adjacency when user identity changed, and returns
 // a PolicyChange when clients need a refresh.
+//
+//nolint:contextcheck // the read has a deadline of its own: a caller that leaves must not end it
 func (s *State) updatePolicyManagerUsers() (change.Change, error) {
 	s.policyUsersMu.Lock()
 	defer s.policyUsersMu.Unlock()
 
-	users, err := s.ListAllUsers()
+	// Taken before the read: a write that marks it since then may be one the
+	// read missed.
+	stale := s.policyUsersStale.Swap(false)
+
+	// An import waits for policyUsersMu while it holds registrations back.
+	ctx, cancel := context.WithTimeout(context.Background(), policyUsersTimeout)
+	defer cancel()
+
+	users, err := hsdb.ListUsers(s.db.DB.WithContext(ctx), nil)
 	if err != nil {
 		s.policyUsersStale.Store(true)
 
 		return change.Change{}, fmt.Errorf("listing users for policy update: %w", err)
 	}
 
-	return s.setPolicyUsersLocked(users)
+	return s.setPolicyUsersLocked(users, stale)
 }
 
 // setPolicyManagerUsers is [State.updatePolicyManagerUsers] for a caller that
@@ -6275,12 +6285,19 @@ func (s *State) setPolicyManagerUsers(users []types.User) (change.Change, error)
 	s.policyUsersMu.Lock()
 	defer s.policyUsersMu.Unlock()
 
-	return s.setPolicyUsersLocked(users)
+	return s.setPolicyUsersLocked(users, s.policyUsersStale.Swap(false))
 }
 
-// setPolicyUsersLocked hands users to the policy manager; the caller holds
-// policyUsersMu.
-func (s *State) setPolicyUsersLocked(users []types.User) (change.Change, error) {
+// policyUsersTimeout bounds the read of the users for the policy; one that
+// fails is made up for by [State.CatchUpPolicyUsers].
+const policyUsersTimeout = 30 * time.Second
+
+// setPolicyUsersLocked hands users to the policy manager, which may lack an
+// earlier write when stale; the caller holds policyUsersMu.
+func (s *State) setPolicyUsersLocked(
+	users []types.User,
+	stale bool,
+) (change.Change, error) {
 	log.Debug().
 		Caller().
 		Int("user.count", len(users)).
@@ -6294,7 +6311,7 @@ func (s *State) setPolicyUsersLocked(users []types.User) (change.Change, error) 
 	}
 
 	// What an earlier failed refresh missed is not known: recompute all.
-	changed = s.policyUsersStale.Swap(false) || changed
+	changed = stale || changed
 
 	log.Debug().
 		Caller().

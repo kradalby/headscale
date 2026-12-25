@@ -1292,8 +1292,8 @@ func TestImportTailnetUnsettled(t *testing.T) {
 	})
 }
 
-// TestImportTailnetMalformed: what the API refuses in a body, State refuses
-// too, for a caller that skipped it.
+// TestImportTailnetMalformed: State refuses a node without its owner,
+// addresses or keys also for a caller that skipped the API's checks.
 func TestImportTailnetMalformed(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
@@ -1479,5 +1479,115 @@ func TestImportTailnetDefaultExpiry(t *testing.T) {
 		require.True(t, res.Nodes[0].Expiry().Valid())
 		require.True(t, res.Nodes[1].KeyExpiryDisabled())
 		require.False(t, res.Nodes[1].Expiry().Valid())
+	})
+}
+
+// TestImportTailnetPreviewWaits: a dry run beside an import whose commit
+// reply is lost sees the server before it or the unsettled import, never the
+// users of one and the nodes of the other.
+func TestImportTailnetPreviewWaits(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		preview := make(chan error, 1)
+
+		s.importCommitted = func() error {
+			go func() {
+				_, _, err := s.ImportTailnet(t.Context(), in, true)
+				preview <- err
+			}()
+
+			// It would have answered by now, from what was just committed.
+			select {
+			case err := <-preview:
+				preview <- err
+			case <-time.After(100 * time.Millisecond):
+			}
+
+			return errImportRead
+		}
+
+		_, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.ErrorIs(t, err, ErrImportUnsettled)
+		require.ErrorIs(t, <-preview, ErrImportUnsettled)
+	})
+}
+
+// TestImportTailnetNotInForce: an import that committed and is not all in
+// force stops the next one too.
+func TestImportTailnetNotInForce(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		pm := s.polMan
+		s.polMan = failingUsersPM{PolicyManager: pm}
+
+		in := tailnetImport()
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.ErrorIs(t, err, ErrImportUnsettled)
+		require.Len(t, res.Nodes, len(in.Nodes))
+		require.Equal(
+			t,
+			len(in.Nodes),
+			traceOf(t, s, in).Nodes,
+			"put in force all the same",
+		)
+
+		s.polMan = pm
+
+		_, _, err = s.ImportTailnet(t.Context(), Import{}, true)
+		require.ErrorIs(t, err, ErrImportUnsettled)
+	})
+}
+
+// TestPolicyUsersStaleMark: a mark set while a refresh runs outlives it, as
+// the refresh may have read the users before the write that is marked.
+func TestPolicyUsersStaleMark(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		resume := make(chan struct{})
+		pm := &blockingSetUsersPolicyManager{
+			PolicyManager: s.polMan,
+			reached:       make(chan struct{}),
+			resume:        resume,
+		}
+		s.polMan = pm
+
+		done := make(chan error, 1)
+
+		go func() {
+			_, _, err := s.CreateUser(types.User{Name: "bob"})
+			done <- err
+		}()
+
+		<-pm.reached
+		require.NoError(t, s.db.DB.Create(&types.User{Name: "alice"}).Error)
+		s.policyUsersStale.Store(true)
+		close(resume)
+		require.NoError(t, <-done)
+
+		s.CatchUpPolicyUsers()
+		require.Len(t, pm.last, 2)
+	})
+}
+
+// TestPolicyUsersReadBounded: an import waits for this read with every
+// registration behind it.
+func TestPolicyUsersReadBounded(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		var bounded bool
+
+		require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").
+			Register("test:deadline", func(db *gorm.DB) {
+				_, bounded = db.Statement.Context.Deadline()
+			}))
+
+		_, err := s.updatePolicyManagerUsers()
+		require.NoError(t, err)
+		require.True(t, bounded)
 	})
 }
