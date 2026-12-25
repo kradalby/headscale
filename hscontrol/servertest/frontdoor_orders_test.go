@@ -4664,51 +4664,85 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 		return there
 	}
 
-	var o *op
-
 	if !u.OIDC() && rapid.Bool().Draw(fd.t, "renamed") {
-		name := fmt.Sprintf("raced%d", rapid.IntRange(0, 2).Draw(fd.t, "raced name"))
+		return fd.userRename(u)
+	}
 
-		o = fd.admin("a user's rename", func() error {
-			return fd.send(http.MethodPost, path+"/rename/"+name, nil, nil)
-		}, func(m *frontDoor) bool {
-			_, there := m.w.Topology.User(u.ID)
+	o := fd.admin(fdUserEnds, func() error {
+		return fd.send(http.MethodDelete, path, nil, nil)
+	}, func(m *frontDoor) bool {
+		return exists(m) && len(m.ownedBy(u.ID)) == 0
+	}, func(m *frontDoor, _ statemodel.Window) { m.userEnds(u.ID) },
+		refusal{exists, http.StatusBadRequest})
 
-			return there && !slices.ContainsFunc(
-				m.w.Topology.Users,
-				func(o policymodel.User) bool {
-					return !o.OIDC() && o.ID != u.ID && o.Name == name
-				},
-			)
-		}, func(m *frontDoor, _ statemodel.Window) {
-			m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
-		}, refusal{exists, http.StatusConflict})
-	} else {
-		o = fd.admin("a user's end", func() error {
+	if rapid.Bool().Draw(fd.t, "with the nodes") {
+		path = fmt.Sprintf("/api/headscale/v0/users/%d?withNodes=true", u.ID)
+		o = fd.admin(fdUserEnds+" with the nodes", func() error {
 			return fd.send(http.MethodDelete, path, nil, nil)
-		}, func(m *frontDoor) bool {
-			return exists(m) && len(m.ownedBy(u.ID)) == 0
-		}, func(m *frontDoor, _ statemodel.Window) { m.userEnds(u.ID) },
-			refusal{exists, http.StatusBadRequest})
+		}, exists, func(m *frontDoor, _ statemodel.Window) {
+			for _, id := range m.ownedBy(u.ID) {
+				m.forget(id)
+			}
 
-		if rapid.Bool().Draw(fd.t, "with the nodes") {
-			path = fmt.Sprintf("/api/headscale/v0/users/%d?withNodes=true", u.ID)
-			o = fd.admin("a user's end with the nodes", func() error {
-				return fd.send(http.MethodDelete, path, nil, nil)
-			}, exists, func(m *frontDoor, _ statemodel.Window) {
-				for _, id := range m.ownedBy(u.ID) {
-					m.forget(id)
-				}
-
-				m.userEnds(u.ID)
-			})
-			o.all = true
-		}
+			m.userEnds(u.ID)
+		})
+		o.all = true
 	}
 
 	o.user = u.ID
 
 	return o
+}
+
+// fdUserEnds starts the name of a user's deletion.
+const fdUserEnds = "a user's end"
+
+// userRename renames u, who is no OIDC user.
+func (fd *frontDoor) userRename(u policymodel.User) *op {
+	name := fmt.Sprintf("raced%d", rapid.IntRange(0, 2).Draw(fd.t, "raced name"))
+	exists := func(m *frontDoor) bool {
+		_, there := m.w.Topology.User(u.ID)
+
+		return there
+	}
+
+	o := fd.admin("a user's rename", func() error {
+		return fd.send(
+			http.MethodPost,
+			fmt.Sprintf("/api/v1/user/%d/rename/%s", u.ID, name),
+			nil,
+			nil,
+		)
+	}, func(m *frontDoor) bool {
+		return exists(m) && !slices.ContainsFunc(
+			m.w.Topology.Users,
+			func(o policymodel.User) bool {
+				return !o.OIDC() && o.ID != u.ID && o.Name == name
+			},
+		)
+	}, func(m *frontDoor, _ statemodel.Window) {
+		m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
+	}, refusal{exists, http.StatusConflict})
+	o.user = u.ID
+
+	return o
+}
+
+// makers are the users who made the key of a node that is there.
+func (fd *frontDoor) makers() []policymodel.User {
+	return slices.DeleteFunc(
+		slices.Clone(fd.w.Topology.Users),
+		func(u policymodel.User) bool {
+			for _, nd := range fd.nodes {
+				k := fd.authKeys[strconv.FormatUint(nd.life.AuthKey, 10)]
+				if k != nil && k.maker == u.ID {
+					return false
+				}
+			}
+
+			return true
+		},
+	)
 }
 
 // ownedBy are the nodes that user u owns.
@@ -5252,6 +5286,26 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops = append(ops, o)
 	}
 
+	// The server reads all users again when one changes, also while it deletes
+	// another.
+	ends := slices.IndexFunc(
+		ops,
+		func(o *op) bool { return strings.HasPrefix(o.name, fdUserEnds) },
+	)
+	if ends >= 0 && len(ops) < orderLimit &&
+		rapid.Bool().Draw(fd.t, "another user changes") {
+		others := slices.DeleteFunc(
+			slices.Clone(fd.w.Topology.Users),
+			func(u policymodel.User) bool { return u.OIDC() || u.ID == ops[ends].user },
+		)
+		if len(others) > 0 {
+			ops = append(
+				ops,
+				fd.userRename(others[uniform(fd.t, len(others), "who changes")]),
+			)
+		}
+	}
+
 	// A client's own request may end the session of its node, or a deletion, or
 	// its connection breaks.
 	collected = fd.breaks || slices.ContainsFunc(ops, func(o *op) bool {
@@ -5665,6 +5719,8 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 		if len(fd.raceUsers) > 0 &&
 			rapid.IntRange(0, 3).Draw(fd.t, "a user who logs in") > 0 {
 			us = fd.raceUsers
+		} else if makers := fd.makers(); len(makers) > 0 {
+			us = makers
 		}
 
 		return fd.userOp(us[uniform(fd.t, len(us), "user")])
