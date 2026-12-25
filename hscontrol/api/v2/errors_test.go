@@ -50,15 +50,17 @@ func TestMapErrorPolicyCheckBusy(t *testing.T) {
 func TestMapErrorDeviceUnsure(t *testing.T) {
 	t.Parallel()
 
-	err := mapError(
-		"setting device authorization",
-		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
-	)
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		err := mapError(
+			"setting device authorization",
+			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
+		)
 
-	var statusErr huma.StatusError
-	require.ErrorAs(t, err, &statusErr)
-	assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
-	assert.Equal(t, state.ErrDeviceUnsure.Error(), err.Error())
+		var statusErr huma.StatusError
+		require.ErrorAs(t, err, &statusErr)
+		assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+		assert.Equal(t, told.Error(), err.Error())
+	}
 }
 
 // TestMapErrorClassifiesVanishedNode pins that a node whose row a lifetime

@@ -332,9 +332,14 @@ func credentialCheckBusy() *Problem {
 }
 
 func unhealthy(detail string, reason HealthCode) *Problem {
+	return unhealthyFor(detail, reason, healthReasons[reason])
+}
+
+// unhealthyFor is [unhealthy] with a message of its own for the reason.
+func unhealthyFor(detail string, reason HealthCode, message string) *Problem {
 	p := newProblem(CodeUnhealthy, detail)
 	p.Details["reasons"] = []HealthMessage{
-		{Code: reason, Message: healthReasons[reason], Details: map[string]any{}},
+		{Code: reason, Message: message, Details: map[string]any{}},
 	}
 
 	return p

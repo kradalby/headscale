@@ -1306,7 +1306,7 @@ func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 		// The doubt can have ended before the mark, unseen by who stores after it.
 		unlock, err = s.lockRow(node.ID())
 		if err != nil {
-			return errStoredLater
+			return ErrStoredLater
 		}
 	}
 	defer unlock()
@@ -1316,12 +1316,25 @@ func (s *State) persistNode(node types.NodeView, extraColumns ...string) error {
 	return err
 }
 
-// errStoredLater is unlike [ErrDeviceUnsure] a change that is made: memory had it
+// ErrStoredLater is unlike [ErrDeviceUnsure] a change that is made: memory had it
 // before its device came in doubt, and [State.storeRows] stores it.
-var errStoredLater = errors.New(
+var ErrStoredLater = errors.New(
 	"an earlier write of the device may be stored and is not read yet; " +
 		"the change is in force and is stored after that",
 )
+
+// Unsure is what a client is told of err, [ErrDeviceUnsure] or
+// [ErrStoredLater], or nil for another error. The cause of err can name the
+// database, which is not for an answer.
+func Unsure(err error) error {
+	for _, told := range []error{ErrDeviceUnsure, ErrStoredLater} {
+		if errors.Is(err, told) {
+			return told
+		}
+	}
+
+	return nil
+}
 
 // persistNodeLocked is [State.persistNode] for a caller holding the
 // node's row lock.

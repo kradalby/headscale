@@ -880,6 +880,7 @@ func TestRegistrationErrorsAnswered(t *testing.T) {
 		"ErrRequestedTagsInvalidOrNotPermitted": CodeTagsNotPermitted,
 		"ErrNodeKeyInUse":                       CodeRegistrationRefused,
 		"ErrDeviceUnsure":                       CodeUnhealthy,
+		"ErrStoredLater":                        CodeUnhealthy,
 		// types.ValidateHostinfo
 		"ErrHostinfoTooLarge": CodeRegistrationRefused,
 		// the read of the user

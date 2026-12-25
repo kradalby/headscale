@@ -1184,10 +1184,13 @@ func (ns *noiseServer) RegistrationHandler(
 			e.Msg("registration refused")
 
 			if httpErr, ok := errors.AsType[HTTPError](err); ok {
-				// Keep permanent errors in HTTP 200 so controlclient surfaces RegisterResponse.Error.
-				if httpErr.Code == http.StatusServiceUnavailable {
-					statusCode = http.StatusServiceUnavailable
+				// Keep permanent errors in HTTP 200 so controlclient surfaces
+				// RegisterResponse.Error; a fault of the server is retried.
+				if httpErr.Code >= http.StatusInternalServerError {
+					statusCode = httpErr.Code
+				}
 
+				if httpErr.Code == http.StatusServiceUnavailable {
 					writer.Header().Set("Retry-After", "10")
 				}
 
@@ -1248,8 +1251,9 @@ func (ns *noiseServer) RegistrationHandler(
 // ends it; now it tries again. It does so after 503 as after 500, but with
 // a Retry-After it would tell its user of a rate limit.
 func serverFault(err error) (int, string) {
-	if errors.Is(err, state.ErrDeviceUnsure) {
-		return http.StatusServiceUnavailable, state.ErrDeviceUnsure.Error()
+	told := state.Unsure(err)
+	if told != nil {
+		return http.StatusServiceUnavailable, told.Error()
 	}
 
 	return http.StatusInternalServerError, "internal server error"

@@ -26,22 +26,24 @@ import (
 	"tailscale.com/types/key"
 )
 
-// A write of a device in doubt is to be sent again: neither done nor a fault.
+// A write of a device in doubt is no fault, and the answer says whether it is made.
 func TestMapErrorDeviceUnsure(t *testing.T) {
-	err := mapError(
-		t.Context(),
-		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
-		[]Code{CodeUnhealthy},
-		nil,
-	)
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		err := mapError(
+			t.Context(),
+			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
+			[]Code{CodeUnhealthy},
+			nil,
+		)
 
-	p, ok := errors.AsType[*Problem](err)
-	require.True(t, ok)
-	require.Equal(t, http.StatusServiceUnavailable, p.Status)
-	//nolint:forcetypeassert
-	reason := p.Details["reasons"].([]HealthMessage)[0]
-	require.Equal(t, ReasonDeviceUnsure, reason.Code)
-	require.Contains(t, reason.Message, "nothing was changed")
+		p, ok := errors.AsType[*Problem](err)
+		require.True(t, ok)
+		require.Equal(t, http.StatusServiceUnavailable, p.Status)
+		//nolint:forcetypeassert
+		reason := p.Details["reasons"].([]HealthMessage)[0]
+		require.Equal(t, ReasonDeviceUnsure, reason.Code)
+		require.Equal(t, told.Error(), reason.Message)
+	}
 }
 
 const nodesPolicy = `{

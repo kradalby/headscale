@@ -633,11 +633,13 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 func TestServerFault(t *testing.T) {
 	cause := db.ErrCommitUnknown
 
-	code, text := serverFault(fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
-	assert.Equal(t, http.StatusServiceUnavailable, code)
-	assert.Equal(t, state.ErrDeviceUnsure.Error(), text)
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		code, text := serverFault(fmt.Errorf("%w: %w", told, cause))
+		assert.Equal(t, http.StatusServiceUnavailable, code)
+		assert.Equal(t, told.Error(), text)
+	}
 
-	code, text = serverFault(cause)
+	code, text := serverFault(cause)
 	assert.Equal(t, http.StatusInternalServerError, code)
 	assert.Equal(t, "internal server error", text)
 
@@ -648,37 +650,150 @@ func TestServerFault(t *testing.T) {
 	assert.Equal(t, state.ErrDeviceUnsure.Error(), strings.TrimSpace(rec.Body.String()))
 }
 
-// TestRegistrationHandler_NoAuthKey: what is no auth key, as one that was mistyped,
-// ends the login with an error that the client shows. Without HTTP 200 it would try
-// for ever.
-func TestRegistrationHandler_NoAuthKey(t *testing.T) {
-	app := createTestApp(t)
+// An error a retry cannot end, the client's or the admin's, comes with HTTP 200
+// and a text, which the client shows and ends the login on.
+func TestRegistrationHandler_ClientErrors(t *testing.T) {
+	join := func(t *testing.T, app *Headscale, secret string, mk key.MachinePublic) key.NodePublic {
+		t.Helper()
 
-	pak, err := app.state.CreatePreAuthKey(nil, true, false, nil, []string{"tag:tag1"})
-	require.NoError(t, err)
-
-	for name, authKey := range map[string]string{
-		"cut":           pak.Key[:len(pak.Key)-3],
-		"one too long":  pak.Key + "x",
-		"prefix alone":  "hskey-auth-",
-		"other kind":    "hskey-api-" + strings.TrimPrefix(pak.Key, "hskey-auth-"),
-		"wrong secret":  pak.Key[:len(pak.Key)-3] + "000",
-		"any text":      "not a key",
-		"not in a part": strings.Replace(pak.Key[len("hskey-auth-"):], "-", "_", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
-			rec := serveRegister(t, ns, tailcfg.RegisterRequest{
-				Version:  tailcfg.CurrentCapabilityVersion,
-				NodeKey:  key.NewNode().Public(),
-				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+		nk := key.NewNode().Public()
+		_, err := app.handleRegister(
+			t.Context(),
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+				NodeKey:  nk,
 				Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
-			})
+			},
+			mk,
+		)
+		require.NoError(t, err)
+
+		return nk
+	}
+
+	userKey := func(t *testing.T, app *Headscale, name string) string {
+		t.Helper()
+
+		user := app.state.CreateUserForTest(name)
+		pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+		require.NoError(t, err)
+
+		return pak.Key
+	}
+
+	byKey := func(secret string) tailcfg.RegisterRequest {
+		return tailcfg.RegisterRequest{
+			NodeKey:  key.NewNode().Public(),
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+		}
+	}
+
+	for _, tt := range []struct {
+		name string
+		// setup returns the request the machine mk sends.
+		setup func(t *testing.T, app *Headscale, mk key.MachinePublic) tailcfg.RegisterRequest
+		text  string
+	}{
+		{
+			name: "malformed-key",
+			setup: func(*testing.T, *Headscale, key.MachinePublic) tailcfg.RegisterRequest {
+				return byKey("hskey-auth-short")
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "unknown-key",
+			setup: func(*testing.T, *Headscale, key.MachinePublic) tailcfg.RegisterRequest {
+				return byKey("nonsense")
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "used-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				secret := userKey(t, app, "user")
+				join(t, app, secret, key.NewMachine().Public())
+
+				return byKey(secret)
+			},
+			text: "authkey already used",
+		},
+		{
+			name: "expired-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				user := app.state.CreateUserForTest("user")
+				pak, err := app.state.CreatePreAuthKey(
+					user.TypedID(),
+					false,
+					false,
+					new(time.Now().Add(-time.Hour)),
+					nil,
+				)
+				require.NoError(t, err)
+
+				return byKey(pak.Key)
+			},
+			text: "authkey expired",
+		},
+		{
+			name: "undefined-tag",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				_, err := app.state.SetPolicy([]byte(`{"tagOwners": {"tag:a": []}}`))
+				require.NoError(t, err)
+
+				pak, err := app.state.CreatePreAuthKey(nil, false, false, nil, []string{"tag:a"})
+				require.NoError(t, err)
+
+				_, err = app.state.SetPolicy([]byte(`{}`))
+				require.NoError(t, err)
+
+				return byKey(pak.Key)
+			},
+			text: "key tagged with non-existent tag: tag:a",
+		},
+		{
+			name: "tags-not-permitted",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				req := byKey(userKey(t, app, "user"))
+				req.Hostinfo.RequestTags = []string{"tag:nobody"}
+
+				return req
+			},
+			text: "requested tags [tag:nobody] are invalid or not permitted",
+		},
+		{
+			name: "other-machine-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				nk := join(t, app, userKey(t, app, "user"), key.NewMachine().Public())
+
+				return tailcfg.RegisterRequest{NodeKey: nk, Expiry: time.Now().Add(-time.Hour)}
+			},
+			text: "node exists with a different machine key",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := createTestApp(t)
+			mk := key.NewMachine().Public()
+			req := tt.setup(t, app, mk)
+			req.Version = tailcfg.CurrentCapabilityVersion
+
+			rec := serveRegister(t, &noiseServer{headscale: app, machineKey: mk}, req)
 			assert.Equal(t, http.StatusOK, rec.Code)
 
 			var resp tailcfg.RegisterResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-			assert.Equal(t, "invalid pre auth key", resp.Error)
+			assert.Equal(t, tt.text, resp.Error)
 		})
 	}
 }

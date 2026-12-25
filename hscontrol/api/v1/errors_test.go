@@ -38,16 +38,19 @@ func TestMapErrorPolicyCheckBusy(t *testing.T) {
 func TestMapErrorDeviceUnsure(t *testing.T) {
 	t.Parallel()
 
-	err := mapError(
-		"deleting node",
-		fmt.Errorf("%w: %w", state.ErrDeviceUnsure, db.ErrCommitUnknown),
-	)
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		err := mapError(
+			"deleting node",
+			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
+		)
 
-	var statusErr huma.StatusError
-	require.ErrorAs(t, err, &statusErr)
-	assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+		var statusErr huma.StatusError
+		require.ErrorAs(t, err, &statusErr)
+		assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
 
-	body, marshalErr := json.Marshal(statusErr)
-	require.NoError(t, marshalErr)
-	assert.NotContains(t, string(body), db.ErrCommitUnknown.Error())
+		body, marshalErr := json.Marshal(statusErr)
+		require.NoError(t, marshalErr)
+		assert.Contains(t, string(body), told.Error())
+		assert.NotContains(t, string(body), db.ErrCommitUnknown.Error())
+	}
 }

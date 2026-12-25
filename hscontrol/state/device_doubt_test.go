@@ -317,7 +317,7 @@ func TestReportBesideALostLogin(t *testing.T) {
 			start(nodeKey)
 			unlock()
 
-			require.ErrorIs(t, <-sent, errStoredLater)
+			require.ErrorIs(t, <-sent, ErrStoredLater)
 			require.NoError(t, s.tryLearn(dev))
 
 			row := d.stored(t, node.ID())
@@ -541,7 +541,7 @@ func TestEndOfADoubtKeepsOtherChanges(t *testing.T) {
 
 			lose(d)
 			unlock()
-			require.ErrorIs(t, <-sent, errStoredLater)
+			require.ErrorIs(t, <-sent, ErrStoredLater)
 			require.NoError(t, d.tryLearn(d.dev))
 
 			row := d.stored(t, d.node.ID())

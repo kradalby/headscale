@@ -249,10 +249,9 @@ func mapError(msg string, err error) error {
 			http.Header{"Retry-After": {"10"}},
 		)
 
-	// Its cause can name the database, which is not for the answer.
-	case errors.Is(err, state.ErrDeviceUnsure):
+	case state.Unsure(err) != nil:
 		return huma.ErrorWithHeaders(
-			huma.Error503ServiceUnavailable(state.ErrDeviceUnsure.Error()),
+			huma.Error503ServiceUnavailable(state.Unsure(err).Error()),
 			http.Header{"Retry-After": {"10"}},
 		)
 

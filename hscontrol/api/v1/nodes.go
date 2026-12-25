@@ -594,7 +594,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		node, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
-		if errors.Is(err, state.ErrDeviceUnsure) {
+		if state.Unsure(err) != nil {
 			return nil, mapError("setting tags", err)
 		}
 

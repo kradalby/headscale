@@ -448,11 +448,14 @@ func mapError(ctx context.Context, err error, declared []Code, own []answer) err
 		p, ok = unauthorized(), true
 	}
 
-	if !ok && errors.Is(err, state.ErrDeviceUnsure) {
-		p, ok = unhealthy(
-			"Nothing was changed; try again.",
-			ReasonDeviceUnsure,
-		), true
+	told := state.Unsure(err)
+	if !ok && told != nil {
+		detail := "Nothing was changed; try again."
+		if errors.Is(told, state.ErrStoredLater) {
+			detail = "The change is made; there is no need to send it again."
+		}
+
+		p, ok = unhealthyFor(detail, ReasonDeviceUnsure, told.Error()), true
 	}
 
 	if !ok {
@@ -747,7 +750,7 @@ var healthReasons = map[HealthCode]string{ //nolint:gosec // messages, not secre
 	ReasonDatabaseUnreachable: "The database does not answer.",
 	ReasonCredentialCheckBusy: "Every slot for checking an old-format credential hash stayed busy, so the credential was not checked.",
 	ReasonAuthRequestsFull:    "The server holds as many waiting auth requests as it may.",
-	ReasonDeviceUnsure:        "The database may hold an earlier write of the device that the server has not read yet, so nothing was changed. Try again.",
+	ReasonDeviceUnsure:        "The database may hold an earlier write of the device that the server has not read yet. The message says whether the change was made.",
 	ReasonPolicyCheckBusy:     "Another policy check ran for as long as this one could wait, so the policy was not checked.",
 }
 
