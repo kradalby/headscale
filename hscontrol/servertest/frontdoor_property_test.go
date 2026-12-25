@@ -340,6 +340,8 @@ type frontDoor struct {
 	new []types.NodeID
 	// joined are those a login of an order made, on [frontDoor.explain]'s fork.
 	joined []types.NodeID
+	// untoldJoins are how many of them no client was told of.
+	untoldJoins int
 	// did is what the logins of an order did, for the text of a failure.
 	did []string
 	// goneSince has a joiner with no node of its own be gone, and unsure notes that

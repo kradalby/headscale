@@ -208,3 +208,16 @@ func TestNewUserIDs(t *testing.T) {
 		assert.Equal(t, tt.want, got, "%s, in a race: %t", tt.db, tt.m == race)
 	}
 }
+
+// TestNextNodeIDs: a number is used where a node has it, or where a client was told
+// of its new node; a login that nobody was told of may have used none.
+func TestNextNodeIDs(t *testing.T) {
+	fd := &frontDoor{}
+	fd.w.Topology.NextID = 4
+
+	assert.Equal(t, types.NodeID(4), fd.nextNodeID(0))
+	assert.Equal(t, types.NodeID(5), fd.nextNodeID(1), "one that is gone")
+
+	fd.new = []types.NodeID{6}
+	assert.Equal(t, types.NodeID(7), fd.nextNodeID(1), "PostgreSQL left one out")
+}

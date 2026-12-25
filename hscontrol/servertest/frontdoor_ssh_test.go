@@ -31,7 +31,8 @@ type fdApproval struct {
 	login    string
 	// unknown: a write expired the source now or before, which revokes
 	// the approval only if the server's clock is past the expiry at the
-	// write.
+	// write; or orders that explain a race alike differ on it. The next poll
+	// inside its period tells.
 	unknown bool
 }
 
@@ -108,6 +109,28 @@ func (fd *frontDoor) sshDoubt(id types.NodeID) {
 			fd.approvals[k] = a
 		}
 	}
+}
+
+// sshEither leaves in doubt what approvals, as good a guess, says otherwise. Of two
+// approvals of a pair it keeps the later.
+func (fd *frontDoor) sshEither(approvals map[fdSSHPair]fdApproval) {
+	either := map[fdSSHPair]fdApproval{}
+	maps.Copy(either, approvals)
+
+	for k, a := range fd.approvals {
+		if other, both := either[k]; !both || !other.to.After(a.to) {
+			either[k] = a
+		}
+	}
+
+	for k, a := range either {
+		was, one := fd.approvals[k]
+		other, both := approvals[k]
+		a.unknown = !one || !both || was != other || a.unknown
+		either[k] = a
+	}
+
+	fd.approvals = either
 }
 
 // policyWritten notes a policy document the server took: a changed one
@@ -249,6 +272,16 @@ func (fd *frontDoor) sshPoll(
 	}
 
 	fd.run.tally.steps[fmt.Sprintf("%s: %s %s", stepNames[stepSSHCheck], what, cmp.Or(want, "open"))]++
+
+	pair := fdSSHPair{src, dst}
+	if a := fd.approvals[pair]; want == "" && a.unknown && time.Since(a.from) < g.Period {
+		if got == "accept" {
+			a.unknown = false
+			fd.approvals[pair] = a
+		} else {
+			delete(fd.approvals, pair)
+		}
+	}
 
 	return action
 }

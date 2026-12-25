@@ -88,6 +88,9 @@ type op struct {
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
 
+	// approves: it is an SSH check that a person approves.
+	approves bool
+
 	// breaks: it breaks every connection.
 	breaks bool
 
@@ -479,6 +482,10 @@ func (l *fdLag) answers(m *frontDoor, o *op) bool {
 			continue
 		}
 
+		if len(missed) > 0 {
+			at.sshEither(m.approvals)
+		}
+
 		missed, m.approvals = append(missed, misses), at.approvals
 	}
 
@@ -842,6 +849,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	for _, o := range order {
 		fd.t.Logf("%s: in order: %s of u%d on n%d %s", at, o.name, o.user, o.node, o.saw)
+
+		if o.approves {
+			fd.run.tally.steps["race: "+o.name+": "+o.saw]++
+		}
 	}
 
 	fd.run.tally.step("orders: " + orderName(order))
@@ -1327,17 +1338,43 @@ func (fd *frontDoor) explain(
 	// read between the moments of one. What fits is many more then, so it is
 	// tried only when none above fits.
 	parts := firsts(ops)
-	split = len(parts) > 0
-
-	if won == nil && split {
+	if won == nil && len(parts) > 0 {
+		split = true
 		won, order = search(append(slices.Clone(parts), ops...))
 	}
 
-	if late = true; won == nil {
+	if won == nil {
+		late = true
 		won, order = search(append(slices.Clone(parts), ops...))
 
 		if won != nil {
 			fd.run.tally.steps["race: a read misses what is stored"]++
+		}
+	}
+
+	// Another order may explain it as well and decide an approval otherwise, which
+	// nothing shows.
+	if others := moved(order); won != nil && len(others) > 0 {
+		for _, o := range order {
+			not[o] = o.skipped
+		}
+
+		var either []map[fdSSHPair]fdApproval
+
+		for _, other := range others {
+			m, judges, d := play(other)
+			if d == "" && end(m, judges) == "" {
+				either = append(either, m.approvals)
+			}
+		}
+
+		// The last one played is what the operations tell of.
+		m, judges, _ := play(order)
+		end(m, judges)
+		won = m
+
+		for _, approvals := range either {
+			won.sshEither(approvals)
 		}
 	}
 
@@ -1349,6 +1386,34 @@ func (fd *frontDoor) explain(
 	diffs = diffs[:min(len(diffs), explained)]
 
 	return won, order, diffs
+}
+
+// moved are the orders that real time allows with one SSH check of order at another
+// place.
+func moved(order []*op) [][]*op {
+	var out [][]*op
+
+	for i, o := range order {
+		if !o.approves {
+			continue
+		}
+
+		rest := slices.Delete(slices.Clone(order), i, i+1)
+
+		for j := range order {
+			if j == i || slices.ContainsFunc(rest[:j], o.before) ||
+				slices.ContainsFunc(
+					rest[j:],
+					func(p *op) bool { return p.before(o) },
+				) {
+				continue
+			}
+
+			out = append(out, slices.Insert(slices.Clone(rest), j, o))
+		}
+	}
+
+	return out
 }
 
 // collided tallies each pair of ops by what both were on, as the order that won
@@ -1523,7 +1588,19 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		fd.policyDoc, fd.derp = m.policyDoc, false
 	}
 
+	m.w.Topology.NextID = before.nextNodeID(len(m.joined) - m.untoldJoins)
 	fd.setWorld(m.w)
+}
+
+// nextNodeID is the lowest ID that a node may have after a race from this model
+// on, in which clients were told of joined new ones.
+func (fd *frontDoor) nextNodeID(joined int) types.NodeID {
+	next := fd.w.Topology.NextID + types.NodeID(joined) //nolint:gosec // small
+	for _, id := range fd.new {
+		next = max(next, id+1)
+	}
+
+	return next
 }
 
 // collected takes from this model the nodes the collector took from was, which
@@ -3333,6 +3410,12 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	)
 	m.joined = append(m.joined, id)
 
+	// Whether it made one nobody told its client, and so nobody knows whether the
+	// number is used.
+	if l.told == nil {
+		m.untoldJoins++
+	}
+
 	return id
 }
 
@@ -3884,18 +3967,24 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 	w := &fdWait{opened: time.Now(), nodes: []types.NodeID{p.src.ID, dst.ID}, client: tc}
 
-	o := &op{name: "an approved ssh check", client: tc, memory: true, run: func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
+	o := &op{
+		name:     "an approved ssh check",
+		client:   tc,
+		memory:   true,
+		approves: true,
+		run: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+			defer cancel()
 
-		answer = fd.send(
-			http.MethodPost,
-			"/api/v1/auth/approve",
-			map[string]any{"authId": auth.Raw()},
-			nil,
-		)
-		action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
-	}}
+			answer = fd.send(
+				http.MethodPost,
+				"/api/v1/auth/approve",
+				map[string]any{"authId": auth.Raw()},
+				nil,
+			)
+			action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
+		},
+	}
 
 	o.canRun = func() bool { return fd.nodes[dst.ID].tc == tc && tc.Polling() }
 	// Whether the server noted the approval no read tells: it stays in doubt.
@@ -3945,6 +4034,11 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		// the destination still, of the owner and tags that the login left it.
 		nd := m.nodes[dst.ID]
 		asks := nd != nil && nd.tc.MachineKey() == tc.MachineKey()
+
+		o.saw = want
+		if !asks {
+			o.saw = "of a node that is not the device's"
+		}
 
 		return func(*frontDoor) string {
 			switch {
@@ -5174,6 +5268,69 @@ func TestOrdersExplainReads(t *testing.T) {
 				func(*frontDoor, []func(*frontDoor) string) string { return "" },
 			)
 			assert.Equal(t, tt.want, order != nil, "%v", diffs)
+		})
+	}
+}
+
+// TestOrdersLeaveApprovalInDoubt: an SSH check beside the write that lifts the
+// expiry of its source is noted or not, and both explain the race.
+func TestOrdersLeaveApprovalInDoubt(t *testing.T) {
+	const id types.NodeID = 7
+
+	pair := fdSSHPair{src: id, dst: id}
+	fd := &frontDoor{
+		run:   &fdRun{tally: newFDTally()},
+		nodes: map[types.NodeID]*fdNode{id: {name: "web"}},
+		keys:  map[types.NodeID]fdKeys{},
+	}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1, Expired: true}}
+
+	pass := func(*frontDoor) string { return "" }
+
+	for _, tt := range []struct {
+		name           string
+		sent, answered int64
+		want           map[bool]bool
+	}{
+		{"beside it", 2, 9, map[bool]bool{true: true}},
+		{"before it", 0, 1, map[bool]bool{false: true}},
+		{"after it", 5, 6, map[bool]bool{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			check := &op{
+				name: "a check", sent: 3, answered: 4, approves: true,
+				apply: func(m *frontDoor) func(*frontDoor) string {
+					if n, _ := m.w.Topology.Node(id); !n.Expired {
+						m.approvals = map[fdSSHPair]fdApproval{pair: {owner: "user 1"}}
+					}
+
+					return pass
+				},
+			}
+			lifted := &op{
+				name: "no expiry", sent: tt.sent, answered: tt.answered,
+				apply: func(m *frontDoor) func(*frontDoor) string {
+					m.editModel(policymodel.SetExpired{ID: id})
+
+					return pass
+				},
+			}
+
+			for _, ops := range [][]*op{{check, lifted}, {lifted, check}} {
+				m, _, diffs := fd.explain(
+					ops,
+					nil,
+					func(*frontDoor, []func(*frontDoor) string) string { return "" },
+				)
+				require.NotNil(t, m, "%v", diffs)
+
+				got := map[bool]bool{}
+				for _, a := range m.approvals {
+					got[a.unknown] = true
+				}
+
+				assert.Equal(t, tt.want, got)
+			}
 		})
 	}
 }
