@@ -118,7 +118,7 @@ type op struct {
 	// saw is what a login's client was told, for the log.
 	saw string
 	// turn counts the race's requests and answers, and unsure is set once the
-	// server lost the answer to a COMMIT ([frontDoor.unsure]).
+	// server lost the answer to a COMMIT ([fdFaults.met]).
 	turn   *atomic.Int64
 	unsure *atomic.Bool
 }
@@ -508,7 +508,11 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	for _, o := range ops {
 		fns = append(fns, func() {
-			o.turn, o.unsure = &turn, fd.unsure
+			o.turn = &turn
+			if fd.faults != nil {
+				o.unsure = &fd.faults.met
+			}
+
 			o.starts()
 			o.run()
 
@@ -570,19 +574,21 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	fd.racing = true
+	fd.injected.Store(fd.faults)
 	fd.concurrently(at+": "+shape, nil, fns...)
 
 	// The server can wait for a row that such a COMMIT holds, and the clock stands
 	// still for as long.
-	if fd.late != nil {
-		fd.late.arrive()
+	if fd.faults != nil && fd.faults.late != nil {
+		fd.faults.late.arrive()
 	}
 
 	fd.quiet(at)
 
 	fd.racing = false
+	fd.injected.Store(nil)
 
-	if fd.faultMet() && !fd.noAnswer.Load() {
+	if fd.faultMet() && !fd.faults.noAnswer.Load() {
 		fd.recovers(at)
 		fd.retries(at, ops)
 	}
@@ -761,7 +767,7 @@ func (fd *frontDoor) retries(at string, ops []*op) {
 	}
 
 	// No other write failed, so this hides none.
-	if fd.onlyLogged {
+	if fd.faults.onlyLogged.Load() {
 		fd.writesAll()
 	}
 
@@ -815,7 +821,7 @@ func (fd *frontDoor) writesOf(tc *TestClient) {
 
 // faultMet reports whether a write of the race at hand failed, or the server lost
 // the answer to a COMMIT.
-func (fd *frontDoor) faultMet() bool { return fd.unsure != nil && fd.unsure.Load() }
+func (fd *frontDoor) faultMet() bool { return fd.faults != nil && fd.faults.met.Load() }
 
 // reloads starts the server again after a race that lost the answer to a COMMIT,
 // and reports whether it did: memory lacks what that write stored, so what the
@@ -828,20 +834,20 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 	fd.run.tally.step(
 		fmt.Sprintf(
 			"the database fails: a write %t, a COMMIT unanswered %t, late %t",
-			fd.fails,
-			fd.noAnswer.Load(),
-			fd.noAnswer.Load() && fd.late != nil,
+			fd.faults.fails,
+			fd.faults.noAnswer.Load(),
+			fd.faults.noAnswer.Load() && fd.faults.late != nil,
 		),
 	)
 
 	// The server knows that a write failed, and what it holds stands.
-	if !fd.noAnswer.Load() {
+	if !fd.faults.noAnswer.Load() {
 		return false
 	}
 
 	fd.recovers(at)
 
-	if fd.fails {
+	if fd.faults.fails {
 		fd.retries(at, ops)
 	}
 
@@ -3812,6 +3818,8 @@ func (fd *frontDoor) keyOp(id string) *op {
 func (fd *frontDoor) race(at string) {
 	ops, focus := fd.raceOps(at)
 	if len(ops) == 0 {
+		fd.faults = nil
+
 		return
 	}
 
@@ -3849,7 +3857,7 @@ func (fd *frontDoor) race(at string) {
 	// What broke the connections was the server's end, half the time. One that
 	// lost a COMMIT's answer starts again too, to read what is stored.
 	unsure := fd.faultMet()
-	fd.unsure, fd.late, fd.fails = nil, nil, false
+	fd.failedAt, fd.faults = fd.lastFailure(), nil
 
 	if unsure || fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
 		fd.settle(at)
@@ -3954,7 +3962,7 @@ func (fd *frontDoor) keyAgain() *fdNode {
 func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymodel.Node) {
 	// Clients report all the time, also while the server does not know what is
 	// stored of their device.
-	if nd := fd.nodes[n.ID]; fd.loses && !nd.loggedOut &&
+	if nd := fd.nodes[n.ID]; fd.faults != nil && fd.faults.loses && !nd.loggedOut &&
 		uniform(fd.t, 4, "a client reports") == 0 {
 		return fd.reportOp(n.ID, nd.tc, fd.keys[n.ID].node), n
 	}
@@ -3984,39 +3992,39 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 // in turn. The clients' connections have no part in it: they may break in the
 // same race or stand.
 func (fd *frontDoor) drawFault() {
-	fd.unsure, fd.late, fd.fails, fd.loses, fd.onlyLogged = nil, nil, false, false, false
+	fd.faults = nil
 
 	if !fd.patient || uniform(fd.t, 3, "the database fails") > 0 {
 		return
 	}
 
-	fd.unsure = &atomic.Bool{}
-	fd.noAnswer.Store(false)
+	f := &fdFaults{}
+	fd.faults = f
 
 	kind := 0
 	if fd.forgetful {
 		kind = uniform(fd.t, 4, "what fails")
 	}
 
-	fd.fails, fd.loses = kind <= 1, kind >= 1
+	f.fails, f.loses = kind <= 1, kind >= 1
 
-	if fd.fails {
+	if f.fails {
 		// Most writes are of keys and users; what a login gets besides its row is
 		// a second write of the node.
-		fd.failsNodes = rapid.Bool().Draw(fd.t, "a write of a node")
-		fd.commits.Store(int64(1 + uniform(fd.t, 12, "which write")))
+		f.failsNodes = rapid.Bool().Draw(fd.t, "a write of a node")
+		f.writes.Store(int64(1 + uniform(fd.t, 12, "which write")))
 
-		if fd.failsNodes {
-			fd.commits.Store(int64(1 + uniform(fd.t, 4, "which write of a node")))
+		if f.failsNodes {
+			f.writes.Store(int64(1 + uniform(fd.t, 4, "which write of a node")))
 		}
 	}
 
-	if fd.loses {
+	if f.loses {
 		if rapid.Bool().Draw(fd.t, "it arrives late") {
-			fd.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
+			f.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
 		}
 
-		fd.answers.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
+		f.answers.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
 	}
 }
 

@@ -367,25 +367,12 @@ type frontDoor struct {
 	// onlyIPv4: prefixes.v6 is not set.
 	onlyIPv4 bool
 	// forgetful: the case's database cannot tell how a transaction ended, as a
-	// PostgreSQL that is away cannot. fails has the commits-th write or COMMIT of
-	// a race fail, which the database says and any may do. loses has the race lose
-	// the answer to the answers-th COMMIT, after the write that failed if both are
-	// drawn. late, not nil, has that COMMIT arrive after its connection broke.
-	// unsure, nil if neither is drawn, is set once either happened, and noAnswer
-	// once the answer was lost.
+	// PostgreSQL that is away cannot.
 	forgetful bool
-	fails     bool
-	loses     bool
-	// failsNodes: only the updates of nodes count for commits.
-	failsNodes bool
-	commits    *atomic.Int64
-	answers    atomic.Int64
-	late       *fdLate
-	unsure     *atomic.Bool
-	noAnswer   atomic.Bool
-	// onlyLogged: the write that failed is one the server only logs. The next
-	// write of the node stores it (DECISIONS.md, "What is durable is served").
-	onlyLogged bool
+	// faults are those of the race at hand, nil for none, and injected the same
+	// while it runs, for the goroutines of the server.
+	faults   *fdFaults
+	injected atomic.Pointer[fdFaults]
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -920,53 +907,85 @@ func newFDLate(points int) *fdLate {
 	return l
 }
 
-// fault fails the write of the race that is drawn to fail, or the COMMIT whose
-// answer is lost.
-func (fd *frontDoor) fault(point string) error {
-	at := "committed"
-	if fd.late != nil {
-		at = "commit"
-	}
+// fdFaults are the faults drawn for a race, and what became of them. The server
+// writes at any time, so what is drawn never changes, and the rest is atomic.
+//
+// fails has the writes-th write or COMMIT of the race fail, which the database says
+// and any may do; failsNodes counts only the updates of nodes. loses has the race
+// lose the answer to the answers-th COMMIT, after the write that failed if both are
+// drawn, and late, not nil, has that COMMIT arrive after its connection broke.
+type fdFaults struct {
+	fails, loses, failsNodes bool
+	late                     *fdLate
 
-	if !fd.racing || fd.unsure == nil {
+	writes, answers atomic.Int64
+	// met is set once either happened, and noAnswer once the answer was lost.
+	met, noAnswer atomic.Bool
+	// failed is when the write failed, 0 for none. onlyLogged: it is one the server
+	// only logs, and the next write of the node stores it (DECISIONS.md, "What is
+	// durable is served").
+	failed     atomic.Int64
+	onlyLogged atomic.Bool
+}
+
+// fault fails the write of the race that is drawn to fail, or the COMMIT whose
+// answer is lost. The server's own writes come here too, also once the race is over:
+// it reads nothing else of the test.
+func (fd *frontDoor) fault(point string) error {
+	f := fd.injected.Load()
+	if f == nil {
 		return nil
 	}
 
-	if fd.fails && !fd.unsure.Load() {
+	at := "committed"
+	if f.late != nil {
+		at = "commit"
+	}
+
+	if f.fails && !f.met.Load() {
 		kind, _, _ := strings.Cut(point, " ")
 		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
-			fd.failsNodes && point != "update nodes" ||
-			fd.commits.Add(-1) != 0 {
+			f.failsNodes && point != "update nodes" ||
+			f.writes.Add(-1) != 0 {
 			return nil
 		}
 
-		fd.onlyLogged = bestEffort()
-		fd.failedAt = time.Now()
-		fd.unsure.Store(true)
+		f.onlyLogged.Store(bestEffort())
+		f.failed.Store(time.Now().UnixNano())
+		f.met.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
 	}
 
-	if fd.fails && !fd.loses {
+	if f.fails && !f.loses {
 		return nil
 	}
 
-	if fd.late != nil && fd.noAnswer.Load() && fd.late.points.Add(-1) == 0 {
-		fd.late.arrive()
+	if f.late != nil && f.noAnswer.Load() && f.late.points.Add(-1) == 0 {
+		f.late.arrive()
 	}
 
-	if point != at || fd.answers.Add(-1) != 0 {
+	if point != at || f.answers.Add(-1) != 0 {
 		return nil
 	}
 
-	fd.noAnswer.Store(true)
-	fd.unsure.Store(true)
+	f.noAnswer.Store(true)
+	f.met.Store(true)
 
-	if fd.late != nil {
-		return &statemodel.LateCommitError{Err: errCommitAnswer, Arrives: fd.late.arrives}
+	if f.late != nil {
+		return &statemodel.LateCommitError{Err: errCommitAnswer, Arrives: f.late.arrives}
 	}
 
 	return errCommitAnswer
+}
+
+// lastFailure is when a write of a race last failed, zero for never.
+func (fd *frontDoor) lastFailure() time.Time {
+	if f := fd.faults; f != nil && f.failed.Load() != 0 {
+		return time.Unix(0, f.failed.Load())
+	}
+
+	return fd.failedAt
 }
 
 // bestEffort reports whether the write under way is one that the server only logs
@@ -985,13 +1004,12 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 	fd.sched = policymodel.NewSchedule(fd.t)
 	// A statement can wait for a row of a COMMIT that is still on its way.
 	fd.sched.Stuck = func() {
-		if fd.late != nil && fd.faultMet() {
-			fd.late.arrive()
+		if f := fd.faults; f != nil && f.late != nil && f.met.Load() {
+			f.late.arrive()
 		}
 	}
 	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
-	fd.commits = &atomic.Int64{}
 	fd.forgetful = testDatabase != nil && rapid.Bool().Draw(fd.t, "a forgetful database")
 
 	srvOpts := []ServerOption{
@@ -7226,8 +7244,8 @@ func (fd *frontDoor) mustCollect(
 
 	// The write that failed when its timer had run out can be its deletion: the
 	// collector then waits the timeout again.
-	if !fd.failedAt.Before(armed.Add(timeout)) {
-		armed = fd.failedAt
+	if failed := fd.lastFailure(); !failed.Before(armed.Add(timeout)) {
+		armed = failed
 	}
 
 	// The answer to its deletion may be the one that was lost ([frontDoor.reloads]).
