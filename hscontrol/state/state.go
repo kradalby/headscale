@@ -2872,23 +2872,52 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 	s.ownersMu.Lock()
 	defer s.ownersMu.Unlock()
 
-	deleteErr := s.db.DeletePreAuthKey(id)
+	err := s.db.DeletePreAuthKey(id)
 	// A key that is not there can be one whose deletion was stored without an
 	// answer: memory still has it then.
-	if deleteErr != nil && !errors.Is(deleteErr, hsdb.ErrPreAuthKeyNotFound) &&
-		!errors.Is(deleteErr, hsdb.ErrCommitUnknown) {
-		return deleteErr
+	unknown := errors.Is(err, hsdb.ErrCommitUnknown)
+	if err != nil && !unknown && !errors.Is(err, hsdb.ErrPreAuthKeyNotFound) {
+		return err
 	}
 
-	_, err := s.db.GetPreAuthKeyByID(id)
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return errors.Join(deleteErr, err)
+	gone, readErr := s.authKeyGone(id)
+	if gone {
+		s.forgetAuthKeyLocked(id)
+
+		if unknown {
+			return nil
+		}
+
+		return err
 	}
 
-	if errors.Is(deleteErr, hsdb.ErrCommitUnknown) {
-		deleteErr = nil
+	// A key that is still there after an unknown end can go yet.
+	if unknown || readErr != nil {
+		s.startLearner(func() { s.learnKeyDeletion(id) })
 	}
 
+	return err
+}
+
+// authKeyGone reads whether the database has no auth key id. It stays gone: no key
+// gets the ID again.
+func (s *State) authKeyGone(id uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	defer cancel()
+
+	var ids []uint64
+
+	err := s.db.DB.WithContext(ctx).Model(&types.Credential{}).
+		Where("kind = ? AND id = ?", types.CredentialPreAuthKey, id).
+		Pluck("id", &ids).
+		Error
+
+	return err == nil && len(ids) == 0, err
+}
+
+// forgetAuthKeyLocked takes key id, which is deleted, from the nodes that hold it.
+// The caller holds ownersMu: a login publishes the key it claimed under it.
+func (s *State) forgetAuthKeyLocked(id uint64) {
 	s.world.update(func(nodes *nodeEdit) {
 		for _, n := range nodes.All() {
 			if n.AuthKeyID != nil && *n.AuthKeyID == id {
@@ -2898,8 +2927,6 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 			}
 		}
 	})
-
-	return deleteErr
 }
 
 // CreateOAuthClient creates a new OAuth client-credentials client, returning the

@@ -657,7 +657,7 @@ func (s *State) learnUserWrite(id uint) {
 	about := func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(id)) }
 
 	s.untilAnswered(
-		func() error { return s.awaitWrite("users", uint64(id)) },
+		func() error { return s.awaitWrite("users", uint64(id), true) },
 		about,
 	)
 
@@ -675,7 +675,7 @@ func (s *State) learnUserWrite(id uint) {
 func (s *State) learnPolicy(id uint) {
 	s.untilAnswered(
 		func() error {
-			err := s.awaitWrite("policies", uint64(id))
+			err := s.awaitWrite("policies", uint64(id), true)
 			if err != nil {
 				return err
 			}
@@ -686,9 +686,39 @@ func (s *State) learnPolicy(id uint) {
 	)
 }
 
+// learnKeyDeletion finds out whether auth key id is deleted, once a deletion of it
+// has ended, however long the database is away. Until then its nodes still name the
+// key in memory, which stops no write of them: none writes the reference back.
+func (s *State) learnKeyDeletion(id uint64) {
+	s.untilAnswered(
+		func() error {
+			// Its row was there, and none can be inserted without a kind.
+			err := s.awaitWrite("credentials", id, false)
+			if err != nil {
+				return err
+			}
+
+			gone, err := s.authKeyGone(id)
+			if err != nil {
+				return fmt.Errorf("reading an auth key that may be deleted: %w", err)
+			}
+
+			if gone {
+				s.ownersMu.Lock()
+				defer s.ownersMu.Unlock()
+
+				s.forgetAuthKeyLocked(id)
+			}
+
+			return nil
+		},
+		func(e *zerolog.Event) { e.Uint64(zf.AuthKeyID, id) },
+	)
+}
+
 // awaitWrite waits, as long as [boundRowWait] lets it, for a write of row id of
-// table that is still on its way.
-func (s *State) awaitWrite(table string, id uint64) error {
+// table that is still on its way. inserts says that it may be the insert of the row.
+func (s *State) awaitWrite(table string, id uint64, inserts bool) error {
 	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
 	defer cancel()
 
@@ -700,9 +730,11 @@ func (s *State) awaitWrite(table string, id uint64) error {
 				return struct{}{}, err
 			}
 
-			err = hsdb.AwaitInsert(tx, table, id)
-			if err != nil {
-				return struct{}{}, err
+			if inserts {
+				err = hsdb.AwaitInsert(tx, table, id)
+				if err != nil {
+					return struct{}{}, err
+				}
 			}
 
 			var ids []uint64

@@ -547,6 +547,105 @@ func TestUnknownKeyDeletionIsPublished(t *testing.T) {
 	assert.Nil(t, row.AuthKeyID, "in the database")
 }
 
+// TestUnknownEndOfAKey: an auth key whose deletion is stored though its COMMIT got
+// no answer is taken from its nodes without anyone asking, also if it could not be
+// read at once, and one whose deletion is not stored stays.
+func TestUnknownEndOfAKey(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]commitFault{
+		"late":       {late: 300 * time.Millisecond},
+		"not stored": {drop: true},
+		"away":       {down: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, cfg := lostCommitState(t, nil)
+			s = withoutCommitStatus(t, s, cfg)
+			l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			node, err := l.join(key.NewMachine().Public(), l.key(true))
+			require.NoError(t, err)
+
+			p.fault(fault)
+
+			err = s.DeletePreAuthKey(node.AuthKeyID().Get())
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+			p.reach(true)
+
+			s.learners.Wait()
+
+			held, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
+			assert.Equal(t, fault.drop, held.AuthKeyID().Valid(), "the ID in memory")
+			assert.Equal(t, fault.drop, held.AuthKey().Valid(), "the key in memory")
+		})
+	}
+}
+
+// TestNodeOfAKeyGoneUnseen: until memory learns that the auth key of a node is
+// deleted, the node is written like any other: nothing refers to the key again.
+func TestNodeOfAKeyGoneUnseen(t *testing.T) {
+	t.Parallel()
+
+	for name, write := range map[string]func(l lostCommitLogins, n types.NodeView) error{
+		"approval": func(l lostCommitLogins, n types.NodeView) error {
+			_, err := l.s.SetNodeApproval(n.ID(), "", false)
+
+			return err
+		},
+		"expiry": func(l lostCommitLogins, n types.NodeView) error {
+			_, err := l.s.SetNodeExpiry(n.ID(), new(time.Now().Add(time.Hour)))
+
+			return err
+		},
+		"tags": func(l lostCommitLogins, n types.NodeView) error {
+			_, err := l.s.SetNodeTags(n.ID(), []string{"tag:a"})
+
+			return err
+		},
+		"login": func(l lostCommitLogins, n types.NodeView) error {
+			_, err := l.s.loginForTest(n.MachineKey(), l.user)
+
+			return err
+		},
+		"login with another key": func(l lostCommitLogins, n types.NodeView) error {
+			_, err := l.join(n.MachineKey(), l.key(true))
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, _, _ := lostCommitState(t, nil)
+			l := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			_, _, err := s.UpdatePolicy([]byte(`{"tagOwners": {"tag:a": ["alice@"]}}`))
+			require.NoError(t, err)
+
+			node, err := l.join(key.NewMachine().Public(), l.key(true))
+			require.NoError(t, err)
+
+			id := node.AuthKeyID().Get()
+			require.NoError(t, s.db.DeletePreAuthKey(id))
+
+			held, _ := s.GetNodeByID(node.ID())
+			require.True(t, held.AuthKeyID().Valid(), "memory does not know")
+			require.NoError(t, write(l, held))
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.NotEqual(t, &id, row.AuthKeyID)
+		})
+	}
+}
+
 // TestUnknownDecisionReachesAJoin: a decision on a device whose outcome the
 // server missed holds for a user who joins the device next, and for the profiles
 // that are there, also when the one it named is deleted first.
