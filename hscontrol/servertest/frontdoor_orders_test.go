@@ -3654,17 +3654,17 @@ type loginAnswer struct {
 	user uint
 }
 
-// askedInVain is how what a destination was told that is no more what it was differs
-// from any refusal, or "".
+// askedInVain is how what a device was told of a destination that is not its own
+// differs from any refusal, or "".
 func askedInVain(name string, action *tailcfg.SSHAction, err error) string {
 	if err == nil && checkAnswer(action) == "accept" {
-		return name + ": accept, for a node key that is not current"
+		return name + ": accept, for a node that is not the device's"
 	}
 
 	return ""
 }
 
-// TestAskedInVain: nobody who is not the destination any more is let in.
+// TestAskedInVain: no device that is not the destination any more is let in.
 func TestAskedInVain(t *testing.T) {
 	hold := &tailcfg.SSHAction{HoldAndDelegate: "https://headscale/ssh"}
 
@@ -3877,7 +3877,6 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		pair         = fdSSHPair{p.src.ID, dst.ID}
 		owner        = sshOwner(p.src)
 		srcKey       = fd.keys[p.src.ID].node
-		dstKey       = fd.keys[dst.ID].node
 		late         = fd.expired(p.src)
 		action       *tailcfg.SSHAction
 		answer, wait error
@@ -3899,7 +3898,6 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	}}
 
 	o.canRun = func() bool { return fd.nodes[dst.ID].tc == tc && tc.Polling() }
-	w.draws = func() { dstKey = fd.keys[dst.ID].node }
 	// Whether the server noted the approval no read tells: it stays in doubt.
 	// Either request may lose its answer, whatever the other was told.
 	o.failed = func() error { return o.firstLost(answer, wait) }
@@ -3942,8 +3940,11 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 			}
 		}
 
-		// A destination that is another client's now, or nobody's, asks in vain.
-		asks := m.holds(dst.ID, dstKey)
+		// A destination that is another device's now, or nobody's, asks in vain. The
+		// request says no node key, so one that a login of the device replaced since is
+		// the destination still, of the owner and tags that the login left it.
+		nd := m.nodes[dst.ID]
+		asks := nd != nil && nd.tc.MachineKey() == tc.MachineKey()
 
 		return func(*frontDoor) string {
 			switch {
@@ -4757,7 +4758,9 @@ func (fd *frontDoor) raceWaits(
 	var ops []*op
 
 	if w := fd.answerable(); w != nil && rapid.Bool().Draw(fd.t, "a wait ends") {
-		n, _ := fd.w.Topology.Node(w.nodes[0])
+		// Of a check either end: what becomes of the destination decides too.
+		on := w.nodes[uniform(fd.t, len(w.nodes), "the end it is on")]
+		n, _ := fd.w.Topology.Node(on)
 		w.op.machine, w.op.node = n.Machine(), n.ID
 
 		if w.draws != nil {
@@ -4786,6 +4789,9 @@ func (fd *frontDoor) raceWaits(
 			fd.waits = append(fd.waits, w)
 		default:
 			ops, focus = append(ops, w.op), src
+			if rapid.Bool().Draw(fd.t, "on the destination") {
+				focus, _ = fd.w.Topology.Node(w.nodes[1])
+			}
 		}
 	}
 
