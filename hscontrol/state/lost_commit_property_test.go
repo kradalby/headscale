@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
@@ -110,6 +111,55 @@ func memoryDiff(s *State, before types.NodeID) string {
 	}
 
 	return strings.Join(out, "; ")
+}
+
+// againIfUnreached does what an admin does whose request met a connection of the
+// pool from when the database was away: it does do again. Such a request
+// must have stored nothing.
+func againIfUnreached(rt *rapid.T, s *State, do func() error) error {
+	unreached := func(err error) bool {
+		_, is := errors.AsType[*pgconn.ConnectError](err)
+
+		return is || pgconn.SafeToRetry(err)
+	}
+
+	// The pool can hold several of them.
+	const tries = 20
+
+	stored := func() []string {
+		tables := []string{"users", "nodes", "credentials"}
+		out := make([]string, 0, len(tables))
+
+		for _, table := range tables {
+			var ids []string
+
+			err := s.db.DB.Table(table).Order("id").Pluck("id", &ids).Error
+			for i := 0; unreached(err) && i < tries; i++ {
+				err = s.db.DB.Table(table).Order("id").Pluck("id", &ids).Error
+			}
+
+			require.NoError(rt, err)
+
+			out = append(out, table+": "+strings.Join(ids, " "))
+		}
+
+		return out
+	}
+
+	var err error
+
+	for range tries {
+		before := stored()
+
+		err = do()
+		if !unreached(err) {
+			return err
+		}
+
+		require.Equal(rt, before, stored(), "a request that reached no database: %v", err)
+	}
+
+	return err
 }
 
 // rowOf is what the database holds of n, by field, without the times that say when
@@ -261,7 +311,11 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 			func() {
 				withNodes := rapid.Bool().Draw(rt, "again with its nodes")
 
-				_, err := s.DeleteUserIf(uid, withNodes, false, "")
+				err := againIfUnreached(rt, s, func() error {
+					_, err := s.DeleteUserIf(uid, withNodes, false, "")
+
+					return err
+				})
 				if !errors.Is(err, db.ErrUserNotFound) &&
 					!errors.Is(err, db.ErrUserStillHasNodes) &&
 					!errors.Is(err, ErrDeviceUnsure) {
