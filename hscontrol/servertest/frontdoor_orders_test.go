@@ -855,6 +855,16 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
+	// Else the model goes on with a guess, and a later step fails for it.
+	if won.undecided != "" {
+		fd.t.Fatalf(
+			"%s: %s: more than one order explains it, and no read shows which: %s",
+			at,
+			shape,
+			won.undecided,
+		)
+	}
+
 	fd.run.tally.step("orders: " + orderName(order))
 	fd.collided(ops)
 
@@ -1352,29 +1362,33 @@ func (fd *frontDoor) explain(
 		}
 	}
 
-	// Another order may explain it as well and decide an approval otherwise, which
-	// nothing shows.
-	if others := moved(order); won != nil && len(others) > 0 {
+	if won != nil {
+		others := fd.others(order, func(other []*op, skips map[*op]bool) *frontDoor {
+			clear(not)
+			maps.Copy(not, skips)
+
+			m, judges, d := play(other)
+			if d != "" || end(m, judges) != "" {
+				return nil
+			}
+
+			return m
+		})
+
+		// Again, as the operations tell of the last one played.
+		clear(not)
+
 		for _, o := range order {
 			not[o] = o.skipped
 		}
 
-		var either []map[fdSSHPair]fdApproval
-
-		for _, other := range others {
-			m, judges, d := play(other)
-			if d == "" && end(m, judges) == "" {
-				either = append(either, m.approvals)
-			}
-		}
-
-		// The last one played is what the operations tell of.
 		m, judges, _ := play(order)
 		end(m, judges)
 		won = m
 
-		for _, approvals := range either {
-			won.sshEither(approvals)
+		for _, other := range others {
+			won.sshEither(other.approvals)
+			won.undecided = cmp.Or(won.undecided, won.differs(other))
 		}
 	}
 
@@ -1386,6 +1400,159 @@ func (fd *frontDoor) explain(
 	diffs = diffs[:min(len(diffs), explained)]
 
 	return won, order, diffs
+}
+
+// fdOthers bounds how many other orders [frontDoor.others] tries of a race; most
+// have fewer.
+const fdOthers = 60
+
+// others are the models that other orders of the operations of order leave, where
+// they explain the race as well: tries does one, with the lost operations that it
+// has as not done, and returns nil where it does not. Orders with one SSH check
+// elsewhere come first, as only an approval is known to differ.
+func (fd *frontDoor) others(
+	order []*op,
+	tries func(order []*op, not map[*op]bool) *frontDoor,
+) []*frontDoor {
+	var out []*frontDoor
+
+	left := fdOthers
+	try := func(order []*op, not map[*op]bool) {
+		left--
+
+		if m := tries(order, not); m != nil {
+			out = append(out, m)
+		}
+	}
+
+	not := map[*op]bool{}
+	for _, o := range order {
+		not[o] = o.skipped
+	}
+
+	for _, other := range moved(order) {
+		try(other, not)
+	}
+
+	clear(not)
+
+	var walk func(done, rest []*op)
+
+	walk = func(done, rest []*op) {
+		if left <= 0 {
+			return
+		}
+
+		if len(rest) == 0 {
+			try(done, not)
+
+			return
+		}
+
+		for i, o := range rest {
+			if slices.ContainsFunc(
+				rest,
+				func(p *op) bool { return p.before(o) || p.leads == o },
+			) {
+				continue
+			}
+
+			for _, is := range o.done(done, not) {
+				not[o] = !is
+
+				walk(
+					append(slices.Clone(done), o),
+					append(slices.Clone(rest[:i]), rest[i+1:]...),
+				)
+
+				delete(not, o)
+			}
+		}
+	}
+
+	walk(nil, order)
+
+	return out
+}
+
+// differs is how other, which an order left that explains a race as well as the one
+// of this model does, differs in what later steps go by, or "". An approval of an
+// SSH check may ([frontDoor.sshEither]), and which of the test's clients and keys a
+// node goes on with: each is as good.
+func (fd *frontDoor) differs(other *frontDoor) string {
+	diff := func(what string, x, y any) string {
+		is, or := fmt.Sprintf("%+v", x), fmt.Sprintf("%+v", y)
+		if is == or {
+			return ""
+		}
+
+		return fmt.Sprintf("%s: %s, or %s", what, is, or)
+	}
+	fields := func(what string, x, y any, but ...string) string {
+		is, or := reflect.ValueOf(x), reflect.ValueOf(y)
+
+		var out string
+
+		for i := range is.NumField() {
+			if name := is.Type().Field(i).Name; !slices.Contains(but, name) {
+				out = cmp.Or(out, diff(what+" "+name, is.Field(i), or.Field(i)))
+			}
+		}
+
+		return out
+	}
+
+	out := cmp.Or(
+		diff("the users", fd.w.Topology.Users, other.w.Topology.Users),
+		diff("the policy", fd.policyDoc, other.policyDoc),
+		diff("who holds routes", fd.elections, other.elections),
+		diff("the provider's users", fd.oidcUsers, other.oidcUsers),
+		diff("the keys of nodes", fd.keys, other.keys),
+		diff("the count of auth keys", len(fd.authKeys), len(other.authKeys)),
+		diff("the count of nodes", len(fd.nodes), len(other.nodes)),
+	)
+
+	for id, k := range fd.authKeys {
+		if o := other.authKeys[id]; o != nil {
+			out = cmp.Or(out, fields("auth key "+id, *k, *o))
+		}
+	}
+
+	for id, nd := range fd.nodes {
+		if o := other.nodes[id]; o != nil {
+			what := fmt.Sprintf("n%d:", id)
+
+			but := []string{
+				"Joined",
+				"called",
+				"tc",
+				"reusable",
+				"keyID",
+				"keyMinted",
+				"keyEphemeral",
+				"keyTags",
+				"extras",
+				"counted",
+				"unknownKey",
+			}
+			if nd.tc != o.tc {
+				but = append(but, "loggedOut")
+			}
+
+			out = cmp.Or(
+				out,
+				fields(what, *nd, *o, but...),
+				fields(what, nd.Joined, o.Joined, "Key"),
+				diff(what+" heard", nd.mapped || nd.called, o.mapped || o.called),
+			)
+		}
+
+		n, _ := fd.w.Topology.Node(id)
+		o, _ := other.w.Topology.Node(id)
+		out = cmp.Or(out, fields(fmt.Sprintf("n%d:", id), n, o))
+	}
+
+	return out
 }
 
 // moved are the orders that real time allows with one SSH check of order at another
@@ -5253,6 +5420,18 @@ func TestOrdersExplainReads(t *testing.T) {
 			[]string{"db of alicia", "web of alice", "db of alice"},
 			slices.Compact(slices.Sorted(slices.Values(ends))),
 		)
+	})
+
+	// Two names given at once, and nobody looked which one stayed.
+	t.Run("undecided", func(t *testing.T) {
+		end := func(*frontDoor, []func(*frontDoor) string) string { return "" }
+		other := renames[2]
+
+		m, _, _ := fd.explain([]*op{rename(1, 9), other}, nil, end)
+		assert.Contains(t, m.undecided, "name")
+
+		m, _, _ = fd.explain([]*op{rename(1, 2), other}, nil, end)
+		assert.Empty(t, m.undecided, "in turn")
 	})
 
 	// The collector takes the node in the race, as no operation says.

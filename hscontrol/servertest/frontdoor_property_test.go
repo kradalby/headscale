@@ -342,6 +342,8 @@ type frontDoor struct {
 	joined []types.NodeID
 	// untoldJoins are how many of them no client was told of.
 	untoldJoins int
+	// undecided is what another order that explains the race leaves otherwise.
+	undecided string
 	// did is what the logins of an order did, for the text of a failure.
 	did []string
 	// goneSince has a joiner with no node of its own be gone, and unsure notes that
