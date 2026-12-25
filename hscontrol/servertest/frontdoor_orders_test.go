@@ -2300,7 +2300,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	)
 
 	t, ok := fd.definedTag()
-	if ok && !policymodel.RetagOpen(n, []int{t}) {
+	if ok {
 		out = append(out, func() *op {
 			return fd.admin("tags", func() error {
 				return fd.send(

@@ -1520,10 +1520,15 @@ func drawEdits(t *rapid.T, w World) []Edit {
 }
 
 // drawAnnounceUnapproved has the auto-approvers stop approving a route of n that they
-// approved, which alone takes no approval away, and n announce a route more or less.
+// approved, which alone takes no approval away, and n announce a route more or less, or
+// an admin give it the tags that it has: no other owner.
 func drawAnnounceUnapproved(t *rapid.T, w World, n Node) []Edit {
 	r := pickAny(t, n.AutoApproved, "auto-route")
 	out := []Edit{SetAutoApprovers{NotApproving(w.Policy.AutoApprovers, r)}}
+
+	if n.Tagged() && rapid.Bool().Draw(t, "same-tags") {
+		return append(out, Retag{ID: n.ID, Tags: slices.Clone(n.Tags)})
+	}
 
 	var more []int
 
@@ -1819,14 +1824,6 @@ func Retags(w World, id types.NodeID) *rapid.Generator[Edit] {
 	})
 }
 
-// RetagOpen reports whether nothing says what an admin's retag of n onto tags does
-// to its routes: the same tags again, with a route that the auto-approvers
-// approved and may approve no longer. No capture shows whether that is judged
-// again as for a new owner (PBT.md), so no property draws it.
-func RetagOpen(n Node, tags []int) bool {
-	return len(n.AutoApproved) > 0 && n.ownedAs(Node{Tags: tags})
-}
-
 // drawRetag tags n with tags the policy defines, as an admin does; or,
 // for a tagged node, mostly, logs it in as a user, which untags it.
 func drawRetag(t *rapid.T, w World, n Node) (Edit, bool) {
@@ -1850,8 +1847,6 @@ func drawRetag(t *rapid.T, w World, n Node) (Edit, bool) {
 	}
 
 	switch {
-	case !untag && RetagOpen(n, tags):
-		return nil, false
 	case n.Tagged() && untag && len(w.Topology.Users) > 0:
 		return Retag{n.ID, nil, pickAny(t, w.Topology.Users, "login").ID}, true
 	case len(tags) > 0:

@@ -194,6 +194,21 @@ var proneShapes = []Shape{
 		},
 	},
 	{
+		Name: "same-tags-lost-approver",
+		Why:  "the same tags again, after the auto-approvers stopped approving a route",
+		Min:  0.002,
+		Step: func(b, a *View, st Step) bool {
+			return slices.ContainsFunc(edits[Retag](st), func(e Retag) bool {
+				return nodeMoved(b, a, e.ID, func(was, is Node) bool {
+					return was.Tagged() && is.ownedAs(was) &&
+						slices.ContainsFunc(is.AutoApproved, func(r int) bool {
+							return !a.Approvable(is, r)
+						})
+				})
+			})
+		},
+	},
+	{
 		Name: "announce-off-lost-approver",
 		Why:  "a route more or less, after the auto-approvers stopped approving another",
 		Min:  0.002,
