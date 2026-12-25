@@ -576,6 +576,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.racing = false
 
 	if fd.faultMet() && !fd.noAnswer.Load() {
+		fd.recovers(at)
 		fd.retries(at, ops)
 	}
 
@@ -835,21 +836,10 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 		fd.late.arrive()
 	}
 
-	// The server asks after such a write again by itself, in its own time.
-	<-time.After(2 * time.Second)
+	fd.recovers(at)
 
-	// The node of the write that failed may be of another device: its next write
-	// stores it.
 	if fd.fails {
 		fd.retries(at, ops)
-	}
-
-	if d := statemodel.Persisted(fd.srv.State()); d != "" {
-		<-time.After(10 * time.Second)
-
-		if d = statemodel.Persisted(fd.srv.State()); d != "" {
-			fd.t.Fatalf("%s: after a lost answer to a COMMIT: %s", at, d)
-		}
 	}
 
 	// A server that starts again knows no session before.
@@ -867,6 +857,21 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 	fd.quiet(at)
 
 	return true
+}
+
+// recovers waits until the server has asked after a write that got no answer, and
+// done one that failed again, by itself and in its own time: then the rows hold what
+// memory has.
+func (fd *frontDoor) recovers(at string) {
+	<-time.After(2 * time.Second)
+
+	if d := statemodel.Persisted(fd.srv.State()); d != "" {
+		<-time.After(10 * time.Second)
+
+		if d = statemodel.Persisted(fd.srv.State()); d != "" {
+			fd.t.Fatalf("%s: after the database failed: %s", at, d)
+		}
+	}
 }
 
 // explained bounds the differences of orders a failure lists.
