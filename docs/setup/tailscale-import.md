@@ -44,8 +44,9 @@ Without a server, `verify` compares the settings of the tailnet with a
 Headscale at its defaults, which are not Tailscale's: MagicDNS and "override
 local DNS" are on in Headscale until they are turned off, and keys never
 expire (`node.expiry: 0s`) where Tailscale's expire after 180 days. `import`
-compares with the running server, and warns only of what that server holds
-otherwise.
+compares them with the running server, and warns only of a setting that server
+holds otherwise. HTTPS certificates are not compared: they need a DNS provider
+too, so the item stays when they are on in Tailscale.
 
 ## Import
 
@@ -60,9 +61,16 @@ TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import
 
 Run it on a server whose policy is stored in the database
 (`policy.mode: database`): the import sets the policy. Users that already
-exist with the same name are reused. The server refuses the import, naming each
+exist with the same name are reused, when the email and the provider identifier
+the import gives them are their own; else the import is refused. The server refuses the import, naming each
 device or user, when an ID, an address, a machine key or a name is already
 taken.
+
+When the import answers that it was written, or may have been, but is not all in
+force (`import_unsettled`), restart Headscale: it then loads what the database
+holds. Look with `headscale users list` and `headscale nodes list` whether the
+import is there before you send it again. Until the restart the server takes no
+other import, and the machines of this one may not be able to register.
 
 ## What comes over
 

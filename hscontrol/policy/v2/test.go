@@ -412,6 +412,10 @@ func (pm *PolicyManager) RunTests() error {
 // together they judge any destination. Narrowing can split a destination
 // the write limit counted once, so all the rules are counted against one
 // [maxResolvedDstPorts] budget again, the via rules before they are built.
+//
+// Of the via nodes that carry one route a client uses one, and which one
+// changes as they come and go. All of them count, so that a policy does not
+// pass or fail by who is online: a source is let in when any of them lets it.
 func testFilterRules(
 	grants []compiledGrant,
 	global []tailcfg.FilterRule,

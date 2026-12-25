@@ -90,7 +90,8 @@ The refusals, each with the error Headscale logs:
 - A grant with `via` steers traffic through the nodes carrying its tags. Its `dst` accepts only prefixes, hosts and
   `autogroup:internet`; anything else is refused with `cannot use via with non-IP dsts`. A prefix that overlaps the
   Tailscale address ranges, except the 4via6 range, is refused with `cannot use via with tailscale IPs`. Write the
-  prefix the router serves, or `autogroup:internet`.
+  prefix the router serves, or `autogroup:internet`. When several of those nodes carry one route, a client uses one
+  of them; a policy test passes an `accept` when any of them lets the source in, whichever is in use now.
 
 ## Autogroups
 
