@@ -192,6 +192,35 @@ var proneShapes = []Shape{
 		},
 	},
 	{
+		Name: "approvers-leave-route",
+		Why:  "the auto-approvers stop approving a route they approved, and its node stays as it is",
+		Min:  0.002,
+		Step: func(b, a *View, st Step) bool {
+			return len(edits[SetAutoApprovers](st)) > 0 &&
+				b.anyNode(func(was Node) bool {
+					is, ok := a.World.Topology.Node(was.ID)
+
+					return ok && is.ownedAs(was) && slices.ContainsFunc(
+						is.AutoApproved,
+						func(r int) bool { return b.Approvable(was, r) && !a.Approvable(is, r) },
+					)
+				})
+		},
+	},
+	{
+		Name: "move-keeps-route-admin-took",
+		Why:  "an owner move off the auto-approver of a route that an admin approved as well",
+		Min:  0.002,
+		Step: func(b, a *View, st Step) bool {
+			return ownerMovedRoute(b, a, st, func(was, is Node, r int) bool {
+				return slices.ContainsFunc(edits[Approve](st), func(e Approve) bool {
+					return e.ID == is.ID && slices.Contains(e.Routes, r)
+				}) && slices.Contains(was.AutoApproved, r) &&
+					slices.Contains(is.Approved, r) && !a.Approvable(is, r)
+			})
+		},
+	},
+	{
 		Name: "move-keeps-admin-route",
 		Why:  "an owner move with an admin's route that nobody auto-approves for the new owner",
 		Min:  0.004,

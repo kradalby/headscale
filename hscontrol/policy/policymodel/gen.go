@@ -1516,7 +1516,8 @@ func drawEdits(t *rapid.T, w World) []Edit {
 
 // drawMoveAuto gives n, a route of which the auto-approvers approved, another
 // owner: half the time one they approve it for too, and half the time once they
-// stopped approving it, which alone takes no approval away.
+// stopped approving it, which alone takes no approval away. Some of the time that
+// is all, and some of the time an admin approves the route too, which keeps it.
 func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
 	r := pickAny(t, n.AutoApproved, "auto-route")
 	by := w.Policy.AutoApprovers
@@ -1537,8 +1538,12 @@ func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
 	both, lost := chance(t, 2, "both-approve"), chance(t, 2, "approvers-first")
 
 	switch {
+	case chance(t, 4, "admin-too"):
+		return []Edit{Approve{n.ID, []int{r}}, move}
 	case both:
 		return []Edit{SetAutoApprovers{approving(by, r, Sel{Kind: SelTag, I: move.Tags[0]})}, move}
+	case lost && chance(t, 2, "approvers-only"):
+		return []Edit{SetAutoApprovers{notApproving(by, r)}}
 	case lost:
 		return []Edit{SetAutoApprovers{notApproving(by, r)}, move}
 	}
