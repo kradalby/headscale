@@ -44,6 +44,7 @@ var devices = []Feature{
 		Uses: func(s *Snapshot) []Use {
 			uses := make([]Use, 0, len(s.Gone))
 			for _, d := range s.Gone {
+				d = label(d)
 				uses = append(uses, Use{Where: "device " + d})
 			}
 
@@ -85,7 +86,8 @@ var devices = []Feature{
 		Import:    Blocks,
 		Note: "The API gives a field Headscale refuses for a node, such as a key that is " +
 			"no key, no address, or an owner the import does not make; each place names " +
-			"it. Correct or remove the device in the tailnet.",
+			"it. Correct or remove the device in the tailnet. An import of over 1 MiB is " +
+			"refused whole; remove devices no one uses.",
 		Uses: refused(false),
 	},
 	{
@@ -95,8 +97,22 @@ var devices = []Feature{
 		Headscale: "node tags",
 		Status:    Supported,
 		Import:    Carried,
-		Note:      "A tagged device that logs in again interactively loses its tags; enrol it with a tagged auth key.",
-		Uses:      device(func(d Device) bool { return len(d.Tags) > 0 }),
+		Note: "Bring it back with a tagged auth key; a login of a user makes a second " +
+			"device beside it, with other addresses, to delete.",
+		Uses: device(func(d Device) bool { return len(d.Tags) > 0 }),
+	},
+	{
+		ID:        "device.tagged-expiry",
+		Name:      "Tagged devices with key expiry",
+		Tailscale: "device tags, expires",
+		Headscale: "node key expiry",
+		Status:    Partial,
+		Import:    ByHand,
+		Note: "A login with a tagged auth key turns key expiry off, as on Tailscale. Once " +
+			"the device is back, set it again: `headscale nodes set <node> --expiry <time>`.",
+		Uses: device(func(d Device) bool {
+			return len(d.Tags) > 0 && !d.KeyExpiryDisabled
+		}),
 	},
 	{
 		ID:        "device.keyExpiryDisabled",

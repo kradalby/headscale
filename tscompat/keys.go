@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/juanfont/headscale/hscontrol/scope"
+	"github.com/juanfont/headscale/hscontrol/types"
 )
 
 // keys are the credentials of a tailnet. Tailscale never gives out a
@@ -22,8 +23,9 @@ var keys = []Feature{
 		Headscale: "pre-auth keys",
 		Status:    Supported,
 		Import:    ByHand,
-		Note:      "Make each key again and give it to whatever enrols devices with it.",
-		Uses:      key("auth", authKeyCommand),
+		Note: "Make each key again and give it to whatever enrols devices with it. " +
+			"A description over 50 characters is cut.",
+		Uses: key("auth", authKeyCommand),
 	},
 	{
 		ID:        "key.api",
@@ -43,8 +45,9 @@ var keys = []Feature{
 		Headscale: "OAuth clients",
 		Status:    Supported,
 		Import:    ByHand,
-		Note:      "Make each client again and give its secret to the tools that use it.",
-		Uses:      key("client", oauthClientCommand),
+		Note: "Make each client again and give its secret to the tools that use it. " +
+			"A description over 50 characters is cut.",
+		Uses: key("client", oauthClientCommand),
 	},
 	{
 		ID:        "key.oauth-scopes",
@@ -103,8 +106,9 @@ func authKeyCommand(s *Snapshot, k Key) string {
 		flag("--reusable", create.Reusable),
 		flag("--ephemeral", create.Ephemeral),
 		flag("--preapproved", create.Preauthorized),
-		option("--expiry", expiry(k)),
-		option("--description", k.Description),
+		// Without one a key of Headscale lives an hour.
+		option("--expiry", cmp.Or(expiry(k), "<duration>")),
+		option("--description", description(k)),
 		last,
 	)
 }
@@ -129,7 +133,7 @@ func oauthClientCommand(_ *Snapshot, k Key) string {
 		"headscale api oauth-clients create",
 		strings.Join(known, ","),
 		option("--tags", strings.Join(k.Tags, ",")),
-		option("--description", k.Description),
+		option("--description", description(k)),
 	)
 }
 
@@ -146,15 +150,40 @@ func scopes(k Key, known bool) []string {
 	return out
 }
 
-// login is the login of the user with id, "" when the tailnet has none.
+// login is the login of the user with id as a command names it, "" when the
+// tailnet has none. Headscale reads a number as a user's ID, which the
+// import gives anew.
 func login(s *Snapshot, id string) string {
 	for _, u := range s.Users {
-		if u.ID == id {
-			return u.LoginName
+		if u.ID != id {
+			continue
 		}
+
+		if u.LoginName != "" && strings.Trim(u.LoginName, "0123456789") == "" {
+			return "<ID of " + u.LoginName + ">"
+		}
+
+		return u.LoginName
 	}
 
 	return ""
+}
+
+// maxDescription is the most characters Headscale takes.
+const maxDescription = 50
+
+// description is that of k as Headscale takes it: cut, and with a space for
+// each character it refuses.
+func description(k Key) string {
+	d := []rune(strings.Map(func(r rune) rune {
+		if types.ValidateUserText(string(r)) != nil {
+			return ' '
+		}
+
+		return r
+	}, k.Description))
+
+	return strings.TrimSpace(string(d[:min(len(d), maxDescription)]))
 }
 
 // expiry is the lifetime of k as --expiry takes it, "" for a key that

@@ -7,6 +7,7 @@ var settingTriggers = func() map[string]Snapshot {
 	m := make(map[string]Snapshot)
 	for k, v := range map[string]any{
 		"aclsExternallyManagedOn":                true,
+		"aclsExternalLink":                       "https://example.com/policy",
 		"devicesApprovalOn":                      true,
 		"devicesAutoUpdatesOn":                   true,
 		"devicesKeyDurationDays":                 180.0,

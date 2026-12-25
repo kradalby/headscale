@@ -1,10 +1,6 @@
 package tscompat
 
-import (
-	"strings"
-
-	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
-)
+import policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 
 // roleAutogroups are Tailscale's autogroups of user roles; Headscale has
 // no roles.
@@ -26,7 +22,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:member",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:member")),
+		Uses:      selector(equal("autogroup:member")),
 		Example:   `{"grants": [{"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]}]}`,
 	},
 	{
@@ -36,7 +32,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:tagged",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:tagged")),
+		Uses:      selector(equal("autogroup:tagged")),
 		Example:   `{"grants": [{"src": ["autogroup:tagged"], "dst": ["*"], "ip": ["*"]}]}`,
 	},
 	{
@@ -46,7 +42,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:self",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:self")),
+		Uses:      selector(equal("autogroup:self")),
 		Example:   `{"grants": [{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]}]}`,
 	},
 	{
@@ -56,7 +52,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:internet",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:internet")),
+		Uses:      selector(equal("autogroup:internet")),
 		Example:   `{"grants": [{"src": ["*"], "dst": ["autogroup:internet"], "ip": ["*"]}]}`,
 	},
 	{
@@ -66,7 +62,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:danger-all",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:danger-all")),
+		Uses:      selector(equal("autogroup:danger-all")),
 		Example:   `{"grants": [{"src": ["autogroup:danger-all"], "dst": ["*"], "ip": ["*"]}]}`,
 	},
 	{
@@ -76,7 +72,7 @@ var policySelectors = []Feature{
 		Headscale: "autogroup:nonroot",
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      selector(alias("autogroup:nonroot")),
+		Uses:      selector(equal("autogroup:nonroot")),
 		Example: `{"tagOwners": {"tag:s": ["alice@example.com"]},
 			"ssh": [{"action": "accept", "src": ["alice@example.com"], "dst": ["tag:s"],
 			"users": ["autogroup:nonroot"]}]}`,
@@ -88,7 +84,7 @@ var policySelectors = []Feature{
 		Status:    Unsupported,
 		Import:    Blocks,
 		Note:      "Headscale has no roles: name the users or a group instead.",
-		Uses:      selector(alias(roleAutogroups...)),
+		Uses:      selector(equal(roleAutogroups...)),
 		Example:   `{"grants": [{"src": ["autogroup:admin"], "dst": ["*"], "ip": ["*"]}]}`,
 		Refusal:   policyv2.ErrAutogroupNotSupportedACLSrc,
 	},
@@ -99,7 +95,7 @@ var policySelectors = []Feature{
 		Status:    Unsupported,
 		Import:    Blocks,
 		Note:      "Headscale cannot share devices with other tailnets: remove it.",
-		Uses:      selector(alias("autogroup:shared")),
+		Uses:      selector(equal("autogroup:shared")),
 		Example:   `{"grants": [{"src": ["autogroup:shared"], "dst": ["*"], "ip": ["*"]}]}`,
 		Refusal:   policyv2.ErrAutogroupNotSupportedACLSrc,
 	},
@@ -172,12 +168,7 @@ var policySelectors = []Feature{
 		Import:    Carried,
 		Note: "Matches the Headscale user of that name, which the import names " +
 			"after the login; that user cannot log in with GitHub or a passkey.",
-		Uses: selector(func(s string) bool {
-			// Without the port an ACL dst adds.
-			user, _, _ := strings.Cut(s, ":")
-
-			return providerLogin(user)
-		}),
+		Uses:    selector(providerLogin),
 		Example: `{"grants": [{"src": ["alice@github"], "dst": ["*"], "ip": ["*"]}]}`,
 	},
 }

@@ -1,6 +1,7 @@
 package tscompat
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -81,6 +82,32 @@ func inSelector(path []string) bool {
 	return false
 }
 
+// portFields are, by section of the policy, the fields whose selectors end
+// in a port: "autogroup:self:22".
+var portFields = map[string][]string{
+	"acls":  {"dst", "ports"},
+	"tests": {"accept", "allow", "deny"},
+}
+
+// bare is the selector at path without the port its field adds.
+func bare(path []string, selector string) string {
+	for section, fields := range portFields {
+		if len(path) < 3 || !strings.EqualFold(section, path[0]) ||
+			!slices.ContainsFunc(
+				fields,
+				func(f string) bool { return strings.EqualFold(f, path[2]) },
+			) {
+			continue
+		}
+
+		if i := strings.LastIndex(selector, ":"); i > 0 {
+			return selector[:i]
+		}
+	}
+
+	return selector
+}
+
 // selector finds the selectors of the policy that match.
 func selector(match func(string) bool) Detector {
 	return func(s *Snapshot) []Use {
@@ -88,7 +115,7 @@ func selector(match func(string) bool) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			if ok && match(str) && inSelector(at) {
+			if ok && inSelector(at) && (match(str) || match(bare(at, str))) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})
@@ -113,16 +140,6 @@ func anyOf(ds ...Detector) Detector {
 
 func equal(vs ...string) func(string) bool {
 	return func(s string) bool { return slices.Contains(vs, s) }
-}
-
-// alias matches the names as a selector, also with the port an ACL dst
-// adds: "autogroup:self" and "autogroup:self:22".
-func alias(names ...string) func(string) bool {
-	return func(s string) bool {
-		return slices.ContainsFunc(names, func(n string) bool {
-			return s == n || strings.HasPrefix(s, n+":")
-		})
-	}
 }
 
 func prefix(ps ...string) func(string) bool {
@@ -242,15 +259,10 @@ func listed(where string, n func(*Snapshot) int) Detector {
 	}
 }
 
-// deviceName is the short name an admin knows a device by.
+// deviceName is the MagicDNS name of a device without the tailnet: two
+// devices can report one hostname.
 func deviceName(d Device) string {
-	if d.Hostname != "" {
-		return d.Hostname
-	}
-
-	short, _, _ := strings.Cut(d.Name, ".")
-
-	return short
+	return cmp.Or(label(d.Name), d.Hostname)
 }
 
 // walkPolicy calls f for every member, element and value of the policy,

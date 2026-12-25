@@ -26,6 +26,9 @@ var deviceTriggers = map[string]Snapshot{
 	"device.tags": {
 		Devices: []Device{{Name: "a", Tags: []string{"tag:a"}}},
 	},
+	"device.tagged-expiry": {
+		Devices: []Device{{Name: "a", Tags: []string{"tag:a"}}},
+	},
 	"device.keyExpiryDisabled": {
 		Devices: []Device{{Name: "a", KeyExpiryDisabled: true}},
 	},

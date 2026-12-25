@@ -15,8 +15,17 @@ var settings = []Feature{
 		Import:    ByHand,
 		Note: "Import with policy.mode: database, which the import needs. To keep the " +
 			"policy in a file after, save `headscale policy get` and set policy.mode: file " +
-			"and policy.path; Headscale has no link to a repository.",
+			"and policy.path.",
 		Uses: settingIs("aclsExternallyManagedOn", true),
+	},
+	{
+		ID:        "settings.aclsExternalLink",
+		Name:      "Link to where the policy is managed",
+		Tailscale: "aclsExternalLink",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note:      "Headscale has no link to a repository.",
+		Uses:      setting("aclsExternalLink", func(v any) bool { return v != "" }),
 	},
 	{
 		ID:        "settings.devicesApprovalOn",

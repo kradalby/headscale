@@ -37,9 +37,8 @@ func TestPolicyDetectors(t *testing.T) {
 			want: []Use{{Where: "policy: ssh[0]"}},
 		},
 		{
-			name: "alias with port",
-			d:    policyValue(alias("autogroup:self")),
-			want: []Use{{Where: "policy: ACLs[0].dst[0]", What: "autogroup:self:22"}},
+			name: "value is whole",
+			d:    policyValue(equal("autogroup:self")),
 		},
 		{
 			name: "value below a path, odd keys quoted",
@@ -59,7 +58,7 @@ func TestPolicyDetectors(t *testing.T) {
 		},
 		{
 			name: "selector in a field that takes one",
-			d:    selector(alias("autogroup:self")),
+			d:    selector(equal("autogroup:self")),
 			want: []Use{{Where: "policy: ACLs[0].dst[0]", What: "autogroup:self:22"}},
 		},
 		{
@@ -126,6 +125,11 @@ func TestAutoApproverAutogroups(t *testing.T) {
 			{Where: "policy: autoApprovers.exitNode[2]", What: "autogroup:member"},
 		},
 		usesOf(s, "policy.autoApprovers.autogroup"),
+	)
+	require.Equal(
+		t,
+		[]Use{{Where: "policy: autoApprovers.exitNode[2]", What: "autogroup:member"}},
+		usesOf(s, "policy.autogroup.member"),
 	)
 }
 

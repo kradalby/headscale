@@ -3,6 +3,7 @@ package tscompat
 import (
 	"encoding/json"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -111,11 +112,11 @@ func TestKeyCommands(t *testing.T) {
 			},
 			{
 				Where: "key orphan",
-				What:  "headscale auth keys create '<owner>'",
+				What:  "headscale auth keys create '<owner>' --expiry '<duration>'",
 			},
 			{
 				Where: "key hostile",
-				What:  "headscale auth keys create 'tag:a; rm -rf ~'",
+				What:  "headscale auth keys create 'tag:a; rm -rf ~' --expiry '<duration>'",
 			},
 		},
 		"key.api": {{
@@ -181,12 +182,38 @@ func TestKeyOfDashedOwner(t *testing.T) {
 
 	require.Equal(
 		t,
-		"headscale auth keys create --description=-x -- -ops@example.com",
-		authKeyCommand(s, Key{UserID: "u1", Description: "-x"}),
+		"headscale auth keys create --expiry 1h --description=-x -- -ops@example.com",
+		authKeyCommand(s, Key{UserID: "u1", ExpirySeconds: 3600, Description: "-x"}),
 	)
 	require.Equal(
 		t,
 		"headscale api keys create --user=-ops@example.com",
 		apiKeyCommand(s, Key{UserID: "u1"}),
+	)
+}
+
+// TestKeyOfNumericLogin: Headscale reads a number as the ID of a user, who
+// can be another one.
+func TestKeyOfNumericLogin(t *testing.T) {
+	s := &Snapshot{Users: []User{{ID: "u1", LoginName: "12"}}}
+
+	require.Equal(
+		t,
+		"headscale api keys create --user '<ID of 12>'",
+		apiKeyCommand(s, Key{UserID: "u1"}),
+	)
+}
+
+// TestKeyDescription: a description is one Headscale takes.
+func TestKeyDescription(t *testing.T) {
+	require.Equal(
+		t,
+		"it's c:\\ci  ; x",
+		description(Key{Description: "it's c:\\ci\t\u202e; x"}),
+	)
+	require.Equal(
+		t,
+		strings.Repeat("é", 50),
+		description(Key{Description: strings.Repeat("é", 51)}),
 	)
 }

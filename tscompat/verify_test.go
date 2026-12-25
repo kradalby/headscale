@@ -48,6 +48,7 @@ func TestVerifyLive(t *testing.T) {
 		"device.keyExpiryDisabled",
 		"device.stable-id",
 		"device.subnet-routes",
+		"device.tagged-expiry",
 		"device.tags",
 		// Off in the tailnet, on in a Headscale until it is turned off.
 		"dns.magicDNS",
