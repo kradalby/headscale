@@ -958,11 +958,23 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	lost, reloaded := fd.reloads(at, ops)
 
 	for _, o := range ops {
-		if took := o.at.To.Sub(o.at.From); took >= time.Second {
+		took := o.at.To.Sub(o.at.From)
+
+		// The time that the test itself lets pass: nobody answered.
+		if took >= fdHang {
+			fd.t.Fatalf(
+				"%s: %s: %s hangs: no answer in %v: %v",
+				at,
+				shape,
+				o.name,
+				took,
+				o.err(),
+			)
+		}
+
+		if took >= time.Second {
 			fd.run.tally.step(fmt.Sprintf(
-				"an operation takes %v: %s",
-				took.Round(time.Second),
-				o.kind(),
+				"an operation takes %v: %s", took.Round(time.Second), o.kind(),
 			))
 		}
 	}
@@ -1768,10 +1780,13 @@ func (fd *frontDoor) differs(other *frontDoor) string {
 
 	for id, k := range fd.authKeys {
 		if o := other.authKeys[id]; o != nil {
-			var but []string
+			// Nothing is left of it that tells, or that a later step goes by.
 			if k.erased() && o.erased() {
-				but = []string{"used", "firstUse"}
-			} else if k.used && o.used {
+				continue
+			}
+
+			var but []string
+			if k.used && o.used {
 				// Whichever was first ([frontDoor.firstEither]).
 				but = []string{"firstUse"}
 			}
@@ -4448,8 +4463,7 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 
 		if n, ok := m.w.Topology.Node(other); ok {
 			m.steps = append(m.steps, fmt.Sprintf(
-				"a node key taken: its client streams %t",
-				!n.Offline,
+				"a node key taken: its client streams %t", !n.Offline,
 			))
 		}
 
@@ -5006,6 +5020,23 @@ func askedInVain(name string, action *tailcfg.SSHAction, err error) string {
 	return ""
 }
 
+// TestErasedKeysAreAlike: whether an administrator ended a key before its user was
+// deleted with it no read shows and no later step goes by.
+func TestErasedKeysAreAlike(t *testing.T) {
+	keys := func(gone, ended bool) *frontDoor {
+		k := fdKey{gone: gone, used: true}
+		if ended {
+			k.over = statemodel.Window{From: time.Unix(1, 0), To: time.Unix(2, 0)}
+		}
+
+		return &frontDoor{authKeys: map[string]*fdKey{"6": &k}}
+	}
+
+	assert.Empty(t, keys(true, true).differs(keys(true, false)))
+	assert.Contains(t, keys(false, true).differs(keys(false, false)), "auth key 6 over")
+	assert.NotEmpty(t, keys(true, true).differs(keys(false, true)))
+}
+
 // TestAskedInVain: no device that is not the destination any more is let in.
 func TestAskedInVain(t *testing.T) {
 	hold := &tailcfg.SSHAction{HoldAndDelegate: "https://headscale/ssh"}
@@ -5282,7 +5313,14 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
-		approve := func() { answer = fd.send(http.MethodPost, path, body, nil) }
+		// A person whose approval met a connection that broke approves again: the
+		// destination asks for as long as nobody has answered.
+		approve := func() {
+			answer = fd.send(http.MethodPost, path, body, nil)
+			if lostAnswer(answer) {
+				_ = fd.send(http.MethodPost, path, body, nil)
+			}
+		}
 		ask := func() {
 			action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
 		}
@@ -7912,10 +7950,7 @@ func TestAWaitingLoginAmongHolders(t *testing.T) {
 					require.NoError(t, err)
 
 					_, err = st.HandleNodeFromAuthPath(
-						authID,
-						types.UserID(alice.ID),
-						nil,
-						util.RegisterMethodCLI,
+						authID, types.UserID(alice.ID), nil, util.RegisterMethodCLI,
 					)
 
 					return err
