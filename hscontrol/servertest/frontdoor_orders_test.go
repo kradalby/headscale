@@ -3305,6 +3305,25 @@ type loginAnswer struct {
 	user uint
 }
 
+// askedInVain is how what a destination was told that is no more what it was differs
+// from any refusal, or "".
+func askedInVain(name string, action *tailcfg.SSHAction, err error) string {
+	if err == nil && checkAnswer(action) == "accept" {
+		return name + ": accept, for a node key that is not current"
+	}
+
+	return ""
+}
+
+// TestAskedInVain: nobody who is not the destination any more is let in.
+func TestAskedInVain(t *testing.T) {
+	hold := &tailcfg.SSHAction{HoldAndDelegate: "https://headscale/ssh"}
+
+	assert.NotEmpty(t, askedInVain("a check", &tailcfg.SSHAction{Accept: true}, nil))
+	assert.Empty(t, askedInVain("a check", hold, nil))
+	assert.Empty(t, askedInVain("a check", nil, errNotDone))
+}
+
 // checkRight reports whether got answers a check of which the model wants want.
 // itsOwn: its source has the owner and login it had; atOnce: its key expired at
 // the instant it was asked, at which a key works.
@@ -3582,7 +3601,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 			case !w.takes(answer):
 				return fmt.Sprintf("%s: the approval answers %v", o.name, answer)
 			case !asks:
-				return ""
+				return askedInVain(o.name, action, wait)
 			case wait != nil:
 				return fmt.Sprintf("%s fails: %v", o.name, wait)
 			}
