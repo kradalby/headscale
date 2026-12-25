@@ -87,9 +87,7 @@ var (
 	ErrNodeKeyNotCurrent         = ErrNodeKeyChanged
 	ErrInvalidLastControlAddress = errors.New("invalid last control address")
 	ErrNodeKeyExpired            = errors.New("node key expired; rotate it to log in")
-	ErrExpiryExtension           = errors.New(
-		"client expiry cannot extend current expiry",
-	)
+	ErrExpiryExtension           = errors.New("can't extend key expiry")
 )
 
 // ErrNodeNameNotUnique is returned when a node name is not unique.
@@ -3264,28 +3262,46 @@ type authNodeUpdateParams struct {
 	Hostname string
 	// Auth user; may differ from ExistingNode.User() on conversion.
 	User *types.User
-	// Overrides RegData.Expiry.
+	// What the login gives; nil is the configured default.
 	Expiry *time.Time
 	// Only used when the node is tagged.
 	RegisterMethod string
 }
 
-// takeoverExpiry is the expiry of a node a login takes over, as on Tailscale
-// SaaS: the login's, whatever the node had, or none while its key expiry is
-// off, so that no earlier time comes back when an admin turns it on. asked is
-// what the login asks for; nil or zero is the default. Call it before the login
-// turns the switch off: a node that had it on gets a time, for when it is on
-// again.
-func (s *State) takeoverExpiry(node *types.Node, asked *time.Time) *time.Time {
+// loginExpiry is the expiry a login gives a node, as on Tailscale SaaS: the earlier
+// of what the client asks for and what the login has by itself. That is given, or
+// the configured default when given is nil or zero. A new tagged node has it too, for
+// when an admin turns its key expiry on.
+func (s *State) loginExpiry(given, asked *time.Time) *time.Time {
+	if given == nil || given.IsZero() {
+		given = nil
+		if s.cfg.Node.Expiry > 0 {
+			given = new(time.Now().Add(s.cfg.Node.Expiry))
+		}
+	}
+
 	switch {
-	case node.KeyExpiryDisabled:
-		return nil
-	case asked != nil && !asked.IsZero():
-		return asked
-	case s.cfg.Node.Expiry > 0:
-		return new(time.Now().Add(s.cfg.Node.Expiry))
+	case asked == nil || asked.IsZero():
+		return given
+	case given == nil || asked.Before(*given):
+		return new(*asked)
 	default:
+		return given
+	}
+}
+
+// takeoverExpiry is [State.loginExpiry] for a node a login takes over, whatever it
+// had. While the node's key expiry is off a login has none by itself, so that no
+// earlier time comes back when an admin turns it on. Call it before the login turns
+// the switch off: a node that had it on gets a time, for when it is on again.
+func (s *State) takeoverExpiry(node *types.Node, given, asked *time.Time) *time.Time {
+	switch {
+	case !node.KeyExpiryDisabled:
+		return s.loginExpiry(given, asked)
+	case asked == nil || asked.IsZero():
 		return nil
+	default:
+		return new(*asked)
 	}
 }
 
@@ -3439,7 +3455,7 @@ func (s *State) applyAuthNodeUpdate(
 			node.CreatedByUserID = new(params.User.ID)
 		}
 
-		node.Expiry = s.takeoverExpiry(node, cmp.Or(params.Expiry, regData.Expiry))
+		node.Expiry = s.takeoverExpiry(node, params.Expiry, regData.Expiry)
 
 		// A login that leaves the node tagged turns key expiry off, and a
 		// device a user takes back from its tags keeps it off, as on Tailscale
@@ -3803,16 +3819,6 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 				Strs(zf.NodeTags, nodeToRegister.Tags).
 				Msg("approved advertise-tags during registration")
 		}
-	}
-
-	// Apply the default node expiry when the client did not request a
-	// specific expiry. A tagged node keeps it for when its expiry is turned
-	// on, as on Tailscale SaaS.
-	needsDefaultExpiry := (nodeToRegister.Expiry == nil || nodeToRegister.Expiry.IsZero()) &&
-		s.cfg.Node.Expiry > 0
-	if needsDefaultExpiry {
-		exp := time.Now().Add(s.cfg.Node.Expiry)
-		nodeToRegister.Expiry = &exp
 	}
 
 	// Validate before saving
@@ -4350,7 +4356,7 @@ func (s *State) createNewNodeFromAuth(
 		DiscoKey:               regData.DiscoKey,
 		Hostname:               hostname,
 		Hostinfo:               validHostinfo,
-		Expiry:                 cmp.Or(expiry, regData.Expiry),
+		Expiry:                 s.loginExpiry(expiry, regData.Expiry),
 		RegisterMethod:         registrationMethod,
 		ExistingNodeForNetinfo: existingNodeForNetinfo,
 	})
@@ -4566,15 +4572,6 @@ func (s *State) registerNodeWithPAK(
 		pakUser = *pak.User
 	}
 
-	// Only pass the client-requested expiry when it is actually set.
-	// A pointer to a zero time.Time gets persisted as "0001-01-01 00:00:00"
-	// rather than NULL, which breaks downstream consumers that distinguish
-	// "no expiry" from "expires at year 1".
-	var reqExpiry *time.Time
-	if !regReq.Expiry.IsZero() {
-		reqExpiry = &regReq.Expiry
-	}
-
 	node, err := s.createAndSaveNewNode(newNodeParams{
 		User:       pakUser,
 		LoginUser:  pak.User,
@@ -4584,7 +4581,7 @@ func (s *State) registerNodeWithPAK(
 		DiscoKey:               key.DiscoPublic{},
 		Hostname:               hostname,
 		Hostinfo:               validHostinfo,
-		Expiry:                 reqExpiry,
+		Expiry:                 s.loginExpiry(nil, &regReq.Expiry),
 		RegisterMethod:         util.RegisterMethodAuthKey,
 		PreAuthKey:             pak,
 		RequestedTags:          requestedTags,
@@ -4714,7 +4711,7 @@ func (s *State) reregisterNodeWithPAK(
 
 		node.RegisterMethod = util.RegisterMethodAuthKey
 
-		node.Expiry = s.takeoverExpiry(node, &regReq.Expiry)
+		node.Expiry = s.takeoverExpiry(node, nil, &regReq.Expiry)
 
 		// A login gives the node its tags, as on Tailscale SaaS: the key's, or
 		// those it was allowed to request instead. It replaces what an admin
@@ -5152,6 +5149,10 @@ func peerChangePersistWorthy(peerChange tailcfg.PeerChange) bool {
 		peerChange.KeyExpiry != nil
 }
 
+// BringNodeExpiryForward stores the expiry the client of nodeKey asks for, as
+// Tailscale SaaS does. While key expiry is on it may only be earlier than the
+// stored one, else [ErrExpiryExtension]. While it is off any time is stored, and
+// counts once an admin turns key expiry on.
 func (s *State) BringNodeExpiryForward(
 	nodeID types.NodeID,
 	nodeKey key.NodePublic,
@@ -5168,18 +5169,18 @@ func (s *State) BringNodeExpiryForward(
 	}
 	defer unlock()
 
-	var refused bool
+	var refused error
 
 	snap := s.world.update(func(nodes *nodeEdit) {
-		refused = false
+		refused = nil
 
 		node, ok := nodes.Get(nodeID)
 		if !ok {
 			return
 		}
 
-		if !canBringExpiryForward(node, nodeKey, utc) {
-			refused = true
+		refused = mayAskExpiry(node, nodeKey, utc)
+		if refused != nil {
 			return
 		}
 
@@ -5199,8 +5200,8 @@ func (s *State) BringNodeExpiryForward(
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, nodeID)
 	}
 
-	if refused {
-		return types.NodeView{}, ErrExpiryExtension
+	if refused != nil {
+		return types.NodeView{}, refused
 	}
 
 	if node.IsExpired() {
@@ -5210,13 +5211,16 @@ func (s *State) BringNodeExpiryForward(
 	return s.persistNodeLocked(node)
 }
 
-func canBringExpiryForward(
-	node *types.Node,
-	nodeKey key.NodePublic,
-	expiry time.Time,
-) bool {
-	return node.NodeKey == nodeKey &&
-		(node.Expiry == nil || node.Expiry.IsZero() || expiry.Before(*node.Expiry))
+func mayAskExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) error {
+	switch {
+	case node.NodeKey != nodeKey:
+		return ErrNodeKeyNotCurrent
+	case node.KeyExpiryDisabled, node.Expiry == nil, node.Expiry.IsZero(),
+		asked.Before(*node.Expiry):
+		return nil
+	default:
+		return ErrExpiryExtension
+	}
 }
 
 func (s *State) clearSSHCheckAuthForNode(nodeID types.NodeID) {

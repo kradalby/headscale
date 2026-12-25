@@ -1011,6 +1011,78 @@ func TestPolicyAloneChangesNoApproval(t *testing.T) {
 	r.approved(node.ID(), "tag:client")
 }
 
+// TestTagsAreOneOwner: the tags of a node are its owner as a set, as recorded from
+// Tailscale. The policy approves nothing any more, so what is judged again is lost.
+func TestTagsAreOneOwner(t *testing.T) {
+	const client, prod, other = "tag:client", "tag:prod", "tag:other"
+
+	owners := `{"tagOwners": {"tag:client": ["alice@"], "tag:prod": ["alice@"], ` +
+		`"tag:other": ["alice@"]}`
+	approvers := `, "autoApprovers": {"routes": {` +
+		`"10.21.0.0/16": ["tag:client"], "10.22.0.0/16": ["tag:prod"]}}`
+
+	for _, tt := range []struct {
+		name  string
+		tags  []string
+		login bool
+		stays bool
+	}{
+		{name: "same", tags: []string{client, prod}, stays: true},
+		{name: "other order", tags: []string{prod, client}, stays: true},
+		{name: "one named twice", tags: []string{prod, client, prod}, stays: true},
+		{name: "login", tags: []string{prod, client}, login: true, stays: true},
+		{name: "one more", tags: []string{client, prod, other}},
+		{name: "one less", tags: []string{client}},
+		{name: "one more by login", tags: []string{client, prod, other}, login: true},
+		{name: "one less by login", tags: []string{client}, login: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice, _ := loginState(t)
+			r := newOwnerRoutes(t, s, alice)
+
+			_, err := s.SetPolicy([]byte(owners + approvers + "}"))
+			require.NoError(t, err)
+
+			node, err := r.login(false, client, prod)
+			require.NoError(t, err)
+
+			both := []netip.Prefix{r.route(21), r.route(22)}
+			require.ElementsMatch(t, both, approvedRoutes(t, s, node.ID()))
+
+			_, err = s.SetPolicy([]byte(owners + "}"))
+			require.NoError(t, err)
+
+			if tt.login {
+				_, err = r.login(false, tt.tags...)
+			} else {
+				_, err = s.SetNodeTags(node.ID(), tt.tags)
+			}
+
+			require.NoError(t, err)
+
+			if tt.stays {
+				assert.ElementsMatch(t, both, approvedRoutes(t, s, node.ID()))
+			} else {
+				assert.Empty(t, approvedRoutes(t, s, node.ID()))
+			}
+		})
+	}
+
+	// While the policy approves, each tag brings and takes its own.
+	s, alice, _ := loginState(t)
+	r := newOwnerRoutes(t, s, alice)
+	node, err := r.login(false, client)
+	require.NoError(t, err)
+
+	_, err = s.SetNodeTags(node.ID(), []string{client, prod})
+	require.NoError(t, err)
+	r.approved(node.ID(), client, r.route(22), r.route(23))
+
+	_, err = s.SetNodeTags(node.ID(), []string{prod})
+	require.NoError(t, err)
+	r.approved(node.ID(), prod)
+}
+
 // TestReportBesideANewOwner: the node announces a route while a login that changes
 // its owner is stored. The policy gave the route to the owner before.
 func TestReportBesideANewOwner(t *testing.T) {

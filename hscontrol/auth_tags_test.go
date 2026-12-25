@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -984,8 +985,8 @@ func TestExpiryDuringPersonalToTaggedConversion(t *testing.T) {
 }
 
 // TestExpiryDuringTaggedToPersonalConversion: a tagged node a user takes back in
-// a browser keeps key expiry off and gets no expiry, whatever the client asks
-// for, as on Tailscale SaaS.
+// a browser keeps key expiry off, as on Tailscale SaaS. The expiry the client asks
+// for is stored.
 func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("expiry-test-user2")
@@ -1055,7 +1056,11 @@ func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 	require.False(t, nodeAfter.IsTagged(), "Node should be user-owned after conversion")
 
 	assert.True(t, nodeAfter.KeyExpiryDisabled(), "key expiry stays off")
-	assert.False(t, nodeAfter.Expiry().Valid(), "no expiry while key expiry is off")
+	assert.True(
+		t,
+		clientExpiry.Equal(nodeAfter.Expiry().Get()),
+		"the asked expiry waits for an admin to turn key expiry on",
+	)
 }
 
 // TestReAuthWithDifferentMachineKey tests the edge case where a node attempts
@@ -1748,7 +1753,8 @@ func TestTaggedNodeLogoutExpiresIt(t *testing.T) {
 func TestClientBringsExpiryForward(t *testing.T) {
 	app := createTestApp(t)
 
-	pak, err := app.state.CreatePreAuthKey(nil, true, false, nil, []string{"tag:tag1"})
+	user := app.state.CreateUserForTest("asker")
+	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 	require.NoError(t, err)
 
 	machineKey := key.NewMachine()
@@ -1790,7 +1796,7 @@ func TestClientBringsExpiryForward(t *testing.T) {
 		},
 		machineKey.Public(),
 	)
-	require.ErrorContains(t, err, "extending key is not allowed")
+	require.ErrorIs(t, err, state.ErrExpiryExtension)
 }
 
 // TestIssue3371_UserOwnedNodeLogoutStillExpires is the guard rail: the fix for

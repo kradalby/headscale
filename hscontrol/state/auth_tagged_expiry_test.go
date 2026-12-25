@@ -24,13 +24,10 @@ import (
 	"tailscale.com/types/key"
 )
 
-// TestTaggedReauthKeepsNilExpiry ensures that when an existing tagged node
-// re-authenticates through the auth path and re-advertises a tag it is still
-// permitted to hold, it stays tagged AND keeps key-expiry disabled (nil).
-// Tagged nodes never expire, so applyAuthNodeUpdate must not assign an expiry
-// to a node that remains tagged just because the auth used the
-// convert-from-tag lookup path.
-func TestTaggedReauthKeepsNilExpiry(t *testing.T) {
+// TestTaggedReauthKeepsExpiryOff: a tagged node that logs in again in a browser and
+// asks for a tag it may hold stays tagged, with key expiry off. The time the client
+// asks for is stored for when an admin turns expiry on, as on Tailscale SaaS.
+func TestTaggedReauthKeepsExpiryOff(t *testing.T) {
 	dbPath := t.TempDir() + "/headscale.db"
 	cfg := persistTestConfig(dbPath)
 
@@ -75,8 +72,7 @@ func TestTaggedReauthKeepsNilExpiry(t *testing.T) {
 		"precondition: tagged node must be permitted to re-advertise tag:foo",
 	)
 
-	// Registration that re-advertises tag:foo and carries a non-nil client
-	// expiry (the normal tailscale client case).
+	// Registration that re-advertises tag:foo and asks for an expiry.
 	clientExpiry := time.Now().Add(180 * 24 * time.Hour)
 	regData := &types.RegistrationData{
 		MachineKey: machineKey,
@@ -108,11 +104,8 @@ func TestTaggedReauthKeepsNilExpiry(t *testing.T) {
 		"node should remain tagged after re-advertising a permitted tag",
 	)
 
-	require.Nil(
-		t,
-		finalNode.AsStruct().Expiry,
-		"tagged node must keep nil key expiry (tagged nodes never expire)",
-	)
+	assert.True(t, finalNode.KeyExpiryDisabled())
+	assert.True(t, clientExpiry.Equal(finalNode.Expiry().Get()))
 }
 
 // TestUntaggingLoginStoresNilTags pins that a login which takes a tagged
@@ -771,7 +764,7 @@ func TestTaggedReauthAddTagAsOwner(t *testing.T) {
 	_, err := n.s.SetPolicy([]byte(policy))
 	require.NoError(t, err)
 
-	// Key expiry is off, so the expiry the client asks for is not kept.
+	// Key expiry is off and stays so; the expiry the client asks for is stored.
 	clientExpiry := time.Now().Add(180 * 24 * time.Hour)
 	finalNode, err := n.reauth(t, admin, []string{"tag:tag1", "tag:tag2"}, &clientExpiry)
 	require.NoError(
@@ -790,17 +783,14 @@ func TestTaggedReauthAddTagAsOwner(t *testing.T) {
 	)
 
 	// Tag ownership invariants matching the issue's DB dump (user_id None,
-	// expiry None): a tagged node stays user-less and never expires.
+	// expiry None): a tagged node stays user-less, with key expiry off.
 	require.False(
 		t,
 		finalNode.User().Valid(),
 		"tagged node must carry no user (user_id None)",
 	)
-	require.Nil(
-		t,
-		finalNode.AsStruct().Expiry,
-		"tagged node keeps nil key expiry; the client-requested expiry must be ignored",
-	)
+	assert.True(t, finalNode.KeyExpiryDisabled())
+	assert.True(t, clientExpiry.Equal(finalNode.Expiry().Get()))
 }
 
 // TestTaggedReauthSameTagAsOwner covers the issue's minimal claim: "at minimum,
@@ -1369,7 +1359,7 @@ func TestIssue3371_TaggedNodeInteractiveReloginAfterLogout(t *testing.T) {
 	// Make the node tagged with a stale PAST expiry (the state a `tailscale
 	// logout` leaves behind). Leaving UserID nil but retaining User routes the
 	// re-auth through the convert-from-tag branch and lets the tag
-	// re-advertisement be permitted (mirrors TestTaggedReauthKeepsNilExpiry,
+	// re-advertisement be permitted (mirrors TestTaggedReauthKeepsExpiryOff,
 	// which seeds Expiry=nil; here the only change is a past expiry).
 	past := time.Now().Add(-1 * time.Hour)
 	seeded, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
@@ -5948,6 +5938,130 @@ func TestTakeoverExpiry(t *testing.T) {
 			assert.Equal(t, tt.wantTime, stored.Expiry != nil)
 			assert.Equal(t, tt.wantOff, stored.KeyExpiryDisabled)
 		})
+	}
+}
+
+// TestLoginCutsTheAskedExpiry: a client that asks for an expiry with its login gets
+// it if it is earlier than what the login gives by itself, else that, as recorded
+// from Tailscale. While key expiry is off, a login has none by itself.
+func TestLoginCutsTheAskedExpiry(t *testing.T) {
+	const (
+		day              = 24 * time.Hour
+		byKey, inBrowser = "key", "browser"
+		ends             = "browser, its token ends"
+	)
+
+	for _, login := range []string{byKey, inBrowser, ends} {
+		for _, of := range []string{"new", "again", "again, expiry off", "tagged"} {
+			for _, tt := range []struct{ configured, asked, want time.Duration }{
+				{configured: 180 * day, asked: day, want: day},
+				{configured: 180 * day, asked: 200 * day, want: 180 * day},
+				{asked: 200 * day, want: 200 * day},
+			} {
+				t.Run(
+					fmt.Sprintf("%s/%s/%s of %s", login, of, tt.asked, tt.configured),
+					func(t *testing.T) {
+						s, alice, _ := loginState(t)
+						machine := key.NewMachine().Public()
+
+						off := of == "again, expiry off" || of == "tagged"
+						want := tt.want
+
+						var (
+							given *time.Time
+							tags  []string
+						)
+
+						if login == ends {
+							given = new(time.Now().Add(90 * day))
+							want = min(tt.asked, 90*day)
+						} else {
+							s.cfg.Node.Expiry = tt.configured
+						}
+
+						if of != "new" {
+							node, err := s.loginForTest(machine, alice)
+							require.NoError(t, err)
+
+							if off {
+								want = tt.asked
+								_, err = s.SetNodeKeyExpiryDisabled(node.ID(), true)
+								require.NoError(t, err)
+							}
+						}
+
+						if of == "tagged" {
+							tags = []string{"tag:member"}
+						}
+
+						asked := time.Now().Add(tt.asked)
+						hi := &tailcfg.Hostinfo{Hostname: "asker", RequestTags: tags}
+
+						var (
+							got types.NodeView
+							err error
+						)
+
+						if login == byKey {
+							var pak *types.PreAuthKeyNew
+
+							pak, err = s.CreatePreAuthKey(
+								alice.TypedID(),
+								true,
+								false,
+								nil,
+								nil,
+							)
+							require.NoError(t, err)
+
+							got, err = s.HandleNodeFromPreAuthKey(
+								tailcfg.RegisterRequest{
+									Auth: &tailcfg.RegisterResponseAuth{
+										AuthKey: pak.Key,
+									},
+									NodeKey:  key.NewNode().Public(),
+									Hostinfo: hi,
+									Expiry:   asked,
+								},
+								machine,
+							)
+						} else {
+							id := types.MustAuthID()
+							require.NoError(t, s.SetAuthCacheEntry(
+								id,
+								types.NewRegisterAuthRequest(&types.RegistrationData{
+									MachineKey: machine,
+									NodeKey:    key.NewNode().Public(),
+									Hostname:   hi.Hostname,
+									Hostinfo:   hi,
+									Expiry:     &asked,
+								}),
+							))
+
+							got, err = s.HandleNodeFromAuthPath(
+								id,
+								types.UserID(alice.ID),
+								given,
+								util.RegisterMethodOIDC,
+							)
+						}
+
+						require.NoError(t, err)
+						assert.Equal(t, off, got.KeyExpiryDisabled())
+						assert.WithinDuration(
+							t,
+							time.Now().Add(want),
+							got.Expiry().Get(),
+							time.Minute,
+						)
+
+						row, err := s.db.GetNodeByID(got.ID())
+						require.NoError(t, err)
+						assert.True(t, got.Expiry().Get().Equal(*row.Expiry))
+					},
+				)
+			}
+		}
 	}
 }
 

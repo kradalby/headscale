@@ -1668,7 +1668,6 @@ func TestAuthenticationFlows(t *testing.T) {
 					Hostinfo: &tailcfg.Hostinfo{
 						Hostname: "reauth-node-updated",
 					},
-					Expiry: time.Now().Add(48 * time.Hour),
 				}
 			},
 			machineKey: machineKey1.Public,
@@ -4932,7 +4931,6 @@ func TestGitHubIssue2830_NodeRestartWithUsedPreAuthKey(t *testing.T) {
 		Hostinfo: &tailcfg.Hostinfo{
 			Hostname: "test-node",
 		},
-		Expiry: time.Now().Add(24 * time.Hour),
 	}
 
 	// BUG: This fails with "authkey already used" or "authkey expired"
@@ -5041,7 +5039,6 @@ func TestNodeReregistrationWithReusablePreAuthKey(t *testing.T) {
 		Hostinfo: &tailcfg.Hostinfo{
 			Hostname: "reusable-test-node",
 		},
-		Expiry: time.Now().Add(24 * time.Hour),
 	}
 
 	restartResp, err := app.handleRegister(
@@ -5169,7 +5166,6 @@ func TestIssue2830_ExistingNodeReregistersWithExpiredKey(t *testing.T) {
 		Hostinfo: &tailcfg.Hostinfo{
 			Hostname: "issue2830-node",
 		},
-		Expiry: time.Now().Add(24 * time.Hour),
 	}
 
 	resp2, err := app.handleRegister(context.Background(), req2, machineKey.Public())

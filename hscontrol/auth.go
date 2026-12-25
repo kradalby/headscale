@@ -187,6 +187,17 @@ func (h *Headscale) handleRegister(
 		)
 	}
 
+	// A client that was not restarted since it joined sends its auth key with
+	// every request. Under a live node key that key logs nothing in, so an asked
+	// expiry is the whole of the request, as without the key.
+	if isAuthKey(req) && !req.Expiry.IsZero() {
+		node, ok := h.state.GetNodeByNodeKey(req.NodeKey)
+		if ok && node.MachineKey() == machineKey && !node.IsExpired() {
+			//nolint:contextcheck // what a logout stores outlives the request
+			return h.handleLogout(node, req, machineKey)
+		}
+	}
+
 	// Pre authenticated keys are handled slightly different than interactive
 	// logins as they can be done fully sync and we can respond to the node with
 	// the result as it is waiting.
@@ -258,9 +269,7 @@ func (h *Headscale) handleLogout(
 	// that the node is not attempting to tamper/extend their expiry.
 	// If it is not, we will expire the node or in the case of an ephemeral node, delete it.
 
-	// A client may bring its expiry forward, as `tailscale debug set-expire`
-	// does and Tailscale SaaS stores, which turns expiry on for a node without
-	// one. It may not push the expiry back.
+	// The client asks for an expiry, as `tailscale debug set-expire` does.
 	if req.Expiry.After(time.Now()) {
 		updatedNode, err := h.state.BringNodeExpiryForward(
 			node.ID(),
@@ -269,11 +278,11 @@ func (h *Headscale) handleLogout(
 		)
 
 		if errors.Is(err, state.ErrExpiryExtension) {
-			return nil, NewHTTPError(
-				http.StatusBadRequest,
-				"extending key is not allowed",
-				nil,
-			)
+			return nil, NewHTTPError(http.StatusForbidden, err.Error(), err)
+		}
+
+		if nodeKeyGone(err) {
+			return &tailcfg.RegisterResponse{NodeKeyExpired: true}, nil
 		}
 
 		if err != nil {
@@ -298,10 +307,7 @@ func (h *Headscale) handleLogout(
 	}
 
 	updatedNode, err := h.state.LogoutNode(node, &expiry)
-	// The machine registered again, or was deleted, since node was read: the
-	// key this logout names is gone, as when no node holds it.
-	if errors.Is(err, state.ErrNodeKeyNotCurrent) ||
-		errors.Is(err, state.ErrNodeNotInNodeStore) {
+	if nodeKeyGone(err) {
 		return &tailcfg.RegisterResponse{NodeKeyExpired: true}, nil
 	}
 
@@ -319,6 +325,13 @@ func (h *Headscale) handleLogout(
 	}
 
 	return nodeToRegisterResponse(updatedNode), nil
+}
+
+// nodeKeyGone reports whether err says that the machine registered again, or was
+// deleted, since its node was read: no node holds the key the request names.
+func nodeKeyGone(err error) bool {
+	return errors.Is(err, state.ErrNodeKeyNotCurrent) ||
+		errors.Is(err, state.ErrNodeNotInNodeStore)
 }
 
 // isAuthKey reports if the register request is a registration request

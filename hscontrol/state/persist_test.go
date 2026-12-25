@@ -6605,7 +6605,7 @@ func TestBringNodeExpiryForwardDecidesInWriter(t *testing.T) {
 		key.NewNode().Public(),
 		soon.Add(-time.Minute),
 	)
-	require.ErrorIs(t, err, ErrExpiryExtension, "another node key")
+	require.ErrorIs(t, err, ErrNodeKeyNotCurrent, "another node key")
 
 	past := time.Now().Add(-time.Minute).Truncate(time.Second)
 	_, err = s.SetNodeExpiry(nodeID, &past)

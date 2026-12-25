@@ -1191,6 +1191,10 @@ func (ns *noiseServer) RegistrationHandler(
 					writer.Header().Set("Retry-After", "10")
 				}
 
+				if errors.Is(err, state.ErrExpiryExtension) {
+					statusCode = http.StatusForbidden
+				}
+
 				return &tailcfg.RegisterResponse{
 					Error: httpErr.Msg,
 				}
@@ -1212,6 +1216,13 @@ func (ns *noiseServer) RegistrationHandler(
 
 		return resp
 	}()
+
+	// As on Tailscale SaaS: this is no login that ends, and the client shows the
+	// body to whoever asked for the expiry.
+	if statusCode == http.StatusForbidden {
+		http.Error(writer, registerResponse.Error, statusCode)
+		return
+	}
 
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(statusCode)
