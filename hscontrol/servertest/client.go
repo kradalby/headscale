@@ -102,6 +102,8 @@ type TestClient struct {
 	reported bool
 	// onTold, if set, runs between a login's answer and the report after it.
 	onTold func()
+	// onFollowup, if set, runs each time the server answered how a login ended.
+	onFollowup func()
 	// triedLogin is when its last login began.
 	triedLogin time.Time
 	// woke is when the last login began that the server answered with the node of
@@ -845,6 +847,10 @@ const errOtherMachine = "node exists with a different machine key"
 // waitLoginURL asks once how the login at url ended.
 func (c *TestClient) waitLoginURL(ctx context.Context, url string) error {
 	next, err := c.direct.WaitLoginURL(ctx, url)
+	if c.onFollowup != nil {
+		c.onFollowup()
+	}
+
 	if err == nil && next != "" {
 		// The server told the client to start over: it is not logged in.
 		err = fmt.Errorf("%w: %q", errLoginStartedOver, next)

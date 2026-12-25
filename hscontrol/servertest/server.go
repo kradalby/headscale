@@ -15,7 +15,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -398,9 +397,20 @@ func (s *TestServer) stop() {
 	stops := s.stops
 	s.stops = nil
 
-	for _, f := range slices.Backward(stops) {
-		f()
+	runAll(stops)
+}
+
+// runAll runs fs, last first, the others too when one fails the test, as [testing.T]
+// does with its cleanups.
+func runAll(fs []func()) {
+	if len(fs) == 0 {
+		return
 	}
+
+	last := len(fs) - 1
+	defer runAll(fs[:last])
+
+	fs[last]()
 }
 
 // boot starts cfg as the server, on its in-memory network.

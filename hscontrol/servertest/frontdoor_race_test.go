@@ -17,6 +17,8 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
+	"github.com/stretchr/testify/assert"
+	"tailscale.com/types/key"
 )
 
 // fdReadKind is a GET of nodes on one API version: a list, or one node.
@@ -236,6 +238,10 @@ func (fd *frontDoor) readDiffers(r *fdRead, collected map[types.NodeID]bool) str
 
 		want := fd.shows(n, r.at)
 		for _, what := range slices.Sorted(maps.Keys(have)) {
+			if what == "node key" && fd.nodes[n.ID].madeKey && !fd.anyKey(have[what]) {
+				continue
+			}
+
 			if w, said := want[what]; said && have[what] != w {
 				return fmt.Sprintf(
 					"%s shows n%d with %s %s, not %s",
@@ -254,6 +260,13 @@ func (fd *frontDoor) readDiffers(r *fdRead, collected map[types.NodeID]bool) str
 	}
 
 	return ""
+}
+
+// anyKey reports whether a node of this model has the node key that k says.
+func (fd *frontDoor) anyKey(k string) bool {
+	return slices.ContainsFunc(fd.w.Topology.Nodes, func(n policymodel.Node) bool {
+		return fd.keys[n.ID].node.String() == k
+	})
 }
 
 // read GETs kind; a read of one node reads id.
@@ -388,5 +401,44 @@ func TestStrandWaitingDeviceServesNoRoute(t *testing.T) {
 
 	if !fd.unheld[policymodel.Prefixes[r]] {
 		t.Fatalf("10.0.0.0/24 judged with no router able to take it: %v", fd.unheld)
+	}
+}
+
+// TestAReadMayShowTheKeyTheServerMade: the node key that the server gives a node whose
+// key a login took is not told to the model, so a read may show one that no node has,
+// and none that another has.
+func TestAReadMayShowTheKeyTheServerMade(t *testing.T) {
+	const id, other types.NodeID = 7, 8
+
+	own, others := key.NewNode().Public(), key.NewNode().Public()
+
+	for _, tt := range []struct {
+		name   string
+		made   bool
+		shown  key.NodePublic
+		differ bool
+	}{
+		{"its own", false, own, false},
+		{"one that nobody has", false, key.NewNode().Public(), true},
+		{"the one the server made", true, key.NewNode().Public(), false},
+		{"another node's", true, others, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{
+				keys: map[types.NodeID]fdKeys{id: {node: own}, other: {node: others}},
+				nodes: map[types.NodeID]*fdNode{
+					id:    {madeKey: tt.made},
+					other: {},
+				},
+			}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: id}, {ID: other}}
+
+			r := &fdRead{id: id, nodes: map[types.NodeID]fdShown{
+				id: {"node key": tt.shown.String()},
+			}}
+			r.kind.one = true
+
+			assert.Equal(t, tt.differ, fd.readDiffers(r, nil) != "")
+		})
 	}
 }

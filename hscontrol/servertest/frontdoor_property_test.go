@@ -164,6 +164,13 @@ type fdNode struct {
 	// unknownKey: a login took the node in a race and was told nothing, so
 	// nobody knows the node key it has.
 	unknownKey bool
+	// madeKey: a login of this race took its node key, and the server made it one. A
+	// read may show that one though a later login gave the node the key that the server
+	// has now.
+	madeKey bool
+	// settles is the name that a login of this race without an answer gave it: the
+	// server gives it one only when it has read that login ([frontDoor.settlesName]).
+	settles string
 	// bare is what the login in a browser that made it said of its host, until
 	// its client sends a map request: a name and a system.
 	bare *tailcfg.Hostinfo
@@ -760,6 +767,10 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	// before it, so every ephemeral node whose sessions ended meets the
 	// collector, and must be gone, whatever else the case drew.
 	if fd.clock {
+		fd.at = "the last start"
+		fd.lastStart("the last start")
+		fd.settle("the last start")
+
 		fd.at = "the timeout"
 
 		for range int((fdClock+fdGrace)/time.Second) + 4 {
@@ -2862,12 +2873,20 @@ func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 // other tags.
 func (fd *frontDoor) connect(at string, id types.NodeID) {
 	n, _ := fd.w.Topology.Node(id)
-	fd.nodes[id].tc.Direct().SetHostinfo(fd.hostinfo(n, true))
+	nd := fd.nodes[id]
+
+	// The server takes nothing of the client from a stream. One whose last report was
+	// cut off sends it once more, as tailscaled does.
+	if !nd.mapped || fd.keys[id].disco != nd.tc.discoKey {
+		fd.report(at, id, n)
+	}
+
+	nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	err := fd.nodes[id].tc.RestartPoll(ctx)
+	err := nd.tc.RestartPoll(ctx)
 	if err != nil {
 		fd.t.Fatalf("%s: n%d connects: %v", at, id, err)
 	}
@@ -3132,6 +3151,30 @@ func (fd *frontDoor) endStep(at string) {
 	}
 }
 
+// lastStart ends the session of an ephemeral node, one that it opens for it where the
+// node has none, and has its client start once more. A step seldom ends one of these.
+func (fd *frontDoor) lastStart(at string) {
+	n, ok := fd.pick("the last start", func(n policymodel.Node, nd *fdNode) bool {
+		nv, there := fd.srv.State().GetNodeByID(n.ID)
+
+		return there && nv.IsEphemeral() && !fd.expired(n) && !dueSoon(n) &&
+			!nd.loggedOut && len(nd.extras) == 0
+	})
+	if !ok {
+		fd.run.tally.steps[stepNames[stepEnd]+": starts once more (no node)"]++
+
+		return
+	}
+
+	if !fd.nodes[n.ID].tc.Polling() {
+		fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: true})
+		fd.settle(at)
+	}
+
+	fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: false})
+	fd.startsAndLeaves(at, n.ID)
+}
+
 // startsAndLeaves has the client of node id, away for a drawn while, start again and be
 // gone before it says or asks anything: told that it is the node, it has a whole
 // timeout from then on, though the timer of its last session runs.
@@ -3314,6 +3357,8 @@ func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 		case stepClientRestart:
 			err = nd.tc.Restart(ctx, fd.hostinfo(n, true))
 		case stepEndpoints:
+			// A login that was refused left its client asking for other tags.
+			nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
 			nd.tc.Direct().SetEndpoints(eps)
 			err = nd.tc.Direct().SendUpdate(ctx)
 		}
@@ -4182,6 +4227,7 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 			fd.run.tally.steps[stepNames[stepSecond]+": a commit every stream must see"]++
 
 			eps := fdEndpoints[rapid.IntRange(0, len(fdEndpoints)-1).Draw(fd.t, "endpoints")]
+			hi := fd.hostinfo(n, true)
 
 			ops = append(ops, func() {
 				ctx, cancel := context.WithTimeout(context.Background(), fdHang)
@@ -4193,6 +4239,7 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 
 				reported = addrPorts(eps)
 
+				nd.tc.Direct().SetHostinfo(hi)
 				nd.tc.Direct().SetEndpoints(eps)
 
 				err := nd.tc.Direct().SendUpdate(ctx)
@@ -7837,15 +7884,15 @@ func (c *caseTB) TempDir() string {
 	return d
 }
 
+// end runs every cleanup, also when one fails the case: what the others would end keeps
+// its bubble from ending, which then says that and not what failed.
 func (c *caseTB) end() {
 	c.mu.Lock()
 	cs := c.cleanups
 	c.cleanups = nil
 	c.mu.Unlock()
 
-	for _, f := range slices.Backward(cs) {
-		f()
-	}
+	runAll(cs)
 }
 
 // What a run counts of the COMMITs that got no answer.

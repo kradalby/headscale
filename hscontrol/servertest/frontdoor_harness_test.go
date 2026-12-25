@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -144,6 +145,76 @@ func TestIdleSince(t *testing.T) {
 	tc.asks = time.Now().Add(time.Hour)
 	require.NoError(t, tc.tryLogin(t.Context(), controlclient.LoginDefault, nil))
 	require.Equal(t, woke, fd.idleSince(id, nd, held), "it asked for an expiry")
+}
+
+// TestAStartGivesAWholeTimeout: the client of an ephemeral node that starts again, and
+// is gone before it opens a session, has a whole timeout from then on, though the timer
+// of its last session runs.
+func TestAStartGivesAWholeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(t, ForSynctest(), WithEphemeralTimeout(fdClock))
+		tc := NewClient(t, srv, "n", WithEphemeral())
+		held := tc.Persist().PrivateNodeKey.Public()
+
+		there := func() bool {
+			_, ok := srv.State().GetNodeByNodeKey(held)
+
+			return ok
+		}
+		wait := func(d time.Duration) {
+			time.Sleep(d) //nolint:forbidigo // the bubble's clock
+			synctest.Wait()
+		}
+
+		wait(time.Second)
+		tc.Disconnect(t)
+		wait(fdClock)
+		require.True(t, there(), "its last session's timer still runs")
+
+		tc.silent = true
+		require.NoError(t, tc.tryLogin(t.Context(), controlclient.LoginDefault, nil))
+		wait(fdClock - 2*time.Second)
+		require.True(t, there(), "within the timeout of the start")
+
+		wait(4 * time.Second)
+		require.False(t, there(), "after it")
+	})
+}
+
+// TestConnectReportsWhatWasCutOff: a stream tells the server nothing of its client, so
+// one whose last report never arrived reports before it opens one.
+func TestConnectReportsWhatWasCutOff(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "n", WithoutPoll())
+	held := tc.Persist().PrivateNodeKey.Public()
+	made := func() types.NodeView {
+		nv, ok := srv.State().GetNodeByNodeKey(held)
+		require.True(t, ok)
+
+		return nv
+	}
+	id := made().ID()
+
+	fresh := key.NewDisco().Public()
+	was := made().DiscoKey()
+	tc.discoKey = fresh
+	tc.Direct().SetDiscoPublicKey(fresh)
+
+	tc.startPoll(t)
+	tc.Disconnect(t)
+	require.Equal(t, was, made().DiscoKey(), "a stream brings no disco key")
+
+	fd := &frontDoor{
+		srv:   srv,
+		nodes: map[types.NodeID]*fdNode{id: {tc: tc, host: "n"}},
+		keys:  map[types.NodeID]fdKeys{id: {node: held, disco: was}},
+		spoke: map[types.NodeID]bool{},
+	}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+	fd.connect("connect", id)
+	require.Equal(t, fresh, made().DiscoKey())
+	require.Equal(t, fresh, fd.keys[id].disco)
 }
 
 // TestLedgerNeedsASession holds the ledger to sessions the server opened:

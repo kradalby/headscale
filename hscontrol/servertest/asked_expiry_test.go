@@ -103,6 +103,57 @@ func TestAskedExpiry(t *testing.T) {
 	}
 }
 
+// TestAskedExpiryAsStored: the client asks for the very time that is stored, as a server
+// on PostgreSQL that started again has it: to the microsecond. It is taken.
+func TestAskedExpiryAsStored(t *testing.T) {
+	for name, restart := range map[string]bool{"auth-key": false, "restarted": true} {
+		t.Run(name, func(t *testing.T) {
+			srv := servertest.NewServer(t, servertest.WithNodeExpiry(24*time.Hour))
+			client := servertest.NewClient(
+				t,
+				srv,
+				"asker",
+				servertest.WithUser(srv.CreateUser(t, "asker")),
+			)
+			id := findNodeID(t, srv, "asker")
+
+			if restart {
+				require.NoError(t, client.Restart(t.Context(), &tailcfg.Hostinfo{
+					BackendLogID: "servertest-asker",
+					Hostname:     "asker",
+				}))
+			}
+
+			stored := time.Now().Add(time.Hour).Truncate(time.Second).Add(123456789)
+			require.NoError(
+				t,
+				client.SetExpirySooner(t.Context(), stored),
+			)
+			require.NoError(
+				t,
+				client.SetExpirySooner(t.Context(), stored.Truncate(time.Microsecond)),
+			)
+			require.NoError(
+				t,
+				client.SetExpirySooner(t.Context(), stored),
+			)
+			require.ErrorContains(
+				t,
+				client.SetExpirySooner(t.Context(), stored.Add(time.Microsecond)),
+				"can't extend key expiry",
+			)
+
+			node, ok := srv.State().GetNodeByID(id)
+			require.True(t, ok)
+			assert.True(
+				t,
+				stored.Truncate(time.Microsecond).
+					Equal(node.Expiry().Get().Truncate(time.Microsecond)),
+			)
+		})
+	}
+}
+
 // TestAskedExpiryWithLogin: once the node key has ended, the client that asks
 // logs in with its auth key, and the time is the new node key's.
 func TestAskedExpiryWithLogin(t *testing.T) {

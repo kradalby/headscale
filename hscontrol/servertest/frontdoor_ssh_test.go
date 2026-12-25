@@ -101,6 +101,15 @@ func (fd *frontDoor) sshExpiring(e policymodel.Edit) {
 	}
 }
 
+// sshLapsed leaves in doubt the approvals of id, just written, where its key has ended,
+// at its deadline too: any write that the server judges its key by drops them, and
+// nothing does while nobody writes.
+func (fd *frontDoor) sshLapsed(id types.NodeID) {
+	if n, ok := fd.w.Topology.Node(id); ok && fd.expired(n) {
+		fd.sshDoubt(id)
+	}
+}
+
 // sshDoubt leaves id's approvals in doubt.
 func (fd *frontDoor) sshDoubt(id types.NodeID) {
 	for k, a := range fd.approvals {

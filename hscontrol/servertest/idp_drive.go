@@ -42,7 +42,7 @@ type callbackRefusedError struct {
 
 func (e *callbackRefusedError) Error() string {
 	return fmt.Sprintf(
-		"servertest: the callback does not reach the confirmation page: %d%s",
+		"servertest: the callback does not reach the confirmation page: %d: %s",
 		e.status,
 		e.says,
 	)
@@ -54,17 +54,43 @@ const (
 	pageMade      = "The change is made."
 )
 
-// pageSays is which of the two the page of a 503 says, or "": without either a person
-// does not know what to do.
+// Why a login page refuses a login that nothing is wrong with.
+const (
+	pageKeyInUse = "Another device has the key of this one."
+	pageChanged  = "The device was changed at the same time."
+	pageUserGone = "Your user was removed during the login."
+)
+
+// pageRefusedError is the confirmation page refusing a login, and why.
+type pageRefusedError struct {
+	status int
+	why    string
+}
+
+func (e *pageRefusedError) Error() string {
+	return fmt.Sprintf("the confirmation: %d: %s", e.status, e.why)
+}
+
+// pageSays is which of the texts that belong to its status a page says, or "": without
+// one a person does not know what to do.
 func pageSays(resp *http.Response) string {
-	if resp.StatusCode != http.StatusServiceUnavailable {
+	var texts []string
+
+	switch resp.StatusCode {
+	case http.StatusServiceUnavailable:
+		texts = []string{pageUnchanged, pageMade}
+	case http.StatusConflict:
+		texts = []string{pageKeyInUse, pageChanged}
+	case http.StatusGone:
+		texts = []string{pageUserGone}
+	default:
 		return ""
 	}
 
 	page, _ := io.ReadAll(resp.Body)
-	for _, text := range []string{pageUnchanged, pageMade} {
+	for _, text := range texts {
 		if strings.Contains(string(page), text) {
-			return ": " + text
+			return text
 		}
 	}
 
@@ -244,12 +270,13 @@ func DriveOIDCLogin(
 	defer confirmed.Body.Close()
 
 	if confirmed.StatusCode != http.StatusOK {
+		says := pageSays(confirmed)
+		if says != "" && confirmed.StatusCode != http.StatusServiceUnavailable {
+			return &pageRefusedError{status: confirmed.StatusCode, why: says}
+		}
+
 		//nolint:err113
-		return fmt.Errorf(
-			"the confirmation: %d%s",
-			confirmed.StatusCode,
-			pageSays(confirmed),
-		)
+		return fmt.Errorf("the confirmation: %d: %s", confirmed.StatusCode, says)
 	}
 
 	return nil
