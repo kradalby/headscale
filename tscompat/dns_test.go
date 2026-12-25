@@ -18,9 +18,6 @@ var dnsTriggers = map[string]Snapshot{
 	"dns.nameservers": {
 		DNS: DNS{Nameservers: []string{"9.9.9.9"}},
 	},
-	"dns.nextdns": {
-		DNS: DNS{Nameservers: []string{"https://dns.nextdns.io/abc123"}},
-	},
 	"dns.overrideLocalDNS": {
 		DNS: DNS{Configuration: map[string]any{"preferences": map[string]any{}}},
 	},

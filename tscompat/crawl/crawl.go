@@ -75,10 +75,6 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			&d.PostureAttributes,
 		)
 		if status, ok := errors.AsType[*StatusError](err); ok {
-			unread := tscompat.Unread{
-				Path:   "/device/{id}/attributes",
-				Status: status.Code,
-			}
 			if status.Code == http.StatusNotFound {
 				gone[i], err = c.gone(ctx, id)
 				if err != nil {
@@ -87,9 +83,15 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			}
 
 			if gone[i] {
-				unread.Path = "/device/{id}"
+				snap.Gone = append(snap.Gone, d.Name)
+
+				continue
 			}
 
+			unread := tscompat.Unread{
+				Path:   "/device/{id}/attributes",
+				Status: status.Code,
+			}
 			if !slices.Contains(c.unread, unread) {
 				c.unread = append(c.unread, unread)
 			}

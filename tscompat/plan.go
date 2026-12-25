@@ -64,8 +64,8 @@ func importNode(d Device, owners map[string]string) clientv0.ImportNodeBody {
 
 	return clientv0.ImportNodeBody{
 		// A client that moves without a restart refuses a peer whose key
-		// it knows under another ID; a source without numeric IDs lets the
-		// server pick.
+		// it knows under another ID; for one Headscale cannot keep the
+		// server picks, as device.id-lost says.
 		Id:         numericID(d.ID),
 		StableId:   stableID(d.NodeID),
 		MachineKey: d.MachineKey,
@@ -164,10 +164,12 @@ func userName(login string) string {
 	})
 }
 
-// numericID is id when it is a node ID as Headscale stores it, else "".
+var decimal = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// numericID is id when it has the form of a node ID, else "". One too high
+// for Headscale stays, so that the import refuses it.
 func numericID(id string) string {
-	n, err := strconv.ParseUint(id, 10, 63)
-	if err != nil || n == 0 || strconv.FormatUint(n, 10) != id {
+	if !decimal.MatchString(id) {
 		return ""
 	}
 

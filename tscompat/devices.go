@@ -24,6 +24,33 @@ var devices = []Feature{
 			"An ID another node of this server holds refuses the import.",
 	},
 	{
+		ID:        "device.id-lost",
+		Name:      "Node IDs Headscale cannot keep",
+		Tailscale: "device id",
+		Headscale: "node ID",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note: "The node gets a new ID. A client that knows it by the old one refuses it " +
+			"after the move; restart the clients that move without a restart.",
+		Uses: device(func(d Device) bool { return numericID(d.ID) == "" }),
+	},
+	{
+		ID:        "device.gone",
+		Name:      "Devices deleted while the tailnet was read",
+		Tailscale: "device",
+		Status:    Unsupported,
+		Import:    Lost,
+		Note:      "Not in the import: the tailnet listed it, then no longer had it.",
+		Uses: func(s *Snapshot) []Use {
+			uses := make([]Use, 0, len(s.Gone))
+			for _, d := range s.Gone {
+				uses = append(uses, Use{Where: "device " + d})
+			}
+
+			return uses
+		},
+	},
+	{
 		ID:        "device.stable-id",
 		Name:      "Stable node IDs",
 		Tailscale: "device nodeId",

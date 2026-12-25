@@ -41,20 +41,6 @@ var dnsFeatures = []Feature{
 		Set:       func(s *Snapshot) any { return list(s.DNS.Nameservers) },
 	},
 	{
-		ID:        "dns.nextdns",
-		Name:      "NextDNS",
-		Tailscale: "dns nameserver https://dns.nextdns.io/…",
-		Headscale: "dns.nameservers.global",
-		Status:    Supported,
-		Import:    ByHand,
-		Note:      "A NextDNS address is one of the global nameservers.",
-		Uses: dns("nameservers", func(d DNS) bool {
-			return slices.ContainsFunc(d.Nameservers, func(n string) bool {
-				return strings.Contains(n, "dns.nextdns.io")
-			})
-		}),
-	},
-	{
 		ID:        "dns.overrideLocalDNS",
 		Name:      "Override local DNS",
 		Tailscale: "dns preferences overrideLocalDNS",

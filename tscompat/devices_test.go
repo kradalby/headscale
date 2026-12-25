@@ -8,6 +8,12 @@ import (
 
 // deviceTriggers is a tailnet for each device row that uses its feature.
 var deviceTriggers = map[string]Snapshot{
+	"device.id-lost": {
+		Devices: []Device{{Name: "a", ID: "n1234"}},
+	},
+	"device.gone": {
+		Gone: []string{"a.tail1234.ts.net"},
+	},
 	"device.stable-id": {
 		Devices: []Device{{Name: "a", ID: "1001", NodeID: "nA1CNTRL"}},
 	},

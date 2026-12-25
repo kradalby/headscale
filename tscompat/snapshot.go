@@ -20,14 +20,17 @@ type Snapshot struct {
 	// LogStreams holds the configured streams by log type.
 	LogStreams map[string]json.RawMessage `json:"logStreams,omitempty"`
 
+	// Gone names each device that was deleted while the crawl ran.
+	Gone []string `json:"gone,omitempty"`
+
 	// Unread lists what the crawl could not read, so that the report can
 	// say which features it did not check.
 	Unread []Unread `json:"unread,omitempty"`
 
-	// tree is Policy decoded, once for every detector; parsed says it was
-	// tried, as a policy that does not decode leaves tree nil.
+	// tree is the policy text treeOf decoded, once for every detector; nil
+	// when it does not decode.
 	tree   any
-	parsed bool
+	treeOf string
 }
 
 // Unread is one request of the crawl that gave no answer to use.
@@ -37,7 +40,7 @@ type Unread struct {
 }
 
 // Device is a device as `GET /tailnet/-/devices?fields=all` gives it, with
-// its routes and posture attributes, which are requests of their own.
+// its posture attributes, which are a request of their own.
 type Device struct {
 	ID                        string   `json:"id"`
 	NodeID                    string   `json:"nodeId"`

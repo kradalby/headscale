@@ -101,3 +101,36 @@ func TestSettingDetectors(t *testing.T) {
 	)
 	require.Empty(t, settingIs("on", false)(&s))
 }
+
+// TestAutoApproverAutogroups: a role autogroup blocks as an auto approver, so
+// the row of what is carried does not name it.
+func TestAutoApproverAutogroups(t *testing.T) {
+	s := &Snapshot{Policy: `{"autoApprovers": {"exitNode":
+		["autogroup:admin", "autogroup:tagged", "autogroup:member"]}}`}
+
+	var uses []Use
+
+	for _, f := range Verify(s, nil).Findings {
+		if f.ID == "policy.autoApprovers.autogroup" {
+			uses = f.Uses
+		}
+	}
+
+	require.Equal(
+		t,
+		[]Use{
+			{Where: "policy: autoApprovers.exitNode[1]", What: "autogroup:tagged"},
+			{Where: "policy: autoApprovers.exitNode[2]", What: "autogroup:member"},
+		},
+		uses,
+	)
+}
+
+// TestPolicyChanged: a snapshot whose policy changed is judged by the new one.
+func TestPolicyChanged(t *testing.T) {
+	s := &Snapshot{Policy: `{"ipsets": {"ipset:a": ["10.0.0.0/8"]}}`}
+	require.True(t, Verify(s, nil).Blocked())
+
+	s.Policy = "{}"
+	require.False(t, Verify(s, nil).Blocked())
+}

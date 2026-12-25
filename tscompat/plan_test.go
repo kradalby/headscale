@@ -365,7 +365,7 @@ func TestRefused(t *testing.T) {
 			},
 			{
 				Name:      "huge",
-				ID:        "9223372036854775807",
+				ID:        "9223372036854775808",
 				User:      "alice@example.com",
 				Addresses: []string{"100.64.0.3"},
 				Created:   "yesterday",

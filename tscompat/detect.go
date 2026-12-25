@@ -273,8 +273,8 @@ func (s *Snapshot) walkPolicy(f func(path []string, v any)) {
 // policyTree is the policy decoded, once for all detectors; nil when it
 // does not decode.
 func (s *Snapshot) policyTree() any {
-	if !s.parsed {
-		s.parsed = true
+	if s.treeOf != s.Policy {
+		s.tree, s.treeOf = nil, s.Policy
 
 		b, err := hujson.Standardize([]byte(s.Policy))
 		if err == nil {
