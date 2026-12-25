@@ -787,6 +787,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	lost, reloaded := fd.reloads(at, ops)
 
+	// A login that the server settles is let in while the client before it polls on
+	// still, which it may elect.
+	fd.elect()
+
 	// The nodes the operations made, by the IDs the server gave them.
 	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
 		if !was[nv.ID()] {
