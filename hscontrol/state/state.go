@@ -4522,13 +4522,6 @@ func (s *State) registerNodeWithPAK(
 		return types.NodeView{}, err
 	}
 
-	// A client that was not restarted since it joined sends its auth key with
-	// every request. Under a live node key that key logs nothing in, so an asked
-	// expiry is the whole of the request, as without the key.
-	if !reauth && !regReq.Expiry.IsZero() {
-		return s.BringNodeExpiryForward(existing.ID(), regReq.NodeKey, regReq.Expiry)
-	}
-
 	// Preserve the raw hostname as reported by the client. Sanitisation
 	// for the DNS label lives on node.GivenName, not on node.Hostname;
 	// see HOSTNAME.md.
@@ -4678,6 +4671,15 @@ func (s *State) reregisterNodeWithPAK(
 			return
 		}
 
+		// A client that was not restarted since it joined sends its auth key
+		// with every request, so also when it only asks for an expiry.
+		if !reauth && !regReq.Expiry.IsZero() {
+			authErr = askExpiry(node, regReq.NodeKey, regReq.Expiry)
+			if authErr != nil {
+				return
+			}
+		}
+
 		setHostname(node, hostname)
 
 		// TODO(kradalby): We should ensure we use the same hostinfo and node merge semantics
@@ -4803,6 +4805,11 @@ func (s *State) reregisterNodeWithPAK(
 	updatedNodeView, err := s.publishRegistration(prior, candidate, siblings)
 	if err != nil {
 		return types.NodeView{}, err
+	}
+
+	// The time it asked for can have passed.
+	if updatedNodeView.IsExpired() {
+		s.clearSSHCheckAuthForNode(updatedNodeView.ID())
 	}
 
 	log.Trace().
@@ -5285,13 +5292,12 @@ func (s *State) BringNodeExpiryForward(
 			return
 		}
 
-		refused = mayAskExpiry(node, nodeKey, utc)
+		n := node.Clone()
+
+		refused = askExpiry(n, nodeKey, utc)
 		if refused != nil {
 			return
 		}
-
-		n := node.Clone()
-		n.Expiry = &utc
 
 		n.IsOnline = new(n.ShouldBeOnline())
 		if n.IsExpired() {
@@ -5317,17 +5323,30 @@ func (s *State) BringNodeExpiryForward(
 	return s.persistNodeLocked(node)
 }
 
-func mayAskExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) error {
-	switch {
-	case node.NodeKey != nodeKey:
+// askExpiry gives node the time the client of nodeKey asks for; see
+// [State.BringNodeExpiryForward]. The time it has already stays as it is stored.
+func askExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) error {
+	if node.NodeKey != nodeKey {
 		return ErrNodeKeyNotCurrent
-	case node.KeyExpiryDisabled, node.Expiry == nil, node.Expiry.IsZero(),
-		// A restart reads what PostgreSQL keeps of the stored time.
-		!asked.Truncate(time.Microsecond).After(node.Expiry.Truncate(time.Microsecond)):
-		return nil
-	default:
-		return ErrExpiryExtension
 	}
+
+	if node.Expiry != nil && !node.Expiry.IsZero() {
+		// A restart reads what PostgreSQL keeps of the stored time.
+		switch asked.Truncate(time.Microsecond).Compare(
+			node.Expiry.Truncate(time.Microsecond),
+		) {
+		case 0:
+			return nil
+		case 1:
+			if !node.KeyExpiryDisabled {
+				return ErrExpiryExtension
+			}
+		}
+	}
+
+	node.Expiry = &asked
+
+	return nil
 }
 
 func (s *State) clearSSHCheckAuthForNode(nodeID types.NodeID) {

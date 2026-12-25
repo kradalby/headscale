@@ -5024,6 +5024,37 @@ func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
 	require.NoError(t, err, "the same again, by a client that got no answer")
 
+	// What else such a request brings is taken like that of any wake-up.
+	for name, asked := range map[string]time.Time{
+		"the-same":                   sooner,
+		"the-same-as-postgres-keeps": sooner.Truncate(time.Microsecond),
+	} {
+		req.Expiry = asked
+		req.Hostinfo = &tailcfg.Hostinfo{Hostname: name, OS: "plan9"}
+
+		node, err := s.HandleNodeFromPreAuthKey(req, c.machineKey)
+		require.NoError(t, err)
+		assert.Equal(t, "plan9", node.Hostinfo().OS())
+
+		ns, row = c.fields(t)
+		assert.Equal(t, name, ns.Hostname)
+		assert.Equal(t, name, row.Hostname)
+		assert.Equal(t, sooner.UnixNano(), ns.Expiry, "the stored time stays")
+		assert.Equal(t, sooner.UnixNano(), row.Expiry, "the stored time stays")
+	}
+
+	sooner = sooner.Add(-time.Minute)
+	req.Expiry = sooner
+	req.Hostinfo = &tailcfg.Hostinfo{Hostname: "sooner"}
+	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
+	require.NoError(t, err)
+
+	ns, row = c.fields(t)
+	assert.Equal(t, sooner.UnixNano(), ns.Expiry)
+	assert.Equal(t, sooner.UnixNano(), row.Expiry)
+	assert.Equal(t, "sooner", ns.Hostname)
+	assert.Equal(t, "sooner", row.Hostname)
+
 	req.Expiry = time.Now().AddDate(1, 0, 0)
 
 	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
@@ -5040,16 +5071,55 @@ func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 	ns, row = c.fields(t)
 	assert.Equal(t, req.Expiry.UnixNano(), ns.Expiry, "new node key")
 	assert.Equal(t, req.Expiry.UnixNano(), row.Expiry, "new node key")
+}
 
-	// It passed while the request waited for its turn.
-	req.Expiry = time.Now().Add(-time.Second)
-	node, err := s.HandleNodeFromPreAuthKey(req, c.machineKey)
-	require.NoError(t, err)
-	assert.True(t, node.IsExpired())
+// TestAskedExpiryThatPassed: the time a client asks for passes while its request
+// waits for its turn. With an open session and an SSH approval it ends as expired,
+// whether or not the request carries the auth key.
+func TestAskedExpiryThatPassed(t *testing.T) {
+	for _, withKey := range []bool{true, false} {
+		t.Run(fmt.Sprintf("key=%t", withKey), func(t *testing.T) {
+			s := newRetagTestState(t)
+			user := s.CreateUserForTest("late-asker")
+			pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
 
-	ns, row = c.fields(t)
-	assert.Equal(t, req.Expiry.UnixNano(), ns.Expiry, "a time that has passed")
-	assert.Equal(t, req.Expiry.UnixNano(), row.Expiry, "a time that has passed")
+			c := registerForPAKRereg(t, s, pak)
+			id := c.node.ID()
+			require.NotZero(t, s.Connect(id))
+			s.SetLastSSHAuthForTest(id, id)
+			_, approved := s.GetLastSSHAuth(id, id)
+			require.True(t, approved)
+
+			before, ok := s.GetNodeByID(id)
+			require.True(t, ok)
+			require.True(t, before.Online())
+
+			passed := time.Now().Add(-time.Second)
+
+			if withKey {
+				req := c.regReq
+				req.Expiry = passed
+				_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
+			} else {
+				_, err = s.BringNodeExpiryForward(id, before.NodeKey(), passed)
+			}
+
+			require.NoError(t, err)
+
+			node, ok := s.GetNodeByID(id)
+			require.True(t, ok)
+			assert.True(t, node.IsExpired())
+			assert.False(t, node.Online(), "its peers must not see it online")
+
+			_, approved = s.GetLastSSHAuth(id, id)
+			assert.False(t, approved)
+
+			ns, row := c.fields(t)
+			assert.Equal(t, passed.UnixNano(), ns.Expiry)
+			assert.Equal(t, passed.UnixNano(), row.Expiry)
+		})
+	}
 }
 
 func TestPAKWakeAcceptsRequestedTags(t *testing.T) {

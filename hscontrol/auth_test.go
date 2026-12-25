@@ -4427,6 +4427,62 @@ func startTestApp(
 	}
 }
 
+// TestAskedExpiryWithAKeyThatEnded: a client asks for an expiry with the auth key
+// it joined with, which logs nothing in under a live node key, so it does not
+// matter what became of that key.
+func TestAskedExpiryWithAKeyThatEnded(t *testing.T) {
+	for name, end := range map[string]func(s *state.State, pak *types.PreAuthKeyNew) error{
+		"spent": func(*state.State, *types.PreAuthKeyNew) error { return nil },
+		"expired": func(s *state.State, pak *types.PreAuthKeyNew) error {
+			return s.ExpirePreAuthKey(pak.ID)
+		},
+		"deleted": func(s *state.State, pak *types.PreAuthKeyNew) error {
+			return s.DeletePreAuthKey(pak.ID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := createTestApp(t)
+			user := app.state.CreateUserForTest("asker")
+
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+			require.NoError(t, err)
+
+			machineKey := key.NewMachine().Public()
+			req := tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "before"},
+			}
+			_, err = app.handleRegister(t.Context(), req, machineKey)
+			require.NoError(t, err)
+			require.NoError(t, end(app.state, pak))
+
+			asked := time.Now().Add(time.Hour)
+			req.Expiry = asked
+			req.Hostinfo = &tailcfg.Hostinfo{Hostname: "after"}
+
+			resp, err := app.handleRegister(t.Context(), req, machineKey)
+			require.NoError(t, err)
+			assert.True(t, resp.MachineAuthorized)
+			assert.False(t, resp.NodeKeyExpired)
+
+			req.Expiry = asked.Add(time.Hour)
+			req.Hostinfo = &tailcfg.Hostinfo{Hostname: "refused"}
+
+			_, err = app.handleRegister(t.Context(), req, machineKey)
+
+			httpErr, ok := errors.AsType[HTTPError](err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, http.StatusForbidden, httpErr.Code)
+
+			node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+			require.True(t, ok)
+			assert.True(t, asked.Equal(node.Expiry().Get()))
+			assert.Equal(t, "after", node.Hostname())
+		})
+	}
+}
+
 // TestRestartWithAKeyThatIsGone: a container sends its auth key on every start,
 // and its node outlives the user whose key it joined with. It starts again under
 // its own node key; the key lets in nothing else.
