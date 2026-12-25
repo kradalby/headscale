@@ -1004,14 +1004,26 @@ type fdFaults struct {
 }
 
 // fdStrike is a statement that a fault met: when, by [fdFaults].turn, and whose. api
-// says that it was of a request to the API, and request that it was of any.
+// says that it was of a request to the API, and request that it was of any. refused
+// says that the database refused it, not that its COMMIT got no answer, and served that
+// it was the row of a change that memory serves already, by design ([fdServedFirst]).
 type fdStrike struct {
 	turn         int64
 	api, request bool
+
+	refused, served bool
+}
+
+// fdServedFirst are the writes of a node that memory has first: the one kind that may
+// leave something of itself once it is refused (DECISIONS.md, "What is durable is
+// served"). A login that makes a node stores the name it settled on so, once it is
+// made. Everything else is stored first, and refused it leaves nothing.
+var fdServedFirst = []string{
+	"(*State).writeRowLocked(", "(*HSDatabase).NodeSetKeyExpiry(",
 }
 
 // strikes notes that the statement under way on this goroutine meets a fault.
-func (f *fdFaults) strikes() {
+func (f *fdFaults) strikes(refused bool) {
 	stack := string(debug.Stack())
 	api := strings.Contains(stack, "/hscontrol/api/")
 
@@ -1024,6 +1036,11 @@ func (f *fdFaults) strikes() {
 		),
 		api:     api,
 		request: api || strings.Contains(stack, ".ServeHTTP("),
+		refused: refused,
+		served: slices.ContainsFunc(
+			fdServedFirst,
+			func(call string) bool { return strings.Contains(stack, call) },
+		),
 	})
 }
 
@@ -1055,7 +1072,7 @@ func (fd *frontDoor) fault(point string) error {
 
 		f.onlyLogged.Store(bestEffort())
 		f.failed.Store(time.Now().UnixNano())
-		f.strikes()
+		f.strikes(true)
 		f.unsaid.Store(kind == "commit")
 		f.met.Store(true)
 
@@ -1076,7 +1093,7 @@ func (fd *frontDoor) fault(point string) error {
 	}
 
 	f.joined.Store(inCall("(*State).createAndSaveNewNode"))
-	f.strikes()
+	f.strikes(false)
 	f.noAnswer.Store(true)
 	f.unsaid.Store(true)
 	f.met.Store(true)

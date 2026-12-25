@@ -108,6 +108,9 @@ type op struct {
 	// was done or it was not.
 	failed func() error
 	lost   bool
+	// refused is that the write it was lost by is one that the database refused and
+	// that leaves nothing: it was not done ([fdFaults.refuses]).
+	refused bool
 	// happened tells which of the two, where the nodes, the users and the policy
 	// do not show it. undone is what it leaves of its client when it was not.
 	happened func() bool
@@ -206,12 +209,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	}
 
 	// Those that name the fault are known to have met it.
-	mine := func(o *op) bool {
-		err := o.failed().Error()
-
-		return strings.Contains(err, errWriteFails.Error()) ||
-			strings.Contains(err, errCommitAnswer.Error())
-	}
+	mine := func(o *op) bool { return o.names(errWriteFails) || o.names(errCommitAnswer) }
 	failed := slices.DeleteFunc(slices.Clone(ops), func(o *op) bool { return !o.lost })
 
 	slices.SortStableFunc(failed, func(a, b *op) int {
@@ -222,24 +220,78 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 		return cmp.Compare(a.ended, b.ended)
 	})
 
+	of := make([]*op, len(struck))
+
+	// give finds o a fault of its own. One that met several leaves another the
+	// fault that only that one can have met.
+	var give func(o *op, asked []bool) bool
+
+	give = func(o *op, asked []bool) bool {
+		for i, s := range struck {
+			if asked[i] || !s.met(o) {
+				continue
+			}
+
+			asked[i] = true
+
+			if of[i] == nil || give(of[i], asked) {
+				of[i] = o
+
+				return true
+			}
+		}
+
+		return false
+	}
+
 	for _, o := range failed {
 		if inDoubt(o.failed()) && f != nil && f.unsaid.Load() ||
 			lostAnswer(o.failed()) && o.cutBy(ops) {
 			continue
 		}
 
-		i := slices.IndexFunc(struck, func(s fdStrike) bool {
-			return o.began < s.turn && s.turn < o.ended &&
-				(mine(o) || s.api || s.request && o.client != nil)
-		})
-		if i < 0 {
+		if !give(o, make([]bool, len(struck))) {
 			return o
 		}
-
-		struck = slices.Delete(struck, i, i+1)
 	}
 
 	return nil
+}
+
+// names reports whether o failed with a text that has fault's.
+func (o *op) names(fault error) bool {
+	err := o.err()
+
+	return err != nil && strings.Contains(err.Error(), fault.Error())
+}
+
+// met reports whether o can be the operation whose statement s is.
+func (s fdStrike) met(o *op) bool {
+	if s.turn <= o.began || o.ended <= s.turn {
+		return false
+	}
+
+	if refused := o.names(errWriteFails); refused || o.names(errCommitAnswer) {
+		return refused && s.refused || o.names(errCommitAnswer) && !s.refused
+	}
+
+	return s.api || s.request && o.client != nil
+}
+
+// refuses reports whether o, whose answer was lost, was refused by the database and
+// left nothing. A COMMIT without an answer that it may have met instead, a connection
+// that broke and a change served first leave open whether it was done.
+func (f *fdFaults) refuses(o *op) bool {
+	if f == nil || !o.lost || lostAnswer(o.err()) {
+		return false
+	}
+
+	met := slices.DeleteFunc(
+		slices.Clone(f.struck), func(s fdStrike) bool { return !s.met(o) },
+	)
+
+	return len(met) > 0 &&
+		!slices.ContainsFunc(met, func(s fdStrike) bool { return !s.refused || s.served })
 }
 
 // inDoubt reports whether err says that the server does not know what is stored of
@@ -887,6 +939,13 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		)
 	}
 
+	for _, o := range sent {
+		o.refused = fd.faults.refuses(o)
+		if o.refused {
+			fd.run.tally.step("a refused write leaves nothing: " + o.kind())
+		}
+	}
+
 	if fd.faultMet() && !fd.faults.noAnswer.Load() {
 		fd.recovers(at)
 		fd.retries(at, ops)
@@ -1021,7 +1080,21 @@ func (fd *frontDoor) noOrder(
 	before *frontDoor,
 	diffs []string,
 ) {
-	for _, o := range all {
+	// Of a race that does not repeat only the text of the failure stays.
+	ran := make([]string, len(all))
+
+	for i, o := range all {
+		ran[i] = fmt.Sprintf(
+			"%s n%d turns %d to %d lost %t refused %t: %v",
+			o.name,
+			o.node,
+			o.began,
+			o.ended,
+			o.lost,
+			o.refused,
+			o.err(),
+		)
+
 		fd.t.Logf(
 			"%s: %s on n%d of u%d with key %q: %v to %v, turns %d to %d %s",
 			at,
@@ -1075,10 +1148,11 @@ func (fd *frontDoor) noOrder(
 	}
 
 	fd.t.Fatalf(
-		"%s: %s at once: what the server holds and answered is no order of them: %s",
+		"%s: %s at once: what the server holds and answered is no order of them: %s; they ran: %s",
 		at,
 		shape,
 		strings.Join(diffs, "; "),
+		strings.Join(ran, "; "),
 	)
 }
 
@@ -1299,10 +1373,11 @@ func (o *op) done(order []*op, not map[*op]bool) []bool {
 	):
 		// Its first write was not done, so the rest was not.
 		return []bool{false}
-	case o.failed != nil && notDecided(o.failed()):
-		return []bool{false}
+	// Before the other, which goes by the status that both have.
 	case o.failed != nil && storedLater(o.failed()):
 		return []bool{true}
+	case o.refused, o.failed != nil && notDecided(o.failed()):
+		return []bool{false}
 	case o.happened != nil:
 		return []bool{o.happened()}
 	}
@@ -4356,7 +4431,10 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 		}
 
 		m.keys[other] = fdKeys{disco: m.keys[other].disco}
-		if nv, ok := l.fd.srv.State().GetNodeByID(other); ok {
+		// One that the server has under the key still lost nothing: this order is
+		// wrong, unless a later login gives it the key back.
+		if nv, ok := l.fd.srv.State().GetNodeByID(other); ok &&
+			nv.NodeKey() != l.holding() {
 			m.keys[other] = fdKeys{node: nv.NodeKey(), disco: m.keys[other].disco}
 		}
 
@@ -4516,7 +4594,13 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 		return l.told != nil && nv.NodeKey() == l.told.PrivateNodeKey.Public()
 	})
 	if id == 0 {
+		// Under a shared key others made nodes too. Who logs in took the one it made
+		// since, under another key.
 		id = made(func(nv types.NodeView) bool {
+			if l.shares {
+				return l.owns(nv)
+			}
+
 			return m.registered(l.client, nv.NodeKey())
 		})
 	}
@@ -4558,20 +4642,22 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	return id
 }
 
-// made reports whether nv is a node of the login's device and of who logs in.
+// made reports whether nv is a node of the login's device and of who logs in, as it
+// logs in.
 func (l *loginOp) made(nv types.NodeView) bool {
-	if nv.MachineKey() != l.client.MachineKey() {
-		return false
-	}
-
 	if l.key != nil {
-		return nv.AuthKey().Valid() &&
+		return nv.MachineKey() == l.client.MachineKey() && nv.AuthKey().Valid() &&
 			strconv.FormatUint(nv.AuthKey().ID(), 10) == l.key.keyID
 	}
 
+	return l.owns(nv) && !nv.AuthKey().Valid()
+}
+
+// owns reports whether nv is a node of the login's device and of who logs in.
+func (l *loginOp) owns(nv types.NodeView) bool {
 	u, ok := nv.LoginUser()
 
-	return ok && uint(u) == l.user.ID && !nv.AuthKey().Valid()
+	return ok && uint(u) == l.user.ID && nv.MachineKey() == l.client.MachineKey()
 }
 
 // join adds to m the node the login makes on near's device.
@@ -6325,7 +6411,20 @@ func (fd *frontDoor) afterRace(
 
 	for _, tc := range fd.keyless {
 		if tc.Polling() {
-			fd.t.Fatalf("%s: the stream of a node goes on under a node key it lost", at)
+			k := tc.Persist().PrivateNodeKey.Public()
+
+			// Zero for none.
+			var has types.NodeID
+			if nv, ok := fd.srv.State().GetNodeByNodeKey(k); ok {
+				has = nv.ID()
+			}
+
+			fd.t.Fatalf(
+				"%s: the stream of a node goes on under a node key it lost: %s, which n%d has",
+				at,
+				k.ShortString(),
+				has,
+			)
 		}
 	}
 
@@ -6518,7 +6617,7 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			"another beside one that names it",
 			[]fdStrike{api},
 			false,
-			[]*op{failed(false, 1, 7, internal), failed(false, 2, 8, errWriteFails)},
+			[]*op{failed(false, 1, 7, internal), failed(false, 2, 8, errCommitAnswer)},
 			0,
 		},
 		{
@@ -6526,6 +6625,13 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			[]fdStrike{api, {turn: 6, request: true}},
 			true,
 			[]*op{failed(false, 1, 7, internal), failed(true, 2, 8, internal)},
+			-1,
+		},
+		{
+			"a client's, and one that names its own",
+			[]fdStrike{{turn: 5, request: true}, {turn: 6}},
+			false,
+			[]*op{failed(true, 1, 7, internal), failed(false, 2, 8, errCommitAnswer)},
 			-1,
 		},
 		{
@@ -6568,6 +6674,62 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 
 			assert.Same(t, want, f.unexcused(tt.ops))
 		})
+	}
+}
+
+// TestARefusedWriteWasNotMade: a write that the database refused was not made, unless it
+// was of a change served first. One whose COMMIT got no answer may have been.
+func TestARefusedWriteWasNotMade(t *testing.T) {
+	refused := fdStrike{turn: 5, request: true, refused: true}
+	served := refused
+	served.served = true
+	unanswered := fdStrike{turn: 6, request: true}
+
+	//nolint:err113
+	internal, cut := errors.New("http 500"), errors.New("unexpected EOF")
+	both := []fdStrike{refused, unanswered}
+	not, either := []bool{false}, []bool{true, false}
+
+	for _, tt := range []struct {
+		name   string
+		struck []fdStrike
+		err    error
+		want   []bool
+	}{
+		{"refused", []fdStrike{refused}, internal, not},
+		{"refused, and says so", both, errWriteFails, not},
+		{"unanswered", []fdStrike{unanswered}, internal, either},
+		{"unanswered, and says so", both, errCommitAnswer, either},
+		{"one or the other", both, internal, either},
+		{"served first", []fdStrike{served}, internal, either},
+		{"cut off", []fdStrike{refused}, cut, either},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &op{
+				client: &TestClient{}, began: 1, ended: 9, lost: true,
+				failed: func() error { return tt.err },
+			}
+			o.refused = (&fdFaults{struck: tt.struck}).refuses(o)
+
+			assert.Equal(t, tt.want, o.done(nil, nil))
+		})
+	}
+}
+
+// TestAChangeInForceWasMade: a report that is told so counts, though its status is that
+// of one that changed nothing.
+func TestAChangeInForceWasMade(t *testing.T) {
+	for _, tt := range []struct {
+		told error
+		want bool
+	}{
+		{state.ErrStoredLater, true},
+		{state.ErrDeviceUnsure, false},
+	} {
+		o := &op{lost: true, failed: func() error {
+			return fmt.Errorf("initial fetch failed 503: %w", tt.told)
+		}}
+		assert.Equal(t, []bool{tt.want}, o.done(nil, nil), "%v", tt.told)
 	}
 }
 
@@ -6661,6 +6823,39 @@ func TestARefusedLoginIsAnswered(t *testing.T) {
 	require.NotNil(t, m, "%v", diffs)
 	assert.Equal(t, first.at, m.authKeys[id].firstUse)
 	assert.Empty(t, m.undecided)
+}
+
+// TestALoginThatTookNoKeyIsNoOrder: a login whose write is refused may count as done, but
+// not while the server has the node still under the key it would have taken.
+func TestALoginThatTookNoKeyIsNoOrder(t *testing.T) {
+	srv := NewServer(t)
+	c := NewClient(t, srv, "had", WithUser(srv.CreateUser(t, "alice")))
+	id := srv.State().ListNodes().At(0).ID()
+	has := c.Persist().PrivateNodeKey.Public()
+
+	for _, tt := range []struct {
+		name        string
+		takes, want key.NodePublic
+	}{
+		{"the server has it under the key still", has, key.NodePublic{}},
+		{"the server gave it another", key.NewNode().Public(), has},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				srv:   srv,
+				nodes: map[types.NodeID]*fdNode{id: {tc: c}},
+				keys:  map[types.NodeID]fdKeys{id: {node: tt.takes}},
+			}
+			l := &loginOp{
+				fd: m, op: &op{}, shares: true, held: tt.takes, left: &TestClient{},
+			}
+
+			l.takesKey(m, id+1)
+
+			assert.Equal(t, tt.want, m.keys[id].node)
+			assert.Equal(t, []*TestClient{c}, m.keyless)
+		})
+	}
 }
 
 // TestEitherLoginIsAKeysFirst: two orders that explain a race may have two logins be
@@ -7253,6 +7448,35 @@ func TestJoinerGoneSince(t *testing.T) {
 			}).newID(&frontDoor{new: m.new, joined: []types.NodeID{gone, there}}))
 		})
 	}
+}
+
+// TestAMakerUnderASharedKey: of two logins of a device under one node key, the user
+// tells whose node is whose once another login took one of them under a new key.
+func TestAMakerUnderASharedKey(t *testing.T) {
+	srv := NewServer(t)
+	alice, bob := srv.CreateUser(t, "alice"), srv.CreateUser(t, "bob")
+	c := NewClient(t, srv, "bobs", WithUser(bob))
+	bobs := srv.State().ListNodes().At(0).ID()
+
+	const taken types.NodeID = 100
+
+	srv.State().PutNodeInStoreForTest(types.Node{
+		ID: taken, MachineKey: c.MachineKey(), NodeKey: key.NewNode().Public(),
+		UserID: &alice.ID, User: alice, GivenName: "alices", Hostname: "alices",
+		IPv4:      new(netip.MustParseAddr("100.64.0.100")),
+		AuthKeyID: new(uint64(9)), AuthKey: &types.Credential{ID: 9},
+	})
+
+	told := c.Persist()
+	l := &loginOp{
+		fd: &frontDoor{srv: srv}, client: c, told: &told, shares: true,
+		user: policymodel.User{ID: alice.ID},
+	}
+	m := &frontDoor{
+		new: []types.NodeID{bobs, taken}, racers: map[*TestClient]int{c: 0},
+	}
+
+	assert.Equal(t, taken, l.newID(m))
 }
 
 // TestBesidesSaysWhatLoginsDid: a node that no login of the model made comes with
