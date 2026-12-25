@@ -1,6 +1,7 @@
 package servertest_test
 
 import (
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -71,10 +72,10 @@ func TestStreamEndsWithItsNodeKey(t *testing.T) {
 	assert.False(t, node.IsOnline().Get())
 }
 
-// TestStreamEndsWithANodeKeyNobodyHas: as above, and before alice's stream has its next
-// update no node has its key any more. A login of her own node ends no stream: that is
-// her client's to do.
-func TestStreamEndsWithANodeKeyNobodyHas(t *testing.T) {
+// TestStreamEndsWithATakenNodeKey: as above, and before alice's stream has its next
+// update no node has its key any more, or her node left that key first. A login of her
+// own node ends no stream: that is her client's to do.
+func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 	type logins struct {
 		srv    *servertest.TestServer
 		alices types.NodeView
@@ -85,6 +86,7 @@ func TestStreamEndsWithANodeKeyNobodyHas(t *testing.T) {
 		name string
 		do   func(*testing.T, logins)
 		ends bool
+		held bool
 	}{
 		{
 			name: "holder deleted",
@@ -108,6 +110,31 @@ func TestStreamEndsWithANodeKeyNobodyHas(t *testing.T) {
 			ends: true,
 		},
 		{
+			name: "own login, then given to another node",
+			do: func(t *testing.T, l logins) {
+				t.Helper()
+
+				l.login("alice", key.NewNode().Public())
+				time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
+				l.login("bob", l.alices.NodeKey())
+			},
+			ends: true,
+			held: true,
+		},
+		{
+			name: "own login, then holder deleted",
+			do: func(t *testing.T, l logins) {
+				t.Helper()
+
+				l.login("alice", key.NewNode().Public())
+				time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
+
+				bobs := l.login("bob", l.alices.NodeKey())
+				require.NoError(t, l.srv.State().DeleteNode(bobs))
+			},
+			ends: true,
+		},
+		{
 			name: "own login",
 			do: func(t *testing.T, l logins) {
 				t.Helper()
@@ -117,65 +144,78 @@ func TestStreamEndsWithANodeKeyNobodyHas(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				srv := servertest.NewServer(
-					t,
-					servertest.ForSynctest(),
-					servertest.WithBatchDelay(time.Second),
-				)
-				users := map[string]*types.User{
-					"alice": srv.CreateUser(t, "alice"), "bob": srv.CreateUser(t, "bob"),
-				}
-				alice := servertest.WithUser(users["alice"])
-				client := servertest.NewClient(t, srv, "laptop", alice)
-				id := findNodeID(t, srv, "laptop")
-
-				alices, ok := srv.State().GetNodeByID(id)
-				require.True(t, ok)
-
-				// An update now, so that the next one waits.
-				time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
-				servertest.NewClient(t, srv, "other", alice)
-				synctest.Wait()
-
-				tt.do(t, logins{srv: srv, alices: alices, login: func(
-					user string,
-					nodeKey key.NodePublic,
-				) types.NodeView {
-					authID := types.MustAuthID()
-					require.NoError(t, srv.State().SetAuthCacheEntry(
-						authID,
-						types.NewRegisterAuthRequest(&types.RegistrationData{
-							MachineKey: alices.MachineKey(),
-							NodeKey:    nodeKey,
-							Hostname:   "laptop",
-							Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
-						}),
-					))
-
-					nv, err := srv.State().HandleNodeFromAuthPath(
-						authID,
-						types.UserID(users[user].ID),
-						nil,
-						util.RegisterMethodCLI,
+		for _, apart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, users apart %t", tt.name, apart), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					srv := servertest.NewServer(
+						t,
+						servertest.ForSynctest(),
+						servertest.WithBatchDelay(time.Second),
 					)
-					require.NoError(t, err)
 
-					return nv
-				}})
+					users := map[string]*types.User{}
+					for _, name := range []string{"alice", "bob"} {
+						users[name] = srv.CreateUser(t, name)
+					}
 
-				time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
-				synctest.Wait()
+					// A commit about bob's node alone reaches no stream of alice then.
+					if apart {
+						_, err := srv.State().SetPolicy([]byte(`{"acls": [{
+						"action": "accept", "src": ["alice@"], "dst": ["alice@:*"],
+					}]}`))
+						require.NoError(t, err)
+					}
 
-				_, ok = srv.State().GetNodeByNodeKey(alices.NodeKey())
-				require.False(t, ok, "nobody has the node key")
-				assert.Equal(t, !tt.ends, client.Polling())
+					alice := servertest.WithUser(users["alice"])
+					client := servertest.NewClient(t, srv, "laptop", alice)
+					id := findNodeID(t, srv, "laptop")
 
-				node, ok := srv.State().GetNodeByID(id)
-				require.True(t, ok)
-				assert.Equal(t, !tt.ends, node.IsOnline().Get())
+					alices, ok := srv.State().GetNodeByID(id)
+					require.True(t, ok)
+
+					// An update now, so that the next one waits.
+					time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
+					servertest.NewClient(t, srv, "other", alice)
+					synctest.Wait()
+
+					tt.do(t, logins{srv: srv, alices: alices, login: func(
+						user string,
+						nodeKey key.NodePublic,
+					) types.NodeView {
+						authID := types.MustAuthID()
+						require.NoError(t, srv.State().SetAuthCacheEntry(
+							authID,
+							types.NewRegisterAuthRequest(&types.RegistrationData{
+								MachineKey: alices.MachineKey(),
+								NodeKey:    nodeKey,
+								Hostname:   "laptop",
+								Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
+							}),
+						))
+
+						nv, err := srv.State().HandleNodeFromAuthPath(
+							authID,
+							types.UserID(users[user].ID),
+							nil,
+							util.RegisterMethodCLI,
+						)
+						require.NoError(t, err)
+
+						return nv
+					}})
+
+					time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
+					synctest.Wait()
+
+					_, ok = srv.State().GetNodeByNodeKey(alices.NodeKey())
+					require.Equal(t, tt.held, ok, "whether a node has the node key")
+					assert.Equal(t, !tt.ends, client.Polling())
+
+					node, ok := srv.State().GetNodeByID(id)
+					require.True(t, ok)
+					assert.Equal(t, !tt.ends, node.IsOnline().Get())
+				})
 			})
-		})
+		}
 	}
 }

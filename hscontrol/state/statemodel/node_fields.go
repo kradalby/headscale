@@ -391,7 +391,7 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 	Open: map[string]string{
 		"UpdatedAt":    "gorm's bookkeeping, which nothing reads or serves",
 		"SessionEpoch": "a counter of the running server; what it decides (sessions, health) is judged",
-		"KeyLosses":    "a counter of the running server; what it decides (which streams go on) is judged",
+		"LeftKeys":     "kept for the sessions of the running server; what it decides (which streams go on) is judged",
 		"ReportGen":    "a counter of the running server; what it decides (the row) is judged",
 	},
 	Implied: map[string]string{

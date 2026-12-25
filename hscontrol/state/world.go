@@ -170,8 +170,11 @@ type nodeEdit struct {
 
 	// names indexes the nodes the edit started from.
 	names graph.Grouped[types.NodeID, *types.Node, string]
-	// nodeKeys indexes them too.
+	// nodeKeys and machines index them too.
 	nodeKeys graph.Grouped[types.NodeID, *types.Node, key.NodePublic]
+	machines graph.Grouped[types.NodeID, *types.Node, key.MachinePublic]
+	// lost is the node key that a node loses, while that is staged.
+	lost key.NodePublic
 	// staged holds, per folded name, the nodes this edit gave it.
 	staged map[string][]types.NodeID
 	// users is the committed users list.
@@ -201,6 +204,10 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 	}
 
 	if !had || old.NodeKey != n.NodeKey {
+		if had && old.NodeKey != e.lost {
+			leaveNodeKey(n, old.NodeKey)
+		}
+
 		e.takeNodeKey(n)
 	}
 
@@ -2525,7 +2532,7 @@ func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []b
 		}
 
 		if idx := graph.Peek(tx, w.index); idx != nil {
-			e.names, e.nodeKeys = idx.byName, idx.byNodeKey
+			e.names, e.nodeKeys, e.machines = idx.byName, idx.byNodeKey, idx.byMachineKey
 		}
 
 		for _, nw := range batch {

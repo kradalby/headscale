@@ -1346,7 +1346,7 @@ var nodePolicyInputs = map[string]bool{
 	"Unhealthy":          false,
 	"ActiveSessions":     false,
 	"SessionEpoch":       false,
-	"KeyLosses":          false,
+	"LeftKeys":           false,
 	"ReportGen":          false,
 	"LastControlAddress": false,
 	"Ephemeral":          false,
@@ -1818,7 +1818,7 @@ var unrenderedFields = []string{
 	"Unhealthy",
 	"ActiveSessions",
 	"SessionEpoch",
-	"KeyLosses",
+	"LeftKeys",
 	"ReportGen",
 	"UpdatedAt",
 	"SessionStart",
@@ -1846,7 +1846,7 @@ func TestSameRenderIgnoresOnlyUnrenderedFields(t *testing.T) {
 
 	hidden := *base
 	hidden.Unhealthy, hidden.ActiveSessions, hidden.SessionEpoch, hidden.ReportGen, hidden.UpdatedAt = true, 2, 7, 9, time.Now()
-	hidden.KeyLosses = 1
+	hidden.LeftKeys = []key.NodePublic{key.NewNode().Public()}
 	hidden.CreatedByUserID = new(uint(1))
 	hidden.SessionStart, hidden.LastControlAddress, hidden.Ephemeral, hidden.AutoApprovedRoutes = time.Now(), new(
 		netip.MustParseAddr("192.0.2.3"),

@@ -258,11 +258,11 @@ type Node struct {
 	// and Disconnect logs it. Runtime-only.
 	SessionEpoch uint64 `gorm:"-"`
 
-	// KeyLosses counts the logins that took the node's key for another node of
-	// its device. A session tells by it that its client is that node now, whoever
-	// has the key since; after a login of the node itself the client ends its old
-	// session. Runtime-only.
-	KeyLosses uint64 `gorm:"-"`
+	// LeftKeys are the node keys that the node left by logins of its own while it
+	// had a session. A session under one goes on, as its client ends it itself, until
+	// a login gives the key to another node of the device: it is no longer here then,
+	// and the client is that node. Runtime-only.
+	LeftKeys []key.NodePublic `gorm:"-"`
 
 	// SessionStart is when the node's current run of control sessions
 	// began: [State.Connect] sets it as the first of them opens, and an
@@ -1987,7 +1987,7 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		n.Hostinfo = nil
 		n.Unhealthy, n.ActiveSessions, n.SessionEpoch, n.ReportGen, n.UpdatedAt = false, 0, 0, 0, time.Time{}
 
-		n.KeyLosses = 0
+		n.LeftKeys = nil
 
 		n.SessionStart, n.LastControlAddress, n.Ephemeral, n.AutoApprovedRoutes = time.Time{}, nil, false, nil
 	}

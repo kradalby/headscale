@@ -1153,6 +1153,16 @@ func Route(old, cur *state.Snapshot, c state.Change) (bool, map[types.NodeID]str
 
 	add(nodes)
 
+	// The session under a node key that a login gave away has to end.
+	for _, id := range c.Nodes {
+		was, wasOK := old.GetNode(id)
+		is, isOK := cur.GetNode(id)
+
+		if wasOK && isOK && was.LeftKeys().Len() > is.LeftKeys().Len() {
+			wake[id] = struct{}{}
+		}
+	}
+
 	// How a node is sent its filter reads what its client reports of
 	// itself ([policyv2.FilterDelivery]), which no other map renders: only
 	// the node's own session can move.
