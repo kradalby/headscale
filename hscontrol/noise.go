@@ -1209,7 +1209,7 @@ func (ns *noiseServer) RegistrationHandler(
 
 			var text string
 
-			statusCode, text = registrationFault(err)
+			statusCode, text = serverFault(err)
 
 			return &tailcfg.RegisterResponse{Error: text}
 		}
@@ -1243,11 +1243,11 @@ func (ns *noiseServer) RegistrationHandler(
 	}
 }
 
-// registrationFault is the answer to a login that a fault of the server ended,
-// whose text can name the database. With HTTP 200 the client would show it and
-// end the login; now it tries again. It does so after 503 as after 500, but with
+// serverFault is the answer to a request that a fault of the server ended,
+// whose text can name the database. After HTTP 200 a client shows a login its error and
+// ends it; now it tries again. It does so after 503 as after 500, but with
 // a Retry-After it would tell its user of a rate limit.
-func registrationFault(err error) (int, string) {
+func serverFault(err error) (int, string) {
 	if errors.Is(err, state.ErrDeviceUnsure) {
 		return http.StatusServiceUnavailable, state.ErrDeviceUnsure.Error()
 	}

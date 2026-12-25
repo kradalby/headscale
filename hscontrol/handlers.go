@@ -54,10 +54,11 @@ func httpError(w http.ResponseWriter, err error) {
 		log.Error().Err(errForLog(herr.Err)).Int(zf.Code, herr.Code).
 			Msgf("user msg: %s", herr.Msg)
 	} else {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		code, text := serverFault(err)
+		http.Error(w, text, code)
 		log.Error().Err(errForLog(err)).
-			Int(zf.Code, http.StatusInternalServerError).
-			Msg("http internal server error")
+			Int(zf.Code, code).
+			Msg("http " + text)
 	}
 }
 

@@ -630,16 +630,57 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 	}
 }
 
-func TestRegistrationFault(t *testing.T) {
+func TestServerFault(t *testing.T) {
 	cause := db.ErrCommitUnknown
 
-	code, text := registrationFault(fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
+	code, text := serverFault(fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
 	assert.Equal(t, http.StatusServiceUnavailable, code)
 	assert.Equal(t, state.ErrDeviceUnsure.Error(), text)
 
-	code, text = registrationFault(cause)
+	code, text = serverFault(cause)
 	assert.Equal(t, http.StatusInternalServerError, code)
 	assert.Equal(t, "internal server error", text)
+
+	// As a map report without a stream answers.
+	rec := httptest.NewRecorder()
+	httpError(rec, fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, state.ErrDeviceUnsure.Error(), strings.TrimSpace(rec.Body.String()))
+}
+
+// TestRegistrationHandler_NoAuthKey: what is no auth key, as one that was mistyped,
+// ends the login with an error that the client shows. Without HTTP 200 it would try
+// for ever.
+func TestRegistrationHandler_NoAuthKey(t *testing.T) {
+	app := createTestApp(t)
+
+	pak, err := app.state.CreatePreAuthKey(nil, true, false, nil, []string{"tag:tag1"})
+	require.NoError(t, err)
+
+	for name, authKey := range map[string]string{
+		"cut":           pak.Key[:len(pak.Key)-3],
+		"one too long":  pak.Key + "x",
+		"prefix alone":  "hskey-auth-",
+		"other kind":    "hskey-api-" + strings.TrimPrefix(pak.Key, "hskey-auth-"),
+		"wrong secret":  pak.Key[:len(pak.Key)-3] + "000",
+		"any text":      "not a key",
+		"not in a part": strings.Replace(pak.Key[len("hskey-auth-"):], "-", "_", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+			rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+				Version:  tailcfg.CurrentCapabilityVersion,
+				NodeKey:  key.NewNode().Public(),
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+			})
+			assert.Equal(t, http.StatusOK, rec.Code)
+
+			var resp tailcfg.RegisterResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, "invalid pre auth key", resp.Error)
+		})
+	}
 }
 
 func TestRegistrationHandler_RegistrationPayloadLimit(t *testing.T) {
