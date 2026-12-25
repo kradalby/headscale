@@ -103,8 +103,9 @@ devices, devices and users shared in from other tailnets, roles, DNS settings,
 keys, webhooks and log streams. Set DNS and the other by-hand settings in the
 configuration file before clients connect; the checklist of `verify` holds
 them. `node.expiry` matters most, and before the import: a device that has key
-expiry on and no date gets one from it then, and each device a user logs in to
-Headscale with a new node key takes its new date from it. The default is never.
+expiry on and no date gets one from it then. A user's login with a new node key
+takes its date from it when neither the client nor the identity provider gives
+one. The default is never.
 
 `--api-url` reads a Headscale in place of Tailscale. That API says less than
 the old server knows, so do these by hand:
@@ -152,8 +153,8 @@ headscale auth keys create tag:server --reusable --expiry 7d
 
     Headscale finds the user of an OpenID Connect login by issuer and subject,
     which Tailscale's API does not give. A login of an imported user that is
-    not bound therefore creates a second user with the same email. The policy
-    then finds two users for that email and matches neither: every rule that
+    not bound therefore creates a second user. When both have the same email,
+    the policy finds two users for it and matches neither: every rule that
     names the user stops working, for the imported devices too.
 
 Bind each imported user to its identity before it logs in, in one of two ways:
@@ -167,11 +168,13 @@ Bind each imported user to its identity before it logs in, in one of two ways:
 
 Check that your provider sends the email as verified. A login sets the user's
 name and email from the provider. Unless `oidc.require_verified_email` is off, it
-clears an email that is not verified. A policy that names the user by what the
-login changed, the email or a name such as `alice@github`, then no longer finds
-them: write the new one in the policy when they log in.
+clears an email that is not verified. A policy that names the user by an email
+or a name such as `alice@github` that the login changed can then stop finding
+them. Compare it with `headscale users list` after the login, and write in the
+policy what the user has now.
 
-When a second user was made anyway: delete the node the login made
-(`headscale nodes delete`), then the second user (`headscale users delete`;
-`headscale users list` shows two users with one email, the one to delete has a
-provider), bind the imported user, and log the device in again.
+When a second user was made anyway: find it in `headscale users list`. It has a
+provider and owns the node the login made; its name and email can differ from
+those of the imported user. Delete that node (`headscale nodes delete`), then
+that user (`headscale users delete`), bind the imported user, and log the device
+in again.
