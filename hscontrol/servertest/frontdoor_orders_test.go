@@ -1143,7 +1143,7 @@ func (fd *frontDoor) recovers(at string) {
 	}
 }
 
-// explained bounds the differences of orders a failure lists.
+// explained bounds the different reasons against the orders a failure lists.
 const explained = 40
 
 // begin tells the operations of order of the model it starts from.
@@ -1200,7 +1200,9 @@ func (fd *frontDoor) explain(
 	collected map[types.NodeID]bool,
 	end func(m *frontDoor, judges []func(*frontDoor) string) string,
 ) (*frontDoor, []*op, []string) {
-	var diffs []string
+	// against are the reasons against the orders, each with the longest that it is
+	// against: many orders fail for the same.
+	against := map[string]string{}
 
 	// not are the operations of the order under way whose answer was lost and
 	// that were never done.
@@ -1278,7 +1280,10 @@ func (fd *frontDoor) explain(
 	}
 
 	differs := func(order []*op, d string) {
-		diffs = append(diffs, orderName(order)+": "+d[:min(len(d), 800)])
+		d = d[:min(len(d), 800)]
+		if name := orderName(order); len(name) > len(against[d]) {
+			against[d] = name
+		}
 	}
 
 	var walk func(order, rest []*op) (*frontDoor, []*op)
@@ -1401,9 +1406,17 @@ func (fd *frontDoor) explain(
 		}
 	}
 
+	diffs := make([]string, 0, len(against))
+	for d, order := range against {
+		diffs = append(diffs, order+": "+d)
+	}
+
 	// What came furthest says most.
-	slices.SortStableFunc(diffs, func(a, b string) int {
-		return strings.Count(b, ", then ") - strings.Count(a, ", then ")
+	slices.SortFunc(diffs, func(a, b string) int {
+		return cmp.Or(
+			strings.Count(b, ", then ")-strings.Count(a, ", then "),
+			strings.Compare(a, b),
+		)
 	})
 
 	diffs = diffs[:min(len(diffs), explained)]
