@@ -472,6 +472,7 @@ var raceKinds = []string{
 	"a decision on the device",
 	"a key's end",
 	"a user's end",
+	"a user's end with the nodes",
 	"a user's rename",
 	"a policy",
 	"the expiry sweep",
@@ -2195,9 +2196,10 @@ func (fd *frontDoor) loginOf(
 		l.client = nd.tc
 	}
 
-	// A container sends the key it joined with, spent or not.
+	// A container sends the key it joined with, spent or not, and a person may log
+	// in with it again.
 	restarts := !l.fresh && !nd.loggedOut && uniform(fd.t, 4, "it starts again") == 0
-	if restarts && k == nil && nd.Key != "" &&
+	if !l.fresh && k == nil && nd.Key != "" &&
 		rapid.Bool().Draw(fd.t, "with its own key") {
 		k = nd.ownKey()
 	}
@@ -3622,28 +3624,53 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 		o = fd.admin("a user's end", func() error {
 			return fd.send(http.MethodDelete, path, nil, nil)
 		}, func(m *frontDoor) bool {
-			_, there := m.w.Topology.User(u.ID)
+			return exists(m) && len(m.ownedBy(u.ID)) == 0
+		}, func(m *frontDoor, _ statemodel.Window) { m.userEnds(u.ID) },
+			refusal{exists, http.StatusBadRequest})
 
-			return there && !slices.ContainsFunc(
-				m.w.Topology.Nodes,
-				func(n policymodel.Node) bool { return !n.Tagged() && n.User == u.ID },
-			)
-		}, func(m *frontDoor, _ statemodel.Window) {
-			m.editModel(policymodel.DeleteUser{ID: u.ID})
-			m.userRemoved(u.ID)
-
-			// Its own keys went with it.
-			for _, nd := range m.nodes {
-				if nd.KeyUser == u.ID && !nd.Tagged {
-					nd.Key = ""
+		if rapid.Bool().Draw(fd.t, "with the nodes") {
+			path = fmt.Sprintf("/api/headscale/v0/users/%d?withNodes=true", u.ID)
+			o = fd.admin("a user's end with the nodes", func() error {
+				return fd.send(http.MethodDelete, path, nil, nil)
+			}, exists, func(m *frontDoor, _ statemodel.Window) {
+				for _, id := range m.ownedBy(u.ID) {
+					m.forget(id)
 				}
-			}
-		}, refusal{exists, http.StatusBadRequest})
+
+				m.userEnds(u.ID)
+			})
+			o.all = true
+		}
 	}
 
 	o.user = u.ID
 
 	return o
+}
+
+// ownedBy are the nodes that user u owns.
+func (fd *frontDoor) ownedBy(u uint) []types.NodeID {
+	var out []types.NodeID
+
+	for _, n := range fd.w.Topology.Nodes {
+		if !n.Tagged() && n.User == u {
+			out = append(out, n.ID)
+		}
+	}
+
+	return out
+}
+
+// userEnds takes user u, who owns no node, from the model, with the user's keys.
+func (fd *frontDoor) userEnds(u uint) {
+	fd.editModel(policymodel.DeleteUser{ID: u})
+	fd.userRemoved(u)
+
+	for _, nd := range fd.nodes {
+		if nd.KeyUser == u && !nd.Tagged {
+			nd.Key = ""
+		}
+	}
 }
 
 // policyOp writes the whole policy, with one edit against the one in force
@@ -3693,10 +3720,7 @@ func (fd *frontDoor) backfillOp() *op {
 
 	o := fd.admin("the address backfill", func() error {
 		err = fd.send(
-			http.MethodPost,
-			"/api/v1/node/backfillips?confirmed=true",
-			nil,
-			&out,
+			http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil, &out,
 		)
 
 		return err
