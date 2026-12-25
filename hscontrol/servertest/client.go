@@ -60,7 +60,9 @@ type TestClient struct {
 
 	// loginFlags and endpoints: see [WithLoginFlags] and [WithEndpoints].
 	loginFlags controlclient.LoginFlags
-	endpoints  []tailcfg.Endpoint
+	// asks, unless zero, is the expiry a login asks for.
+	asks      time.Time
+	endpoints []tailcfg.Endpoint
 
 	// stopFollowup ends the follow-up [TestClient.RotateDisco] left waiting.
 	stopFollowup context.CancelFunc
@@ -696,7 +698,16 @@ func (c *TestClient) tryLogin(
 ) error {
 	c.told, c.reported, c.triedLogin = nil, false, time.Now()
 
-	url, err := c.direct.TryLogin(ctx, flags|c.loginFlags)
+	var (
+		url string
+		err error
+	)
+
+	if c.asks.IsZero() {
+		url, err = c.direct.TryLogin(ctx, flags|c.loginFlags)
+	} else {
+		err = c.direct.SetExpirySooner(ctx, c.asks)
+	}
 
 	switch {
 	case err != nil:
@@ -714,7 +725,7 @@ func (c *TestClient) tryLogin(
 }
 
 // openLogin asks for a login in a browser, as hi, and leaves it open: a person
-// has the URL it returns.
+// has the URL it returns. A client that has a node key asks under that one.
 func (c *TestClient) openLogin(
 	ctx context.Context,
 	hi *tailcfg.Hostinfo,
@@ -727,7 +738,12 @@ func (c *TestClient) openLogin(
 	c.direct.Close()
 	c.direct = direct
 
-	return direct.TryLogin(ctx, controlclient.LoginInteractive|c.loginFlags)
+	flags := controlclient.LoginInteractive
+	if !c.Persist().PrivateNodeKey.IsZero() {
+		flags = controlclient.LoginDefault
+	}
+
+	return direct.TryLogin(ctx, flags|c.loginFlags)
 }
 
 // resumeLogin waits for the login that openLogin left at url, once approve has
@@ -772,6 +788,9 @@ func (c *TestClient) loginEnds(ctx context.Context, err error) error {
 // once approve had completed it.
 var errLoginStartedOver = errors.New("the login was answered with a new auth URL")
 
+// errNotApproved is with it if the approval failed as well.
+var errNotApproved = errors.New("the approval failed")
+
 // waitLogin waits on the auth URL while approve completes the login it names.
 func (c *TestClient) waitLogin(
 	ctx context.Context,
@@ -802,7 +821,7 @@ func (c *TestClient) waitLogin(
 
 		ferr := <-done
 		if errors.Is(ferr, errLoginStartedOver) {
-			return ferr
+			return fmt.Errorf("%w, and %w: %w", ferr, errNotApproved, err)
 		}
 
 		return err

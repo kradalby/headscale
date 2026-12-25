@@ -14,6 +14,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 // Joined is how a node registered, as a level registered it: what a
@@ -53,6 +54,16 @@ func Stored(l Level) string {
 
 	if !slices.Equal(held, want) {
 		return fmt.Sprintf("stored: the State holds nodes %v, the model %v", held, want)
+	}
+
+	keys := make(map[key.NodePublic]types.NodeID, len(nodes))
+
+	for _, nv := range snap.ListNodes().All() {
+		if other, taken := keys[nv.NodeKey()]; taken && !nv.NodeKey().IsZero() {
+			return fmt.Sprintf("stored: n%d and n%d have one node key", other, nv.ID())
+		}
+
+		keys[nv.NodeKey()] = nv.ID()
 	}
 
 	for i, tn := range nodes {

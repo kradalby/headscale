@@ -382,6 +382,8 @@ type frontDoor struct {
 	// not ([frontDoor.stopsUnsure]).
 	doubts map[types.NodeID]time.Time
 	untold map[types.NodeID]time.Time
+	// keyless are the clients whose node lost its node key to a login of the race.
+	keyless []*TestClient
 	// sure is when the server has read every device again whose COMMIT failed last.
 	sure time.Time
 	// lag is, of a model an order is played on, what memory may not show yet.

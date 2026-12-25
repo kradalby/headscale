@@ -93,9 +93,11 @@ type Login struct {
 	Key uint64
 	// WasTagged, Tagged: the node before, false for a new one, and after.
 	WasTagged, Tagged bool
-	// Expiry is the expiry the login asks for (an OIDC token's), or the
+	// Expiry is the expiry the login has by itself: an OIDC token's, or the
 	// configured default counted from it.
 	Expiry Expiry
+	// Asked is the expiry its client asks for, none for most.
+	Asked Expiry
 }
 
 // LoggedIn tells l of a login.
@@ -106,7 +108,8 @@ type Login struct {
 //     refers to none, any other keeps the reference: "the auth key the node
 //     joined with" (v0 Node.authKeyId).
 //   - The login's expiry replaces the node's, or none does while key expiry
-//     is off (CHANGELOG #3930, as SaaS).
+//     is off (CHANGELOG #3930, as SaaS). One that its client asks for counts if it is
+//     the earlier, or the only one (testdata/steps/expiry.hujson).
 //   - A login that leaves the node tagged turns key expiry off (CHANGELOG
 //     #3707: "Tagged nodes register with it off"); any other keeps the
 //     switch (#3756).
@@ -125,6 +128,10 @@ func (l *Life) LoggedIn(in Login) {
 	l.Expiry = in.Expiry
 	if l.NoExpiry {
 		l.Expiry = Expiry{}
+	}
+
+	if in.Asked.Set && (!l.Expiry.Set || in.Asked.At.From.Before(l.Expiry.At.From)) {
+		l.Expiry = in.Asked
 	}
 
 	l.NoExpiry = l.NoExpiry || in.Tagged
