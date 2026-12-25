@@ -5142,14 +5142,22 @@ func (fd *frontDoor) raceWaits(
 		}
 	}
 
-	// The rule that asks for the check may end before the person approves.
+	// The rule that asks for the check may end before the person approves, alone or
+	// with those that let the source in as well.
 	if rules := fd.w.Policy.SSH; len(rules) > 0 &&
 		slices.ContainsFunc(ops, func(o *op) bool { return o.approves }) &&
 		rapid.Bool().Draw(fd.t, "an ssh rule ends") {
-		i := uniform(fd.t, len(rules), "the ssh rule that ends")
-		ops = append(ops, fd.policyWrite(fd.w.Apply(policymodel.SetSSH{
-			Rules: slices.Delete(slices.Clone(rules), i, i+1),
-		}).Policy))
+		var left []policymodel.SSHRule
+
+		if rapid.Bool().Draw(fd.t, "one alone") {
+			i := uniform(fd.t, len(rules), "the ssh rule that ends")
+			left = slices.Delete(slices.Clone(rules), i, i+1)
+		}
+
+		ops = append(
+			ops,
+			fd.policyWrite(fd.w.Apply(policymodel.SetSSH{Rules: left}).Policy),
+		)
 	}
 
 	return ops, focus
