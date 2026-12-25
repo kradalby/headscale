@@ -3128,6 +3128,11 @@ func (fd *frontDoor) rehosted(id types.NodeID, host string) {
 	derived := nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
 	nd.host = host
 
+	// The login says so before any report does.
+	if nd.bare != nil {
+		nd.bare = &tailcfg.Hostinfo{Hostname: host, OS: nd.bare.OS}
+	}
+
 	if derived {
 		nd.name = fd.uniqueName(id, host)
 	}
