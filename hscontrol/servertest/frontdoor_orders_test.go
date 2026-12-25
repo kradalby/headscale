@@ -1286,10 +1286,13 @@ func storedLater(err error) bool {
 }
 
 // notDecided reports whether err says that a decision on a device was not taken,
-// for the server did not know what is stored of it.
+// for the server did not know what is stored of it. A client cuts the text of an
+// answer, and shows its status.
 func notDecided(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "device_unsure") ||
-		strings.Contains(err.Error(), state.ErrDeviceUnsure.Error()))
+	return err != nil && slices.ContainsFunc([]string{
+		"device_unsure", state.ErrDeviceUnsure.Error(),
+		"register request: http 503", "initial fetch failed 503",
+	}, func(text string) bool { return strings.Contains(err.Error(), text) })
 }
 
 // explain looks for an order of ops that real time allows and that does to a
