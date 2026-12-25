@@ -160,13 +160,13 @@ checklist.
 
 ## Keys
 
-| ID                 | Feature                              | Tailscale                  | Headscale       | Status      | Import  | Note                                                                                                          |
-| ------------------ | ------------------------------------ | -------------------------- | --------------- | ----------- | ------- | ------------------------------------------------------------------------------------------------------------- |
-| `key.auth`         | Auth keys                            | `keys keyType "auth"`      | `pre-auth keys` | supported   | by-hand | Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.  |
-| `key.api`          | API access tokens                    | `keys keyType "api"`       | `API keys`      | partial     | by-hand | Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.               |
-| `key.oauth`        | OAuth clients                        | `keys keyType "client"`    | `OAuth clients` | supported   | by-hand | Make each client again and give its secret to the tools that use it. A description over 50 characters is cut. |
-| `key.oauth-scopes` | OAuth scopes Headscale does not know | `keys scopes`              |                 | unsupported | lost    | Headscale has no API behind these scopes; a client made again goes without them.                              |
-| `key.federated`    | Workload identity federation         | `keys keyType "federated"` |                 | unsupported | lost    | Headscale has no federated identities: use an OAuth client.                                                   |
+| ID                 | Feature                              | Tailscale                  | Headscale       | Status      | Import  | Note                                                                                                                                                                           |
+| ------------------ | ------------------------------------ | -------------------------- | --------------- | ----------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `key.auth`         | Auth keys                            | `keys keyType "auth"`      | `pre-auth keys` | supported   | by-hand | Make each key again and give it to whatever enrols devices with it. Its tags must be in the policy. A description over 50 characters is cut.                                   |
+| `key.api`          | API access tokens                    | `keys keyType "api"`       | `API keys`      | partial     | by-hand | Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.                                                                                |
+| `key.oauth`        | OAuth clients                        | `keys keyType "client"`    | `OAuth clients` | supported   | by-hand | Make each client that has a scope Headscale knows again and give its secret to the tools that use it. Its tags must be in the policy. A description over 50 characters is cut. |
+| `key.oauth-scopes` | OAuth scopes Headscale does not know | `keys scopes`              |                 | unsupported | lost    | Headscale has no API behind these scopes; a client made again goes without them.                                                                                               |
+| `key.federated`    | Workload identity federation         | `keys keyType "federated"` |                 | unsupported | lost    | Headscale has no federated identities: use an OAuth client.                                                                                                                    |
 
 ## Integrations
 
