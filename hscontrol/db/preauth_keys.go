@@ -13,6 +13,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"tailscale.com/util/set"
 )
 
@@ -615,7 +616,24 @@ func (hsdb *HSDatabase) GetPreAuthKeyByID(id uint64) (*types.PreAuthKey, error) 
 // TODO(0.33): remove with /api/v1, the only caller of State.DeletePreAuthKey.
 func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 	return tx.Transaction(func(db *gorm.DB) error {
-		res := db.Model(&types.Credential{}).
+		// A login with the key may be about to commit. What follows must see its node.
+		res := db.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+			Select("id").
+			Find(
+				&[]types.Credential{},
+				"kind = ? AND id = ?",
+				types.CredentialPreAuthKey,
+				id,
+			)
+		if res.Error != nil {
+			return res.Error
+		}
+
+		if res.RowsAffected == 0 {
+			return ErrPreAuthKeyNotFound
+		}
+
+		res = db.Model(&types.Credential{}).
 			Where("kind = ? AND id = ? AND ephemeral = ?", types.CredentialPreAuthKey, id, true).
 			Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
 			Update("revoked", gorm.Expr("COALESCE(revoked, ?)", revokedNow()))
@@ -637,17 +655,9 @@ func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 
 		// Then delete the pre-auth key, on the same savepoint as the
 		// node update so both roll back together.
-		res = db.Unscoped().
-			Delete(&types.Credential{}, "kind = ? AND id = ?", types.CredentialPreAuthKey, id)
-		if res.Error != nil {
-			return res.Error
-		}
-
-		if res.RowsAffected == 0 {
-			return ErrPreAuthKeyNotFound
-		}
-
-		return nil
+		return db.Unscoped().
+			Delete(&types.Credential{}, "kind = ? AND id = ?", types.CredentialPreAuthKey, id).
+			Error
 	})
 }
 
