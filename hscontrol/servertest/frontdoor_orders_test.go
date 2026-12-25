@@ -3728,7 +3728,10 @@ func (fd *frontDoor) backfillOp() *op {
 
 	o := fd.admin("the address backfill", func() error {
 		err = fd.send(
-			http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil, &out,
+			http.MethodPost,
+			"/api/v1/node/backfillips?confirmed=true",
+			nil,
+			&out,
 		)
 
 		return err
