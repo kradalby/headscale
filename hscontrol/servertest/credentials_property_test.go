@@ -635,6 +635,11 @@ type credEnd struct {
 func (c *credCase) ends(x *cred) []credEnd {
 	revoke := func(x *cred, from time.Time) { x.end(from) }
 	expire := func(x *cred, from time.Time) {
+		// One that has ended keeps its end.
+		if !x.expiry.IsZero() && !x.expiry.After(from) {
+			return
+		}
+
 		x.expiry = time.Now().Add(-time.Nanosecond)
 		x.expired = statemodel.Window{From: from, To: time.Now()}
 	}
@@ -843,12 +848,8 @@ func (c *credCase) race(x *cred) {
 			c.t.Fatalf("%s: %s of %s beside its use: %d", c.at, e.name, x, status)
 		}
 
-		// v1's expire writes the present as the expiry, a passed one's too, and
-		// a key works at its last instant, at which the bubble's clock stands.
-		dead := state != "valid" && (state != "expired" || e.name != "v1 expire")
-
 		// An answer the one had before the other was asked orders them.
-		if uses[0].in && (dead || endFirst) ||
+		if uses[0].in && (state != "valid" || endFirst) ||
 			!uses[0].in && state == "valid" && usedFirst {
 			c.t.Fatalf(
 				"%s: %s was %s, and its use beside its %s (answered before %t, after %t) is let in %t: %s",
