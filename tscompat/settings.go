@@ -52,8 +52,8 @@ var settings = []Feature{
 		Headscale: "node.expiry",
 		Status:    Supported,
 		Import:    ByHand,
-		Note: "Set it before the clients log in to Headscale: a device that logs in " +
-			"again takes its expiry from node.expiry, and 0s is never.",
+		Note: "Set it before the import: a device with key expiry on and no date gets one " +
+			"from it then, and so does each one a user logs in with a new node key; 0s is never.",
 		Set: keyDuration,
 	},
 	{

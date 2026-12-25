@@ -1,6 +1,10 @@
 package tscompat
 
-import policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+import (
+	"strings"
+
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+)
 
 // policySections are the top-level keys of the policy file and the fields
 // of its rules.
@@ -287,7 +291,13 @@ var policySSH = []Feature{
 		Headscale: `ssh[].action "check", ssh[].checkPeriod`,
 		Status:    Supported,
 		Import:    Carried,
-		Uses:      policyValue(equal("check"), "ssh", "*", "action"),
+		// Headscale trims the action.
+		Uses: policyValue(
+			func(s string) bool { return strings.TrimSpace(s) == "check" },
+			"ssh",
+			"*",
+			"action",
+		),
 		Example: `{"tagOwners": {"tag:s": ["alice@example.com"]},
 			"ssh": [{"action": "check", "checkPeriod": "12h", "src": ["alice@example.com"],
 			"dst": ["tag:s"], "users": ["root"]}]}`,

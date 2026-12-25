@@ -38,7 +38,7 @@ func policyValue(match func(string) bool, path ...string) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			if ok && matchPath(path, at, false) && match(strings.TrimSpace(str)) {
+			if ok && matchPath(path, at, false) && match(str) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})
@@ -89,20 +89,43 @@ var portFields = map[string][]string{
 	"tests": {"accept", "allow", "deny"},
 }
 
-// bare is the selector at path without the port its field adds.
-func bare(path []string, selector string) string {
-	for section, fields := range portFields {
-		if len(path) < 3 || !strings.EqualFold(section, path[0]) ||
-			!slices.ContainsFunc(
-				fields,
-				func(f string) bool { return strings.EqualFold(f, path[2]) },
-			) {
-			continue
-		}
+// trimFields are, by section of the policy, the fields whose spaces
+// Headscale's parser trims; elsewhere they are part of the text.
+var trimFields = map[string][]string{
+	"acls":      {"src"},
+	"grants":    {"src", "dst"},
+	"ssh":       {"src", "dst", "users"},
+	"nodeAttrs": {"target"},
+}
 
-		if i := strings.LastIndex(selector, ":"); i > 0 {
-			return selector[:i]
+// inField reports whether path is in one of fields; case is ignored, as
+// Headscale's decoder ignores it.
+func inField(fields map[string][]string, path []string) bool {
+	if len(path) < 3 {
+		return false
+	}
+
+	for section, names := range fields {
+		if strings.EqualFold(section, path[0]) {
+			return slices.ContainsFunc(
+				names,
+				func(n string) bool { return strings.EqualFold(n, path[2]) },
+			)
 		}
+	}
+
+	return false
+}
+
+// bare is the selector at path as Headscale reads it: without the port its
+// field adds, or the spaces around it.
+func bare(path []string, selector string) string {
+	if i := strings.LastIndex(selector, ":"); i > 0 && inField(portFields, path) {
+		return selector[:i]
+	}
+
+	if inField(trimFields, path) {
+		return strings.TrimSpace(selector)
 	}
 
 	return selector
@@ -115,9 +138,7 @@ func selector(match func(string) bool) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			// Headscale trims too.
-			name := strings.TrimSpace(str)
-			if ok && inSelector(at) && (match(name) || match(bare(at, name))) {
+			if ok && inSelector(at) && (match(str) || match(bare(at, str))) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})

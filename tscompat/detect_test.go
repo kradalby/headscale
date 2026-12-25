@@ -133,19 +133,27 @@ func TestAutoApproverAutogroups(t *testing.T) {
 	)
 }
 
-// TestSelectorSpaces: Headscale trims a selector and an SSH action.
+// TestSelectorSpaces: Headscale trims the selector of a rule and an SSH
+// action, and nothing else.
 func TestSelectorSpaces(t *testing.T) {
 	s := &Snapshot{Policy: `{
 		"grants": [{"src": [" autogroup:member "], "dst": ["*"], "ip": ["*"]}],
 		"ssh": [{"action": " check ", "src": ["autogroup:member"],
-			"dst": ["autogroup:self"], "users": ["root"]}]}`}
+			"dst": ["autogroup:self"], "users": ["root"]}],
+		"nodeAttrs": [{"target": ["*"], "attr": [" funnel "]}],
+		"autoApprovers": {"exitNode": [" autogroup:member "]}}`}
 
-	require.Contains(
+	require.Equal(
 		t,
+		[]Use{
+			{Where: "policy: grants[0].src[0]", What: " autogroup:member "},
+			{Where: "policy: ssh[0].src[0]", What: "autogroup:member"},
+		},
 		usesOf(s, "policy.autogroup.member"),
-		Use{Where: "policy: grants[0].src[0]", What: " autogroup:member "},
 	)
+	require.Empty(t, usesOf(s, "policy.autoApprovers.autogroup"))
 	require.Len(t, usesOf(s, "policy.ssh.check"), 1)
+	require.Empty(t, usesOf(s, "policy.nodeAttrs.funnel"), "an attr is taken as it is")
 }
 
 // TestProviderUserWithPort: an ACL dst adds a port to the user.

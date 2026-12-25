@@ -175,10 +175,10 @@ func login(s *Snapshot, id string) string {
 const maxDescription = 50
 
 // description is that of k as Headscale takes it: cut, and with a space for
-// each character that does not show, which it refuses or the checklist escapes.
+// each control character, which it refuses or the checklist escapes.
 func description(k Key) string {
 	d := []rune(strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Cc, unicode.Cf) {
+		if unicode.In(r, unicode.Cc, unicode.Bidi_Control) {
 			return ' '
 		}
 

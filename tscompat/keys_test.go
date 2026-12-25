@@ -223,6 +223,11 @@ func TestKeyDescription(t *testing.T) {
 	)
 	require.Equal(
 		t,
+		"CI \U0001f469\u200d\U0001f4bb",
+		description(Key{Description: "CI \U0001f469\u200d\U0001f4bb"}),
+	)
+	require.Equal(
+		t,
 		strings.Repeat("é", 50),
 		description(Key{Description: strings.Repeat("é", 51)}),
 	)
