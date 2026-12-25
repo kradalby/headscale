@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 	"tailscale.com/util/set"
@@ -709,6 +710,16 @@ func (hsdb *HSDatabase) DeletePreAuthKey(id uint64) error {
 	return hsdb.Write(func(tx *gorm.DB) error {
 		return DestroyPreAuthKey(tx, id)
 	})
+}
+
+// IsAuthKeyMissing reports whether PostgreSQL refused the write of a node for
+// the auth key it names, which is not there. SQLite does not name the
+// constraint, and there no deletion can commit during a write.
+func IsAuthKeyMissing(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+
+	return ok && errors.Is(err, gorm.ErrForeignKeyViolated) &&
+		pgErr.ConstraintName == "fk_nodes_auth_key"
 }
 
 func (hsdb *HSDatabase) RevokePreAuthKey(id uint64) error {

@@ -1174,14 +1174,23 @@ func (ns *noiseServer) RegistrationHandler(
 		)
 		if err != nil {
 			// The client only retries, so this is the operator's one sign of a refused node.
-			e := log.Warn().Err(err).
-				Str(zf.MachineKey, ns.machineKey.ShortString()).
-				Str(zf.NodeKey, registerRequest.NodeKey.ShortString())
-			if registerRequest.Hostinfo != nil {
-				e = e.Str(zf.Hostname, registerRequest.Hostinfo.Hostname)
-			}
+			defer func() {
+				level := zerolog.WarnLevel
+				// 503 has the client come again; any other fault needs the operator.
+				if statusCode >= http.StatusInternalServerError &&
+					statusCode != http.StatusServiceUnavailable {
+					level = zerolog.ErrorLevel
+				}
 
-			e.Msg("registration refused")
+				e := log.WithLevel(level).Err(err).
+					Str(zf.MachineKey, ns.machineKey.ShortString()).
+					Str(zf.NodeKey, registerRequest.NodeKey.ShortString())
+				if registerRequest.Hostinfo != nil {
+					e = e.Str(zf.Hostname, registerRequest.Hostinfo.Hostname)
+				}
+
+				e.Msg("registration refused")
+			}()
 
 			if httpErr, ok := errors.AsType[HTTPError](err); ok {
 				// Keep permanent errors in HTTP 200 so controlclient surfaces

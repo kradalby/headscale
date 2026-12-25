@@ -258,3 +258,24 @@ func TestSettledDeviceHasTheKeyOfItsRow(t *testing.T) {
 		})
 	}
 }
+
+// TestPostgresLoginNamesAMissingKey: only the constraint of the auth key says
+// that the key is gone.
+func TestPostgresLoginNamesAMissingKey(t *testing.T) {
+	s := newPostgresStateForTest(t)
+
+	write := func(n types.Node) error {
+		_, err := s.writeLogin(nil, func(tx *gorm.DB) ([]types.NodeID, error) {
+			return nil, tx.Create(&n).Error
+		})
+		require.ErrorIs(t, err, gorm.ErrForeignKeyViolated)
+
+		return err
+	}
+
+	err := write(types.Node{AuthKeyID: new(uint64(99))})
+	require.ErrorIs(t, err, db.ErrPreAuthKeyNotFound)
+
+	err = write(types.Node{UserID: new(uint(99))})
+	require.NotErrorIs(t, err, db.ErrPreAuthKeyNotFound)
+}

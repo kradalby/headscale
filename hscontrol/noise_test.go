@@ -34,6 +34,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -586,6 +587,8 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 		fault func(t *testing.T, app *Headscale)
 		code  int
 		text  string
+		// level is how the operator is told, once.
+		level string
 	}{
 		{
 			name: "no-database",
@@ -593,14 +596,16 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 				t.Helper()
 				require.NoError(t, app.state.Close())
 			},
-			code: http.StatusInternalServerError,
-			text: "internal server error",
+			code:  http.StatusInternalServerError,
+			text:  "internal server error",
+			level: "error",
 		},
 		{
 			name:  "no-address-left",
 			fault: func(*testing.T, *Headscale) {},
 			code:  http.StatusOK,
 			text:  db.ErrCouldNotAllocateIP.Error(),
+			level: "warn",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -614,6 +619,19 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 			require.NoError(t, err)
 			tt.fault(t, app)
 
+			var logged bytes.Buffer
+
+			old, oldLevel := log.Logger, zerolog.GlobalLevel()
+			log.Logger = zerolog.New(zerolog.SyncWriter(&logged))
+
+			zerolog.SetGlobalLevel(zerolog.WarnLevel)
+
+			t.Cleanup(func() {
+				log.Logger = old
+
+				zerolog.SetGlobalLevel(oldLevel)
+			})
+
 			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
 			rec := serveRegister(t, ns, tailcfg.RegisterRequest{
 				Version:  tailcfg.CurrentCapabilityVersion,
@@ -626,6 +644,97 @@ func TestRegistrationHandler_ServerFault(t *testing.T) {
 			var resp tailcfg.RegisterResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 			assert.Contains(t, resp.Error, tt.text)
+
+			require.Equal(t, 1, strings.Count(logged.String(), "\n"), logged.String())
+
+			var line struct{ Level, Error, Message string }
+			require.NoError(t, json.Unmarshal(logged.Bytes(), &line))
+			assert.Equal(t, tt.level, line.Level)
+			assert.Equal(t, "registration refused", line.Message)
+			assert.NotEmpty(t, line.Error)
+			assert.NotEqual(t, tt.text, line.Error, "the operator is told the cause")
+		})
+	}
+}
+
+// TestPostgresLoginWithAKeyThatGoes: a deletion of the auth key that ended
+// without an answer commits after the login read the key. The login changes
+// nothing and is answered as one that comes after the deletion.
+func TestPostgresLoginWithAKeyThatGoes(t *testing.T) {
+	postgres := onPostgres(t)
+
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("has a node %t", again), func(t *testing.T) {
+			app := createTestApp(t, postgres)
+			user := app.state.CreateUserForTest("user")
+			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+			dbase := app.state.DB().DB
+
+			authKey := func() *types.PreAuthKeyNew {
+				pak, err := app.state.CreatePreAuthKey(
+					user.TypedID(),
+					true,
+					false,
+					nil,
+					nil,
+				)
+				require.NoError(t, err)
+
+				return pak
+			}
+			login := func(authKey string) (int, string) {
+				rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+					Version:  tailcfg.CurrentCapabilityVersion,
+					NodeKey:  key.NewNode().Public(),
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+				})
+
+				return rec.Code, rec.Body.String()
+			}
+			nodeKeys := func() []string {
+				var keys []string
+
+				err := dbase.Model(&types.Node{}).Pluck("node_key", &keys).Error
+				require.NoError(t, err)
+
+				return keys
+			}
+
+			if again {
+				login(authKey().Key)
+				require.Len(t, nodeKeys(), 1)
+			}
+
+			before, pak := nodeKeys(), authKey()
+
+			var gone sync.Once
+
+			goes := func(tx *gorm.DB) {
+				if tx.Statement.Table != "nodes" {
+					return
+				}
+
+				gone.Do(func() {
+					// On a connection of its own.
+					err := dbase.Delete(&types.Credential{}, pak.ID).Error
+					assert.NoError(t, err)
+				})
+			}
+
+			on := dbase.Callback()
+			err := on.Create().Before("gorm:create").Register("test:key_goes", goes)
+			require.NoError(t, err)
+			err = on.Update().Before("gorm:update").Register("test:key_goes", goes)
+			require.NoError(t, err)
+
+			code, body := login(pak.Key)
+			goneCode, goneBody := login(pak.Key)
+
+			assert.Contains(t, goneBody, "invalid pre auth key")
+			assert.Equal(t, goneCode, code)
+			assert.Equal(t, goneBody, body)
+			assert.Equal(t, before, nodeKeys())
 		})
 	}
 }

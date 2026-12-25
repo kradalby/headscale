@@ -4311,6 +4311,11 @@ func (s *State) writeLogin(
 ) ([]types.NodeID, error) {
 	return hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
 		siblings, err := write(tx)
+		if hsdb.IsAuthKeyMissing(err) {
+			// A deletion that ended without an answer committed since the key was read.
+			err = fmt.Errorf("%w: %w", hsdb.ErrPreAuthKeyNotFound, err)
+		}
+
 		if err != nil || user == nil {
 			return siblings, err
 		}
