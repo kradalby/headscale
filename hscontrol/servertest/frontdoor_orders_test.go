@@ -571,6 +571,13 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = true
 	fd.concurrently(at+": "+shape, nil, fns...)
+
+	// The server can wait for a row that such a COMMIT holds, and the clock stands
+	// still for as long.
+	if fd.late != nil {
+		fd.late.arrive()
+	}
+
 	fd.quiet(at)
 
 	fd.racing = false
@@ -830,10 +837,6 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 	// The server knows that a write failed, and what it holds stands.
 	if !fd.noAnswer.Load() {
 		return false
-	}
-
-	if fd.late != nil {
-		fd.late.arrive()
 	}
 
 	fd.recovers(at)
