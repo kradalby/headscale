@@ -204,12 +204,22 @@ func TestKeyOfNumericLogin(t *testing.T) {
 	)
 }
 
+// TestKeyOfFarExpiry: a Headscale gives this lifetime for a date it cannot
+// count to.
+func TestKeyOfFarExpiry(t *testing.T) {
+	require.Equal(
+		t,
+		"headscale auth keys create '<owner>' --expiry '<duration>'",
+		authKeyCommand(&Snapshot{}, Key{ExpirySeconds: 9223372037}),
+	)
+}
+
 // TestKeyDescription: a description is one Headscale takes.
 func TestKeyDescription(t *testing.T) {
 	require.Equal(
 		t,
 		"it's c:\\ci  ; x",
-		description(Key{Description: "it's c:\\ci\t\u202e; x"}),
+		description(Key{Description: "it's c:\\ci\t\u200e; x"}),
 	)
 	require.Equal(
 		t,

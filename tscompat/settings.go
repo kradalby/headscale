@@ -25,7 +25,7 @@ var settings = []Feature{
 		Status:    Unsupported,
 		Import:    Lost,
 		Note:      "Headscale has no link to a repository.",
-		Uses:      setting("aclsExternalLink", func(v any) bool { return v != "" }),
+		Uses:      settingIsNot("aclsExternalLink", ""),
 	},
 	{
 		ID:        "settings.devicesApprovalOn",

@@ -133,6 +133,21 @@ func TestAutoApproverAutogroups(t *testing.T) {
 	)
 }
 
+// TestSelectorSpaces: Headscale trims a selector and an SSH action.
+func TestSelectorSpaces(t *testing.T) {
+	s := &Snapshot{Policy: `{
+		"grants": [{"src": [" autogroup:member "], "dst": ["*"], "ip": ["*"]}],
+		"ssh": [{"action": " check ", "src": ["autogroup:member"],
+			"dst": ["autogroup:self"], "users": ["root"]}]}`}
+
+	require.Contains(
+		t,
+		usesOf(s, "policy.autogroup.member"),
+		Use{Where: "policy: grants[0].src[0]", What: " autogroup:member "},
+	)
+	require.Len(t, usesOf(s, "policy.ssh.check"), 1)
+}
+
 // TestProviderUserWithPort: an ACL dst adds a port to the user.
 func TestProviderUserWithPort(t *testing.T) {
 	s := &Snapshot{Policy: `{"acls": [{"action": "accept", "src": ["*"],
@@ -165,4 +180,12 @@ func TestPolicyChanged(t *testing.T) {
 
 	s.Policy = "{}"
 	require.False(t, Verify(s, nil).Blocked())
+}
+
+// TestExternalPolicyLink: a server sends the field without a link too.
+func TestExternalPolicyLink(t *testing.T) {
+	for _, v := range []any{nil, ""} {
+		s := &Snapshot{Settings: map[string]any{"aclsExternalLink": v}}
+		require.Empty(t, usesOf(s, "settings.aclsExternalLink"), "%v", v)
+	}
 }

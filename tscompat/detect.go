@@ -38,7 +38,7 @@ func policyValue(match func(string) bool, path ...string) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			if ok && matchPath(path, at, false) && match(str) {
+			if ok && matchPath(path, at, false) && match(strings.TrimSpace(str)) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})
@@ -115,7 +115,9 @@ func selector(match func(string) bool) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			if ok && inSelector(at) && (match(str) || match(bare(at, str))) {
+			// Headscale trims too.
+			name := strings.TrimSpace(str)
+			if ok && inSelector(at) && (match(name) || match(bare(at, name))) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})

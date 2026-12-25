@@ -86,8 +86,7 @@ var devices = []Feature{
 		Import:    Blocks,
 		Note: "The API gives a field Headscale refuses for a node, such as a key that is " +
 			"no key, no address, or an owner the import does not make; each place names " +
-			"it. Correct or remove the device in the tailnet. An import of over 1 MiB is " +
-			"refused whole; remove devices no one uses.",
+			"it. Correct or remove the device in the tailnet. ",
 		Uses: refused(false),
 	},
 	{

@@ -41,22 +41,22 @@ type ImportUserBody struct {
 
 // ImportNodeBody is a node of an import.
 type ImportNodeBody struct {
-	ID                string              `doc:"The ID it has elsewhere; \"\" for one this server picks."                                                                                                                                                                  json:"id"                       maxLength:"20"`
-	StableID          string              `doc:"The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal."                                                                                                     json:"stableId"                 maxLength:"64"`
-	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                                                                                                                                                  json:"machineKey"               maxLength:"80"`
-	NodeKey           string              `doc:"nodekey:…"                                                                                                                                                                                                                 json:"nodeKey"                  maxLength:"80"`
-	Name              string              `doc:"The name, a DNS label."                                                                                                                                                                                                    json:"name"                     maxLength:"63"`
-	Hostname          string              `doc:"What the node reports. A name made from it follows it when the client reports another."                                                                                                                                    json:"hostname"                 maxLength:"255"`
-	IPv4              string              `doc:"\"\" for none; one of ipv4 and ipv6 is needed."                                                                                                                                                                            json:"ipv4"                     maxLength:"15"`
-	IPv6              string              `doc:"\"\" for none."                                                                                                                                                                                                            json:"ipv6"                     maxLength:"39"`
-	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                                                                                                                                json:"user"                     maxLength:"254"`
-	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                                                                                                                                   json:"tags"                     maxItems:"64"   nullable:"false"`
-	ApprovedRoutes    []string            `doc:"IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0."                                                                                                                                               json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
-	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them, and a route serves once the node is back. An exit prefix announces its family alone. Left out: its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
-	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                                                                                                                              json:"expiry,omitzero"`
+	ID                string              `doc:"The ID it has elsewhere; \"\" for one this server picks."                                                                                                                                                                                                          json:"id"                       maxLength:"20"`
+	StableID          string              `doc:"The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal."                                                                                                                                             json:"stableId"                 maxLength:"64"`
+	MachineKey        string              `doc:"mkey:…, the key a client that logs in again is known by."                                                                                                                                                                                                          json:"machineKey"               maxLength:"80"`
+	NodeKey           string              `doc:"nodekey:…"                                                                                                                                                                                                                                                         json:"nodeKey"                  maxLength:"80"`
+	Name              string              `doc:"The name, a DNS label."                                                                                                                                                                                                                                            json:"name"                     maxLength:"63"`
+	Hostname          string              `doc:"What the node reports. A name made from it follows it when the client reports another."                                                                                                                                                                            json:"hostname"                 maxLength:"255"`
+	IPv4              string              `doc:"\"\" for none; one of ipv4 and ipv6 is needed."                                                                                                                                                                                                                    json:"ipv4"                     maxLength:"15"`
+	IPv6              string              `doc:"\"\" for none."                                                                                                                                                                                                                                                    json:"ipv6"                     maxLength:"39"`
+	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                                                                                                                                                                        json:"user"                     maxLength:"254"`
+	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                                                                                                                                                                           json:"tags"                     maxItems:"64"   nullable:"false"`
+	ApprovedRoutes    []string            `doc:"IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0."                                                                                                                                                                                       json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
+	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. Peers get a route that is announced and approved; it works once the node is back. An exit prefix announces its family alone. Left out: its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
+	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                                                                                                                                                                      json:"expiry,omitzero"`
 	KeyExpiryDisabled bool                `json:"keyExpiryDisabled"`
 	Created           time.Time           `json:"created"`
-	Approved          bool                `doc:"Whether the device may join the tailnet, as device approval decides."                                                                                                                                                      json:"approved"`
+	Approved          bool                `doc:"Whether the device may join the tailnet, as device approval decides."                                                                                                                                                                                              json:"approved"`
 }
 
 // ImportResult is what an import made, or in a dry run would make.
@@ -87,11 +87,11 @@ type ImportRefusedDetails struct {
 	Refusals []ImportRefusal `json:"refusals" nullable:"false"`
 }
 
-// maxImportBody is the ceiling of every v0 body.
+// MaxImportBody is the most bytes of an import, the ceiling of every v0 body.
 //
 // shortcut: a whole tailnet in one body of 1 MiB, some thousands of nodes;
 // split the import into pages when a tailnet outgrows it.
-const maxImportBody = maxBodyCeiling
+const MaxImportBody = maxBodyCeiling
 
 type importInput struct {
 	DryRun bool `doc:"Run every check, answer what the import would make, and write nothing." query:"dryRun"`
@@ -116,7 +116,7 @@ func registerImport(api huma.API, b Backend) {
 		Description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except one answered import_unsettled. " +
 			"A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused when the email and providerId given are its own. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only.",
 		Tags:         []string{"Import"},
-		MaxBodyBytes: maxImportBody,
+		MaxBodyBytes: MaxImportBody,
 	}
 
 	register(api, op, needs(scope.All).withTokenRules(&tokenCannotImport), []answer{
@@ -293,11 +293,11 @@ func CheckImport(body []byte) ([]FieldError, error) {
 		}
 	}
 
-	if len(body) > maxImportBody {
+	if len(body) > MaxImportBody {
 		errs = append(errs, FieldError{
 			Location: "body",
 			Message: "is more than the " + strconv.Itoa(
-				maxImportBody,
+				MaxImportBody,
 			) + " bytes the server takes",
 		})
 	}

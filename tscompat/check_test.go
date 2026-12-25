@@ -54,7 +54,7 @@ func TestPolicyCheck(t *testing.T) {
 // TestPolicyCheckJudgesRoutesAnnounced: a router comes over with its routes
 // approved and announces again what it announced, so a via test through it
 // holds for those and fails for an approval it withdrew; an exit route
-// approved or announced in one family serves only that.
+// approved or announced in one family serves neither.
 func TestPolicyCheckJudgesRoutesAnnounced(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -76,6 +76,13 @@ func TestPolicyCheckJudgesRoutesAnnounced(t *testing.T) {
 			[]string{},
 			"10.0.0.1:22",
 			false,
+		},
+		{
+			"exit in both families",
+			[]string{"0.0.0.0/0", "::/0"},
+			[]string{"0.0.0.0/0", "::/0"},
+			"[2606:4700::1]:22",
+			true,
 		},
 		{
 			"exit approved in one family",

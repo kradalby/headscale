@@ -65,6 +65,7 @@ func Verify(s *Snapshot, server map[string]any) Report {
 	}
 
 	r.Findings = append(r.Findings, unknownKeys(s)...)
+	r.Findings = append(r.Findings, tooLarge(s)...)
 	r.Findings = append(r.Findings, policyCheck(s)...)
 
 	return r

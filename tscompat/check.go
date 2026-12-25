@@ -2,13 +2,16 @@ package tscompat
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
+	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 )
@@ -80,6 +83,15 @@ var Checks = []Feature{
 		Import:    Lost,
 		Note:      "No row of the matrix knows these settings; check what they do by hand.",
 	},
+	{
+		ID:        "import.too-large",
+		Name:      "Tailnets over the size of one import",
+		Tailscale: "users, policy, devices",
+		Status:    Unsupported,
+		Import:    Blocks,
+		Note: "Headscale takes the users, the policy and the devices in one request of at " +
+			"most 1 MiB. Remove users and devices no one uses, or shorten the policy.",
+	},
 }
 
 // check is the finding of the check id of Checks at uses.
@@ -97,6 +109,19 @@ func check(area, id string, uses []Use) Finding {
 		Note:      f.Note,
 		Uses:      uses,
 	}
+}
+
+// tooLarge is an import of more than the server takes in one request.
+func tooLarge(s *Snapshot) []Finding {
+	b, err := json.Marshal(Plan(s))
+	if err != nil || len(b) <= apiv0.MaxImportBody {
+		return nil
+	}
+
+	return []Finding{check("Import", "import.too-large", []Use{{
+		Where: "import",
+		What:  strconv.Itoa(len(b)) + " bytes",
+	}})}
 }
 
 // policyCheck is Headscale's check of a policy write on the tailnet's

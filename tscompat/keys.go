@@ -3,13 +3,15 @@ package tscompat
 import (
 	"cmp"
 	"encoding/json"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/juanfont/headscale/hscontrol/scope"
-	"github.com/juanfont/headscale/hscontrol/types"
 )
 
 // keys are the credentials of a tailnet. Tailscale never gives out a
@@ -173,10 +175,10 @@ func login(s *Snapshot, id string) string {
 const maxDescription = 50
 
 // description is that of k as Headscale takes it: cut, and with a space for
-// each character it refuses.
+// each character that does not show, which it refuses or the checklist escapes.
 func description(k Key) string {
 	d := []rune(strings.Map(func(r rune) rune {
-		if types.ValidateUserText(string(r)) != nil {
+		if unicode.In(r, unicode.Cc, unicode.Cf) {
 			return ' '
 		}
 
@@ -187,9 +189,11 @@ func description(k Key) string {
 }
 
 // expiry is the lifetime of k as --expiry takes it, "" for a key that
-// does not expire.
+// does not expire or whose lifetime is not known.
 func expiry(k Key) string {
-	if k.ExpirySeconds == 0 {
+	// A Headscale caps the lifetime of a far date at the most a duration
+	// holds, rounded up: --expiry refuses that.
+	if k.ExpirySeconds == 0 || k.ExpirySeconds > int(math.MaxInt64/time.Second) {
 		return ""
 	}
 

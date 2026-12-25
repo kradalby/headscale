@@ -294,9 +294,9 @@ func TestPlanUnownedTag(t *testing.T) {
 	require.Equal(t, []Use{{Where: "device a", What: "tag:gone"}}, fs[0].Uses)
 }
 
-// TestRefusedTooLarge: a tailnet whose import is more than the server
+// TestTooLarge: a tailnet whose import is more than the server
 // takes in one request blocks.
-func TestRefusedTooLarge(t *testing.T) {
+func TestTooLarge(t *testing.T) {
 	ds := make([]Device, 4000)
 	for i := range ds {
 		ds[i] = Device{
@@ -308,11 +308,16 @@ func TestRefusedTooLarge(t *testing.T) {
 		}
 	}
 
-	uses := refused(false)(&Snapshot{Devices: keyed(ds)})
-	require.Contains(t, uses, Use{
-		Where: "import",
-		What:  "body is more than the 1048576 bytes the server takes",
-	})
+	require.NotContains(
+		t,
+		ids(Verify(&Snapshot{Devices: keyed(ds[:1])}, nil), Blocks),
+		"import.too-large",
+	)
+	require.Contains(
+		t,
+		ids(Verify(&Snapshot{Devices: keyed(ds)}, nil), Blocks),
+		"import.too-large",
+	)
 }
 
 // keyed gives each device keys of its own, as the server takes them.

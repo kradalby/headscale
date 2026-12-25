@@ -80,9 +80,10 @@ func importNode(d Device, owners map[string]string) clientv0.ImportNodeBody {
 		Tags:           orEmpty(d.Tags),
 		ApprovedRoutes: orEmpty(d.EnabledRoutes),
 		// The server's policy check judges routes as announced, as verify
-		// does; an approval alone does not serve.
+		// does; peers get no route for an approval alone.
 		AnnouncedRoutes: new(orEmpty(d.AdvertisedRoutes)),
-		// Tailscale sends year 1 for "never"; Headscale reads none as never.
+		// Tailscale sends year 1 for "never"; Headscale reads none as
+		// its node.expiry, or never when key expiry is off.
 		Expiry:            timeOrNil(d.Expires),
 		KeyExpiryDisabled: d.KeyExpiryDisabled,
 		Created:           timeOf(d.Created),
@@ -403,14 +404,8 @@ func refused(users bool) Detector {
 		for _, e := range errs {
 			m := importLocation.FindStringSubmatch(e.Location)
 			if m == nil {
-				// The whole body, or the policy, which policyCheck judges.
-				if !users && !strings.HasPrefix(e.Location, "body.policy") {
-					uses = append(uses, Use{
-						Where: "import",
-						What:  strings.TrimSpace(e.Location + " " + e.Message),
-					})
-				}
-
+				// The whole body, which tooLarge judges, or the policy, which
+				// policyCheck does.
 				continue
 			}
 
