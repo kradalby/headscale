@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/assets"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/templates"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -86,6 +87,10 @@ func httpUserError(w http.ResponseWriter, err error) {
 
 		log.Error().Err(errForLog(herr.Err)).Int(zf.Code, code).
 			Msgf("user msg: %s", herr.Msg)
+	} else if refused, msg := loginRefusal(err); told == nil && msg != "" {
+		code, userMsg = refused, msg
+
+		log.Info().Err(errForLog(err)).Int(zf.Code, code).Msg("login refused")
 	} else {
 		log.Error().Err(errForLog(err)).Int(zf.Code, code).
 			Msg("http internal server error")
@@ -121,6 +126,24 @@ func unsureUserMsg(told error) string {
 		return "Nothing was changed. Start the login again on your device in a moment."
 	default:
 		return "Nothing was changed. Go back and try again in a moment."
+	}
+}
+
+// loginRefusal is the status and the words for an err that refuses a login and is no
+// fault of the server; no words for any other.
+func loginRefusal(err error) (int, string) {
+	switch {
+	case errors.Is(err, state.ErrNodeKeyInUse):
+		return http.StatusConflict,
+			"Nothing was changed. Another device has the key of this one. Log out on this device and log in again: it then makes a new key."
+	case errors.Is(err, state.ErrLoginNodeChanged):
+		return http.StatusConflict,
+			"Nothing was changed. The device was changed at the same time. Go back and try again."
+	case errors.Is(err, db.ErrUserNotFound):
+		return http.StatusGone,
+			"Your user was removed during the login. Start the login again on your device."
+	default:
+		return 0, ""
 	}
 }
 

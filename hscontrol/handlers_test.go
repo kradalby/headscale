@@ -362,6 +362,33 @@ func TestHttpUserError(t *testing.T) {
 			wantContains: "Something went wrong. Please try again later.",
 		},
 		{
+			name: "another machine has the node key",
+			err: fmt.Errorf(
+				"registering node: %w",
+				state.ErrNodeKeyInUse,
+			),
+			wantCode:     http.StatusConflict,
+			wantContains: "Log out on this device and log in again",
+		},
+		{
+			name: "the device changed meanwhile",
+			err: fmt.Errorf(
+				"registering node: %w",
+				state.ErrLoginNodeChanged,
+			),
+			wantCode:     http.StatusConflict,
+			wantContains: "Go back and try again.",
+		},
+		{
+			name: "the user was deleted meanwhile",
+			err: fmt.Errorf(
+				"looking up user: %w",
+				db.ErrUserNotFound,
+			),
+			wantCode:     http.StatusGone,
+			wantContains: "Start the login again on your device.",
+		},
+		{
 			name: "a change stored later is made",
 			err: fmt.Errorf(
 				"%w: %w",
