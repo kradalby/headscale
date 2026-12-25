@@ -117,6 +117,7 @@ type clientConfig struct {
 	loginFlags   controlclient.LoginFlags
 	endpoints    []tailcfg.Endpoint
 	c2nHandler   http.Handler
+	machineKey   key.MachinePrivate
 }
 
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
@@ -186,6 +187,12 @@ func WithC2NHandler(handler http.Handler) ClientOption {
 	return func(c *clientConfig) { c.c2nHandler = handler }
 }
 
+// WithMachineKey makes the client the machine k, as a tailscaled that
+// keeps its state is when it is pointed at another control server.
+func WithMachineKey(k key.MachinePrivate) ClientOption {
+	return func(c *clientConfig) { c.machineKey = k }
+}
+
 // WithUser sets the user for the client. If not set, the harness
 // creates a default user.
 func WithUser(user *types.User) ClientOption {
@@ -224,7 +231,8 @@ func TryNewClient(
 	tb.Helper()
 
 	cc := &clientConfig{
-		hostname: name,
+		hostname:   name,
+		machineKey: key.NewMachine(),
 	}
 	for _, o := range opts {
 		o(cc)
@@ -277,7 +285,7 @@ func TryNewClient(
 		server:     server,
 		authKey:    authKey,
 		user:       user,
-		machineKey: key.NewMachine(),
+		machineKey: cc.machineKey,
 		discoKey:   key.NewDisco().Public(),
 		approve:    cc.approve,
 		loginFlags: cc.loginFlags,

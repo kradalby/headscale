@@ -475,6 +475,82 @@ func (i *IPAllocator) InUseForTesting(ip netip.Addr) bool {
 	return err == nil && set.Contains(ip)
 }
 
+var (
+	// ErrIPOutsidePrefixes is an address outside the configured prefixes.
+	ErrIPOutsidePrefixes = errors.New("address is outside the configured prefixes")
+	// ErrIPReserved is an address Tailscale keeps for itself.
+	ErrIPReserved = errors.New("address is reserved by Tailscale")
+	// ErrIPInUse is an address handed out already.
+	ErrIPInUse = errors.New("address is in use")
+)
+
+// Check reports why ip cannot be reserved, or nil when it can.
+func (i *IPAllocator) Check(ip netip.Addr) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	set, err := i.usedIPs.IPSet()
+	if err != nil {
+		return err
+	}
+
+	return i.check(set, ip)
+}
+
+// Reserve hands out ips as given, all of them or none, so that [IPAllocator.Next]
+// never hands them out again. An address ips repeats is [ErrIPInUse].
+func (i *IPAllocator) Reserve(ips []netip.Addr) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	set, err := i.usedIPs.IPSet()
+	if err != nil {
+		return err
+	}
+
+	seen := make(map[netip.Addr]bool, len(ips))
+
+	for _, ip := range ips {
+		err := i.check(set, ip)
+		if err == nil && seen[ip] {
+			err = ErrIPInUse
+		}
+
+		if err != nil {
+			return fmt.Errorf("reserving %s: %w", ip, err)
+		}
+
+		seen[ip] = true
+	}
+
+	for _, ip := range ips {
+		i.usedIPs.Add(ip)
+	}
+
+	return nil
+}
+
+// check is [IPAllocator.Check] for a caller holding i.mu, with used the
+// addresses handed out.
+func (i *IPAllocator) check(used *netipx.IPSet, ip netip.Addr) error {
+	prefix := i.prefix4
+	if ip.Is6() {
+		prefix = i.prefix6
+	}
+
+	switch {
+	case prefix == nil || !prefix.Contains(ip):
+		return ErrIPOutsidePrefixes
+	case isTailscaleReservedIP(ip) || tsaddr.TailscaleViaRange().Contains(ip):
+		return ErrIPReserved
+	case used.Contains(ip):
+		// The network and broadcast addresses are in used from the start.
+		return ErrIPInUse
+	}
+
+	return nil
+}
+
 func (i *IPAllocator) FreeIPs(ips []netip.Addr) {
 	i.mu.Lock()
 	defer i.mu.Unlock()

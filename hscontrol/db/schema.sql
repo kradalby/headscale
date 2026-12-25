@@ -99,6 +99,8 @@ CREATE TABLE nodes(
   approved_routes text,
   auto_approved_routes text,
   approved numeric NOT NULL DEFAULT false,
+  -- stable_id is NULL for a node whose stable ID is its id in decimal.
+  stable_id text,
 
   created_at datetime,
   updated_at datetime,
@@ -109,6 +111,7 @@ CREATE TABLE nodes(
 );
 CREATE INDEX idx_nodes_auth_key_id ON nodes(auth_key_id);
 CREATE INDEX idx_nodes_machine_key ON nodes(machine_key);
+CREATE UNIQUE INDEX idx_nodes_stable_id ON nodes(stable_id) WHERE stable_id IS NOT NULL;
 
 CREATE TABLE policies(
   id integer PRIMARY KEY AUTOINCREMENT,

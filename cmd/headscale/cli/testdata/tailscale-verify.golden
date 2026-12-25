@@ -1,0 +1,102 @@
+# Tailnet import checklist
+
+The tailnet can be imported.
+
+## Set in Headscale by hand
+
+A setting is compared with a Headscale at its defaults; `headscale tailscale import --dry-run` compares it with the server.
+
+- [ ] `device.tagged-expiry` Tagged devices with key expiry: A login with a tagged auth key turns key expiry off, as on Tailscale. Once the device is back, set it again: `headscale nodes set <node> --expiry <time>`.
+  - `device router`
+- [ ] `dns.nameservers` Global nameservers
+  - `dns.nameservers.global`: `["192.0.2.53","2001:db8::53"], the server has []`
+- [ ] `dns.splitDNS` Split DNS
+  - `dns.nameservers.split`: `{"corp.example.com":["192.0.2.54"],"empty.example.com":[]}, the server has {}`
+- [ ] `dns.splitDNS-empty` Split DNS domain without nameservers: Unverified: Headscale was not checked to keep a domain with no nameservers.
+  - `dns: splitDns`
+- [ ] `dns.searchPaths` Search domains
+  - `dns.search_domains`: `["corp.example.com"], the server has []`
+- [ ] `settings.devicesApprovalOn` Device approval
+  - `node.device_approval`: `true, the server has false`
+- [ ] `settings.devicesKeyDurationDays` Key expiry: Set it before the import: a device with key expiry on and no date gets one from it then. A user's login with a new node key takes its date from it when neither the client nor the identity provider gives one; 0s is never.
+  - `node.expiry`: `4320h, the server has 0s`
+- [ ] `settings.httpsEnabled` HTTPS certificates: Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
+  - `settings: httpsEnabled`: `true`
+- [ ] `key.auth` Auth keys: Make each key again and give it to whatever enrols devices with it. Its tags must be in the policy. A description over 50 characters is cut.
+  - `key kDDDDDDDD11CNTRL`: `headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'`
+- [ ] `key.api` API access tokens: Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.
+  - `key kAAAAAAAA11CNTRL`: `headscale api keys create --user alice@example.com --expiry 90d`
+- [ ] `key.oauth` OAuth clients: Make each client that has a scope Headscale knows again and give its secret to the tools that use it. Its tags must be in the policy. A description over 50 characters is cut.
+  - `key kCCCCCCCC11CNTRL`: `headscale api oauth-clients create devices:core --tags tag:router --description operator`
+
+The settings above that are one value in the configuration file of the server; the others need what their note says:
+
+```yaml
+dns:
+  nameservers:
+    global:
+      - 192.0.2.53
+      - 2001:db8::53
+    split:
+      corp.example.com:
+        - 192.0.2.54
+      empty.example.com: []
+  search_domains:
+    - corp.example.com
+node:
+  device_approval: true
+  expiry: 4320h
+```
+
+## Lost: decide whether you can do without
+
+- [ ] `device.ephemeral` Ephemeral devices: Headscale deletes an ephemeral node that is not connected; enrol it again with an ephemeral auth key.
+  - `device laptop`
+- [ ] `device.posture-attributes` Custom posture attributes: Headscale stores no posture attributes.
+  - `device router`
+- [ ] `device.external` Devices shared in from other tailnets: Headscale has one tailnet and no sharing: the device stays in its own tailnet.
+  - `device shared`
+- [ ] `user.roles` User roles: Headscale has no roles: every user is a member.
+  - `user alice@example.com`
+  - `user bob@example.org`
+- [ ] `user.shared` Users shared in from other tailnets: Headscale has no sharing.
+  - `user carol@example.net`
+- [ ] `dns.ts-net` Tailnet DNS name: Headscale cannot serve ts.net: every MagicDNS name changes to the base domain, and HTTPS certificates are issued again.
+  - `device router`
+- [ ] `dns.useWithExitNode` Nameservers used with an exit node: Headscale has no such setting; a node using an exit node resolves through it.
+  - `dns: configuration useWithExitNode`
+- [ ] `settings.usersRoleAllowedToJoinExternalTailnets` Joining other tailnets: Headscale has one tailnet.
+  - `settings: usersRoleAllowedToJoinExternalTailnets`: `admin`
+- [ ] `integration.webhooks` Webhooks: Headscale sends no webhooks.
+  - `webhooks`: `1`
+- [ ] `integration.log-streaming` Log streaming: Headscale streams no audit or flow logs.
+  - `log streams`: `1`
+
+## Carried over
+
+- [x] `policy.grants` Grants
+  - `policy: grants`
+- [x] `policy.groups` Groups
+  - `policy: groups`
+- [x] `policy.tagOwners` Tag owners
+  - `policy: tagOwners`
+- [x] `policy.ssh` Tailscale SSH rules
+  - `policy: ssh`
+- [x] `policy.ssh.check` SSH check mode
+  - `policy: ssh[0].action`: `check`
+- [x] `policy.autogroup.member` autogroup:member
+  - `policy: ssh[0].src[0]`: `autogroup:member`
+- [x] `device.stable-id` Stable node IDs: An exit node a client picked and API clients that keep nodeId go on working. A stable ID another node of this server holds refuses the import.
+  - `device router`
+- [x] `device.tags` Tagged devices: Bring it back with a tagged auth key; a login of a user makes a second device beside it, with other addresses, to delete.
+  - `device router`
+- [x] `device.subnet-routes` Subnet routes: Approvals come over as an admin's: a route auto-approved on Tailscale stays approved after its router withdraws it.
+  - `device router`
+- [x] `device.ssh` Tailscale SSH server
+  - `device router`
+- [x] `user.users` Users: Users come over by name and email. An OIDC login finds its user by issuer and subject, which Tailscale does not give: bind each user first (`headscale users bind`, or the OIDC option that binds by email), or the login makes a second user, and with two users of one email the policy matches neither.
+  - `users`: `2`
+
+## Not checked: the API key could not read it
+
+- [ ] /tailnet/-/logging/network/stream (404)

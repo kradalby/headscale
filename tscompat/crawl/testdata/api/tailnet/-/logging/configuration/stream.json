@@ -1,0 +1,9 @@
+{
+  "logType": "configuration",
+  "destinationType": "s3",
+  "url": "",
+  "uploadPeriodMinutes": 5,
+  "compressionFormat": "zstd",
+  "s3Bucket": "example-logs",
+  "s3Region": "eu-west-1"
+}

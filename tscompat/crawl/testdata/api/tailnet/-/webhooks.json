@@ -1,0 +1,13 @@
+{
+  "webhooks": [
+    {
+      "endpointId": "wAAAAAAAA11CNTRL",
+      "endpointUrl": "https://hooks.example.com/ts",
+      "providerType": "slack",
+      "creatorLoginName": "alice@example.com",
+      "created": "2026-01-01T00:00:00Z",
+      "lastModified": "2026-01-02T00:00:00Z",
+      "subscriptions": ["nodeCreated", "nodeDeleted"]
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "devices": [
+    {
+      "id": "1001",
+      "nodeId": "nClient1CNTRL",
+      "name": "imp-client.tail0000.ts.net",
+      "hostname": "imp-client",
+      "addresses": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+      "user": "alice@passkey",
+      "tags": ["tag:client"],
+      "machineKey": "mkey:0000000000000000000000000000000000000000000000000000000000000001",
+      "nodeKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+      "expires": "2030-01-01T00:00:00Z",
+      "authorized": true,
+      "tailnetLockKey": "nlpub:01",
+      "os": "linux",
+      "clientVersion": "1.90.0",
+      "advertisedRoutes": [],
+      "enabledRoutes": []
+    },
+    {
+      "id": "1002",
+      "nodeId": "nRouter1CNTRL",
+      "name": "imp-router.tail0000.ts.net",
+      "hostname": "imp-router",
+      "addresses": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+      "user": "alice@passkey",
+      "tags": ["tag:router"],
+      "machineKey": "mkey:0000000000000000000000000000000000000000000000000000000000000002",
+      "nodeKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000002",
+      "expires": "2030-01-01T00:00:00Z",
+      "authorized": true,
+      "tailnetLockKey": "nlpub:02",
+      "os": "linux",
+      "clientVersion": "1.90.0",
+      "advertisedRoutes": ["10.33.0.0/24"],
+      "enabledRoutes": ["10.33.0.0/24"]
+    },
+    {
+      "id": "1003",
+      "nodeId": "nServer1CNTRL",
+      "name": "imp-server.tail0000.ts.net",
+      "hostname": "imp-server",
+      "addresses": ["100.64.0.3", "fd7a:115c:a1e0::3"],
+      "user": "alice@passkey",
+      "tags": ["tag:server"],
+      "machineKey": "mkey:0000000000000000000000000000000000000000000000000000000000000003",
+      "nodeKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000003",
+      "expires": "0001-01-01T00:00:00Z",
+      "keyExpiryDisabled": true,
+      "authorized": true,
+      "tailnetLockKey": "nlpub:03",
+      "os": "linux",
+      "clientVersion": "1.90.0",
+      "advertisedRoutes": [],
+      "enabledRoutes": []
+    },
+    {
+      "id": "1004",
+      "nodeId": "nUser1CNTRL",
+      "name": "imp-user1.tail0000.ts.net",
+      "hostname": "imp-user1",
+      "addresses": ["100.64.0.4", "fd7a:115c:a1e0::4"],
+      "user": "alice@passkey",
+      "machineKey": "mkey:0000000000000000000000000000000000000000000000000000000000000004",
+      "nodeKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000004",
+      "expires": "2030-01-01T00:00:00Z",
+      "authorized": true,
+      "tailnetLockKey": "nlpub:04",
+      "os": "linux",
+      "clientVersion": "1.90.0",
+      "advertisedRoutes": [],
+      "enabledRoutes": [],
+      "postureAttributes": { "node:os": "linux", "node:tsVersion": "1.90.0", "ip:country": "NL" }
+    },
+    {
+      "id": "1005",
+      "nodeId": "nUser2CNTRL",
+      "name": "imp-user2.tail0000.ts.net",
+      "hostname": "imp-user2",
+      "addresses": ["100.64.0.5", "fd7a:115c:a1e0::5"],
+      "user": "bob@example.com",
+      "machineKey": "mkey:0000000000000000000000000000000000000000000000000000000000000005",
+      "nodeKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000005",
+      "expires": "2030-01-01T00:00:00Z",
+      "authorized": true,
+      "tailnetLockKey": "nlpub:05",
+      "os": "linux",
+      "clientVersion": "1.90.0",
+      "advertisedRoutes": [],
+      "enabledRoutes": []
+    }
+  ],
+  "users": [
+    {
+      "id": "u1",
+      "loginName": "alice@passkey",
+      "displayName": "alice",
+      "type": "member",
+      "role": "owner",
+      "status": "active"
+    },
+    {
+      "id": "u2",
+      "loginName": "bob@example.com",
+      "displayName": "bob",
+      "type": "member",
+      "role": "admin",
+      "status": "active"
+    }
+  ],
+  "keys": [
+    { "id": "k1", "keyType": "api", "description": "crawl", "userId": "u1", "scopes": ["all", "all:read"] },
+    { "id": "k2", "keyType": "api", "description": "crawl", "userId": "u2", "scopes": ["all", "all:read"] }
+  ],
+  "policy": "{\n\t\"groups\": {\n\t\t\"group:imp-users\": [\"alice@passkey\", \"bob@example.com\"],\n\t},\n\t\"tagOwners\": {\n\t\t\"tag:server\": [\"alice@passkey\"],\n\t\t\"tag:router\": [\"alice@passkey\"],\n\t\t\"tag:client\": [\"alice@passkey\"],\n\t},\n\t\"grants\": [\n\t\t{\"src\": [\"group:imp-users\"], \"dst\": [\"tag:server\"], \"ip\": [\"tcp:22\", \"tcp:443\"]},\n\t\t{\"src\": [\"tag:client\"], \"dst\": [\"tag:router\", \"10.33.0.0/24\"], \"ip\": [\"*\"]},\n\t],\n\t\"ssh\": [\n\t\t{\"action\": \"accept\", \"src\": [\"group:imp-users\"], \"dst\": [\"tag:server\"], \"users\": [\"root\"]},\n\t],\n\t\"autoApprovers\": {\n\t\t\"routes\": {\"10.33.0.0/24\": [\"tag:router\"]},\n\t},\n}\n",
+  "dns": {
+    "nameservers": [],
+    "searchPaths": [],
+    "splitDns": {},
+    "magicDNS": false,
+    "configuration": { "preferences": {} }
+  },
+  "settings": {
+    "aclsExternallyManagedOn": false,
+    "devicesApprovalOn": false,
+    "devicesAutoUpdatesOn": false,
+    "devicesKeyDurationDays": 180,
+    "usersApprovalOn": false,
+    "usersRoleAllowedToJoinExternalTailnets": "admin",
+    "networkFlowLoggingOn": false,
+    "postureIdentityCollectionOn": false,
+    "httpsEnabled": false,
+    "regionalRoutingOn": false,
+    "routeSelection": "active-passive-failover"
+  },
+  "contacts": { "account": { "email": "admin@example.com" } },
+  "webhooks": null
+}

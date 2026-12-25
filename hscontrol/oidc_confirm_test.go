@@ -226,3 +226,166 @@ func TestRegisterConfirmReloadOfASpentLink(t *testing.T) {
 	require.NoError(t, app.state.AnswerAuthRequest(t.Context(), spent, nil, false))
 	require.Equal(t, http.StatusGone, get(spent), "a rejected link is spent")
 }
+
+// A confirmation speaks for the identity that logged in: after an admin
+// binds its user to another identity, or unbinds it, neither the page nor
+// the POST acts as that user.
+func TestRegisterConfirmAfterAdminBind(t *testing.T) {
+	claims := &types.OIDCClaims{Iss: "https://idp.example.com", Sub: "alice"}
+
+	for name, rebind := range map[string]string{
+		"rebound": "https://idp.example.com/bob",
+		"unbound": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := createTestApp(t)
+			provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+			user, _, err := provider.createOrUpdateUserFromClaim(claims)
+			require.NoError(t, err)
+
+			id := types.MustAuthID()
+			r := types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: key.NewMachine().Public(),
+				NodeKey:    key.NewNode().Public(),
+				Hostname:   "h",
+			})
+			r.SetPendingConfirmation(&types.PendingRegistrationConfirmation{
+				UserID:             user.ID,
+				ProviderIdentifier: user.ProviderIdentifier.String,
+				CSRF:               "c",
+			})
+			require.NoError(t, app.state.SetAuthCacheEntry(id, r))
+
+			get := func() int {
+				req := httptest.NewRequestWithContext(
+					context.Background(),
+					http.MethodGet,
+					"/register/confirm/"+id.Raw(),
+					nil,
+				)
+				//nolint:gosec
+				req.AddCookie(&http.Cookie{Name: registerConfirmCSRFCookie, Value: "c"})
+
+				rctx := chi.NewRouteContext()
+				rctx.URLParams.Add("auth_id", id.Raw())
+				req = req.WithContext(
+					context.WithValue(req.Context(), chi.RouteCtxKey, rctx),
+				)
+				rec := httptest.NewRecorder()
+				provider.RegisterConfirmGetHandler(rec, req)
+
+				return rec.Code
+			}
+
+			require.Equal(t, http.StatusOK, get(), "control: the login's own page")
+
+			_, _, err = app.state.SetUserProviderIdentifier(
+				types.UserID(user.ID),
+				rebind,
+			)
+			require.NoError(t, err)
+
+			assert.Equal(t, http.StatusForbidden, get())
+
+			rec := httptest.NewRecorder()
+			provider.RegisterConfirmHandler(rec, newConfirmRequest(t, id, "c", "c"))
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+
+			nodes := app.state.ListNodesByUser(types.UserID(user.ID))
+			assert.Equal(t, 0, nodes.Len())
+		})
+	}
+}
+
+// A bind that lands after the POST checked the identity, while the
+// registration waits for its locks, still voids the login.
+func TestRegisterConfirmBindDuringRegistration(t *testing.T) {
+	app := createTestApp(t)
+	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+	user, _, err := provider.createOrUpdateUserFromClaim(
+		&types.OIDCClaims{Iss: "https://idp.example.com", Sub: "alice"},
+	)
+	require.NoError(t, err)
+
+	id := types.MustAuthID()
+	r := types.NewRegisterAuthRequest(&types.RegistrationData{
+		MachineKey: key.NewMachine().Public(),
+		NodeKey:    key.NewNode().Public(),
+		Hostname:   "h",
+	})
+	r.SetPendingConfirmation(&types.PendingRegistrationConfirmation{
+		UserID:             user.ID,
+		ProviderIdentifier: user.ProviderIdentifier.String,
+		CSRF:               "c",
+	})
+	require.NoError(t, app.state.SetAuthCacheEntry(id, r))
+
+	app.state.SetAuthRequestClaimedHookForTesting(func() {
+		_, _, err := app.state.SetUserProviderIdentifier(
+			types.UserID(user.ID),
+			"https://idp.example.com/bob",
+		)
+		assert.NoError(t, err)
+	})
+
+	rec := httptest.NewRecorder()
+	provider.RegisterConfirmHandler(rec, newConfirmRequest(t, id, "c", "c"))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, 0, app.state.ListNodesByUser(types.UserID(user.ID)).Len())
+}
+
+// An SSH check approved through the confirmation page is voided as a
+// registration is by a bind that lands after the POST checked the identity,
+// and the check stays open for another login.
+func TestSSHConfirmBindDuringApproval(t *testing.T) {
+	app := createTestApp(t)
+	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+
+	user, _, err := provider.createOrUpdateUserFromClaim(
+		&types.OIDCClaims{Iss: "https://idp.example.com", Sub: "alice"},
+	)
+	require.NoError(t, err)
+
+	nodes := make(types.Nodes, 0, 2)
+
+	for _, name := range []string{"src", "dst"} {
+		node := app.state.CreateRegisteredNodeForTest(user, name)
+		node.User = user.Clone()
+		app.state.PutNodeInStoreForTest(*node)
+		nodes = append(nodes, node)
+	}
+
+	id := types.MustAuthID()
+	r := types.NewSSHCheckAuthRequest(nodes[0].ID, nodes[1].ID)
+	r.SetPendingConfirmation(&types.PendingRegistrationConfirmation{
+		UserID:             user.ID,
+		ProviderIdentifier: user.ProviderIdentifier.String,
+		CSRF:               "c",
+	})
+	require.NoError(t, app.state.SetAuthCacheEntry(id, r))
+
+	app.state.SetAuthRequestClaimedHookForTesting(func() {
+		app.state.SetAuthRequestClaimedHookForTesting(nil)
+
+		_, _, err := app.state.SetUserProviderIdentifier(
+			types.UserID(user.ID),
+			"https://idp.example.com/bob",
+		)
+		assert.NoError(t, err)
+	})
+
+	rec := httptest.NewRecorder()
+	provider.RegisterConfirmHandler(rec, newConfirmRequest(t, id, "c", "c"))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	_, open := app.state.GetAuthCacheEntry(id)
+	assert.True(t, open, "the check waits for another answer")
+
+	select {
+	case <-r.WaitForAuth():
+		t.Fatal("a voided login must not approve the session")
+	default:
+	}
+}

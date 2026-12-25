@@ -759,6 +759,221 @@ components:
       type:
         - object
         - "null"
+    ImportBody:
+      additionalProperties: false
+      properties:
+        nodes:
+          description: Nodes to create, each with its keys and addresses.
+          items:
+            $ref: "#/components/schemas/ImportNodeBody"
+          type: array
+        policy:
+          description: The policy, HuJSON, to put in force once the users exist; left out keeps the policy in force. Database mode only.
+          type: string
+        users:
+          description: Users to create. A user of the same name that exists is reused as it is, when the email and providerId given are its own.
+          items:
+            $ref: "#/components/schemas/ImportUserBody"
+          type: array
+      required:
+        - users
+        - nodes
+      type: object
+    ImportNodeBody:
+      additionalProperties: false
+      properties:
+        announcedRoutes:
+          description: "IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. A route serves once announced, approved and its node back, as for any node; an exit node needs both families. An exit prefix announces its family alone. Left out: its approved routes."
+          items:
+            type: string
+          maxItems: 4096
+          type: array
+        approved:
+          description: Whether the device may join the tailnet, as device approval decides.
+          type: boolean
+        approvedRoutes:
+          description: "IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0."
+          items:
+            type: string
+          maxItems: 4096
+          type: array
+        created:
+          format: date-time
+          type: string
+        expiry:
+          description: "Left out: the default node expiry, unless keyExpiryDisabled."
+          format: date-time
+          type: string
+        hostname:
+          description: What the node reports. A name made from it follows it when the client reports another.
+          maxLength: 255
+          type: string
+        id:
+          description: The ID it has elsewhere; "" for one this server picks.
+          maxLength: 20
+          type: string
+        ipv4:
+          description: "\"\" for none; one of ipv4 and ipv6 is needed."
+          maxLength: 15
+          type: string
+        ipv6:
+          description: "\"\" for none."
+          maxLength: 39
+          type: string
+        keyExpiryDisabled:
+          type: boolean
+        machineKey:
+          description: mkey:…, the key a client that logs in again is known by.
+          maxLength: 80
+          type: string
+        name:
+          description: The name, a DNS label.
+          maxLength: 63
+          type: string
+        nodeKey:
+          description: nodekey:…
+          maxLength: 80
+          type: string
+        stableId:
+          description: "The stable ID it has elsewhere, nodeId on Tailscale: letters and digits, not only digits; \"\" for its ID in decimal."
+          maxLength: 64
+          type: string
+        tags:
+          description: The tags that own the node, each in tagOwners of the policy; [] for a node a user owns.
+          items:
+            type: string
+          maxItems: 256
+          type: array
+        user:
+          description: The name of the owner among users; "" for a tagged node.
+          maxLength: 254
+          type: string
+      required:
+        - id
+        - stableId
+        - machineKey
+        - nodeKey
+        - name
+        - hostname
+        - ipv4
+        - ipv6
+        - user
+        - tags
+        - approvedRoutes
+        - keyExpiryDisabled
+        - created
+        - approved
+      type: object
+    ImportRefusal:
+      additionalProperties: false
+      properties:
+        holder:
+          $ref: "#/components/schemas/ProblemObject"
+          description: The node or user that holds what the field asks for; null when none does.
+        location:
+          description: The field, such as body.nodes[2].ipv4.
+          type: string
+        reason:
+          description: Why. A client must accept a reason it does not know.
+          enum:
+            - idInUse
+            - idRetired
+            - stableIdInUse
+            - machineKeyInUse
+            - nodeKeyInUse
+            - addressInUse
+            - addressOutsidePrefixes
+            - addressReserved
+            - nameTaken
+            - nameInvalid
+            - tagNotInPolicy
+            - userNameTaken
+            - userEmailTaken
+            - userProviderIdTaken
+          type: string
+      required:
+        - location
+        - reason
+        - holder
+      type: object
+    ImportRefusedDetails:
+      additionalProperties: false
+      properties:
+        refusals:
+          items:
+            $ref: "#/components/schemas/ImportRefusal"
+          type: array
+      required:
+        - refusals
+      type: object
+    ImportResult:
+      properties:
+        dryRun:
+          description: Nothing was written.
+          type: boolean
+        nodes:
+          description: Each node of the request, in its order; in a dry run each with id "".
+          items:
+            $ref: "#/components/schemas/NodeReference"
+          type: array
+        policySet:
+          description: The policy was replaced, or in a dry run would be.
+          type: boolean
+        users:
+          description: Each user of the request, in its order.
+          items:
+            $ref: "#/components/schemas/ImportedUser"
+          type: array
+      required:
+        - dryRun
+        - users
+        - policySet
+        - nodes
+      type: object
+    ImportUserBody:
+      additionalProperties: false
+      properties:
+        displayName:
+          description: "\"\" for none."
+          maxLength: 128
+          type: string
+        email:
+          description: "\"\" for none."
+          maxLength: 254
+          type: string
+        name:
+          description: The username.
+          maxLength: 254
+          type: string
+        profilePicUrl:
+          description: An absolute http or https URL; "" for none.
+          maxLength: 2048
+          type: string
+        providerId:
+          description: "The identity at the identity provider that logs in as the user: the issuer, a slash and the subject, stored as a login would store it. Left out for a local user. A user that is reused must have it."
+          maxLength: 2048
+          type: string
+      required:
+        - name
+        - displayName
+        - email
+        - profilePicUrl
+      type: object
+    ImportedUser:
+      properties:
+        created:
+          description: false for a user that existed and was reused.
+          type: boolean
+        id:
+          description: "\"\" for a user a dry run would create."
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+        - created
+      type: object
     Me:
       properties:
         authorization:
@@ -1228,6 +1443,8 @@ components:
         - expiry_in_past
         - expiry_required
         - forbidden
+        - import_refused
+        - import_unsettled
         - internal
         - invalid_field
         - invalid_page_token
@@ -1241,6 +1458,7 @@ components:
         - policy_read_only
         - policy_source_changing
         - precondition_failed
+        - provider_id_taken
         - rate_limited
         - registration_refused
         - request_timeout
@@ -1369,6 +1587,20 @@ components:
           type: string
       required:
         - policy
+      type: object
+    SetUserProviderIDBody:
+      additionalProperties: false
+      properties:
+        expect:
+          description: "The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write."
+          maxLength: 16384
+          type: string
+        providerId:
+          description: The issuer, a slash and the subject, as the providerId of a user that logged in shows it; "" unbinds the user.
+          maxLength: 2048
+          type: string
+      required:
+        - providerId
       type: object
     Tag:
       properties:
@@ -4117,6 +4349,245 @@ paths:
         - rate_limited
         - unauthorized
         - unhealthy
+  /api/headscale/v0/import:
+    post:
+      description: "Makes the users, then the policy, then the nodes, each node with the ID, stable ID, keys, addresses, name, owner and approved routes it has elsewhere, so that its client, pointed at this server, logs in again as the same node: with an auth key of its user, or a tagged auth key. Everything is checked, then written in one transaction: an import that is refused or fails writes nothing, except one answered import_unsettled. A field another node or user holds is import_refused, never merged or renamed; a user of the same name is reused when the email and providerId given are its own. The policy is checked against the users and nodes the import leaves; in file mode an import with a policy is policy_read_only."
+      operationId: importTailnet
+      parameters:
+        - description: Run every check, answer what the import would make, and write nothing.
+          explode: false
+          in: query
+          name: dryRun
+          schema:
+            description: Run every check, answer what the import would make, and write nothing.
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportResult"
+          description: OK
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Bad Request: invalid_request"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unauthorized: unauthorized"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Forbidden: forbidden"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Timeout: request_timeout"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Conflict: import_refused, policy_read_only"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Entity Too Large: too_large"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "415":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unsupported Media Type: unsupported_media_type"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unprocessable Entity: invalid_field, policy_invalid"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Internal Server Error: import_unsettled, internal"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Service Unavailable: unhealthy"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+      security:
+        - bearer:
+            - all
+      summary: Create users, a policy and nodes as another control server holds them
+      tags:
+        - Import
+      x-problem-codes:
+        - forbidden
+        - import_refused
+        - import_unsettled
+        - internal
+        - invalid_field
+        - invalid_request
+        - policy_invalid
+        - policy_read_only
+        - rate_limited
+        - request_timeout
+        - too_large
+        - unauthorized
+        - unhealthy
+        - unsupported_media_type
+      x-problem-details:
+        import_refused:
+          $ref: "#/components/schemas/ImportRefusedDetails"
+        policy_invalid:
+          $ref: "#/components/schemas/PolicyInvalidDetails"
+      x-token-rules:
+        - token_cannot_import
   /api/headscale/v0/me:
     get:
       operationId: getMe
@@ -8516,6 +8987,256 @@ paths:
         - user_managed_by_oidc
       x-token-rules:
         - token_cannot_change_user_name_or_email
+  /api/headscale/v0/users/{id}/provider-id:
+    put:
+      description: "Sets the provider identifier of a user, local or from OIDC: the next OIDC login with that issuer and subject lands on this user, which keeps its ID, nodes and keys, and takes its name, email and picture from the provider from then on. The identifier is stored as a login would store it, which can escape characters of the subject; the answer shows it. \"\" unbinds the user: it is a local user again, and a login with its old subject creates a new user, unless oidc.bind_local_users_by_email binds a login with the user's verified email to it again. An identifier that another user holds is refused, so a user a login already created for the subject must be deleted or unbound first. No OAuth access token may call this."
+      operationId: setUserProviderId
+      parameters:
+        - description: The ID of the user.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The ID of the user.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserProviderIDBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+          description: OK
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Bad Request: invalid_request"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unauthorized: unauthorized"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Forbidden: forbidden"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not Found: not_found"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Timeout: request_timeout"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Conflict: name_taken, provider_id_taken, user_changed"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Request Entity Too Large: too_large"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "415":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unsupported Media Type: unsupported_media_type"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unprocessable Entity: invalid_field"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Too Many Requests: rate_limited"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Internal Server Error: internal"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Service Unavailable: unhealthy"
+          headers:
+            Headscale-Commit:
+              description: The short commit of the server, when the build knows it.
+              schema:
+                type: string
+            Headscale-Version:
+              description: The version of the server.
+              required: true
+              schema:
+                type: string
+      security:
+        - bearer:
+            - users
+      summary: Bind a user to an identity of the identity provider
+      tags:
+        - Users
+      x-problem-codes:
+        - forbidden
+        - internal
+        - invalid_field
+        - invalid_request
+        - name_taken
+        - not_found
+        - provider_id_taken
+        - rate_limited
+        - request_timeout
+        - too_large
+        - unauthorized
+        - unhealthy
+        - unsupported_media_type
+        - user_changed
+      x-token-rules:
+        - token_cannot_set_user_provider_id
   /api/headscale/v0/version:
     get:
       operationId: getVersion

@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 	"tailscale.com/util/dnsname"
@@ -53,6 +54,8 @@ const (
 	beginDelIf      = 8
 	cancelDel       = 9
 	delMulti        = 10
+	reserveNames    = 11
+	releaseNames    = 12
 )
 
 const prometheusNamespace = "headscale"
@@ -155,6 +158,21 @@ type NodeStore struct {
 	// deleting holds the nodes a guarded delete has claimed while their
 	// rows are deleted; only the writer goroutine touches it.
 	deleting map[types.NodeID]struct{}
+	// reserved holds, lowered, the names [NodeStore.ReserveNames] keeps for
+	// nodes yet to be put; only the writer goroutine touches it.
+	reserved map[string]struct{}
+
+	// retired holds the ID of every node deleted since the start. Sessions,
+	// SSH checks and stale views know a node by ID alone, so a deleted ID is
+	// never given to another node while they may hold it; see
+	// [NodeStore.Retired]. retiredStable holds their stable IDs, which
+	// clients keep as an exit node choice and API users as a reference.
+	//
+	// shortcut: one entry per node deleted while the server runs; bound it
+	// if ephemeral nodes churn through millions between restarts.
+	retiredMu     sync.Mutex
+	retired       map[types.NodeID]struct{}
+	retiredStable map[tailcfg.StableNodeID]struct{}
 }
 
 func NewNodeStore(
@@ -168,11 +186,14 @@ func NewNodeStore(
 	snap := snapshotFromNodes(nodes, peersFunc, nil, false, false)
 
 	store := &NodeStore{
-		peersFunc:    peersFunc,
-		batchSize:    batchSize,
-		batchTimeout: batchTimeout,
-		stopped:      make(chan struct{}),
-		deleting:     map[types.NodeID]struct{}{},
+		peersFunc:     peersFunc,
+		batchSize:     batchSize,
+		batchTimeout:  batchTimeout,
+		stopped:       make(chan struct{}),
+		deleting:      map[types.NodeID]struct{}{},
+		reserved:      map[string]struct{}{},
+		retired:       map[types.NodeID]struct{}{},
+		retiredStable: map[tailcfg.StableNodeID]struct{}{},
 	}
 	store.data.Store(snap)
 
@@ -302,6 +323,12 @@ type work struct {
 	// For updateIf: a name the check sets is bumped when taken, as a
 	// registration's is, rather than refused.
 	bumpName bool
+	// For reserveNames and releaseNames: the names; for reserveNames, taken
+	// receives those held already. For put: the node takes its reserved
+	// name.
+	names    []string
+	taken    *[]string
+	reserved bool
 }
 
 // updateChanges reports whether an in-place update moved a peer-visibility
@@ -649,6 +676,136 @@ func (s *NodeStore) CancelDelete(id types.NodeID) {
 	_, _ = s.writeIf(work{op: cancelDel, nodeID: id})
 }
 
+// ReserveNames keeps names for nodes that [NodeStore.PutReserved] puts
+// later, so that no other node takes one meanwhile and the put never bumps
+// it. It reserves all or none: it returns the names a node, a label of the
+// server, another reservation or an earlier name of names holds, and then
+// reserves nothing.
+func (s *NodeStore) ReserveNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+
+	var taken []string
+
+	s.queue(work{op: reserveNames, names: names, taken: &taken})
+
+	return taken
+}
+
+// ReleaseNames gives back names [NodeStore.ReserveNames] kept for nodes
+// that will not be put.
+func (s *NodeStore) ReleaseNames(names []string) {
+	s.queue(work{op: releaseNames, names: names})
+}
+
+// PutReserved is [NodeStore.PutNode] for a node whose name
+// [NodeStore.ReserveNames] keeps; the node takes it.
+func (s *NodeStore) PutReserved(n types.Node) types.NodeView {
+	w := work{
+		op:         put,
+		nodeID:     n.ID,
+		node:       n,
+		reserved:   true,
+		nodeResult: make(chan types.NodeView, 1),
+	}
+
+	s.queue(w)
+
+	return <-w.nodeResult
+}
+
+// queue sends w to the writer and waits for its batch.
+func (s *NodeStore) queue(w work) {
+	w.result = make(chan struct{})
+
+	nodeStoreQueueDepth.Inc()
+	defer nodeStoreQueueDepth.Dec()
+
+	select {
+	case s.writeQueue <- w:
+	case <-s.stopped:
+		if w.nodeResult != nil {
+			w.nodeResult <- types.NodeView{}
+		}
+
+		return
+	}
+
+	<-w.result
+}
+
+// reserveNames is the reserveNames op in the writer, on nodes.
+func (s *NodeStore) reserveNames(
+	nodes map[types.NodeID]types.Node,
+	names []string,
+) []string {
+	held := make(map[string]struct{}, len(nodes)+len(names))
+	for _, n := range nodes {
+		held[strings.ToLower(n.GivenName)] = struct{}{}
+	}
+
+	var taken []string
+
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if _, ok := held[lower]; ok || s.labelHeld(name) {
+			taken = append(taken, name)
+		}
+
+		held[lower] = struct{}{}
+	}
+
+	if len(taken) == 0 {
+		for _, name := range names {
+			s.reserved[strings.ToLower(name)] = struct{}{}
+		}
+	}
+
+	return taken
+}
+
+// retire records id, and the stable ID of n, its node, if it has one.
+func (s *NodeStore) retire(id types.NodeID, n types.Node) {
+	s.retiredMu.Lock()
+	s.retired[id] = struct{}{}
+
+	if n.ID == id {
+		s.retiredStable[n.StableID()] = struct{}{}
+	}
+
+	s.retiredMu.Unlock()
+}
+
+// RetiredStableID reports whether a node of stable ID id was deleted since
+// the start.
+func (s *NodeStore) RetiredStableID(id tailcfg.StableNodeID) bool {
+	s.retiredMu.Lock()
+	defer s.retiredMu.Unlock()
+
+	_, ok := s.retiredStable[id]
+
+	return ok
+}
+
+// Retired reports whether a node of id was deleted since the start.
+func (s *NodeStore) Retired(id types.NodeID) bool {
+	s.retiredMu.Lock()
+	defer s.retiredMu.Unlock()
+
+	_, ok := s.retired[id]
+
+	return ok
+}
+
+// labelHeld reports a label held outside the nodes: by the server or by a
+// reservation. Only the writer goroutine calls it.
+func (s *NodeStore) labelHeld(label string) bool {
+	_, ok := s.reserved[strings.ToLower(label)]
+
+	return ok || (s.reservedLabel != nil && s.reservedLabel(label))
+}
+
 // writeIfLabel is the operation label of w in the metrics. An unguarded
 // write keeps the label it had before guards existed, so dashboards keep
 // their series.
@@ -810,7 +967,21 @@ func (s *NodeStore) applyBatch(batch []work) {
 		switch w.op {
 		case put:
 			n := w.node
-			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+			if w.reserved {
+				// Its row has the name: it is kept exactly. No node took
+				// it meanwhile; an extra record that did is warned of, as
+				// one added over any node is.
+				delete(s.reserved, strings.ToLower(n.GivenName))
+
+				if s.labelHeld(n.GivenName) {
+					log.Warn().
+						Uint64(zf.NodeID, n.ID.Uint64()).
+						Str(zf.NodeName, n.GivenName).
+						Msg("node keeps a name that is also an extra DNS record")
+				}
+			} else {
+				n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
+			}
 
 			nodes[w.nodeID] = n
 			if w.nodeResult != nil {
@@ -823,6 +994,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 			s.applyUpdates(w, nodes, &relationChanged, &electionChanged)
 		case delMulti:
 			for _, id := range w.nodeIDs {
+				s.retire(id, nodes[id])
 				delete(nodes, id)
 				delete(s.deleting, id)
 
@@ -834,6 +1006,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 
 			s.applyUpdates(w, nodes, &relationChanged, &electionChanged)
 		case del:
+			s.retire(w.nodeID, nodes[w.nodeID])
 			delete(nodes, w.nodeID)
 			delete(s.deleting, w.nodeID)
 
@@ -863,7 +1036,7 @@ func (s *NodeStore) applyBatch(batch []work) {
 				continue
 			}
 
-			if resolveGivenName(nodes, w.nodeID, w.name, s.reservedLabel) != w.name {
+			if resolveGivenName(nodes, w.nodeID, w.name, s.labelHeld) != w.name {
 				setErrResults[w] = ErrGivenNameTaken
 				nodeResultRequests[w.nodeID] = append(nodeResultRequests[w.nodeID], w)
 
@@ -884,6 +1057,12 @@ func (s *NodeStore) applyBatch(batch []work) {
 				&relationChanged,
 				&electionChanged,
 			)
+		case reserveNames:
+			*w.taken = s.reserveNames(nodes, w.names)
+		case releaseNames:
+			for _, name := range w.names {
+				delete(s.reserved, strings.ToLower(name))
+			}
 		case rebuildPeerMaps:
 			// rebuildPeerMaps doesn't modify nodes, it just forces the snapshot rebuild
 			// below to recalculate peer relationships using the current peersFunc
@@ -966,7 +1145,7 @@ func (s *NodeStore) applyUpdates(
 		fn(&n)
 
 		if n.GivenName != oldGivenName {
-			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+			n.GivenName = resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
 		}
 
 		nodes[id] = n
@@ -1026,7 +1205,7 @@ func (s *NodeStore) applyGuarded(
 	}
 
 	if n.GivenName != pre.GivenName {
-		resolved := resolveGivenName(nodes, n.ID, n.GivenName, s.reservedLabel)
+		resolved := resolveGivenName(nodes, n.ID, n.GivenName, s.labelHeld)
 		if resolved != n.GivenName && !w.bumpName {
 			return ErrGivenNameTaken
 		}
@@ -1348,6 +1527,20 @@ func (s *NodeStore) GetNode(id types.NodeID) (types.NodeView, bool) {
 	return n.View(), true
 }
 
+// GetNodeByStableID is the node id names: by its ID in decimal, which every
+// node answers to, else by its stored stable ID. A stored one is never only
+// digits, so the two cannot name different nodes.
+func (s *NodeStore) GetNodeByStableID(id tailcfg.StableNodeID) (types.NodeView, bool) {
+	nodeID, err := types.ParseNodeID(string(id))
+	if err == nil {
+		return s.GetNode(nodeID)
+	}
+
+	nv, ok := s.Index().byStableID[id]
+
+	return nv, ok
+}
+
 // GetNodeByNodeKey retrieves a node by its [key.NodePublic].
 // The bool indicates if the node exists or is available (like "err not found").
 // The [types.NodeView] might be invalid, so it must be checked with .Valid(), which must
@@ -1534,6 +1727,8 @@ type SnapshotIndex struct {
 	byID  []types.NodeView
 	byTag map[string][]types.NodeView
 	tags  []string
+	// byStableID holds only the nodes with a stored stable ID.
+	byStableID map[tailcfg.StableNodeID]types.NodeView
 }
 
 // Index is the newest snapshot with its index.
@@ -1556,6 +1751,14 @@ func (s *NodeStore) Index() *SnapshotIndex {
 	for _, nv := range idx.byID {
 		for _, t := range nv.Tags().All() {
 			idx.byTag[t] = append(idx.byTag[t], nv)
+		}
+
+		if nv.StoredStableID().Valid() {
+			if idx.byStableID == nil {
+				idx.byStableID = map[tailcfg.StableNodeID]types.NodeView{}
+			}
+
+			idx.byStableID[nv.StableID()] = nv
 		}
 	}
 

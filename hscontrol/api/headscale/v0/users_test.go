@@ -1,9 +1,11 @@
 package apiv0
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1034,6 +1036,251 @@ func TestUpdateUserTokenRule(t *testing.T) {
 }
 
 // userDeleteAPI is authKeysAPI, with what deletes of users need.
+func TestSetUserProviderID(t *testing.T) {
+	b, api, auth := userDeleteAPI(t)
+
+	erin, nodes := owner(t, b, "erin")
+	require.NotEmpty(t, nodes)
+
+	carol, _, err := b.State.CreateUser(types.User{
+		Name:     "carol",
+		Provider: util.RegisterMethodOIDC,
+		ProviderIdentifier: sql.NullString{
+			String: "https://idp.example.com/carol",
+			Valid:  true,
+		},
+	})
+	require.NoError(t, err)
+
+	put := func(u *types.User, id string, args ...any) *httptest.ResponseRecorder {
+		body, err := json.Marshal(SetUserProviderIDBody{ProviderID: id})
+		require.NoError(t, err)
+
+		if len(args) == 0 {
+			args = []any{auth}
+		}
+
+		return api.Put(
+			userPath(u, "")+"/provider-id",
+			append(args, "Content-Type: application/json", bytes.NewReader(body))...)
+	}
+
+	t.Run("binds a local user that owns nodes", func(t *testing.T) {
+		// Stored as a login stores it: the subject escaped.
+		rec := put(erin, "https://idp.example.com/auth0|erin")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got := decodeUser(t, rec.Body.Bytes())
+		require.Equal(t, "https://idp.example.com/auth0%7Cerin", got.ProviderID)
+		require.Equal(t, "oidc", got.Provider)
+		require.Equal(t, nodes, got.Nodes)
+
+		claims := types.OIDCClaims{Iss: "https://idp.example.com", Sub: "auth0|erin"}
+		bound, err := b.State.GetUserByOIDCIdentifier(claims.Identifier())
+		require.NoError(t, err)
+		require.Equal(t, erin.ID, bound.ID)
+
+		// The same identifier again changes nothing.
+		require.Equal(t, http.StatusOK, put(erin, got.ProviderID).Code)
+	})
+
+	t.Run("an identifier another user holds", func(t *testing.T) {
+		p := decodeProblem(
+			t,
+			put(erin, "https://idp.example.com/carol"),
+			CodeProviderIDTaken,
+		)
+		require.Equal(
+			t,
+			"carol",
+			p.Object.Name,
+		)
+		require.Equal(
+			t,
+			map[string]any{"providerId": "https://idp.example.com/carol"},
+			p.Details,
+		)
+
+		stored, err := b.State.GetUserByID(types.UserID(erin.ID))
+		require.NoError(t, err)
+		require.Equal(
+			t,
+			"https://idp.example.com/auth0%7Cerin",
+			stored.ProviderIdentifier.String,
+		)
+	})
+
+	t.Run("the name of another user", func(t *testing.T) {
+		_, _, err := b.State.CreateUser(types.User{Name: "https://idp.example.com/dave"})
+		require.NoError(t, err)
+
+		decodeProblem(t, put(erin, "HTTPS://idp.example.com/dave"), CodeProviderIDTaken)
+	})
+
+	t.Run("unbinds", func(t *testing.T) {
+		rec := put(erin, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got := decodeUser(t, rec.Body.Bytes())
+		require.Empty(t, got.ProviderID)
+		require.Equal(t, "local", got.Provider)
+		require.Equal(t, nodes, got.Nodes)
+
+		// The identifier is free for another user now.
+		rec = put(carol, "https://idp.example.com/auth0%7Cerin")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("expect another identifier than the user has", func(t *testing.T) {
+		bind := func(expect string) *httptest.ResponseRecorder {
+			return api.Put(
+				userPath(erin, "")+"/provider-id",
+				auth,
+				"Content-Type: application/json",
+				strings.NewReader(
+					`{"providerId": "https://idp.example.com/erin2", "expect": `+
+						expect+`}`,
+				),
+			)
+		}
+
+		// A login bound erin since the caller looked; the bind would
+		// replace an identity the caller never saw.
+		decodeProblem(t, bind(`"https://idp.example.com/seen"`), CodeUserChanged)
+
+		stored, err := b.State.GetUserByID(types.UserID(erin.ID))
+		require.NoError(t, err)
+		require.False(t, stored.ProviderIdentifier.Valid)
+
+		rec := bind(`""`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, put(erin, "").Code)
+	})
+
+	t.Run("unbind onto the name of a local user", func(t *testing.T) {
+		twin, _, err := b.State.CreateUser(types.User{
+			Name:     "erin",
+			Provider: util.RegisterMethodOIDC,
+			ProviderIdentifier: sql.NullString{
+				String: "https://idp.example.com/twin",
+				Valid:  true,
+			},
+		})
+		require.NoError(t, err)
+
+		decodeProblem(t, put(twin, ""), CodeNameTaken)
+	})
+
+	t.Run("what a bind stores can be sent back", func(t *testing.T) {
+		const issuer = "https://idp.example.com/"
+
+		send := func(u *types.User, id, expect string) *httptest.ResponseRecorder {
+			// Every character as an escape, the longest a client may send.
+			escaped := func(s string) string {
+				var b strings.Builder
+				for _, r := range s {
+					fmt.Fprintf(&b, `\u%04x`, r)
+				}
+
+				return b.String()
+			}
+
+			return api.Put(
+				userPath(u, "")+"/provider-id",
+				auth,
+				"Content-Type: application/json",
+				strings.NewReader(
+					`{"providerId":"`+escaped(id)+`","expect":"`+escaped(expect)+`"}`,
+				),
+			)
+		}
+
+		t.Run("longer, from a login", func(t *testing.T) {
+			long := issuer + strings.Repeat("a", 10_000)
+			frank, _, err := b.State.CreateUser(types.User{
+				Name:               "frank",
+				Provider:           util.RegisterMethodOIDC,
+				ProviderIdentifier: sql.NullString{String: long, Valid: true},
+			})
+			require.NoError(t, err)
+
+			rec := send(frank, "", long)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		for name, tt := range map[string]struct {
+			char    string
+			escaped int
+		}{
+			"ASCII":     {"|", 3},
+			"multibyte": {"\u20ac", 9},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fits := issuer + strings.Repeat(
+					tt.char,
+					(maxProviderID-len(issuer))/tt.escaped,
+				)
+				rec := send(erin, fits, "")
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				stored := decodeUser(t, rec.Body.Bytes()).ProviderID
+
+				rec = send(erin, stored, stored)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				rec = send(erin, "", stored)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				p := decodeProblem(t, put(erin, fits+tt.char), CodeInvalidField)
+				require.Equal(
+					t,
+					[]FieldError{
+						{Location: "body.providerId", Message: providerIDTooLong},
+					},
+					p.Errors,
+				)
+			})
+		}
+	})
+
+	for name, tt := range map[string]struct{ id, message string }{
+		"a control character": {"https://idp.example.com/a\tb", hasControlCharacter},
+		"only slashes":        {"//", notProviderID},
+		"no issuer":           {"alice@example.com", notProviderID},
+		// Cleaned, it is the identifier of subject a/b.
+		"a slash dropped": {"https://idp.example.com/a//b", notProviderID},
+		"a space dropped": {" https://idp.example.com/a", notProviderID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := decodeProblem(t, put(erin, tt.id), CodeInvalidField)
+			require.Equal(
+				t,
+				[]FieldError{{Location: "body.providerId", Message: tt.message}},
+				p.Errors,
+			)
+		})
+	}
+
+	t.Run("not found", func(t *testing.T) {
+		decodeProblem(
+			t,
+			put(&types.User{ID: 999}, "https://idp.example.com/x"),
+			CodeNotFound,
+		)
+	})
+
+	t.Run("no token may", func(t *testing.T) {
+		p := decodeProblem(
+			t,
+			put(
+				erin,
+				"https://idp.example.com/x",
+				"Authorization: Bearer "+usersToken(t, b),
+			),
+			CodeForbidden,
+		)
+		require.Equal(t, "token_cannot_set_user_provider_id", p.Details["rule"])
+	})
+}
+
 func userDeleteAPI(t *testing.T) (Backend, humatest.TestAPI, string) {
 	t.Helper()
 

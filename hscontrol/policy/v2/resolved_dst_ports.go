@@ -272,17 +272,8 @@ func viaDstPorts(cg *compiledGrant, nodes views.Slice[types.NodeView]) int64 {
 func compiledDstPorts(grants []compiledGrant, nodes views.Slice[types.NodeView]) int64 {
 	var n int64
 
-	count := func(rules []tailcfg.FilterRule) {
-		for _, r := range rules {
-			n += int64(len(r.DstPorts))
-			for _, c := range r.CapGrant {
-				n += int64(len(c.Dsts))
-			}
-		}
-	}
-
 	for _, g := range grants {
-		count(g.rules)
+		n += filterDstPorts(g.rules)
 
 		if g.via != nil {
 			n += viaDstPorts(&g, nodes)
@@ -290,8 +281,22 @@ func compiledDstPorts(grants []compiledGrant, nodes views.Slice[types.NodeView])
 
 		if g.self != nil {
 			for _, kr := range g.self.byUser {
-				count(kr.rules)
+				n += filterDstPorts(kr.rules)
 			}
+		}
+	}
+
+	return n
+}
+
+// filterDstPorts counts the destination entries of rules.
+func filterDstPorts(rules []tailcfg.FilterRule) int64 {
+	var n int64
+
+	for _, r := range rules {
+		n += int64(len(r.DstPorts))
+		for _, c := range r.CapGrant {
+			n += int64(len(c.Dsts))
 		}
 	}
 

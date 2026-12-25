@@ -271,6 +271,7 @@ func registerAuthRequests(api huma.API, b Backend) {
 				uid,
 				nil,
 				util.RegisterMethodCLI,
+				nil,
 			)
 			b.Change(c)
 

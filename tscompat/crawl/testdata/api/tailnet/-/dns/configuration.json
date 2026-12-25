@@ -1,0 +1,6 @@
+{
+  "nameservers": [{ "address": "192.0.2.53", "useWithExitNode": true }],
+  "splitDNS": { "corp.example.com": [{ "address": "192.0.2.54" }] },
+  "searchPaths": ["corp.example.com"],
+  "preferences": { "overrideLocalDNS": true, "magicDNS": true }
+}

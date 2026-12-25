@@ -2716,6 +2716,8 @@ var beyondKit = []string{
 	"users get",
 	"users create",
 	"users set",
+	"users bind",
+	"users unbind",
 	"nodes get",
 	"nodes expire",
 	"nodes approve",
@@ -2752,6 +2754,9 @@ var beyondKit = []string{
 	"generate nixos-options",
 	"generate cli-reference",
 	"generate man",
+	"tailscale",
+	"tailscale verify",
+	"tailscale import",
 }
 
 func TestKitKnowsHeadscale(t *testing.T) {

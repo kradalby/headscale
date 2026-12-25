@@ -452,7 +452,9 @@ func New(
 		}
 	}
 
-	switch version {
+	// "unstable-v1.105" is a tag of Docker Hub's unstable track, as
+	// "unstable" is.
+	switch track, _, _ := strings.Cut(version, "-"); track {
 	case VersionHead:
 		// Check if a pre-built image is available via environment variable
 		prebuiltImage := os.Getenv("HEADSCALE_INTEGRATION_TAILSCALE_IMAGE")

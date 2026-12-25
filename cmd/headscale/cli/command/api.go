@@ -24,6 +24,7 @@ import (
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/tscompat"
 )
 
 // API is the v0 client of a run: the generated client, which a command
@@ -48,6 +49,10 @@ type API struct {
 	// lists the release tags of headscale, for the update hint.
 	build    *types.VersionInfo
 	releases func(ctx context.Context) ([]string, error)
+	// tailscale carries the requests to the Tailscale API; tailnet is the
+	// tailnet read in this run.
+	tailscale http.RoundTripper
+	tailnet   *tscompat.Snapshot
 	// me is GET /me, read once a run. A delete asks its question again
 	// after the server refused the write because the target changed, and
 	// the warning under the question (OwnWarning) needs who calls each
@@ -610,6 +615,7 @@ func session(c Ctx, server bool) (*API, error) {
 			local:               true,
 			build:               env.Version,
 			releases:            env.Releases,
+			tailscale:           env.Tailscale,
 		}, err
 	}
 
@@ -662,10 +668,11 @@ func (a *API) Releases(ctx context.Context) ([]string, error) {
 // whether what is read can be trusted, so a script must see it too.
 func connect(cfg *types.Config, env Env, stderr io.Writer) (*API, error) {
 	a := &API{
-		target:   cfg.UnixSocket,
-		timeout:  cfg.CLI.Timeout,
-		build:    env.Version,
-		releases: env.Releases,
+		target:    cfg.UnixSocket,
+		timeout:   cfg.CLI.Timeout,
+		build:     env.Version,
+		releases:  env.Releases,
+		tailscale: env.Tailscale,
 	}
 
 	opts := client.Options{

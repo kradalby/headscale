@@ -210,18 +210,66 @@ func (hsdb *HSDatabase) DeleteNode(node *types.Node) error {
 // DeleteNode deletes a [types.Node] from the database.
 // Caller is responsible for notifying all of change.
 // Returns [ErrNodeNotFound] when the row is already gone, so only the call
-// that removed it acts on the deletion.
+// that removed it acts on the deletion. An import can give a deleted node's
+// ID to another machine; the machine key keeps a late delete off that node.
 func DeleteNode(tx *gorm.DB,
 	node *types.Node,
 ) error {
+	machine := tx.Where("machine_key = ?", node.MachineKey.String())
+	if node.MachineKey.IsZero() {
+		// The schema lets a row have none, which reads as the zero key.
+		machine = machine.Or("machine_key IS NULL")
+	}
+
 	// Unscoped causes the node to be fully removed from the database.
-	result := tx.Unscoped().Delete(&types.Node{}, node.ID)
+	result := tx.Unscoped().
+		Where(machine).
+		Delete(&types.Node{}, node.ID)
 	if result.Error != nil {
 		return result.Error
 	}
 
 	if result.RowsAffected == 0 {
 		return ErrNodeNotFound
+	}
+
+	return nil
+}
+
+// ContinueNodeIDs moves the node ID sequence past every stored node, after
+// nodes were inserted with IDs of their own. SQLite's AUTOINCREMENT follows
+// an explicit ID by itself; a PostgreSQL sequence does not, and would hand
+// those IDs out again. The sequence never moves back, so a deleted node's
+// ID stays unused, as on SQLite.
+func ContinueNodeIDs(tx *gorm.DB) error {
+	if tx.Name() != string(types.DatabasePostgres) {
+		return nil
+	}
+
+	// Until the commit, no insert takes an ID: one between the read of the
+	// sequence and its move would be handed out again.
+	err := tx.Exec("LOCK TABLE nodes IN SHARE ROW EXCLUSIVE MODE").Error
+	if err != nil {
+		return fmt.Errorf("locking nodes: %w", err)
+	}
+
+	// ALTER SEQUENCE, unlike setval, rolls back with the transaction, so a
+	// failed import does not leave the IDs past the ones it asked for.
+	err = tx.Exec(`DO $$
+DECLARE
+	seq  text := pg_get_serial_sequence('nodes', 'id');
+	want bigint;
+BEGIN
+	IF seq IS NULL THEN
+		RAISE EXCEPTION 'nodes.id has no sequence of its own; give it one (ALTER SEQUENCE ... OWNED BY nodes.id) to import nodes with their IDs';
+	END IF;
+
+	EXECUTE format('SELECT last_value + is_called::int FROM %s', seq) INTO want;
+	want := GREATEST(want, (SELECT MAX(id) + 1 FROM nodes));
+	EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s', seq, want);
+END $$`).Error
+	if err != nil {
+		return fmt.Errorf("advancing node id sequence: %w", err)
 	}
 
 	return nil

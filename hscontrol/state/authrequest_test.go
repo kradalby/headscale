@@ -196,6 +196,76 @@ func TestAuthRequestAnswers(t *testing.T) {
 			requireGone(t, s, id, user)
 		})
 
+		// The OIDC handler checked the login's identity before it answered;
+		// a bind since must still void it, and leave the request waiting.
+		t.Run("a login whose user changed identity", func(t *testing.T) {
+			const bound = "https://idp.example.com/alice2"
+
+			_, _, err := s.SetUserProviderIdentifier(types.UserID(user.ID), bound)
+			require.NoError(t, err)
+
+			stale := &types.PendingRegistrationConfirmation{
+				UserID:             user.ID,
+				ProviderIdentifier: "https://idp.example.com/alice",
+			}
+			current := &types.PendingRegistrationConfirmation{
+				UserID:             user.ID,
+				ProviderIdentifier: bound,
+			}
+			// The identity is the user's; the login was of another user.
+			elsewhere := &types.PendingRegistrationConfirmation{
+				UserID:             s.CreateUserForTest("elsewhere").ID,
+				ProviderIdentifier: bound,
+			}
+
+			regID, reg := pendingRegistration(t, s)
+			_, _, _, err = s.HandleNodeFromAuthPathBy(
+				t.Context(),
+				regID,
+				nil,
+				types.UserID(user.ID),
+				nil,
+				util.RegisterMethodOIDC,
+				stale,
+			)
+			require.ErrorIs(t, err, ErrLoginIdentityChanged)
+			requireOpen(t, s, regID, reg)
+
+			_, _, _, err = s.HandleNodeFromAuthPathBy(
+				t.Context(),
+				regID,
+				nil,
+				types.UserID(user.ID),
+				nil,
+				util.RegisterMethodOIDC,
+				elsewhere,
+			)
+			require.ErrorIs(t, err, ErrLoginIdentityChanged)
+			requireOpen(t, s, regID, reg)
+
+			sshID, ssh := pendingSSHCheck(t, s)
+			require.ErrorIs(
+				t,
+				s.ApproveSSHCheckAs(t.Context(), sshID, nil, stale),
+				ErrLoginIdentityChanged,
+			)
+			requireOpen(t, s, sshID, ssh)
+
+			require.NoError(t, s.ApproveSSHCheckAs(t.Context(), sshID, nil, current))
+			require.True(t, verdict(t, ssh).Accept())
+
+			_, _, _, err = s.HandleNodeFromAuthPathBy(
+				t.Context(),
+				regID,
+				nil,
+				types.UserID(user.ID),
+				nil,
+				util.RegisterMethodOIDC,
+				current,
+			)
+			require.NoError(t, err)
+		})
+
 		t.Run("register for a user that is gone keeps the request", func(t *testing.T) {
 			gone := s.CreateUserForTest("gone")
 			_, _, err := s.DeleteUserIf(types.UserID(gone.ID), false, false, "")
@@ -620,6 +690,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 				types.UserID(alice.ID),
 				nil,
 				util.RegisterMethodCLI,
+				nil,
 			)
 			require.ErrorIs(t, err, hsdb.ErrNodeNotFoundRegistrationCache)
 			require.ErrorIs(t, verdict(t, req).Err, ErrRegistrationExpired)
@@ -640,6 +711,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 				types.UserID(alice.ID),
 				nil,
 				util.RegisterMethodCLI,
+				nil,
 			)
 			require.ErrorIs(t, err, hsdb.ErrNodeNotFoundRegistrationCache)
 			require.ErrorIs(t, verdict(t, req).Err, ErrRegistrationExpired)
@@ -677,6 +749,7 @@ func TestAuthRequestDueBeforeEviction(t *testing.T) {
 						types.UserID(alice.ID),
 						nil,
 						util.RegisterMethodCLI,
+						nil,
 					)
 
 					return err

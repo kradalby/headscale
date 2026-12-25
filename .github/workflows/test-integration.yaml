@@ -421,6 +421,7 @@ jobs:
           - TestTaggedNodeLogoutReloginReusableKeyOnline
           - TestTagsOIDCReauthAddOwnedTag
           - TestTagsReauthEmptyTagsReturnsToUserSurvives
+          - TestTailscaleImport
           - TestTS2021WebSocketGET
           - TestTS2021WASMClientUnderNode
           - TestTailscaleRustAxum
@@ -446,6 +447,7 @@ jobs:
           - TestEphemeral2006DeletedTooQuickly
           - TestPingAllByIPManyUpDown
           - TestSubnetRouterMultiNetwork
+          - TestTailscaleImport
     uses: $/.github/workflows/integration-test-template.yml
     secrets:
       TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}

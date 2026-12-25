@@ -1957,3 +1957,79 @@ func TestNodeViewAnnouncedRoutesIsolated(t *testing.T) {
 
 	assert.Equal(t, want, node.Hostinfo.RoutableIPs)
 }
+
+func TestNodeIDJSON(t *testing.T) {
+	// Past 2^53, where a JSON number no longer round-trips through a float.
+	const big = NodeID(1<<60 + 1)
+
+	in := DebugRoutes{
+		AvailableRoutes: map[NodeID][]netip.Prefix{big: nil},
+		PrimaryRoutes:   map[string]NodeID{"10.0.0.0/24": big},
+		UnhealthyNodes:  []NodeID{big},
+	}
+
+	b, err := json.Marshal(in)
+	require.NoError(t, err)
+	assert.JSONEq(
+		t,
+		`{
+			"available_routes": {"1152921504606846977": null},
+			"primary_routes": {"10.0.0.0/24": "1152921504606846977"},
+			"unhealthy_nodes": ["1152921504606846977"]
+		}`,
+		string(b),
+	)
+
+	var out DebugRoutes
+	require.NoError(t, json.Unmarshal(b, &out))
+	assert.Equal(t, in, out)
+
+	// Output of a server from before the IDs were strings.
+	var old struct{ ID NodeID }
+	require.NoError(t, json.Unmarshal([]byte(`{"ID": 7}`), &old))
+	assert.Equal(t, NodeID(7), old.ID)
+
+	require.NoError(t, json.Unmarshal([]byte(`{"ID": "\u0038"}`), &old))
+	assert.Equal(t, NodeID(8), old.ID)
+}
+
+func TestStableID(t *testing.T) {
+	tests := []struct {
+		id    string
+		valid bool
+	}{
+		{"nGQCKpWBxX11CNTRL", true},
+		{"n1", true},
+		{"1n", true},
+		{"", false},
+		// Reads as the decimal ID of a node.
+		{"42", false},
+		{"007", false},
+		// Past 64 bits, still only digits.
+		{"99999999999999999999999", false},
+		{"n-1", false},
+		{"n/1", false},
+		{"nø", false},
+		{strings.Repeat("n", 64), true},
+		{strings.Repeat("n", 65), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			err := ValidateStableID(tt.id)
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrStableIDInvalid)
+			}
+		})
+	}
+
+	node := Node{ID: 42}
+	assert.Equal(t, tailcfg.StableNodeID("42"), node.StableID())
+	assert.Equal(t, tailcfg.StableNodeID("42"), node.View().StableID())
+
+	node.StoredStableID = new("nGQCKpWBxX11CNTRL")
+	assert.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), node.StableID())
+	assert.Equal(t, tailcfg.StableNodeID("nGQCKpWBxX11CNTRL"), node.View().StableID())
+}

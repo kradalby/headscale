@@ -29,7 +29,9 @@ headscale
 │   ├── nixos-options          Print the NixOS options for services.headscale.settings
 │   ├── cli-reference          Print the reference page of the command line
 │   └── man                    Print the man page
-└── completion <shell>         Print the completion script of a shell
+├── completion <shell>         Print the completion script of a shell
+└── tailscale                  Check a tailnet of Tailscale's service, and import it
+    └── verify                 Report what of a tailnet this Headscale cannot carry over
 ```
 
 ### Server commands
@@ -59,6 +61,8 @@ headscale
 │   ├── get <user>                  Show one user
 │   ├── create <name>               Create a local user
 │   ├── set <user>                  Change a local user
+│   ├── bind <user> <provider-id>   Bind a user to an identity of the identity provider
+│   ├── unbind <user>               Make a user from OIDC a local user
 │   └── delete <user>               Delete a user with its keys (alias: rm)
 ├── auth                            Authentication of nodes to headscale
 │   ├── register <auth-id> <user>   Register a node that waits to join
@@ -81,10 +85,12 @@ headscale
 │       ├── get <client>            Show one OAuth client
 │       ├── create <scopes>         Create an OAuth client
 │       └── delete <client>         Revoke an OAuth client (alias: rm)
-└── policy                          Read, check and replace the policy
-    ├── get                         Print the policy
-    ├── set <file>                  Replace the policy
-    └── reload                      Read the policy again from where it is kept
+├── policy                          Read, check and replace the policy
+│   ├── get                         Print the policy
+│   ├── set <file>                  Replace the policy
+│   └── reload                      Read the policy again from where it is kept
+└── tailscale                       Check a tailnet of Tailscale's service, and import it
+    └── import                      Create the users, policy and nodes of a tailnet in this server
 ```
 
 ### Debug
@@ -101,7 +107,7 @@ headscale
 
 | Flag        | Short | On                                                                                            |
 | ----------- | ----- | --------------------------------------------------------------------------------------------- |
-| `--output`  | `-o`  | every server command except `debug create-node`; also `version`                               |
+| `--output`  | `-o`  | every server command except `debug create-node`; also `version`, `tailscale verify`           |
 | `--config`  | `-c`  | every server command; also `serve`, `version`, `check config`, `check all`, `generate config` |
 | `--help`    | `-h`  | every command                                                                                 |
 | `--version` |       | `headscale` alone                                                                             |
@@ -1105,6 +1111,74 @@ headscale users set alice --picture-url ""
 | `--output`       | `-o`  | string |         | Output format: json (the API object)  |
 | `--config`       | `-c`  | string |         | Config file                           |
 
+### headscale users bind
+
+Set the provider identifier of a user, so that the next OIDC login with that issuer and subject lands on this user. The user keeps its ID, its nodes and its keys; from that login on the identity provider owns its username, email and picture, and users set refuses it.
+
+Use it for a user that was created before OIDC was turned on, or after a change of identity provider. Whoever logs in with the identity becomes the user, so no OAuth access token may do this; an API key can.
+
+An identifier another user holds is refused: delete or unbind that user first. The server stores the identifier as a login would, which can escape characters of the subject.
+
+Binding a user that is bound already locks its current identity out of it, so the command asks first; `--force` does not ask.
+
+With `-o` json the command prints the user after the change.
+
+#### Usage { #headscale-users-bind-usage }
+
+```text
+headscale users bind <user> <provider-id> [flags]
+```
+
+`<user>` is an ID, an email, a username or a provider identifier.
+
+`<provider-id>` is the issuer, a slash and the subject, as the provider-id column of a user that logged in shows it.
+
+#### Examples { #headscale-users-bind-examples }
+
+```shell
+headscale users bind alice https://idp.example.com/8f3c1d
+headscale users bind 3 https://accounts.google.com/1234567890
+```
+
+#### Flags { #headscale-users-bind-flags }
+
+| Flag       | Short | Value  | Default | Description                          |
+| ---------- | ----- | ------ | ------- | ------------------------------------ |
+| `--output` | `-o`  | string |         | Output format: json (the API object) |
+| `--config` | `-c`  | string |         | Config file                          |
+| `--force`  |       |        |         | Do not ask                           |
+
+### headscale users unbind
+
+Clear the provider identifier of a user. The user is a local user from then on and keeps its ID, its nodes and its keys; users set can change it. A login with its old identity no longer finds it and creates a new user, unless `oidc.bind_local_users_by_email` is on: then a login with the user's verified email, of any identity, takes it again. To keep it local, turn the option off until users set has cleared its email: the server refuses that edit while the user is bound. The command asks first; `--force` does not ask.
+
+A user whose username another local user has is refused.
+
+With `-o` json the command prints the user after the change.
+
+#### Usage { #headscale-users-unbind-usage }
+
+```text
+headscale users unbind <user> [flags]
+```
+
+`<user>` is an ID, an email, a username or a provider identifier.
+
+#### Examples { #headscale-users-unbind-examples }
+
+```shell
+headscale users unbind carol@example.com
+headscale users unbind 5 --force
+```
+
+#### Flags { #headscale-users-unbind-flags }
+
+| Flag       | Short | Value  | Default | Description                          |
+| ---------- | ----- | ------ | ------- | ------------------------------------ |
+| `--output` | `-o`  | string |         | Output format: json (the API object) |
+| `--config` | `-c`  | string |         | Config file                          |
+| `--force`  |       |        |         | Do not ask                           |
+
 ### headscale users delete
 
 Delete a user together with its auth keys and its API keys, revoked and expired ones too, so the counts may be more than the lists show by default. Tagged keys and OAuth clients the user made stay.
@@ -1832,6 +1906,72 @@ headscale policy reload
 | ---------- | ----- | ------ | ------- | ------------------------------------ |
 | `--output` | `-o`  | string |         | Output format: json (the API object) |
 | `--config` | `-c`  | string |         | Config file                          |
+
+### headscale tailscale verify
+
+Read a whole tailnet through the Tailscale API and print a checklist, in Markdown, of every feature it uses: what to fix in Tailscale before an import runs (blocks), what to set in Headscale by hand, with the configuration and the commands for it (by-hand), what is lost, and what is carried. Each item has its ID in the compatibility reference, what to do, and every place the tailnet uses it; run verify again after a change and the item is gone. The policy is checked as the server checks a policy write, against the users and nodes an import makes.
+
+Nothing is written, and no Headscale server is needed: settings are compared with a Headscale at its defaults. tailscale import `--dry-run` compares them with the server.
+
+The API key is read from `TAILSCALE_API_KEY`, never from the command line; `file:<path>` reads it from a file. It needs to read devices, users and the policy file; whatever else it cannot read is listed, and was not checked.
+
+The command exits 1 when anything blocks the import. With `-o` json it prints the report: importable, findings and unread.
+
+#### Usage { #headscale-tailscale-verify-usage }
+
+```text
+headscale tailscale verify [flags]
+```
+
+#### Examples { #headscale-tailscale-verify-examples }
+
+```shell
+TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale verify
+headscale tailscale verify --tailnet example.com -o json
+```
+
+#### Flags { #headscale-tailscale-verify-flags }
+
+| Flag        | Short | Value  | Default                     | Description                                                          |
+| ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
+| `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
+| `--api-url` |       | string | `https://api.tailscale.com` | The server of the Tailscale API; a Headscale serves it too           |
+| `--output`  | `-o`  | string |                             | Output format: json                                                  |
+
+### headscale tailscale import
+
+Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the ID, the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node, even one that switches without a restart. A device whose ID Headscale cannot keep is named in a warning; the clients then need a restart. A user this server has by the same name is reused, unless the tailnet gives an email that is not its own.
+
+What is not carried over, by-hand or lost, is printed as warnings on stderr; a setting is one only when this server holds another value than the tailnet, HTTPS certificates whenever the tailnet has them. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
+
+The API key is read from `TAILSCALE_API_KEY`, as for verify. The import is one request, under cli.timeout; a large tailnet may need a longer one.
+
+With `-o` json the command prints the server's answer: the users, whether the policy was set, and the nodes with their IDs.
+
+#### Usage { #headscale-tailscale-import-usage }
+
+```text
+headscale tailscale import [flags]
+```
+
+#### Examples { #headscale-tailscale-import-examples }
+
+```shell
+headscale tailscale import --dry-run
+headscale tailscale import
+headscale tailscale import --force -o json
+```
+
+#### Flags { #headscale-tailscale-import-flags }
+
+| Flag        | Short | Value  | Default                     | Description                                                          |
+| ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
+| `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
+| `--api-url` |       | string | `https://api.tailscale.com` | The server of the Tailscale API; a Headscale serves it too           |
+| `--dry-run` |       |        |                             | Run every check, this server's too, and change nothing               |
+| `--output`  | `-o`  | string |                             | Output format: json (the API object)                                 |
+| `--config`  | `-c`  | string |                             | Config file                                                          |
+| `--force`   |       |        |                             | Do not ask                                                           |
 
 ### headscale debug health
 

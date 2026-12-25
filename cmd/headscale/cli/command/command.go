@@ -115,6 +115,9 @@ type Env struct {
 	// Releases lists the release tags of headscale; nil gives no update
 	// hint. Only main sets it, so no test reaches the network.
 	Releases func(ctx context.Context) ([]string, error)
+	// Tailscale carries the requests to the Tailscale API; nil sends none.
+	// Only main sets it, so no test reaches the network.
+	Tailscale http.RoundTripper
 
 	// done runs when the run ends: the session's client closes its
 	// connections, which a process that runs many lines would keep.
@@ -272,7 +275,8 @@ func credentials() lib.Credentials {
 	return lib.Credentials{
 		Prefix: hskey,
 		Kinds:  []string{"auth", "api", "authreq", "client", "oauthtok", "reg"},
-		Fronts: types.SecretFronts(),
+		// A Tailscale API key, which tailscale verify and import take.
+		Fronts: append(types.SecretFronts(), tailscaleAPIKey),
 	}
 }
 

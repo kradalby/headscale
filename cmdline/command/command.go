@@ -194,11 +194,13 @@ type Said struct{ What string }
 // spec may have it: a server command prints the server's answer.
 type Text string
 
-// Failed is what a Run returns with its Text when the text is printed and
-// the run fails all the same, such as a report with a line that failed:
-// the builder prints the text, then err. With any other result it is err
-// alone, so a server command's error stays the server's, and no secret is
-// printed past its rule. Failed(nil) is nil.
+// Failed is what a Run returns with its result when the result is printed
+// and the run fails all the same, such as a report with a line that failed:
+// the builder prints the result, as text or -o json, then err. Only the
+// result of a Local spec that never talks to a server and has no Secret is
+// printed so; with any other it is err alone, so a server command's error
+// stays the server's, and no secret is printed past its rule. Failed(nil)
+// is nil.
 func Failed(err error) error {
 	if err == nil {
 		return nil

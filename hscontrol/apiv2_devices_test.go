@@ -208,6 +208,36 @@ func TestAPIv2Device_NameIsFQDN(t *testing.T) {
 	assert.Equal(t, "contract-dut.tailnet.example.com", list.Devices[0].Name)
 }
 
+// TestAPIv2Device_StableID: a node with a stored stable ID shows it as nodeId
+// and answers to it and to its decimal ID; one without keeps the decimal.
+func TestAPIv2Device_StableID(t *testing.T) {
+	e := newDeviceTestEnv(t)
+
+	const stable = "nGQCKpWBxX11CNTRL"
+
+	other := e.app.state.CreateRegisteredNodeForTest(e.user, "kept")
+	other.User = e.user
+	other.StoredStableID = new(stable)
+	otherID := e.app.state.PutNodeInStoreForTest(*other).StringID()
+
+	for _, id := range []string{otherID, stable} {
+		dev := getDevice(t, e.api, id)
+		assert.Equal(t, otherID, dev.ID)
+		assert.Equal(t, stable, dev.NodeID)
+	}
+
+	assert.Equal(t, e.deviceID, getDevice(t, e.api, e.deviceID).NodeID)
+
+	resp := e.api.Post(
+		"/api/v2/device/"+stable+"/name",
+		map[string]any{"name": "renamed"},
+	)
+	require.Equalf(t, http.StatusOK, resp.Code, "body: %s", resp.Body)
+	assert.Equal(t, "renamed", getDevice(t, e.api, otherID).Name)
+
+	assert.Equal(t, http.StatusNotFound, e.api.Get("/api/v2/device/nUnknownCNTRL").Code)
+}
+
 func TestAPIv2Device_Get_UnknownID_404(t *testing.T) {
 	e := newDeviceTestEnv(t)
 

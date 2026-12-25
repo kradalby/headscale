@@ -106,6 +106,10 @@ type PolicyManager struct {
 	// go through it; pol itself is what is hashed.
 	resolvedPol *Policy
 
+	// ipv4Held is whether a node without IPv6 holds disable-ipv4 back, so
+	// the warning comes once per change, not once per compile.
+	ipv4Held bool
+
 	filterHash deephash.Sum
 	filter     []tailcfg.FilterRule
 	matchers   []matcher.Match
@@ -221,6 +225,30 @@ func ambiguousUsers(pol *Policy, users types.Users) iter.Seq2[*Username, types.U
 	}
 }
 
+// unknownUsers is every user token of pol that none of users matches,
+// sorted. Such a token matches nobody until that user exists, which a policy
+// may rely on (#2863): it is reported and never refused. `user:*@domain`
+// names a domain and no user, and without users nothing is known.
+func unknownUsers(pol *Policy, users types.Users) []string {
+	if pol == nil || len(users) == 0 {
+		return nil
+	}
+
+	var tokens []string
+
+	pol.walkUsernames(func(u *Username) bool {
+		if !strings.HasPrefix(string(*u), "user:*@") && len(u.matches(users)) == 0 {
+			tokens = append(tokens, string(*u))
+		}
+
+		return true
+	})
+
+	slices.Sort(tokens)
+
+	return slices.Compact(tokens)
+}
+
 // walkUsernames calls fn with every user token in pol that names users,
 // until fn returns false.
 func (pol *Policy) walkUsernames(fn func(*Username) bool) {
@@ -330,6 +358,10 @@ func NewPolicyManager(
 		log.Error().Err(err).Msg("ambiguous policy users at boot")
 	}
 
+	if unknown := unknownUsers(policy, users); len(unknown) > 0 {
+		log.Warn().Strs(zf.Users, unknown).Msg("policy users that match no user at boot")
+	}
+
 	pm := PolicyManager{
 		pol:                policy,
 		users:              users,
@@ -409,6 +441,7 @@ func (pm *PolicyManager) updateLocked() (bool, error) {
 	refreshNodeAttrs := pm.pol == nil ||
 		len(pm.pol.NodeAttrs) > 0 ||
 		pm.pol.RandomizeClientPort ||
+		pm.pol.DisableIPv4 ||
 		len(pm.nodeAttrsHashes) > 0
 
 	var nodeAttrs map[types.NodeID]tailcfg.NodeCapMap
@@ -421,6 +454,29 @@ func (pm *PolicyManager) updateLocked() (bool, error) {
 
 	pm.resolvedPol = pol
 	pm.compiledGrants = grants
+
+	// disable-ipv4 is dropped for the whole tailnet while one node lacks
+	// IPv6; the policy took, so only the log tells why IPv4 stays.
+	var ipv4Holder types.NodeView
+
+	if pm.pol.asksDisableIPv4() {
+		for _, n := range pm.nodes.All() {
+			if !slices.ContainsFunc(n.IPs(), netip.Addr.Is6) {
+				ipv4Holder = n
+
+				break
+			}
+		}
+	}
+
+	if ipv4Holder.Valid() && !pm.ipv4Held {
+		log.Warn().
+			Uint64(zf.NodeID, ipv4Holder.ID().Uint64()).
+			Str(zf.NodeName, ipv4Holder.GivenName()).
+			Msg("policy disableIPv4 not applied: a node has no IPv6 address")
+	}
+
+	pm.ipv4Held = ipv4Holder.Valid()
 	pm.userNodeIdx = buildUserNodeIndex(pm.nodes)
 	pm.ownerIdx = buildOwnerIndex(pm.userNodeIdx)
 	precomputeSelfRules(pm.compiledGrants, pm.userNodeIdx)
@@ -936,6 +992,28 @@ func PreparePolicy(
 	}
 
 	return &PreparedPolicy{pol: pm.pol}, nil
+}
+
+// TagExists reports whether p declares tag in tagOwners, as
+// [PolicyManager.TagExists] does once p is in force.
+func (p *PreparedPolicy) TagExists(tag string) bool {
+	if p == nil || p.pol == nil {
+		return false
+	}
+
+	_, exists := p.pol.TagOwners[Tag(tag)]
+
+	return exists
+}
+
+// UnknownUsers is every user token of p that none of users matches, sorted,
+// as the boot warning of [NewPolicyManager] reports once p is in force.
+func (p *PreparedPolicy) UnknownUsers(users types.Users) []string {
+	if p == nil {
+		return nil
+	}
+
+	return unknownUsers(p.pol, users)
 }
 
 // PolicyInForce is the policy in force, for [PolicyManager.RestorePolicy];

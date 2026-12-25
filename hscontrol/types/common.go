@@ -133,9 +133,12 @@ type SSHCheckBinding struct {
 // both as a cookie and as a hidden form field. The confirm POST
 // handler refuses to proceed unless the cookie and form values match.
 type PendingRegistrationConfirmation struct {
-	UserID     uint
-	NodeExpiry *time.Time
-	CSRF       string
+	UserID uint
+	// ProviderIdentifier is the identity that logged in as the user: an
+	// admin bind or unbind before the confirmation voids it.
+	ProviderIdentifier string
+	NodeExpiry         *time.Time
+	CSRF               string
 }
 
 // AuthRequest represents a pending authentication request from a user or a
