@@ -421,7 +421,6 @@ func (s *State) settleDevice(dev device) error {
 		case login.stored(row):
 			// The row and not the candidate: a user or key that it refers to can
 			// be gone since.
-			row.KeyOrder = login.candidate.KeyOrder
 			updates[row.ID] = takeKey(row, s.registered(login.prior, row))
 		default:
 			// A decision needs the registration lock.
@@ -440,8 +439,10 @@ func (s *State) settleDevice(dev device) error {
 			continue
 		}
 
-		// Another node had its name, or a report announced other routes.
-		if n.GivenName() != row.GivenName || !sameApprovals(n, row) {
+		// Another node had its name or took its node key, or a report announced
+		// other routes.
+		if n.GivenName() != row.GivenName || n.NodeKey() != row.NodeKey ||
+			!sameApprovals(n, row) {
 			s.rowBehind(row.ID)
 		}
 	}

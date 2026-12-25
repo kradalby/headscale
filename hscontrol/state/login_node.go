@@ -38,8 +38,14 @@ const loginAttempts = 5
 // for the graph. It then takes the node out of the graph itself, which is what
 // the delete does next and does again to no effect, and chooses again: no
 // login waits for a delete, and each such turn has one node less to choose.
-func (s *State) takeOver(login func() (types.NodeID, error)) error {
+func (s *State) takeOver(
+	machine key.MachinePublic,
+	login func() (types.NodeID, error),
+) error {
 	var err error
+
+	before := s.Snapshot()
+	defer func() { s.storeTakenNodeKeys(before, machine) }()
 
 	for attempts := 0; attempts < loginAttempts; {
 		var chosen types.NodeID

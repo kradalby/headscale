@@ -790,7 +790,6 @@ func TestEveryStoredFieldIsJudged(t *testing.T) {
 			"OfflineSince",  // the same; what a reload makes of it is checked
 			"ReportGen",     // counts map requests
 			"ExpiryApplied", // follows Expiry
-			"KeyOrder",      // counts logins on a shared node key
 		},
 		reflect.TypeFor[types.PreAuthKey](): {
 			"ID",

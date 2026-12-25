@@ -2,75 +2,26 @@ package state
 
 import (
 	"cmp"
-	"maps"
+	"fmt"
 	"slices"
-	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
+	"gorm.io/gorm"
 	"tailscale.com/types/key"
 )
 
-// orderSharedNodeKeys sets [types.Node.KeyOrder] of the loaded nodes that share a
-// node key with another. The machine that had the key first, by its lowest node ID,
-// comes before one that copied it, as peers know every node key and only an older
-// version let a second machine take one. Of one machine's nodes, the one seen last
-// holds it: its user logged in last.
-func orderSharedNodeKeys(nodes map[types.NodeID]*types.Node) {
-	byKey := make(map[key.NodePublic]types.NodeID, len(nodes))
-	shared := make(map[key.NodePublic][]*types.Node)
+// No two nodes have one node key: the client with it would speak for either, and
+// one that has both as peers could use either one's addresses. A client keeps its
+// node key when another user logs in on its device, so there the key goes from the
+// device's node of one user to that of the other. The node that lost it gets a key
+// that no client has. It stays, offline, until its own next login, as the other
+// profile of a device does on Tailscale; that the node which took the key is
+// deleted gives it back to nobody.
 
-	for id, n := range nodes {
-		if n.NodeKey.IsZero() {
-			continue
-		}
-
-		if other, ok := byKey[n.NodeKey]; ok {
-			if shared[n.NodeKey] == nil {
-				shared[n.NodeKey] = []*types.Node{nodes[other]}
-			}
-
-			shared[n.NodeKey] = append(shared[n.NodeKey], n)
-		}
-
-		byKey[n.NodeKey] = id
-	}
-
-	for group := range maps.Values(shared) {
-		first := make(map[key.MachinePublic]types.NodeID)
-		for _, n := range group {
-			if id, ok := first[n.MachineKey]; !ok || n.ID < id {
-				first[n.MachineKey] = n.ID
-			}
-		}
-
-		slices.SortFunc(group, func(a, b *types.Node) int {
-			return cmp.Or(
-				cmp.Compare(first[b.MachineKey], first[a.MachineKey]),
-				lastSeen(a).Compare(lastSeen(b)),
-				cmp.Compare(a.ID, b.ID),
-			)
-		})
-
-		for i, n := range group {
-			n = n.Clone()
-			n.KeyOrder = uint64(i) + 1
-			nodes[n.ID] = n
-		}
-	}
-}
-
-func lastSeen(n *types.Node) time.Time {
-	if n.LastSeen == nil {
-		return time.Time{}
-	}
-
-	return *n.LastSeen
-}
-
-// takeNodeKey puts n, which a login gave its node key, above the other nodes on the
-// key. The caller has set when n was last seen.
+// takeNodeKey has the other nodes on the node key of n, which a login gave it, lose
+// that key.
 func (e *nodeEdit) takeNodeKey(n *types.Node) {
 	if n.NodeKey.IsZero() {
 		return
@@ -79,67 +30,99 @@ func (e *nodeEdit) takeNodeKey(n *types.Node) {
 	ids, _ := e.nodeKeys.Groups.Get(n.NodeKey)
 	for _, id := range ids {
 		if other, ok := e.Get(id); ok && id != n.ID && other.NodeKey == n.NodeKey {
-			n.KeyOrder = max(n.KeyOrder, other.KeyOrder+1)
+			loser := *other
+			loser.NodeKey = key.NewNode().Public()
+			e.Set(id, &loser)
 		}
 	}
 }
 
-// keyHolder is the node of ids, which share one node key, that the client with
-// that key speaks for.
-func (i *nodeIndex) keyHolder(ids []types.NodeID) *types.Node {
-	var holder *types.Node
+// storeTakenNodeKeys stores the nodes of machine whose node key a login has taken
+// since before. The caller holds the registration lock of machine, under which alone
+// its nodes change their keys, and no lock of a row. Until the row is stored, a start
+// decides the same again ([partSharedNodeKeys]).
+func (s *State) storeTakenNodeKeys(before *Snapshot, machine key.MachinePublic) {
+	now := s.Snapshot()
 
-	for _, id := range ids {
-		if n, ok := i.from.Get(
-			id,
-		); ok &&
-			(holder == nil || n.KeyOrder >= holder.KeyOrder) {
-			holder = n
-		}
-	}
+	for _, id := range before.profiles(machine) {
+		was, _ := before.GetNode(id)
 
-	return holder
-}
-
-// shadowed reports whether another node of n's machine holds n's node key: no
-// client speaks for n, and one given two peers with one node key may use either
-// one's addresses.
-func (i *nodeIndex) shadowed(n *types.Node) bool {
-	ids := i.onNodeKey(n.NodeKey)
-	if len(ids) < 2 {
-		return false
-	}
-
-	holder := i.keyHolder(ids)
-
-	return holder.ID != n.ID && holder.MachineKey == n.MachineKey
-}
-
-// onNodeKey is the nodes on nodeKey, by ID. Nodes without a node key are on
-// none, so they do not hide each other.
-func (i *nodeIndex) onNodeKey(nodeKey key.NodePublic) []types.NodeID {
-	if nodeKey.IsZero() {
-		return nil
-	}
-
-	ids, _ := i.byNodeKey.Groups.Get(nodeKey)
-
-	return ids
-}
-
-// warnShadowed logs the nodes that no client can use.
-func (s *Snapshot) warnShadowed() {
-	idx := s.index()
-
-	for _, n := range idx.from.All() {
-		if n.KeyOrder == 0 || !idx.shadowed(n) {
+		holder, taken := now.GetNodeByNodeKey(was.NodeKey())
+		if !taken || holder.ID() == id {
 			continue
 		}
 
-		log.Warn().
-			Uint64(zf.NodeID, n.ID.Uint64()).
-			Uint64(zf.ExistingNodeID, idx.keyHolder(idx.onNodeKey(n.NodeKey)).ID.Uint64()).
-			Str(zf.NodeKey, n.NodeKey.ShortString()).
-			Msg("node shares its node key with another node, which is in use; delete this one")
+		node, ok := now.GetNode(id)
+		if !ok {
+			continue
+		}
+
+		err := s.persistNode(node)
+		if err != nil {
+			log.Warn().Err(err).EmbedObject(node).
+				Msg("storing a node whose key a login has taken; it is tried again")
+		}
 	}
+}
+
+// partSharedNodeKeys gives each of nodes, as a start read them, a node key of its
+// own and stores it: older versions let several have one. The machine that had the
+// key first, by its lowest node ID, keeps it, as peers know every node key and only
+// an older version let a second machine take one. Of that machine's nodes, the one
+// that logged in last does.
+func partSharedNodeKeys(tx *gorm.DB, nodes types.Nodes) error {
+	byKey := make(map[key.NodePublic][]*types.Node, len(nodes))
+
+	for _, n := range nodes {
+		if !n.NodeKey.IsZero() {
+			byKey[n.NodeKey] = append(byKey[n.NodeKey], n)
+		}
+	}
+
+	for nodeKey, group := range byKey {
+		if len(group) == 1 {
+			continue
+		}
+
+		first := slices.MinFunc(group, func(a, b *types.Node) int {
+			return cmp.Compare(a.ID, b.ID)
+		}).MachineKey
+
+		holder := slices.MaxFunc(group, func(a, b *types.Node) int {
+			switch {
+			case (a.MachineKey == first) != (b.MachineKey == first):
+				if a.MachineKey == first {
+					return 1
+				}
+
+				return -1
+			default:
+				return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.ID, b.ID))
+			}
+		})
+
+		for _, n := range group {
+			if n == holder {
+				continue
+			}
+
+			log.Warn().
+				Uint64(zf.NodeID, n.ID.Uint64()).
+				Str(zf.NodeName, n.GivenName).
+				Uint64(zf.ExistingNodeID, holder.ID.Uint64()).
+				Str("existing.node.name", holder.GivenName).
+				Str(zf.NodeKey, nodeKey.ShortString()).
+				Bool("same.machine", n.MachineKey == holder.MachineKey).
+				Msg("node had the node key of another node; it has to log in again, or can be deleted")
+
+			n.NodeKey = key.NewNode().Public()
+
+			err := tx.Model(n).Select("NodeKey").Updates(n).Error
+			if err != nil {
+				return fmt.Errorf("storing node %d: %w", n.ID, err)
+			}
+		}
+	}
+
+	return nil
 }

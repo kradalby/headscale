@@ -557,8 +557,6 @@ func nodesDiffer(
 
 		// When a node went offline is history a scratch world never saw.
 		got.OfflineSince, want.OfflineSince = nil, nil
-		// Which login took a shared node key last is history too.
-		got.KeyOrder, want.KeyOrder = 0, 0
 
 		return nodeDiffers(id, got, want)
 	})

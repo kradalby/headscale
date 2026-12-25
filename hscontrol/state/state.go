@@ -694,13 +694,17 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		}
 	}
 
+	err = partSharedNodeKeys(db.DB, nodes)
+	if err != nil {
+		return nil, fmt.Errorf("giving each node its own node key: %w", err)
+	}
+
 	w, err := newWorldMode(nodes, users, pol, cfg.DNSView(), optionsOf(cfg.Policy))
 	if err != nil {
 		return nil, fmt.Errorf("initializing policy manager: %w", err)
 	}
 
 	censusWorld.Store(w)
-	w.snapshot().warnShadowed()
 
 	w.batchSize, w.batchTimeout = cfg.Tuning.NodeStoreBatchSize, cfg.Tuning.NodeStoreBatchTimeout
 	w.servesRoute = cfg.ServesRoute
@@ -1759,12 +1763,6 @@ func (s *State) connect(
 func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 	var wentOffline bool
 
-	// The client of a shadowed node is its device's other node by now. Its end is no
-	// sighting of this one, which would hold the node key after a restart.
-	snap := s.Snapshot()
-	was, _ := snap.nodes().Get(id)
-	shadowed := was != nil && snap.index().shadowed(was)
-
 	node, ok := s.world.UpdateNode(id, func(n *types.Node) {
 		if n.ActiveSessions > 0 {
 			n.ActiveSessions--
@@ -1775,10 +1773,8 @@ func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 			return
 		}
 
-		if !shadowed {
-			n.LastSeen = new(time.Now())
-		}
-
+		now := time.Now()
+		n.LastSeen = &now
 		n.IsOnline = new(n.ShouldBeOnline())
 		// Offline nodes are not HA candidates; drop any stale
 		// Unhealthy bit so it does not surface in DebugRoutes.
@@ -3461,7 +3457,6 @@ func (s *State) applyAuthNodeUpdate(
 		}
 
 		s.judgeRoutes(prior.View(), node)
-		nodes.takeNodeKey(node)
 
 		candidate = node
 	})
@@ -3588,7 +3583,7 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 			NodeKey: n.NodeKey, Hostinfo: n.Hostinfo, Tags: n.Tags, UserID: n.UserID,
 		}
 
-		n.NodeKey, n.KeyOrder = candidate.NodeKey, max(n.KeyOrder, candidate.KeyOrder)
+		n.NodeKey = candidate.NodeKey
 		n.RegisterMethod = candidate.RegisterMethod
 		n.Tags, n.UserID = candidate.Tags, candidate.UserID
 		mergeRegistrationKey(n, prior, candidate)
@@ -4196,7 +4191,7 @@ func (s *State) registerAuthRequest(
 
 	var finalNode types.NodeView
 
-	err = s.takeOver(func() (types.NodeID, error) {
+	err = s.takeOver(machineKey, func() (types.NodeID, error) {
 		var exists bool
 
 		updateParams.ExistingNode, exists = s.LoginNode(machineKey, user.View())
@@ -4304,15 +4299,9 @@ func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) 
 	// PostgreSQL keeps no more of it.
 	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
 
-	row := nodeRow(candidate, prior)
-	if candidate.KeyOrder != prior.KeyOrder {
-		// The login took the node key, which a start gives to the node seen last.
-		row = candidate
-	}
-
 	result := tx.
 		Select(append(slices.Clip(columns), "UpdatedAt")).
-		Updates(row)
+		Updates(nodeRow(candidate, prior))
 	if result.Error != nil {
 		return fmt.Errorf("saving node: %w", result.Error)
 	}
@@ -4451,7 +4440,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// the others that it is used ([hsdb.ClaimPreAuthKey]).
 	var finalNode types.NodeView
 
-	err = s.takeOver(func() (types.NodeID, error) {
+	err = s.takeOver(machineKey, func() (types.NodeID, error) {
 		existing, exists := s.nodeForKey(machineKey, pak, regReq.NodeKey)
 
 		finalNode, err = s.registerNodeWithPAK(

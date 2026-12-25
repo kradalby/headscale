@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,48 +13,37 @@ import (
 	"tailscale.com/types/key"
 )
 
-// TestSharedNodeKeyHasOneHolder: two nodes that an older version let take one
-// node key. The machine that had it first keeps it from a copy; of one
-// machine's nodes the one seen last holds it and peers see it alone. A later
-// sighting moves nothing, and a holder that goes hands the key on.
-func TestSharedNodeKeyHasOneHolder(t *testing.T) {
+// openPolicy lets every node reach every other.
+const openPolicy = `{"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`
+
+// TestStartPartsSharedNodeKeys: of two nodes that an older version let have one node
+// key, one keeps it: the machine that had it first, and of its nodes the one that
+// logged in last. The other has a key of its own from then on, and does not get the
+// old one back when the holder is deleted, nor by another start.
+func TestStartPartsSharedNodeKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		sameMachine bool
-		// olderSeen: the older node is the one seen last.
-		olderSeen, olderHolds bool
-		// holderRotates: the holder takes another key instead of being deleted.
-		holderRotates bool
+		// olderLast: the older node is the one that logged in last.
+		olderLast, olderHolds bool
 	}{
-		{name: "one machine, older seen last", sameMachine: true, olderSeen: true, olderHolds: true},
-		{name: "one machine, newer seen last", sameMachine: true},
-		{name: "one machine, holder takes another key", sameMachine: true, holderRotates: true},
-		{name: "copy seen last", olderHolds: true},
-		{name: "copy seen first", olderSeen: true, olderHolds: true},
+		{name: "one machine, older last", sameMachine: true, olderLast: true, olderHolds: true},
+		{name: "one machine, newer last", sameMachine: true},
+		{name: "copy last", olderHolds: true},
+		{name: "copy first", olderLast: true, olderHolds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := persistTestConfig(t.TempDir() + "/headscale.db")
 
 			s, err := NewState(t.Context(), cfg)
 			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Close() })
 
-			users := []*types.User{
-				s.CreateUserForTest("carol"),
-				s.CreateUserForTest("alice"),
-				s.CreateUserForTest("bob"),
-			}
+			nodes := make([]types.NodeView, 0, 3)
 
-			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
-
-			_, err = s.SetPolicy(
-				[]byte(`{"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`),
-			)
-			require.NoError(t, err)
-
-			nodes := make([]types.NodeView, 0, len(users))
-
-			for _, u := range users {
-				pak, err := s.CreatePreAuthKey(u.TypedID(), true, false, nil, nil)
+			for _, name := range []string{"carol", "alice", "bob"} {
+				user := s.CreateUserForTest(name)
+				pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 				require.NoError(t, err)
 
 				nv, err := registerWithKey(s, pak.Key)
@@ -63,6 +53,7 @@ func TestSharedNodeKeyHasOneHolder(t *testing.T) {
 			}
 
 			observer, older, newer := nodes[0], nodes[1], nodes[2]
+			nodeKey := older.NodeKey()
 
 			machine := newer.MachineKey()
 			if tc.sameMachine {
@@ -70,105 +61,85 @@ func TestSharedNodeKeyHasOneHolder(t *testing.T) {
 			}
 
 			now := time.Now().UTC()
-			olderSeen, newerSeen := now.Add(-time.Hour), now
+			olderLogin, newerLogin := now.Add(-time.Hour), now
 
-			if tc.olderSeen {
-				olderSeen, newerSeen = newerSeen, olderSeen
+			if tc.olderLast {
+				olderLogin, newerLogin = newerLogin, olderLogin
 			}
 
-			require.NoError(t, s.db.DB.Exec(
-				"UPDATE nodes SET last_seen = ? WHERE id = ?",
-				olderSeen,
-				older.ID(),
-			).Error)
-			require.NoError(t, s.db.DB.Exec(
-				"UPDATE nodes SET node_key = ?, machine_key = ?, last_seen = ? WHERE id = ?",
-				older.NodeKey().String(),
-				machine.String(),
-				newerSeen,
-				newer.ID(),
-			).Error)
-			require.NoError(t, s.Close())
+			// Seen in the other order, as with an old session that ends late.
+			row := func(id types.NodeID, mk key.MachinePublic, login, seen time.Time) {
+				t.Helper()
 
-			s, err = NewState(t.Context(), cfg)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = s.Close() })
+				require.NoError(t, s.db.DB.Exec(
+					"UPDATE nodes SET node_key = ?, machine_key = ?, updated_at = ?, last_seen = ? WHERE id = ?",
+					nodeKey.String(),
+					mk.String(),
+					login,
+					seen,
+					id,
+				).Error)
+			}
+			row(older.ID(), older.MachineKey(), olderLogin, newerLogin)
+			row(newer.ID(), machine, newerLogin, olderLogin)
+
+			restart := func() {
+				t.Helper()
+				require.NoError(t, s.Close())
+
+				s, err = NewState(t.Context(), cfg)
+				require.NoError(t, err)
+				_, err = s.SetPolicy([]byte(openPolicy))
+				require.NoError(t, err)
+			}
+			restart()
 
 			holder, other := newer.ID(), older.ID()
 			if tc.olderHolds {
 				holder, other = other, holder
 			}
 
-			peers := []types.NodeID{older.ID(), newer.ID()}
-			if tc.sameMachine {
-				peers = []types.NodeID{holder}
+			got, ok := s.GetNodeByNodeKey(nodeKey)
+			require.True(t, ok)
+			assert.Equal(t, holder, got.ID())
+			assert.ElementsMatch(
+				t,
+				[]types.NodeID{older.ID(), newer.ID()},
+				s.Snapshot().ListPeerIDs(observer.ID()),
+			)
+
+			loser, ok := s.GetNodeByID(other)
+			require.True(t, ok)
+			assert.NotEqual(t, nodeKey, loser.NodeKey())
+
+			stored, err := s.db.GetNodeByID(other)
+			require.NoError(t, err)
+			assert.Equal(t, loser.NodeKey(), stored.NodeKey)
+
+			require.NoError(t, s.DeleteNode(got))
+
+			for range 2 {
+				_, ok = s.GetNodeByNodeKey(nodeKey)
+				assert.False(t, ok, "nobody has the key of the deleted node")
+				restart()
 			}
-
-			check := func(when string) {
-				t.Helper()
-
-				got, ok := s.GetNodeByNodeKey(older.NodeKey())
-				require.True(t, ok, when)
-				assert.Equal(t, holder, got.ID(), when)
-
-				assert.Equal(t, peers, s.Snapshot().ListPeerIDs(observer.ID()), when)
-			}
-
-			check("at start")
-
-			s.world.UpdateNode(other, func(n *types.Node) {
-				n.LastSeen = new(now.Add(time.Hour))
-			})
-			check("after a sighting of the other")
-
-			member := func(id types.NodeID) bool {
-				snap := s.Snapshot()
-				_, ok := snap.s.Get(s.world.members).m.Get(id)
-
-				return ok
-			}
-
-			assert.True(t, member(holder))
-			assert.Equal(t, !tc.sameMachine, member(other))
-
-			if tc.holderRotates {
-				s.world.UpdateNode(holder, func(n *types.Node) {
-					n.NodeKey = key.NewNode().Public()
-				})
-
-				peers = []types.NodeID{older.ID(), newer.ID()}
-			} else {
-				gone, _ := s.GetNodeByID(holder)
-				require.NoError(t, s.DeleteNode(gone))
-
-				peers = []types.NodeID{other}
-			}
-
-			holder = other
-
-			check("after the holder let go")
-			assert.True(t, member(other))
 		})
 	}
 }
 
-// TestNodesWithoutANodeKeyShareNone: they do not hide each other.
+// TestNodesWithoutANodeKeyShareNone: they are not given one.
 func TestNodesWithoutANodeKeyShareNone(t *testing.T) {
-	machine := key.NewMachine().Public()
-	nodes := map[types.NodeID]*types.Node{
-		1: {ID: 1, MachineKey: machine},
-		2: {ID: 2, MachineKey: machine},
-	}
-
-	orderSharedNodeKeys(nodes)
-	assert.Zero(t, nodes[1].KeyOrder)
-	assert.Empty(t, (&nodeIndex{}).onNodeKey(key.NodePublic{}))
+	nodes := types.Nodes{{ID: 1}, {ID: 2}}
+	require.NoError(t, partSharedNodeKeys(nil, nodes))
+	assert.True(t, nodes[0].NodeKey.IsZero())
+	assert.True(t, nodes[1].NodeKey.IsZero())
 }
 
 // TestLoginTakesTheNodeKey: alice and bob log in on one device, through the browser,
-// and its client keeps its node key. Whoever logged in last holds the key, also when
-// the node had it before, and also after a restart: the others are hidden. An auth key
-// under a live node key is a restart of the holder and takes nothing.
+// and its client keeps its node key. Whoever logged in last has the key, also when the
+// node had it before, and also after a restart. The other node has a key that no client
+// has, and stays a peer. An auth key under a live node key is a restart of its node and
+// takes nothing. The key of a deleted node goes to nobody.
 func TestLoginTakesTheNodeKey(t *testing.T) {
 	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
 
@@ -179,7 +150,7 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
 
 	_, err = s.SetPolicy(
-		[]byte(`{"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]}`),
+		[]byte(openPolicy),
 	)
 	require.NoError(t, err)
 
@@ -229,12 +200,14 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 			holder.ID(),
 			when,
 		)
-		assert.Equal(
-			t,
-			[]types.NodeID{id},
-			s.Snapshot().ListPeerIDs(observer.ID()),
-			when,
-		)
+
+		for _, node := range s.GetNodesByMachineKey(machine) {
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.Equal(t, node.NodeKey(), row.NodeKey, when)
+			assert.Equal(t, node.ID() == id, node.NodeKey() == nodeKey, when)
+			assert.Contains(t, s.Snapshot().ListPeerIDs(observer.ID()), node.ID(), when)
+		}
 	}
 
 	restart := func() {
@@ -251,7 +224,6 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	require.NotEqual(t, alices, bobs)
 	holds(bobs, "bob logged in")
 
-	// Offline, as one whose session ended, a node keeps the time peers see.
 	epochs := map[types.NodeID]uint64{}
 	for _, id := range []types.NodeID{alices, bobs} {
 		epochs[id] = s.Connect(id)
@@ -268,9 +240,8 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	restart()
 	holds(alices, "after a restart")
 
-	// The double is of the database now.
 	assert.Equal(t, bobs, login(bob))
-	holds(bobs, "the hidden node logged in")
+	holds(bobs, "the other node logged in")
 
 	restart()
 	holds(bobs, "after a second restart")
@@ -286,4 +257,79 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, bobs, node.ID())
 	holds(bobs, "alice's auth key")
+
+	require.NoError(t, s.DeleteNode(node))
+
+	for range 2 {
+		_, ok := s.GetNodeByNodeKey(nodeKey)
+		assert.False(t, ok, "alice's node does not speak for bob's client")
+		restart()
+	}
+}
+
+// TestLostLoginTakesTheNodeKeyIfStored: nobody answered whether bob's login on alice's
+// device was stored. Her node keeps its node key until that is known, and loses it only
+// if it was.
+func TestLostLoginTakesTheNodeKeyIfStored(t *testing.T) {
+	t.Parallel()
+
+	for _, stored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stored=%t", stored), func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, bob := doubtfulState(t)
+			machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+			login := func(user *types.User) (types.NodeView, error) {
+				id := types.MustAuthID()
+				require.NoError(t, s.SetAuthCacheEntry(
+					id,
+					types.NewRegisterAuthRequest(&types.RegistrationData{
+						MachineKey: machine,
+						NodeKey:    nodeKey,
+						Hostname:   "laptop",
+						Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
+					}),
+				))
+
+				return s.HandleNodeFromAuthPath(id, types.UserID(user.ID), nil, "oidc")
+			}
+
+			alices, err := login(alice.user)
+			require.NoError(t, err)
+
+			holds := func() types.NodeID {
+				holder, ok := s.GetNodeByNodeKey(nodeKey)
+				require.True(t, ok)
+
+				return holder.ID()
+			}
+
+			p.fault(commitFault{drop: !stored})
+
+			_, err = login(bob.user)
+			require.True(t, errorIsUnknown(err), "%v", err)
+			assert.Equal(t, alices.ID(), holds(), "not known yet")
+
+			require.NoError(t, s.tryLearn(device{machine: machine}))
+			assert.Equal(t, stored, alices.ID() != holds())
+
+			node, ok := s.GetNodeByID(alices.ID())
+			require.True(t, ok)
+
+			assert.EventuallyWithT(t, func(c *assert.CollectT) {
+				row, err := s.db.GetNodeByID(alices.ID())
+				if assert.NoError(c, err) {
+					assert.Equal(c, node.NodeKey(), row.NodeKey)
+					assert.WithinDuration(
+						c,
+						alices.AsStruct().UpdatedAt,
+						row.UpdatedAt,
+						time.Millisecond,
+						"only its own login sets when a node logged in last",
+					)
+				}
+			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
 }

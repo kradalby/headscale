@@ -5377,24 +5377,6 @@ func TestWorldSetUsersStoresProfileChanges(t *testing.T) {
 	)
 }
 
-// TestWorldNodeKeySharedByReregistrationResolvesToNewest registers a
-// machine under a second user without rotating its node key: the key must
-// resolve to the newer node, which the client now speaks for.
-func TestWorldNodeKeySharedByReregistrationResolvesToNewest(t *testing.T) {
-	alice, bob := &types.User{Name: "alice"}, &types.User{Name: "bob"}
-	alice.ID, bob.ID = 1, 2
-
-	old := worldNode(1, alice, "100.64.0.1")
-	newer := worldNode(2, bob, "100.64.0.2")
-	newer.NodeKey, newer.MachineKey = old.NodeKey, old.MachineKey
-
-	w, _ := testWorld(t, old, newer)
-
-	got, ok := w.snapshot().GetNodeByNodeKey(old.NodeKey)
-	require.True(t, ok)
-	assert.Equal(t, types.NodeID(2), got.ID())
-}
-
 // TestWorldOutageBatchesWritesQueuedDuringACommit holds a commit open
 // during an outage, queues one router's recovery behind it, and sends the
 // other's just after it ends: the commit that picks up the queued write
@@ -6224,7 +6206,6 @@ var nodeFieldImpact = map[string]string{
 	"SessionStart":       "election",
 	"OfflineSince":       "payload",
 	"ExpiryApplied":      "payload",
-	"KeyOrder":           "payload",
 }
 
 func TestUpdateChangesCoversEveryNodeField(t *testing.T) {

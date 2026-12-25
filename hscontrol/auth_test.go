@@ -2565,11 +2565,11 @@ func TestAuthenticationFlows(t *testing.T) {
 					node1.UserID().Get(),
 					"user1's node should still belong to user1",
 				)
-				assert.Equal(
+				assert.NotEqual(
 					t,
 					nodeKey1.Public(),
 					node1.NodeKey(),
-					"user1's node should have original node key",
+					"user2's login should have taken the node key",
 				)
 
 				// User2 should have a NEW node created

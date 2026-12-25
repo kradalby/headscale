@@ -546,7 +546,15 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 			want = nil
 		}
 
-		require.Equal(rt, want, of(), "the login")
+		// The login can have made a node of its own, which took the node key.
+		got := of()
+
+		holder, ok := s.Snapshot().GetNodeByNodeKey(node.NodeKey())
+		if want != nil && got != nil && ok && holder.ID() != id {
+			want["NodeKey"] = got["NodeKey"]
+		}
+
+		require.Equal(rt, want, got, "the login")
 	})
 }
 

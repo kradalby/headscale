@@ -127,7 +127,6 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	SessionStart       time.Time
 	OfflineSince       *time.Time
 	ExpiryApplied      bool
-	KeyOrder           uint64
 	CapVer             tailcfg.CapabilityVersion
 	ReportGen          uint64
 }{})

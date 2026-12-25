@@ -304,12 +304,13 @@ func (m *mapSession) serveLongPoll() {
 		// handler ran late is exactly such a session: if it kept its session
 		// acquired on this path, the surviving session's release could never
 		// take the node offline (the relogin flake).
-		// A deleted or expired node cannot return online through a map
-		// reconnect, so release its session without the reconnect grace.
+		// A deleted or expired node, or one whose node key a login gave to another
+		// node, cannot return online through a map reconnect, so release its
+		// session without the reconnect grace.
 		// See: https://github.com/juanfont/headscale/issues/3410
 		node, nodeExists := m.h.state.GetNodeByID(m.node.ID())
 
-		if !stillConnected && nodeExists && !node.IsExpired() {
+		if !stillConnected && nodeExists && !node.IsExpired() && !m.nodeKeyTaken() {
 			// Wait up to 15 seconds for the node to reconnect. SaaS tells peers
 			// a node left after about that long, so an outage this short moves
 			// no HA primary there either.
@@ -385,6 +386,13 @@ func (m *mapSession) serveLongPoll() {
 		return
 	}
 
+	// A login since Connect woke nothing.
+	if m.nodeKeyTaken() {
+		httpError(m.w, state.ErrNodeNotFound)
+
+		return
+	}
+
 	// Cancel ephemeral GC only after Connect succeeds, or a departed node
 	// whose reconnect failed would have no deletion timer (issue #3382).
 	// Cancelling a node without a timer does nothing.
@@ -451,6 +459,13 @@ func (m *mapSession) serveLongPoll() {
 				}
 			}
 
+			if m.nodeKeyTaken() {
+				m.log.Info().Caller().
+					Msg("a login gave the node key to another node, ending map session")
+
+				return
+			}
+
 			lastUpdate = time.Now()
 
 			resps, err := stream.Update(m.h.state.Snapshot())
@@ -508,6 +523,15 @@ func (m *mapSession) serveLongPoll() {
 			m.resetKeepAlive()
 		}
 	}
+}
+
+// nodeKeyTaken reports whether the node key of the session is another node's by now:
+// its client is that node, as which its next map request is answered. After a login of
+// the same node the client ends the session itself.
+func (m *mapSession) nodeKeyTaken() bool {
+	holder, ok := m.h.state.GetNodeByNodeKey(m.node.NodeKey())
+
+	return ok && holder.ID() != m.node.ID()
 }
 
 // writeAll writes resps in order and reports whether the stream is still
