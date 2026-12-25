@@ -1044,7 +1044,7 @@ type ImportNodeBody struct {
 	// Approved Whether the device may join the tailnet, as device approval decides.
 	Approved bool `json:"approved"`
 
-	// ApprovedRoutes IP prefixes; one exit prefix approves both.
+	// ApprovedRoutes IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0.
 	ApprovedRoutes []string  `json:"approvedRoutes"`
 	Created        time.Time `json:"created"`
 

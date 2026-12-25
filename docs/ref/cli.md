@@ -1940,9 +1940,9 @@ headscale tailscale verify --tailnet example.com -o json
 
 ### headscale tailscale import
 
-Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the ID, the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node, even one that switches without a restart.
+Read a tailnet as tailscale verify does and, when nothing blocks, create its users, its policy and its nodes in this server. Each node keeps the ID, the machine key, the addresses, the name, the owner or tags and the approved routes it has in Tailscale, so that its client, pointed at this server with an auth key of its owner, or a tagged auth key, comes back as that node, even one that switches without a restart. A device whose ID Headscale cannot keep is named in a warning; the clients then need a restart. A user this server has by the same name is reused when the email is the same too.
 
-What is not carried over, by-hand or lost, is printed as warnings on stderr; a setting is one only when this server holds another value than the tailnet. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
+What is not carried over, by-hand or lost, is printed as warnings on stderr; a setting is one only when this server holds another value than the tailnet, HTTPS certificates whenever the tailnet has them. The server checks the whole import first; a node or a user that collides with one it holds is refused, by name, and nothing is written. The command asks before it writes; `--force` answers. `--dry-run` stops after the server's check.
 
 The API key is read from `TAILSCALE_API_KEY`, as for verify. The import is one request, under cli.timeout; a large tailnet may need a longer one.
 

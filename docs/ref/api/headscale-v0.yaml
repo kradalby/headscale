@@ -792,7 +792,7 @@ components:
           description: Whether the device may join the tailnet, as device approval decides.
           type: boolean
         approvedRoutes:
-          description: IP prefixes; one exit prefix approves both.
+          description: "IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0."
           items:
             type: string
           maxItems: 4096
@@ -1593,7 +1593,7 @@ components:
       properties:
         expect:
           description: "The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write."
-          maxLength: 8192
+          maxLength: 16384
           type: string
         providerId:
           description: The issuer, a slash and the subject, as the providerId of a user that logged in shows it; "" unbinds the user.
