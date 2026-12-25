@@ -446,22 +446,22 @@ func keepRoutes(from, rs []int) []int {
 	)
 }
 
-// autoApprove is what headscale does when a node's announced routes may
-// have changed: approvals the auto-approvers gave a route no longer
-// announced go, then every announced route they approve is approved.
-func autoApprove(w *World, id types.NodeID, drop bool) {
+// autoApprove is what headscale does when a node announces other routes, gets a new
+// node key, or has another owner: an approval that only the auto-approvers gave goes
+// if the route is no longer announced or they approve it no more, and one that an
+// admin gave stays. Then every announced route they approve is approved.
+func autoApprove(w *World, id types.NodeID) {
 	n := nodeIn(w, id)
 	if n == nil {
 		return
 	}
 
-	if drop {
-		gone := dropRoutes(n.AutoApproved, n.Announced)
-		n.Approved = dropRoutes(n.Approved, gone)
-		n.AutoApproved = keepRoutes(n.AutoApproved, n.Announced)
-	}
-
 	v := NewView(*w)
+	gone := slices.DeleteFunc(slices.Clone(n.AutoApproved), func(r int) bool {
+		return slices.Contains(n.Announced, r) && v.Approvable(*n, r)
+	})
+	n.Approved = dropRoutes(n.Approved, gone)
+	n.AutoApproved = dropRoutes(n.AutoApproved, gone)
 
 	for _, r := range n.Announced {
 		if !slices.Contains(n.Approved, r) && v.Approvable(*n, r) {
@@ -489,7 +489,7 @@ func (e Join) apply(w *World) {
 	t.Nodes = slices.Insert(t.Nodes, i, e.Node.clone())
 	t.NextID = max(t.NextID, e.Node.ID+1)
 
-	autoApprove(w, e.Node.ID, true)
+	autoApprove(w, e.Node.ID)
 }
 
 func (e Join) undo(World) (Edit, bool) { return Leave{e.Node.ID}, true }
@@ -537,16 +537,8 @@ func (e Retag) apply(w *World) {
 	}
 
 	if !n.ownedAs(was) {
-		v := NewView(*w)
-		gone := slices.DeleteFunc(
-			slices.Clone(n.AutoApproved),
-			func(r int) bool { return v.Approvable(*n, r) },
-		)
-		n.Approved = dropRoutes(n.Approved, gone)
-		n.AutoApproved = dropRoutes(n.AutoApproved, gone)
+		autoApprove(w, e.ID)
 	}
-
-	autoApprove(w, e.ID, false)
 }
 
 // ownedAs reports whether n has the tags of was, in any order, or its user.
@@ -619,9 +611,18 @@ type Announce struct {
 
 func (e Announce) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
-		n.Announced = addRoutes(dropRoutes(n.Announced, e.Withdrawn), e.Routes)
-		autoApprove(w, e.ID, true)
+		announce(w, n, addRoutes(dropRoutes(n.Announced, e.Withdrawn), e.Routes))
 	}
+}
+
+// announce has n announce routes: the same ones again are no news.
+func announce(w *World, n *Node, routes []int) {
+	if len(routes) == len(n.Announced) && len(dropRoutes(routes, n.Announced)) == 0 {
+		return
+	}
+
+	n.Announced = routes
+	autoApprove(w, n.ID)
 }
 
 func (e Announce) undo(w World) (Edit, bool) {
@@ -660,8 +661,7 @@ type Withdraw struct {
 
 func (e Withdraw) apply(w *World) {
 	if n := nodeIn(w, e.ID); n != nil {
-		n.Announced = dropRoutes(n.Announced, e.Routes)
-		autoApprove(w, e.ID, true)
+		announce(w, n, dropRoutes(n.Announced, e.Routes))
 	}
 }
 
@@ -676,6 +676,16 @@ func (e Withdraw) String() string {
 		strings.Join(routeStrings(e.Routes), " "),
 	)
 }
+
+// Rekey is a login that gives a node a new key, and changes nothing else: its
+// announced routes are judged again.
+type Rekey struct{ ID types.NodeID }
+
+func (e Rekey) apply(w *World) { autoApprove(w, e.ID) }
+
+func (e Rekey) undo(World) (Edit, bool) { return nil, false }
+
+func (e Rekey) String() string { return fmt.Sprintf("n%d gets a new key", e.ID) }
 
 // Approve approves routes for a node, announced or not, as an admin
 // setting its approved routes does: what the auto-approvers approved

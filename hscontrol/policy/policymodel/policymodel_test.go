@@ -1236,6 +1236,8 @@ func nodeTouch(e Edit) []string {
 		return node(e.ID, "Announced", "Approved", "AutoApproved")
 	case Withdraw:
 		return node(e.ID, "Announced", "Approved", "AutoApproved")
+	case Rekey:
+		return node(e.ID, "Approved", "AutoApproved")
 	case Approve:
 		return node(e.ID, "Approved", "AutoApproved")
 	case Unapprove:

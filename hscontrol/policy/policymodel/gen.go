@@ -1482,6 +1482,9 @@ func drawEdits(t *rapid.T, w World) []Edit {
 	announce := chance(t, 12, "announce-approve")
 	withdraw := chance(t, 12, "withdraw-auto")
 	move := chance(t, 12, "move-auto")
+	unapproved := chance(t, 12, "announce-unapproved")
+	// These may write the policy: not while it names a user that several are.
+	writable := len(auto) > 0 && len(NewView(w).AmbiguousRefs()) == 0
 
 	switch {
 	case len(nodes) > 0 && reuse:
@@ -1492,8 +1495,10 @@ func drawEdits(t *rapid.T, w World) []Edit {
 		n := pickAny(t, auto, "withdrawer")
 
 		return []Edit{Withdraw{n.ID, drawHeld(t, n.AutoApproved)}}
-	case len(auto) > 0 && move:
+	case writable && move:
 		return drawMoveAuto(t, w, pickAny(t, auto, "moved"))
+	case writable && unapproved:
+		return drawAnnounceUnapproved(t, w, pickAny(t, auto, "announcer"))
 	}
 
 	// The gate sets only how long the list may grow: one edit or the
@@ -1512,6 +1517,32 @@ func drawEdits(t *rapid.T, w World) []Edit {
 
 		return e
 	}), 1, most).Draw(t, "edits")
+}
+
+// drawAnnounceUnapproved has the auto-approvers stop approving a route of n that they
+// approved, which alone takes no approval away, and n announce a route more or less.
+func drawAnnounceUnapproved(t *rapid.T, w World, n Node) []Edit {
+	r := pickAny(t, n.AutoApproved, "auto-route")
+	out := []Edit{SetAutoApprovers{NotApproving(w.Policy.AutoApprovers, r)}}
+
+	var more []int
+
+	for i := range Prefixes {
+		if !slices.Contains(n.Announced, i) {
+			more = append(more, i)
+		}
+	}
+
+	less := dropRoutes(n.Announced, []int{r})
+	if len(less) > 0 && (len(more) == 0 || rapid.Bool().Draw(t, "one-less")) {
+		return append(out, Withdraw{n.ID, []int{pickAny(t, less, "less")}})
+	}
+
+	if len(more) == 0 {
+		return out
+	}
+
+	return append(out, Announce{ID: n.ID, Routes: []int{pickAny(t, more, "more")}})
 }
 
 // drawMoveAuto gives n, a route of which the auto-approvers approved, another
@@ -1538,14 +1569,14 @@ func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
 	both, lost := chance(t, 2, "both-approve"), chance(t, 2, "approvers-first")
 
 	switch {
-	case chance(t, 4, "admin-too"):
+	case chance(t, 3, "admin-too"):
 		return []Edit{Approve{n.ID, []int{r}}, move}
 	case both:
 		return []Edit{SetAutoApprovers{approving(by, r, Sel{Kind: SelTag, I: move.Tags[0]})}, move}
 	case lost && chance(t, 2, "approvers-only"):
-		return []Edit{SetAutoApprovers{notApproving(by, r)}}
+		return []Edit{SetAutoApprovers{NotApproving(by, r)}}
 	case lost:
-		return []Edit{SetAutoApprovers{notApproving(by, r)}, move}
+		return []Edit{SetAutoApprovers{NotApproving(by, r)}, move}
 	}
 
 	return []Edit{move}

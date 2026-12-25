@@ -2889,9 +2889,7 @@ func (fd *frontDoor) untag(at string, e policymodel.Retag) {
 // user, a login taking a node back; for the other logins the driver
 // announces what id announces already.
 func (fd *frontDoor) autoApprove(id types.NodeID) {
-	if n, ok := fd.w.Topology.Node(id); ok && len(n.Announced) > 0 {
-		fd.apply(policymodel.Announce{ID: id, Routes: n.Announced})
-	}
+	fd.apply(policymodel.Rekey{ID: id})
 }
 
 // login logs id's client in interactively as u, with a new node key, as
@@ -4383,6 +4381,25 @@ func (fd *frontDoor) expiryOf(at string, id types.NodeID) *time.Time {
 	return v.Expiry
 }
 
+// approversLeave draws that the policy stops approving a route that it approved for
+// n: that alone takes no approval away, and the next login does.
+func (fd *frontDoor) approversLeave(at string, n policymodel.Node) {
+	if len(n.AutoApproved) == 0 || len(policymodel.NewView(fd.w).AmbiguousRefs()) > 0 ||
+		rapid.Bool().Draw(fd.t, "its approvers stay") {
+		return
+	}
+
+	r := n.AutoApproved[uniform(fd.t, len(n.AutoApproved), "no longer approved")]
+	fd.edit(
+		at,
+		policymodel.SetAutoApprovers{
+			AutoApprovers: policymodel.NotApproving(fd.w.Policy.AutoApprovers, r),
+		},
+		nil,
+	)
+	fd.made("Login", "its approvers left")
+}
+
 // relogin renews a node whose client logged out or whose key expired: it
 // logs in again with a new node key, with its reusable pre-auth key or
 // interactively as its user, and connects. One whose user's login takes
@@ -4404,6 +4421,8 @@ func (fd *frontDoor) relogin(at string) {
 	}
 
 	fd.run.tally.steps[stepNames[stepRelogin]]++
+
+	fd.approversLeave(at, n)
 
 	nd := fd.nodes[n.ID]
 
@@ -4525,9 +4544,7 @@ func (fd *frontDoor) keyLoginEdits(n policymodel.Node) []policymodel.Edit {
 		out = append(out, policymodel.SetPending{ID: n.ID, Pending: false})
 	}
 
-	if len(n.Announced) > 0 {
-		out = append(out, policymodel.Announce{ID: n.ID, Routes: n.Announced})
-	}
+	out = append(out, policymodel.Rekey{ID: n.ID})
 
 	if k.preapproved {
 		out = append(out, policymodel.SetPending{ID: n.ID, Pending: false})

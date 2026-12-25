@@ -362,8 +362,8 @@ func approving(aa AutoApprovers, route int, by Sel) AutoApprovers {
 	return aa
 }
 
-// notApproving is aa without what approves route.
-func notApproving(aa AutoApprovers, route int) AutoApprovers {
+// NotApproving is aa without what approves route.
+func NotApproving(aa AutoApprovers, route int) AutoApprovers {
 	aa = aa.clone()
 	if route == exit4 || route == exit6 {
 		aa.Exit = nil

@@ -2,6 +2,8 @@ package policymodel
 
 import (
 	"slices"
+
+	"github.com/juanfont/headscale/hscontrol/types"
 )
 
 // proneShapes are the neighbourhoods findings came from (see prone.go):
@@ -188,6 +190,31 @@ var proneShapes = []Shape{
 				return (!b.Approvable(was, r) || !a.Approvable(was, r)) &&
 					slices.Contains(was.AutoApproved, r) &&
 					!slices.Contains(is.Approved, r)
+			})
+		},
+	},
+	{
+		Name: "announce-off-lost-approver",
+		Why:  "a route more or less, after the auto-approvers stopped approving another",
+		Min:  0.002,
+		Step: func(b, a *View, st Step) bool {
+			ids := make([]types.NodeID, 0, len(st.Edits))
+			for _, e := range edits[Announce](st) {
+				ids = append(ids, e.ID)
+			}
+
+			for _, e := range edits[Withdraw](st) {
+				ids = append(ids, e.ID)
+			}
+
+			return slices.ContainsFunc(ids, func(id types.NodeID) bool {
+				return nodeMoved(b, a, id, func(was, is Node) bool {
+					return is.ownedAs(was) &&
+						slices.ContainsFunc(is.Announced, func(r int) bool {
+							return slices.Contains(was.AutoApproved, r) &&
+								!slices.Contains(is.Approved, r)
+						})
+				})
 			})
 		},
 	},
