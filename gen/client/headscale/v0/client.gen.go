@@ -1038,7 +1038,7 @@ type ImportBody struct {
 
 // ImportNodeBody defines model for ImportNodeBody.
 type ImportNodeBody struct {
-	// AnnouncedRoutes IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them, and a route serves once the node is back. An exit prefix announces its family alone. Left out: its approved routes.
+	// AnnouncedRoutes IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. Peers get a route that is announced and approved; it works once the node is back. An exit prefix announces its family alone. Left out: its approved routes.
 	AnnouncedRoutes *[]string `json:"announcedRoutes,omitempty"`
 
 	// Approved Whether the device may join the tailnet, as device approval decides.

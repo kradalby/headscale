@@ -1935,7 +1935,7 @@ headscale tailscale verify --tailnet example.com -o json
 | Flag        | Short | Value  | Default                     | Description                                                          |
 | ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
 | `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
-| `--api-url` |       | string | `https://api.tailscale.com` | The Tailscale API, without /api/v2; a Headscale serves it too        |
+| `--api-url` |       | string | `https://api.tailscale.com` | The server of the Tailscale API; a Headscale serves it too           |
 | `--output`  | `-o`  | string |                             | Output format: json                                                  |
 
 ### headscale tailscale import
@@ -1967,7 +1967,7 @@ headscale tailscale import --force -o json
 | Flag        | Short | Value  | Default                     | Description                                                          |
 | ----------- | ----- | ------ | --------------------------- | -------------------------------------------------------------------- |
 | `--tailnet` |       | string | `-`                         | The tailnet, as the Tailscale API names it; `-` is the API key's own |
-| `--api-url` |       | string | `https://api.tailscale.com` | The Tailscale API, without /api/v2; a Headscale serves it too        |
+| `--api-url` |       | string | `https://api.tailscale.com` | The server of the Tailscale API; a Headscale serves it too           |
 | `--dry-run` |       |        |                             | Run every check, this server's too, and change nothing               |
 | `--output`  | `-o`  | string |                             | Output format: json (the API object)                                 |
 | `--config`  | `-c`  | string |                             | Config file                                                          |

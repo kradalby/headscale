@@ -783,7 +783,7 @@ components:
       additionalProperties: false
       properties:
         announcedRoutes:
-          description: "IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them, and a route serves once the node is back. An exit prefix announces its family alone. Left out: its approved routes."
+          description: "IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. Peers get a route that is announced and approved; it works once the node is back. An exit prefix announces its family alone. Left out: its approved routes."
           items:
             type: string
           maxItems: 4096
