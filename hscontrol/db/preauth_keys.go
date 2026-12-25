@@ -234,6 +234,28 @@ func ListPreAuthKeys(tx *gorm.DB) ([]types.PreAuthKey, error) {
 	return keys, nil
 }
 
+// NodeAuthKeys returns the auth keys that nodes refer to, by ID.
+//
+// TODO(0.33): remove with /api/v1.
+func (hsdb *HSDatabase) NodeAuthKeys() (map[uint64]*types.PreAuthKey, error) {
+	var creds []types.Credential
+
+	err := hsdb.DB.Preload("User").
+		Where("kind = ?", types.CredentialPreAuthKey).
+		Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
+		Find(&creds).Error
+	if err != nil {
+		return nil, err
+	}
+
+	keys := make(map[uint64]*types.PreAuthKey, len(creds))
+	for i := range creds {
+		keys[creds[i].ID] = credentialToPreAuthKey(&creds[i])
+	}
+
+	return keys, nil
+}
+
 // ListPreAuthKeysByUser returns all [types.PreAuthKey] values belonging to a specific user.
 func ListPreAuthKeysByUser(tx *gorm.DB, uid types.UserID) ([]types.PreAuthKey, error) {
 	var creds []types.Credential

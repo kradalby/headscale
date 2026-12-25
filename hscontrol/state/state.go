@@ -2852,6 +2852,14 @@ func (s *State) ListPreAuthKeys() ([]types.PreAuthKey, error) {
 	return s.db.ListPreAuthKeys()
 }
 
+// NodeAuthKeys returns the auth keys that nodes joined with, by ID, as stored:
+// a node's own copy does not follow what happens to its key later.
+//
+// TODO(0.33): remove with /api/v1.
+func (s *State) NodeAuthKeys() (map[uint64]*types.PreAuthKey, error) {
+	return s.db.NodeAuthKeys()
+}
+
 // ExpirePreAuthKey marks a pre-authentication key as expired.
 func (s *State) ExpirePreAuthKey(id uint64) error {
 	return s.db.ExpirePreAuthKey(id)
