@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -487,6 +488,7 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 
 		if !p.happened() {
 			p.take([]byte("commit\x00"))
+			require.NoError(rt, err)
 		} else {
 			require.True(rt, errorIsUnknown(err), "%v", err)
 		}
@@ -510,18 +512,25 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 			return out
 		}
 		want := of()
+		require.NotNil(rt, want, "the login leaves no node")
+
+		// Only the end of its user takes the node.
+		ended := false
+		ends := func(u *types.User) {
+			_, err := s.DeleteUserIf(types.UserID(u.ID), true, false, "")
+			ended = ended || err == nil && want["Tags"] == "null" &&
+				want["UserID"] == strconv.FormatUint(uint64(u.ID), 10)
+		}
 
 		others := []func(){
 			func() { background.away.Store(false) },
 			func() { _, _ = s.BackfillNodeIPs() },
 			func() { _, _ = s.SetNodeApproval(id, "", true) },
 			func() { _, _ = s.RenameNode(id, "renamed") },
-			func() {
-				_, _ = s.DeleteUserIf(types.UserID(maker.user.ID), true, false, "")
-			},
+			func() { ends(maker.user) },
 			func() {
 				if !tagged && rapid.Bool().Draw(rt, "the owner ends") {
-					_, _ = s.DeleteUserIf(types.UserID(owner.user.ID), true, false, "")
+					ends(owner.user)
 				}
 			},
 		}
@@ -533,9 +542,11 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 
 		background.over(rt, s, before)
 
-		if got := of(); got != nil {
-			require.Equal(rt, want, got, "the login")
+		if ended {
+			want = nil
 		}
+
+		require.Equal(rt, want, of(), "the login")
 	})
 }
 
