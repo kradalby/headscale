@@ -338,6 +338,12 @@ type frontDoor struct {
 	// new are the IDs of the nodes the server made that this model has not
 	// ([frontDoor.orders]).
 	new []types.NodeID
+	// joined are those a login of an order made, on [frontDoor.explain]'s fork.
+	joined []types.NodeID
+	// goneSince has a joiner with no node of its own be gone, and unsure notes that
+	// its device has one it could have made ([loginOp.newID]).
+	goneSince bool
+	unsure    *bool
 	// raceKeys are the auth keys made for the logins of a race.
 	raceKeys []*fdNode
 	// raceUsers are the users its logins are of.

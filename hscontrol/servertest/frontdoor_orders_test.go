@@ -1090,6 +1090,9 @@ func (fd *frontDoor) explain(
 	// late has the reads miss what was stored and not shown yet.
 	late := false
 
+	// goneSince and unsure are of [loginOp.newID].
+	goneSince, unsure := false, false
+
 	// play does order to a fork, up to a read that shows something else.
 	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
 		m := fd.fork()
@@ -1099,7 +1102,7 @@ func (fd *frontDoor) explain(
 			lag    = fdLag{on: late}
 		)
 
-		m.lag = &lag
+		m.lag, m.goneSince, m.unsure = &lag, goneSince, &unsure
 
 		saw := func(o *op) {
 			for _, see := range m.watch {
@@ -1212,7 +1215,19 @@ func (fd *frontDoor) explain(
 		return nil, nil
 	}
 
-	won, order := walk(nil, ops)
+	search := func(ops []*op) (*frontDoor, []*op) {
+		goneSince, unsure = false, false
+
+		m, won := walk(nil, ops)
+		if m == nil && unsure {
+			goneSince = true
+			m, won = walk(nil, ops)
+		}
+
+		return m, won
+	}
+
+	won, order := search(ops)
 
 	// Another operation may have come between an operation's two writes, and a
 	// read between the moments of one. What fits is many more then, so it is
@@ -1221,11 +1236,11 @@ func (fd *frontDoor) explain(
 	split = len(parts) > 0
 
 	if won == nil && split {
-		won, order = walk(nil, append(slices.Clone(parts), ops...))
+		won, order = search(append(slices.Clone(parts), ops...))
 	}
 
 	if late = true; won == nil {
-		won, order = walk(nil, append(slices.Clone(parts), ops...))
+		won, order = search(append(slices.Clone(parts), ops...))
 
 		if won != nil {
 			fd.run.tally.steps["race: a read misses what is stored"]++
@@ -2695,17 +2710,6 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 
 	id := out.id
 	if id == 0 {
-		// Another operation deleted it since, or the server made none: then the
-		// model is left with one node too many.
-		if len(m.new) == 0 {
-			// No ID is given twice, also not that of a node gone since.
-			ids := slices.AppendSeq(
-				[]types.NodeID{max(m.w.Topology.NextID, 1) - 1},
-				maps.Keys(m.nodes),
-			)
-			m.new = []types.NodeID{slices.Max(ids) + 1}
-		}
-
 		id = l.join(m, near, out)
 	} else {
 		l.renew(m, out)
@@ -3113,33 +3117,70 @@ func (l *loginOp) login(m *frontDoor, wasTagged, tagged bool) statemodel.Login {
 // byToken reports whether the node's key ends with the login's ID token.
 func (l *loginOp) byToken() bool { return l.claims != nil && l.fd.tokenExpiry }
 
+// newID is the ID of the node the login makes in m: that of a node the server made
+// in the race, or one the server shows nowhere. An operation deleted that node since,
+// or the server made none, and then m is left with one node too many.
+func (l *loginOp) newID(m *frontDoor) types.NodeID {
+	st := l.fd.srv.State()
+	made := func(is func(types.NodeView) bool) types.NodeID {
+		for _, id := range m.new {
+			if nv, ok := st.GetNodeByID(id); ok && is(nv) {
+				return id
+			}
+		}
+
+		return 0
+	}
+
+	// The server numbers two new nodes in one order and may show them in the
+	// other, so which is this client's its node key says.
+	id := made(func(nv types.NodeView) bool {
+		return l.told != nil && nv.NodeKey() == l.told.PrivateNodeKey.Public()
+	})
+	if id == 0 {
+		id = made(func(nv types.NodeView) bool {
+			return m.registered(l.client, nv.NodeKey())
+		})
+	}
+
+	if id == 0 {
+		// Another login of the device took it since, or made this one once it was gone.
+		id = made(func(nv types.NodeView) bool {
+			return nv.MachineKey() == l.client.MachineKey()
+		})
+		if id != 0 && m.unsure != nil {
+			*m.unsure = true
+		}
+
+		if m.goneSince {
+			id = 0
+		}
+	}
+
+	if id == 0 {
+		// No ID is given twice, also not that of a node gone since.
+		for id = max(l.fd.w.Topology.NextID, 1); slices.Contains(m.new, id) ||
+			slices.Contains(m.joined, id) || m.nodes[id] != nil; {
+			id++
+		}
+	}
+
+	m.new = slices.DeleteFunc(
+		slices.Clone(m.new),
+		func(o types.NodeID) bool { return o == id },
+	)
+	m.joined = append(m.joined, id)
+
+	return id
+}
+
 // join adds to m the node the login makes on near's device.
 func (l *loginOp) join(
 	m *frontDoor,
 	near policymodel.Node,
 	out loginOutcome,
 ) types.NodeID {
-	// The server numbers two new nodes in one order and may show them in the
-	// other, so which is this client's its node key says.
-	i := 0
-
-	if l.told != nil {
-		nv, ok := l.fd.srv.State().
-			GetNodeByNodeKey(l.told.PrivateNodeKey.Public())
-		if ok {
-			i = max(0, slices.Index(m.new, nv.ID()))
-		} else {
-			// Gone by now, so it is none that is still there.
-			i = max(0, slices.IndexFunc(m.new, func(id types.NodeID) bool {
-				_, there := l.fd.srv.State().GetNodeByID(id)
-
-				return !there
-			}))
-		}
-	}
-
-	id := m.new[i]
-	m.new = slices.Delete(slices.Clone(m.new), i, i+1)
+	id := l.newID(m)
 
 	nd := &fdNode{tc: l.client, host: l.host}
 	n := policymodel.Node{
@@ -4895,6 +4936,75 @@ func TestLoginAvoidsNameFreeSince(t *testing.T) {
 	assert.Equal(t, "web-1", now.nameFor(&op{sent: 2}, made.ID(), "web"), "beside it")
 	assert.Equal(t, "web", now.nameFor(&op{sent: 4}, made.ID(), "web"), "after it")
 	assert.Equal(t, "db", now.nameFor(&op{sent: 2}, made.ID(), "db"), "another name")
+
+	// What its client said of its host in the browser goes with the name.
+	nd := &fdNode{host: "old", name: "given", bare: &tailcfg.Hostinfo{Hostname: "old"}}
+	now.nodes[made.ID()] = nd
+	now.rehosted(&op{sent: 4}, made.ID(), "web")
+	assert.Equal(t, "web", nd.bare.Hostname)
+	assert.Equal(t, "given", nd.name)
+}
+
+// TestJoinerGoneSince: a login whose node is gone takes the ID of no node that is
+// there, but for one of its device, which it may have made.
+func TestJoinerGoneSince(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	auth := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+	first := NewClient(t, srv, "first", WithAuthKey(auth))
+	stays := NewClient(t, srv, "stays", WithAuthKey(auth))
+
+	held := func(c *TestClient) *persist.Persist { p := c.Persist(); return &p }
+	id := func(c *TestClient) types.NodeID {
+		nv, ok := srv.State().GetNodeByNodeKey(held(c).PrivateNodeKey.Public())
+		require.True(t, ok)
+
+		return nv.ID()
+	}
+	gone, there := id(first), id(stays)
+	require.Less(t, gone, there)
+
+	fd := &frontDoor{srv: srv}
+	fd.w.Topology.NextID = gone
+
+	other := &persist.Persist{PrivateNodeKey: key.NewNode()}
+
+	for _, tt := range []struct {
+		name      string
+		client    *TestClient
+		told      *persist.Persist
+		sent      bool
+		goneSince bool
+		want      types.NodeID
+		unsure    bool
+	}{
+		{"of another device", first, other, false, false, gone, false},
+		{"of the key it was told", stays, held(stays), false, false, there, false},
+		{"of a key it sent", stays, nil, true, false, there, false},
+		{"of its device", stays, other, false, false, there, true},
+		{"of its device, gone", stays, other, false, true, gone, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := 0
+			if !tt.sent {
+				before = len(tt.client.RegisterAttempts())
+			}
+
+			unsure := false
+			m := &frontDoor{
+				new: []types.NodeID{there}, goneSince: tt.goneSince, unsure: &unsure,
+				racers: map[*TestClient]int{tt.client: before},
+			}
+			l := &loginOp{fd: fd, client: tt.client, told: tt.told}
+
+			assert.Equal(t, tt.want, l.newID(m))
+			assert.Equal(t, tt.unsure, unsure)
+			assert.Equal(t, tt.want != there, slices.Contains(m.new, there))
+			assert.NotContains(t, []types.NodeID{gone, there}, (&loginOp{
+				fd: fd, client: first, told: other,
+			}).newID(&frontDoor{new: m.new, joined: []types.NodeID{gone, there}}))
+		})
+	}
 }
 
 // TestLoginOutlivesItsTags shows the gap that [fdStored] allows: a login
