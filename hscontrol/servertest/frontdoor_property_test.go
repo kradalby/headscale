@@ -264,6 +264,14 @@ func (k *fdKey) valid() bool {
 // deleted: nothing tells whether it was used, and nothing goes by it.
 func (k *fdKey) erased() bool { return k.gone && k.revoked.From.IsZero() }
 
+// worksAt reports whether k, which an administrator had expire, let a login in that was
+// sent at at and ended with err: a key works at the instant it expires, where a bubble's
+// clock may stand, and then either answer is right.
+func (k *fdKey) worksAt(at time.Time, err error) bool {
+	return !k.over.From.IsZero() && !k.over.To.Before(at) &&
+		(err == nil || !strings.Contains(err.Error(), "authkey expired"))
+}
+
 // expired reports whether k's own time is over.
 func (k *fdKey) expired() bool {
 	return !k.over.From.IsZero() || !k.expiry.IsZero() && k.expiry.Before(time.Now())

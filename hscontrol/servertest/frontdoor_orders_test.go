@@ -3625,6 +3625,15 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 		k = m.authKeys[l.key.keyID]
 	}
 
+	if k != nil && k.worksAt(l.op.at.From, l.err) {
+		still := *k
+		still.over = statemodel.Window{}
+		k = &still
+
+		// No later login has it.
+		defer m.keyEnded(l.key.keyID)
+	}
+
 	if n, ok := m.w.Topology.Node(near.ID); ok && !l.held.IsZero() &&
 		m.holds(n.ID, l.held) && !l.rekeyed() &&
 		(!m.expired(n) || l.woke(m.nodes[n.ID].life)) {
@@ -6171,6 +6180,19 @@ func TestARefusedLoginIsAnswered(t *testing.T) {
 	require.NotNil(t, m, "%v", diffs)
 	assert.Equal(t, first.at, m.authKeys[id].firstUse)
 	assert.Empty(t, m.undecided)
+}
+
+// TestAKeyWorksAtTheInstantItExpires: a login sent at that instant may be let in or
+// refused, a later one may not be let in.
+func TestAKeyWorksAtTheInstantItExpires(t *testing.T) {
+	at := time.Unix(1, 0)
+	k := &fdKey{over: statemodel.Window{From: at, To: at}}
+	expired := vizerror.New("authkey expired")
+
+	assert.True(t, k.worksAt(at, nil))
+	assert.False(t, k.worksAt(at, expired))
+	assert.False(t, k.worksAt(at.Add(1), nil))
+	assert.False(t, (&fdKey{}).worksAt(at, nil))
 }
 
 // TestOrdersExplainReads: one order must explain every write and read. A GET
