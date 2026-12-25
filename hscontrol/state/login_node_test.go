@@ -1762,3 +1762,66 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 	require.NoError(t, s.UpdateNodeFromMapRequest(t.Context(), node.ID(), req))
 	assert.Equal(t, stored, writes.Load(), "once")
 }
+
+// TestRestartEndsWithoutAKey: a node restarts with an auth key that is not
+// there, and goes away or gets another node key meanwhile. The client is told
+// what it is told of such a key when it has no node.
+func TestRestartEndsWithoutAKey(t *testing.T) {
+	for _, deleted := range []bool{true, false} {
+		for _, mistyped := range []bool{false, true} {
+			for _, tags := range [][]string{nil, {"tag:none"}} {
+				name := fmt.Sprintf("deleted %t mistyped %t %v", deleted, mistyped, tags)
+				t.Run(name, func(t *testing.T) {
+					testRestartWithoutAKey(t, deleted, mistyped, tags)
+				})
+			}
+		}
+	}
+}
+
+func testRestartWithoutAKey(t *testing.T, deleted, mistyped bool, tags []string) {
+	t.Helper()
+
+	s, alice, _ := loginState(t)
+	pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	c := registerForPAKRereg(t, s, pak)
+	require.NoError(t, s.DeletePreAuthKey(pak.ID))
+
+	c.regReq.Hostinfo.RequestTags = tags
+	if mistyped {
+		c.regReq.Auth.AuthKey = "hskey-auth-mistyped"
+	}
+
+	node, err := s.HandleNodeFromPreAuthKey(c.regReq, c.machineKey)
+	require.NoError(t, err, "a restart needs no key")
+
+	unlock := sync.OnceFunc(s.rows.lock(node.ID()))
+	defer unlock()
+
+	restarted := make(chan error, 1)
+
+	go func() {
+		_, err := s.HandleNodeFromPreAuthKey(c.regReq, c.machineKey)
+		restarted <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		return parkedIn("(*State).reregisterNodeWithPAK", "sync.Mutex.Lock")
+	}, 5*time.Second, time.Millisecond)
+
+	if deleted {
+		s.DeleteNodeFromStoreForTest(node.ID())
+	} else {
+		next := node.AsStruct()
+		next.NodeKey = key.NewNode().Public()
+		s.PutNodeInStoreForTest(*next)
+	}
+
+	unlock()
+
+	_, want := s.HandleNodeFromPreAuthKey(c.regReq, key.NewMachine().Public())
+	require.Error(t, want)
+	assert.Equal(t, want, <-restarted)
+}

@@ -4454,19 +4454,19 @@ func (s *State) HandleNodeFromPreAuthKey(
 		return types.NodeView{}, err
 	}
 
-	pak, err := s.GetPreAuthKey(regReq.Auth.AuthKey)
+	pak, keyErr := s.GetPreAuthKey(regReq.Auth.AuthKey)
 
 	// Only of a key that is not there: another error says nothing of the key.
-	gone := errors.Is(err, hsdb.ErrPreAuthKeyFailedToParse) ||
-		errors.Is(err, gorm.ErrRecordNotFound)
-	if err != nil && !gone {
-		return types.NodeView{}, err
+	gone := errors.Is(keyErr, hsdb.ErrPreAuthKeyFailedToParse) ||
+		errors.Is(keyErr, gorm.ErrRecordNotFound)
+	if keyErr != nil && !gone {
+		return types.NodeView{}, keyErr
 	}
 
 	if gone {
 		_, restarts := restartingNode(s.Snapshot(), machineKey, regReq.NodeKey)
 		if !restarts {
-			return types.NodeView{}, err
+			return types.NodeView{}, keyErr
 		}
 
 		// A node that restarts needs no key, so one deleted since, as with
@@ -4494,6 +4494,14 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 		return existing.ID(), err
 	})
+
+	// The node went away or changed its node key meanwhile, so this was a login:
+	// what refused it is the stand-in, and the client's key is not there.
+	_, refused := errors.AsType[types.PAKError](err)
+	if gone && (refused || errors.Is(err, ErrRequestedTagsInvalidOrNotPermitted)) {
+		return types.NodeView{}, keyErr
+	}
+
 	if err != nil {
 		return finalNode, err
 	}
