@@ -32,6 +32,7 @@ func (e *nodeEdit) takeNodeKey(n *types.Node) {
 		if other, ok := e.Get(id); ok && id != n.ID && other.NodeKey == n.NodeKey {
 			loser := *other
 			loser.NodeKey = key.NewNode().Public()
+			loser.KeyLosses++
 			e.Set(id, &loser)
 		}
 	}

@@ -253,6 +253,12 @@ type Node struct {
 	// and Disconnect logs it. Runtime-only.
 	SessionEpoch uint64 `gorm:"-"`
 
+	// KeyLosses counts the logins that took the node's key for another node of
+	// its device. A session tells by it that its client is that node now, whoever
+	// has the key since; after a login of the node itself the client ends its old
+	// session. Runtime-only.
+	KeyLosses uint64 `gorm:"-"`
+
 	// SessionStart is when the node's current run of control sessions
 	// began: [State.Connect] sets it as the first of them opens, and an
 	// overlapping reconnect keeps it. Primary election prefers the
@@ -1943,6 +1949,8 @@ func (nv NodeView) SameRender(o NodeView) bool {
 		n.Expiry, n.KeyExpiryDisabled = nil, false
 		n.Hostinfo = nil
 		n.Unhealthy, n.ActiveSessions, n.SessionEpoch, n.ReportGen, n.UpdatedAt = false, 0, 0, 0, time.Time{}
+
+		n.KeyLosses = 0
 
 		n.SessionStart, n.LastControlAddress, n.Ephemeral, n.AutoApprovedRoutes = time.Time{}, nil, false, nil
 	}

@@ -525,13 +525,15 @@ func (m *mapSession) serveLongPoll() {
 	}
 }
 
-// nodeKeyTaken reports whether the node key of the session is another node's by now:
-// its client is that node, as which its next map request is answered. After a login of
-// the same node the client ends the session itself.
+// nodeKeyTaken reports whether a login gave the node key of the session to another node,
+// which may have lost it again or be gone: the client is not this node any more. After a
+// login of the same node the client ends the session itself, when it has its answer. Ended
+// before that, it would ask again under the old key and take its node for deleted.
 func (m *mapSession) nodeKeyTaken() bool {
-	holder, ok := m.h.state.GetNodeByNodeKey(m.node.NodeKey())
+	node, ok := m.h.state.GetNodeByID(m.node.ID())
 
-	return ok && holder.ID() != m.node.ID()
+	return ok && node.NodeKey() != m.node.NodeKey() &&
+		node.KeyLosses() != m.node.KeyLosses()
 }
 
 // writeAll writes resps in order and reports whether the stream is still

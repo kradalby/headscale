@@ -786,6 +786,7 @@ func TestEveryStoredFieldIsJudged(t *testing.T) {
 			"UpdatedAt",     // the database's own
 			"IsOnline",      // no session here
 			"SessionEpoch",  // the same
+			"KeyLosses",     // the same
 			"SessionStart",  // the same
 			"OfflineSince",  // the same; what a reload makes of it is checked
 			"ReportGen",     // counts map requests

@@ -124,6 +124,7 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	Unhealthy          bool
 	ActiveSessions     int
 	SessionEpoch       uint64
+	KeyLosses          uint64
 	SessionStart       time.Time
 	OfflineSince       *time.Time
 	ExpiryApplied      bool

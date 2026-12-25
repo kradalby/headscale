@@ -319,6 +319,12 @@ func (v NodeView) ActiveSessions() int { return v.ж.ActiveSessions }
 // and Disconnect logs it. Runtime-only.
 func (v NodeView) SessionEpoch() uint64 { return v.ж.SessionEpoch }
 
+// KeyLosses counts the logins that took the node's key for another node of
+// its device. A session tells by it that its client is that node now, whoever
+// has the key since; after a login of the node itself the client ends its old
+// session. Runtime-only.
+func (v NodeView) KeyLosses() uint64 { return v.ж.KeyLosses }
+
 // SessionStart is when the node's current run of control sessions
 // began: [State.Connect] sets it as the first of them opens, and an
 // overlapping reconnect keeps it. Primary election prefers the
@@ -392,6 +398,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	Unhealthy          bool
 	ActiveSessions     int
 	SessionEpoch       uint64
+	KeyLosses          uint64
 	SessionStart       time.Time
 	OfflineSince       *time.Time
 	ExpiryApplied      bool
