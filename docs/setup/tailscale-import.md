@@ -37,8 +37,9 @@ compatibility](../ref/tailscale-compat.md), a row of the tables or one of the
 checks after them, what to do about it, and every place the tailnet uses it.
 Change the tailnet and run `verify` again: an item that is fixed is gone.
 
-`verify` exits 1 when a finding blocks the import. `--tailnet` names another
-tailnet than the key's own, and `-o json` prints the report for a script.
+`verify` exits 1 when a finding blocks the import, as it does when it fails.
+`--tailnet` names another tailnet than the key's own, and `-o json` prints the
+report for a script, with `importable` for the verdict.
 
 Without a server, `verify` compares the settings of the tailnet with a
 Headscale at its defaults, which are not Tailscale's: MagicDNS and "override
@@ -52,7 +53,8 @@ too, so the item stays when they are on in Tailscale.
 
 `import` runs the same check against the running server, stops when anything
 blocks, and otherwise asks the server for a dry run, shows what it would create,
-and asks to go on. The server writes everything or nothing.
+and asks to go on. The server writes everything or nothing, and takes no import
+of more than 1 MiB.
 
 ```console
 TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import --dry-run
@@ -102,18 +104,25 @@ configuration file before clients connect; the checklist of `verify` holds
 them. `node.expiry` matters most: a device that logs in to Headscale takes its
 new key expiry from it, and the default is never.
 
-`--api-url` reads a Headscale in place of Tailscale. That API gives the key
-expiry in whole days, so one under a day reads as never: copy `node.expiry`
-from the configuration file of the old server.
+`--api-url` reads a Headscale in place of Tailscale. That API says less than
+the old server knows, so do these by hand:
+
+- **Key expiry** comes in whole days, and one under a day reads as never. Copy
+  `node.expiry` from the configuration file of the old server.
+- **Users** with an email come under it alone, without their user name or
+  provider identifier. Before the import, write the email in the policy where
+  it has the user name (`alice@`), and bind the users again after it.
+- **API keys** are not listed. Look with `headscale api keys list` on the old
+  server and make them again.
 
 ## Point clients at Headscale
 
 An imported node is waiting for its device. Log each device in to Headscale
 with a pre-auth key of its owner; it lands on its node by machine key and keeps
-its addresses:
+its addresses. This key serves all of Alice's devices for a week:
 
 ```console
-headscale auth keys create alice@example.com
+headscale auth keys create alice@example.com --reusable --expiry 7d
 tailscale up --login-server https://headscale.example.com --authkey <key> --force-reauth
 ```
 
@@ -128,7 +137,7 @@ tailscale up --login-server https://headscale.example.com --authkey <key> --forc
 A tagged device needs a tagged key, with the same tags:
 
 ```console
-headscale auth keys create tag:server
+headscale auth keys create tag:server --reusable --expiry 7d
 ```
 
 ### OpenID Connect
@@ -149,6 +158,10 @@ Bind each imported user to its identity before it logs in, in one of two ways:
   the first login with a verified email takes over the one local user that has
   that email. Read its warning first, and turn it off when the users have
   logged in.
+
+Check that your provider sends the email as verified. A login sets the user's
+email from it and clears one that is not verified, and a policy that names the
+user by email then no longer finds them.
 
 When a second user was made anyway: delete the node the login made
 (`headscale nodes delete`), then the second user (`headscale users delete`;
