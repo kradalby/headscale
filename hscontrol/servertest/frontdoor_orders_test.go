@@ -2804,9 +2804,13 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 		},
 	}
 	o.stores(fd, id)
+
+	held := false
+	o.begins = func(m *frontDoor) { held = m.holds(id, k) }
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		refused := refusesSooner(err)
-		want := false
+		// A login beside it can take the key once the server found the node by it.
+		want := refused && held && !m.holds(id, k)
 
 		if n, there := m.w.Topology.Node(id); there && m.holds(id, k) && !m.expired(n) {
 			life := &m.nodes[id].life
