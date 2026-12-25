@@ -77,16 +77,23 @@ func TestTailscaleImport(t *testing.T) {
 
 	require.NoError(t, scenario.WaitForTailscaleSync())
 
-	before := map[string]string{}
-	idsA := map[string]string{}
+	var before, idsA map[string]string
 
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		before = map[string]string{}
+
 		for _, c := range clients {
 			ips, err := addrs(c)
 			assert.NoError(ct, err)
 
 			before[c.Hostname()] = ips
 		}
+
+		assert.Len(ct, before, len(clients))
+	}, readTimeout, integrationutil.FastPoll, "addresses of the clients of A")
+
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		idsA = map[string]string{}
 
 		nodesA, err := a.ListNodes()
 		assert.NoError(ct, err)
@@ -95,9 +102,8 @@ func TestTailscaleImport(t *testing.T) {
 			idsA[n.Name] = n.Id
 		}
 
-		assert.Len(ct, before, len(clients))
 		assert.Len(ct, idsA, len(clients))
-	}, readTimeout, integrationutil.FastPoll, "reading the tailnet of A")
+	}, readTimeout, integrationutil.FastPoll, "nodes of A")
 
 	optsB := []hsic.Option{hsic.WithTestName("tsimport-b"), hsic.WithoutTLS(), database}
 	// B is built by hand, so it does not get the PostgreSQL of the scenario.
@@ -176,8 +182,6 @@ func TestTailscaleImport(t *testing.T) {
 	require.True(t, res.PolicySet)
 	require.Len(t, res.Nodes, len(clients))
 
-	ids := map[string]uint64{}
-
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		var policyB clientv0.Policy
 		assert.NoError(ct, executeAndUnmarshal(
@@ -186,6 +190,12 @@ func TestTailscaleImport(t *testing.T) {
 			&policyB,
 		))
 		assert.JSONEq(ct, importPolicy, policyB.Policy)
+	}, readTimeout, integrationutil.FastPoll, "policy of B")
+
+	var ids map[string]uint64
+
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		ids = map[string]uint64{}
 
 		users, err := b.ListUsers()
 		assert.NoError(ct, err)
@@ -200,7 +210,7 @@ func TestTailscaleImport(t *testing.T) {
 		for _, user := range spec.Users {
 			assert.Contains(ct, ids, user+"@test.no")
 		}
-	}, readTimeout, integrationutil.FastPoll, "policy and users of B")
+	}, readTimeout, integrationutil.FastPoll, "users of B")
 
 	for _, user := range spec.Users {
 		key, err := b.CreateAuthKey(ids[user+"@test.no"], false, false)
@@ -240,6 +250,8 @@ func TestTailscaleImport(t *testing.T) {
 
 		for _, n := range nodes {
 			assert.Equal(ct, idsA[n.Name], n.Id, "%s keeps its ID of A", n.Name)
+			// A still runs: a client that never left it would pass the rest.
+			assert.True(ct, n.ConnectedToControl, "%s is connected to B", n.Name)
 		}
 	}, readTimeout, integrationutil.FastPoll, "nodes of B")
 
