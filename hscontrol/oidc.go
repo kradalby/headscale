@@ -823,19 +823,19 @@ func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 	return user, c, nil
 }
 
-// createUser stores the user of a first login that found none to bind. A
-// local user that came with the email since then is for the next login to
-// bind; creating a second holder of the email would shut it out for good.
+// createUser stores the user of a first login that found none. A user an
+// admin bound to the identity since then, or a local user that came with the
+// email, is for the next login to find; creating a second holder of the email
+// would shut it out for good.
 func (a *AuthProviderOIDC) createUser(
 	user types.User,
 	claims *types.OIDCClaims,
 ) (*types.User, change.Change, error) {
-	if !a.cfg.BindLocalUsersByEmail {
-		return a.h.state.CreateUser(user)
-	}
-
 	return a.h.state.CreateUserIf(user, func(users []types.User) error {
-		if bindableByEmail(users, claims) != nil {
+		bound := slices.ContainsFunc(users, func(u types.User) bool {
+			return u.ProviderIdentifier == user.ProviderIdentifier
+		})
+		if bound || a.cfg.BindLocalUsersByEmail && bindableByEmail(users, claims) != nil {
 			return errOIDCUserChanged
 		}
 

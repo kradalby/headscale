@@ -2185,6 +2185,33 @@ func TestFirstLoginRechecksEmail(t *testing.T) {
 	require.Equal(t, alice.ID, got.ID)
 }
 
+// An admin's bind of the identity between the lookup and the insert of a
+// first login is a race the next login resolves, not a server fault.
+func TestFirstLoginRechecksIdentity(t *testing.T) {
+	app := createTestApp(t)
+	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
+	claims := &types.OIDCClaims{Iss: "https://idp.example.com", Sub: "alice"}
+
+	alice, _, err := app.state.CreateUser(types.User{Name: "alice"})
+	require.NoError(t, err)
+
+	_, _, err = app.state.SetUserProviderIdentifier(
+		types.UserID(alice.ID),
+		claims.Identifier(),
+	)
+	require.NoError(t, err)
+
+	var user types.User
+	user.FromClaim(claims, false)
+
+	_, _, err = provider.createUser(user, claims)
+	require.ErrorIs(t, err, errOIDCUserChanged)
+
+	got, _, err := provider.createOrUpdateUserFromClaim(claims)
+	require.NoError(t, err)
+	require.Equal(t, alice.ID, got.ID)
+}
+
 // A bind by email finds the email's one owner when it writes, not only when
 // the login looked: a user that came with the email meanwhile voids it.
 func TestBindUserByEmailRechecksOwner(t *testing.T) {
