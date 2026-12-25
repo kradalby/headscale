@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -179,4 +180,20 @@ func committed(db *gorm.DB, id int64) (bool, error) {
 		case <-time.After(commitAskEvery):
 		}
 	}
+}
+
+// BoundLockWait has tx wait for a lock no longer than limit. A stricter limit of the
+// administrator stays.
+func BoundLockWait(tx *gorm.DB, limit time.Duration) error {
+	if tx.Name() != "postgres" {
+		return nil
+	}
+
+	return tx.Exec(
+		"SELECT set_config('lock_timeout', ?, true) FROM pg_settings "+
+			"WHERE CASE WHEN name = 'lock_timeout' "+
+			"THEN setting::int NOT BETWEEN 1 AND ? ELSE false END",
+		strconv.FormatInt(limit.Milliseconds(), 10),
+		limit.Milliseconds(),
+	).Error
 }

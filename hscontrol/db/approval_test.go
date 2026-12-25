@@ -1,7 +1,9 @@
 package db
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -117,5 +119,134 @@ func eachApprovalDB(t *testing.T, test func(t *testing.T, db *HSDatabase)) {
 	})
 	t.Run("postgres", func(t *testing.T) {
 		test(t, newPostgresTestDB(t))
+	})
+}
+
+// TestWritesOfNodesLockInIDOrder: a write of several nodes holds none while it waits
+// for one with a lower ID, else two of them can wait for each other.
+func TestWritesOfNodesLockInIDOrder(t *testing.T) {
+	for name, write := range map[string]func(db *HSDatabase, first *types.Node) error{
+		"approval": func(db *HSDatabase, first *types.Node) error {
+			return db.Write(func(tx *gorm.DB) error {
+				_, err := SetDeviceApproved(tx, first.MachineKey, first.ID, false)
+
+				return err
+			})
+		},
+		"backfill": func(db *HSDatabase, _ *types.Node) error {
+			alloc, err := NewIPAllocator(
+				nil,
+				mpp("100.64.0.0/24"),
+				nil,
+				types.IPAllocationStrategySequential,
+			)
+			if err != nil {
+				return err
+			}
+
+			_, err = db.BackfillNodeIPs(alloc)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newPostgresTestDB(t)
+			user := db.CreateUserForTest("user")
+			first := db.CreateRegisteredNodeForTest(user, "first")
+			second := db.CreateRegisteredNodeForTest(user, "second")
+
+			// Written last, the first is found last without an order.
+			for _, n := range []*types.Node{second, first} {
+				require.NoError(t, db.DB.Exec(
+					"UPDATE nodes SET machine_key = ?, approved = true, ipv4 = NULL WHERE id = ?",
+					first.MachineKey.String(),
+					n.ID,
+				).Error)
+			}
+
+			hold := db.DB.Begin()
+			defer hold.Rollback()
+
+			require.NoError(t, hold.Exec(
+				"SELECT id FROM nodes WHERE id = ? FOR UPDATE",
+				first.ID,
+			).Error)
+
+			done := make(chan error, 1)
+
+			go func() { done <- write(db, first) }()
+
+			require.Eventually(t, func() bool {
+				var waits int
+
+				err := db.DB.Raw("SELECT count(*) FROM pg_locks WHERE NOT granted").
+					Scan(&waits).
+					Error
+
+				return err == nil && waits > 0
+			}, 10*time.Second, 10*time.Millisecond)
+
+			err := db.Write(func(tx *gorm.DB) error {
+				return tx.Exec(
+					"SELECT id FROM nodes WHERE id = ? FOR UPDATE NOWAIT",
+					second.ID,
+				).Error
+			})
+			require.NoError(t, err, "it holds the second and waits for the first")
+
+			require.NoError(t, hold.Rollback().Error)
+			require.NoError(t, <-done)
+		})
+	}
+}
+
+// TestNodesAtStart: a start sees what a write still on its way stores, and forgets a
+// maker who is gone.
+func TestNodesAtStart(t *testing.T) {
+	eachApprovalDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		user := db.CreateUserForTest("user")
+		node := db.CreateRegisteredNodeForTest(user, "node")
+		kept := db.CreateRegisteredNodeForTest(user, "kept")
+
+		require.NoError(t, db.DB.Exec(
+			"UPDATE nodes SET created_by_user_id = ? WHERE id = ?",
+			user.ID+1000,
+			node.ID,
+		).Error)
+		require.NoError(t, db.DB.Exec(
+			"UPDATE nodes SET created_by_user_id = ? WHERE id = ?",
+			user.ID,
+			kept.ID,
+		).Error)
+
+		// SQLite has one writer, and no COMMIT that outlives its server.
+		if db.DB.Name() == "postgres" {
+			late := db.DB.Begin()
+			require.NoError(t, late.Exec(
+				"UPDATE nodes SET ipv4 = '100.64.0.99' WHERE id = ?",
+				node.ID,
+			).Error)
+			time.AfterFunc(200*time.Millisecond, func() { late.Commit() })
+		}
+
+		nodes, err := db.NodesAtStart(t.Context())
+		require.NoError(t, err)
+		require.Len(t, nodes, 2)
+
+		of := func(id types.NodeID) *types.Node {
+			return nodes[slices.IndexFunc(
+				nodes,
+				func(n *types.Node) bool { return n.ID == id },
+			)]
+		}
+
+		require.Nil(t, of(node.ID).CreatedByUserID)
+		require.Equal(t, user.ID, *of(kept.ID).CreatedByUserID)
+
+		if db.DB.Name() == "postgres" {
+			require.Equal(t, "100.64.0.99", of(node.ID).IPv4.String())
+		}
 	})
 }

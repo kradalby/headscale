@@ -198,10 +198,20 @@ func TestRapidWritesNeverDeadlock(t *testing.T) {
 
 				return func() error { return s.DeleteNodeIf(id, "") }
 			},
+			func(at string) func() error {
+				id := rapid.SampledFrom(nodes).Draw(rt, at+": decided node")
+				approved := rapid.Bool().Draw(rt, at+": approved")
+
+				return func() error {
+					_, err := s.SetNodeApproval(id, "", approved)
+
+					return err
+				}
+			},
 		}
 
 		// Logins and deletions of keys and users come most.
-		which := rapid.SampledFrom([]int{0, 0, 0, 1, 1, 2, 2, 3, 4, 5})
+		which := rapid.SampledFrom([]int{0, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6})
 
 		ops := make([]func() error, rapid.IntRange(4, 16).Draw(rt, "writes"))
 		for i := range ops {

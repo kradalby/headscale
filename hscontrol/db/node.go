@@ -2,6 +2,7 @@ package db
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -101,6 +102,42 @@ func ListNodes(tx *gorm.DB, nodeIDs ...types.NodeID) (types.Nodes, error) {
 	}
 
 	return nodes, nil
+}
+
+// maxWriterWait bounds how long a start waits for writes of nodes.
+const maxWriterWait = 30 * time.Second
+
+// NodesAtStart returns the nodes that no write still on its way will change: a server
+// that stopped can leave one whose COMMIT PostgreSQL has yet to do, and an address in
+// it would be handed out again. It also forgets who made a node when that user is gone.
+func (hsdb *HSDatabase) NodesAtStart(ctx context.Context) (types.Nodes, error) {
+	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (types.Nodes, error) {
+		if tx.Name() == "postgres" {
+			err := BoundLockWait(tx, maxWriterWait)
+			if err != nil {
+				return nil, err
+			}
+
+			err = tx.Exec("LOCK TABLE nodes IN SHARE ROW EXCLUSIVE MODE").Error
+			if err != nil {
+				return nil, fmt.Errorf(
+					"waiting for the writes of nodes of another connection to end: %w",
+					err,
+				)
+			}
+		}
+
+		err := tx.Exec(
+			"UPDATE nodes SET created_by_user_id = NULL " +
+				"WHERE created_by_user_id IS NOT NULL AND NOT EXISTS " +
+				"(SELECT 1 FROM users WHERE users.id = nodes.created_by_user_id)",
+		).Error
+		if err != nil {
+			return nil, fmt.Errorf("forgetting the deleted users who made nodes: %w", err)
+		}
+
+		return ListNodes(tx)
+	})
 }
 
 func (hsdb *HSDatabase) ListEphemeralNodes() (types.Nodes, error) {

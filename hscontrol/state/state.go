@@ -561,19 +561,19 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		}
 	}()
 
+	nodes, err := db.NodesAtStart(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("loading nodes: %w", err)
+	}
+
 	ipAlloc, err := hsdb.NewIPAllocator(
-		db,
+		nodes,
 		cfg.Prefixes.V4,
 		cfg.Prefixes.V6,
 		cfg.Prefixes.Allocation,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initializing IP allocator: %w", err)
-	}
-
-	nodes, err := db.ListNodes()
-	if err != nil {
-		return nil, fmt.Errorf("loading nodes: %w", err)
 	}
 
 	// On startup, all nodes should be marked as offline until they reconnect

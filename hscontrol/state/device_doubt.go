@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -580,20 +579,7 @@ const (
 
 // boundRowWait has tx wait for a row no longer than maxRowWait.
 func boundRowWait(tx *gorm.DB) error {
-	if tx.Name() != "postgres" {
-		return nil
-	}
-
-	// A stricter limit of the administrator stays.
-	limit := maxRowWait.Milliseconds()
-
-	return tx.Exec(
-		"SELECT set_config('lock_timeout', ?, true) FROM pg_settings "+
-			"WHERE CASE WHEN name = 'lock_timeout' "+
-			"THEN setting::int NOT BETWEEN 1 AND ? ELSE false END",
-		strconv.FormatInt(limit, 10),
-		limit,
-	).Error
+	return hsdb.BoundLockWait(tx, maxRowWait)
 }
 
 // learnUserDeletion finds out whether del, a deletion whose COMMIT got no answer,

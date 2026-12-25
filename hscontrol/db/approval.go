@@ -4,6 +4,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"tailscale.com/types/key"
 )
 
@@ -66,7 +67,12 @@ func SetDeviceApproved(
 
 	var profiles []types.NodeID
 
-	err := q.Session(&gorm.Session{}).Pluck("id", &profiles).Error
+	// In ID order, as every write of several nodes: an UPDATE locks in an order of
+	// its own.
+	err := q.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		Order("id").
+		Pluck("id", &profiles).
+		Error
 	if err != nil || len(profiles) == 0 {
 		return nil, err
 	}
