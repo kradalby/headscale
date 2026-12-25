@@ -5031,7 +5031,10 @@ func (s *State) UpdateNodeFromMapRequest(
 			setHostname(currentNode, newHostinfo.Hostname)
 		}
 
-		routeChange = s.judgeRoutes(stored.View(), currentNode)
+		// Every report comes here.
+		if delta.routesChanged {
+			routeChange = s.judgeRoutes(stored.View(), currentNode)
+		}
 
 		if currentNode.GivenName != stored.GivenName {
 			currentNode.GivenName = uniqueGivenName(nodes, id, currentNode.GivenName)
