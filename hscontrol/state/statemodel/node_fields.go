@@ -462,6 +462,15 @@ func hostinfoDiff(n *types.Node, w nodeWant) string {
 	// Routes are held above, in any order.
 	have.RoutableIPs, want.RoutableIPs = nil, nil
 
+	// A race's reasons are cut short: say only what differs.
+	h, says := reflect.ValueOf(have).Elem(), reflect.ValueOf(want).Elem()
+	for i := range h.NumField() {
+		if reflect.DeepEqual(h.Field(i).Interface(), says.Field(i).Interface()) {
+			h.Field(i).SetZero()
+			says.Field(i).SetZero()
+		}
+	}
+
 	return same("hostinfo", policymodel.JSON(have), policymodel.JSON(want))
 }
 
