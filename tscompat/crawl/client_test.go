@@ -54,13 +54,28 @@ func TestNewClient(t *testing.T) {
 		},
 		{
 			name:        "defaults",
-			cfg:         Config{APIKey: testKey},
-			wantBase:    "https://api.tailscale.com",
+			cfg:         Config{APIKey: testKey, BaseURL: "https://hs.example.com"},
+			wantBase:    "https://hs.example.com",
 			wantTailnet: "-",
+		},
+		{
+			name:    "no URL",
+			cfg:     Config{APIKey: testKey},
+			wantErr: ErrBaseURL,
 		},
 		{
 			name:    "a path alone",
 			cfg:     Config{APIKey: testKey, BaseURL: "/api/v2"},
+			wantErr: ErrBaseURL,
+		},
+		{
+			name:    "a port alone",
+			cfg:     Config{APIKey: testKey, BaseURL: "https://:443"},
+			wantErr: ErrBaseURL,
+		},
+		{
+			name:    "a query",
+			cfg:     Config{APIKey: testKey, BaseURL: "https://hs.example.com/api/v2?"},
 			wantErr: ErrBaseURL,
 		},
 		{

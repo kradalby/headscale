@@ -4,7 +4,6 @@
 package crawl
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 )
 
 const (
-	defaultBaseURL = "https://api.tailscale.com"
 	defaultTailnet = "-"
 	apiPrefix      = "/api/v2"
 	defaultTimeout = 30 * time.Second
@@ -36,7 +34,9 @@ var (
 	// ErrStatus is any other refusal, see [StatusError].
 	ErrStatus = errors.New("unexpected status")
 	// ErrBaseURL is a [Config.BaseURL] that names no server.
-	ErrBaseURL = errors.New("the API URL is not http or https with a host")
+	ErrBaseURL = errors.New(
+		"the API URL is not http or https with a host, without ? and #",
+	)
 	// ErrNoList is an answer without the list the crawl cannot do without.
 	ErrNoList = errors.New("the answer holds no list")
 	// ErrNoPolicy is a policy that is blank: an import would keep the
@@ -58,7 +58,7 @@ func (e *StatusError) Unwrap() error { return ErrStatus }
 
 // Config says where and as whom to crawl.
 type Config struct {
-	// BaseURL is the server root without /api/v2; default https://api.tailscale.com.
+	// BaseURL is the server root with or without /api/v2.
 	BaseURL string
 	// Tailnet is the path segment of the tailnet; default "-", the key's own.
 	Tailnet string
@@ -80,16 +80,15 @@ func newClient(cfg Config) (*client, error) {
 		return nil, ErrNoAPIKey
 	}
 
-	base := cmp.Or(cfg.BaseURL, defaultBaseURL)
-
-	// Never the default for a broken one: the key would go to Tailscale.
-	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	// No default: the key of another server would go to Tailscale.
+	u, err := url.Parse(cfg.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		strings.ContainsAny(cfg.BaseURL, "?#") {
 		return nil, ErrBaseURL
 	}
 
 	c := &client{
-		base:    strings.TrimSuffix(strings.TrimRight(base, "/"), apiPrefix),
+		base:    strings.TrimSuffix(strings.TrimRight(cfg.BaseURL, "/"), apiPrefix),
 		tailnet: url.PathEscape(cfg.Tailnet),
 		key:     cfg.APIKey,
 		http:    cfg.Client,
