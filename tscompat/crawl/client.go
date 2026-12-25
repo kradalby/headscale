@@ -78,7 +78,10 @@ func newClient(cfg Config) (*client, error) {
 	}
 
 	c := &client{
-		base:    strings.TrimRight(cfg.BaseURL, "/"),
+		base: strings.TrimSuffix(
+			strings.TrimRight(cfg.BaseURL, "/"),
+			apiPrefix,
+		),
 		tailnet: url.PathEscape(cfg.Tailnet),
 		key:     cfg.APIKey,
 		http:    cfg.Client,

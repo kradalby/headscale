@@ -34,7 +34,7 @@ func serve(
 	)
 	t.Cleanup(srv.Close)
 
-	c, err := newClient(Config{BaseURL: srv.URL + "/", APIKey: testKey})
+	c, err := newClient(Config{BaseURL: srv.URL + "/api/v2/", APIKey: testKey})
 	require.NoError(t, err)
 
 	return c, last
