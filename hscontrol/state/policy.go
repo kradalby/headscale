@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/tailscale/hujson"
 	"gorm.io/gorm"
+	"tailscale.com/tailcfg"
 )
 
 // ErrInvalidPolicy is returned by [State.UpdatePolicy],
@@ -120,6 +121,140 @@ func loadPolicy(tx *gorm.DB, cfg *types.Config) ([]byte, time.Time, error) {
 
 	// An empty row is a policy source that is empty, as an empty file is.
 	return append([]byte{}, p.Data...), p.UpdatedAt, nil
+}
+
+// policyAtStart is what a start puts in force of kept, the policy where it is kept,
+// and why a reload refuses kept, if it does. It does what a start always did with
+// such a text: one of zero bytes, or null, is in force as no policy, and said; one
+// of only white space stops the server, which must not open the tailnet because a
+// deploy left a few newlines; one with a NUL byte is parsed as it always was, and
+// said.
+func policyAtStart(kept []byte) ([]byte, error, error) {
+	if kept == nil {
+		return nil, nil, nil
+	}
+
+	textErr := policyv2.CheckPolicyText(kept)
+	if textErr == nil {
+		return kept, nil, nil
+	}
+
+	refused := &InvalidPolicyError{Policy: kept, Err: textErr}
+
+	if errors.Is(textErr, policyv2.ErrPolicyEmpty) && len(kept) > 0 {
+		return nil, nil, textErr
+	}
+
+	if errors.Is(textErr, policyv2.ErrPolicyNUL) {
+		log.Warn().
+			Err(textErr).
+			Msg("the policy where it is kept is refused by a reload; it is in force as before")
+
+		return kept, refused, nil
+	}
+
+	// The decoder start-up always used decides which of these failed
+	// it: a list or a scalar other than null still does.
+	_, err := policyv2.ParsePolicy(kept)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parsing policy: %w", err)
+	}
+
+	log.Warn().
+		Err(textErr).
+		Msg("the policy where it is kept is refused; no policy is in force")
+
+	return nil, refused, nil
+}
+
+// warnOfStoredPolicy checks the user names and tests of the policy of snap, which was
+// stored and is in force, and returns the [ambiguityID] it warned of. [State.SetPolicy]
+// checks each changed document; a node or user change recompiles the policy without.
+// A failure here only warns: a stale stored policy (a user deleted, or a second one
+// with a listed name created since) must not stop the server.
+func warnOfStoredPolicy(snap *Snapshot) string {
+	t, ok := snap.Policy().(policyTester)
+	if !ok {
+		return ""
+	}
+
+	var warned string
+
+	tokens, refErr := t.AmbiguousUserReferences()
+	if refErr != nil {
+		// Already warned: the first user change that keeps the same
+		// names ambiguous must not repeat it.
+		warned = ambiguityID(tokens)
+
+		log.Warn().
+			Err(refErr).
+			Msg("stored policy names users ambiguously, who get nothing; it is in force anyway, fix the policy or users")
+	}
+
+	err := t.RunTestsAgainst(
+		func() ([]tailcfg.FilterRule, error) { return snap.globalFilterFor(snap.Policy()) },
+	)
+	if err != nil {
+		log.Warn().
+			Err(err).
+			Msg("tests of the stored policy failed; it is in force anyway, fix the policy and reload")
+	}
+
+	err = t.RunSSHTests()
+	if err != nil {
+		log.Warn().
+			Err(err).
+			Msg("sshTests of the stored policy failed; it is in force anyway, fix the policy and reload")
+	}
+
+	return warned
+}
+
+// adoptStoredPolicy puts the stored policy in force as a start would, also if its
+// tests fail by now. The database fails it, never the policy: a start would stop at
+// one that cannot be in force, so that one is only said.
+func (s *State) adoptStoredPolicy() error {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
+	kept, updated, err := s.loadPolicyBounded(s.closing)
+	if err != nil {
+		return fmt.Errorf("loading policy: %w", err)
+	}
+
+	pol, refused, err := policyAtStart(kept)
+
+	var changed bool
+
+	if err == nil {
+		changed, err = s.world.SetPolicy(pol, (*Snapshot).PolicyErr)
+	}
+
+	if err != nil {
+		log.Error().Err(err).Msg("the stored policy is not put in force")
+
+		_ = s.keptRead(kept, &InvalidPolicyError{Policy: kept, Err: err})
+
+		return nil
+	}
+
+	if pol == nil {
+		updated = time.Time{}
+	}
+
+	s.policyDoc.Store(s.documentOf(pol, updated))
+	_ = s.keptRead(kept, refused)
+
+	if changed {
+		s.dropStaleSSHCheckAuth()
+
+		s.usersMu.Lock()
+		defer s.usersMu.Unlock()
+
+		s.ambiguousWarned = warnOfStoredPolicy(s.Snapshot())
+	}
+
+	return nil
 }
 
 // documentOf is the document of data, read now from where the policy is kept.

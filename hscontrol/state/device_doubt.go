@@ -677,14 +677,7 @@ func (s *State) learnPolicy(id uint) {
 				return err
 			}
 
-			_, err = s.ReloadPolicy()
-			if errors.Is(err, ErrInvalidPolicy) {
-				log.Error().Err(err).Msg("the stored policy is not put in force")
-
-				return nil
-			}
-
-			return err
+			return s.adoptStoredPolicy()
 		},
 		func(e *zerolog.Event) { e.Str("reading", "policy") },
 	)

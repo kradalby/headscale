@@ -1625,3 +1625,70 @@ func TestStoredPolicyWithRefusedTestBoots(t *testing.T) {
 		})
 	}
 }
+
+// TestStoredPolicyIsAdopted: a policy that is found stored is put in force as a start
+// does, also if a reload refuses it, as its test fails by now.
+func TestStoredPolicyIsAdopted(t *testing.T) {
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+	cfg.Policy.Mode = types.PolicyModeDB
+
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	stored := `{
+		"hosts": {"a": "100.64.0.1", "b": "100.64.0.2"},
+		"acls": [],
+		"tests": [{"src": "a", "accept": ["b:22"]}]
+	}`
+	_, err = s.db.SetPolicy(stored)
+	require.NoError(t, err)
+
+	_, err = s.ReloadPolicy()
+	require.ErrorIs(t, err, ErrInvalidPolicy)
+	require.Empty(t, s.Policy().Data)
+
+	require.NoError(t, s.adoptStoredPolicy())
+	assert.Equal(t, stored, s.Policy().Data)
+	assert.False(t, s.PolicyNotStored())
+	assert.NoError(t, s.PolicySourceError())
+}
+
+// TestLearnersEndWithTheState: a read of a learner that the database does not answer
+// ends when the State closes, which waits for it.
+func TestLearnersEndWithTheState(t *testing.T) {
+	for name, read := range map[string]func(*State) error{
+		"users":  (*State).refreshUsers,
+		"policy": (*State).adoptStoredPolicy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+			cfg.Policy.Mode = types.PolicyModeDB
+
+			s, err := NewState(t.Context(), cfg)
+			require.NoError(t, err)
+
+			asked := make(chan struct{})
+
+			require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").
+				Register("silent", func(tx *gorm.DB) {
+					close(asked)
+					<-tx.Statement.Context.Done()
+				}))
+
+			s.startLearner(func() { assert.Error(t, read(s)) })
+			<-asked
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.Close() }()
+
+			select {
+			case err := <-closed:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the State does not close")
+			}
+		})
+	}
+}

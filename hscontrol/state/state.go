@@ -34,7 +34,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
-	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog"
@@ -653,45 +652,15 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		return nil, fmt.Errorf("loading policy: %w", err)
 	}
 
-	// Start-up does what it always did with a text a reload refuses: one of
-	// zero bytes, or null, is in force as no policy, now said; one
-	// of only white space stops the server, which must not open the tailnet
-	// because a deploy left a few newlines; one with a NUL byte is parsed as
-	// it always was, and said.
-	var refused error
-
 	kept := pol
 
-	if pol != nil {
-		textErr := policyv2.CheckPolicyText(pol)
-		if errors.Is(textErr, policyv2.ErrPolicyEmpty) && len(pol) > 0 {
-			return nil, fmt.Errorf("initializing policy manager: %w", textErr)
-		}
+	pol, refused, err := policyAtStart(kept)
+	if err != nil {
+		return nil, fmt.Errorf("initializing policy manager: %w", err)
+	}
 
-		if errors.Is(textErr, policyv2.ErrPolicyNUL) {
-			log.Warn().
-				Err(textErr).
-				Msg("the policy where it is kept is refused by a reload; it is in force as before")
-
-			refused = &InvalidPolicyError{Policy: pol, Err: textErr}
-		} else if textErr != nil {
-			// The decoder start-up always used decides which of these failed
-			// it: a list or a scalar other than null still does.
-			_, err := policyv2.ParsePolicy(pol)
-			if err != nil {
-				return nil, fmt.Errorf(
-					"initializing policy manager: parsing policy: %w",
-					err,
-				)
-			}
-
-			log.Warn().
-				Err(textErr).
-				Msg("the policy where it is kept is refused; no policy is in force")
-
-			refused = &InvalidPolicyError{Policy: pol, Err: textErr}
-			pol, polUpdated = nil, time.Time{}
-		}
+	if pol == nil {
+		polUpdated = time.Time{}
 	}
 
 	err = partSharedNodeKeys(db.DB, nodes)
@@ -708,42 +677,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 
 	w.batchSize, w.batchTimeout = cfg.Tuning.NodeStoreBatchSize, cfg.Tuning.NodeStoreBatchTimeout
 	w.servesRoute = cfg.ServesRoute
-	// The stored policy's user names and tests are checked once at boot,
-	// and by [State.SetPolicy] for each changed document; a node or user
-	// change recompiles the policy without them. A failure here only warns: a stale stored policy (a
-	// user deleted, or a second one with a listed name created, while the
-	// server was down) must not block boot.
-	var ambiguousWarned string
-
-	if t, ok := w.snapshot().Policy().(policyTester); ok {
-		tokens, refErr := t.AmbiguousUserReferences()
-		if refErr != nil {
-			// Already warned: the first user change that keeps the same
-			// names ambiguous must not repeat it.
-			ambiguousWarned = ambiguityID(tokens)
-
-			log.Warn().
-				Err(refErr).
-				Msg("stored policy names users ambiguously, who get nothing; server starting anyway, fix the policy or users")
-		}
-
-		snap := w.snapshot()
-
-		err := t.RunTestsAgainst(
-			func() ([]tailcfg.FilterRule, error) { return snap.globalFilterFor(snap.Policy()) },
-		)
-		if err != nil { //nolint:noinlineerr // warn and continue
-			log.Warn().
-				Err(err).
-				Msg("policy tests failed at boot; server starting anyway, fix the policy and reload")
-		}
-
-		if err := t.RunSSHTests(); err != nil { //nolint:noinlineerr // warn and continue
-			log.Warn().
-				Err(err).
-				Msg("policy sshTests failed at boot; server starting anyway, fix the policy and reload")
-		}
-	}
+	ambiguousWarned := warnOfStoredPolicy(w.snapshot())
 
 	s := &State{
 		cfg:                 cfg,
@@ -1036,7 +970,10 @@ func (s *State) refreshUsersLocked() error {
 	// have missed.
 	s.policyUsersStale.Store(false)
 
-	users, err := s.ListAllUsers()
+	db, cancel := s.answeringDB()
+	defer cancel()
+
+	users, err := hsdb.ListUsers(db, nil)
 	if err != nil {
 		s.policyUsersStale.Store(true)
 		return fmt.Errorf("listing users for policy update: %w", err)
@@ -1054,6 +991,14 @@ func (s *State) refreshUsersLocked() error {
 	}
 
 	return err
+}
+
+// answeringDB is the database for a read under a lock that logins wait for: the read
+// ends when the State closes, and does not wait for ever.
+func (s *State) answeringDB() (*gorm.DB, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+
+	return s.db.DB.WithContext(ctx), cancel
 }
 
 // ownersNotIn is each user that owns a node in memory and is not among stored. A
@@ -1120,7 +1065,10 @@ func (s *State) refreshUser(userID types.UserID) error {
 	s.usersMu.Lock()
 	defer s.usersMu.Unlock()
 
-	user, err := s.db.GetUserByID(userID)
+	db, cancel := s.answeringDB()
+	defer cancel()
+
+	user, err := hsdb.GetUserByID(db, userID)
 	if err != nil {
 		return fmt.Errorf("loading user for policy update: %w", err)
 	}
