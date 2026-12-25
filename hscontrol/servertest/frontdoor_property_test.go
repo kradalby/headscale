@@ -6709,6 +6709,12 @@ func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 
 // send makes an API request as an administrator, as it is given.
 func (fd *frontDoor) send(method, path string, body, out any) error {
+	return fd.sendIf("", method, path, body, out)
+}
+
+// sendIf is [frontDoor.send] on the condition that what it writes still has revision,
+// "" for none.
+func (fd *frontDoor) sendIf(revision, method, path string, body, out any) error {
 	var r io.Reader
 
 	if body != nil {
@@ -6730,6 +6736,10 @@ func (fd *frontDoor) send(method, path string, body, out any) error {
 
 	req.Header.Set("Authorization", "Bearer "+fd.apiKey)
 	req.Header.Set("Content-Type", "application/json")
+
+	if revision != "" {
+		req.Header.Set("If-Match", strconv.Quote(revision))
+	}
 
 	resp, err := fd.http.Do(req)
 	if err != nil {

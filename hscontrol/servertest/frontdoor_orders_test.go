@@ -2010,6 +2010,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	out = append(out,
 		func() *op { return fd.routesOp(n, path, present) },
 		func() *op { return fd.renameOp(id, fd.nodeName("raced node name")) },
+		func() *op { return fd.patchOp(id) },
 		func() *op {
 			return fd.admin("no expiry", fd.through(
 				http.MethodPost,
@@ -2142,6 +2143,140 @@ func (fd *frontDoor) renameOp(id types.NodeID, name string) *op {
 			}
 		},
 		refusal{present, http.StatusBadRequest},
+	).stores(fd, id)
+
+	return o
+}
+
+// decided is what node id's revision stands for: it "changes when the owner, the
+// tags, the enabled routes, the name, the expiry or device approval changes" (v0
+// Node.revision).
+func (fd *frontDoor) decided(id types.NodeID) string {
+	n, ok := fd.w.Topology.Node(id)
+	if !ok {
+		return ""
+	}
+
+	nd := fd.nodes[id]
+
+	return policymodel.JSON([]any{
+		n.User, n.Tags, n.Approved, nd.name, nd.life.NoExpiry, nd.life.Expiry, n.Pending,
+	})
+}
+
+// patchOp is v0's write of a node: its name, its expiry or both at once, or neither
+// where one of them is refused. It may hold for the node as it is now alone.
+func (fd *frontDoor) patchOp(id types.NodeID) *op {
+	const (
+		stays = "stays"
+		now   = "now"
+		later = "later"
+		never = "never"
+	)
+
+	var (
+		body    = map[string]any{}
+		path    = fmt.Sprintf("/api/headscale/v0/nodes/%d", id)
+		present = func(m *frontDoor) bool { return m.nodes[id] != nil }
+		expiry  = rapid.SampledFrom([]string{now, later, never, stays}).
+			Draw(fd.t, "patched expiry")
+		at       = time.Now().Add(time.Hour).Truncate(time.Microsecond)
+		renamed  = expiry == stays || rapid.Bool().Draw(fd.t, "patched name")
+		name     string
+		revision string
+		is       = fd.decided(id)
+		method   = http.MethodPatch
+	)
+
+	switch expiry {
+	case now:
+		body["expiry"] = "now"
+	case later:
+		body["expiry"] = at
+	case never:
+		body["expiry"] = nil
+	}
+
+	if renamed {
+		if uniform(fd.t, 4, "the name of its host") > 0 {
+			name = fd.nodeName("patched node name")
+		}
+
+		body["name"] = name
+	}
+
+	if expiry == now && !renamed && rapid.Bool().Draw(fd.t, "by the expire route") {
+		method, path, body = http.MethodPost, path+"/expire", nil
+	}
+
+	if nv, ok := fd.srv.State().GetNodeByID(id); ok &&
+		rapid.Bool().Draw(fd.t, "if it is unchanged") {
+		revision = nv.Revision()
+	}
+
+	fd.run.tally.step(fmt.Sprintf(
+		"a v0 write of a node: expiry %s, name %t, guarded %t",
+		expiry,
+		renamed,
+		revision != "",
+	))
+
+	var o *op
+
+	fresh := func(m *frontDoor) bool { return revision == "" || m.decided(id) == is }
+	free := func(m *frontDoor) bool {
+		holder := m.nameHolder(name)
+
+		return !renamed || holder == 0 || holder == id || m.lag.unshown(o, holder)
+	}
+
+	o = fd.admin(
+		"a v0 write of a node",
+		func() error {
+			if body == nil {
+				return fd.sendIf(revision, method, path, nil, nil)
+			}
+
+			return fd.sendIf(revision, method, path, body, nil)
+		},
+		func(m *frontDoor) bool { return present(m) && fresh(m) && free(m) },
+		func(m *frontDoor, during statemodel.Window) {
+			nd := m.nodes[id]
+
+			if renamed && name == "" {
+				nd.name = m.uniqueName(id, nd.host)
+			} else if renamed {
+				holder := m.nameHolder(name)
+				nd.name = name
+
+				// As for a rename.
+				if holder != 0 && holder != id {
+					m.nodes[holder].name = m.uniqueName(holder, m.nodes[holder].host)
+					m.lag.named = holder
+				}
+			}
+
+			switch expiry {
+			case now:
+				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
+				nd.life.Expired(during)
+				m.sshDoubt(id)
+			case later:
+				m.editModel(policymodel.SetDeadline{ID: id, At: at})
+				nd.life.Expired(statemodel.Window{From: at, To: at})
+			case never:
+				m.editModel(policymodel.SetExpired{ID: id, Expired: false})
+				nd.life.NeverExpires()
+			}
+		},
+		refusal{
+			func(m *frontDoor) bool { return present(m) && !fresh(m) },
+			http.StatusPreconditionFailed,
+		},
+		refusal{
+			func(m *frontDoor) bool { return present(m) && !free(m) },
+			http.StatusConflict,
+		},
 	).stores(fd, id)
 
 	return o
