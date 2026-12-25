@@ -151,6 +151,8 @@ func (w v1KeyWant) tags() []string {
 // expiry is how have differs from when the key was made to end, or "".
 func (w apiKey) expiry(have *time.Time) string {
 	switch {
+	case !w.k.over.From.IsZero():
+		return when("expires", have, w.k.over)
 	case w.k.anyExpiry:
 		const days = 90 * 24 * time.Hour
 

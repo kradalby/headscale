@@ -1865,6 +1865,10 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 				k.used,
 				k.revoked,
 			)
+		} else if there {
+			if d := (apiKey{k: k}).expiry(held.Expiration); d != "" {
+				return fmt.Sprintf("auth key %s: %s", id, d)
+			}
 		}
 	}
 
@@ -4429,18 +4433,49 @@ func (fd *frontDoor) backfillOp() *op {
 	return o
 }
 
-// keyOp ends auth key id.
+// keyOp ends auth key id: it is revoked, or v1 has it expire, or removes it.
 func (fd *frontDoor) keyOp(id string) *op {
-	var err error
+	how := rapid.SampledFrom([]string{"revoked", "removed"}).
+		Draw(fd.t, "how a key ends")
+	fd.run.tally.step("a key's end: " + how)
 
-	o := fd.admin("a key's end", func() error {
-		err = fd.send(http.MethodDelete, "/api/headscale/v0/auth-keys/"+id, nil, nil)
+	send := map[string]func() error{
+		"revoked": func() error {
+			return fd.send(http.MethodDelete, "/api/headscale/v0/auth-keys/"+id, nil, nil)
+		},
+		"expired": func() error {
+			return fd.send(
+				http.MethodPost,
+				"/api/v1/preauthkey/expire",
+				map[string]any{"id": id},
+				nil,
+			)
+		},
+		"removed": func() error {
+			return fd.send(http.MethodDelete, "/api/v1/preauthkey?id="+id, nil, nil)
+		},
+	}[how]
 
-		return err
-	}, func(m *frontDoor) bool {
+	o := fd.admin("a key's end", send, func(m *frontDoor) bool {
 		return !m.authKeys[id].gone || !m.authKeys[id].revoked.From.IsZero()
 	}, func(m *frontDoor, during statemodel.Window) {
-		if k := m.authKeys[id]; k.revoked.From.IsZero() {
+		k := m.authKeys[id]
+
+		// CHANGELOG: v1 revokes an ephemeral key a node refers to, and removes any
+		// other.
+		refers := false
+		for _, nd := range m.nodes {
+			refers = refers || nd.life.AuthKey == keyID(id)
+		}
+
+		switch {
+		case how == "expired":
+			k.over = during
+		case how == "removed" && (!k.ephemeral || !refers):
+			k.gone, k.revoked = true, statemodel.Window{}
+
+			m.keyRemoved(id)
+		case k.revoked.From.IsZero():
 			k.gone, k.revoked = true, during
 		}
 

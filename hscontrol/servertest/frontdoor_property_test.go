@@ -246,6 +246,8 @@ type fdKey struct {
 	about         string
 	expiry        time.Time
 	made, revoked statemodel.Window
+	// over is when an administrator had it expire, zero for never.
+	over statemodel.Window
 	// firstUse is when a race first used it; [frontDoor.firstUsed] has the rest.
 	firstUse statemodel.Window
 	// by owns the API key that made it, 0 for nobody.
@@ -260,7 +262,7 @@ func (k *fdKey) valid() bool {
 
 // expired reports whether k's own time is over.
 func (k *fdKey) expired() bool {
-	return !k.expiry.IsZero() && k.expiry.Before(time.Now())
+	return !k.over.From.IsZero() || !k.expiry.IsZero() && k.expiry.Before(time.Now())
 }
 
 // fdKeys is a node's tunnel keys as its client last registered with.

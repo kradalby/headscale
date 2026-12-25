@@ -513,7 +513,8 @@ var apiKeyFields = statemodel.Fields[*apiv0.AuthKey, apiKey]{
 					want = apiv0.AuthKeyRevoked
 				case w.k.used && !w.k.reusable:
 					want = apiv0.AuthKeyUsed
-				case !w.k.expiry.IsZero() && w.k.expiry.Before(w.asked):
+				case !w.k.over.From.IsZero(),
+					!w.k.expiry.IsZero() && w.k.expiry.Before(w.asked):
 					want = apiv0.AuthKeyExpired
 				}
 
@@ -828,6 +829,7 @@ func (fd *frontDoor) judgeAPIKeys(
 			kept:     fd.srv.cfg.Credentials.RevokedRetention,
 			about:    k.about,
 			asked:    time.Now(),
+			expired:  k.over,
 		}
 		want.own, _ = fd.w.Topology.User(k.user)
 
