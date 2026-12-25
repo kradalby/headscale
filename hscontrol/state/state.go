@@ -2505,15 +2505,10 @@ func (s *State) AutoApproveRoutesForTest(nv types.NodeView) error {
 		}
 
 		n := prior.Clone()
-		dropped := dropWithdrawnAutoApprovals(n)
 
-		changed = s.approveAnnouncedRoutes(n) || dropped
+		changed = s.judgeRoutes(types.NodeView{}, n)
 		if !changed {
 			return
-		}
-
-		if len(n.AllApprovedRoutes()) == 0 {
-			n.Unhealthy = false
 		}
 
 		nodes.Set(n.ID, n)
@@ -3465,7 +3460,7 @@ func (s *State) applyAuthNodeUpdate(
 			node.KeyExpiryDisabled = true
 		}
 
-		s.approveForLogin(prior.View(), node)
+		s.judgeRoutes(prior.View(), node)
 		nodes.takeNodeKey(node)
 
 		candidate = node
@@ -3664,7 +3659,7 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 				n.Unhealthy = false
 			}
 		} else {
-			s.approveForLogin(was.View(), n)
+			s.judgeRoutes(was.View(), n)
 		}
 	}
 }
@@ -3851,7 +3846,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	nodeToRegister.Approved = s.approvedAsNew(snap.nodes(), profiles)
 
 	// Before the node is stored, for the owner this login gives it.
-	s.approveAnnouncedRoutes(&nodeToRegister)
+	s.judgeRoutes(types.NodeView{}, &nodeToRegister)
 
 	if !s.stillTakes(params.MachineKey, params.actor(), 0) {
 		s.ipAlloc.FreeIPs(nodeToRegister.IPs())
@@ -4700,7 +4695,7 @@ func (s *State) reregisterNodeWithPAK(
 		node.LastSeen = new(now)
 
 		if !reauth {
-			s.approveForLogin(prior.View(), node)
+			s.judgeRoutes(prior.View(), node)
 
 			candidate = node
 
@@ -4752,7 +4747,7 @@ func (s *State) reregisterNodeWithPAK(
 			node.AuthKey.Used = true
 		}
 
-		s.approveForLogin(prior.View(), node)
+		s.judgeRoutes(prior.View(), node)
 
 		candidate = node
 	})
@@ -5047,18 +5042,7 @@ func (s *State) UpdateNodeFromMapRequest(
 			setHostname(currentNode, newHostinfo.Hostname)
 		}
 
-		if delta.routesChanged {
-			dropped := dropWithdrawnAutoApprovals(currentNode)
-			routeChange = s.approveAnnouncedRoutes(currentNode) || dropped
-		}
-
-		// AllApprovedRoutes is announced ∩ approved; a Hostinfo
-		// update that shrinks the announced set can drop the node
-		// out of HA candidacy without touching ApprovedRoutes.
-		// Clear any stale Unhealthy bit in that case.
-		if currentNode.Unhealthy && len(currentNode.AllApprovedRoutes()) == 0 {
-			currentNode.Unhealthy = false
-		}
+		routeChange = s.judgeRoutes(stored.View(), currentNode)
 
 		if currentNode.GivenName != stored.GivenName {
 			currentNode.GivenName = uniqueGivenName(nodes, id, currentNode.GivenName)
@@ -5234,57 +5218,6 @@ func (s *State) clearSSHCheckAuthForNode(nodeID types.NodeID) {
 	}
 }
 
-func (s *State) approveAnnouncedRoutes(n *types.Node) bool {
-	approved, changed := policy.ApproveRoutesWithPolicy(
-		s.Snapshot().Policy(),
-		n.View(),
-		n.ApprovedRoutes,
-		views.SliceOf(n.AnnouncedRoutes()),
-	)
-	if !changed {
-		return false
-	}
-
-	copiedAutoApprovals := false
-
-	for _, route := range approved {
-		if !slices.Contains(n.ApprovedRoutes, route) {
-			if !copiedAutoApprovals {
-				n.AutoApprovedRoutes = slices.Clone(n.AutoApprovedRoutes)
-				copiedAutoApprovals = true
-			}
-
-			n.AutoApprovedRoutes = append(n.AutoApprovedRoutes, route)
-		}
-	}
-
-	n.ApprovedRoutes = approved
-
-	return true
-}
-
-func dropWithdrawnAutoApprovals(n *types.Node) bool {
-	announced := n.AnnouncedRoutes()
-	withdrawn := func(route netip.Prefix) bool {
-		return slices.Contains(n.AutoApprovedRoutes, route) &&
-			!slices.Contains(announced, route)
-	}
-
-	if !slices.ContainsFunc(n.ApprovedRoutes, withdrawn) {
-		return false
-	}
-
-	n.ApprovedRoutes = slices.DeleteFunc(slices.Clone(n.ApprovedRoutes), withdrawn)
-	n.AutoApprovedRoutes = slices.DeleteFunc(
-		slices.Clone(n.AutoApprovedRoutes),
-		func(route netip.Prefix) bool {
-			return !slices.Contains(announced, route)
-		},
-	)
-
-	return true
-}
-
 func sameOwner(a, b types.NodeView) bool {
 	if !a.Valid() || !b.Valid() || a.IsTagged() != b.IsTagged() {
 		return false
@@ -5356,14 +5289,6 @@ func requestedTagsErrorTakesPrecedence(tagsErr, keyErr error, reauth bool) bool 
 		(reauth || keyErr != nil)
 }
 
-func registrationPreservesRouteInputs(before, node types.NodeView) bool {
-	return before.Valid() && before.NodeKey() == node.NodeKey() &&
-		slices.Equal(
-			sortedPrefixes(before.AnnouncedRoutes().AsSlice()),
-			sortedPrefixes(node.AnnouncedRoutes().AsSlice()),
-		)
-}
-
 func sortedPrefixes(p []netip.Prefix) []netip.Prefix {
 	return slices.SortedFunc(slices.Values(p), netip.Prefix.Compare)
 }
@@ -5377,41 +5302,46 @@ func sameApprovals(a types.NodeView, b *types.Node) bool {
 
 // samePrefixes reports whether a and b hold the same prefixes, in any order.
 func samePrefixes(a, b []netip.Prefix) bool {
-	return slices.Equal(sortedPrefixes(a), sortedPrefixes(b))
+	return slices.Equal(a, b) || slices.Equal(sortedPrefixes(a), sortedPrefixes(b))
 }
 
-// approveForLogin is [State.approveForOwner] for n, which a login makes of before.
-// As on Tailscale SaaS it approves for a new node key, a change to the announced
-// routes or another owner; a login that changes none of them approves nothing. It is
-// part of the login's own write: after it, a retag could have the routes judged for
-// another owner.
-func (s *State) approveForLogin(before types.NodeView, n *types.Node) {
-	if sameOwner(before, n.View()) && registrationPreservesRouteInputs(before, n.View()) {
-		return
+// judgeRoutes gives n, made of before, the announced routes that the policy lets it
+// approve, as part of the write that makes n. As on Tailscale SaaS a new node key,
+// another announced set and another owner have all routes judged again that only the
+// policy approved; without one of them none is, whatever the policy says since. What
+// an administrator enabled stays. It reports whether an approval changed.
+func (s *State) judgeRoutes(before types.NodeView, n *types.Node) bool {
+	if sameOwner(before, n.View()) && before.NodeKey() == n.NodeKey &&
+		samePrefixes(before.AnnouncedRoutes().AsSlice(), n.AnnouncedRoutes()) {
+		return false
 	}
 
-	s.approveForOwner(before, n)
-}
+	approved, auto := n.ApprovedRoutes, n.AutoApprovedRoutes
+	byAdmin := slices.DeleteFunc(
+		slices.Clone(approved),
+		func(r netip.Prefix) bool { return slices.Contains(auto, r) },
+	)
 
-// approveForOwner gives n, made of before, the announced routes that the policy lets
-// its owner approve. What an administrator enabled stays. What only the policy
-// approved goes with the owner it was approved for, unless the new one has it too, as
-// on Tailscale SaaS.
-func (s *State) approveForOwner(before types.NodeView, n *types.Node) {
-	if !sameOwner(before, n.View()) {
-		n.ApprovedRoutes = slices.DeleteFunc(
-			slices.Clone(n.ApprovedRoutes),
-			func(r netip.Prefix) bool { return slices.Contains(n.AutoApprovedRoutes, r) },
-		)
-		n.AutoApprovedRoutes = nil
+	n.ApprovedRoutes, _ = policy.ApproveRoutesWithPolicy(
+		s.Snapshot().Policy(),
+		n.View(),
+		byAdmin,
+		views.SliceOf(n.AnnouncedRoutes()),
+	)
+
+	n.AutoApprovedRoutes = nil
+	for _, r := range n.ApprovedRoutes {
+		if !slices.Contains(byAdmin, r) {
+			n.AutoApprovedRoutes = append(n.AutoApprovedRoutes, r)
+		}
 	}
-
-	dropWithdrawnAutoApprovals(n)
-	s.approveAnnouncedRoutes(n)
 
 	if len(n.AllApprovedRoutes()) == 0 {
 		n.Unhealthy = false
 	}
+
+	return !samePrefixes(approved, n.ApprovedRoutes) ||
+		!samePrefixes(auto, n.AutoApprovedRoutes)
 }
 
 func (s *State) SetLastControlAddress(id types.NodeID, addr netip.Addr) error {
@@ -6675,7 +6605,7 @@ func (s *State) setNodeTags(
 			node.UserID = nil
 			node.User = nil
 
-			s.approveForOwner(before.View(), node)
+			s.judgeRoutes(before.View(), node)
 
 			return nil
 		},

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -851,7 +852,16 @@ func (r ownerRoutes) route(i int) netip.Prefix {
 func (r ownerRoutes) login(browser bool, tags ...string) (types.NodeView, error) {
 	r.t.Helper()
 
-	nodeKey := key.NewNode().Public()
+	return r.loginOn(key.NewNode().Public(), browser, tags...)
+}
+
+func (r ownerRoutes) loginOn(
+	nodeKey key.NodePublic,
+	browser bool,
+	tags ...string,
+) (types.NodeView, error) {
+	r.t.Helper()
+
 	hi := &tailcfg.Hostinfo{Hostname: "router", RoutableIPs: r.announced}
 
 	if browser {
@@ -1011,6 +1021,147 @@ func TestPolicyAloneChangesNoApproval(t *testing.T) {
 	r.approved(node.ID(), "tag:client")
 }
 
+// TestWhatJudgesRoutesAgain: a new node key and a changed announced set have every
+// route judged again that only the policy approved, as recorded from Tailscale
+// (node-routes-force); a route an administrator enabled stays.
+func TestWhatJudgesRoutesAgain(t *testing.T) {
+	policy := func(routes ...string) []byte {
+		entries := make([]string, 0, len(routes))
+		for _, r := range routes {
+			entries = append(entries, fmt.Sprintf(`%q: ["alice@", "tag:client"]`, r))
+		}
+
+		return fmt.Appendf(
+			nil,
+			`{"tagOwners": {"tag:client": ["alice@"]}, "autoApprovers": {"routes": {%s}}}`,
+			strings.Join(entries, ", "),
+		)
+	}
+
+	// login is a login under a new node key.
+	login := func(browser bool) func(*testing.T, ownerRoutes, types.NodeID, []string) {
+		return func(t *testing.T, r ownerRoutes, id types.NodeID, tags []string) {
+			t.Helper()
+
+			again, err := r.login(browser, tags...)
+			require.NoError(t, err)
+			require.Equal(t, id, again.ID())
+		}
+	}
+	// report is a map request that announces routes.
+	report := func(
+		routes func(ownerRoutes) []netip.Prefix,
+	) func(*testing.T, ownerRoutes, types.NodeID, []string) {
+		return func(t *testing.T, r ownerRoutes, id types.NodeID, _ []string) {
+			t.Helper()
+			announce(t, r.State, id, routes(r)...)
+		}
+	}
+
+	for _, tt := range []struct {
+		name  string
+		do    func(*testing.T, ownerRoutes, types.NodeID, []string)
+		stays bool
+	}{
+		{
+			name:  "policy alone",
+			do:    func(*testing.T, ownerRoutes, types.NodeID, []string) {},
+			stays: true,
+		},
+		{
+			name:  "same report",
+			do:    report(func(r ownerRoutes) []netip.Prefix { return r.announced }),
+			stays: true,
+		},
+		{
+			name: "same node key",
+			do: func(t *testing.T, r ownerRoutes, id types.NodeID, tags []string) {
+				t.Helper()
+
+				node, ok := r.GetNodeByID(id)
+				require.True(t, ok)
+
+				_, err := r.loginOn(node.NodeKey(), false, tags...)
+				require.NoError(t, err)
+			},
+			stays: true,
+		},
+		{
+			name: "new node key",
+			do:   login(false),
+		},
+		{
+			name: "new node key in a browser",
+			do:   login(true),
+		},
+		{
+			name: "login after an expiry",
+			do: func(t *testing.T, r ownerRoutes, id types.NodeID, tags []string) {
+				t.Helper()
+
+				_, err := r.ExpireNodeAt(id, time.Now())
+				require.NoError(t, err)
+				login(false)(t, r, id, tags)
+			},
+		},
+		{
+			name: "one route more",
+			do: report(func(r ownerRoutes) []netip.Prefix {
+				return append(slices.Clone(r.announced), r.route(30))
+			}),
+		},
+		{
+			name: "one route less",
+			do:   report(func(r ownerRoutes) []netip.Prefix { return r.announced[1:] }),
+		},
+	} {
+		for _, tags := range [][]string{nil, {"tag:client"}} {
+			t.Run(fmt.Sprintf("%s %q", tt.name, tags), func(t *testing.T) {
+				s, alice, _ := loginState(t)
+				r := newOwnerRoutes(t, s, alice)
+
+				set := func(policy []byte) {
+					t.Helper()
+
+					_, err := s.SetPolicy(policy)
+					require.NoError(t, err)
+				}
+
+				set(policy("10.20.0.0/16", "10.21.0.0/16"))
+
+				node, err := r.login(false, tags...)
+				require.NoError(t, err)
+
+				// The administrator leaves one route, and the policy approves
+				// its own again at the next login.
+				byAdmin := r.route(24)
+				_, err = s.SetApprovedRoutes(node.ID(), []netip.Prefix{byAdmin})
+				require.NoError(t, err)
+				_, err = r.login(false, tags...)
+				require.NoError(t, err)
+
+				before := []netip.Prefix{r.route(20), r.route(21), byAdmin}
+				require.ElementsMatch(t, before, approvedRoutes(t, s, node.ID()))
+
+				// One goes, one stays, one comes.
+				set(policy("10.21.0.0/16", "10.22.0.0/16"))
+				tt.do(t, r, node.ID(), tags)
+
+				want := []netip.Prefix{r.route(21), r.route(22), byAdmin}
+				if tt.stays {
+					want = before
+				}
+
+				assert.ElementsMatch(t, want, approvedRoutes(t, s, node.ID()))
+
+				row, err := s.db.GetNodeByID(node.ID())
+				require.NoError(t, err)
+				assert.ElementsMatch(t, want, row.ApprovedRoutes.List())
+			})
+		}
+	}
+}
+
 // TestTagsAreOneOwner: the tags of a node are its owner as a set, as recorded from
 // Tailscale. The policy approves nothing any more, so what is judged again is lost.
 func TestTagsAreOneOwner(t *testing.T) {
@@ -1053,7 +1204,8 @@ func TestTagsAreOneOwner(t *testing.T) {
 			require.NoError(t, err)
 
 			if tt.login {
-				_, err = r.login(false, tt.tags...)
+				// A new node key alone has the routes judged again.
+				_, err = r.loginOn(node.NodeKey(), true, tt.tags...)
 			} else {
 				_, err = s.SetNodeTags(node.ID(), tt.tags)
 			}
@@ -1095,7 +1247,7 @@ func TestReportBesideANewOwner(t *testing.T) {
 	candidate := prior.Clone()
 	candidate.UserID, candidate.User, candidate.Tags = nil, nil, []string{"tag:prod"}
 	candidate.NodeKey = key.NewNode().Public()
-	s.approveForLogin(prior.View(), candidate)
+	s.judgeRoutes(prior.View(), candidate)
 
 	late := netip.MustParsePrefix("10.20.2.0/24")
 	n := prior.Clone()

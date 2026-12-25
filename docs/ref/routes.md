@@ -142,9 +142,10 @@ Advertise the route `192.168.0.0/24` from a subnet router that also advertises t
 $ sudo tailscale up --login-server <YOUR_HEADSCALE_URL> --advertise-tags tag:router --advertise-routes 192.168.0.0/24
 ```
 
-Headscale checks automatically approved routes again when the tags or the owner of a node change: a route stays approved
-only if the policy approves it for the new tags or owner. A route that was approved manually stays approved. A change of
-`autoApprovers` alone neither approves nor removes a route of a node that already announces it.
+Headscale checks all automatically approved routes of a node again when the node logs in with a new node key (after its
+key expired, or with `tailscale up --force-reauth`), when it announces another set of routes, or when its tags or its
+owner change. A route stays approved only if the policy still approves it. A route that was approved manually stays
+approved. A change of `autoApprovers` alone neither approves nor removes a route of a node that already announces it.
 
 Please see the [official Tailscale
 documentation](https://tailscale.com/docs/reference/syntax/policy-file#auto-approvers) for more information on auto
