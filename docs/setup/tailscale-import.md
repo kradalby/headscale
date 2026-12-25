@@ -34,8 +34,8 @@ tailnet uses:
 
 Each item has its ID in [Tailscale
 compatibility](../ref/tailscale-compat.md), a row of the tables or one of the
-checks after them, what to do about it, and every place the tailnet uses it. Change the tailnet and run `verify` again: an item
-that is fixed is gone.
+checks after them, what to do about it, and every place the tailnet uses it.
+Change the tailnet and run `verify` again: an item that is fixed is gone.
 
 `verify` exits 1 when a finding blocks the import. `--tailnet` names another
 tailnet than the key's own, and `-o json` prints the report for a script.
@@ -62,9 +62,9 @@ TAILSCALE_API_KEY=file:/run/secrets/ts headscale tailscale import
 Run it on a server whose policy is stored in the database
 (`policy.mode: database`): the import sets the policy. Users that already
 exist with the same name are reused, when the email and the provider identifier
-the import gives them are their own; else the import is refused. The server refuses the import, naming each
-device or user, when an ID, an address, a machine key or a name is already
-taken.
+the import gives them are their own; else the import is refused. The server
+refuses the import, naming each device or user, when an ID, an address, a
+machine key or a name is already taken.
 
 When the import answers that it was written, or may have been, but is not all in
 force (`import_unsettled`), restart Headscale: it then loads what the database
@@ -89,7 +89,8 @@ other import, and the machines of this one may not be able to register.
 - **Devices**, with their node ID, stable ID, machine and node keys, name,
   addresses, owner or tags, approved routes, key expiry and approval. Keeping
   the ID lets a running client switch servers without a restart: it knows the
-  peers that have not moved yet by the same ID and key. Keeping the stable ID
+  peers that have not moved yet by the same ID and key. Where the checklist
+  names a device under `device.id-lost`, restart the clients that move. Keeping the stable ID
   (`nodeId`, such as `nL1Yo8ZY1f11CNTRL`) keeps an exit node a client picked,
   and API clients that hold `nodeId`, working.
 
@@ -101,6 +102,10 @@ configuration file before clients connect; the checklist of `verify` holds
 them. `node.expiry` matters most: a device that logs in to Headscale takes its
 new key expiry from it, and the default is never.
 
+`--api-url` reads a Headscale in place of Tailscale. That API gives the key
+expiry in whole days, so one under a day reads as never: copy `node.expiry`
+from the configuration file of the old server.
+
 ## Point clients at Headscale
 
 An imported node is waiting for its device. Log each device in to Headscale
@@ -110,6 +115,14 @@ its addresses:
 ```console
 headscale auth keys create alice@example.com
 tailscale up --login-server https://headscale.example.com --authkey <key> --force-reauth
+```
+
+`tailscale up` refuses to run when it is not given every setting of the client
+that is not at its default, and names the flags to add. A subnet router repeats
+its routes:
+
+```console
+tailscale up --login-server https://headscale.example.com --authkey <key> --force-reauth --advertise-routes 10.0.0.0/24
 ```
 
 A tagged device needs a tagged key, with the same tags:
