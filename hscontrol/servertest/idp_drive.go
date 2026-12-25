@@ -27,20 +27,34 @@ var (
 	errIDPNoRedirect = errors.New(
 		"servertest: the identity provider does not redirect back",
 	)
-	errNoConfirmation = errors.New(
-		"servertest: the callback does not reach the confirmation page",
-	)
 	errNoCSRFCookie = errors.New(
 		"servertest: the confirmation cookie the callback set",
 	)
 )
 
+// callbackRefusedError says that the callback ended in no confirmation page.
+type callbackRefusedError struct{ status int }
+
+func (e *callbackRefusedError) Error() string {
+	return fmt.Sprintf(
+		"servertest: the callback does not reach the confirmation page: %d",
+		e.status,
+	)
+}
+
 // DriveOIDCLogin completes the interactive login waiting on authID
 // through the real callback, as a person does: the register page's
 // redirect to the identity provider, the code the provider issues with
 // the claims set on it, and the callback on the server that exchanges
-// the code for the claims and registers the node.
-func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string) error {
+// the code for the claims and registers the node. atPage runs once the person sees the
+// confirmation page, with its URL and the token of its form.
+func DriveOIDCLogin(
+	tb testing.TB,
+	srv *TestServer,
+	idp *MockIDP,
+	authID string,
+	atPage ...func(page, token string),
+) error {
 	tb.Helper()
 
 	_, err := types.AuthIDFromString(authID)
@@ -154,7 +168,7 @@ func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string)
 	}
 
 	if csrfURL.Path == "" {
-		return errNoConfirmation
+		return &callbackRefusedError{status: resp.StatusCode}
 	}
 
 	var csrf string
@@ -174,6 +188,10 @@ func DriveOIDCLogin(tb testing.TB, srv *TestServer, idp *MockIDP, authID string)
 
 	if csrf == "" {
 		return errNoCSRFCookie
+	}
+
+	for _, look := range atPage {
+		look(confirmURL.String(), csrf)
 	}
 
 	form := url.Values{"headscale_register_confirm": {csrf}}

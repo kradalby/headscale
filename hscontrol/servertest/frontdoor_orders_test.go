@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
@@ -1702,6 +1703,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		tokenExpiry:  fd.tokenExpiry,
 		expires:      fd.expires,
 		verifiedOnly: fd.verifiedOnly,
+		admission:    fd.admission,
 		w:            fd.w,
 		at:           fd.at,
 		settled:      fd.settled,
@@ -2892,6 +2894,9 @@ type loginOp struct {
 	wait *fdWait
 	// rejects: the person asked says no.
 	rejects bool
+	// byID: an administrator answers it in v0, which names the user by their ID and
+	// takes any, also one of the identity provider.
+	byID bool
 	// held is the node key it starts again under, sending key as a container
 	// does on every start; zero for a login.
 	held key.NodePublic
@@ -2900,7 +2905,15 @@ type loginOp struct {
 	lapsed bool
 	// claims is the ID token of a login through the identity provider, sub
 	// whose, and profile what it says of them; nil for any other login.
-	claims  map[string]any
+	// info is the provider's userinfo answer with it, and stranger who comes to the
+	// callback of the login first, whom the server refuses.
+	claims   map[string]any
+	info     map[string]any
+	stranger *fdStranger
+	// meddler comes to its confirmation page before the person confirms.
+	meddler *fdMeddler
+	// wrong is what was wrong on the way, whatever became of the login.
+	wrong   string
 	sub     string
 	profile fdProfile
 
@@ -2931,6 +2944,7 @@ func (l *loginOp) throughProvider() *op {
 	// same person's, on two devices at once.
 	if p := fd.provided; p != nil {
 		l.sub, l.user, l.claims, l.profile = p.sub, p.user, p.claims, p.profile
+		l.info, p.stranger = p.info, nil
 		l.op.user = l.user.ID
 		fd.run.tally.steps[stepNames[stepOIDC]+": twice at once"]++
 
@@ -2971,10 +2985,22 @@ func (l *loginOp) throughProvider() *op {
 
 	// An address is kept as the provider writes it.
 	if l.user.Email != "" && uniform(fd.t, 3, "oidc-email-case") == 0 {
-		l.user.Email = strings.ToUpper(l.user.Email[:1]) + l.user.Email[1:]
+		l.user.Email = capital(l.user.Email)
 	}
 
-	l.claims, l.profile = fd.oidcLogin(l.sub, l.user.Name, l.user.Email)
+	if !fd.admission.admits(l.user.Email) {
+		l.user.Email = fdUserEmails[1+uniform(fd.t, len(fdUserEmails)-1, "oidc-admitted")]
+	}
+
+	if !fd.admission.open() && uniform(fd.t, 4, "a stranger comes first") > 0 {
+		l.stranger = fd.stranger(l.sub)
+	}
+
+	if rapid.Bool().Draw(fd.t, "another browser comes") {
+		l.meddler = drawMeddler(fd.t)
+	}
+
+	l.claims, l.info, l.profile = fd.oidcLogin(l.sub, l.user.Name, l.user.Email)
 
 	l.op.user = l.user.ID
 
@@ -3155,6 +3181,8 @@ func (fd *frontDoor) loginOf(
 		l.rejects, name = true, "a rejected login"
 	}
 
+	l.byID = l.key == nil && rapid.Bool().Draw(fd.t, "answered in v0")
+
 	if restarts {
 		l.held, name = fd.keys[n.ID].node, "a restart with a key"
 	}
@@ -3172,7 +3200,7 @@ func (fd *frontDoor) loginOf(
 	switch {
 	case l.key != nil:
 		l.op.key = l.key.keyID
-	case !l.user.OIDC() && !l.rejects:
+	case !l.user.OIDC() && !l.rejects && !l.byID:
 		l.approvedBy()
 	}
 
@@ -3329,11 +3357,33 @@ func (l *loginOp) run() {
 	case l.key != nil:
 		secret = l.key.Key
 	case l.claims != nil:
-		fd.idp.SetClaims(l.claims)
-
 		approve = func(authID string) error {
-			return DriveOIDCLogin(fd.tb, fd.srv, fd.idp, authID)
+			if l.stranger != nil {
+				var err error
+
+				l.wrong, err = l.stranger.comes(fd, authID)
+				if err != nil || l.wrong != "" {
+					return err
+				}
+			}
+
+			fd.idp.SetUserInfo(l.info)
+			fd.idp.SetClaims(l.claims)
+
+			return DriveOIDCLogin(
+				fd.tb,
+				fd.srv,
+				fd.idp,
+				authID,
+				func(page, token string) {
+					if l.meddler != nil {
+						l.wrong = l.meddler.comes(fd, page, token)
+					}
+				},
+			)
 		}
+	case l.byID:
+		approve = l.answersInV0
 	default:
 		approve = func(authID string) error {
 			if l.rejects {
@@ -3396,6 +3446,33 @@ func (l *loginOp) run() {
 	}
 }
 
+// answersInV0 has an administrator read the waiting login authID and answer it.
+func (l *loginOp) answersInV0(authID string) error {
+	path := "/api/headscale/v0/auth-requests/" + authID
+
+	var got apiv0.AuthRequest
+
+	err := l.fd.send(http.MethodGet, path, nil, &got)
+	if err != nil {
+		return err
+	}
+
+	if got.Kind != apiv0.AuthRequestRegistration || got.Hostname != l.host {
+		l.wrong = fmt.Sprintf("v0 says of the login of %q: %+v", l.host, got)
+	}
+
+	if l.rejects {
+		return l.fd.send(http.MethodPost, path+"/reject", nil, nil)
+	}
+
+	return l.fd.send(
+		http.MethodPost,
+		path+"/register",
+		map[string]any{"userId": strconv.FormatUint(uint64(l.user.ID), 10)},
+		nil,
+	)
+}
+
 // approveAs completes the login authID as u, as [frontDoor.approveNow] does
 // without its notes.
 func (fd *frontDoor) approveAs(u policymodel.User, authID string) error {
@@ -3420,6 +3497,13 @@ func (fd *frontDoor) approveAs(u policymodel.User, authID string) error {
 }
 
 func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
+	judge := l.outcome(m)
+
+	return func(m *frontDoor) string { return cmp.Or(l.wrong, judge(m)) }
+}
+
+// outcome is what l does to m, and what is wrong with how it ended.
+func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 	near := l.near
 	machine := near.Machine()
 
@@ -3442,6 +3526,10 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	forgotten := l.wait != nil && l.wait.lost
 	if !gone && !l.rejects && !forgotten {
 		out = m.loginOutcome(machine, l.user, k, l.tags)
+		// Of a user's own node it stays, as [frontDoor.loginOutcome] has it.
+		if was, own := m.w.Topology.Node(out.id); l.byID && (!own || was.Tagged()) {
+			out.method = util.RegisterMethodCLI
+		}
 	}
 
 	if out.refused {
@@ -3840,7 +3928,7 @@ func (l *loginOp) byHand() bool {
 		return l.fd.authKeys[l.key.keyID].preapproved
 	}
 
-	return !l.user.OIDC()
+	return l.byID || !l.user.OIDC()
 }
 
 // login is the login as the life of a node takes it: from n, tagged before or
@@ -4528,18 +4616,12 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		memory:   true,
 		approves: true,
 	}
+	path, body := fd.verdict("approve", auth)
 	o.run = func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
-		approve := func() {
-			answer = fd.send(
-				http.MethodPost,
-				"/api/v1/auth/approve",
-				map[string]any{"authId": auth.Raw()},
-				nil,
-			)
-		}
+		approve := func() { answer = fd.send(http.MethodPost, path, body, nil) }
 		ask := func() {
 			action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
 		}

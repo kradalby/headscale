@@ -309,13 +309,8 @@ func (fd *frontDoor) sshClose(
 		)
 	}
 
-	fd.mustAPI(
-		at,
-		http.MethodPost,
-		"/api/v1/auth/reject",
-		map[string]any{"authId": hold.Raw()},
-		nil,
-	)
+	path, body := fd.verdict("reject", hold)
+	fd.mustAPI(at, http.MethodPost, path, body, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()

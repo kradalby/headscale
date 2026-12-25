@@ -452,6 +452,8 @@ type frontDoor struct {
 	// verifiedOnly is oidc.require_verified_email, and tokenExpiry
 	// oidc.use_expiry_from_token.
 	verifiedOnly, tokenExpiry bool
+	// admission is whom the server lets in of those the provider knows.
+	admission fdAdmission
 	// expires is node.expiry, zero for none; no case runs until one is due.
 	expires time.Duration
 	// unheld are the subnet routes a burst or a race left with no router
@@ -1089,9 +1091,11 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 
 		fd.verifiedOnly = rapid.Bool().Draw(fd.t, "oidc-require-verified-email")
 		fd.tokenExpiry = rapid.Bool().Draw(fd.t, "oidc-use-expiry-from-token")
+		fd.admission = drawAdmission(fd.t)
 
 		srvOpts = append(srvOpts, WithOIDC(fd.idp, func(c *types.OIDCConfig) {
 			c.RequireVerifiedEmail, c.UseExpiryFromToken = fd.verifiedOnly, fd.tokenExpiry
+			fd.admission.configure(c)
 		}))
 	}
 
@@ -2019,8 +2023,12 @@ func (fd *frontDoor) oidcStep(at string) {
 // an address unverified is not kept (docs/ref/oidc.md, "Control email
 // verification"). The token's expiry is drawn, the node's with
 // use_expiry_from_token.
-func (fd *frontDoor) oidcLogin(sub, name, email string) (map[string]any, fdProfile) {
-	verified := rapid.Bool().Draw(fd.t, "oidc-email-verified")
+// It is a login that the server lets in; for others see [frontDoor.stranger].
+func (fd *frontDoor) oidcLogin(
+	sub, name, email string,
+) (map[string]any, map[string]any, fdProfile) {
+	verified := fd.verifiedOnly && fd.admission.byEmail() ||
+		rapid.Bool().Draw(fd.t, "oidc-email-verified")
 	token := map[string]any{
 		"sub":                sub,
 		"preferred_username": name,
@@ -2060,14 +2068,22 @@ func (fd *frontDoor) oidcLogin(sub, name, email string) (map[string]any, fdProfi
 
 	profile := fd.profileClaims(sub, token, info)
 
-	fd.idp.SetUserInfo(info)
+	// "UserInfo first, the ID token as fallback."
+	if len(fd.admission.groups) > 0 {
+		token["groups"] = []string{"guests", fdGroup}
+
+		if info != nil && info["sub"] == sub &&
+			rapid.Bool().Draw(fd.t, "groups from userinfo") {
+			token["groups"], info["groups"] = []string{"guests"}, token["groups"]
+		}
+	}
 
 	profile.email = email
 	if fd.verifiedOnly && !verified {
 		profile.email = ""
 	}
 
-	return token, profile
+	return token, info, profile
 }
 
 // awaitFollowup waits until the client's follow-up request for authID is
@@ -3705,13 +3721,8 @@ func (fd *frontDoor) sshCheckStep(at string) {
 		// The first round approves; a check vouches for one connection,
 		// so a second follow-up for the spent verdict is decided again,
 		// never replayed, and the fresh check it is given rejects.
-		fd.mustAPI(
-			at,
-			http.MethodPost,
-			"/api/v1/auth/approve",
-			map[string]any{"authId": spent.Raw()},
-			nil,
-		)
+		path, body := fd.verdict("approve", spent)
+		fd.mustAPI(at, http.MethodPost, path, body, nil)
 		fd.run.tally.steps[stepNames[stepSSHCheck]+": approved"]++
 
 		follow, err := nd.tc.SSHAction(ctx, p.src.ID, n.ID, p.login, spent.Raw())
@@ -3787,13 +3798,8 @@ func (fd *frontDoor) sshCheckStep(at string) {
 		fd.run.tally.steps[stepNames[stepSSHCheck]+": re-decided"]++
 
 		// The second round rejects through the fresh check.
-		fd.mustAPI(
-			at,
-			http.MethodPost,
-			"/api/v1/auth/reject",
-			map[string]any{"authId": fresh.Raw()},
-			nil,
-		)
+		path, body = fd.verdict("reject", fresh)
+		fd.mustAPI(at, http.MethodPost, path, body, nil)
 		fd.run.tally.steps[stepNames[stepSSHCheck]+": rejected"]++
 
 		last, err := nd.tc.SSHAction(ctx, p.src.ID, n.ID, p.login, fresh.Raw())
