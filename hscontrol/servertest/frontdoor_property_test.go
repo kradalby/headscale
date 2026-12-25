@@ -3097,6 +3097,54 @@ func (fd *frontDoor) endStep(at string) {
 	fd.run.tally.steps[stepNames[stepEnd]]++
 	fd.flapBeforeEnd(at, n)
 	fd.setOnline(at, "end", policymodel.SetOnline{ID: n.ID, Online: false})
+
+	if fd.clock && rapid.Bool().Draw(fd.t, "starts once more") {
+		fd.startsAndLeaves(at, n.ID)
+	}
+}
+
+// startsAndLeaves has the client of node id, away for a drawn while, start again and be
+// gone before it says or asks anything: told that it is the node, it has a whole
+// timeout from then on, though the timer of its last session runs.
+func (fd *frontDoor) startsAndLeaves(at string, id types.NodeID) {
+	name := stepNames[stepEnd] + ": starts once more"
+
+	for range rapid.IntRange(1, int(fdClock/time.Second)-1).Draw(fd.t, "away") {
+		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+		fd.model()
+	}
+
+	n, there := fd.w.Topology.Node(id)
+	if !there || fd.expired(n) || dueSoon(n) || fd.nodes[id].loggedOut {
+		fd.run.tally.steps[name+" (not its node)"]++
+
+		return
+	}
+
+	fd.run.tally.steps[name]++
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	// The server goes on with what it reported before.
+	tc := fd.nodes[id].tc
+	reported := tc.reported
+	tc.silent = true
+
+	defer func() { tc.silent, tc.reported = false, reported }()
+
+	err := tc.login(
+		ctx,
+		tc.Persist(),
+		"",
+		controlclient.LoginDefault,
+		fd.hostinfo(n, true),
+		nil,
+		false,
+	)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d starts once more: %v", at, id, err)
+	}
 }
 
 // flapBeforeEnd drops n's session once or twice before it ends for good,
@@ -7469,8 +7517,8 @@ func (fd *frontDoor) settle(at string) {
 }
 
 // collect takes from the model what the ephemeral collector deleted: an
-// ephemeral node may go once it has had no session for the inactivity
-// timeout (`node.ephemeral.inactivity_timeout`), and must go by
+// ephemeral node may go once it has had no session and no login for the
+// inactivity timeout (`node.ephemeral.inactivity_timeout`), and must go by
 // [frontDoor.mustCollect]'s bound. One gone sooner is a deletion the
 // contract does not allow; one gone with a session stays in the model,
 // for the stored judge to fail.
@@ -7513,16 +7561,9 @@ func (fd *frontDoor) collect(at string, judge bool) {
 			}
 		}
 
+		since := fd.idleSince(n.ID, nd, held)
 		if live {
-			fd.idle[n.ID] = now
-
 			continue
-		}
-
-		since, seen := fd.idle[n.ID]
-		if !seen {
-			since = fd.settled
-			fd.idle[n.ID] = since
 		}
 
 		if _, ok := fd.srv.State().GetNodeByID(n.ID); ok || !nd.Ephemeral {
@@ -7545,7 +7586,7 @@ func (fd *frontDoor) collect(at string, judge bool) {
 			}
 
 			fd.t.Fatalf(
-				"%s: ephemeral n%d was deleted at most %v after its last session, before the inactivity timeout %v",
+				"%s: ephemeral n%d was deleted at most %v after its last session or login, before the inactivity timeout %v",
 				at,
 				n.ID,
 				idle,
@@ -7557,6 +7598,37 @@ func (fd *frontDoor) collect(at string, judge bool) {
 		fd.drop(n.ID)
 		fd.apply(policymodel.Leave{ID: n.ID})
 	}
+}
+
+// idleSince notes the earliest moment from which node id, which the server has under
+// held, can have had neither a session nor a login. A client that polls has a session
+// only if the server opened one: it may be refused, or not be heard yet.
+func (fd *frontDoor) idleSince(
+	id types.NodeID,
+	nd *fdNode,
+	held key.NodePublic,
+) time.Time {
+	since, seen := fd.idle[id]
+	if !seen {
+		since = fd.settled
+	}
+
+	// Of a node first seen now the login that made it is all that is known.
+	if tc := nd.tc; !held.IsZero() && tc.wokeAs == held &&
+		(!seen || tc.woke.After(since)) {
+		since = tc.woke
+	}
+
+	if nd.tc.Polling() || len(nd.extras) > 0 {
+		nv, ok := fd.srv.State().GetNodeByID(id)
+		if ok && nv.ActiveSessions() > 0 {
+			since = time.Now()
+		}
+	}
+
+	fd.idle[id] = since
+
+	return since
 }
 
 // mustCollect fails a sessionless ephemeral node still stored past its

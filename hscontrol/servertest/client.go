@@ -104,6 +104,10 @@ type TestClient struct {
 	onTold func()
 	// triedLogin is when its last login began.
 	triedLogin time.Time
+	// woke is when the last login began that the server answered with the node of
+	// node key wokeAs. One that asks for an expiry is that request alone.
+	woke   time.Time
+	wokeAs key.NodePublic
 
 	// unknownClient: see [WithUnknownClient].
 	unknownClient bool
@@ -771,6 +775,10 @@ func (c *TestClient) loginEnds(ctx context.Context, err error) error {
 
 	told := c.Persist()
 	c.told = &told
+
+	if c.asks.IsZero() {
+		c.woke, c.wokeAs = c.triedLogin, told.PrivateNodeKey.Public()
+	}
 
 	if c.onTold != nil {
 		c.onTold()

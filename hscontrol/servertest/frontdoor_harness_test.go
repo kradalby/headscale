@@ -14,7 +14,9 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 // TestQuietWaitsForCommands holds a command whose output is still to come
@@ -94,6 +96,54 @@ func TestQuietWaitsForTheFirstMap(t *testing.T) {
 		10*time.Second,
 		time.Millisecond,
 	)
+}
+
+// TestIdleSince: a login counts from its start, a client only once the server has a
+// session of it, and one that asks for an expiry not at all.
+func TestIdleSince(t *testing.T) {
+	srv := NewServer(t)
+	st := srv.State()
+
+	tc := NewClient(t, srv, "n", WithoutPoll())
+	held := tc.Persist().PrivateNodeKey.Public()
+	nv, ok := st.GetNodeByNodeKey(held)
+	require.True(t, ok)
+
+	id, nd := nv.ID(), &fdNode{tc: tc}
+	fd := &frontDoor{
+		srv:     srv,
+		nodes:   map[types.NodeID]*fdNode{id: nd},
+		idle:    map[types.NodeID]time.Time{},
+		settled: time.Now(),
+	}
+
+	joined := tc.woke
+	require.True(t, joined.Before(fd.settled))
+	require.Equal(t, joined, fd.idleSince(id, nd, held), "first seen after a settle")
+
+	// Its stream waits, or was refused.
+	nd.extras = []*TestClient{tc}
+	require.Equal(t, joined, fd.idleSince(id, nd, held), "a stream without a session")
+
+	before := time.Now()
+	gen := st.Connect(id)
+	require.False(t, fd.idleSince(id, nd, held).Before(before), "a session")
+	require.NoError(t, st.Disconnect(id, gen))
+
+	nd.extras = nil
+	last := fd.idle[id]
+	require.Equal(t, last, fd.idleSince(id, nd, held), "no more")
+
+	tc.silent = true
+	require.NoError(t, tc.tryLogin(t.Context(), controlclient.LoginDefault, nil))
+	require.True(t, tc.woke.After(last))
+	require.Equal(t, tc.woke, fd.idleSince(id, nd, held), "it started again")
+	require.Equal(t, tc.woke, fd.idleSince(id, nd, key.NodePublic{}), "now gone")
+
+	woke := tc.woke
+	tc.asks = time.Now().Add(time.Hour)
+	require.NoError(t, tc.tryLogin(t.Context(), controlclient.LoginDefault, nil))
+	require.Equal(t, woke, fd.idleSince(id, nd, held), "it asked for an expiry")
 }
 
 // TestLedgerNeedsASession holds the ledger to sessions the server opened:
