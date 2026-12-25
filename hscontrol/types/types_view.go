@@ -280,8 +280,9 @@ func (v NodeView) ApprovedRoutes() views.Slice[netip.Prefix] {
 }
 
 // AutoApprovedRoutes are the approved routes only auto-approval granted.
-// The node loses one when it stops announcing it; a route an admin
-// approved stays.
+// The node loses one when it stops announcing it, and when its owner changes
+// unless the policy approves it for the new one; a route an admin approved
+// stays.
 func (v NodeView) AutoApprovedRoutes() views.Slice[netip.Prefix] {
 	return views.SliceOf(v.ж.AutoApprovedRoutes)
 }
@@ -343,6 +344,11 @@ func (v NodeView) OfflineSince() views.ValuePointer[time.Time] {
 // commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
 func (v NodeView) ExpiryApplied() bool { return v.ж.ExpiryApplied }
 
+// KeyOrder orders the nodes that share a node key: the highest one holds it,
+// so a login that takes the key goes above the others. Runtime-only: a start
+// orders them again, mostly by LastSeen.
+func (v NodeView) KeyOrder() uint64 { return v.ж.KeyOrder }
+
 // CapVer is the capability version from the node's latest MapRequest,
 // sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 // features on it (e.g. hybrid WireGuard handshakes), so peers must see
@@ -394,6 +400,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	SessionStart       time.Time
 	OfflineSince       *time.Time
 	ExpiryApplied      bool
+	KeyOrder           uint64
 	CapVer             tailcfg.CapabilityVersion
 	ReportGen          uint64
 }{})

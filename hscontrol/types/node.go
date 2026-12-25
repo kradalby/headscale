@@ -276,6 +276,11 @@ type Node struct {
 	// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
 	ExpiryApplied bool `gorm:"-"`
 
+	// KeyOrder orders the nodes that share a node key: the highest one holds it,
+	// so a login that takes the key goes above the others. Runtime-only: a start
+	// orders them again, mostly by LastSeen.
+	KeyOrder uint64 `gorm:"-"`
+
 	// CapVer is the capability version from the node's latest MapRequest,
 	// sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
 	// features on it (e.g. hybrid WireGuard handshakes), so peers must see

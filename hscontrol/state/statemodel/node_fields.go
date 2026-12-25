@@ -384,6 +384,7 @@ var nodeFields = Fields[*types.Node, nodeWant]{
 	},
 	Open: map[string]string{
 		"UpdatedAt":    "gorm's bookkeeping, which nothing reads or serves",
+		"KeyOrder":     "an order of the running server; what it decides (who has the node key) is judged",
 		"SessionEpoch": "a counter of the running server; what it decides (sessions, health) is judged",
 		"ReportGen":    "a counter of the running server; what it decides (the row) is judged",
 	},

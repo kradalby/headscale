@@ -1347,6 +1347,7 @@ var nodePolicyInputs = map[string]bool{
 	"SessionStart":       false,
 	"OfflineSince":       false,
 	"ExpiryApplied":      false,
+	"KeyOrder":           false,
 }
 
 // TestHasPolicyChangeCoversEveryNodeField fails on a Node field nobody

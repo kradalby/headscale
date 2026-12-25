@@ -421,6 +421,7 @@ func (s *State) settleDevice(dev device) error {
 		case login.stored(row):
 			// The row and not the candidate: a user or key that it refers to can
 			// be gone since.
+			row.KeyOrder = login.candidate.KeyOrder
 			updates[row.ID] = takeKey(row, s.registered(login.prior, row))
 		default:
 			// A decision needs the registration lock.

@@ -702,6 +702,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 	}
 
 	censusWorld.Store(w)
+	w.snapshot().warnShadowed()
 
 	w.batchSize, w.batchTimeout = cfg.Tuning.NodeStoreBatchSize, cfg.Tuning.NodeStoreBatchTimeout
 	w.servesRoute = cfg.ServesRoute
@@ -1760,6 +1761,12 @@ func (s *State) connect(
 func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 	var wentOffline bool
 
+	// The client of a shadowed node is its device's other node by now. Its end is no
+	// sighting of this one, which would hold the node key after a restart.
+	snap := s.Snapshot()
+	was, _ := snap.nodes().Get(id)
+	shadowed := was != nil && snap.index().shadowed(was)
+
 	node, ok := s.world.UpdateNode(id, func(n *types.Node) {
 		if n.ActiveSessions > 0 {
 			n.ActiveSessions--
@@ -1770,8 +1777,10 @@ func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 			return
 		}
 
-		now := time.Now()
-		n.LastSeen = &now
+		if !shadowed {
+			n.LastSeen = new(time.Now())
+		}
+
 		n.IsOnline = new(n.ShouldBeOnline())
 		// Offline nodes are not HA candidates; drop any stale
 		// Unhealthy bit so it does not surface in DebugRoutes.
@@ -3441,6 +3450,7 @@ func (s *State) applyAuthNodeUpdate(
 		}
 
 		s.approveForLogin(prior.View(), node)
+		nodes.takeNodeKey(node)
 
 		candidate = node
 	})
@@ -3567,7 +3577,7 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 			NodeKey: n.NodeKey, Hostinfo: n.Hostinfo, Tags: n.Tags, UserID: n.UserID,
 		}
 
-		n.NodeKey = candidate.NodeKey
+		n.NodeKey, n.KeyOrder = candidate.NodeKey, max(n.KeyOrder, candidate.KeyOrder)
 		n.RegisterMethod = candidate.RegisterMethod
 		n.Tags, n.UserID = candidate.Tags, candidate.UserID
 		mergeRegistrationKey(n, prior, candidate)
@@ -4293,9 +4303,15 @@ func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) 
 	// PostgreSQL keeps no more of it.
 	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
 
+	row := nodeRow(candidate, prior)
+	if candidate.KeyOrder != prior.KeyOrder {
+		// The login took the node key, which a start gives to the node seen last.
+		row = candidate
+	}
+
 	result := tx.
 		Select(append(slices.Clip(columns), "UpdatedAt")).
-		Updates(nodeRow(candidate, prior))
+		Updates(row)
 	if result.Error != nil {
 		return fmt.Errorf("saving node: %w", result.Error)
 	}

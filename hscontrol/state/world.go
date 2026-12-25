@@ -170,6 +170,8 @@ type nodeEdit struct {
 
 	// names indexes the nodes the edit started from.
 	names graph.Grouped[types.NodeID, *types.Node, string]
+	// nodeKeys indexes them too.
+	nodeKeys graph.Grouped[types.NodeID, *types.Node, key.NodePublic]
 	// staged holds, per folded name, the nodes this edit gave it.
 	staged map[string][]types.NodeID
 	// users is the committed users list.
@@ -196,6 +198,10 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 			n.AuthKey = n.AuthKey.Clone()
 			n.AuthKey.User = u
 		}
+	}
+
+	if !had || old.NodeKey != n.NodeKey {
+		e.takeNodeKey(n)
 	}
 
 	if !had || old != n {
@@ -234,6 +240,10 @@ func keepOfflineSince(old, n *types.Node) {
 	switch {
 	case n.Online():
 		n.OfflineSince = nil
+	case old != nil && old.KeyOrder != n.KeyOrder && n.LastSeen != nil:
+		// A login gave it the node key. A start gives the key to the node seen last,
+		// so the login has to show.
+		n.OfflineSince = new(*n.LastSeen)
 	case old != nil && !old.Online() && old.OfflineSince != nil && (old.ActiveSessions == 0 || n.ActiveSessions > 0):
 		n.OfflineSince = old.OfflineSince
 	case old != nil && !old.Online() && (old.ActiveSessions == 0 || n.ActiveSessions > 0):
@@ -421,7 +431,7 @@ type world struct {
 	index graph.Derived[*nodeIndex]
 	// members is the nodes the policy sees: a device that waits for
 	// approval is not part of the tailnet, so no rule, peer or route
-	// reaches it or comes from it.
+	// reaches it or comes from it; nor is a node shadowed on its node key.
 	members graph.Derived[memberNodes]
 	// facts is members as of each node's last change of a policy or route
 	// fact: a report edits members, not facts, so what follows facts finds
@@ -569,11 +579,21 @@ func deriveFacts(prev memberNodes, members *nodeMap) memberNodes {
 	return memberNodes{m: edit.Done(), from: members}
 }
 
-func deriveMembers(prev memberNodes, nodes *nodeMap) memberNodes {
+// deriveMembers edits prev for the nodes that changed and, where one took or
+// left a node key, for the others on that key: who holds it may have changed.
+func (w *world) deriveMembers(s *graph.Snapshot, prev memberNodes) memberNodes {
+	nodes, idx := s.Get(w.nodes), s.Get(w.index)
+
+	member := func(id types.NodeID) (*types.Node, bool) {
+		n, ok := nodes.Get(id)
+
+		return n, ok && n.Approved && !idx.shadowed(n)
+	}
+
 	if prev.m == nil {
 		byID := make(map[types.NodeID]*types.Node, nodes.Len())
-		for id, n := range nodes.All() {
-			if n.Approved {
+		for id := range nodes.All() {
+			if n, ok := member(id); ok {
 				byID[id] = n
 			}
 		}
@@ -588,11 +608,31 @@ func deriveMembers(prev memberNodes, nodes *nodeMap) memberNodes {
 
 	edit := prev.m.Edit()
 
+	judge := func(ids ...types.NodeID) {
+		for _, id := range ids {
+			if n, ok := member(id); ok {
+				edit.Set(id, n)
+			} else if _, had := edit.Get(id); had {
+				edit.Delete(id)
+			}
+		}
+	}
+
+	judge(changed...)
+
 	for _, id := range changed {
-		if n, ok := nodes.Get(id); ok && n.Approved {
-			edit.Set(id, n)
-		} else if _, had := edit.Get(id); had {
-			edit.Delete(id)
+		was, had := prev.from.Get(id)
+		is, has := nodes.Get(id)
+
+		if had && has && was.NodeKey == is.NodeKey &&
+			was.MachineKey == is.MachineKey && was.KeyOrder == is.KeyOrder {
+			continue
+		}
+
+		for _, n := range []*types.Node{was, is} {
+			if n != nil {
+				judge(idx.onNodeKey(n.NodeKey)...)
+			}
 		}
 	}
 
@@ -749,6 +789,8 @@ func newWorldMode(
 		}
 	}
 
+	orderSharedNodeKeys(byID)
+
 	table := graph.NewMap(graph.Same[*types.Node], byID)
 
 	w.domain = newNodeDomain()
@@ -800,7 +842,7 @@ func newWorldMode(
 		g,
 		"members",
 		sameMembers,
-		func(s *graph.Snapshot, prev memberNodes) memberNodes { return deriveMembers(prev, s.Get(w.nodes)) },
+		w.deriveMembers,
 	)
 
 	w.facts = graph.NewDerived(
@@ -2519,7 +2561,7 @@ func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []b
 		}
 
 		if idx := graph.Peek(tx, w.index); idx != nil {
-			e.names = idx.byName
+			e.names, e.nodeKeys = idx.byName, idx.byNodeKey
 		}
 
 		for _, nw := range batch {
@@ -3246,9 +3288,7 @@ func (s *Snapshot) GetNodeByNodeKey(nodeKey key.NodePublic) (types.NodeView, boo
 		return types.NodeView{}, false
 	}
 
-	// A machine re-registered under another user keeps its node key on
-	// both nodes; the client speaks for the newer one, the highest ID.
-	return s.GetNode(ids[len(ids)-1])
+	return s.index().keyHolder(ids).View(), true
 }
 
 // GetNodesByMachineKey returns every node sharing machineKey, by ID. One

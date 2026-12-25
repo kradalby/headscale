@@ -6224,6 +6224,7 @@ var nodeFieldImpact = map[string]string{
 	"SessionStart":       "election",
 	"OfflineSince":       "payload",
 	"ExpiryApplied":      "payload",
+	"KeyOrder":           "payload",
 }
 
 func TestUpdateChangesCoversEveryNodeField(t *testing.T) {
