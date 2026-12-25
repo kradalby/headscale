@@ -2267,8 +2267,14 @@ func (fd *frontDoor) decided(id types.NodeID) string {
 
 	nd := fd.nodes[id]
 
+	// A time kept while expiry is off is told to nobody.
+	expiry := nd.life.Expiry
+	if nd.life.NoExpiry {
+		expiry = statemodel.Expiry{}
+	}
+
 	return policymodel.JSON([]any{
-		n.User, n.Tags, n.Approved, nd.name, nd.life.NoExpiry, nd.life.Expiry, n.Pending,
+		n.User, n.Tags, n.Approved, nd.name, nd.life.NoExpiry, expiry, n.Pending,
 	})
 }
 
