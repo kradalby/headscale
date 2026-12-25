@@ -174,7 +174,7 @@ func TestRapidReportBesideADoubt(t *testing.T) {
 
 		require.Equal(rt, before, served(), "served during the doubt")
 		require.NoError(rt, s.tryLearn(d.dev))
-		s.storeDevice(d.dev)
+		s.storeRows()
 
 		row, err := s.db.GetNodeByID(node.ID())
 		require.NoError(rt, err)
@@ -251,35 +251,40 @@ func TestRapidDoubtKeepsWhatMemoryHad(t *testing.T) {
 
 		left.Store(int64(rapid.IntRange(0, 8).Draw(rt, "the backfill comes at")))
 
-		filled := false
+		var filled chan error
+
 		restore := util.SetYield(func(string) {
 			if !strings.Contains(string(debug.Stack()), ".settleDevice(") ||
 				left.Add(-1) != 0 {
 				return
 			}
 
-			done := make(chan error, 1)
+			done := make(chan struct{})
+			filled = make(chan error, 1)
 
 			go func() {
+				defer close(done)
+
 				_, err := s.BackfillNodeIPs()
-				done <- err
+				filled <- err
 			}()
 
-			// The settlement may hold what the backfill waits for.
+			// Inside the commit of the graph the backfill has to wait for it.
 			select {
-			case err := <-done:
-				require.NoError(t, err)
-
-				filled = true
-			case <-time.After(5 * time.Second):
-				t.Error("the backfill waits for the settlement")
+			case <-done:
+			case <-time.After(100 * time.Millisecond):
 			}
 		})
 		err := s.tryLearn(d.dev)
 
 		restore()
 		require.NoError(rt, err)
-		s.storeDevice(d.dev)
+
+		if filled != nil {
+			require.NoError(rt, <-filled)
+		}
+
+		s.storeRows()
 
 		held, ok := s.GetNodeByID(id)
 		require.True(rt, ok)
@@ -297,7 +302,7 @@ func TestRapidDoubtKeepsWhatMemoryHad(t *testing.T) {
 		)
 		require.Equal(
 			rt,
-			!stripped || filled,
+			!stripped || filled != nil,
 			held.IPv6().Valid(),
 			"the address",
 		)
