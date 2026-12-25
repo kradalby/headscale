@@ -2,7 +2,7 @@
 
 The tailnet can be imported.
 
-## Set in Headscale after the import
+## Set in Headscale by hand
 
 A setting is compared with a Headscale at its defaults; `headscale tailscale import --dry-run` compares it with the server.
 
@@ -18,7 +18,7 @@ A setting is compared with a Headscale at its defaults; `headscale tailscale imp
   - `dns.search_domains`: `["corp.example.com"], the server has []`
 - [ ] `settings.devicesApprovalOn` Device approval
   - `node.device_approval`: `true, the server has false`
-- [ ] `settings.devicesKeyDurationDays` Key expiry: Set it before the clients log in to Headscale: a device that logs in again takes its expiry from node.expiry, and 0s is never.
+- [ ] `settings.devicesKeyDurationDays` Key expiry: Set it before the import: a device with key expiry on and no date gets one from it then, and so does each one a user logs in with a new node key; 0s is never.
   - `node.expiry`: `4320h, the server has 0s`
 - [ ] `settings.httpsEnabled` HTTPS certificates: Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
   - `settings: httpsEnabled`: `true`

@@ -407,7 +407,7 @@ var sections = []struct {
 	box   string
 }{
 	{tscompat.Blocks, "Fix in Tailscale before the import", "[ ]"},
-	{tscompat.ByHand, "Set in Headscale after the import", "[ ]"},
+	{tscompat.ByHand, "Set in Headscale by hand", "[ ]"},
 	{tscompat.Lost, "Lost: decide whether you can do without", "[ ]"},
 	{tscompat.Carried, "Carried over", "[x]"},
 }

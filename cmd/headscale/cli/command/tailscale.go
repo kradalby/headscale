@@ -58,6 +58,12 @@ func crawlError(base string, err error) error {
 	status, isStatus := errors.AsType[*crawl.StatusError](err)
 
 	switch {
+	case errors.Is(err, crawl.ErrBaseURL):
+		//nolint:err113,staticcheck // a sentence of the CLI
+		return fmt.Errorf(
+			"--api-url %q is no server; give it as https://host, without ? and #.",
+			base,
+		)
 	case errors.Is(err, crawl.ErrNoPolicy):
 		//nolint:err113,staticcheck // a sentence of the CLI
 		return fmt.Errorf(
