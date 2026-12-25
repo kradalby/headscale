@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
+	"tailscale.com/envknob"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/persist"
@@ -4535,6 +4536,10 @@ func (fd *frontDoor) keyOp(id string) *op {
 	return o
 }
 
+// joinsRace has most operations of a race be logins of new profiles with tagged keys,
+// and two reads or more look on: a soak runs the front door with it.
+var joinsRace = envknob.Bool("HEADSCALE_TEST_JOINS_RACE")
+
 // race runs two to four operations at once, mostly on one device.
 func (fd *frontDoor) race(at string) {
 	ops, focus := fd.raceOps(at)
@@ -4544,7 +4549,12 @@ func (fd *frontDoor) race(at string) {
 		return
 	}
 
-	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
+	fewest := 0
+	if joinsRace {
+		fewest = 2
+	}
+
+	reads := make([]int, rapid.IntRange(fewest, 3).Draw(fd.t, "reads"))
 	for i := range reads {
 		// A client that polls asks the same again.
 		if i > 0 && rapid.Bool().Draw(fd.t, "the same read") {
@@ -4686,6 +4696,15 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 	if nd := fd.nodes[n.ID]; fd.faults != nil && fd.faults.loses && !nd.loggedOut &&
 		uniform(fd.t, 4, "a client reports") == 0 {
 		return fd.reportOp(n.ID, nd.tc, fd.keys[n.ID].node), n
+	}
+
+	if joinsRace && uniform(fd.t, 4, "a profile joins") > 0 &&
+		len(fd.w.Topology.Users) > 0 {
+		if t, defined := fd.definedTag(); defined {
+			k := fd.mint(at, fd.loginUserDraw(n), fd.keyTagsDraw(t))
+
+			return fd.loginOf(at, n, k, true).op, n
+		}
 	}
 
 	if uniform(fd.t, 3, "a key again") > 0 {
