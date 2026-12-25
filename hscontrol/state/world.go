@@ -2898,7 +2898,10 @@ func (w *world) SetUsers(users []types.User) error {
 
 					c.AuthKey.User = u.Clone()
 					if u == nil {
+						// As its row says: a key without a maker is the
+						// operator's, whose login would take the node.
 						c.AuthKey.UserID = nil
+						c.AuthKey.CreatedByUserID = new(types.MakerGone)
 					}
 
 					edited = true
