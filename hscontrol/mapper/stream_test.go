@@ -230,6 +230,7 @@ func TestStreamMembershipDeltaCandidates(t *testing.T) {
 
 			joined := mustNode(t, s, ids[2]).AsStruct()
 			joined.ID = types.NodeID(1 << 40)
+			joined.NodeKey = key.NewNode().Public()
 			joined.Hostname, joined.GivenName = "joined", "joined"
 			joined.IPv4, joined.IPv6 = new(netip.MustParseAddr("100.100.100.100")), nil
 
@@ -1225,6 +1226,7 @@ func TestStreamRouteOverlaySurvivesRerenderedPeer(t *testing.T) {
 
 	joined := mustNode(t, s, peer).AsStruct()
 	joined.ID = types.NodeID(1 << 40)
+	joined.NodeKey = key.NewNode().Public()
 	joined.Hostname, joined.GivenName = "joined", "joined"
 	joined.IPv4, joined.IPv6 = new(netip.MustParseAddr("100.100.100.100")), nil
 	s.PutNodeInStoreForTest(*joined)
