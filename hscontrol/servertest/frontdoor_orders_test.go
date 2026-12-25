@@ -4201,14 +4201,7 @@ func (fd *frontDoor) race(at string) {
 		return
 	}
 
-	// TODO(kradalby): read in a drawn doubt too, once the server no longer shows a node
-	// without an owner there, after the end of its user (PBT.md, an open red).
-	most := 3
-	if fd.faults != nil && fd.faults.doubt {
-		most = 0
-	}
-
-	reads := make([]int, rapid.IntRange(0, most).Draw(fd.t, "reads"))
+	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
 	for i := range reads {
 		// A client that polls asks the same again.
 		if i > 0 && rapid.Bool().Draw(fd.t, "the same read") {
