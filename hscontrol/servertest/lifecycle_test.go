@@ -275,7 +275,7 @@ func TestNodeExpiryPreservesControlConnection(t *testing.T) {
 				require.Eventually(t, func() bool { return time.Now().After(expiry) },
 					3*time.Second, 10*time.Millisecond)
 
-				_, changed := h.Server.State().ExpireExpiredNodes(lastCheck)
+				_, changed := h.Server.App.ExpireNodesForTest(lastCheck)
 				require.True(t, changed)
 			}
 
@@ -922,7 +922,7 @@ func TestNodeExpiryRouteFailover(t *testing.T) {
 				require.Eventually(t, func() bool { return time.Now().After(expiry) },
 					3*time.Second, 10*time.Millisecond)
 
-				h.Server.State().ExpireExpiredNodes(lastCheck)
+				h.Server.App.ExpireNodesForTest(lastCheck)
 			}
 
 			require.EventuallyWithT(t, func(c *assert.CollectT) {

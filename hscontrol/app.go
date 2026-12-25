@@ -219,29 +219,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	// Initialize ephemeral garbage collector
 	ephemeralGC := db.NewEphemeralGarbageCollector(func(ni types.NodeID) {
-		glog := log.With().
-			Caller().
-			Str(zf.Component, "ephemeral-gc").
-			Uint64(zf.NodeID, ni.Uint64()).
-			Logger()
-
-		// Schedule and Cancel run outside the session transition, so a
-		// disconnecting session can arm a timer after a reconnect already
-		// cancelled it. State rechecks lifetime and sessions against deletion.
-		deleted, err := app.state.DeleteEphemeralNode(ni)
-		if err != nil {
-			glog.Error().Err(err).Msg("node deletion failed")
-
-			// Its timer is spent, and a client that stays away arms no other. The
-			// full timeout, as this may replace the timer of a login since.
-			app.ephemeralGC.Schedule(ni, cfg.Node.Ephemeral.InactivityTimeout)
-
-			return
-		}
-
-		if deleted {
-			glog.Debug().Msg("node deleted after inactivity timeout")
-		}
+		_, _ = app.collectEphemeral(ni)
 	})
 	app.ephemeralGC = ephemeralGC
 
@@ -288,6 +266,36 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 	}
 
 	return &app, nil
+}
+
+// collectEphemeral deletes node ni, whose inactivity timer ran out, if it is still
+// idle, and reports whether it did.
+func (h *Headscale) collectEphemeral(ni types.NodeID) (bool, error) {
+	glog := log.With().
+		Caller().
+		Str(zf.Component, "ephemeral-gc").
+		Uint64(zf.NodeID, ni.Uint64()).
+		Logger()
+
+	// Schedule and Cancel run outside the session transition, so a
+	// disconnecting session can arm a timer after a reconnect already
+	// cancelled it. State rechecks lifetime and sessions against deletion.
+	deleted, err := h.state.DeleteEphemeralNode(ni)
+	if err != nil {
+		glog.Error().Err(err).Msg("node deletion failed")
+
+		// Its timer is spent, and a client that stays away arms no other. The
+		// full timeout, as this may replace the timer of a login since.
+		h.ephemeralGC.Schedule(ni, h.cfg.Node.Ephemeral.InactivityTimeout)
+
+		return false, err
+	}
+
+	if deleted {
+		glog.Debug().Msg("node deleted after inactivity timeout")
+	}
+
+	return deleted, nil
 }
 
 func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {

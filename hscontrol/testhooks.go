@@ -76,12 +76,18 @@ func (h *Headscale) StartEphemeralGCForTest(tb testing.TB) {
 	tb.Cleanup(h.startEphemeralGC())
 }
 
-// CollectEphemeralForTest is the inactivity timer of node id running out now:
-// spent, it deletes the node if that is still idle. It reports whether it did.
+// CollectEphemeralForTest is the inactivity timer of node id running out now.
+// It reports whether it deleted the node.
 func (h *Headscale) CollectEphemeralForTest(id types.NodeID) (bool, error) {
 	h.ephemeralGC.Cancel(id)
 
-	return h.state.DeleteEphemeralNode(id)
+	return h.collectEphemeral(id)
+}
+
+// ExpireNodesForTest is a tick of the expiry check, of the keys that ended since
+// last. It returns the next last, and whether one did.
+func (h *Headscale) ExpireNodesForTest(last time.Time) (time.Time, bool) {
+	return h.expireNodes(last)
 }
 
 // StartTasksForTest runs the scheduled tasks until tb ends.

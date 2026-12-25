@@ -166,8 +166,7 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 			}
 
 		case <-expireTicker.C:
-			lastExpiryCheck, _ = h.state.ExpireExpiredNodes(lastExpiryCheck)
-			h.state.CatchUpPolicyUsers()
+			lastExpiryCheck, _ = h.expireNodes(lastExpiryCheck)
 
 		case records, ok := <-extraRecordsUpdate:
 			if !ok {
@@ -181,6 +180,15 @@ func (h *Headscale) scheduledTasks(ctx context.Context) {
 			haProber.ProbeOnce(ctx)
 		}
 	}
+}
+
+// expireNodes is a tick of the expiry check: of the keys that ended since last. It
+// returns the next last, and whether one did.
+func (h *Headscale) expireNodes(last time.Time) (time.Time, bool) {
+	next, expired := h.state.ExpireExpiredNodes(last)
+	h.state.CatchUpPolicyUsers()
+
+	return next, expired
 }
 
 // clientVersionsInterval is how often the newest Tailscale clients are read.

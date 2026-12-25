@@ -95,7 +95,7 @@ func runNodeExpiryCompat(t *testing.T, id, observer string) {
 			case <-t.Context().Done():
 				return
 			case <-tick.C:
-				next, _ := r.srv.State().ExpireExpiredNodes(last)
+				next, _ := r.srv.App.ExpireNodesForTest(last)
 				last = next
 			}
 		}

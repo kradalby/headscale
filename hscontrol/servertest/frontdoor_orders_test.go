@@ -1981,7 +1981,7 @@ func (fd *frontDoor) sweepOp() *op {
 	var swept bool
 
 	o := &op{name: "the expiry sweep", all: true, run: func() {
-		_, swept = fd.srv.State().ExpireExpiredNodes(last)
+		_, swept = fd.srv.App.ExpireNodesForTest(last)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		// As of when it ran: the clock went on since.
