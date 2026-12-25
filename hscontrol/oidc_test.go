@@ -2185,31 +2185,59 @@ func TestFirstLoginRechecksEmail(t *testing.T) {
 	require.Equal(t, alice.ID, got.ID)
 }
 
-// An admin's bind of the identity between the lookup and the insert of a
-// first login is a race the next login resolves, not a server fault.
-func TestFirstLoginRechecksIdentity(t *testing.T) {
+// An admin's bind of the identity to another user, between the lookup and the
+// write of a first login, is a race the next login resolves, not a server
+// fault: when the login makes a user, and when it binds one by email.
+func TestFirstLoginLosesIdentity(t *testing.T) {
 	app := createTestApp(t)
-	provider := &AuthProviderOIDC{h: app, cfg: &types.OIDCConfig{}}
-	claims := &types.OIDCClaims{Iss: "https://idp.example.com", Sub: "alice"}
+	provider := &AuthProviderOIDC{
+		h:   app,
+		cfg: &types.OIDCConfig{BindLocalUsersByEmail: true},
+	}
+	claims := &types.OIDCClaims{
+		Iss:           "https://idp.example.com",
+		Sub:           "alice",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+	}
 
-	alice, _, err := app.state.CreateUser(types.User{Name: "alice"})
+	bob, _, err := app.state.CreateUser(types.User{Name: "bob"})
 	require.NoError(t, err)
 
 	_, _, err = app.state.SetUserProviderIdentifier(
-		types.UserID(alice.ID),
+		types.UserID(bob.ID),
 		claims.Identifier(),
 	)
 	require.NoError(t, err)
+
+	lost := func(err error) {
+		t.Helper()
+		require.Error(t, err)
+
+		rec := httptest.NewRecorder()
+		httpUserError(rec, userWriteError(fmt.Errorf("writing user: %w", err)))
+		require.Equal(t, http.StatusConflict, rec.Code)
+	}
 
 	var user types.User
 	user.FromClaim(claims, false)
 
 	_, _, err = provider.createUser(user, claims)
-	require.ErrorIs(t, err, errOIDCUserChanged)
+	lost(err)
+
+	alice, _, err := app.state.CreateUser(types.User{Name: "alice", Email: claims.Email})
+	require.NoError(t, err)
+
+	_, _, err = app.state.BindUserByEmail(
+		types.UserID(alice.ID),
+		claims.Email,
+		provider.updateFromClaims(*alice, true, claims),
+	)
+	lost(err)
 
 	got, _, err := provider.createOrUpdateUserFromClaim(claims)
 	require.NoError(t, err)
-	require.Equal(t, alice.ID, got.ID)
+	require.Equal(t, bob.ID, got.ID)
 }
 
 // A bind by email finds the email's one owner when it writes, not only when
