@@ -757,7 +757,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	fd.racing = true
+	fd.racing, fd.raced = true, true
 	fd.injected.Store(fd.faults)
 	fd.concurrently(at+": "+shape, nil, fns...)
 
@@ -1546,6 +1546,8 @@ func (fd *frontDoor) fork() *frontDoor {
 
 // adopt takes m, a fork of before, for the model, which was before.
 func (fd *frontDoor) adopt(m, before *frontDoor) {
+	fd.raced = false
+
 	used := map[*TestClient]bool{}
 
 	for _, nd := range m.nodes {

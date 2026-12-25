@@ -465,6 +465,9 @@ type frontDoor struct {
 	// keyAbout is the description of the key being made.
 	keyAbout string
 	racing   bool
+	// raced is set from there until an order explains the race, also while the
+	// server recovers from a fault.
+	raced bool
 	// keyBy is who owns the API key that made it, 0 for nobody.
 	keyBy uint
 	// creds are the case's API keys and OAuth clients, nil before the first.
@@ -2763,10 +2766,10 @@ func (fd *frontDoor) leave(at string, id types.NodeID) {
 	fd.apply(policymodel.Leave{ID: id})
 }
 
-// drop ends id's client, its node gone. In a race that client may have logged
-// in to another node since: [frontDoor.adopt] ends those left without one.
+// drop ends id's client, its node gone. Until a race is explained that client may
+// have logged in to another node: [frontDoor.adopt] ends those left without one.
 func (fd *frontDoor) drop(id types.NodeID) {
-	if nd := fd.nodes[id]; nd != nil && !fd.racing {
+	if nd := fd.nodes[id]; nd != nil && !fd.racing && !fd.raced {
 		nd.tc.cleanupOnce()
 	}
 

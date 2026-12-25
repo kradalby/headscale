@@ -221,3 +221,21 @@ func TestNextNodeIDs(t *testing.T) {
 	fd.new = []types.NodeID{6}
 	assert.Equal(t, types.NodeID(7), fd.nextNodeID(1), "PostgreSQL left one out")
 }
+
+// TestRacedClientOutlivesItsNode: a login of a race can have moved the client of a
+// node that is gone to another, which only the order that explains it tells.
+func TestRacedClientOutlivesItsNode(t *testing.T) {
+	const id types.NodeID = 7
+
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	tc := NewClient(t, srv, "web", WithUser(user))
+
+	fd := &frontDoor{raced: true, nodes: map[types.NodeID]*fdNode{id: {tc: tc}}}
+	fd.drop(id)
+	assert.True(t, tc.Polling())
+
+	fd.raced, fd.nodes[id] = false, &fdNode{tc: tc}
+	fd.drop(id)
+	assert.False(t, tc.Polling())
+}
