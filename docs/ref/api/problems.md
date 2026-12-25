@@ -339,7 +339,7 @@ The database does not answer.
 
 ### device_unsure { #device_unsure }
 
-The database may hold an earlier write of the device that the server has not read yet. The message says whether the change was made.
+The database may hold an earlier write of the device, or of a user, that the server has not read yet. The message says whether the change was made.
 
 ### policy_check_busy { #policy_check_busy }
 

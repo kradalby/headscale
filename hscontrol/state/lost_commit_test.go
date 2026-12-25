@@ -1954,3 +1954,52 @@ func TestLostCommitLeavesNoSharedAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestUnknownWriteOfAUserHoldsOthers: while the write of a user may be stored, no other
+// is checked against users that lack it, or writes back what it replaced.
+func TestUnknownWriteOfAUserHoldsOthers(t *testing.T) {
+	t.Parallel()
+
+	const email = "new@example.com"
+
+	s, p, alice, _ := doubtfulState(t)
+	id := types.UserID(alice.user.ID)
+	setEmail := func(u *types.User) error {
+		u.Email = email
+
+		return nil
+	}
+	setDisplay := func(u *types.User) error {
+		u.DisplayName = "Alice"
+
+		return nil
+	}
+
+	lands := make(chan struct{})
+	p.fault(commitFault{lands: lands})
+
+	_, err := s.UpdateUser(id, setEmail)
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	_, err = s.CreateLocalUser(types.User{Name: "carol", Email: email})
+	require.ErrorIs(t, err, ErrUserUnsure)
+	_, err = s.UpdateUser(id, setDisplay)
+	require.ErrorIs(t, err, ErrUserUnsure)
+
+	close(lands)
+
+	require.Eventually(t, func() bool {
+		_, err = s.UpdateUser(id, setDisplay)
+
+		return !errors.Is(err, ErrUserUnsure)
+	}, 20*time.Second, 10*time.Millisecond)
+	require.NoError(t, err)
+
+	_, err = s.CreateLocalUser(types.User{Name: "carol", Email: email})
+	require.ErrorIs(t, err, db.ErrUserEmailTaken)
+
+	stored, err := s.GetUserByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, email, stored.Email)
+	assert.Equal(t, "Alice", stored.DisplayName)
+}

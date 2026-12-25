@@ -750,7 +750,7 @@ var healthReasons = map[HealthCode]string{ //nolint:gosec // messages, not secre
 	ReasonDatabaseUnreachable: "The database does not answer.",
 	ReasonCredentialCheckBusy: "Every slot for checking an old-format credential hash stayed busy, so the credential was not checked.",
 	ReasonAuthRequestsFull:    "The server holds as many waiting auth requests as it may.",
-	ReasonDeviceUnsure:        "The database may hold an earlier write of the device that the server has not read yet. The message says whether the change was made.",
+	ReasonDeviceUnsure:        "The database may hold an earlier write of the device, or of a user, that the server has not read yet. The message says whether the change was made.",
 	ReasonPolicyCheckBusy:     "Another policy check ran for as long as this one could wait, so the policy was not checked.",
 }
 

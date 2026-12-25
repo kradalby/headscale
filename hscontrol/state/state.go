@@ -282,6 +282,9 @@ type State struct {
 	authEvicted atomic.Pointer[func()]
 
 	policyUsersStale atomic.Bool
+	// usersUnsure is how many writes of users may be stored and are not read yet.
+	// It grows under userUpdateMu. See [ErrUserUnsure].
+	usersUnsure atomic.Int32
 
 	// onNodeDeleted runs after a node deletion; see [State.OnNodeDeleted].
 	onNodeDeleted atomic.Pointer[func(types.NodeID)]
@@ -806,10 +809,13 @@ func (s *State) SetExtraRecords(records []tailcfg.DNSRecord) {
 // It is for a user of an identity provider and for /api/v1; a local user of
 // API v0 is [State.CreateLocalUser], which checks its texts.
 func (s *State) CreateUser(user types.User) (*types.User, error) {
-	s.userUpdateMu.Lock()
-	defer s.userUpdateMu.Unlock()
+	unlock, err := s.lockUsers()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
-	err := s.db.Write(func(tx *gorm.DB) error { return tx.Save(&user).Error })
+	err = s.db.Write(func(tx *gorm.DB) error { return tx.Save(&user).Error })
 	s.userWriteEnded(user.ID, err)
 
 	if err != nil {
@@ -826,10 +832,33 @@ func (s *State) CreateUser(user types.User) (*types.User, error) {
 	return &user, nil
 }
 
-// userWriteEnded has the users read again if err, the end of a write of user id,
-// says that it may be stored.
+// ErrUserUnsure is a write of a user that was not done, as an earlier one may be
+// stored: it would be checked against users that lack that one, or write back what
+// that one replaced.
+var ErrUserUnsure = errors.New(
+	"an earlier write of a user may be stored and is not read yet; " +
+		"nothing was changed, try again",
+)
+
+// lockUsers takes userUpdateMu for a write of a user, and returns the unlock.
+func (s *State) lockUsers() (func(), error) {
+	s.userUpdateMu.Lock()
+
+	if s.usersUnsure.Load() > 0 {
+		s.userUpdateMu.Unlock()
+
+		return nil, ErrUserUnsure
+	}
+
+	return s.userUpdateMu.Unlock, nil
+}
+
+// userWriteEnded refuses more writes of users, and has the users read again, if err,
+// the end of a write of user id, says that it may be stored. The caller holds
+// userUpdateMu.
 func (s *State) userWriteEnded(id uint, err error) {
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.usersUnsure.Add(1)
 		s.startLearner(func() { s.learnUserWrite(id) })
 	}
 }
@@ -852,8 +881,11 @@ func (s *State) writeUser(
 	userID types.UserID,
 	updateFn func(*gorm.DB, *types.User) error,
 ) (*types.User, error) {
-	s.userUpdateMu.Lock()
-	defer s.userUpdateMu.Unlock()
+	unlock, err := s.lockUsers()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	user, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.User, error) {
 		user, err := hsdb.GetUserByID(tx, userID)
@@ -1271,11 +1303,11 @@ var ErrStoredLater = errors.New(
 		"the change is in force and is stored after that",
 )
 
-// Unsure is what a client is told of err, [ErrDeviceUnsure] or
-// [ErrStoredLater], or nil for another error. The cause of err can name the
+// Unsure is what a client is told of err, [ErrDeviceUnsure], [ErrStoredLater] or
+// [ErrUserUnsure], or nil for another error. The cause of err can name the
 // database, which is not for an answer.
 func Unsure(err error) error {
-	for _, told := range []error{ErrDeviceUnsure, ErrStoredLater} {
+	for _, told := range []error{ErrDeviceUnsure, ErrStoredLater, ErrUserUnsure} {
 		if errors.Is(err, told) {
 			return told
 		}
@@ -5670,12 +5702,15 @@ func (s *State) destroyUser(
 	withNodes bool,
 	expect string,
 ) (*UserDeletion, error) {
-	s.userUpdateMu.Lock()
-	defer s.userUpdateMu.Unlock()
+	unlock, err := s.lockUsers()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	var del *UserDeletion
 
-	err := s.db.Write(func(tx *gorm.DB) error {
+	err = s.db.Write(func(tx *gorm.DB) error {
 		c, err := hsdb.LockUserContents(tx, userID)
 		if err != nil {
 			return err
@@ -5704,8 +5739,11 @@ func (s *State) destroyUser(
 // check and the insert run under the lock of every user write, as no unique
 // index holds the rule.
 func (s *State) CreateLocalUser(user types.User) (*types.User, error) {
-	s.userUpdateMu.Lock()
-	defer s.userUpdateMu.Unlock()
+	unlock, err := s.lockUsers()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	created, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) (*types.User, error) {
 		err := hsdb.CheckLocalUserTexts(tx, 0, user.Name, user.Email)

@@ -108,7 +108,7 @@ func (s *State) joinEnded(node *types.Node, err error) {
 // doubt adds to the doubt of dev, and has the database asked as soon as it
 // answers, so that a device whose client does not come back is known too.
 func (s *State) doubt(dev device, add func(d *deviceDoubt)) {
-	// A lost login may have created its user (OIDC), which the policy must see.
+	// The user of a lost login may be unpublished, and the policy must see it.
 	s.policyUsersStale.Store(true)
 
 	var known bool
@@ -654,17 +654,20 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 // learnUserWrite has the policy read the users once a write of user id, whose
 // COMMIT got no answer, has ended.
 func (s *State) learnUserWrite(id uint) {
-	s.untilAnswered(
-		func() error {
-			err := s.awaitWrite("users", uint64(id))
-			if err != nil {
-				return err
-			}
+	about := func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(id)) }
 
-			return s.refreshUsers()
-		},
-		func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(id)) },
+	s.untilAnswered(
+		func() error { return s.awaitWrite("users", uint64(id)) },
+		about,
 	)
+
+	if s.closing.Err() != nil {
+		return
+	}
+
+	// The database now answers with it, which is what writes are checked against.
+	s.usersUnsure.Add(-1)
+	s.untilAnswered(s.refreshUsers, about)
 }
 
 // learnPolicy puts the stored policy in force once a write of row id, whose

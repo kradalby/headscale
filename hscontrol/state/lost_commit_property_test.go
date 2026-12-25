@@ -634,14 +634,31 @@ func TestRapidUserWriteOfUnknownEnd(t *testing.T) {
 			s.CatchUpPolicyUsers()
 		}
 
+		// Until the write has ended another one is refused, and it can come again.
+		other := func() error {
+			_, err := s.CreateUser(types.User{Name: fmt.Sprintf("other-%d", round)})
+
+			return err
+		}
+		again, wanted := false, false
+
 		if rapid.Bool().Draw(rt, "another user comes") {
-			_, err = s.CreateUser(types.User{Name: fmt.Sprintf("other-%d", round)})
-			require.NoError(rt, err)
+			err = other()
+			again = err != nil
+			wanted = again || fault.lands != nil && !fault.drop
 		}
 
 		close(arrives)
 
 		s.learners.Wait()
+
+		if wanted {
+			require.ErrorIs(rt, err, ErrUserUnsure)
+		}
+
+		if again {
+			require.NoError(rt, other())
+		}
 
 		rows, err := s.ListAllUsers()
 		require.NoError(rt, err)
