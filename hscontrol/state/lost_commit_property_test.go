@@ -216,6 +216,9 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 
 		var logins sync.WaitGroup
 
+		// met is told once the deletion comes to its COMMIT, and closed if it never does.
+		met := make(chan bool, 1)
+
 		fault := commitFault{
 			drop: rapid.Bool().Draw(rt, "it is not stored"),
 			down: rapid.Bool().Draw(rt, "the database is away"),
@@ -224,7 +227,13 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 		switch rapid.IntRange(0, 2).Draw(rt, "a login comes") {
 		case 1:
 			// The deletion's locks are held.
-			fault.seen = func() { logins.Go(login) }
+			fault.seen = func() { met <- true }
+
+			logins.Go(func() {
+				if <-met {
+					login()
+				}
+			})
 		case 2:
 			logins.Go(login)
 		}
@@ -240,6 +249,7 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 			require.ErrorIs(rt, err, db.ErrUserStillHasNodes)
 			require.False(rt, withNodes)
 			p.take([]byte("commit\x00"))
+			close(met)
 		}
 
 		p.reach(true)
