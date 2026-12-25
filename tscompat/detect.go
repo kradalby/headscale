@@ -64,24 +64,6 @@ var selectorFields = map[string][]string{
 	"ipsets":        nil,
 }
 
-// inSelector reports whether the policy at path is in a field of
-// selectorFields; keys match without case, as Headscale's decoder matches
-// them.
-func inSelector(path []string) bool {
-	for section, fields := range selectorFields {
-		if !strings.EqualFold(section, path[0]) {
-			continue
-		}
-
-		return fields == nil || len(path) > 2 && slices.ContainsFunc(
-			fields,
-			func(f string) bool { return strings.EqualFold(f, path[2]) },
-		)
-	}
-
-	return false
-}
-
 // portFields are, by section of the policy, the fields whose selectors end
 // in a port: "autogroup:self:22".
 var portFields = map[string][]string{
@@ -92,24 +74,34 @@ var portFields = map[string][]string{
 // trimFields are, by section of the policy, the fields whose spaces
 // Headscale's parser trims; elsewhere they are part of the text.
 var trimFields = map[string][]string{
-	"acls":      {"src"},
+	"acls":      {"src", "users"},
 	"grants":    {"src", "dst"},
 	"ssh":       {"src", "dst", "users"},
 	"nodeAttrs": {"target"},
+	"sshTests":  {"src", "dst"},
 }
 
-// inField reports whether path is in one of fields; case is ignored, as
-// Headscale's decoder ignores it.
-func inField(fields map[string][]string, path []string) bool {
-	if len(path) < 3 {
-		return false
+// sameField reports whether the policy parser reads a and b as one field: it
+// ignores case, "_" and "-" in the name of a field. The name of a capability,
+// which holds a "/", is data it takes as it is.
+func sameField(a, b string) bool {
+	if strings.Contains(a, "/") {
+		return a == b
 	}
 
+	plain := strings.NewReplacer("_", "", "-", "")
+
+	return strings.EqualFold(plain.Replace(a), plain.Replace(b))
+}
+
+// inField reports whether path is in one of fields; a section with nil is
+// in it as a whole.
+func inField(fields map[string][]string, path []string) bool {
 	for section, names := range fields {
-		if strings.EqualFold(section, path[0]) {
-			return slices.ContainsFunc(
+		if sameField(section, path[0]) {
+			return names == nil || len(path) > 2 && slices.ContainsFunc(
 				names,
-				func(n string) bool { return strings.EqualFold(n, path[2]) },
+				func(n string) bool { return sameField(n, path[2]) },
 			)
 		}
 	}
@@ -138,7 +130,7 @@ func selector(match func(string) bool) Detector {
 
 		s.walkPolicy(func(at []string, v any) {
 			str, ok := v.(string)
-			if ok && inSelector(at) && (match(str) || match(bare(at, str))) {
+			if ok && inField(selectorFields, at) && match(bare(at, str)) {
 				uses = append(uses, Use{Where: policyWhere(at), What: str})
 			}
 		})
@@ -333,15 +325,14 @@ func walk(path []string, v any, f func([]string, any)) {
 }
 
 // matchPath reports whether path matches pattern: exactly, or with whole
-// set to false, anywhere below it. Keys match without case, as
-// Headscale's decoder matches them.
+// set to false, anywhere below it.
 func matchPath(pattern, path []string, whole bool) bool {
 	if len(path) < len(pattern) || whole && len(path) != len(pattern) {
 		return false
 	}
 
 	for i, p := range pattern {
-		if p != "*" && !strings.EqualFold(p, path[i]) {
+		if p != "*" && !sameField(p, path[i]) {
 			return false
 		}
 	}

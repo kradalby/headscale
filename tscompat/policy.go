@@ -377,7 +377,7 @@ var policyNodeAttrs = []Feature{
 		Import:    Blocks,
 		Note:      "Remove ipPool: Headscale's IP allocator cannot take pools.",
 		Issue:     "https://github.com/juanfont/headscale/issues/2912",
-		Uses:      policyKey("nodeAttrs", "*", "ipPool"),
+		Uses:      policyKey("nodeAttrs", "*", "ipPool", "*"),
 		Example:   `{"nodeAttrs": [{"target": ["*"], "ipPool": ["100.80.0.0/16"]}]}`,
 		Refusal:   policyv2.ErrNodeAttrIPPoolUnsupported,
 	},

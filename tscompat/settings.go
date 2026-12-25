@@ -53,7 +53,8 @@ var settings = []Feature{
 		Status:    Supported,
 		Import:    ByHand,
 		Note: "Set it before the import: a device with key expiry on and no date gets one " +
-			"from it then, and so does each one a user logs in with a new node key; 0s is never.",
+			"from it then. A user's login with a new node key takes its date from it when " +
+			"neither the client nor the identity provider gives one; 0s is never.",
 		Set: keyDuration,
 	},
 	{

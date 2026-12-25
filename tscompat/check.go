@@ -274,13 +274,13 @@ func unknownKeys(s *Snapshot) []Finding {
 	var policy, sets []Use
 
 	for _, k := range slices.Sorted(maps.Keys(top)) {
-		if !strings.HasPrefix(k, "#") && !known(k, policyFields()) {
+		if !strings.HasPrefix(k, "#") && !known(k, sameField, policyFields()...) {
 			policy = append(policy, Use{Where: policyWhere([]string{k})})
 		}
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(s.Settings)) {
-		if !known(k, nil) {
+		if !known(k, sameSetting) {
 			sets = append(
 				sets,
 				Use{Where: "settings: " + k, What: fmt.Sprint(s.Settings[k])},
@@ -301,10 +301,12 @@ func unknownKeys(s *Snapshot) []Finding {
 	return fs
 }
 
-// known reports whether a row names k as its Tailscale key, or Headscale
-// has a field of that name. Both ignore case, as Headscale's parser does.
-func known(k string, fields []string) bool {
-	eq := func(n string) bool { return strings.EqualFold(n, k) }
+// sameSetting compares as the rows look a setting up.
+func sameSetting(a, b string) bool { return a == b }
+
+// known reports whether a row names k as its Tailscale key, or fields has it.
+func known(k string, same func(a, b string) bool, fields ...string) bool {
+	eq := func(n string) bool { return same(n, k) }
 
 	if slices.ContainsFunc(fields, eq) {
 		return true

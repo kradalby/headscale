@@ -19,7 +19,7 @@ var users = []Feature{
 		Note: "Users come over by name and email. An OIDC login finds its user by issuer " +
 			"and subject, which Tailscale does not give: bind each user first " +
 			"(`headscale users bind`, or the OIDC option that binds by email), or the login " +
-			"makes a second user with the same email and the policy matches neither.",
+			"makes a second user, and with two users of one email the policy matches neither.",
 		Uses: listed("users", func(s *Snapshot) int { return len(importedUsers(s)) }),
 	},
 	{

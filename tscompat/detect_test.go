@@ -3,6 +3,7 @@ package tscompat
 import (
 	"testing"
 
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,6 +142,8 @@ func TestSelectorSpaces(t *testing.T) {
 		"ssh": [{"action": " check ", "src": ["autogroup:member"],
 			"dst": ["autogroup:self"], "users": ["root"]}],
 		"nodeAttrs": [{"target": ["*"], "attr": [" funnel "]}],
+		"tests": [{"src": " autogroup:member ", "accept": ["100.64.0.1:22"]}],
+		"sshTests": [{"src": " autogroup:member ", "dst": ["tag:s"], "accept": ["root"]}],
 		"autoApprovers": {"exitNode": [" autogroup:member "]}}`}
 
 	require.Equal(
@@ -148,12 +151,72 @@ func TestSelectorSpaces(t *testing.T) {
 		[]Use{
 			{Where: "policy: grants[0].src[0]", What: " autogroup:member "},
 			{Where: "policy: ssh[0].src[0]", What: "autogroup:member"},
+			{Where: "policy: sshTests[0].src", What: " autogroup:member "},
 		},
 		usesOf(s, "policy.autogroup.member"),
 	)
 	require.Empty(t, usesOf(s, "policy.autoApprovers.autogroup"))
 	require.Len(t, usesOf(s, "policy.ssh.check"), 1)
 	require.Empty(t, usesOf(s, "policy.nodeAttrs.funnel"), "an attr is taken as it is")
+
+	s.Policy = `{"acls": [{"action": "accept", "users": [" autogroup:member "],
+		"ports": ["*:*"]}]}`
+	require.Len(t, usesOf(s, "policy.autogroup.member"), 1)
+}
+
+// TestHostWithPort: a host may have the name of a prefix; what follows it in
+// an ACL dst is a port.
+func TestHostWithPort(t *testing.T) {
+	s := &Snapshot{Policy: `{"hosts": {"host": "10.0.0.5", "svc": "10.0.0.6"},
+		"acls": [{"action": "accept", "src": ["*"],
+			"dst": ["host:22", "svc:443", "host:db:22"]}]}`}
+
+	require.Equal(
+		t,
+		[]Use{{Where: "policy: acls[0].dst[2]", What: "host:db:22"}},
+		usesOf(s, "policy.selector.host-prefix"),
+	)
+	require.Empty(t, usesOf(s, "policy.selector.svc"))
+}
+
+// TestFieldSpellings: every spelling of a field Headscale's parser takes is
+// known and found; the name of a capability has one.
+func TestFieldSpellings(t *testing.T) {
+	for _, field := range []string{"tagOwners", "TAGOWNERS", "tag_owners", "tag-owners"} {
+		s := &Snapshot{Policy: `{"` + field + `": {"tag:s": ["alice@example.com"]}}`}
+
+		_, err := policyv2.ParsePolicy([]byte(s.Policy))
+		require.NoError(t, err)
+		require.Empty(t, unknownKeys(s), field)
+		require.Len(t, usesOf(s, "policy.tagOwners"), 1, field)
+	}
+
+	for capability, want := range map[string]int{
+		"tailscale.com/cap/relay": 1,
+		"TAILSCALE.COM/CAP/RELAY": 0,
+	} {
+		s := &Snapshot{Policy: `{"grants": [{"src": ["*"], "dst": ["*"],
+			"app": {"` + capability + `": [{}]}}]}`}
+		require.Len(t, usesOf(s, "policy.grants.relay"), want, capability)
+	}
+
+	require.Len(
+		t,
+		unknownKeys(&Snapshot{Settings: map[string]any{"HTTPSENABLED": true}}),
+		1,
+		"no row looks a setting up by this name",
+	)
+}
+
+// TestEmptyIPPool: Headscale refuses a pool only when it names a prefix.
+func TestEmptyIPPool(t *testing.T) {
+	for pool, want := range map[string]int{
+		`[]`: 0, `null`: 0, `["100.80.0.0/16"]`: 1,
+	} {
+		s := &Snapshot{Policy: `{"nodeAttrs": [{"target": ["*"],
+			"attr": ["magicdns-aaaa"], "ipPool": ` + pool + `}]}`}
+		require.Len(t, usesOf(s, "policy.nodeAttrs.ipPool"), want, pool)
+	}
 }
 
 // TestProviderUserWithPort: an ACL dst adds a port to the user.
