@@ -272,7 +272,32 @@ var StoredTo time.Duration
 func asStored(n *types.Node) *types.Node {
 	n.CreatedAt = n.CreatedAt.Truncate(StoredTo)
 
-	for _, at := range []**time.Time{&n.Expiry, &n.LastSeen, &n.OfflineSince} {
+	times := []**time.Time{&n.Expiry, &n.LastSeen, &n.OfflineSince}
+
+	users := []*types.User{n.User}
+
+	if k := n.AuthKey; k != nil {
+		times = append(
+			times,
+			&k.LastSeen,
+			&k.FirstUsed,
+			&k.CreatedAt,
+			&k.Expiration,
+			&k.Revoked,
+		)
+		users = append(
+			users,
+			k.User,
+		)
+	}
+
+	for _, u := range users {
+		if u != nil {
+			u.CreatedAt = u.CreatedAt.Truncate(StoredTo)
+		}
+	}
+
+	for _, at := range times {
 		if *at != nil {
 			*at = new((*at).Truncate(StoredTo))
 		}

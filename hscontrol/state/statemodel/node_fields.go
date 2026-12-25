@@ -510,14 +510,26 @@ func seenDiff(n *types.Node, w nodeWant) string {
 	return ""
 }
 
+// gormsOwn is why no judge reads a column that only gorm writes and reads.
+const gormsOwn = "gorm's bookkeeping, which nothing reads or serves"
+
 // rowFields hold a node's row to the node in memory: every column to the
-// same field, but for those named here.
+// same field, but for those named here, and the user and the key it hangs on
+// to theirs.
 var rowFields = Fields[*types.Node, *types.Node]{
-	Rules: rowRules(),
+	Rules: columnRules(map[string]func(row, n *types.Node) string{
+		"LastSeen": rowSeenDiff,
+		"User": func(row, n *types.Node) string {
+			return hangsDiff("its user", &rowUserFields, row.User, n.User)
+		},
+		"AuthKey": func(row, n *types.Node) string {
+			return hangsDiff("its key", &rowKeyFields, row.AuthKey, n.AuthKey)
+		},
+		"UpdatedAt": nil,
+		"DeletedAt": nil,
+	}),
 	Open: map[string]string{
-		"User":      "an association, loaded from UserID",
-		"AuthKey":   "an association, loaded from AuthKeyID",
-		"UpdatedAt": "gorm's bookkeeping, which nothing reads or serves",
+		"UpdatedAt": gormsOwn,
 		"DeletedAt": "a deleted node has no row: the list of rows is held to the model's",
 	},
 	Loose: map[string]string{
@@ -525,56 +537,103 @@ var rowFields = Fields[*types.Node, *types.Node]{
 	},
 }
 
-func rowRules() []Rule[*types.Node, *types.Node] {
-	t := reflect.TypeFor[types.Node]()
+// rowUserFields hold the row of a user to the user that a node or a key in
+// memory carries.
+var rowUserFields = Fields[*types.User, *types.User]{
+	Rules: append(
+		columnRules(map[string]func(row, u *types.User) string{"Model": nil}),
+		Rule[*types.User, *types.User]{
+			[]string{"Model"},
+			func(row, u *types.User) string {
+				return all(
+					columnDiff("ID", row.ID, u.ID),
+					columnDiff("CreatedAt", row.CreatedAt, u.CreatedAt),
+				)
+			},
+		},
+	),
+}
 
-	var out []Rule[*types.Node, *types.Node]
+// rowKeyFields hold the row of an auth key to the key that a node in memory
+// carries.
+var rowKeyFields = Fields[*types.Credential, *types.Credential]{
+	Rules: columnRules(map[string]func(row, k *types.Credential) string{
+		"User": func(row, k *types.Credential) string {
+			return hangsDiff("its user", &rowUserFields, row.User, k.User)
+		},
+		"Revoked": nil,
+	}),
+	Open: map[string]string{
+		"Revoked": "only a login asks whether a key is revoked, and it asks the row. The copy a node " +
+			"carries never learns of it: who comes to read it there must first have it told, " +
+			"and judged here",
+	},
+}
+
+// hangsDiff is how the row of what a record hangs on differs from the copy that the
+// record in memory carries, or "".
+func hangsDiff[T any](what string, f *Fields[*T, *T], row, have *T) string {
+	d := ""
+
+	switch {
+	case row == nil && have == nil:
+	case row == nil:
+		d = "no row, in memory one"
+	case have == nil:
+		d = "a row, in memory none"
+	default:
+		d = f.Diff(row, have)
+	}
+
+	if d != "" {
+		d = what + ": " + d
+	}
+
+	return d
+}
+
+// columnRules hold each column of a row to the same field in memory. special has the
+// rules of the fields that differ in more than that, nil for one with none.
+func columnRules[T any](special map[string]func(row, have *T) string) []Rule[*T, *T] {
+	var out []Rule[*T, *T]
+
+	t := reflect.TypeFor[T]()
 
 	for i := range t.NumField() {
 		f := t.Field(i)
 
+		diff, ok := special[f.Name]
+
 		switch {
+		case ok:
 		case f.Tag.Get("gorm") == "-":
 			// Runtime only: no row holds it.
-			out = append(
-				out,
-				Rule[*types.Node, *types.Node]{
-					[]string{f.Name},
-					func(row, _ *types.Node) string { return "" },
-				},
-			)
-
-			continue
-		case slices.Contains([]string{"User", "AuthKey", "UpdatedAt", "DeletedAt"}, f.Name):
-			continue
-		case f.Name == "LastSeen":
-			out = append(
-				out,
-				Rule[*types.Node, *types.Node]{[]string{f.Name}, rowSeenDiff},
-			)
-
-			continue
+			diff = func(_, _ *T) string { return "" }
+		default:
+			diff = func(row, have *T) string {
+				return columnDiff(
+					f.Name,
+					reflect.ValueOf(row).Elem().Field(i).Interface(),
+					reflect.ValueOf(have).Elem().Field(i).Interface(),
+				)
+			}
 		}
 
-		out = append(
-			out,
-			Rule[*types.Node, *types.Node]{
-				[]string{f.Name},
-				func(row, n *types.Node) string {
-					have := reflect.ValueOf(row).Elem().Field(i).Interface()
-					want := reflect.ValueOf(n).Elem().Field(i).Interface()
-
-					if h, w := column(have), column(want); h != w {
-						return fmt.Sprintf("%s %s, in memory %s", f.Name, h, w)
-					}
-
-					return ""
-				},
-			},
-		)
+		if diff != nil {
+			out = append(out, Rule[*T, *T]{[]string{f.Name}, diff})
+		}
 	}
 
 	return out
+}
+
+// columnDiff is how a column of a row differs from the field in memory, or "".
+func columnDiff(name string, row, have any) string {
+	if h, w := column(row), column(have); h != w {
+		return fmt.Sprintf("%s %s, in memory %s", name, h, w)
+	}
+
+	return ""
 }
 
 // column is v as a row can hold it: no nil apart from empty, times in UTC.
