@@ -75,25 +75,36 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 			&d.PostureAttributes,
 		)
 		if status, ok := errors.AsType[*StatusError](err); ok {
+			unread := []tscompat.Unread{{
+				Path:   "/device/{id}/attributes",
+				Status: status.Code,
+			}}
+
 			if status.Code == http.StatusNotFound {
-				gone[i], err = c.gone(ctx, id)
-				if err != nil {
+				code, err := c.deviceStatus(ctx, id)
+
+				switch {
+				case err != nil:
 					return nil, err
+				case code == http.StatusNotFound:
+					gone[i] = true
+
+					snap.Gone = append(snap.Gone, d.Name)
+
+					continue
+				case code != http.StatusOK:
+					status = &StatusError{Code: code}
+					unread = append(
+						unread,
+						tscompat.Unread{Path: "/device/{id}", Status: code},
+					)
 				}
 			}
 
-			if gone[i] {
-				snap.Gone = append(snap.Gone, d.Name)
-
-				continue
-			}
-
-			unread := tscompat.Unread{
-				Path:   "/device/{id}/attributes",
-				Status: status.Code,
-			}
-			if !slices.Contains(c.unread, unread) {
-				c.unread = append(c.unread, unread)
+			for _, u := range unread {
+				if !slices.Contains(c.unread, u) {
+					c.unread = append(c.unread, u)
+				}
 			}
 
 			if status.Code == http.StatusNotFound {
@@ -165,12 +176,13 @@ func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 	return snap, nil
 }
 
-// gone reports whether the source no longer has the device.
-func (c *client) gone(ctx context.Context, id string) (bool, error) {
+// deviceStatus is the HTTP status the source answers for the device: 404 when
+// it no longer has it.
+func (c *client) deviceStatus(ctx context.Context, id string) (int, error) {
 	_, err := c.raw(ctx, "/device/"+url.PathEscape(id), "application/json")
 	if status, ok := errors.AsType[*StatusError](err); ok {
-		return status.Code == http.StatusNotFound, nil
+		return status.Code, nil
 	}
 
-	return false, err
+	return http.StatusOK, err
 }

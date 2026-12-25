@@ -190,6 +190,23 @@ func TestTailnetUnread(t *testing.T) {
 			},
 		},
 		{
+			name: "a refusal to say whether a device is gone keeps it, and stops",
+			status: map[string]int{
+				"/device/1002":            http.StatusTooManyRequests,
+				"/device/1002/attributes": http.StatusNotFound,
+			},
+			wantUnread: []tscompat.Unread{
+				{Path: "/device/{id}/attributes", Status: http.StatusNotFound},
+				{Path: "/device/{id}", Status: http.StatusTooManyRequests},
+				{Path: "/tailnet/-/logging/network/stream", Status: http.StatusNotFound},
+			},
+			check: func(t *testing.T, snap *tscompat.Snapshot) {
+				t.Helper()
+				require.Len(t, snap.Devices, 3)
+				require.Nil(t, snap.Devices[2].PostureAttributes)
+			},
+		},
+		{
 			name: "attributes the key may not read keep the device",
 			status: map[string]int{
 				"/device/1002/attributes": http.StatusNotFound,
