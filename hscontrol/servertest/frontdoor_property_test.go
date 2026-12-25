@@ -356,6 +356,9 @@ type frontDoor struct {
 	// racers are the clients that may have spoken in the race an order is of,
 	// each with how often it had registered before.
 	racers map[*TestClient]int
+	// goesOn: the server lost the answer to a COMMIT and did not start again since, so
+	// that memory alone can be wrong.
+	goesOn bool
 	// lag is, of a model an order is played on, what memory may not show yet.
 	lag *fdLag
 	// sat are the nodes that had a session open since the last settle, noted
@@ -6127,7 +6130,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 			}
 		},
 	)
-	fd.restarted = time.Now()
+	fd.restarted, fd.goesOn = time.Now(), false
 	fd.listen()
 
 	// It remembers nothing that waits for a person.
@@ -7413,6 +7416,9 @@ func (c *caseTB) end() {
 	}
 }
 
+// What a run counts of the COMMITs that got no answer.
+const fdGoesOn = "a server goes on after a COMMIT unanswered"
+
 // fdTally counts what a run did.
 type fdTally struct {
 	// mu guards steps for the writes a race's goroutines count.
@@ -7507,6 +7513,11 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 		if t.edits[kind] == 0 {
 			tb.Errorf("no case took the lifecycle edit: %s", kind)
 		}
+	}
+
+	// Only PostgreSQL loses the answer to a COMMIT.
+	if testDatabase != nil && t.steps[fdGoesOn] == 0 {
+		tb.Errorf("no case had %s", fdGoesOn)
 	}
 
 	// Each operation of a race overlapped another on something both were on.

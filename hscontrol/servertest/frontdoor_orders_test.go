@@ -735,7 +735,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		o.polls = o.streams && o.client.Polling()
 	}
 
-	reloaded := fd.reloads(at, ops)
+	lost, reloaded := fd.reloads(at, ops)
 
 	// The nodes the operations made, by the IDs the server gave them.
 	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
@@ -770,9 +770,11 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
-		if reloaded {
+		if lost {
 			for id, nd := range m.nodes {
-				nd.life.Restarted()
+				if reloaded {
+					nd.life.Restarted()
+				}
 
 				was := before.nodes[id]
 				nv, ok := fd.srv.State().GetNodeByID(id)
@@ -961,12 +963,13 @@ func (fd *frontDoor) writesOf(tc *TestClient) {
 // the answer to a COMMIT.
 func (fd *frontDoor) faultMet() bool { return fd.faults != nil && fd.faults.met.Load() }
 
-// reloads starts the server again after a race that lost the answer to a COMMIT,
-// and reports whether it did: memory lacks what that write stored, so what the
-// server holds is what it loads.
-func (fd *frontDoor) reloads(at string, ops []*op) bool {
+// reloads reports whether the race lost the answer to a COMMIT, and has the server
+// find out what is stored. Then it starts the server again, or not, which it reports
+// too: a server that goes on must hold what the rows do, and one that starts again
+// loads it, whatever memory had wrong.
+func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 	if !fd.faultMet() {
-		return false
+		return false, false
 	}
 
 	fd.run.tally.step(
@@ -980,13 +983,21 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 
 	// The server knows that a write failed, and what it holds stands.
 	if !fd.faults.noAnswer.Load() {
-		return false
+		return false, false
 	}
 
 	fd.recovers(at)
 
 	if fd.faults.fails {
 		fd.retries(at, ops)
+	}
+
+	if !rapid.Bool().Draw(fd.t, "the server starts again") {
+		fd.run.tally.step(fdGoesOn)
+
+		fd.goesOn = true
+
+		return true, false
 	}
 
 	// A server that starts again knows no session before.
@@ -999,11 +1010,11 @@ func (fd *frontDoor) reloads(at string, ops []*op) bool {
 		fd.tb,
 		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
 	)
-	fd.restarted, fd.records = time.Now(), nil
+	fd.restarted, fd.records, fd.goesOn = time.Now(), nil, false
 	fd.listen()
 	fd.quiet(at)
 
-	return true
+	return true, true
 }
 
 // recovers waits until the server has asked after a write that got no answer, and
@@ -4117,12 +4128,12 @@ func (fd *frontDoor) race(at string) {
 
 	fd.afterRace(at, ops, held)
 
-	// What broke the connections was the server's end, half the time. One that
-	// lost a COMMIT's answer starts again too, to read what is stored.
+	// What broke the connections was the server's end, half the time. One whose
+	// database failed starts again as often.
 	unsure := fd.faultMet()
 	fd.failedAt, fd.faults = fd.lastFailure(), nil
 
-	if unsure || fd.breaks && rapid.Bool().Draw(fd.t, "it was a restart") {
+	if (unsure || fd.breaks) && rapid.Bool().Draw(fd.t, "it was a restart") {
 		fd.settle(at)
 		fd.restart(at, false)
 	}

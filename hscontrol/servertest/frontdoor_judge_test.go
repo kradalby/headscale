@@ -587,6 +587,14 @@ func (fd *frontDoor) requireStored(after string) {
 	if d := statemodel.Stored(fd); d != "" {
 		fd.t.Fatalf("after %s: %s", after, d)
 	}
+
+	if !fd.goesOn {
+		return
+	}
+
+	if d := statemodel.Persisted(fd.srv.State()); d != "" {
+		fd.t.Fatalf("after %s, a COMMIT unanswered before: %s", after, d)
+	}
 }
 
 // The front door is a level the shared judges read.
