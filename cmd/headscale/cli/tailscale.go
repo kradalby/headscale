@@ -126,10 +126,14 @@ create its users, its policy and its nodes in this server. Each node keeps
 the ID, the machine key, the addresses, the name, the owner or tags and the
 approved routes it has in Tailscale, so that its client, pointed at this
 server with an auth key of its owner, or a tagged auth key, comes back as
-that node, even one that switches without a restart.
+that node, even one that switches without a restart. A device whose ID
+Headscale cannot keep is named in a warning; the clients then need a restart.
+A user this server has by the same name is reused when the email is the same
+too.
 
 What is not carried over, by-hand or lost, is printed as warnings on stderr;
-a setting is one only when this server holds another value than the tailnet.
+a setting is one only when this server holds another value than the tailnet,
+HTTPS certificates whenever the tailnet has them.
 The server checks the whole import first; a node or a user that collides
 with one it holds is refused, by name, and nothing is written. The command
 asks before it writes; --force answers. --dry-run stops after the server's
@@ -350,6 +354,33 @@ func place(u tscompat.Use) string {
 	return table.Visible(u.Where, "") + ": " + table.Visible(u.What, `\`)
 }
 
+// placeMarkdown is [place] with the texts as code spans: a page would drop
+// backslashes of a command to copy, and show a device's name as a link or an
+// image.
+func placeMarkdown(u tscompat.Use) string {
+	where := asCode(table.Visible(u.Where, ""))
+	if u.What == "" {
+		return where
+	}
+
+	return where + ": " + asCode(table.Visible(u.What, `\`))
+}
+
+// asCode is s as Markdown code, in more backticks than s has in a row.
+func asCode(s string) string {
+	fence := "`"
+	for strings.Contains(s, fence) {
+		fence += "`"
+	}
+
+	// A page drops the one space, which keeps a backtick from the fence.
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+
+	return fence + s + fence
+}
+
 // places are all the uses of a finding, on one line.
 func places(uses []tscompat.Use) string {
 	entries := make([]string, 0, len(uses))
@@ -424,7 +455,7 @@ func checklist(r tscompat.Report, config string) string {
 			b.WriteString("\n")
 
 			for _, u := range f.Uses {
-				b.WriteString("  - " + place(u) + "\n")
+				b.WriteString("  - " + placeMarkdown(u) + "\n")
 			}
 		}
 
@@ -501,9 +532,15 @@ func refusedImport(err error, body clientv0.ImportBody) error {
 
 		//nolint:errchkjson // a map that came from JSON
 		b, _ := json.Marshal(re.Problem.Details)
-		_ = clientv0.DecodeResponse(b, &d)
+		if clientv0.DecodeResponse(b, &d) != nil {
+			return err
+		}
 
 		for _, r := range d.Refusals {
+			if r.Location == "" || r.Reason == "" {
+				return err
+			}
+
 			line := importField(r.Location, body) + " " + refusalReason(r.Reason)
 
 			h, err := r.Holder.Get()
@@ -526,7 +563,7 @@ func refusedImport(err error, body clientv0.ImportBody) error {
 		return err
 	}
 
-	// Details this build does not know: the error says more than no line.
+	// The error says more than no line.
 	if len(lines) == 0 {
 		return err
 	}

@@ -529,6 +529,36 @@ func TestTailscaleKeyCommands(t *testing.T) {
 	require.Equal(t, 3, ran, "an auth key, an API key and an OAuth client")
 }
 
+// TestChecklistCode: a text of the tailnet is code on the page, whatever it
+// holds.
+func TestChecklistCode(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		use  tscompat.Use
+		want string
+	}{
+		{
+			tscompat.Use{Where: "device [a](https://b)"},
+			"`device [a](https://b)`",
+		},
+		{
+			tscompat.Use{Where: "key k1", What: `headscale -d '\'"\\"`},
+			"`key k1`: `headscale -d '\\'\"\\\\\"`",
+		},
+		{
+			tscompat.Use{Where: "a`b``c"},
+			"```a`b``c```",
+		},
+		{
+			tscompat.Use{Where: "`a"},
+			"`` `a ``",
+		},
+	} {
+		require.Equal(t, tt.want, placeMarkdown(tt.use))
+	}
+}
+
 // TestRefusedImport: a refusal always says why, also one in a form this build
 // does not know.
 func TestRefusedImport(t *testing.T) {
@@ -549,9 +579,16 @@ func TestRefusedImport(t *testing.T) {
 		errPolicyInFile,
 	)
 
-	_, ok := errors.AsType[*clientv0.ResponseError](refused(
-		clientv0.ProblemCodeImportRefused,
-		map[string]any{"refusals": "of another form"},
-	))
-	require.True(t, ok, "the server's own answer")
+	for _, refusals := range []any{
+		"of another form",
+		[]any{},
+		[]any{map[string]any{}},
+		[]any{map[string]any{"location": "body.users[0].name", "reason": "new"}, "x"},
+	} {
+		_, ok := errors.AsType[*clientv0.ResponseError](refused(
+			clientv0.ProblemCodeImportRefused,
+			map[string]any{"refusals": refusals},
+		))
+		require.True(t, ok, "%v: the server's own answer", refusals)
+	}
 }
