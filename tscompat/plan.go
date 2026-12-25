@@ -82,7 +82,7 @@ func importNode(d Device, owners map[string]string) clientv0.ImportNodeBody {
 		// The server's policy check judges routes as announced, as verify
 		// does; peers get no route for an approval alone.
 		AnnouncedRoutes: new(orEmpty(d.AdvertisedRoutes)),
-		// Tailscale sends year 1 for "never"; Headscale reads none as
+		// Tailscale sends the zero time for "never"; Headscale reads none as
 		// its node.expiry, or never when key expiry is off.
 		Expiry:            timeOrNil(d.Expires),
 		KeyExpiryDisabled: d.KeyExpiryDisabled,
@@ -254,7 +254,7 @@ func timeOf(s string) time.Time {
 
 func timeOrNil(s string) *time.Time {
 	t := timeOf(s)
-	if t.Year() <= 1 {
+	if t.IsZero() {
 		return nil
 	}
 

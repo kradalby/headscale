@@ -439,3 +439,10 @@ func TestRefused(t *testing.T) {
 		Use{Where: "device nobodys", What: "it has neither user nor tags"},
 	)
 }
+
+// TestPastExpiryKept: only the zero time means never; any other date, however
+// old, is one the device has.
+func TestPastExpiryKept(t *testing.T) {
+	require.Nil(t, timeOrNil("0001-01-01T00:00:00Z"))
+	require.NotNil(t, timeOrNil("0001-01-02T00:00:00Z"))
+}
