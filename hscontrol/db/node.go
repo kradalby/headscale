@@ -215,9 +215,15 @@ func (hsdb *HSDatabase) DeleteNode(node *types.Node) error {
 func DeleteNode(tx *gorm.DB,
 	node *types.Node,
 ) error {
+	machine := tx.Where("machine_key = ?", node.MachineKey.String())
+	if node.MachineKey.IsZero() {
+		// The schema lets a row have none, which reads as the zero key.
+		machine = machine.Or("machine_key IS NULL")
+	}
+
 	// Unscoped causes the node to be fully removed from the database.
 	result := tx.Unscoped().
-		Where("machine_key = ?", node.MachineKey.String()).
+		Where(machine).
 		Delete(&types.Node{}, node.ID)
 	if result.Error != nil {
 		return result.Error

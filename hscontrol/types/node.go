@@ -137,7 +137,15 @@ func (id *NodeID) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 
-	parsed, err := ParseNodeID(strings.Trim(string(b), `"`))
+	digits := string(b)
+	if strings.HasPrefix(digits, `"`) {
+		err := json.Unmarshal(b, &digits)
+		if err != nil {
+			return fmt.Errorf("parsing node ID %s: %w", b, err)
+		}
+	}
+
+	parsed, err := ParseNodeID(digits)
 	if err != nil {
 		return fmt.Errorf("parsing node ID %s: %w", b, err)
 	}

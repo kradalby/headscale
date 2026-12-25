@@ -4748,6 +4748,27 @@ func TestDeleteNodeRowOfNoNode(t *testing.T) {
 	require.ErrorIs(t, s.deleteNodeRow(types.NodeView{}), ErrNodeNotInNodeStore)
 }
 
+// TestDeleteNodeWithoutMachineKey: the schema lets a row have no machine key.
+func TestDeleteNodeWithoutMachineKey(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	require.NoError(
+		t,
+		s.db.DB.Exec("UPDATE nodes SET machine_key = NULL WHERE id = ?", id).Error,
+	)
+
+	nodes, err := s.db.ListNodes()
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+
+	require.NoError(t, s.db.DeleteNode(nodes[0]))
+
+	nodes, err = s.db.ListNodes()
+	require.NoError(t, err)
+	require.Empty(t, nodes)
+}
+
 // deleteRaceSetup is a State whose IPv4 range holds two addresses: one node
 // has the first, the second is taken, so a free shows in the next
 // allocation.

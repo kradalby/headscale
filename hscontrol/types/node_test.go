@@ -1988,6 +1988,9 @@ func TestNodeIDJSON(t *testing.T) {
 	var old struct{ ID NodeID }
 	require.NoError(t, json.Unmarshal([]byte(`{"ID": 7}`), &old))
 	assert.Equal(t, NodeID(7), old.ID)
+
+	require.NoError(t, json.Unmarshal([]byte(`{"ID": "\u0038"}`), &old))
+	assert.Equal(t, NodeID(8), old.ID)
 }
 
 func TestStableID(t *testing.T) {
