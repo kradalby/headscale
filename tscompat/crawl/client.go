@@ -35,7 +35,7 @@ var (
 	ErrStatus = errors.New("unexpected status")
 	// ErrBaseURL is a [Config.BaseURL] that names no server.
 	ErrBaseURL = errors.New(
-		"the API URL is not http or https with a host, without ? and #",
+		"the API URL is not http or https with a host, or has a user, ? or #",
 	)
 	// ErrNoList is an answer without the list the crawl cannot do without.
 	ErrNoList = errors.New("the answer holds no list")
@@ -83,7 +83,7 @@ func newClient(cfg Config) (*client, error) {
 	// No default: the key of another server would go to Tailscale.
 	u, err := url.Parse(cfg.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-		strings.ContainsAny(cfg.BaseURL, "?#") {
+		u.User != nil || strings.ContainsAny(cfg.BaseURL, "?#") {
 		return nil, ErrBaseURL
 	}
 

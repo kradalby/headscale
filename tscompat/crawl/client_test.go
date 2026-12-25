@@ -79,6 +79,11 @@ func TestNewClient(t *testing.T) {
 			wantErr: ErrBaseURL,
 		},
 		{
+			name:    "a user",
+			cfg:     Config{APIKey: testKey, BaseURL: "https://user@hs.example.com"},
+			wantErr: ErrBaseURL,
+		},
+		{
 			name:    "no scheme",
 			cfg:     Config{APIKey: testKey, BaseURL: "hs.example.com"},
 			wantErr: ErrBaseURL,
