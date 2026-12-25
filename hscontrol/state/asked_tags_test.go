@@ -14,7 +14,7 @@ import (
 
 // TestTagsAskedAwake: a client that asks for other tags than last under its live node
 // key gets them if the owner of its node may give each, else its key expires, as
-// recorded from Tailscale (node-tags-ask, node-tags-ask-changed, node-tags-ask-kept).
+// recorded from Tailscale (node-tags-ask, -changed, -kept and -tagged).
 func TestTagsAskedAwake(t *testing.T) {
 	const policy = `{"tagOwners": {
 		"tag:client":   ["alice@"],
@@ -22,7 +22,8 @@ func TestTagsAskedAwake(t *testing.T) {
 		"tag:foreign":  ["bob@"],
 		"tag:second":   ["alice@"],
 		"tag:tagowned": ["tag:second"],
-		"tag:self":     ["tag:self", "alice@"]
+		"tag:self":     ["tag:self", "alice@"],
+		"tag:bytagged": ["autogroup:tagged"]
 	}}`
 
 	type tags = []string
@@ -130,6 +131,31 @@ func TestTagsAskedAwake(t *testing.T) {
 			has:  tags{"tag:self", "tag:client"},
 			asks: tags{"tag:self"},
 			want: tags{"tag:self"},
+		},
+		{
+			name: "owned by every tag",
+			has:  tags{"tag:prod"},
+			asks: tags{"tag:bytagged"},
+			want: tags{"tag:bytagged"},
+		},
+		{
+			name:    "owned by every tag, and the present one",
+			has:     tags{"tag:prod"},
+			asks:    tags{"tag:prod", "tag:bytagged"},
+			want:    tags{"tag:prod"},
+			expired: true,
+		},
+		{
+			name:  "only the one owned by every tag",
+			has:   tags{"tag:prod"},
+			admin: tags{"tag:prod", "tag:bytagged"},
+			asks:  tags{"tag:bytagged"},
+			want:  tags{"tag:bytagged"},
+		},
+		{
+			name:    "user, owned by every tag",
+			asks:    tags{"tag:bytagged"},
+			expired: true,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

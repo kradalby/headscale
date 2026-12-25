@@ -47,14 +47,14 @@ var reauthSkipReasons = map[string]string{
 	"ephemeral-lifecycle/late-expired/late-exp/text":        refusalText,
 	"ephemeral-lifecycle/late-expired/late-exp/legacy-text": refusalText,
 
-	"reauth-wake-tags/wt-foreign-restart/obs/filter":       expiredSource,
-	"reauth-wake-tags/wt-foreign-tsnet-restart/obs/filter": expiredSource,
+	"reauth-wake-tags/wt-foreign-restart/obs/filter":       refusedAsk,
+	"reauth-wake-tags/wt-foreign-tsnet-restart/obs/filter": refusedAsk,
 }
 
 const (
-	refusalText   = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
-	expiredSource = "EXPIRED_SOURCE: SaaS leaves a device whose key expired a day ago out of the filters; " +
-		"headscale keeps it in, as it does one whose key expired just now, and as SaaS does that one"
+	refusalText = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
+	refusedAsk  = "REFUSED_ASK: SaaS leaves a user's device out of the filters of others while the tags " +
+		"it last asked for are refused; headscale only expires its key"
 )
 
 // reauthNotCompared lists, by key prefix, checks left out: SaaS's answer
