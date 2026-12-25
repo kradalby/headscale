@@ -59,6 +59,16 @@ func TestNewClient(t *testing.T) {
 			wantTailnet: "-",
 		},
 		{
+			name:    "a path alone",
+			cfg:     Config{APIKey: testKey, BaseURL: "/api/v2"},
+			wantErr: ErrBaseURL,
+		},
+		{
+			name:    "no scheme",
+			cfg:     Config{APIKey: testKey, BaseURL: "hs.example.com"},
+			wantErr: ErrBaseURL,
+		},
+		{
 			name: "trailing slash and escaped tailnet",
 			cfg: Config{
 				APIKey:  testKey,

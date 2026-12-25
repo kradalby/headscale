@@ -4,6 +4,7 @@
 package crawl
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,8 @@ var (
 	ErrUnauthorized = errors.New("API key not accepted")
 	// ErrStatus is any other refusal, see [StatusError].
 	ErrStatus = errors.New("unexpected status")
+	// ErrBaseURL is a [Config.BaseURL] that names no server.
+	ErrBaseURL = errors.New("the API URL is not http or https with a host")
 	// ErrNoList is an answer without the list the crawl cannot do without.
 	ErrNoList = errors.New("the answer holds no list")
 	// ErrNoPolicy is a policy that is blank: an import would keep the
@@ -77,19 +80,20 @@ func newClient(cfg Config) (*client, error) {
 		return nil, ErrNoAPIKey
 	}
 
+	base := cmp.Or(cfg.BaseURL, defaultBaseURL)
+
+	// Never the default for a broken one: the key would go to Tailscale.
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, ErrBaseURL
+	}
+
 	c := &client{
-		base: strings.TrimSuffix(
-			strings.TrimRight(cfg.BaseURL, "/"),
-			apiPrefix,
-		),
+		base:    strings.TrimSuffix(strings.TrimRight(base, "/"), apiPrefix),
 		tailnet: url.PathEscape(cfg.Tailnet),
 		key:     cfg.APIKey,
 		http:    cfg.Client,
 	}
-	if c.base == "" {
-		c.base = defaultBaseURL
-	}
-
 	if cfg.Tailnet == "" {
 		c.tailnet = defaultTailnet
 	}

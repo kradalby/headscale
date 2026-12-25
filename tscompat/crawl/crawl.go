@@ -19,8 +19,8 @@ var logTypes = []string{"configuration", "network"}
 // Tailnet reads the tailnet cfg points at. Devices, users and the policy must
 // be readable; whatever else the server refuses lands in [tscompat.Snapshot.Unread].
 // A device's routes come with the device list, so only its posture attributes
-// are a request of their own. Requests run one after the other: no rate limit
-// is documented, and a tailnet's worth of devices is a few minutes at worst.
+// are a request of their own. Requests run one after the other, as no rate
+// limit is documented: the time grows with the devices.
 func Tailnet(ctx context.Context, cfg Config) (*tscompat.Snapshot, error) {
 	c, err := newClient(cfg)
 	if err != nil {
