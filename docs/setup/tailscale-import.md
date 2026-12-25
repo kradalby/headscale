@@ -113,7 +113,8 @@ the version of the new one first: an older one leaves settings out. The API says
 less than the old server knows, so do these by hand.
 `headscale generate config --running` on the old server shows the settings in
 force, `HEADSCALE_*` variables included. It hides secrets: the values of a DNS
-provider stand as `<redacted>`, and a user in the URL of a nameserver is left out.
+provider, but its name and `file:` references, stand as `<redacted>`, and a user
+in the URL of a nameserver is left out.
 
 - **`node.expiry`** comes in whole days, and one under a day reads as never.
   Give the new server the value of the old one before the import. The date of
