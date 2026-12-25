@@ -97,6 +97,15 @@ func TestSSHCheckAuthKeptUnderItsPolicy(t *testing.T) {
 
 	_, ok := s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
 	require.True(t, ok)
+
+	// A newer policy came since the write that tidies read which is in force.
+	pair := sshCheckPair{Src: types.NodeID(1), Dst: types.NodeID(2)}
+	later := s.sshCheckAuth[pair]
+	later.policy++
+	s.sshCheckAuth[pair] = later
+
+	s.dropStaleSSHCheckAuth()
+	assert.Contains(t, s.sshCheckAuth, pair)
 }
 
 func TestSSHCheckAuthConcurrent(t *testing.T) {

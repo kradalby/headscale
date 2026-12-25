@@ -3176,8 +3176,8 @@ func (s *State) LastSSHAuth(check SSHCheck, src, dst types.NodeID) (time.Time, b
 	return record.at, true
 }
 
-// dropStaleSSHCheckAuth drops the approvals given under a policy no longer in
-// force. One given under the policy in force stays: a check can see a new
+// dropStaleSSHCheckAuth drops the approvals given under an earlier policy than the
+// one in force. One given under that or a later one stays: a check can see a new
 // policy before the write that published it tidies up.
 func (s *State) dropStaleSSHCheckAuth() {
 	policy := s.Snapshot().policyRevision()
@@ -3186,7 +3186,7 @@ func (s *State) dropStaleSSHCheckAuth() {
 	defer s.sshCheckMu.Unlock()
 
 	for pair, record := range s.sshCheckAuth {
-		if record.policy != policy {
+		if record.policy < policy {
 			delete(s.sshCheckAuth, pair)
 		}
 	}
