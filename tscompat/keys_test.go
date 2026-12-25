@@ -2,6 +2,7 @@ package tscompat
 
 import (
 	"encoding/json"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -140,5 +141,34 @@ func TestKeyCommands(t *testing.T) {
 
 	for _, f := range keys {
 		require.Equal(t, want[f.ID], f.Uses(s), f.ID)
+	}
+}
+
+// TestQuote: a value of the tailnet is one word of a command to copy, in sh
+// and in fish, which reads a backslash in single quotes.
+func TestQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":       "plain",
+		"two words":   `'two words'`,
+		`it's`:        `'it'"'"'s'`,
+		`\'"; reboot`: `''"\\"''"'"'"; reboot'`,
+	} {
+		require.Equal(t, want, quote(in))
+
+		for _, shell := range []string{"sh", "fish"} {
+			path, err := exec.LookPath(shell)
+			if err != nil {
+				continue
+			}
+
+			out, err := exec.CommandContext(
+				t.Context(),
+				path,
+				"-c",
+				"printf '<%s>' "+quote(in),
+			).Output()
+			require.NoError(t, err)
+			require.Equal(t, "<"+in+">", string(out), shell)
+		}
 	}
 }
