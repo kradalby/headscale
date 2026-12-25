@@ -375,8 +375,8 @@ type State struct {
 	// [State.SetNodeInsertedHookForTesting].
 	nodeInserted func()
 
-	// importCommitted, when set in a test, runs once an import committed;
-	// its error stands for a commit whose reply was lost.
+	// importCommitted, when set, runs once an import committed; see
+	// [State.SetImportCommittedHookForTesting].
 	importCommitted func() error
 
 	// deviceApproval is node.device_approval, held apart from cfg so a test
@@ -418,8 +418,11 @@ type State struct {
 	// have stored them without the NodeStore knowing: until a restart
 	// loads what is, they may not register; see [errMachineUnsettled].
 	unsettledMachines *xsync.Map[key.MachinePublic, struct{}]
-	// unsettledNodeKeys are their node keys, which no other import may take.
+	// unsettledNodeKeys are their node keys, which no machine may take.
 	unsettledNodeKeys *xsync.Map[key.NodePublic, struct{}]
+	// importUnsettled is set, under policyMu, with the two; no import runs
+	// until a restart. See [ErrImportUnsettled].
+	importUnsettled atomic.Bool
 
 	// singleUseKeyLocks orders first uses across machines without retaining
 	// a lock for every key.
@@ -437,6 +440,23 @@ var errMachineUnsettled = errors.New(
 func (s *State) machineSettled(machineKey key.MachinePublic) error {
 	if _, ok := s.unsettledMachines.Load(machineKey); ok {
 		return fmt.Errorf("%w: %s", errMachineUnsettled, machineKey.ShortString())
+	}
+
+	return nil
+}
+
+// nodeKeyFree is [ErrNodeKeyInUse] when a machine other than machineKey holds
+// nodeKey, or an unsettled import may have stored it. The caller holds
+// policyMu, which an import takes exclusive.
+func (s *State) nodeKeyFree(
+	nodeKey key.NodePublic,
+	machineKey key.MachinePublic,
+) error {
+	existing, ok := s.nodeStore.GetNodeByNodeKey(nodeKey)
+	_, unsettled := s.unsettledNodeKeys.Load(nodeKey)
+
+	if unsettled || ok && existing.MachineKey() != machineKey {
+		return ErrNodeKeyInUse
 	}
 
 	return nil
@@ -4474,9 +4494,9 @@ func (s *State) applyAuthNodeUpdate(
 	// already bound to a different machine must not be claimed here, or a
 	// re-authenticating node could rotate its key to a victim's and poison
 	// the NodeStore NodeKey index (denying the victim service).
-	if existing, ok := s.nodeStore.GetNodeByNodeKey(regData.NodeKey); ok &&
-		existing.MachineKey() != regData.MachineKey {
-		return types.NodeView{}, types.NodeView{}, ErrNodeKeyInUse
+	err := s.nodeKeyFree(regData.NodeKey, regData.MachineKey)
+	if err != nil {
+		return types.NodeView{}, types.NodeView{}, err
 	}
 
 	// The database first, then the NodeStore: a login that fails leaves the
@@ -4652,9 +4672,9 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	// existing node, so any current holder of this NodeKey is a different
 	// machine; mirror the 1:1 binding getAndValidateNode enforces at poll
 	// time and reject before allocating any resources.
-	if existing, ok := s.nodeStore.GetNodeByNodeKey(params.NodeKey); ok &&
-		existing.MachineKey() != params.MachineKey {
-		return types.NodeView{}, ErrNodeKeyInUse
+	err := s.nodeKeyFree(params.NodeKey, params.MachineKey)
+	if err != nil {
+		return types.NodeView{}, err
 	}
 
 	// Prepare the node for registration
@@ -4746,7 +4766,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// Validate before saving
-	err := validateNodeOwnership(&nodeToRegister)
+	err = validateNodeOwnership(&nodeToRegister)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -5912,9 +5932,9 @@ func (s *State) reregisterNodeWithPAK(
 	// already bound to a different machine must not be claimed here, or a
 	// re-registering node could rotate its key to a victim's and poison the
 	// NodeStore NodeKey index, denying the victim service.
-	if existing, ok := s.nodeStore.GetNodeByNodeKey(regReq.NodeKey); ok &&
-		existing.MachineKey() != machineKey {
-		return types.NodeView{}, types.NodeView{}, ErrNodeKeyInUse
+	err := s.nodeKeyFree(regReq.NodeKey, machineKey)
+	if err != nil {
+		return types.NodeView{}, types.NodeView{}, err
 	}
 
 	var (
@@ -6246,6 +6266,21 @@ func (s *State) updatePolicyManagerUsers() (change.Change, error) {
 		return change.Change{}, fmt.Errorf("listing users for policy update: %w", err)
 	}
 
+	return s.setPolicyUsersLocked(users)
+}
+
+// setPolicyManagerUsers is [State.updatePolicyManagerUsers] for a caller that
+// knows every user and holds userUpdateMu, so the list is not read again.
+func (s *State) setPolicyManagerUsers(users []types.User) (change.Change, error) {
+	s.policyUsersMu.Lock()
+	defer s.policyUsersMu.Unlock()
+
+	return s.setPolicyUsersLocked(users)
+}
+
+// setPolicyUsersLocked hands users to the policy manager; the caller holds
+// policyUsersMu.
+func (s *State) setPolicyUsersLocked(users []types.User) (change.Change, error) {
 	log.Debug().
 		Caller().
 		Int("user.count", len(users)).

@@ -1160,12 +1160,12 @@ func TestImportTailnetUnsettled(t *testing.T) {
 			}))
 	}
 
-	t.Run("failure after the commit", func(t *testing.T) {
+	t.Run("no read after the commit", func(t *testing.T) {
 		eachDatabase(t, func(t *testing.T, s *State) {
 			t.Helper()
 
-			// The first read after the commit, of the users it created,
-			// fails.
+			// Such a read would hold every registration back while the
+			// database stalls.
 			var armed atomic.Bool
 
 			afterNodes(t, s, func() { armed.Store(true) })
@@ -1177,15 +1177,9 @@ func TestImportTailnetUnsettled(t *testing.T) {
 				}))
 
 			in := tailnetImport()
-			res, _, err := s.ImportTailnet(t.Context(), in, false)
-			require.ErrorIs(t, err, ErrImportUnsettled)
-			require.NotErrorIs(t, err, ErrImportRefused)
-			require.NotNil(t, res)
-			require.Len(t, res.Nodes, len(in.Nodes))
-
-			tr := traceOf(t, s, in)
-			require.Equal(t, len(in.Nodes), tr.Stored)
-			require.Equal(t, len(in.Nodes), tr.Nodes, "put in force all the same")
+			_, _, err := s.ImportTailnet(t.Context(), in, false)
+			require.NoError(t, err)
+			require.True(t, armed.Load(), "nothing was read")
 		})
 	})
 
@@ -1237,12 +1231,19 @@ func TestImportTailnetUnsettled(t *testing.T) {
 			require.Equal(t, len(in.Nodes), tr.Stored)
 			require.Zero(t, tr.Nodes, "in the database, not in force")
 			require.Equal(t, []bool{true, true}, tr.Held, "addresses stay held")
+			require.False(
+				t,
+				s.CatchUpPolicyUsers().IsEmpty(),
+				"its users reach the policy",
+			)
+
+			other := key.NewMachine().Public()
 
 			// A returning client would get a second row of its machine.
 			alice, err := s.GetUserByName("alice")
 			require.NoError(t, err)
 
-			pak, err := s.CreatePreAuthKey(alice.TypedID(), false, false, nil, nil)
+			pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
 			require.NoError(t, err)
 
 			_, _, err = s.HandleNodeFromPreAuthKey(
@@ -1255,25 +1256,40 @@ func TestImportTailnetUnsettled(t *testing.T) {
 			)
 			require.ErrorIs(t, err, errMachineUnsettled)
 
-			_, _, err = s.ImportTailnet(t.Context(), in, true)
-			refused, ok := errors.AsType[*ImportRefusedError](err)
-			require.True(t, ok, "%v", err)
-			require.Contains(t, refusalPaths(refused), "nodes[0].machineKey")
-			require.Contains(t, refusalPaths(refused), "nodes[0].nodeKey")
-			require.Equal(t, len(in.Nodes), traceOf(t, s, in).Stored)
+			// Another machine must not take the node key either.
+			register := func(nk key.NodePublic) error {
+				_, _, err := s.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  nk,
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "other"},
+					},
+					other,
+				)
+
+				return err
+			}
+			require.ErrorIs(t, register(in.Nodes[0].NodeKey), ErrNodeKeyInUse)
+			require.NoError(t, register(key.NewNode().Public()), "control")
+			require.ErrorIs(
+				t,
+				register(in.Nodes[0].NodeKey),
+				ErrNodeKeyInUse,
+				"a rotation",
+			)
+
+			// Nothing can be checked against what is not known, not even
+			// an import that collides with nothing.
+			for _, dryRun := range []bool{true, false} {
+				_, _, err = s.ImportTailnet(t.Context(), Import{}, dryRun)
+				require.ErrorIs(t, err, ErrImportUnsettled)
+			}
+
+			require.Equal(t, len(in.Nodes)+1, traceOf(t, s, in).Stored, "and the control")
 
 			require.True(t, s.PolicyNotStored(), "a restart may install the import's")
 		})
 	})
-}
-
-func refusalPaths(e *ImportRefusedError) []string {
-	paths := make([]string, len(e.Refusals))
-	for i, r := range e.Refusals {
-		paths[i] = r.Path
-	}
-
-	return paths
 }
 
 // TestImportTailnetMalformed: what the API refuses in a body, State refuses
@@ -1350,5 +1366,118 @@ func TestImportTailnetPanicReleases(t *testing.T) {
 		res, _, err := s.ImportTailnet(t.Context(), in, false)
 		require.NoError(t, err)
 		require.Equal(t, "laptop", res.Nodes[0].GivenName(), "the name was given back")
+	})
+}
+
+// TestImportTailnetDeadline: whatever an import asks of the database while it
+// holds registrations back ends by itself, for a caller without a deadline
+// too.
+func TestImportTailnetDeadline(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		var bounded, unbounded atomic.Int32
+
+		count := func(db *gorm.DB) {
+			if _, ok := db.Statement.Context.Deadline(); ok {
+				bounded.Add(1)
+			} else {
+				unbounded.Add(1)
+			}
+		}
+
+		cb := s.db.DB.Callback()
+		require.NoError(t, cb.Query().Before("gorm:query").Register("test:q", count))
+		require.NoError(t, cb.Create().Before("gorm:create").Register("test:c", count))
+
+		_, _, err := s.ImportTailnet(
+			context.WithoutCancel(t.Context()),
+			tailnetImport(),
+			false,
+		)
+		require.NoError(t, err)
+		require.Positive(t, bounded.Load())
+		require.Zero(t, unbounded.Load())
+	})
+}
+
+// TestImportTailnetNoConnection: an import that waits for a connection of the
+// pool leaves with its caller, and the outcome is known.
+func TestImportTailnetNoConnection(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		in.Policy = nil
+		in.Nodes = in.Nodes[:1]
+
+		sqlDB, err := s.db.DB.DB()
+		require.NoError(t, err)
+
+		// PostgreSQL has one in use for good, which holds the server's lock.
+		sqlDB.SetMaxOpenConns(sqlDB.Stats().InUse + 1)
+		t.Cleanup(func() { sqlDB.SetMaxOpenConns(0) })
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// Taken once the first check has read, so it is the transaction
+		// that waits.
+		var held *sql.Conn
+
+		require.NoError(t, s.db.DB.Callback().Query().After("gorm:after_query").
+			Register("test:hold", func(*gorm.DB) {
+				if held == nil {
+					held, err = sqlDB.Conn(t.Context())
+
+					time.AfterFunc(50*time.Millisecond, cancel)
+				}
+			}))
+
+		_, _, importErr := s.ImportTailnet(ctx, in, false)
+
+		require.NoError(t, err)
+		require.NoError(t, held.Close())
+		require.ErrorIs(t, importErr, context.Canceled)
+		require.NotErrorIs(t, importErr, ErrImportUnsettled)
+
+		_, _, err = s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+	})
+}
+
+// TestImportTailnetStaleUsers: an import that makes no user still brings the
+// policy up to the users an earlier refresh missed.
+func TestImportTailnetStaleUsers(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		in := tailnetImport()
+		require.NoError(t, s.db.DB.Create(new(in.Users[0].user())).Error)
+		s.policyUsersStale.Store(true)
+
+		_, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.False(t, s.policyUsersStale.Load())
+		require.Contains(t, s.policyUsers, "alice@example.com")
+	})
+}
+
+// TestImportTailnetDefaultExpiry: a node without an expiry gets the default of
+// the server, but not when its key expiry is off.
+func TestImportTailnetDefaultExpiry(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, s *State) {
+		t.Helper()
+
+		s.cfg.Node.Expiry = 24 * time.Hour
+
+		in := tailnetImport()
+		in.Nodes[0].Expiry = time.Time{}
+
+		res, _, err := s.ImportTailnet(t.Context(), in, false)
+		require.NoError(t, err)
+		require.True(t, res.Nodes[0].Expiry().Valid())
+		require.True(t, res.Nodes[1].KeyExpiryDisabled())
+		require.False(t, res.Nodes[1].Expiry().Valid())
 	})
 }

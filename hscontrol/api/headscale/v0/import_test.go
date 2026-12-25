@@ -7,14 +7,12 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -579,34 +577,22 @@ func TestImportTailnetPolicyProblems(t *testing.T) {
 	})
 }
 
-var errImportRead = errors.New("injected read failure")
+var errReplyLost = errors.New("injected lost reply")
 
 // An import that fails once committed is told apart from one that wrote
 // nothing: the client must not send it again before a restart.
 func TestImportTailnetUnsettled(t *testing.T) {
 	b, api, auth := policyAPI(t)
 
-	var armed atomic.Bool
+	b.State.SetImportCommittedHookForTesting(func() error { return errReplyLost })
 
-	cb := b.State.DB().DB.Callback()
-	require.NoError(t, cb.Create().After("gorm:create").
-		Register("test:after_nodes", func(db *gorm.DB) {
-			if db.Statement.Table == "nodes" {
-				armed.Store(true)
-			}
-		}))
-	// The first read after the commit, of the users it created, fails.
-	require.NoError(t, cb.Query().Before("gorm:query").
-		Register("test:fail", func(db *gorm.DB) {
-			if armed.CompareAndSwap(true, false) {
-				_ = db.AddError(errImportRead)
-			}
-		}))
-
-	rec := postJSON(api, Prefix+"/import", auth, importBody(t, nil))
-	require.Equal(t, http.StatusInternalServerError, rec.Code)
-	p := decodeProblem(t, rec, CodeImportUnsettled)
-	require.Contains(t, p.Detail, "Restart Headscale")
+	// The first, and any other until a restart, a dry run too.
+	for _, query := range []string{"", "", "?dryRun=true"} {
+		rec := postJSON(api, Prefix+"/import"+query, auth, importBody(t, nil))
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		p := decodeProblem(t, rec, CodeImportUnsettled)
+		require.Contains(t, p.Detail, "Restart Headscale")
+	}
 }
 
 // An announcedRoutes left out judges a node as announcing its approved

@@ -32,6 +32,8 @@ var ErrImportRefused = errors.New("import refused")
 
 // ErrImportUnsettled is an import that was committed, or may have been,
 // but is not all in force. A restart loads what the database holds.
+// Until then no other import runs: what it would be checked against is
+// not known.
 var ErrImportUnsettled = errors.New("import written but not all in force")
 
 // ErrImportMalformed is an import a caller should have refused before: the
@@ -195,6 +197,10 @@ func (s *State) ImportTailnet(
 	}
 
 	if dryRun {
+		if s.importUnsettled.Load() {
+			return nil, nil, ErrImportUnsettled
+		}
+
 		reused, prep, err := s.checkImport(ctx, in)
 		if err != nil {
 			return nil, nil, err
@@ -229,6 +235,10 @@ func (s *State) ImportTailnet(
 			return err
 		}
 
+		if s.importUnsettled.Load() {
+			return ErrImportUnsettled
+		}
+
 		_, prep, err := s.checkImport(ctx, in)
 		if err != nil {
 			return err
@@ -249,6 +259,12 @@ func (s *State) ImportTailnet(
 	}
 
 	return result, changes, err
+}
+
+// SetImportCommittedHookForTesting runs fn once an import committed; its
+// error stands for a commit whose reply was lost.
+func (s *State) SetImportCommittedHookForTesting(fn func() error) {
+	s.importCommitted = fn
 }
 
 // malformed is the first node of in that is neither a user's of in nor
@@ -378,8 +394,10 @@ func (s *State) checkImport(
 type importWrite struct {
 	users   []types.User
 	created []bool
-	policy  *types.Policy
-	nodes   []types.Node
+	// all is every user of the server, those of the import among them.
+	all    []types.User
+	policy *types.Policy
+	nodes  []types.Node
 }
 
 // applyImport writes in, checked, with prep its policy, and then puts it in
@@ -438,14 +456,22 @@ func (s *State) applyImport(
 	// from a write that failed and was rolled back.
 	var wrote bool
 
-	// The statements end with the caller, the commit only with its own
-	// bound: a caller that leaves never makes the outcome unknown.
+	// The wait for a connection and the statements end with the caller,
+	// the commit only with its own bound: a caller that leaves never makes
+	// the outcome unknown.
 	txCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), importTxTimeout)
 	defer cancel()
+
+	detach := context.AfterFunc(ctx, cancel)
+	defer detach()
 
 	stored, err := hsdb.Write(
 		s.db.DB.WithContext(txCtx),
 		func(tx *gorm.DB) (importWrite, error) {
+			if !detach() {
+				return importWrite{}, ctx.Err()
+			}
+
 			w, err := s.writeImport(tx.WithContext(ctx), in, prep)
 			if err == nil {
 				err = ctx.Err()
@@ -463,15 +489,20 @@ func (s *State) applyImport(
 	switch {
 	case err != nil && wrote:
 		// The rows may be stored, but the NodeStore has none: their
-		// names and addresses stay held, and their machines may not
-		// register, or each would get a second row, until a restart
-		// reads what is.
+		// names and addresses stay held, their machines may not register,
+		// or each would get a second row, and no other machine may take
+		// their node keys, until a restart reads what is.
 		held = false
+
+		s.importUnsettled.Store(true)
 
 		for _, n := range in.Nodes {
 			s.unsettledMachines.Store(n.MachineKey, struct{}{})
 			s.unsettledNodeKeys.Store(n.NodeKey, struct{}{})
 		}
+
+		// The users may be stored; the next catch-up reads them.
+		s.policyUsersStale.Store(true)
 
 		// The policy may be stored too, and then a restart installs it.
 		if prep != nil {
@@ -530,6 +561,14 @@ func (s *State) writeImport(
 		}
 
 		owners[u.Name] = &w.users[i]
+	}
+
+	w.all = existing
+
+	for i, u := range w.users {
+		if w.created[i] {
+			w.all = append(w.all, u)
+		}
 	}
 
 	if prep != nil {
@@ -598,16 +637,13 @@ func (s *State) publishImport(
 		policyChanged bool
 	)
 
-	if slices.Contains(w.created, true) {
-		// shortcut: this read has no bound, as after every user write; a
-		// stalled database holds registrations back until it answers. Give
-		// updatePolicyManagerUsers a context if that must end sooner.
-		c, err := s.updatePolicyManagerUsers()
-		changes = append(changes, c)
+	// Not read again: every user write waits for this import. Also when it
+	// made none, as an earlier refresh may have failed.
+	c, err := s.setPolicyManagerUsers(w.all)
+	changes = append(changes, c)
 
-		if err != nil {
-			errs = append(errs, fmt.Errorf("updating policy manager users: %w", err))
-		}
+	if err != nil {
+		errs = append(errs, err)
 	}
 
 	if prep != nil {
@@ -917,7 +953,9 @@ func (s *State) importedNode(n ImportNode, owner *types.User) types.Node {
 		node.Expiry = new(n.Expiry)
 	}
 
-	if s.needsDefaultNodeExpiry(&node) {
+	// Not when expiry is off: turned on later, a date nobody gave would log
+	// the node out.
+	if !n.KeyExpiryDisabled && s.needsDefaultNodeExpiry(&node) {
 		node.Expiry = new(time.Now().Add(s.cfg.Node.Expiry))
 	}
 
@@ -1004,12 +1042,10 @@ func (s *State) importNodeRefusals(nodes []ImportNode) []ImportRefusal {
 		}
 
 		holder, ok := firstNode(s.nodeStore.GetNodesByMachineKeyAllUsers(n.MachineKey))
-		_, unsettled := s.unsettledMachines.Load(n.MachineKey)
-		taken("machineKey", n.MachineKey, ImportMachineKeyInUse, holder, ok || unsettled)
+		taken("machineKey", n.MachineKey, ImportMachineKeyInUse, holder, ok)
 
 		holder, ok = s.nodeStore.GetNodeByNodeKey(n.NodeKey)
-		_, unsettled = s.unsettledNodeKeys.Load(n.NodeKey)
-		taken("nodeKey", n.NodeKey, ImportNodeKeyInUse, holder, ok || unsettled)
+		taken("nodeKey", n.NodeKey, ImportNodeKeyInUse, holder, ok)
 
 		for _, a := range []struct {
 			field string
