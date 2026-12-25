@@ -30,6 +30,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/netmap"
 	"tailscale.com/wgengine/filter"
@@ -46,16 +47,9 @@ var reauthSkipReasons = map[string]string{
 	"ephemeral-lifecycle/late-revoked/late/legacy-text":     refusalText,
 	"ephemeral-lifecycle/late-expired/late-exp/text":        refusalText,
 	"ephemeral-lifecycle/late-expired/late-exp/legacy-text": refusalText,
-
-	"reauth-wake-tags/wt-foreign-restart/obs/filter":       refusedAsk,
-	"reauth-wake-tags/wt-foreign-tsnet-restart/obs/filter": refusedAsk,
 }
 
-const (
-	refusalText = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
-	refusedAsk  = "REFUSED_ASK: SaaS leaves a user's device out of the filters of others while the tags " +
-		"it last asked for are refused; headscale only expires its key"
-)
+const refusalText = "REFUSAL_TEXT: SaaS refuses a key by naming its ID; headscale says why the key is refused"
 
 // reauthNotCompared lists, by key prefix, checks left out: SaaS's answer
 // there is in doubt, so it is no reference.
@@ -112,7 +106,7 @@ func TestReauthCompat(t *testing.T) {
 		runRouteLifecycleCompat(t, "owner-routes", "obs", reauthSkipReasons)
 	})
 
-	for _, id := range reauthCompatTests {
+	for _, id := range slices.Concat(reauthCompatTests, askCompatTests) {
 		for _, via := range []string{"key", "login"} {
 			t.Run(id+"/via="+via, func(t *testing.T) {
 				t.Parallel()
@@ -308,6 +302,10 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 	if !run.viaLogin {
 		checks = append(checks, r.keyChecks(step)...)
 		checks = append(checks, r.filterChecks(t, step, devices)...)
+
+		if slices.Contains(askCompatTests, run.c.TestID) {
+			checks = append(checks, r.askChecks(t, step, devices)...)
+		}
 	}
 
 	prefix := run.c.TestID + "/" + step.Name + "/"
@@ -986,6 +984,22 @@ func (r *stepReplay) keyChecks(step testcapture.Step) []stepCheck {
 	return checks
 }
 
+// saasDeviceAddrs names each SaaS device by its addresses.
+func saasDeviceAddrs(devices []saasDevice) map[netip.Addr]string {
+	out := map[netip.Addr]string{}
+
+	for _, d := range devices {
+		for _, s := range d.Addresses {
+			addr, err := netip.ParseAddr(s)
+			if err == nil {
+				out[addr] = deviceLabelAlias(d.ID)
+			}
+		}
+	}
+
+	return out
+}
+
 // filterChecks compares each captured observer's packet filter, as source
 // devices and ports per rule. The observer is every rule's destination, so
 // destinations are left out.
@@ -996,16 +1010,7 @@ func (r *stepReplay) filterChecks(
 ) []stepCheck {
 	t.Helper()
 
-	saasNames := map[netip.Addr]string{}
-
-	for _, d := range devices {
-		for _, s := range d.Addresses {
-			addr, err := netip.ParseAddr(s)
-			if err == nil {
-				saasNames[addr] = deviceLabelAlias(d.ID)
-			}
-		}
-	}
+	saasNames := saasDeviceAddrs(devices)
 
 	var checks []stepCheck
 
@@ -1090,7 +1095,22 @@ func filterLine(
 	names map[netip.Addr]string,
 	first, last uint16,
 ) string {
+	return fmt.Sprintf("%s => %d-%d", sourceNames(srcs, names), first, last)
+}
+
+// sourceNames renders srcs as the devices they stand for.
+func sourceNames(srcs []netip.Prefix, names map[netip.Addr]string) string {
 	set := map[string]bool{}
+
+	// "*" goes out as the Tailscale ranges, cut in pieces. Which of them holds a
+	// device depends on the addresses each server gave.
+	if slices.Contains(srcs, tsaddr.TailscaleULARange()) {
+		for _, p := range srcs {
+			set[p.String()] = true
+		}
+
+		return strings.Join(slices.Sorted(maps.Keys(set)), ",")
+	}
 
 	// Headscale merges adjacent addresses into prefixes, so a Tailscale
 	// prefix stands for every device inside it.
@@ -1112,12 +1132,7 @@ func filterLine(
 		}
 	}
 
-	return fmt.Sprintf(
-		"%s => %d-%d",
-		strings.Join(slices.Sorted(maps.Keys(set)), ","),
-		first,
-		last,
-	)
+	return strings.Join(slices.Sorted(maps.Keys(set)), ",")
 }
 
 func filterLines(lines []string) string {

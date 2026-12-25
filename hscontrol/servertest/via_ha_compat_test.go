@@ -947,6 +947,19 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 
 		case "relogin", "restart":
 			if a.Kind == "restart" && a.Key == "" {
+				after := step.Captures[a.Node].BackendState
+				if after == "NeedsLogin" && r.expired(a.Node) {
+					require.ErrorContains(
+						t,
+						r.clients[a.Node].Restart(ctx, r.hostinfo[a.Node].Clone()),
+						"unexpected auth URL",
+						"%s: a client whose key expired waits for a login",
+						step.Name,
+					)
+
+					continue
+				}
+
 				r.daemon(ctx, t, step.Name, a)
 
 				continue
@@ -1022,7 +1035,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			}
 
 		case "start", "kill", "shutdown", "logout", "advertise", "set_hostname",
-			"break_tcp_conns", "rotate_disco_key", "cli", "disconnect_control", "down", "up":
+			"break_tcp_conns", "rotate_disco_key", "cli", "disconnect_control", "down", "up", "set_tags":
 			r.daemon(ctx, t, step.Name, a)
 
 		case "retire":
@@ -1219,6 +1232,14 @@ func (r *stepReplay) daemon(
 		r.hostinfo[a.Node].Hostname = a.Hostname
 		r.sendHostinfo(ctx, t, a.Node)
 
+	case a.Kind == "set_tags":
+		r.hostinfo[a.Node].RequestTags = requestTags(a, nil)
+		r.sendHostinfo(ctx, t, a.Node)
+
+	case args == "set --ssh":
+		r.hostinfo[a.Node].SSH_HostKeys = []string{"ssh-ed25519 replay"}
+		r.sendHostinfo(ctx, t, a.Node)
+
 	case a.Kind == "break_tcp_conns":
 		// The client polls again under the same key.
 		require.NoError(t, cl.RestartPoll(ctx), "%s: reconnect", stepName)
@@ -1342,6 +1363,12 @@ func (r *stepReplay) approver(
 
 func (r *stepReplay) setPolicy(t *testing.T, stepName, policy string) {
 	t.Helper()
+
+	if slices.Contains(askCompatTests, r.c.TestID) {
+		// No device here asks for a tag that only admins give.
+		policy = r.withReplayAddrs(adminPolicy(r.c.Tailnet, policy))
+		policy = strings.ReplaceAll(policy, memberApprover, ownApprover)
+	}
 
 	changed, err := r.srv.State().SetPolicy(convertPolicyEmails(t, r.c.TestID, policy))
 	require.NoError(t, err, "%s: policy", stepName)
@@ -1542,6 +1569,13 @@ func (r *stepReplay) machineNodes(alias string) []types.NodeView {
 	}
 
 	return r.srv.State().GetNodesByMachineKey(cl.MachineKey())
+}
+
+// expired reports whether the key of alias's newest device expired.
+func (r *stepReplay) expired(alias string) bool {
+	nodes := r.machineNodes(alias)
+
+	return len(nodes) > 0 && nodes[len(nodes)-1].IsExpired()
 }
 
 // node is the one node alias's machine holds now.

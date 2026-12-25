@@ -503,6 +503,8 @@ func firstLabel(name string) string {
 // saasDevice is the part of a SaaS device-list entry the checks read.
 // Keys and IDs are the capture's labels.
 type saasDevice struct {
+	deviceRoutes
+
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	Hostname          string   `json:"hostname"`
