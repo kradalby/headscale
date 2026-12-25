@@ -5404,6 +5404,13 @@ func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
 	rename := fd.renameOp(namer.ID, fd.uniqueName(0, l.host))
 	rename.machine, rename.node = namer.Machine(), namer.ID
 
+	// When it fails, the rows have a decision that the server took back.
+	if fd.patient && fd.faults == nil &&
+		rapid.Bool().Draw(fd.t, "its second write fails") {
+		fd.faults = &fdFaults{fails: true, failsNodes: true}
+		fd.faults.writes.Store(int64(1 + uniform(fd.t, 2, "which write of a node")))
+	}
+
 	fd.run.tally.step(what)
 
 	return []*op{l.op, gone, rename}, n
