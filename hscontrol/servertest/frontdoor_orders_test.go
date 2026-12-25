@@ -4492,7 +4492,7 @@ func (fd *frontDoor) backfillOp() *op {
 
 // keyOp ends auth key id: it is revoked, or v1 has it expire, or removes it.
 func (fd *frontDoor) keyOp(id string) *op {
-	how := rapid.SampledFrom([]string{"revoked", "removed"}).
+	how := rapid.SampledFrom([]string{"revoked", "removed", "expired"}).
 		Draw(fd.t, "how a key ends")
 	fd.run.tally.step("a key's end: " + how)
 

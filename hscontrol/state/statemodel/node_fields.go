@@ -561,14 +561,23 @@ var rowKeyFields = Fields[*types.Credential, *types.Credential]{
 		"User": func(row, k *types.Credential) string {
 			return hangsDiff("its user", &rowUserFields, row.User, k.User)
 		},
-		"Revoked": nil,
+		"Expiration": nil,
+		"Revoked":    nil,
+		"Used":       nil,
+		"FirstUsed":  nil,
 	}),
 	Open: map[string]string{
-		"Revoked": "only a login asks whether a key is revoked, and it asks the row. The copy a node " +
-			"carries never learns of it: who comes to read it there must first have it told, " +
-			"and judged here",
+		"Expiration": keysOwnRow,
+		"Revoked":    keysOwnRow,
+		"Used":       keysOwnRow,
+		"FirstUsed":  keysOwnRow,
 	},
 }
+
+// TODO(kradalby): state/node-key-id: a node is to carry the ID of its key and what
+// the key gave it, and no copy of the key. Then rowKeyFields goes too.
+const keysOwnRow = "the copy that a node carries never learns of it: whoever asks reads the " +
+	"row, which the answers of each API are held to"
 
 // hangsDiff is how the row of what a record hangs on differs from the copy that the
 // record in memory carries, or "".
