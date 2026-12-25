@@ -1640,7 +1640,12 @@ func (fd *frontDoor) differs(other *frontDoor) string {
 
 	for id, k := range fd.authKeys {
 		if o := other.authKeys[id]; o != nil {
-			out = cmp.Or(out, fields("auth key "+id, *k, *o))
+			var but []string
+			if k.erased() && o.erased() {
+				but = []string{"used", "firstUse"}
+			}
+
+			out = cmp.Or(out, fields("auth key "+id, *k, *o, but...))
 		}
 	}
 
@@ -1972,7 +1977,7 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 		k := fd.authKeys[id]
 
 		held, err := fd.srv.State().GetPreAuthKeyByID(keyID(id))
-		if there := err == nil; there == (k.gone && k.revoked.From.IsZero()) {
+		if there := err == nil; there == k.erased() {
 			return fmt.Sprintf("auth key %s is there: %t", id, there)
 		} else if used := there && (held.Used || held.FirstUsed != nil); there &&
 			(used != k.used || held.Revoked == nil != k.revoked.From.IsZero()) {

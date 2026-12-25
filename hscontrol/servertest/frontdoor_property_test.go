@@ -260,6 +260,10 @@ func (k *fdKey) valid() bool {
 	return !k.gone && (k.reusable || !k.used) && !k.expired()
 }
 
+// erased reports whether no record of the key is left, as once its user is
+// deleted: nothing tells whether it was used, and nothing goes by it.
+func (k *fdKey) erased() bool { return k.gone && k.revoked.From.IsZero() }
+
 // expired reports whether k's own time is over.
 func (k *fdKey) expired() bool {
 	return !k.over.From.IsZero() || !k.expiry.IsZero() && k.expiry.Before(time.Now())
