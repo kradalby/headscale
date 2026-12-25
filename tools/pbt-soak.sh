@@ -58,7 +58,7 @@ declare -A CHECKS=(
 declare -A WEIGHT=([TestRapidDeliveryConvergesThroughTheClient]=4 [TestRapidSessionsFollowGeneratedScenarios]=3 [TestRapidHubSessionsConvergeUnderDrawnSchedules]=3)
 # -rapid.steps lengthens these; one run in three trades cases for length.
 # TestSoakFindsEveryProperty holds the list to every property that takes it.
-STEPPED=" TestRapidDeliveryConvergesThroughTheClient TestRapidHubSessionsConvergeUnderDrawnSchedules TestRapidFrontDoorClientsFollowTheModel TestRapidHubHistoryHoldsWhatAClientMayHold TestRapidDNSViewRevisionsFollowTheirRecords TestRapidLogins "
+STEPPED=" TestRapidDeliveryConvergesThroughTheClient TestRapidHubSessionsConvergeUnderDrawnSchedules TestRapidFrontDoorClientsFollowTheModel TestRapidHubHistoryHoldsWhatAClientMayHold TestRapidDNSViewRevisionsFollowTheirRecords TestRapidLogins TestRapidSSHApprovalsFollowThePolicy "
 # Built with the race detector as well, a tenth of the cases.
 RACED="mapper state servertest graph"
 
