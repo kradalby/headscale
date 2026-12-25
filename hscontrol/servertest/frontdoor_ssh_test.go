@@ -404,8 +404,6 @@ func (fd *frontDoor) recheck(
 		time.Sleep(wait) //nolint:forbidigo // the bubble's clock
 		fd.model()
 
-		// The v2 access token lives an hour; a client mints another.
-		fd.v2token = ""
 		fd.settle(at)
 	case sshRestart:
 		fd.restart(at, false)

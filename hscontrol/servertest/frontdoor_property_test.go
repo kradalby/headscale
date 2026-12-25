@@ -431,7 +431,7 @@ type frontDoor struct {
 	v2 bool
 	// v2token is the case's v2 bearer, minted at the first translated
 	// write.
-	v2token string
+	v2token fdToken
 	// v2tags are the indexes of the tags the case's v2 client holds.
 	v2tags []int
 	// certs is the DNS provider node certificates publish challenges
@@ -493,7 +493,7 @@ type frontDoor struct {
 	// the bearer of an OAuth client that makes keys, minted at its
 	// first key.
 	authKeys map[string]*fdKey
-	keyToken string
+	keyToken fdToken
 
 	// stacks is reused by every quiet wait.
 	stacks []byte
@@ -4736,9 +4736,7 @@ func (fd *frontDoor) tokenKey(
 	tags []int,
 	reusable, ephemeral bool,
 ) (string, string) {
-	if fd.keyToken == "" {
-		fd.keyToken = fd.oauthToken([]string{"auth_keys"}, tagNames([]int{0, 1, 2}))
-	}
+	token := fd.bearer(&fd.keyToken, []string{"auth_keys"}, tagNames([]int{0, 1, 2}))
 
 	body := map[string]any{
 		"capabilities": map[string]any{"devices": map[string]any{"create": map[string]any{
@@ -4761,7 +4759,7 @@ func (fd *frontDoor) tokenKey(
 	from := time.Now()
 
 	err := fd.apiBearer(
-		fd.keyToken,
+		token,
 		"key made by a token",
 		http.MethodPost,
 		"/api/v2/tailnet/-/keys",
@@ -7075,22 +7073,74 @@ func (fd *frontDoor) apiBearer(
 func (fd *frontDoor) v2Token() string {
 	fd.tb.Helper()
 
-	if fd.v2token == "" {
-		fd.v2token = fd.oauthToken(fdV2Scopes, tagNames(fd.v2tags))
-	}
-
-	return fd.v2token
+	return fd.bearer(&fd.v2token, fdV2Scopes, tagNames(fd.v2tags))
 }
 
-// oauthToken mints an OAuth client of scopes and tags in process and
-// returns its token.
-func (fd *frontDoor) oauthToken(scopes, tags []string) string {
+// fdToken is an OAuth access token, the client it is of, and when it was given.
+type fdToken struct {
+	client, access string
+	given          statemodel.Window
+}
+
+const (
+	// As on Tailscale, where it is no setting.
+	fdTokenLives = time.Hour
+	// What is drawn now may ask a little later.
+	fdTokenMargin = 2 * time.Minute
+)
+
+// bearer is a token that is good for a while: tok, or a new one of its client. Past
+// its hour the server must refuse tok.
+func (fd *frontDoor) bearer(tok *fdToken, scopes, tags []string) string {
 	fd.tb.Helper()
 
-	secret, _, err := fd.srv.State().CreateOAuthClient(scopes, tags, "front door", nil)
-	if err != nil {
-		fd.t.Fatalf("minting the v2 OAuth client: %v", err)
+	now := time.Now()
+
+	if tok.client != "" && now.Before(tok.given.From.Add(fdTokenLives-fdTokenMargin)) {
+		return tok.access
 	}
+
+	if tok.client == "" {
+		secret, _, err := fd.srv.State().
+			CreateOAuthClient(scopes, tags, "front door", nil)
+		if err != nil {
+			fd.t.Fatalf("minting the OAuth client: %v", err)
+		}
+
+		tok.client = secret
+	} else if now.After(tok.given.To.Add(fdTokenLives)) {
+		err := fd.apiBearer(
+			tok.access,
+			"keys read by an old token",
+			http.MethodGet,
+			"/api/v2/tailnet/-/keys",
+			nil,
+			"",
+			false,
+			nil,
+		)
+
+		r, ok := errors.AsType[*fdRefusalError](err)
+		if !ok || r.status != http.StatusUnauthorized {
+			fd.t.Fatalf(
+				"an OAuth token given at %v is not refused at %v: %v",
+				tok.given,
+				now,
+				err,
+			)
+		}
+	}
+
+	from := time.Now()
+	tok.access = fd.oauthToken(tok.client)
+	tok.given = statemodel.Window{From: from, To: time.Now()}
+
+	return tok.access
+}
+
+// oauthToken is a new access token of the OAuth client with secret.
+func (fd *frontDoor) oauthToken(secret string) string {
+	fd.tb.Helper()
 
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {secret}}
 

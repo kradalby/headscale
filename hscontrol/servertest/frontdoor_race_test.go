@@ -273,7 +273,12 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) (fdRead, error) {
 
 	bearer := fd.apiKey
 	if kind.v2 {
-		bearer = fd.v2token
+		// One that races has it from its draw.
+		if !fd.racing {
+			fd.v2Token()
+		}
+
+		bearer = fd.v2token.access
 	}
 
 	req.Header.Set("Authorization", "Bearer "+bearer)
