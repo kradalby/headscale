@@ -279,7 +279,7 @@ var tailscaleCases = []cliCase{
 		name:   "an empty URL is not Tailscale's",
 		args:   "tailscale verify --api-url=",
 		env:    withKey,
-		stderr: "Error: --api-url \"\" is no server; give it as https://host, without ? and #.\n",
+		stderr: "Error: --api-url names no server: give it as https://host, without a user, ? and #.\n",
 		code:   1,
 	},
 	{
@@ -407,7 +407,7 @@ warning: by-hand: Split DNS (dns.nameservers.split: {"corp.example.com":["192.0.
 warning: by-hand: Split DNS domain without nameservers (dns: splitDns). Unverified: Headscale was not checked to keep a domain with no nameservers.
 warning: by-hand: Search domains (dns.search_domains: ["corp.example.com"], the server has []).
 warning: by-hand: Device approval (node.device_approval: true, the server has false).
-warning: by-hand: Key expiry (node.expiry: 4320h, the server has 0s). Set it before the import: a device with key expiry on and no date gets one from it then, and so does each one a user logs in with a new node key; 0s is never.
+warning: by-hand: Key expiry (node.expiry: 4320h, the server has 0s). Set it before the import: a device with key expiry on and no date gets one from it then. A user's login with a new node key takes its date from it when neither the client nor the identity provider gives one; 0s is never.
 warning: by-hand: HTTPS certificates (settings: httpsEnabled: true). Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
 warning: lost: Joining other tailnets (settings: usersRoleAllowedToJoinExternalTailnets: admin). Headscale has one tailnet.
 warning: by-hand: Auth keys (key kDDDDDDDD11CNTRL: headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'). Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.

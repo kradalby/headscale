@@ -18,7 +18,7 @@ A setting is compared with a Headscale at its defaults; `headscale tailscale imp
   - `dns.search_domains`: `["corp.example.com"], the server has []`
 - [ ] `settings.devicesApprovalOn` Device approval
   - `node.device_approval`: `true, the server has false`
-- [ ] `settings.devicesKeyDurationDays` Key expiry: Set it before the import: a device with key expiry on and no date gets one from it then, and so does each one a user logs in with a new node key; 0s is never.
+- [ ] `settings.devicesKeyDurationDays` Key expiry: Set it before the import: a device with key expiry on and no date gets one from it then. A user's login with a new node key takes its date from it when neither the client nor the identity provider gives one; 0s is never.
   - `node.expiry`: `4320h, the server has 0s`
 - [ ] `settings.httpsEnabled` HTTPS certificates: Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
   - `settings: httpsEnabled`: `true`
@@ -94,7 +94,7 @@ node:
   - `device router`
 - [x] `device.ssh` Tailscale SSH server
   - `device router`
-- [x] `user.users` Users: Users come over by name and email. An OIDC login finds its user by issuer and subject, which Tailscale does not give: bind each user first (`headscale users bind`, or the OIDC option that binds by email), or the login makes a second user with the same email and the policy matches neither.
+- [x] `user.users` Users: Users come over by name and email. An OIDC login finds its user by issuer and subject, which Tailscale does not give: bind each user first (`headscale users bind`, or the OIDC option that binds by email), or the login makes a second user, and with two users of one email the policy matches neither.
   - `users`: `2`
 
 ## Not checked: the API key could not read it

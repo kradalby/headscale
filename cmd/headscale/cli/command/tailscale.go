@@ -60,9 +60,9 @@ func crawlError(base string, err error) error {
 	switch {
 	case errors.Is(err, crawl.ErrBaseURL):
 		//nolint:err113,staticcheck // a sentence of the CLI
-		return fmt.Errorf(
-			"--api-url %q is no server; give it as https://host, without ? and #.",
-			base,
+		// Not the value: a copied URL can hold a password or a token.
+		return errors.New(
+			"--api-url names no server: give it as https://host, without a user, ? and #.",
 		)
 	case errors.Is(err, crawl.ErrNoPolicy):
 		//nolint:err113,staticcheck // a sentence of the CLI
