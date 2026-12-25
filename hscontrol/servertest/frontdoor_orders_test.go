@@ -32,6 +32,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/persist"
+	"tailscale.com/util/vizerror"
 )
 
 // op is one operation on the world: what a person, a script or a client does.
@@ -159,10 +160,13 @@ func (o *op) ends() {
 }
 
 // unsureOf reports whether err is the server not knowing whether o was done, for
-// it lost the answer to a COMMIT: its own failure, or v1's 400 for every error.
+// it lost the answer to a COMMIT: its own failure, or v1's 400 for every error. A
+// login refused with a reason ("authkey already used") is sure.
 func (o *op) unsureOf(err error) bool {
+	_, told := errors.AsType[vizerror.Error](err)
+
 	return err != nil && o.unsure != nil && o.unsure.Load() &&
-		(!refused(err) || strings.Contains(err.Error(), errCommitAnswer.Error()) ||
+		(!refused(err) && !told || strings.Contains(err.Error(), errCommitAnswer.Error()) ||
 			strings.Contains(err.Error(), errWriteFails.Error()))
 }
 
@@ -5167,6 +5171,79 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	ops := fd.nodeOps(n)
 
 	return ops[uniform(fd.t, len(ops), "op")]()
+}
+
+// TestARefusedLoginIsAnswered: while a COMMIT is in doubt, an error of the server
+// leaves open whether a login was done, and a refusal with a reason does not: a key
+// that is "already used" was taken by the login before it, whose answer was lost.
+func TestARefusedLoginIsAnswered(t *testing.T) {
+	const id = "1"
+
+	at := func(s int64) statemodel.Window {
+		return statemodel.Window{From: time.Unix(s, 0), To: time.Unix(s, 0)}
+	}
+	login := func(sent int64, err error) *op {
+		l := &loginOp{key: &fdNode{keyID: id}, err: err}
+		l.op = &op{
+			name: "a login", at: at(sent), sent: sent, answered: sent + 1,
+			failed: l.unanswered, unsure: new(atomic.Bool),
+		}
+		l.op.unsure.Store(true)
+
+		l.op.lost = l.op.lostWith(err)
+		if l.op.lost {
+			l.op.answered = math.MaxInt64
+		}
+
+		l.op.apply = func(m *frontDoor) func(*frontDoor) string {
+			if m.authKeys[id].used {
+				return func(*frontDoor) string { return "" }
+			}
+
+			l.used(m)
+
+			return func(*frontDoor) string {
+				if l.op.lost {
+					return ""
+				}
+
+				return "let in, not refused"
+			}
+		}
+
+		return l.op
+	}
+
+	first := login(1, errors.New("register request: http 500")) //nolint:err113
+	again := login(3, fmt.Errorf(
+		"servertest: Login(n2): %w",
+		vizerror.New("authkey already used"),
+	))
+
+	assert.True(t, first.lost)
+	assert.False(t, again.lost)
+
+	fd := &frontDoor{
+		run:      &fdRun{tally: newFDTally()},
+		nodes:    map[types.NodeID]*fdNode{},
+		keys:     map[types.NodeID]fdKeys{},
+		authKeys: map[string]*fdKey{id: {}},
+	}
+	m, _, diffs := fd.explain([]*op{first, again}, nil, func(
+		m *frontDoor,
+		judges []func(*frontDoor) string,
+	) string {
+		for _, judge := range judges {
+			if d := judge(m); d != "" {
+				return d
+			}
+		}
+
+		return map[bool]string{false: "the key is used"}[m.authKeys[id].used]
+	})
+	require.NotNil(t, m, "%v", diffs)
+	assert.Equal(t, first.at, m.authKeys[id].firstUse)
+	assert.Empty(t, m.undecided)
 }
 
 // TestOrdersExplainReads: one order must explain every write and read. A GET
