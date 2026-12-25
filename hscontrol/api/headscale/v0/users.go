@@ -85,7 +85,7 @@ type UpdateUserBody struct {
 // limit.
 type SetUserProviderIDBody struct {
 	ProviderID string           `doc:"The issuer, a slash and the subject, as the providerId of a user that logged in shows it; \"\" unbinds the user."                                        json:"providerId"      maxLength:"2048"`
-	Expect     Optional[string] `doc:"The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write." json:"expect,omitzero" maxLength:"8192"`
+	Expect     Optional[string] `doc:"The providerId the caller saw the user with, \"\" for a local user: refuse with user_changed and change nothing when the user has another by the write." json:"expect,omitzero" maxLength:"16384"`
 }
 
 // notProviderID refuses an identifier no login stores, as
@@ -152,8 +152,9 @@ func (in *updateUserInput) Resolve(_ huma.Context) []error {
 const maxUserBody = 16 << 10
 
 // maxProviderIDBody holds both identifiers of [SetUserProviderIDBody] at
-// their limits, with every character as a JSON escape.
-const maxProviderIDBody = 64 << 10
+// their limits, with every character as a JSON escape: two of six bytes for
+// one past U+FFFF.
+const maxProviderIDBody = 256 << 10
 
 // tokenCannotChangeUserNameOrEmail keeps a token from moving a policy rule.
 // A rule names a user by its name or its email; a token that could change

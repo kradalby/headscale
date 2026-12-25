@@ -129,7 +129,7 @@ func TestImportTailnet(t *testing.T) {
 	require.Equal(t, "server", server.Name)
 	require.Equal(t, []string{"100.64.0.2", "fd7a:115c:a1e0::2"}, server.Addresses)
 	require.Equal(t, []string{"tag:server"}, server.Owner.Tags)
-	require.Equal(t, []string{"0.0.0.0/0", "::/0"}, server.EnabledRoutes)
+	require.Equal(t, []string{"0.0.0.0/0"}, server.EnabledRoutes, "as given")
 }
 
 func TestImportTailnetRefusesTokens(t *testing.T) {
@@ -411,9 +411,47 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				},
 				{
 					Location: "body.users[1].name",
-					Message:  "is also the name of users[0]",
+					Message:  "is also the name, email or providerId of users[0]",
 				},
 			},
+		},
+		{
+			name: "an email twice, and as a name",
+			change: func(body map[string]any) {
+				user := func(name, email string) map[string]any {
+					return map[string]any{
+						"name":          name,
+						"displayName":   "",
+						"email":         email,
+						"profilePicUrl": "",
+					}
+				}
+				body["users"] = []map[string]any{
+					user("alice", "a@example.com"),
+					user("bob", "A@example.com"),
+					user("a@example.com", ""),
+				}
+			},
+			want: []FieldError{
+				{
+					Location: "body.users[1].email",
+					Message:  "is also the name, email or providerId of users[0]",
+				},
+				{
+					Location: "body.users[2].name",
+					Message:  "is also the name, email or providerId of users[0]",
+				},
+			},
+		},
+		{
+			name: "hostname of too many bytes",
+			change: func(body map[string]any) {
+				nodeOf(body, 0)["hostname"] = strings.Repeat("é", 255)
+			},
+			want: []FieldError{{
+				Location: "body.nodes[0].hostname",
+				Message:  "is longer than 255 bytes",
+			}},
 		},
 		{
 			name: "provider identifiers",
@@ -441,7 +479,7 @@ func TestImportTailnetFieldErrors(t *testing.T) {
 				},
 				{
 					Location: "body.users[2].providerId",
-					Message:  "is also the providerId of users[0]",
+					Message:  "is also the name, email or providerId of users[0]",
 				},
 			},
 		},
@@ -596,8 +634,8 @@ func TestImportTailnetUnsettled(t *testing.T) {
 }
 
 // An announcedRoutes left out judges a node as announcing its approved
-// routes; an empty one as announcing none; a given one as it reads, where an
-// approval of one exit prefix approves both.
+// routes; an empty one as announcing none; a given one as it reads. An
+// approval is taken as it reads too.
 func TestImportBodyAnnouncedRoutes(t *testing.T) {
 	b := ImportBody{Nodes: []ImportNodeBody{
 		{
@@ -608,6 +646,7 @@ func TestImportBodyAnnouncedRoutes(t *testing.T) {
 			AnnouncedRoutes: Optional[[]string]{Set: true, Value: []string{}},
 		},
 		{
+			ApprovedRoutes:  []string{"::/0"},
 			AnnouncedRoutes: Optional[[]string]{Set: true, Value: []string{"::/0"}},
 		},
 	}}
@@ -622,4 +661,33 @@ func TestImportBodyAnnouncedRoutes(t *testing.T) {
 		imp.Nodes[2].AnnouncedRoutes,
 		"an announced exit route is its family alone",
 	)
+	require.Equal(
+		t,
+		[]netip.Prefix{netip.MustParsePrefix("::/0")},
+		imp.Nodes[2].ApprovedRoutes,
+		"no approval the other server did not give",
+	)
+}
+
+// A null is refused as one, by the server and by a client that checks first.
+func TestImportNullProviderID(t *testing.T) {
+	_, api, auth := policyAPI(t)
+
+	body := importBody(t, func(body map[string]any) {
+		users, ok := body["users"].([]map[string]any)
+		require.True(t, ok)
+
+		users[0]["providerId"] = nil
+	})
+
+	p := decodeProblem(
+		t,
+		postJSON(api, Prefix+"/import", auth, body),
+		CodeInvalidField,
+	)
+	require.Len(t, p.Errors, 1)
+
+	errs, err := CheckImport([]byte(body))
+	require.NoError(t, err)
+	require.Equal(t, p.Errors, errs)
 }

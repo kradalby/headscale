@@ -2,6 +2,7 @@ package apiv0
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -49,7 +51,7 @@ type ImportNodeBody struct {
 	IPv6              string              `doc:"\"\" for none."                                                                                                                                                                                                          json:"ipv6"                     maxLength:"39"`
 	User              string              `doc:"The name of the owner among users; \"\" for a tagged node."                                                                                                                                                              json:"user"                     maxLength:"254"`
 	Tags              []string            `doc:"The tags that own the node, each in tagOwners of the policy; [] for a node a user owns."                                                                                                                                 json:"tags"                     maxItems:"64"   nullable:"false"`
-	ApprovedRoutes    []string            `doc:"IP prefixes; one exit prefix approves both."                                                                                                                                                                             json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
+	ApprovedRoutes    []string            `doc:"IP prefixes, approved as given: an exit node needs both 0.0.0.0/0 and ::/0."                                                                                                                                             json:"approvedRoutes"           maxItems:"4096" nullable:"false"`
 	AnnouncedRoutes   Optional[[]string]  `doc:"IP prefixes the node announced elsewhere, for the check of the policy alone: a route serves once announced and approved. An exit prefix announces its family alone. Left out: judged as announcing its approved routes." json:"announcedRoutes,omitzero" maxItems:"4096" nullable:"false"`
 	Expiry            Optional[time.Time] `doc:"Left out: the default node expiry, unless keyExpiryDisabled."                                                                                                                                                            json:"expiry,omitzero"`
 	KeyExpiryDisabled bool                `json:"keyExpiryDisabled"`
@@ -193,21 +195,14 @@ func (b *ImportBody) toImport() state.Import {
 			Hostname:          n.Hostname,
 			User:              n.User,
 			Tags:              n.Tags,
-			ApprovedRoutes:    approvedRoutes(n.ApprovedRoutes),
+			ApprovedRoutes:    literalRoutes(n.ApprovedRoutes),
 			Expiry:            n.Expiry.Value,
 			KeyExpiryDisabled: n.KeyExpiryDisabled,
 			Created:           n.Created,
 			Approved:          n.Approved,
 		}
 		if n.AnnouncedRoutes.Set {
-			// As the node sent them: one exit prefix announces one family.
-			node.AnnouncedRoutes = make([]netip.Prefix, 0, len(n.AnnouncedRoutes.Value))
-			for _, r := range n.AnnouncedRoutes.Value {
-				node.AnnouncedRoutes = append(
-					node.AnnouncedRoutes,
-					netip.MustParsePrefix(r),
-				)
-			}
+			node.AnnouncedRoutes = literalRoutes(n.AnnouncedRoutes.Value)
 		}
 
 		node.ID, _ = pathID[types.NodeID](n.ID)
@@ -219,6 +214,20 @@ func (b *ImportBody) toImport() state.Import {
 	}
 
 	return imp
+}
+
+// literalRoutes is routes, checked by [routeErrors], sorted and once each.
+// Unlike [approvedRoutes] it adds no exit prefix: an import approves nothing
+// the other server did not.
+func literalRoutes(routes []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, netip.MustParsePrefix(r))
+	}
+
+	slices.SortFunc(out, netip.Prefix.Compare)
+
+	return slices.Compact(out)
 }
 
 // CheckImport is every field of body, an import as JSON, that POST /import
@@ -313,11 +322,19 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 		errs = append(errs, FieldError{Location: loc, Message: msg})
 	}
 
-	// By name without regard to case, as user names clash; an owner is
-	// named exactly.
-	users := map[string]string{}
-	identities := map[string]string{}
+	// The users before, each with its place as ID; an owner is named exactly.
+	before := make([]types.User, 0, len(b.Users))
+
 	names := map[string]bool{}
+	taken := func(field string, err error) {
+		if t, ok := errors.AsType[*db.UserTakenError](err); ok {
+			add(
+				field,
+				"is also the name, email or providerId of users["+
+					strconv.FormatUint(uint64(t.Holder.ID)-1, 10)+"]",
+			)
+		}
+	}
 
 	for i, u := range b.Users {
 		at := "body.users[" + strconv.Itoa(i) + "]."
@@ -339,24 +356,28 @@ func (b *ImportBody) userFieldErrors() ([]FieldError, map[string]bool) {
 			}
 		}
 
-		if j, ok := users[strings.ToLower(u.Name)]; ok {
-			add(at+"name", "is also the name of "+j)
+		taken(at+"name", db.CheckUserTexts(before, 0, u.Name, ""))
+		taken(at+"email", db.CheckUserTexts(before, 0, "", u.Email))
+
+		user := types.User{
+			Name: u.Name, Email: u.Email,
+			//nolint:gosec // an index
+			ID: uint(i + 1),
 		}
 
-		if u.ProviderID.Set {
+		// A null is refused as one.
+		if u.ProviderID.Set && !u.ProviderID.Null {
 			id, message := checkProviderID(u.ProviderID.Value)
 
-			switch j, ok := identities[id]; {
-			case message != "":
+			if message != "" {
 				add(at+"providerId", message)
-			case ok:
-				add(at+"providerId", "is also the providerId of "+j)
+			} else {
+				taken(at+"providerId", db.CheckUserProviderIdentifier(before, 0, id))
+				user.ProviderIdentifier = sql.NullString{String: id, Valid: true}
 			}
-
-			identities[id] = "users[" + strconv.Itoa(i) + "]"
 		}
 
-		users[strings.ToLower(u.Name)] = "users[" + strconv.Itoa(i) + "]"
+		before = append(before, user)
 		names[u.Name] = true
 	}
 
@@ -475,8 +496,14 @@ func (b *ImportBody) fieldErrors() []FieldError {
 			add(at+"name", msg)
 		}
 
-		if types.ValidateUserText(n.Hostname) != nil {
+		switch {
+		case types.ValidateUserText(n.Hostname) != nil:
 			add(at+"hostname", hasControlCharacter)
+		case len(n.Hostname) > types.MaxHostnameLength:
+			add(
+				at+"hostname",
+				"is longer than "+strconv.Itoa(types.MaxHostnameLength)+" bytes",
+			)
 		}
 
 		for _, a := range []struct {

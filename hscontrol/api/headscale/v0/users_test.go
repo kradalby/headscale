@@ -1195,6 +1195,19 @@ func TestSetUserProviderID(t *testing.T) {
 			)
 		}
 
+		t.Run("longer, from a login", func(t *testing.T) {
+			long := issuer + strings.Repeat("a", 10_000)
+			frank, _, err := b.State.CreateUser(types.User{
+				Name:               "frank",
+				Provider:           util.RegisterMethodOIDC,
+				ProviderIdentifier: sql.NullString{String: long, Valid: true},
+			})
+			require.NoError(t, err)
+
+			rec := send(frank, "", long)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
 		for name, tt := range map[string]struct {
 			char    string
 			escaped int

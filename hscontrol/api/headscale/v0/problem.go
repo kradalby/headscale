@@ -283,7 +283,7 @@ var codes = map[Code]codeInfo{
 	CodeImportUnsettled: {
 		http.StatusInternalServerError,
 		"The import may be written but is not all in force",
-		"`POST /import` that committed, or may have, and then failed. What the database holds comes in force at the next start; until then the machines of the import may not be able to register. Restart Headscale, then list the users and nodes before sending the import again.",
+		"`POST /import` that committed, or may have, and then failed, or any import after it, a dry run too. What the database holds comes in force at the next start; until then the machines of the first import may not be able to register. Restart Headscale, then list the users and nodes before sending an import again.",
 		nil,
 	},
 	CodePreconditionFailed: {

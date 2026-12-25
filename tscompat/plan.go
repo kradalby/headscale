@@ -12,7 +12,6 @@ import (
 	clientv0 "github.com/juanfont/headscale/gen/client/headscale/v0"
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 )
 
@@ -295,16 +294,6 @@ func tailnetAfter(body clientv0.ImportBody) (types.Users, types.Nodes) {
 		}
 
 		node.ApprovedRoutes = routes(n.ApprovedRoutes)
-		// As apiv0 approves them: one exit prefix approves both.
-		if slices.ContainsFunc(node.ApprovedRoutes, tsaddr.IsExitRoute) {
-			node.ApprovedRoutes = append(
-				node.ApprovedRoutes,
-				tsaddr.AllIPv4(),
-				tsaddr.AllIPv6(),
-			)
-			slices.SortFunc(node.ApprovedRoutes, netip.Prefix.Compare)
-			node.ApprovedRoutes = slices.Compact(node.ApprovedRoutes)
-		}
 
 		// A route serves once its router, back, announces it again, as it
 		// did on the tailnet; an approval it no longer announces serves
