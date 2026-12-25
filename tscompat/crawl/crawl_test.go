@@ -349,25 +349,35 @@ func TestTailnetEmptyLists(t *testing.T) {
 }
 
 // TestTailnetNoUserOfAll: a Headscale that knows no type "all" has no user of
-// it; its users are read without a type.
+// it; its users are read without a type, and that answer needs a list too.
 func TestTailnetNoUserOfAll(t *testing.T) {
 	inner := fakeAPI{key: testKey}.start(t).Config.Handler
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("type") == "all" {
-				_, _ = w.Write([]byte(`{"users": []}`))
+	crawl := func(untyped http.Handler) (*tscompat.Snapshot, error) {
+		srv := httptest.NewServer(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Query().Get("type") == "all":
+					_, _ = w.Write([]byte(`{"users": []}`))
+				case strings.HasSuffix(r.URL.Path, "/users"):
+					untyped.ServeHTTP(w, r)
+				default:
+					inner.ServeHTTP(w, r)
+				}
+			}),
+		)
+		t.Cleanup(srv.Close)
 
-				return
-			}
+		return Tailnet(t.Context(), Config{BaseURL: srv.URL, APIKey: testKey})
+	}
 
-			inner.ServeHTTP(w, r)
-		}),
-	)
-	t.Cleanup(srv.Close)
-
-	snap, err := Tailnet(t.Context(), Config{BaseURL: srv.URL, APIKey: testKey})
+	snap, err := crawl(inner)
 	require.NoError(t, err)
 	require.NotEmpty(t, snap.Users)
+
+	_, err = crawl(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	require.ErrorIs(t, err, ErrNoList)
 }
 
 func TestTailnetWrongKey(t *testing.T) {

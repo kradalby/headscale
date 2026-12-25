@@ -167,10 +167,13 @@ func (c *client) read(ctx context.Context, path, key string, out any) error {
 	return wrapDecode(path, json.Unmarshal(body, out))
 }
 
-// list reads the list member key of path into out, which must be nil: an
-// answer without it, or with null, is an error, so that a tailnet is never
-// read as empty when the server answered something else.
+// list reads the list member key of path into out: an answer without it, or
+// with null, is an error, so that a tailnet is never read as empty when the
+// server answered something else.
 func list[T any](ctx context.Context, c *client, path, key string, out *[]T) error {
+	// So that nil below says this answer has no list, whatever out held.
+	*out = nil
+
 	err := c.read(ctx, path, key, out)
 	if err != nil {
 		return err
