@@ -508,7 +508,9 @@ func (s *State) reloadPolicy(
 // policy comes into force while the server runs, so that what is in force
 // is what is stored, or [State.PolicyNotStored] says it may not be.
 // Installed first: the install checks p once more against the users of now,
-// and a refusal then stores nothing. Every way out without a store that
+// and a refusal then stores nothing. An import has its policy stored
+// already, with its users: its store only answers with that document, and a
+// refusal here leaves the import unsettled. Every way out without a store that
 // answered, an error or a panic, goes to [State.storeFailed]. It reports
 // whether the policy in force changed, also when it was put back, so the
 // caller brings the nodes to it again. The caller holds policyMu exclusive.
