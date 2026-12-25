@@ -57,6 +57,9 @@ type deviceDoubt struct {
 	// nodes are the nodes that the write was of, with the login that it was to
 	// store, or nil for a deletion or a decision on the device.
 	nodes map[types.NodeID]*lostLogin
+	// decided is whether memory, and not the rows, has the decision on the device,
+	// as the write that was to store it failed.
+	decided bool
 }
 
 // lostLogin is a login that was to make candidate of prior.
@@ -118,7 +121,7 @@ func (s *State) doubt(dev device, add func(d *deviceDoubt)) {
 			next := &deviceDoubt{nodes: map[types.NodeID]*lostLogin{}}
 
 			if ok {
-				next.join = d.join
+				next.join, next.decided = d.join, d.decided
 				maps.Copy(next.nodes, d.nodes)
 			}
 
@@ -376,6 +379,13 @@ func (s *State) settleDevice(dev device) error {
 		return nil
 	}
 
+	if doubt.decided {
+		err := s.storeDecision(dev)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
+		}
+	}
+
 	rows, err := s.readDevice(dev, doubt)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
@@ -464,6 +474,41 @@ func (s *State) settleDevice(dev device) error {
 
 	log.Info().EmbedObject(dev).
 		Msg("read what the database holds of the device: its writes go on")
+
+	return nil
+}
+
+// storeDecision gives the rows of dev the decision that memory has.
+func (s *State) storeDecision(dev device) error {
+	snap := s.Snapshot()
+
+	for _, id := range snap.profiles(dev.machine) {
+		node, ok := snap.GetNode(id)
+		if !ok {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+		defer cancel()
+
+		// One profile speaks for all.
+		_, err := hsdb.Write(
+			s.deviceDB().WithContext(ctx),
+			func(tx *gorm.DB) ([]types.NodeID, error) {
+				err := boundRowWait(tx)
+				if err != nil {
+					return nil, err
+				}
+
+				return hsdb.SetDeviceApproved(tx, dev.machine, id, node.Approved())
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("storing the decision on a device: %w", err)
+		}
+
+		return nil
+	}
 
 	return nil
 }

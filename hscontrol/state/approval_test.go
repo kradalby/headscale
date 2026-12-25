@@ -1206,8 +1206,8 @@ func TestJoinThatGetsAnotherName(t *testing.T) {
 }
 
 // TestJoinWhoseSecondApprovalIsNotStored: a new node is decided on again as it
-// gets another name. If that is not stored, memory keeps to the row, as a
-// restart does.
+// gets another name. If that is not stored at once, the device waits all the same
+// though its row was approved, and the row has that in the end.
 func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 	s, alice, bob := loginState(t)
 	mk := key.NewMachine().Public()
@@ -1263,7 +1263,8 @@ func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 
 	row, err := s.db.GetNodeByID(profiles[0])
 	require.NoError(t, err)
-	assert.Equal(t, row.Approved, held.Approved())
+	assert.False(t, held.Approved())
+	assert.False(t, row.Approved)
 	assert.Equal(t, "renamed", row.GivenName)
 }
 

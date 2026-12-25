@@ -3883,9 +3883,12 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		// The registration lock keeps every other decision on the device out.
 		err := s.persistNode(node, "Approved")
 		if err != nil {
-			// No later write of the node brings its approval, and a restart
-			// takes the one that the row has.
-			s.doubt(device{machine: params.MachineKey}, func(*deviceDoubt) {})
+			// No later write of the node brings its approval, and the row can have
+			// one that nobody gave the device as it is now.
+			s.doubt(
+				device{machine: params.MachineKey},
+				func(d *deviceDoubt) { d.decided = true },
+			)
 
 			return node, fmt.Errorf("persisting resolved node name: %w", err)
 		}
@@ -6437,7 +6440,9 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 					return nil, xsync.CancelOp
 				}
 
-				next := &deviceDoubt{join: d.join, nodes: maps.Clone(d.nodes)}
+				next := &deviceDoubt{
+					join: d.join, nodes: maps.Clone(d.nodes), decided: d.decided,
+				}
 				delete(next.nodes, n.ID)
 
 				if d.join != nil && d.join.ID == n.ID {

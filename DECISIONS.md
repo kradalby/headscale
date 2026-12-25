@@ -77,6 +77,9 @@ database cannot say, within a few seconds or at all, how the write ended
   client sends it again. One that memory had before the doubt is failed, as if
   its own statement had: it is served, its client gets an error, and it is
   stored after the doubt.
+- a decision on a new device that failed to be stored: memory has it, and the
+  rows get it before they are read, so that a device which has to wait is not let
+  in by an older row. Only a restart before that takes the row's
 - a change of a user: the server waits in the background until the write has
   ended, and reads the users again
 - a policy: the write answers an error unless the row can be read and has it.
