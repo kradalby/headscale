@@ -1029,7 +1029,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 				util.Yield("db: " + point)
 
 				return fd.fault(point)
-			})
+			}, fd.sched.Freed)
 			if err != nil {
 				tb.Fatalf("points: %v", err)
 			}

@@ -43,7 +43,7 @@ func TestDeletedUserGoneWhenTheUserListFails(t *testing.T) {
 		}
 
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

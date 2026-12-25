@@ -226,7 +226,7 @@ func (l *dbLevel) boot(cfg *types.Config) *state.State {
 	l.closers = append(l.closers, sync.OnceFunc(func() { _ = s.Close() }))
 	l.closing[s] = l.closers[len(l.closers)-1]
 
-	err = statemodel.Points(s, l.point)
+	err = statemodel.Points(s, l.point, l.sched.Freed)
 	if err != nil {
 		l.t.Fatalf("points: %v", err)
 	}

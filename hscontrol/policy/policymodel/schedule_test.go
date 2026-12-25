@@ -2,6 +2,7 @@ package policymodel
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -189,6 +190,117 @@ func TestScheduleHoldsPointsUnderLocks(t *testing.T) {
 			note("waiter")
 		})
 	}, "waiter holder", "waits holder waiter")
+}
+
+// Who waits for the network for one the schedule holds, as a statement does for a
+// locked row, is found to do so once and not again at every step, and is waited for
+// again once what it waits for may be free: then its answer comes before the next
+// step.
+func TestScheduleFindsWaiterOnce(t *testing.T) {
+	const points = 40
+
+	ran := rapid.Custom(func(rt *rapid.T) bool {
+		early, reads, waited := false, 0, false
+
+		// The answer takes its time, on a clock outside the bubble.
+		ask, wrote := make(chan *os.File, 1), make(chan error, 1)
+
+		go func() {
+			b := <-ask
+
+			time.Sleep(time.Millisecond) //nolint:forbidigo // as a server takes
+
+			_, err := b.Write([]byte{0})
+			wrote <- err
+		}()
+
+		ClockCase(t, func() {
+			a, b, err := socketpair()
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			defer a.Close()
+			defer b.Close()
+
+			s := NewSchedule(rt)
+
+			var answered atomic.Bool
+
+			s.Run("row", nil, func() {
+				_, err := a.Read(make([]byte, 1))
+				if err != nil {
+					t.Error(err)
+				}
+
+				answered.Store(true)
+			}, func() {
+				for range points {
+					s.Yield("holds the row")
+				}
+
+				waited = !answered.Load()
+
+				ask <- b
+
+				s.Freed()
+
+				s.mu.Lock()
+				on := s.on
+				s.mu.Unlock()
+
+				s.Yield("let go")
+
+				early = on && !answered.Load()
+			})
+
+			reads = s.reads
+		})
+
+		err := <-wrote
+		if err != nil {
+			t.Error(err)
+		}
+
+		if early {
+			t.Error("a step came before the answer")
+		}
+
+		if reads > 5*networkReads {
+			t.Errorf("%d idle reads for %d points beside one who waits", reads, points)
+		}
+
+		return waited
+	})
+
+	waited := 0
+
+	for seed := range 50 {
+		if ran.Example(seed) {
+			waited++
+		}
+	}
+
+	if waited == 0 {
+		t.Error("nobody waited while the points passed")
+	}
+}
+
+// socketpair are two ends of a connection whose reads wait for the network.
+func socketpair() (*os.File, *os.File, error) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, fd := range fds {
+		err = errors.Join(err, syscall.SetNonblock(fd, true))
+	}
+
+	//nolint:gosec // file descriptors
+	return os.NewFile(uintptr(fds[0]), "a"), os.NewFile(uintptr(fds[1]), "b"), err
 }
 
 // A lock whose holder waits on the clock ends the test with its text: the

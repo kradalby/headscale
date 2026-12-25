@@ -4653,7 +4653,7 @@ func TestLoginOutlivesItsTags(t *testing.T) {
 			}
 
 			return nil
-		}))
+		}, nil))
 	}))
 	st := srv.State()
 	alice, bob := srv.CreateUser(t, "alice"), srv.CreateUser(t, "bob")

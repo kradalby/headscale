@@ -2,6 +2,7 @@ package policymodel
 
 import (
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -20,7 +21,9 @@ const rankedSteps = 512
 
 // networkReads is how often in a row every goroutine that is not waiting must
 // be read as waiting for the network, before the schedule takes it to wait for
-// one it holds: a statement does for a row another transaction has locked.
+// one it holds: a statement does for a row another transaction has locked. Every
+// read stops the world, so of a goroutine found to wait so it is asked once
+// ([Schedule.Freed]).
 const networkReads = 300
 
 // stuckReads is how often in a row the schedule must find that all wait for the
@@ -53,6 +56,12 @@ type Schedule struct {
 	// the last.
 	stacks []byte
 	dump   string
+	// network are the goroutines of the last idle read that wait for the network,
+	// and waiting those found to wait there for one that is held: each with its
+	// stack, so another call of the same goroutine is another wait.
+	network, waiting map[string]string
+	// reads counts the idle reads.
+	reads int
 
 	// Stuck, if set, is called once all wait for the network for ever: what they
 	// wait for has to come from the test.
@@ -92,6 +101,36 @@ func (s *Schedule) Yield(point string) {
 	}
 
 	<-h.release
+}
+
+// Freed has the schedule forget who waits for one it holds: what they wait for may
+// be free, and their answer on its way.
+func (s *Schedule) Freed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.waiting = nil
+}
+
+// waits reports whether all that wait for the network are known to wait for one
+// that is held; now, they are from here on.
+func (s *Schedule) waits(now bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if now {
+		s.waiting = maps.Clone(s.network)
+
+		return true
+	}
+
+	for g, stack := range s.network {
+		if s.waiting[g] != stack {
+			return false
+		}
+	}
+
+	return true
 }
 
 // opDone is an op's end: what it panicked with, if it did.
@@ -245,6 +284,8 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 
 			// Nobody it could wait for is held, so the answer comes.
 			if network {
+				s.Freed()
+
 				if stuck++; stuck == stuckReads && s.Stuck != nil {
 					s.Stuck()
 				}
@@ -394,7 +435,7 @@ func (s *Schedule) settle() (bool, bool) {
 			return true, false
 		case idleNetwork:
 			reads++
-			if reads == networkReads {
+			if s.waits(reads == networkReads) {
 				return false, true
 			}
 		default:
@@ -419,6 +460,8 @@ func (s *Schedule) idle() int {
 		s.stacks = make([]byte, 1<<16)
 	}
 
+	s.reads++
+
 	n := runtime.Stack(s.stacks, true)
 	for n == len(s.stacks) {
 		s.stacks = make([]byte, 2*len(s.stacks))
@@ -430,7 +473,8 @@ func (s *Schedule) idle() int {
 	// The caller's own header comes first and names the bubble.
 	headers := strings.Split(s.dump, "\n\n")
 	bubble := bubbleOf(headers[0])
-	verdict, network := idleDurable, false
+	verdict := idleDurable
+	s.network = map[string]string{}
 
 	for _, g := range headers[1:] {
 		status := g[strings.IndexByte(g, '[')+1:]
@@ -452,13 +496,15 @@ func (s *Schedule) idle() int {
 		case status == "sync.Mutex.Lock" || status == "sync.RWMutex.Lock" || status == "sync.RWMutex.RLock":
 			verdict = idleLocked
 		case status == "IO wait":
-			network = true
+			header, stack, _ := strings.Cut(g, "\n")
+			name, _, _ := strings.Cut(header, " [")
+			s.network[name] = stack
 		default:
 			return idleBusy
 		}
 	}
 
-	if network {
+	if len(s.network) > 0 {
 		return idleNetwork
 	}
 

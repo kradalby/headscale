@@ -18,7 +18,10 @@ import (
 // database would. One after a commit is what a caller gets whose connection
 // broke when the write was stored, and before the database said so; a
 // [LateCommitError] before it is one whose COMMIT was still on its way.
-func Points(s *state.State, at func(point string) error) error {
+//
+// freed, if not nil, is called whenever the database may have let go of a row: once
+// a transaction ended or a statement ran outside one.
+func Points(s *state.State, at func(point string) error, freed func()) error {
 	gdb := s.DB().DB
 
 	sqlDB, err := gdb.DB()
@@ -26,7 +29,13 @@ func Points(s *state.State, at func(point string) error) error {
 		return err
 	}
 
-	pool := &pointPool{db: sqlDB, at: at, postgres: gdb.Name() == "postgres"}
+	if freed == nil {
+		freed = func() {}
+	}
+
+	pool := &pointPool{
+		db: sqlDB, at: at, freed: freed, postgres: gdb.Name() == "postgres",
+	}
 	gdb.ConnPool = pool
 	gdb.Statement.ConnPool = pool
 
@@ -61,6 +70,7 @@ func Points(s *state.State, at func(point string) error) error {
 type pointPool struct {
 	db       *sql.DB
 	at       func(string) error
+	freed    func()
 	postgres bool
 }
 
@@ -73,6 +83,8 @@ func (p *pointPool) ExecContext(
 	q string,
 	a ...any,
 ) (sql.Result, error) {
+	defer p.freed()
+
 	return p.db.ExecContext(ctx, q, a...)
 }
 
@@ -112,7 +124,7 @@ func (p *pointPool) BeginTx(
 		}
 	}
 
-	return &pointTx{Tx: tx, at: p.at}, nil
+	return &pointTx{Tx: tx, at: p.at, freed: p.freed}, nil
 }
 
 // LateCommitError fails a commit with Err at once and has the database do it once
@@ -129,7 +141,8 @@ func (l *LateCommitError) Unwrap() error { return l.Err }
 type pointTx struct {
 	*sql.Tx
 
-	at func(string) error
+	at    func(string) error
+	freed func()
 	// late: the commit is on its way, and nothing takes it back.
 	late bool
 }
@@ -138,6 +151,8 @@ func (t *pointTx) Rollback() error {
 	if t.late {
 		return nil
 	}
+
+	defer t.freed()
 
 	return t.Tx.Rollback()
 }
@@ -151,6 +166,8 @@ func (t *pointTx) Commit() error {
 			<-late.Arrives
 
 			_ = t.Tx.Commit()
+
+			t.freed()
 		}()
 
 		return late
@@ -161,6 +178,9 @@ func (t *pointTx) Commit() error {
 	}
 
 	err = t.Tx.Commit()
+
+	t.freed()
+
 	if err != nil {
 		return err
 	}
