@@ -783,7 +783,7 @@ components:
       additionalProperties: false
       properties:
         announcedRoutes:
-          description: "IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. Peers get a route that is announced and approved; it works once the node is back. An exit prefix announces its family alone. Left out: its approved routes."
+          description: "IP prefixes the node announced elsewhere, held until it announces here: the policy is judged by them. A route serves once announced, approved and its node back, as for any node; an exit node needs both families. An exit prefix announces its family alone. Left out: its approved routes."
           items:
             type: string
           maxItems: 4096
@@ -842,7 +842,7 @@ components:
           description: The tags that own the node, each in tagOwners of the policy; [] for a node a user owns.
           items:
             type: string
-          maxItems: 64
+          maxItems: 256
           type: array
         user:
           description: The name of the owner among users; "" for a tagged node.
