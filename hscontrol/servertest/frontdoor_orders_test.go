@@ -788,6 +788,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	lost, reloaded := fd.reloads(at, ops)
 
+	// A server that asks for what is stored can take longer than an ephemeral node
+	// with no session may stay.
+	fd.model()
+
 	// A login that the server settles is let in while the client before it polls on
 	// still, which it may elect.
 	fd.elect()
