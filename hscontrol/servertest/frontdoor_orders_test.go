@@ -79,8 +79,8 @@ type op struct {
 	read *fdRead
 	// memory: its answer is of what memory holds ([fdLag.answers]).
 	memory bool
-	// first is what the server writes in a transaction of its own before it
-	// does the rest, nil for nothing; leads is the operation o is the first of.
+	// first is what the server asks or writes in a transaction of its own before
+	// it does the rest, nil for nothing; leads is the operation o is the first of.
 	first func(m *frontDoor)
 	leads *op
 	// begins is told of the model an order starts from, before any operation.
@@ -1628,7 +1628,8 @@ func (fd *frontDoor) collided(ops []*op) {
 	}
 }
 
-// firsts are the first writes of ops, each an operation of its own.
+// firsts are the first writes of ops, or what they first ask, each an operation of
+// its own.
 func firsts(ops []*op) []*op {
 	var out []*op
 
@@ -1638,7 +1639,7 @@ func firsts(ops []*op) []*op {
 		}
 
 		out = append(out, &op{
-			name: "the first write of " + o.name, leads: o,
+			name: "the start of " + o.name, leads: o,
 			at: o.at, sent: o.sent, answered: o.answered, lost: o.lost,
 			apply: func(m *frontDoor) func(*frontDoor) string {
 				o.first(m)
@@ -2499,7 +2500,9 @@ type loginOp struct {
 	user policymodel.User
 	// named is who had the name an administrator approves the login by when it
 	// was drawn; nil when no name is asked for. By then it may be another's.
+	// found is whether the name reached one user when the server asked.
 	named *policymodel.User
+	found bool
 	// tags are those a browser's login asks for; key what a key's presents.
 	tags []int
 	key  *fdNode
@@ -2624,21 +2627,6 @@ func (l *loginOp) signsIn(m *frontDoor) {
 
 	l.user, _ = m.w.Topology.User(id)
 	l.op.user = id
-
-	for _, o := range m.w.Topology.Users {
-		if o.ID != id && o.Name == l.user.Name {
-			m.renames(l.op, o.ID)
-		}
-	}
-}
-
-// renames notes that o changed whom the name of user id names.
-func (fd *frontDoor) renames(o *op, id uint) {
-	if fd.renamed == nil {
-		fd.renamed = map[uint]*op{}
-	}
-
-	fd.renamed[id] = o
 }
 
 // madeAs is the ID of the user the callback made of a person new to m: the
@@ -2806,8 +2794,8 @@ func (fd *frontDoor) loginOf(
 	switch {
 	case l.key != nil:
 		l.op.key = l.key.keyID
-	case !l.user.OIDC():
-		l.named = new(l.user)
+	case !l.user.OIDC() && !l.rejects:
+		l.approvedBy()
 	}
 
 	return l
@@ -3109,28 +3097,25 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 	return func(m *frontDoor) string { return l.judge(m, id, seen) }
 }
 
+// looksUp has l know whom the name reaches that an administrator approves it by: the
+// server asks that first, and has the user by ID from then on, whatever becomes of
+// the name.
+func (l *loginOp) looksUp(m *frontDoor) {
+	l.user = m.goesBy(*l.named)
+	l.op.user = l.user.ID
+	l.found = m.loginUser(l.user)
+}
+
+// approvedBy has the login be one that an administrator approves by l.user's name.
+func (l *loginOp) approvedBy() { l.named, l.op.first = new(l.user), l.looksUp }
+
 // nobody reports whether m has no such user as logs in, and tells l who does.
 func (l *loginOp) nobody(m *frontDoor) bool {
-	if l.named != nil {
-		l.user = m.goesBy(*l.named)
-		l.op.user = l.user.ID
-	}
-
-	// Who the login is of may be gone by now, have another name, or share it.
+	// Who the login is of may be gone by now.
 	u, there := m.w.Topology.User(l.user.ID)
 	l.as = u.ID
-	gone := l.key == nil &&
-		(!there || !u.OIDC() && u.Name != l.user.Name || !m.loginUser(u))
 
-	// The administrator who approves names a user, whom the server looks up
-	// first: a rename that was not over by then leaves them who they are, and so
-	// does another user of that name.
-	if o := m.renamed[l.user.ID]; gone && there && o != nil && !o.before(l.op) &&
-		l.told != nil {
-		gone = false
-	}
-
-	return gone
+	return l.key == nil && (!there || l.named != nil && !l.found)
 }
 
 // answers has m tell l, each time something changes, what its client could be
@@ -4068,6 +4053,10 @@ func (fd *frontDoor) loginWait(at string, n policymodel.Node) *fdWait {
 		l.user = us[uniform(fd.t, len(us), "the open login as")]
 		l.op.user = l.user.ID
 		fd.raceUsers = append(fd.raceUsers, l.user)
+
+		if !l.user.OIDC() {
+			l.approvedBy()
+		}
 	}
 
 	return l.wait
@@ -4277,8 +4266,6 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 			)
 		}, func(m *frontDoor, _ statemodel.Window) {
 			m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
-
-			m.renames(o, u.ID)
 		}, refusal{exists, http.StatusConflict})
 	} else {
 		o = fd.admin("a user's end", func() error {
@@ -5175,6 +5162,33 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 	ops := fd.nodeOps(n)
 
 	return ops[uniform(fd.t, len(ops), "op")]()
+}
+
+// TestALoginByNameHoldsTheUser: the server looks up the name an administrator
+// approves a login by, and lets in whom it found: another user of the name does not
+// matter from then on, and one who is deleted is let in nowhere.
+func TestALoginByNameHoldsTheUser(t *testing.T) {
+	alice, another := policymodel.User{ID: 1, Name: "alice"}, policymodel.User{
+		ID: 3, Name: "alice", Provider: "https://idp/3",
+	}
+
+	fd := &frontDoor{}
+	fd.w.Topology.Users = []policymodel.User{alice}
+
+	l := &loginOp{user: alice, op: &op{}}
+	l.approvedBy()
+	l.op.first(fd)
+
+	fd.w.Topology.Users = []policymodel.User{alice, another}
+	assert.False(t, l.nobody(fd))
+	assert.Equal(t, alice.ID, l.as)
+
+	fd.w.Topology.Users = []policymodel.User{another}
+	assert.True(t, l.nobody(fd))
+
+	fd.w.Topology.Users = []policymodel.User{alice, another}
+	l.op.first(fd)
+	assert.True(t, l.nobody(fd), "the name reaches two")
 }
 
 // TestARefusedLoginIsAnswered: while a COMMIT is in doubt, an error of the server

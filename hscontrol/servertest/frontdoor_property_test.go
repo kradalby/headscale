@@ -378,9 +378,6 @@ type frontDoor struct {
 	// usersFrom is the lowest ID a user made in a race may have, in the models
 	// of its orders; 0 outside one.
 	usersFrom uint
-	// renamed are the operations of a race that renamed a user, or gave another
-	// the same name, by user.
-	renamed map[uint]*op
 	// waits are what clients asked for in a step before and a person has not
 	// answered.
 	waits []*fdWait
