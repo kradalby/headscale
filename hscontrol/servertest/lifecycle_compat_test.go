@@ -395,8 +395,10 @@ func holdChecks(
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 
-	// Past the reconnect grace, so a node that left can read offline.
-	for deadline := time.Now().Add(25 * time.Second); held < holdTicks && time.Now().Before(deadline); <-tick.C {
+	// Past the reconnect grace, so a node that left can read offline. A match just
+	// before the deadline, as after a slow sample, still has to hold.
+	for deadline := time.Now().Add(25 * time.Second); held < holdTicks &&
+		(held > 0 || time.Now().Before(deadline)); <-tick.C {
 		settled := true
 
 		for i, c := range checks {
