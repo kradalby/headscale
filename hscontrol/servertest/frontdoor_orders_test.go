@@ -4861,7 +4861,8 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 }
 
 // joinRedecided has a new profile join an approved device while the only node of
-// that is deleted, and another node takes the name that the new one is to get.
+// that is deleted, or after, and another node takes the name that the new one is
+// to get.
 // The server then decides on the join again, and stores that in a second write.
 func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
 	if !fd.approval || len(fd.w.Topology.Users) == 0 ||
@@ -4897,10 +4898,20 @@ func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
 	gone := fd.deletionOp(n.ID)
 	gone.machine, gone.node = n.Machine(), n.ID
 
+	// A device whose last node is gone is new again: once the deletion is answered,
+	// its approval is no more.
+	what := "a join is decided on again"
+
+	if rapid.Bool().Draw(fd.t, "once it is gone") {
+		gone.over = make(chan struct{})
+		l.op.after = gone
+		what = "a device joins again once its last node is gone"
+	}
+
 	rename := fd.renameOp(namer.ID, fd.uniqueName(0, l.host))
 	rename.machine, rename.node = namer.Machine(), namer.ID
 
-	fd.run.tally.step("a join is decided on again")
+	fd.run.tally.step(what)
 
 	return []*op{l.op, gone, rename}, n
 }
