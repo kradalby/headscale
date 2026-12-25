@@ -410,9 +410,9 @@ warning: by-hand: Device approval (node.device_approval: true, the server has fa
 warning: by-hand: Key expiry (node.expiry: 4320h, the server has 0s). Set it before the import: a device with key expiry on and no date gets one from it then. A user's login with a new node key takes its date from it when neither the client nor the identity provider gives one; 0s is never.
 warning: by-hand: HTTPS certificates (settings: httpsEnabled: true). Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
 warning: lost: Joining other tailnets (settings: usersRoleAllowedToJoinExternalTailnets: admin). Headscale has one tailnet.
-warning: by-hand: Auth keys (key kDDDDDDDD11CNTRL: headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'). Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.
+warning: by-hand: Auth keys (key kDDDDDDDD11CNTRL: headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'). Make each key again and give it to whatever enrols devices with it. Its tags must be in the policy. A description over 50 characters is cut.
 warning: by-hand: API access tokens (key kAAAAAAAA11CNTRL: headscale api keys create --user alice@example.com --expiry 90d). Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.
-warning: by-hand: OAuth clients (key kCCCCCCCC11CNTRL: headscale api oauth-clients create devices:core --tags tag:router --description operator). Make each client again and give its secret to the tools that use it. A description over 50 characters is cut.
+warning: by-hand: OAuth clients (key kCCCCCCCC11CNTRL: headscale api oauth-clients create devices:core --tags tag:router --description operator). Make each client that has a scope Headscale knows again and give its secret to the tools that use it. Its tags must be in the policy. A description over 50 characters is cut.
 warning: lost: Webhooks (webhooks: 1). Headscale sends no webhooks.
 warning: lost: Log streaming (log streams: 1). Headscale streams no audit or flow logs.
 warning: not read, so not checked: /tailnet/-/logging/network/stream (404).

@@ -16,7 +16,8 @@ import (
 
 // keys are the credentials of a tailnet. Tailscale never gives out a
 // secret, so a key is made again on Headscale and handed out again: each
-// key that still works is reported with the command that makes it.
+// key that still works is reported with the command that makes it, if
+// Headscale can.
 var keys = []Feature{
 	{
 		ID:        "key.auth",
@@ -26,7 +27,7 @@ var keys = []Feature{
 		Status:    Supported,
 		Import:    ByHand,
 		Note: "Make each key again and give it to whatever enrols devices with it. " +
-			"A description over 50 characters is cut.",
+			"Its tags must be in the policy. A description over 50 characters is cut.",
 		Uses: key("auth", authKeyCommand),
 	},
 	{
@@ -47,7 +48,8 @@ var keys = []Feature{
 		Headscale: "OAuth clients",
 		Status:    Supported,
 		Import:    ByHand,
-		Note: "Make each client again and give its secret to the tools that use it. " +
+		Note: "Make each client that has a scope Headscale knows again and give its secret " +
+			"to the tools that use it. Its tags must be in the policy. " +
 			"A description over 50 characters is cut.",
 		Uses: key("client", oauthClientCommand),
 	},

@@ -31,7 +31,7 @@ var keyTriggers = map[string]Snapshot{
 }
 
 // TestKeyCommands: each key that works is reported with the command that
-// makes it again; TestTailscaleKeyCommands of the CLI runs such commands.
+// makes it again, or that none can; TestTailscaleKeyCommands of the CLI runs such commands.
 func TestKeyCommands(t *testing.T) {
 	create := func(c string) json.RawMessage {
 		return json.RawMessage(`{"devices": {"create": ` + c + `}}`)

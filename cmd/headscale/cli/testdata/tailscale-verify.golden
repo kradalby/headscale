@@ -22,11 +22,11 @@ A setting is compared with a Headscale at its defaults; `headscale tailscale imp
   - `node.expiry`: `4320h, the server has 0s`
 - [ ] `settings.httpsEnabled` HTTPS certificates: Needs a public base domain and a DNS-01 provider; ts.net certificates do not carry over.
   - `settings: httpsEnabled`: `true`
-- [ ] `key.auth` Auth keys: Make each key again and give it to whatever enrols devices with it. A description over 50 characters is cut.
+- [ ] `key.auth` Auth keys: Make each key again and give it to whatever enrols devices with it. Its tags must be in the policy. A description over 50 characters is cut.
   - `key kDDDDDDDD11CNTRL`: `headscale auth keys create bob@example.org --reusable --ephemeral --expiry 90d --description 'ci runners'`
 - [ ] `key.api` API access tokens: Make each key again. Headscale API keys reach the whole API; they are not scoped to their user.
   - `key kAAAAAAAA11CNTRL`: `headscale api keys create --user alice@example.com --expiry 90d`
-- [ ] `key.oauth` OAuth clients: Make each client again and give its secret to the tools that use it. A description over 50 characters is cut.
+- [ ] `key.oauth` OAuth clients: Make each client that has a scope Headscale knows again and give its secret to the tools that use it. Its tags must be in the policy. A description over 50 characters is cut.
   - `key kCCCCCCCC11CNTRL`: `headscale api oauth-clients create devices:core --tags tag:router --description operator`
 
 The settings above, for the configuration file of the server:

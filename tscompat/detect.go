@@ -71,8 +71,8 @@ var portFields = map[string][]string{
 	"tests": {"accept", "allow", "deny"},
 }
 
-// trimFields are, by section of the policy, the fields whose spaces
-// Headscale's parser trims; elsewhere they are part of the text.
+// trimFields are, by section of the policy, the fields whose selectors
+// Headscale's parser trims; in any other selector spaces are part of the text.
 var trimFields = map[string][]string{
 	"acls":      {"src", "users"},
 	"grants":    {"src", "dst"},

@@ -122,8 +122,8 @@ func TestPolicyCheckJudgesRoutesAnnounced(t *testing.T) {
 }
 
 // TestUnknownKeys: a key Headscale's parser reads or a row names is known,
-// in any case; any other blocks in the policy and is only reported in the
-// settings.
+// in the policy in any case; any other blocks in the policy and is only
+// reported in the settings.
 func TestUnknownKeys(t *testing.T) {
 	s := Snapshot{
 		Policy: `{"#meta": 1, "DerpMap": {}, "Postures": {}, "attrConfig": {}}`,
