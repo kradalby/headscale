@@ -29,7 +29,7 @@ A setting is compared with a Headscale at its defaults; `headscale tailscale imp
 - [ ] `key.oauth` OAuth clients: Make each client that has a scope Headscale knows again and give its secret to the tools that use it. Its tags must be in the policy. A description over 50 characters is cut.
   - `key kCCCCCCCC11CNTRL`: `headscale api oauth-clients create devices:core --tags tag:router --description operator`
 
-The settings above, for the configuration file of the server:
+The settings above that are one value in the configuration file of the server; the others need what their note says:
 
 ```yaml
 dns:

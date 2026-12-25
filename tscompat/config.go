@@ -37,7 +37,7 @@ func (f Feature) uses(s *Snapshot, server map[string]any) []Use {
 	}}
 }
 
-// Config is the settings [Verify] reports, as the tree of a configuration
+// Config is the settings [Verify] reports whose row has a Set, as the tree of a configuration
 // file of Headscale: each key at the value the tailnet has. Nil when the
 // server holds them all.
 func Config(s *Snapshot, server map[string]any) map[string]any {

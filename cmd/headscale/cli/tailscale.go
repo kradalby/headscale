@@ -43,8 +43,8 @@ type verifyOut struct {
 
 	Importable bool `json:"importable"`
 
-	// config is the settings the report asks for, as a part of Headscale's
-	// configuration file; the findings hold the same, key by key.
+	// config is the settings of the report that are one value in Headscale's
+	// configuration file, as a part of it; the findings hold the same, key by key.
 	config string
 }
 
@@ -461,7 +461,8 @@ func checklist(r tscompat.Report, config string) string {
 
 		if sec.imp == tscompat.ByHand && config != "" {
 			b.WriteString(
-				"\nThe settings above, for the configuration file of the server:\n\n" +
+				"\nThe settings above that are one value in the configuration file of the " +
+					"server; the others need what their note says:\n\n" +
 					"```yaml\n" + config + "```\n",
 			)
 		}
