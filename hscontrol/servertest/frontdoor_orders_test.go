@@ -2259,6 +2259,8 @@ func (fd *frontDoor) patchOp(id types.NodeID) *op {
 			switch expiry {
 			case now:
 				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
+				// Stored as PostgreSQL keeps it, whatever the database.
+				during.From = during.From.Truncate(time.Microsecond)
 				nd.life.Expired(during)
 				m.sshDoubt(id)
 			case later:
