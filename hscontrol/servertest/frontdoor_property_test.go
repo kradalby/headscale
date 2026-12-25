@@ -927,8 +927,14 @@ func newFDLate(points int) *fdLate {
 // and any may do; failsNodes counts only the updates of nodes. loses has the race
 // lose the answer to the answers-th COMMIT, after the write that failed if both are
 // drawn, and late, not nil, has that COMMIT arrive after its connection broke.
+//
+// doubt has it be a login's, and the server's own question what is stored get no
+// answer until the race is over: then its device stays in doubt while meets, what
+// the login depended on, change.
 type fdFaults struct {
 	fails, loses, failsNodes bool
+	doubt                    bool
+	meets                    []string
 	late                     *fdLate
 
 	writes, answers atomic.Int64
@@ -948,6 +954,10 @@ func (fd *frontDoor) fault(point string) error {
 	f := fd.injected.Load()
 	if f == nil {
 		return nil
+	}
+
+	if f.doubt && f.noAnswer.Load() && inCall(").untilAnswered(") {
+		return errNoAnswerYet
 	}
 
 	at := "committed"
@@ -978,7 +988,8 @@ func (fd *frontDoor) fault(point string) error {
 		f.late.arrive()
 	}
 
-	if point != at || f.answers.Add(-1) != 0 {
+	if point != at || f.doubt && !inCall("(*State).HandleNodeFrom") ||
+		f.answers.Add(-1) != 0 {
 		return nil
 	}
 
@@ -6729,6 +6740,7 @@ func (fd *frontDoor) send(method, path string, body, out any) error {
 
 var (
 	errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
+	errNoAnswerYet  = errors.New("the database does not answer yet")
 	errWriteFails   = errors.New("the database refuses the write")
 )
 
@@ -7417,7 +7429,10 @@ func (c *caseTB) end() {
 }
 
 // What a run counts of the COMMITs that got no answer.
-const fdGoesOn = "a server goes on after a COMMIT unanswered"
+const (
+	fdGoesOn  = "a server goes on after a COMMIT unanswered"
+	fdInDoubt = "a device in doubt meets "
+)
 
 // fdTally counts what a run did.
 type fdTally struct {
@@ -7516,8 +7531,16 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	}
 
 	// Only PostgreSQL loses the answer to a COMMIT.
-	if testDatabase != nil && t.steps[fdGoesOn] == 0 {
-		tb.Errorf("no case had %s", fdGoesOn)
+	if testDatabase != nil {
+		if t.steps[fdGoesOn] == 0 {
+			tb.Errorf("no case had %s", fdGoesOn)
+		}
+
+		for _, what := range doubtMeets {
+			if t.steps[fdInDoubt+what] == 0 {
+				tb.Errorf("no case had %s%s", fdInDoubt, what)
+			}
+		}
 	}
 
 	// Each operation of a race overlapped another on something both were on.

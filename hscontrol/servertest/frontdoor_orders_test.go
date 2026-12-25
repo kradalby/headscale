@@ -116,6 +116,9 @@ type op struct {
 	// login got besides and that were not stored are written with it.
 	heals func()
 
+	// after is the operation it is sent after, whose end over says; nil for none.
+	after *op
+	over  chan struct{}
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
 	// saw is what a login's client was told, for the log.
@@ -651,6 +654,14 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 				o.unsure = &fd.faults.met
 			}
 
+			if o.after != nil {
+				<-o.after.over
+			}
+
+			if o.over != nil {
+				defer close(o.over)
+			}
+
 			o.starts()
 			o.run()
 
@@ -986,6 +997,10 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		return false, false
 	}
 
+	for _, what := range fd.faults.meets {
+		fd.run.tally.step(fdInDoubt + what)
+	}
+
 	fd.recovers(at)
 
 	if fd.faults.fails {
@@ -1024,7 +1039,15 @@ func (fd *frontDoor) recovers(at string) {
 	<-time.After(2 * time.Second)
 
 	if d := statemodel.Persisted(fd.srv.State()); d != "" {
-		<-time.After(10 * time.Second)
+		wait := 10 * time.Second
+
+		// It asked in vain for so long that it now asks every 15 seconds at most, and
+		// as seldom writes the rows that it could not write meanwhile.
+		if fd.faults.doubt {
+			wait = 30 * time.Second
+		}
+
+		<-time.After(wait)
 
 		if d = statemodel.Persisted(fd.srv.State()); d != "" {
 			fd.t.Fatalf("%s: after the database failed: %s", at, d)
@@ -1645,15 +1668,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			}).stores(fd, id)
 		},
 		func() *op { return fd.deletionOp(id) },
-		func() *op {
-			pending := !n.Pending
-
-			return fd.admin("a decision on the device", func() error {
-				return fd.writePending(id, pending)
-			}, present, func(m *frontDoor, _ statemodel.Window) {
-				m.editModel(policymodel.SetPending{ID: id, Pending: pending})
-			})
-		},
+		func() *op { return fd.decisionOp(n) },
 	}
 
 	out = append(out,
@@ -1738,6 +1753,18 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	})
 
 	return out
+}
+
+// decisionOp turns the decision on n's device.
+func (fd *frontDoor) decisionOp(n policymodel.Node) *op {
+	return fd.admin(
+		"a decision on the device",
+		func() error { return fd.writePending(n.ID, !n.Pending) },
+		func(m *frontDoor) bool { return m.nodes[n.ID] != nil },
+		func(m *frontDoor, _ statemodel.Window) {
+			m.editModel(policymodel.SetPending{ID: n.ID, Pending: !n.Pending})
+		},
+	)
 }
 
 func (fd *frontDoor) deletionOp(id types.NodeID) *op {
@@ -3964,11 +3991,15 @@ func (fd *frontDoor) userEnds(u uint) {
 // policyOp writes the whole policy, with one edit against the one in force
 // before the race.
 func (fd *frontDoor) policyOp() *op {
-	next := fd.w.Apply(policymodel.DrawPolicyEdit(
+	return fd.policyWrite(fd.w.Apply(policymodel.DrawPolicyEdit(
 		fd.t,
 		fd.w,
 		rapid.Bool().Draw(fd.t, "raced policy: access"),
-	)).Policy
+	)).Policy)
+}
+
+// policyWrite writes next, a whole policy.
+func (fd *frontDoor) policyWrite(next policymodel.Policy) *op {
 	doc := string(next.HuJSON())
 
 	o := fd.admin("a policy", fd.through(
@@ -4097,7 +4128,14 @@ func (fd *frontDoor) race(at string) {
 		return
 	}
 
-	reads := make([]int, rapid.IntRange(0, 3).Draw(fd.t, "reads"))
+	// TODO(kradalby): read in a drawn doubt too, once the server no longer shows a node
+	// without an owner there, after the end of its user (PBT.md, an open red).
+	most := 3
+	if fd.faults != nil && fd.faults.doubt {
+		most = 0
+	}
+
+	reads := make([]int, rapid.IntRange(0, most).Draw(fd.t, "reads"))
 	for i := range reads {
 		// A client that polls asks the same again.
 		if i > 0 && rapid.Bool().Draw(fd.t, "the same read") {
@@ -4333,6 +4371,13 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops = append(ops, fd.breakOp())
 	}
 
+	fd.faults = nil
+	if !fd.breaks {
+		if ops, n := fd.doubted(at); len(ops) > 0 {
+			return ops, n
+		}
+	}
+
 	fd.drawFault()
 
 	// The collector's timer fires for a node whose client went away, and may
@@ -4498,6 +4543,137 @@ func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.step("a join is decided on again")
 
 	return []*op{l.op, gone, rename}, n
+}
+
+const fdTagOwnerEnds = "the end of who may give its tag"
+
+// doubtMeets are what a device in doubt meets ([frontDoor.doubted]), which a deep run
+// on PostgreSQL must have had each of.
+var doubtMeets = []string{
+	"a policy", "a deletion", "a decision on it while a join is unknown",
+	"a decision on it", fdTagOwnerEnds, "the end of its old key",
+	"the end of its new key", "the same login", "a change of its user",
+	"a deletion of another profile",
+}
+
+// doubted has a login get no answer to its COMMIT, and what it depended on change or
+// go before the server can read whether it is stored ([fdFaults]). [frontDoor.recovers]
+// then holds memory to the rows.
+func (fd *frontDoor) doubted(at string) ([]*op, policymodel.Node) {
+	if !fd.forgetful || !fd.patient || len(fd.w.Topology.Users) == 0 ||
+		uniform(fd.t, 3, "a device stays in doubt") > 0 {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("in doubt", func(policymodel.Node, *fdNode) bool { return true })
+	if !some {
+		return nil, n
+	}
+
+	l := fd.loginOf(at, n, nil, rapid.Bool().Draw(fd.t, "a new profile in doubt"))
+	l.op.machine, l.op.node = n.Machine(), n.ID
+
+	var what []string
+
+	draw := map[string]func() *op{}
+	may := func(name string, o func() *op) { what, draw[name] = append(what, name), o }
+
+	decides := func() *op { return fd.decisionOp(n) }
+
+	may("a policy", fd.policyOp)
+	may("a deletion", func() *op { return fd.deletionOp(n.ID) })
+
+	if l.fresh {
+		may("a decision on it while a join is unknown", decides)
+	} else {
+		may("a decision on it", decides)
+	}
+
+	if len(l.tags) > 0 {
+		may(fdTagOwnerEnds, func() *op {
+			return fd.policyWrite(fd.w.Apply(policymodel.SetTagOwners{
+				Tag: l.tags[0], Defined: true,
+			}).Policy)
+		})
+	}
+
+	if nd := fd.nodes[n.ID]; nd.keyID != "" && nd.Key != "" &&
+		(l.key == nil || l.key.keyID != nd.keyID) {
+		may("the end of its old key", func() *op { return fd.keyOp(nd.keyID) })
+	}
+
+	if l.key != nil {
+		may("the end of its new key", func() *op { return fd.keyOp(l.key.keyID) })
+		may("the same login", l.again)
+	}
+
+	if u, there := fd.w.Topology.User(l.user.ID); there {
+		may("a change of its user", func() *op { return fd.userOp(u) })
+	}
+
+	for _, o := range fd.w.Topology.Nodes {
+		if o.Machine() == n.Machine() && o.ID != n.ID {
+			may(
+				"a deletion of another profile",
+				func() *op { return fd.deletionOp(o.ID) },
+			)
+
+			break
+		}
+	}
+
+	fd.faults = &fdFaults{loses: true, doubt: true}
+	fd.faults.answers.Store(1)
+
+	if rapid.Bool().Draw(fd.t, "it arrives late") {
+		fd.faults.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
+	}
+
+	ops := []*op{l.op}
+
+	for range rapid.IntRange(1, orderLimit-1).Draw(fd.t, "what it meets") {
+		i := uniform(fd.t, len(what), "it meets")
+
+		// Few logins ask for a tag.
+		if t := slices.Index(what, fdTagOwnerEnds); t >= 0 &&
+			rapid.Bool().Draw(fd.t, "its tag's owner") {
+			i = t
+		}
+
+		name := what[i]
+		what = slices.Delete(what, i, i+1)
+
+		o := draw[name]()
+		o.after = ops[0]
+
+		// One by one, or at once.
+		if len(ops) > 1 && rapid.Bool().Draw(fd.t, "in turn") {
+			o.after = ops[len(ops)-1]
+		}
+
+		o.after.over = cmp.Or(o.after.over, make(chan struct{}))
+
+		if !o.all && (o.user == 0 || o.key != "" || o.client != nil) {
+			o.machine, o.node = n.Machine(), n.ID
+		}
+
+		ops, fd.faults.meets = append(ops, o), append(fd.faults.meets, name)
+	}
+
+	return ops, n
+}
+
+// again is the same login once more, with its key.
+func (l *loginOp) again() *op {
+	c := *l
+	c.held, c.lapsed = key.NodePublic{}, false
+	c.op = &op{
+		name: l.op.name + " again", client: l.client, user: l.op.user, key: l.op.key,
+		run: c.run, apply: c.apply, begins: c.begins,
+		failed: c.unanswered, heals: c.heals,
+	}
+
+	return c.op
 }
 
 // raceWaits answers a check or login that waits, and opens others. It returns
