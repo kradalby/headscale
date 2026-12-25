@@ -1055,3 +1055,19 @@ func TestClaimPreAuthKeyWaitsForAnEnd(t *testing.T) {
 	})
 	t.Run("postgres", func(t *testing.T) { test(t, newPostgresTestDB(t)) })
 }
+
+// TestPreAuthKeysByID: a key is found also if no row of a node refers to it any more,
+// as the node that is answered can.
+func TestPreAuthKeysByID(t *testing.T) {
+	db, err := newSQLiteTestDB(t)
+	require.NoError(t, err)
+
+	user := db.CreateUserForTest("user")
+	pak, err := db.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	keys, err := db.PreAuthKeysByID([]uint64{pak.ID, pak.ID + 1})
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, pak.ID, keys[pak.ID].ID)
+}

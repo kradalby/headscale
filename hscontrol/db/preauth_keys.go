@@ -234,23 +234,31 @@ func ListPreAuthKeys(tx *gorm.DB) ([]types.PreAuthKey, error) {
 	return keys, nil
 }
 
-// NodeAuthKeys returns the auth keys that nodes refer to, by ID.
+// maxKeysAsked is how many keys one query asks for: a database limits the
+// parameters of a statement.
+const maxKeysAsked = 1000
+
+// PreAuthKeysByID returns those of the auth keys ids that are stored, by ID.
 //
 // TODO(0.33): remove with /api/v1.
-func (hsdb *HSDatabase) NodeAuthKeys() (map[uint64]*types.PreAuthKey, error) {
-	var creds []types.Credential
+func (hsdb *HSDatabase) PreAuthKeysByID(
+	ids []uint64,
+) (map[uint64]*types.PreAuthKey, error) {
+	keys := make(map[uint64]*types.PreAuthKey, len(ids))
 
-	err := hsdb.DB.Preload("User").
-		Where("kind = ?", types.CredentialPreAuthKey).
-		Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
-		Find(&creds).Error
-	if err != nil {
-		return nil, err
-	}
+	for some := range slices.Chunk(ids, maxKeysAsked) {
+		var creds []types.Credential
 
-	keys := make(map[uint64]*types.PreAuthKey, len(creds))
-	for i := range creds {
-		keys[creds[i].ID] = credentialToPreAuthKey(&creds[i])
+		err := hsdb.DB.Preload("User").
+			Where("kind = ? AND id IN ?", types.CredentialPreAuthKey, some).
+			Find(&creds).Error
+		if err != nil {
+			return nil, err
+		}
+
+		for i := range creds {
+			keys[creds[i].ID] = credentialToPreAuthKey(&creds[i])
+		}
 	}
 
 	return keys, nil

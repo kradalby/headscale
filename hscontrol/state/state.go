@@ -2847,8 +2847,18 @@ func (s *State) ListPreAuthKeys() ([]types.PreAuthKey, error) {
 // a node's own copy does not follow what happens to its key later.
 //
 // TODO(0.33): remove with /api/v1.
-func (s *State) NodeAuthKeys() (map[uint64]*types.PreAuthKey, error) {
-	return s.db.NodeAuthKeys()
+func (s *State) NodeAuthKeys(
+	nodes views.Slice[types.NodeView],
+) (map[uint64]*types.PreAuthKey, error) {
+	ids := make(set.Set[uint64])
+
+	for _, n := range nodes.All() {
+		if id, ok := n.AuthKeyID().GetOk(); ok {
+			ids.Add(id)
+		}
+	}
+
+	return s.db.PreAuthKeysByID(ids.Slice())
 }
 
 // ExpirePreAuthKey marks a pre-authentication key as expired.

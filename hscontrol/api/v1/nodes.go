@@ -348,12 +348,12 @@ func registerNodeReadOps(api huma.API, b Backend) {
 			return nil, huma.Error404NotFound("node not found")
 		}
 
-		joined, err := b.joinedWith(nodeID)
+		joined, err := b.joinedWith(node)
 		if err != nil {
 			return nil, err
 		}
 
-		return nodeOut(node, joined), nil
+		return b.nodeOut(node, joined), nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -379,7 +379,7 @@ func registerNodeReadOps(api huma.API, b Backend) {
 			nodes = snap.ListNodesByUser(types.UserID(user.ID))
 		}
 
-		keys, err := b.State.NodeAuthKeys()
+		keys, err := b.State.NodeAuthKeys(nodes)
 		if err != nil {
 			return nil, mapError("reading the nodes' auth keys", err)
 		}
@@ -501,7 +501,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			)
 		}
 
-		joined, err := b.joinedWith(nodeID)
+		joined, err := b.keyOf(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +515,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 				return nil, mapError("expiring node", expErr)
 			}
 
-			return nodeOut(node, joined), nil
+			return b.nodeOut(node, joined), nil
 		case customExpiry != nil:
 			expiry = *customExpiry
 		}
@@ -526,7 +526,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, mapError("expiring node", err)
 		}
 
-		return nodeOut(node, joined), nil
+		return b.nodeOut(node, joined), nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -542,7 +542,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		joined, err := b.joinedWith(nodeID)
+		joined, err := b.keyOf(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -552,7 +552,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, mapError("renaming node", err)
 		}
 
-		return nodeOut(node, joined), nil
+		return b.nodeOut(node, joined), nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -588,7 +588,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, huma.Error404NotFound("node not found")
 		}
 
-		joined, err := b.joinedWith(nodeID)
+		joined, err := b.keyOf(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -602,7 +602,7 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, huma.Error400BadRequest("setting tags", err)
 		}
 
-		return nodeOut(node, joined), nil
+		return b.nodeOut(node, joined), nil
 	})
 }
 
@@ -647,7 +647,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 		slices.SortFunc(newApproved, netip.Prefix.Compare)
 		newApproved = slices.Compact(newApproved)
 
-		joined, err := b.joinedWith(nodeID)
+		joined, err := b.keyOf(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -657,7 +657,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 			return nil, mapError("setting approved routes", err)
 		}
 
-		out := nodeOut(node, joined)
+		out := b.nodeOut(node, joined)
 		// SubnetRoutes here excludes exit routes, unlike the list handler.
 		out.Body.Node.SubnetRoutes = util.PrefixesToString(
 			b.State.GetNodePrimaryRoutes(node.ID()),
@@ -831,11 +831,20 @@ func nodeFromView(view types.NodeView) Node {
 	return n
 }
 
-// joinedWith is the auth key that the node refers to, as stored; nil without one.
-// A write reads it first: once the write is stored, a failed read must not answer it.
-func (b Backend) joinedWith(id types.NodeID) (*types.PreAuthKey, error) {
+// keyOf is [Backend.joinedWith] of the node id as it is now. A write reads it first:
+// once the write is stored, a failed read must not answer it.
+func (b Backend) keyOf(id types.NodeID) (*types.PreAuthKey, error) {
 	node, ok := b.State.GetNodeByID(id)
-	if !ok || !node.AuthKeyID().Valid() {
+	if !ok {
+		return nil, nil //nolint:nilnil // the write says so
+	}
+
+	return b.joinedWith(node)
+}
+
+// joinedWith is the auth key that node refers to, as stored; nil without one.
+func (b Backend) joinedWith(node types.NodeView) (*types.PreAuthKey, error) {
+	if !node.AuthKeyID().Valid() {
 		return nil, nil //nolint:nilnil // no key is no error
 	}
 
@@ -851,30 +860,38 @@ func (b Backend) joinedWith(id types.NodeID) (*types.PreAuthKey, error) {
 	return key, nil
 }
 
-// nodeOut is node, with the auth key it joined with if it still refers to it.
-func nodeOut(node types.NodeView, joined *types.PreAuthKey) *nodeOutput {
+// nodeOut is node, with the auth key it refers to: joined, unless a login changed the
+// key since that was read.
+func (b Backend) nodeOut(node types.NodeView, joined *types.PreAuthKey) *nodeOutput {
 	out := &nodeOutput{}
 	out.Body.Node = nodeFromView(node)
 
-	if id, ok := node.AuthKeyID().GetOk(); ok && joined != nil && joined.ID == id {
-		out.Body.Node.PreAuthKey = nodePreAuthKey(joined)
+	id, ok := node.AuthKeyID().GetOk()
+	if !ok {
+		return out
 	}
+
+	if joined == nil || joined.ID != id {
+		var err error
+
+		// What was asked is done and stored: a failed read leaves the key out.
+		joined, err = b.joinedWith(node)
+		if err != nil {
+			log.Warn().
+				Err(err).
+				EmbedObject(node).
+				Msg("answering without the node's auth key")
+		}
+	}
+
+	out.Body.Node.PreAuthKey = nodePreAuthKey(joined)
 
 	return out
 }
 
-// registeredOut is the node that a login gave. The login is stored and says only now
-// which node it took, so a failed read of its key leaves the key out.
+// registeredOut is the node that a login gave, which only now says which one it took.
 func (b Backend) registeredOut(node types.NodeView) *nodeOutput {
-	joined, err := b.joinedWith(node.ID())
-	if err != nil {
-		log.Warn().
-			Err(err).
-			EmbedObject(node).
-			Msg("answering a registration without the node's auth key")
-	}
-
-	return nodeOut(node, joined)
+	return b.nodeOut(node, nil)
 }
 
 // nodePreAuthKey builds the embedded NodePreAuthKey, masking the secret to its
