@@ -91,14 +91,21 @@ func authKeyCommand(s *Snapshot, k Key) string {
 
 	owner := cmp.Or(strings.Join(create.Tags, ","), login(s, k.UserID), "<owner>")
 
+	// As a flag a login such as -ops@example.com would be refused.
+	first, last := quote(owner), ""
+	if strings.HasPrefix(owner, "-") {
+		first, last = "", "-- "+first
+	}
+
 	return command(
 		"headscale auth keys create",
-		quote(owner),
+		first,
 		flag("--reusable", create.Reusable),
 		flag("--ephemeral", create.Ephemeral),
 		flag("--preapproved", create.Preauthorized),
 		option("--expiry", expiry(k)),
 		option("--description", k.Description),
+		last,
 	)
 }
 
@@ -190,10 +197,15 @@ func option(name, value string) string {
 		return ""
 	}
 
+	if strings.HasPrefix(value, "-") {
+		return name + "=" + quote(value)
+	}
+
 	return name + " " + quote(value)
 }
 
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+// shellSafe has no % and no =: fish expands %self, and zsh a leading =.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@+:,./-]+$`)
 
 // quoted closes the quotes around an apostrophe and a backslash, which stand
 // in double quotes: in single quotes fish reads a backslash as an escape, sh

@@ -1,6 +1,10 @@
 package tscompat
 
-import policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+import (
+	"strings"
+
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
+)
 
 // roleAutogroups are Tailscale's autogroups of user roles; Headscale has
 // no roles.
@@ -108,7 +112,7 @@ var policySelectors = []Feature{
 		Import:    Carried,
 		Note:      "The user-role autogroups are refused here as everywhere.",
 		Uses: policyValue(
-			alias("autogroup:member", "autogroup:tagged"),
+			equal("autogroup:member", "autogroup:tagged"),
 			"autoApprovers",
 		),
 		Example: `{"autoApprovers": {"exitNode": ["autogroup:member"]}}`,
@@ -168,7 +172,12 @@ var policySelectors = []Feature{
 		Import:    Carried,
 		Note: "Matches the Headscale user of that name, which the import names " +
 			"after the login; that user cannot log in with GitHub or a passkey.",
-		Uses:    selector(suffix("@github", "@passkey")),
+		Uses: selector(func(s string) bool {
+			// Without the port an ACL dst adds.
+			user, _, _ := strings.Cut(s, ":")
+
+			return providerLogin(user)
+		}),
 		Example: `{"grants": [{"src": ["alice@github"], "dst": ["*"], "ip": ["*"]}]}`,
 	},
 }

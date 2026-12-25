@@ -134,15 +134,6 @@ func prefix(ps ...string) func(string) bool {
 	}
 }
 
-func suffix(ps ...string) func(string) bool {
-	return func(s string) bool {
-		return slices.ContainsFunc(
-			ps,
-			func(p string) bool { return strings.HasSuffix(s, p) },
-		)
-	}
-}
-
 // settingIs finds the setting key when it holds want.
 func settingIs(key string, want any) Detector {
 	return setting(key, func(v any) bool { return sameValue(v, want) })

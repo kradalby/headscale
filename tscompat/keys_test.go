@@ -151,6 +151,8 @@ func TestQuote(t *testing.T) {
 		"plain":       "plain",
 		"two words":   `'two words'`,
 		`it's`:        `'it'"'"'s'`,
+		"%self":       "'%self'",
+		"=ls":         "'=ls'",
 		`\'"; reboot`: `''"\\"''"'"'"; reboot'`,
 	} {
 		require.Equal(t, want, quote(in))
@@ -171,4 +173,20 @@ func TestQuote(t *testing.T) {
 			require.Equal(t, "<"+in+">", string(out), shell)
 		}
 	}
+}
+
+// TestKeyOfDashedOwner: an owner that starts with a dash is no flag.
+func TestKeyOfDashedOwner(t *testing.T) {
+	s := &Snapshot{Users: []User{{ID: "u1", LoginName: "-ops@example.com"}}}
+
+	require.Equal(
+		t,
+		"headscale auth keys create --description=-x -- -ops@example.com",
+		authKeyCommand(s, Key{UserID: "u1", Description: "-x"}),
+	)
+	require.Equal(
+		t,
+		"headscale api keys create --user=-ops@example.com",
+		apiKeyCommand(s, Key{UserID: "u1"}),
+	)
 }

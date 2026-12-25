@@ -182,6 +182,11 @@ func unownedTags(body clientv0.ImportBody, p *policyv2.PreparedPolicy) []Finding
 // unknownUsers is the users the policy names that the import does not
 // make: Headscale takes the policy, and the rules that name them match nobody.
 func unknownUsers(p *policyv2.PreparedPolicy, users types.Users) []Finding {
+	// The policy takes no users for users it was not told of.
+	if len(users) == 0 {
+		users = types.Users{{}}
+	}
+
 	names := p.UnknownUsers(users)
 	if len(names) == 0 {
 		return nil

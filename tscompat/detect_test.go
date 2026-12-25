@@ -102,19 +102,22 @@ func TestSettingDetectors(t *testing.T) {
 	require.Empty(t, settingIs("on", false)(&s))
 }
 
-// TestAutoApproverAutogroups: a role autogroup blocks as an auto approver, so
-// the row of what is carried does not name it.
-func TestAutoApproverAutogroups(t *testing.T) {
-	s := &Snapshot{Policy: `{"autoApprovers": {"exitNode":
-		["autogroup:admin", "autogroup:tagged", "autogroup:member"]}}`}
-
-	var uses []Use
-
+// usesOf is what Verify finds of the row id.
+func usesOf(s *Snapshot, id string) []Use {
 	for _, f := range Verify(s, nil).Findings {
-		if f.ID == "policy.autoApprovers.autogroup" {
-			uses = f.Uses
+		if f.ID == id {
+			return f.Uses
 		}
 	}
+
+	return nil
+}
+
+// TestAutoApproverAutogroups: a role autogroup, or one with a port, blocks as
+// an auto approver, so the row of what is carried does not name it.
+func TestAutoApproverAutogroups(t *testing.T) {
+	s := &Snapshot{Policy: `{"autoApprovers": {"exitNode": ["autogroup:admin",
+		"autogroup:tagged", "autogroup:member", "autogroup:member:22"]}}`}
 
 	require.Equal(
 		t,
@@ -122,7 +125,32 @@ func TestAutoApproverAutogroups(t *testing.T) {
 			{Where: "policy: autoApprovers.exitNode[1]", What: "autogroup:tagged"},
 			{Where: "policy: autoApprovers.exitNode[2]", What: "autogroup:member"},
 		},
-		uses,
+		usesOf(s, "policy.autoApprovers.autogroup"),
+	)
+}
+
+// TestProviderUserWithPort: an ACL dst adds a port to the user.
+func TestProviderUserWithPort(t *testing.T) {
+	s := &Snapshot{Policy: `{"acls": [{"action": "accept", "src": ["*"],
+		"dst": ["alice@github:22", "bob@example.com:22"]}]}`}
+
+	require.Equal(
+		t,
+		[]Use{{Where: "policy: acls[0].dst[0]", What: "alice@github:22"}},
+		usesOf(s, "policy.selector.provider-user"),
+	)
+}
+
+// TestUnknownUserWithoutUsers: a tailnet without users knows none the policy
+// names.
+func TestUnknownUserWithoutUsers(t *testing.T) {
+	s := &Snapshot{Policy: `{"grants": [{"src": ["bob@example.com"],
+		"dst": ["*"], "ip": ["*"]}]}`}
+
+	require.Equal(
+		t,
+		[]Use{{Where: "policy", What: "bob@example.com"}},
+		usesOf(s, "policy.user-unknown"),
 	)
 }
 
