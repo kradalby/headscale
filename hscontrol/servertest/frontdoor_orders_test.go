@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/bits"
 	"net/http"
 	"net/netip"
 	"reflect"
@@ -75,6 +76,8 @@ type op struct {
 
 	// read is what a GET showed; an op that reads writes nothing.
 	read *fdRead
+	// memory: its answer is of what memory holds ([fdLag.answers]).
+	memory bool
 	// first is what the server writes in a transaction of its own before it
 	// does the rest, nil for nothing; leads is the operation o is the first of.
 	first func(m *frontDoor)
@@ -211,6 +214,9 @@ type fdStored struct {
 	// nodes and users are those it changed.
 	nodes []types.NodeID
 	users []uint
+	// decided are the nodes there before and after whose device's decision it
+	// changed, true where it changed nothing else of the node.
+	decided map[types.NodeID]bool
 }
 
 // changed notes what became of w in m, the model after it.
@@ -221,13 +227,31 @@ func (w *fdStored) changed(m *frontDoor) {
 	was := w.was.fork()
 	was.w.Topology.Users = m.w.Topology.Users
 
+	w.decided = map[types.NodeID]bool{}
+
 	same := func(id types.NodeID) bool {
 		a, before := was.w.Topology.Node(id)
 		b, after := m.w.Topology.Node(id)
 
-		return before == after && (!after || reflect.DeepEqual(a, b) &&
+		if !before || !after {
+			return before == after
+		}
+
+		// The model names a device by a node of it, and by another once that one
+		// leaves: nobody writes the rest for it.
+		a.Device = b.Device
+
+		decided := a.Pending != b.Pending
+		a.Pending = b.Pending
+
+		rest := reflect.DeepEqual(a, b) &&
 			was.nodes[id].life.Expiry == m.nodes[id].life.Expiry &&
-			maps.Equal(was.shows(a, now), m.shows(b, now)))
+			maps.Equal(was.shows(a, now), m.shows(b, now))
+		if decided {
+			w.decided[id] = rest
+		}
+
+		return rest && !decided
 	}
 
 	for _, n := range slices.Concat(was.w.Topology.Nodes, m.w.Topology.Nodes) {
@@ -246,10 +270,14 @@ func (w *fdStored) changed(m *frontDoor) {
 	}
 }
 
-// wrote reports whether w and o changed one node or one user.
-func (w *fdStored) wrote(o *fdStored) bool {
+// holdsBack reports whether o, a write after w, is shown only once w is, as both
+// changed one node or one user. A decision on a device holds none of its nodes
+// between its two moments: a rename or a deletion of one is shown before it.
+func (w *fdStored) holdsBack(o *fdStored) bool {
 	return slices.ContainsFunc(w.nodes, func(id types.NodeID) bool {
-		return slices.Contains(o.nodes, id)
+		_, decides := o.decided[id]
+
+		return slices.Contains(o.nodes, id) && (!w.decided[id] || decides)
 	}) || slices.ContainsFunc(w.users, func(id uint) bool {
 		return slices.Contains(o.users, id)
 	})
@@ -271,13 +299,27 @@ func (fd *frontDoor) missing(stored []fdStored, misses uint) *frontDoor {
 		}
 
 		for j := i + 1; j < len(stored); j++ {
-			if misses&(1<<j) == 0 && (w.wrote(&stored[j]) ||
+			if misses&(1<<j) == 0 && (w.holdsBack(&stored[j]) ||
 				stored[j].shows() && w.by.before(stored[j].by)) {
 				return nil
 			}
 		}
 
 		for _, id := range w.nodes {
+			if w.decided[id] {
+				n, _ := w.was.w.Topology.Node(id)
+				m.w.Topology.Nodes = slices.Clone(m.w.Topology.Nodes)
+
+				if i := slices.IndexFunc(
+					m.w.Topology.Nodes,
+					func(n policymodel.Node) bool { return n.ID == id },
+				); i >= 0 {
+					m.w.Topology.Nodes[i].Pending = n.Pending
+				}
+
+				continue
+			}
+
 			m.w.Topology.Nodes = slices.DeleteFunc(
 				slices.Clone(m.w.Topology.Nodes),
 				func(n policymodel.Node) bool { return n.ID == id },
@@ -338,6 +380,88 @@ func (l *fdLag) stores(m *frontDoor, o *op, do func()) {
 	do()
 	w.changed(m)
 	l.stored = append(l.stored, w)
+}
+
+// unanswered are the writes stored that memory may lack when o comes.
+func (l *fdLag) unanswered(o *op) uint {
+	var could uint
+
+	for i, w := range l.stored {
+		if !w.by.before(o) && w.shows() {
+			could |= 1 << i
+		}
+	}
+
+	return could
+}
+
+// may reports whether memory may lack misses after what the reads so far showed.
+func (l *fdLag) may(misses uint) bool {
+	old := misses & (1<<l.seen - 1)
+
+	return l.seen == 0 || slices.ContainsFunc(
+		l.missed,
+		func(before uint) bool { return old&^before == 0 },
+	)
+}
+
+// answers reports whether o, which memory answers and which m cannot explain, was
+// answered from memory that lacked writes stored by then, and does o to m if so.
+//
+// This bends the rule of [fdStored] no wider than the gap is (PBT.md, "what is
+// stored and what memory shows"): such a write was unanswered when o was sent, a
+// request answered before that came after it, as one that reads the rows does, and
+// o itself wrote nothing.
+func (l *fdLag) answers(m *frontDoor, o *op) bool {
+	told := func(m *frontDoor) string { return o.apply(m)(m) }
+	if !l.on || !o.memory || o.lost || told(m.fork()) == "" {
+		return false
+	}
+
+	var missed []uint
+
+	could := l.unanswered(o)
+	for misses := could; misses > 0; misses = (misses - 1) & could {
+		// Else o may as well come before the write.
+		followed := slices.ContainsFunc(
+			l.stored[bits.Len(misses):],
+			func(w fdStored) bool { return w.by.before(o) },
+		)
+		if !followed || !l.may(misses) {
+			continue
+		}
+
+		was := m.missing(l.stored, misses)
+		if was == nil {
+			continue
+		}
+
+		at := was.fork()
+		at.policyRace = m.policyRace
+
+		if told(at) != "" {
+			continue
+		}
+
+		w := fdStored{was: was}
+		if w.changed(at); w.shows() {
+			continue
+		}
+
+		missed, m.approvals = append(missed, misses), at.approvals
+	}
+
+	if len(missed) == 0 {
+		return false
+	}
+
+	l.missed, l.seen = missed, len(l.stored)
+
+	if o.undone != nil {
+		o.undone(m)
+	}
+
+	return true
 }
 
 // unconfirmed reports whether o, a read, would miss with misses what a write
@@ -406,13 +530,7 @@ func (l *fdLag) differs(
 		return m.readDiffers(o.read, collected)
 	}
 
-	var could uint
-
-	for i, w := range l.stored {
-		if !w.by.before(o) && w.shows() {
-			could |= 1 << i
-		}
-	}
+	could := l.unanswered(o)
 
 	var (
 		missed []uint
@@ -421,11 +539,7 @@ func (l *fdLag) differs(
 
 	// Each subset of could, and nothing at the last.
 	for misses := could; ; misses = (misses - 1) & could {
-		old := misses & (1<<l.seen - 1)
-		if l.seen == 0 || slices.ContainsFunc(
-			l.missed,
-			func(before uint) bool { return old&^before == 0 },
-		) {
+		if l.may(misses) {
 			if at := m.missing(l.stored, misses); at != nil &&
 				!l.unconfirmed(o, misses) {
 				differ = at.readDiffers(o.read, collected)
@@ -982,6 +1096,12 @@ func (fd *frontDoor) explain(
 				if d := lag.read(m, o, collected); d != "" {
 					return m, nil, d
 				}
+
+				continue
+			}
+
+			if lag.answers(m, o) {
+				lag.stores(m, o, func() {})
 
 				continue
 			}
@@ -1857,7 +1977,7 @@ func (fd *frontDoor) logoutOp(
 		said registerAnswer
 	)
 
-	o := &op{name: name, client: tc, run: func() {
+	o := &op{name: name, client: tc, memory: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -3536,7 +3656,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 
 	w := &fdWait{opened: time.Now(), nodes: []types.NodeID{p.src.ID, dst.ID}, client: tc}
 
-	o := &op{name: "an approved ssh check", client: tc, run: func() {
+	o := &op{name: "an approved ssh check", client: tc, memory: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -4535,6 +4655,49 @@ func TestOrdersExplainReads(t *testing.T) {
 
 		return append([]*op{rename(1, 9), first}, r...)
 	}
+	// One that memory answers with the name the node has there.
+	asked := func(sent, answered int64, name string, does func(*frontDoor)) *op {
+		return &op{
+			name: "a check", sent: sent, answered: answered, memory: true,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				differs := m.nodes[id].name != name
+
+				does(m)
+
+				return func(*frontDoor) string {
+					return map[bool]string{true: "another name"}[differs]
+				}
+			},
+		}
+	}
+	told := func(more ...*op) []*op { return append(renames[:2:2], more...) }
+	nothing := func(*frontDoor) {}
+	expires := func(m *frontDoor) {
+		m.editModel(policymodel.SetExpired{ID: id, Expired: true})
+	}
+	// A decision under way from 1 to 9, stored before one refused for it at 3.
+	decided := func(more ...*op) []*op {
+		decision := rename(1, 9)
+		decision.apply = func(m *frontDoor) func(*frontDoor) string {
+			m.editModel(policymodel.SetPending{ID: id, Pending: true})
+
+			return func(*frontDoor) string { return "" }
+		}
+		refused := rename(2, 3)
+		refused.apply = func(m *frontDoor) func(*frontDoor) string {
+			n, _ := m.w.Topology.Node(id)
+			m.unsent = map[bool]string{true: "refused before it"}[!n.Pending]
+
+			return func(*frontDoor) string { return "" }
+		}
+
+		return append([]*op{decision, refused}, more...)
+	}
+	approved := func(name string) *fdRead {
+		return &fdRead{kind: kind, id: id, nodes: map[types.NodeID]fdShown{
+			id: {"name": name, "approved": "true"},
+		}}
+	}
 	collected := map[types.NodeID]bool{id: true}
 
 	for _, tt := range []struct {
@@ -4565,12 +4728,27 @@ func TestOrdersExplainReads(t *testing.T) {
 		{"late, beside one sent before its answer", []*op{rename(1, 5), alicia, read(2, 9, of("alicia"))}, true},
 		{"late, beside one sent after its answer", []*op{rename(1, 3), alicia, read(2, 9, of("alicia"))}, false},
 		{"a name nobody gave", []*op{rename(1, 9), read(2, 3, there("n7"))}, false},
+		{"answered late", told(asked(4, 5, "web", nothing)), true},
+		{"answered late, a name nobody gave", told(asked(4, 5, "n7", nothing)), false},
+		{"answered late, once it is answered", told(asked(10, 11, "web", nothing)), false},
+		{"shown, then answered late", told(read(4, 5, there("db")), asked(6, 7, "web", nothing)), false},
+		{"answered late, then shown late", told(asked(4, 5, "web", nothing), read(6, 7, there("web"))), true},
+		{"answered late, and writes", told(asked(4, 5, "web", expires)), false},
+		{"decided late, the name shown", decided(rename(4, 5), read(6, 7, approved("db"))), true},
+		{"decided late, the name late", decided(rename(4, 5), read(6, 7, approved("web"))), false},
+		{"decided late, once it is answered", decided(rename(4, 5), read(10, 11, approved("db"))), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, order, diffs := fd.explain(
 				tt.ops,
 				nil,
-				func(m *frontDoor, _ []func(*frontDoor) string) string { return m.unsent },
+				func(m *frontDoor, judges []func(*frontDoor) string) string {
+					for _, judge := range judges {
+						m.unsent = cmp.Or(m.unsent, judge(m))
+					}
+
+					return m.unsent
+				},
 			)
 			assert.Equal(t, tt.want, order != nil, "%v", diffs)
 		})
