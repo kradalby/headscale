@@ -280,8 +280,9 @@ func (v NodeView) ApprovedRoutes() views.Slice[netip.Prefix] {
 }
 
 // AutoApprovedRoutes are the approved routes only auto-approval granted.
-// The node loses one when it stops announcing it; a route an admin
-// approved stays.
+// A new node key, another announced set and another owner each have them judged
+// again: the node loses those that the policy does not approve then. A route an
+// admin approved stays.
 func (v NodeView) AutoApprovedRoutes() views.Slice[netip.Prefix] {
 	return views.SliceOf(v.ж.AutoApprovedRoutes)
 }

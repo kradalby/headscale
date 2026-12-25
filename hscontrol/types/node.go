@@ -218,9 +218,9 @@ type Node struct {
 	ApprovedRoutes Prefixes `gorm:"column:approved_routes;serializer:json"`
 
 	// AutoApprovedRoutes are the approved routes only auto-approval granted.
-	// The node loses one when it stops announcing it, and when its owner changes
-	// unless the policy approves it for the new one; a route an admin approved
-	// stays.
+	// A new node key, another announced set and another owner each have them judged
+	// again: the node loses those that the policy does not approve then. A route an
+	// admin approved stays.
 	AutoApprovedRoutes Prefixes `gorm:"column:auto_approved_routes;serializer:json"`
 
 	CreatedAt time.Time
