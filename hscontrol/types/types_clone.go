@@ -109,7 +109,7 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	CreatedByUserID    *uint
 	Tags               Strings
 	AuthKeyID          *uint64
-	AuthKey            *Credential
+	AuthKey            *JoinKey
 	Ephemeral          bool
 	Approved           bool
 	Expiry             *time.Time
@@ -249,4 +249,31 @@ var _CredentialCloneNeedsRegeneration = Credential(struct {
 	CreatedAt       *time.Time
 	Expiration      *time.Time
 	Revoked         *time.Time
+}{})
+
+// Clone makes a deep copy of JoinKey.
+// The result aliases no memory with the original.
+func (src *JoinKey) Clone() *JoinKey {
+	if src == nil {
+		return nil
+	}
+	dst := new(JoinKey)
+	*dst = *src
+	if dst.UserID != nil {
+		dst.UserID = new(*src.UserID)
+	}
+	dst.Tags = append(src.Tags[:0:0], src.Tags...)
+	if dst.CreatedByUserID != nil {
+		dst.CreatedByUserID = new(*src.CreatedByUserID)
+	}
+	return dst
+}
+
+// A compilation failure here means this code must be regenerated, with the command at the top of this file.
+var _JoinKeyCloneNeedsRegeneration = JoinKey(struct {
+	ID              uint64
+	UserID          *uint
+	Tags            Strings
+	CreatedByToken  bool
+	CreatedByUserID *uint
 }{})

@@ -53,6 +53,8 @@ func newDeviceTestEnv(t *testing.T) deviceTestEnv {
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("dut-user")
 
+	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+
 	_, err := app.state.SetPolicy([]byte(
 		`{"tagOwners":{"tag:ci":["` + user.Name + `@"],"tag:prod":["` + user.Name + `@"]},` +
 			`"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`,
@@ -65,7 +67,7 @@ func newDeviceTestEnv(t *testing.T) deviceTestEnv {
 	pak, err := app.state.GetPreAuthKeyByID(*node.AuthKeyID)
 	require.NoError(t, err)
 
-	node.AuthKey = pak.AsCredential()
+	node.AuthKey = pak.JoinKey()
 	view := app.state.PutNodeInStoreForTest(*node)
 
 	return deviceTestEnv{

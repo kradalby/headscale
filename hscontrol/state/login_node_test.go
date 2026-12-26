@@ -62,14 +62,14 @@ func TestMayTake(t *testing.T) {
 
 		return n
 	}
-	withKey := func(n types.Node, k *types.Credential) types.Node {
+	withKey := func(n types.Node, k *types.JoinKey) types.Node {
 		n.RegisterMethod, n.AuthKey = authKey, k
 
 		return n
 	}
 
 	forTags := []string{"tag:none"}
-	operators := withKey(tagged(nil, "tag:alice"), &types.Credential{Tags: forTags})
+	operators := withKey(tagged(nil, "tag:alice"), &types.JoinKey{Tags: forTags})
 
 	tests := []struct {
 		name string
@@ -141,7 +141,7 @@ func TestMayTake(t *testing.T) {
 			"R6 an OAuth client's, she owns the tag",
 			withKey(
 				tagged(nil, "tag:alice"),
-				&types.Credential{Tags: forTags, CreatedByToken: true},
+				&types.JoinKey{Tags: forTags, CreatedByToken: true},
 			),
 			true,
 			false,
@@ -150,7 +150,7 @@ func TestMayTake(t *testing.T) {
 			"R6 an OAuth client's, she does not",
 			withKey(
 				tagged(nil, "tag:none"),
-				&types.Credential{Tags: forTags, CreatedByToken: true},
+				&types.JoinKey{Tags: forTags, CreatedByToken: true},
 			),
 			false,
 			false,
@@ -163,13 +163,13 @@ func TestMayTake(t *testing.T) {
 		},
 		{
 			"the operator's, she does not",
-			withKey(tagged(nil, "tag:none"), &types.Credential{Tags: forTags}),
+			withKey(tagged(nil, "tag:none"), &types.JoinKey{Tags: forTags}),
 			false,
 			true,
 		},
 		{
 			"the operator's until a user took it",
-			withKey(tagged(bob, "tag:none"), &types.Credential{Tags: forTags}),
+			withKey(tagged(bob, "tag:none"), &types.JoinKey{Tags: forTags}),
 			false,
 			false,
 		},
@@ -519,7 +519,7 @@ func TestNodeForLoginEveryTriple(t *testing.T) {
 				Tags:            n.Tags,
 				CreatedByUserID: users[n.User],
 				RegisterMethod:  util.RegisterMethodAuthKey,
-				AuthKey: &types.Credential{
+				AuthKey: &types.JoinKey{
 					Tags: []string{"tag:any"}, CreatedByToken: n.User == loginmodel.OAuth,
 				},
 			}
@@ -1100,7 +1100,7 @@ func TestStartWithSameKeyKeepsNode(t *testing.T) {
 
 						switch end {
 						case "expired":
-							require.NoError(t, s.db.DB.Model(&types.Credential{}).
+							require.NoError(t, s.db.DB.Model(&types.JoinKey{}).
 								Where("id = ?", made.ID).Update("expiration", past).Error)
 						case "revoked":
 							require.NoError(t, s.RevokePreAuthKey(made.ID))
@@ -1660,7 +1660,7 @@ func TestKeyOfADeletedMakerActsForNobody(t *testing.T) {
 
 			if record == "owner" {
 				// As /api/v1 and older releases record it.
-				require.NoError(t, s.db.DB.Model(&types.Credential{}).
+				require.NoError(t, s.db.DB.Model(&types.JoinKey{}).
 					Where("id = ?", orphan.ID).
 					Updates(map[string]any{
 						"user_id": alice.ID, "created_by_user_id": nil,

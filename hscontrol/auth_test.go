@@ -357,7 +357,7 @@ func TestAuthenticationFlows(t *testing.T) {
 				node, found := app.state.GetNodeByNodeKey(nodeKey1.Public())
 				assert.True(t, found)
 				assert.NotNil(t, node.AuthKey)
-				assert.True(t, node.AuthKey().Ephemeral())
+				assert.True(t, node.IsEphemeral())
 			},
 		},
 
@@ -2207,9 +2207,9 @@ func TestAuthenticationFlows(t *testing.T) {
 				assert.Equal(t, "usage-count-node", node.Hostname())
 
 				// Key should now be used up (single use)
-				if node.AuthKey().Valid() {
-					assert.False(t, node.AuthKey().Reusable())
-				}
+				pak, err := app.state.GetPreAuthKeyByID(node.AuthKeyID().Get())
+				require.NoError(t, err)
+				assert.True(t, pak.Used)
 			},
 		},
 

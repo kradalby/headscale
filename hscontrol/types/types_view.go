@@ -20,7 +20,7 @@ import (
 	"tailscale.com/types/views"
 )
 
-//go:generate go run tailscale.com/cmd/cloner  -clonefunc=false -type=User,Node,PreAuthKey,Credential
+//go:generate go run tailscale.com/cmd/cloner  -clonefunc=false -type=User,Node,PreAuthKey,Credential,JoinKey
 
 // View returns a read-only view of User.
 func (p *User) View() UserView {
@@ -245,13 +245,11 @@ func (v NodeView) CreatedByUserID() views.ValuePointer[uint] {
 // Tags cannot be removed once set (one-way transition).
 func (v NodeView) Tags() views.Slice[string] { return views.SliceOf(v.ж.Tags) }
 
-// When a node has been created with a pre-auth key, we keep the key
-// credential around: it can define the node's tags and must not be deleted
-// before the node. The association is to the unified [Credential] (kind
-// authkey), which is what auth_key_id references.
+// The pre-auth key the node joined with, and what a login asks of it. Whatever
+// else a key has can change without the node: read its row.
 func (v NodeView) AuthKeyID() views.ValuePointer[uint64] { return views.ValuePointerOf(v.ж.AuthKeyID) }
 
-func (v NodeView) AuthKey() CredentialView { return v.ж.AuthKey.View() }
+func (v NodeView) AuthKey() JoinKeyView { return v.ж.AuthKey.View() }
 
 // Ephemeral is taken from the key the node was created with. Logging in
 // again with another key keeps it, as Tailscale does; a user claiming a
@@ -388,7 +386,7 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	CreatedByUserID    *uint
 	Tags               Strings
 	AuthKeyID          *uint64
-	AuthKey            *Credential
+	AuthKey            *JoinKey
 	Ephemeral          bool
 	Approved           bool
 	Expiry             *time.Time
@@ -701,4 +699,91 @@ var _CredentialViewNeedsRegeneration = Credential(struct {
 	CreatedAt       *time.Time
 	Expiration      *time.Time
 	Revoked         *time.Time
+}{})
+
+// View returns a read-only view of JoinKey.
+func (p *JoinKey) View() JoinKeyView {
+	return JoinKeyView{ж: p}
+}
+
+// JoinKeyView provides a read-only view over JoinKey.
+//
+// Its methods should only be called if `Valid()` returns true.
+type JoinKeyView struct {
+	// ж is the underlying mutable value, named with a hard-to-type
+	// character that looks pointy like a pointer.
+	// It is named distinctively to make you think of how dangerous it is to escape
+	// to callers. You must not let callers be able to mutate it.
+	ж *JoinKey
+}
+
+// Valid reports whether v's underlying value is non-nil.
+func (v JoinKeyView) Valid() bool { return v.ж != nil }
+
+// AsStruct returns a clone of the underlying value which aliases no memory with
+// the original.
+func (v JoinKeyView) AsStruct() *JoinKey {
+	if v.ж == nil {
+		return nil
+	}
+	return v.ж.Clone()
+}
+
+// MarshalJSON implements [jsonv1.Marshaler].
+func (v JoinKeyView) MarshalJSON() ([]byte, error) {
+	return jsonv1.Marshal(v.ж)
+}
+
+// MarshalJSONTo implements [jsonv2.MarshalerTo].
+func (v JoinKeyView) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return jsonv2.MarshalEncode(enc, v.ж)
+}
+
+// UnmarshalJSON implements [jsonv1.Unmarshaler].
+func (v *JoinKeyView) UnmarshalJSON(b []byte) error {
+	if v.ж != nil {
+		return errors.New("already initialized")
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	var x JoinKey
+	if err := jsonv1.Unmarshal(b, &x); err != nil {
+		return err
+	}
+	v.ж = &x
+	return nil
+}
+
+// UnmarshalJSONFrom implements [jsonv2.UnmarshalerFrom].
+func (v *JoinKeyView) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if v.ж != nil {
+		return errors.New("already initialized")
+	}
+	var x JoinKey
+	if err := jsonv2.UnmarshalDecode(dec, &x); err != nil {
+		return err
+	}
+	v.ж = &x
+	return nil
+}
+
+func (v JoinKeyView) ID() uint64                       { return v.ж.ID }
+func (v JoinKeyView) UserID() views.ValuePointer[uint] { return views.ValuePointerOf(v.ж.UserID) }
+
+func (v JoinKeyView) Tags() views.Slice[string] { return views.SliceOf(v.ж.Tags) }
+func (v JoinKeyView) CreatedByToken() bool      { return v.ж.CreatedByToken }
+
+// CreatedByUserID can be [MakerGone]; see [Credential.CreatedByUserID].
+func (v JoinKeyView) CreatedByUserID() views.ValuePointer[uint] {
+	return views.ValuePointerOf(v.ж.CreatedByUserID)
+}
+
+// A compilation failure here means this code must be regenerated, with the command at the top of this file.
+var _JoinKeyViewNeedsRegeneration = JoinKey(struct {
+	ID              uint64
+	UserID          *uint
+	Tags            Strings
+	CreatedByToken  bool
+	CreatedByUserID *uint
 }{})

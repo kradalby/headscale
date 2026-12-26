@@ -788,7 +788,7 @@ func (s *TestServer) CreateRegisteredNode(
 		tb.Fatalf("servertest: GetPreAuthKeyByID: %v", err)
 	}
 
-	node.AuthKey = pak.AsCredential()
+	node.AuthKey = pak.JoinKey()
 
 	return s.st.PutNodeInStoreForTest(*node)
 }

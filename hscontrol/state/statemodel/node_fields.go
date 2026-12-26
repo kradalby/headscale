@@ -569,30 +569,10 @@ var rowUserFields = Fields[*types.User, *types.User]{
 	),
 }
 
-// rowKeyFields hold the row of an auth key to the key that a node in memory
-// carries.
-var rowKeyFields = Fields[*types.Credential, *types.Credential]{
-	Rules: columnRules(map[string]func(row, k *types.Credential) string{
-		"User": func(row, k *types.Credential) string {
-			return hangsDiff("its user", &rowUserFields, row.User, k.User)
-		},
-		"Expiration": nil,
-		"Revoked":    nil,
-		"Used":       nil,
-		"FirstUsed":  nil,
-	}),
-	Open: map[string]string{
-		"Expiration": keysOwnRow,
-		"Revoked":    keysOwnRow,
-		"Used":       keysOwnRow,
-		"FirstUsed":  keysOwnRow,
-	},
+// rowKeyFields hold the row of an auth key to what a node in memory keeps of it.
+var rowKeyFields = Fields[*types.JoinKey, *types.JoinKey]{
+	Rules: columnRules[types.JoinKey](nil),
 }
-
-// TODO(kradalby): state/node-key-id: a node is to carry the ID of its key and what
-// the key gave it, and no copy of the key. Then rowKeyFields goes too.
-const keysOwnRow = "the copy that a node carries never learns of it: whoever asks reads the " +
-	"row, which the answers of each API are held to"
 
 // hangsDiff is how the row of what a record hangs on differs from the copy that the
 // record in memory carries, or "".

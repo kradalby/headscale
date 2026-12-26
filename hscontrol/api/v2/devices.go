@@ -237,7 +237,12 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		return &deviceOutput{
-			Body: deviceFromView(node, in.Fields == "all", b.Cfg.DNSConfig.BaseDomain),
+			Body: deviceFromView(
+				node,
+				userNames(b),
+				in.Fields == "all",
+				b.Cfg.DNSConfig.BaseDomain,
+			),
 		}, nil
 	})
 
@@ -289,6 +294,7 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		nodes := b.State.ListNodes()
+		names := userNames(b)
 		allFields := in.Fields == "all"
 
 		out := &listDevicesOutput{}
@@ -301,7 +307,7 @@ func registerDevices(api huma.API, b Backend) {
 
 			out.Body.Devices = append(
 				out.Body.Devices,
-				deviceFromView(node, allFields, b.Cfg.DNSConfig.BaseDomain),
+				deviceFromView(node, names, allFields, b.Cfg.DNSConfig.BaseDomain),
 			)
 		}
 
@@ -790,7 +796,12 @@ func parseRoutes(routes []string) ([]netip.Prefix, error) {
 // deviceFromView maps a Headscale node onto the Tailscale Device, reading
 // through the [types.NodeView] accessors. allFields gates the route slices,
 // which Tailscale only returns for fields=all.
-func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Device {
+func deviceFromView(
+	view types.NodeView,
+	users map[uint]string,
+	allFields bool,
+	baseDomain string,
+) Device {
 	id := view.StringID()
 
 	// Tailscale names a device by its MagicDNS FQDN, without the root dot.
@@ -805,7 +816,7 @@ func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Devi
 		ID:                id,
 		NodeID:            id,
 		Authorized:        view.Approved(),
-		User:              deviceUser(view),
+		User:              deviceUser(view, users),
 		Tags:              emptyIfNil(view.Tags().AsSlice()),
 		KeyExpiryDisabled: view.KeyExpiryDisabled(),
 		Created:           view.CreatedAt(),
@@ -905,13 +916,25 @@ func routesFromView(view types.NodeView) DeviceRoutes {
 	}
 }
 
+// userNames is the login of every user, by ID.
+func userNames(b Backend) map[uint]string {
+	users := b.State.NodeSnapshot().Users()
+
+	names := make(map[uint]string, len(users))
+	for i := range users {
+		names[users[i].ID] = users[i].Username()
+	}
+
+	return names
+}
+
 // deviceUser is the owning login. A tagged device, owned by its tags, shows
 // the login that made the key it joined with, as Tailscale does: nothing when
 // a token made that key.
-func deviceUser(view types.NodeView) string {
+func deviceUser(view types.NodeView, users map[uint]string) string {
 	if view.IsTagged() {
-		if key := view.AuthKey(); key.Valid() && key.User().Valid() {
-			return key.User().Username()
+		if key := view.AuthKey(); key.Valid() && key.UserID().Valid() {
+			return users[key.UserID().Get()]
 		}
 
 		return ""

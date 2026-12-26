@@ -186,12 +186,10 @@ type Node struct {
 	// Tags cannot be removed once set (one-way transition).
 	Tags Strings `gorm:"column:tags;serializer:json"`
 
-	// When a node has been created with a pre-auth key, we keep the key
-	// credential around: it can define the node's tags and must not be deleted
-	// before the node. The association is to the unified [Credential] (kind
-	// authkey), which is what auth_key_id references.
+	// The pre-auth key the node joined with, and what a login asks of it. Whatever
+	// else a key has can change without the node: read its row.
 	AuthKeyID *uint64 `sql:"DEFAULT:NULL"`
-	AuthKey   *Credential
+	AuthKey   *JoinKey
 
 	// Ephemeral is taken from the key the node was created with. Logging in
 	// again with another key keeps it, as Tailscale does; a user claiming a

@@ -5872,7 +5872,7 @@ func TestTaggedReauthUntagClearsAuthKey(t *testing.T) {
 
 	seeded, ok := n.s.world.UpdateNode(n.id, func(nd *types.Node) {
 		nd.RegisterMethod = util.RegisterMethodAuthKey
-		nd.AuthKey = pak.AsCredential()
+		nd.AuthKey = pak.JoinKey()
 		nd.AuthKeyID = &pak.ID
 		nd.Ephemeral = pak.Ephemeral
 	})

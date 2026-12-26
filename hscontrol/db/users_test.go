@@ -1171,7 +1171,10 @@ func TestKeyDeleteSeesALoginThatCommitsLate(t *testing.T) {
 
 			if ephemeral {
 				require.NotNil(t, row.AuthKey)
-				assert.NotNil(t, row.AuthKey.Revoked)
+
+				kept, err := db.GetPreAuthKeyByID(key.ID)
+				require.NoError(t, err)
+				assert.NotNil(t, kept.Revoked)
 			}
 		}
 	}

@@ -285,27 +285,8 @@ func asStored(n *types.Node) *types.Node {
 
 	times := []**time.Time{&n.Expiry, &n.LastSeen, &n.OfflineSince}
 
-	users := []*types.User{n.User}
-
-	if k := n.AuthKey; k != nil {
-		times = append(
-			times,
-			&k.LastSeen,
-			&k.FirstUsed,
-			&k.CreatedAt,
-			&k.Expiration,
-			&k.Revoked,
-		)
-		users = append(
-			users,
-			k.User,
-		)
-	}
-
-	for _, u := range users {
-		if u != nil {
-			u.CreatedAt = u.CreatedAt.Truncate(StoredTo)
-		}
+	if n.User != nil {
+		n.User.CreatedAt = n.User.CreatedAt.Truncate(StoredTo)
 	}
 
 	for _, at := range times {

@@ -6373,7 +6373,7 @@ func TestUserWriteAppliesItsOwnNodesDueKeys(t *testing.T) {
 
 		tagged := worldNode(2, bob.Clone(), "100.64.0.2")
 		tagged.UserID, tagged.User, tagged.Tags = nil, nil, []string{"tag:a"}
-		tagged.AuthKey = &types.Credential{ID: 1, UserID: new(bob.ID), User: bob.Clone()}
+		tagged.AuthKey = &types.JoinKey{ID: 1, UserID: new(bob.ID)}
 		tagged.AuthKeyID = &tagged.AuthKey.ID
 		tagged.Expiry = &due
 

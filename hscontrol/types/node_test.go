@@ -2145,7 +2145,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				UserID:          new(alice),
 				CreatedByUserID: new(bob),
-				AuthKey:         &Credential{UserID: new(bob)},
+				AuthKey:         &JoinKey{UserID: new(bob)},
 			},
 			alice,
 		},
@@ -2160,7 +2160,7 @@ func TestNodeLoginUser(t *testing.T) {
 				Tags:            tags,
 				CreatedByUserID: new(alice),
 				RegisterMethod:  util.RegisterMethodAuthKey,
-				AuthKey:         &Credential{UserID: new(bob)},
+				AuthKey:         &JoinKey{UserID: new(bob)},
 			},
 			alice,
 		},
@@ -2178,7 +2178,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey: &Credential{
+				AuthKey: &JoinKey{
 					UserID:          new(alice),
 					CreatedByUserID: new(bob),
 				},
@@ -2190,7 +2190,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey: &Credential{
+				AuthKey: &JoinKey{
 					UserID:          new(alice),
 					Tags:            tags,
 					CreatedByUserID: new(bob),
@@ -2203,7 +2203,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey:        &Credential{Tags: tags, CreatedByUserID: new(alice)},
+				AuthKey:        &JoinKey{Tags: tags, CreatedByUserID: new(alice)},
 			},
 			alice,
 		},
@@ -2212,7 +2212,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey:        &Credential{CreatedByUserID: new(bob)},
+				AuthKey:        &JoinKey{CreatedByUserID: new(bob)},
 			},
 			nobody,
 		},
@@ -2221,7 +2221,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodOIDC,
-				AuthKey:        &Credential{UserID: new(alice), Tags: tags},
+				AuthKey:        &JoinKey{UserID: new(alice), Tags: tags},
 			},
 			nobody,
 		},
@@ -2230,7 +2230,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey: &Credential{
+				AuthKey: &JoinKey{
 					Tags:            tags,
 					CreatedByToken:  true,
 					CreatedByUserID: new(alice),
@@ -2243,7 +2243,7 @@ func TestNodeLoginUser(t *testing.T) {
 			Node{
 				Tags:           tags,
 				RegisterMethod: util.RegisterMethodAuthKey,
-				AuthKey:        &Credential{Tags: tags},
+				AuthKey:        &JoinKey{Tags: tags},
 			},
 			nobody,
 		},
@@ -2330,7 +2330,7 @@ func TestSameRenderComparesOwnerWireProfile(t *testing.T) {
 		UserID:    new(user.ID),
 		User:      user,
 		AuthKeyID: new(uint64(1)),
-		AuthKey:   &Credential{UserID: new(user.ID), User: user},
+		AuthKey:   &JoinKey{UserID: new(user.ID)},
 	}
 
 	for _, tt := range []struct {
@@ -2340,7 +2340,7 @@ func TestSameRenderComparesOwnerWireProfile(t *testing.T) {
 	}{
 		{"provider-only", func(n *Node) { n.User.Provider = "oidc" }, true},
 		{"user-updated-at", func(n *Node) { n.User.UpdatedAt = time.Now() }, true},
-		{"credential-creator-profile", func(n *Node) { n.AuthKey.User.Name = "creator-renamed" }, true},
+		{"key-owner-gone", func(n *Node) { n.AuthKey.UserID = nil }, true},
 		{"credential-id", func(n *Node) { n.AuthKeyID = new(uint64(2)) }, true},
 		{"owner-name", func(n *Node) { n.User.Name = "renamed" }, false},
 		{"owner-email", func(n *Node) { n.User.Email = "owner@example.com" }, false},
@@ -2374,7 +2374,7 @@ func TestSameRenderComparesOwnerWireProfile(t *testing.T) {
 	tagged.Tags = []string{"tag:server"}
 	changed = tagged.Clone()
 	changed.User.Name = "creator-name"
-	changed.AuthKey.User.Provider = "creator-provider"
+	changed.AuthKey.UserID = nil
 	assert.True(
 		t,
 		tagged.View().SameRender(changed.View()),

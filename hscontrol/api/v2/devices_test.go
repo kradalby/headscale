@@ -33,13 +33,13 @@ func TestDeviceHostDetail(t *testing.T) {
 		},
 	}
 
-	short := deviceFromView(node.View(), false, "")
+	short := deviceFromView(node.View(), nil, false, "")
 	assert.True(t, short.BlocksIncomingConnections)
 	assert.Nil(t, short.SSHEnabled)
 	assert.Nil(t, short.Distro)
 	assert.Nil(t, short.ClientConnectivity)
 
-	all := deviceFromView(node.View(), true, "")
+	all := deviceFromView(node.View(), nil, true, "")
 	assert.True(t, *all.SSHEnabled)
 	assert.Equal(
 		t,
@@ -58,7 +58,7 @@ func TestDeviceHostDetail(t *testing.T) {
 	)
 
 	// A node that has reported nothing still has the fields=all shape.
-	bare := deviceFromView((&types.Node{GivenName: "bare"}).View(), true, "")
+	bare := deviceFromView((&types.Node{GivenName: "bare"}).View(), nil, true, "")
 	assert.False(t, *bare.SSHEnabled)
 	assert.Equal(t, Distro{}, *bare.Distro)
 	assert.Equal(t, []string{}, bare.ClientConnectivity.Endpoints)
@@ -74,10 +74,10 @@ func TestDeviceConnectedWhileExpired(t *testing.T) {
 	node := &types.Node{GivenName: "expired", Expiry: &past, ActiveSessions: 1}
 	node.IsOnline = new(node.ShouldBeOnline())
 
-	d := deviceFromView(node.View(), false, "")
+	d := deviceFromView(node.View(), nil, false, "")
 	assert.True(t, d.ConnectedToControl)
 	assert.NotNil(t, d.LastSeen)
 
 	node.ActiveSessions = 0
-	assert.False(t, deviceFromView(node.View(), false, "").ConnectedToControl)
+	assert.False(t, deviceFromView(node.View(), nil, false, "").ConnectedToControl)
 }

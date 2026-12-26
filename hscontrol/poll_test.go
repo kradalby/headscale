@@ -868,9 +868,6 @@ func TestEphemeralGCSparesNodeMadePermanent(t *testing.T) {
 	)
 
 	permanent := nodeView.AsStruct()
-	key := *permanent.AuthKey
-	key.Ephemeral = false
-	permanent.AuthKey = &key
 	permanent.Ephemeral = false
 	app.state.PutNodeInStoreForTest(*permanent)
 

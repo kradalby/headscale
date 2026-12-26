@@ -815,73 +815,17 @@ func TestNodeExpiryWriteThatChangesNothingSendsNothing(t *testing.T) {
 	)
 }
 
-// TestRegistrationCachesFirstUse: the node's copy of its auth key holds the
-// first use the claim stored, after a first registration and after a rekey
-// onto another key, without a restart.
-func TestRegistrationCachesFirstUse(t *testing.T) {
-	eachDatabase(t, func(t *testing.T, s *State) {
-		t.Helper()
-
-		user := s.CreateUserForTest("first-use")
-		machine := key.NewMachine().Public()
-
-		register := func(reusable bool) types.NodeView {
-			k, err := s.CreatePreAuthKey(user.TypedID(), reusable, false, nil, nil)
-			require.NoError(t, err)
-
-			n, err := s.HandleNodeFromPreAuthKey(
-				tailcfg.RegisterRequest{
-					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
-					NodeKey:  key.NewNode().Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "first-use"},
-				},
-				machine,
-			)
-			require.NoError(t, err)
-
-			stored, err := s.GetPreAuthKeyByID(k.ID)
-			require.NoError(t, err)
-			require.NotNil(t, stored.FirstUsed, "the claim stores the first use")
-
-			cached, ok := s.GetNodeByID(n.ID())
-			require.True(t, ok)
-			require.Equal(t, k.ID, cached.AuthKeyID().Get())
-
-			got, ok := cached.AuthKey().FirstUsed().GetOk()
-			require.True(
-				t,
-				ok,
-				"the NodeStore's key holds it",
-			)
-			require.True(
-				t,
-				stored.FirstUsed.Equal(got),
-				"as stored: %s, cached %s",
-				stored.FirstUsed,
-				got,
-			)
-
-			return n
-		}
-
-		first := register(true)
-		rekeyed := register(false)
-		require.Equal(t, first.ID(), rekeyed.ID(), "a rekey keeps the node")
-	})
-}
-
 // TestMergeWriteKeepsALoginsKeyOverACopyChange: a login committed a new key;
-// before it was published, the node's copy of its old key changed, as a write
-// of the key's own state would change it. The publish still takes the
+// before it was published, the owner of its old key was deleted. The publish still takes the
 // login's key; a write that replaced the key keeps its own.
 func TestMergeWriteKeepsALoginsKeyOverACopyChange(t *testing.T) {
 	oldID, newID, otherID := uint64(1), uint64(2), uint64(3)
-	prior := &types.Node{AuthKeyID: &oldID, AuthKey: &types.Credential{ID: oldID}}
-	candidate := &types.Node{AuthKeyID: &newID, AuthKey: &types.Credential{ID: newID}}
+	prior := &types.Node{AuthKeyID: &oldID, AuthKey: &types.JoinKey{ID: oldID}}
+	candidate := &types.Node{AuthKeyID: &newID, AuthKey: &types.JoinKey{ID: newID}}
 
 	stamped := &types.Node{
 		AuthKeyID: &oldID,
-		AuthKey:   &types.Credential{ID: oldID, FirstUsed: new(time.Now())},
+		AuthKey:   &types.JoinKey{ID: oldID, CreatedByUserID: new(types.MakerGone)},
 	}
 	mergeRegistrationKey(stamped, prior, candidate)
 	require.Equal(
@@ -893,7 +837,7 @@ func TestMergeWriteKeepsALoginsKeyOverACopyChange(t *testing.T) {
 
 	replaced := &types.Node{
 		AuthKeyID: &otherID,
-		AuthKey:   &types.Credential{ID: otherID},
+		AuthKey:   &types.JoinKey{ID: otherID},
 	}
 	mergeRegistrationKey(replaced, prior, candidate)
 	require.Equal(t, otherID, *replaced.AuthKeyID, "a later login's key stays")

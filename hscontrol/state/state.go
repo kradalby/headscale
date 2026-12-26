@@ -3819,7 +3819,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 			nodeToRegister.Tags = nil
 		}
 
-		nodeToRegister.AuthKey = params.PreAuthKey.AsCredential()
+		nodeToRegister.AuthKey = params.PreAuthKey.JoinKey()
 		nodeToRegister.CreatedByUserID = keyUser(params.PreAuthKey)
 		nodeToRegister.AuthKeyID = &params.PreAuthKey.ID
 
@@ -3945,10 +3945,6 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 				if err != nil {
 					return nil, fmt.Errorf("using pre auth key: %w", err)
 				}
-
-				// ClaimPreAuthKey marked the key used; refresh the node's in-memory
-				// AuthKey so it matches the database.
-				nodeToRegister.AuthKey = params.PreAuthKey.AsCredential()
 			}
 
 			return siblings, nil
@@ -4028,7 +4024,7 @@ func processReauthTags(
 	user *types.User,
 	oldTags []string,
 ) {
-	wasAuthKeyTagged := node.AuthKey != nil && node.AuthKey.IsTagged()
+	wasAuthKeyTagged := node.AuthKey != nil && len(node.AuthKey.Tags) > 0
 
 	logEvent := log.Debug().
 		Uint64(zf.NodeID, uint64(node.ID)).
@@ -4827,15 +4823,9 @@ func (s *State) reregisterNodeWithPAK(
 			node.KeyExpiryDisabled = true
 		}
 
-		node.AuthKey = pak.AsCredential()
+		node.AuthKey = pak.JoinKey()
 		node.AuthKeyID = &pak.ID
 		node.CreatedByUserID = keyUser(pak)
-		// If this registration will consume a single-use key (the tx below
-		// calls ClaimPreAuthKey under the same condition), reflect that in the
-		// cached AuthKey so the in-memory copy matches the database.
-		if !pak.Reusable && !pak.Used {
-			node.AuthKey.Used = true
-		}
 
 		s.judgeRoutes(prior.View(), node)
 
@@ -4944,10 +4934,6 @@ func (s *State) persistPAKReregistration(
 			err := hsdb.ClaimPreAuthKey(tx, pak, shouldConsumePreAuthKey(pak))
 			if err != nil {
 				return nil, fmt.Errorf("using pre auth key: %w", err)
-			}
-
-			if candidate.AuthKey != nil {
-				candidate.AuthKey.FirstUsed = pak.FirstUsed
 			}
 
 			// As on Tailscale SaaS, a new login with a pre-approved key
@@ -6240,22 +6226,10 @@ func sameKeyRef(a, b *types.Node) bool {
 		(a.AuthKey == nil) == (b.AuthKey == nil)
 }
 
-// sameAuthKey says whether a and b hold the same auth key, in the same state,
-// whatever the user records it carries say.
+// sameAuthKey says whether a and b hold the same auth key and the same of it.
 func sameAuthKey(a, b *types.Node) bool {
-	if !reflect.DeepEqual(a.AuthKeyID, b.AuthKeyID) ||
-		(a.AuthKey == nil) != (b.AuthKey == nil) {
-		return false
-	}
-
-	if a.AuthKey == nil {
-		return true
-	}
-
-	ka, kb := *a.AuthKey, *b.AuthKey
-	ka.User, kb.User = nil, nil
-
-	return reflect.DeepEqual(ka, kb)
+	return reflect.DeepEqual(a.AuthKeyID, b.AuthKeyID) &&
+		reflect.DeepEqual(a.AuthKey, b.AuthKey)
 }
 
 // deletionOf is the deletion of c, or why it is refused.
@@ -6460,7 +6434,7 @@ func forgetUser(n *types.Node, uid uint, gone set.Set[uint64]) {
 
 	key := *n.AuthKey
 	if key.UserID != nil && *key.UserID == uid {
-		key.UserID, key.User = nil, nil
+		key.UserID = nil
 		key.CreatedByUserID = new(types.MakerGone)
 	}
 

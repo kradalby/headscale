@@ -179,25 +179,16 @@ type nodeEdit struct {
 	dns   types.DNSView
 }
 
-// Set stages id = n. A user copy n brings, as its owner or its key's user,
-// that differs from the stored node's is replaced by the users list's:
-// [world.SetUsers] refreshes only
-// the nodes of users that change, so a copy read before a user change and
-// written after it would otherwise stay until that user next changes.
+// Set stages id = n. A user copy n brings that differs from the stored node's
+// is replaced by the users list's: [world.SetUsers] refreshes only the nodes of
+// users that change, so a copy read before a user change and written after it
+// would otherwise stay until that user next changes.
 func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 	old, had := e.Get(id)
 
 	if n.UserID != nil && n.User != nil &&
 		(!had || old.User == nil || !sameUserForNodes(*old.User, *n.User)) {
 		n.User = e.currentUser(n.User)
-	}
-
-	if n.AuthKey != nil && n.AuthKey.User != nil && (!had || old.AuthKey == nil ||
-		old.AuthKey.User == nil || !sameUserForNodes(*old.AuthKey.User, *n.AuthKey.User)) {
-		if u := e.currentUser(n.AuthKey.User); u != n.AuthKey.User {
-			n.AuthKey = n.AuthKey.Clone()
-			n.AuthKey.User = u
-		}
 	}
 
 	if !had || old.NodeKey != n.NodeKey {
@@ -519,8 +510,9 @@ type nodeIndex struct {
 	// byName holds the nodes under their lower-cased given name: DNS is
 	// case-insensitive.
 	byName graph.Grouped[types.NodeID, *types.Node, string]
-	// byUserCopy holds every node carrying a copy of a user, tagged ones
-	// too, under that user's ID: the nodes a change to the user rewrites.
+	// byUserCopy holds every node that carries a copy of a user or whose auth
+	// key is that user's, under the user's ID: the nodes a change to the user can
+	// rewrite.
 	byUserCopy graph.Grouped[types.NodeID, *types.Node, uint]
 }
 
@@ -1828,9 +1820,9 @@ func updateIndex(prev *nodeIndex, nodes *nodeMap) *nodeIndex {
 					ids = append(ids, n.User.ID)
 				}
 
-				if n.AuthKey != nil && n.AuthKey.User != nil &&
-					(n.User == nil || n.User.ID != n.AuthKey.User.ID) {
-					ids = append(ids, n.AuthKey.User.ID)
+				if n.AuthKey != nil && n.AuthKey.UserID != nil &&
+					(n.User == nil || n.User.ID != *n.AuthKey.UserID) {
+					ids = append(ids, *n.AuthKey.UserID)
 				}
 
 				return ids
@@ -1844,8 +1836,8 @@ func updateIndex(prev *nodeIndex, nodes *nodeMap) *nodeIndex {
 					return 0
 				}
 				keyUserID := func(n *types.Node) uint {
-					if n.AuthKey != nil && n.AuthKey.User != nil {
-						return n.AuthKey.User.ID
+					if n.AuthKey != nil && n.AuthKey.UserID != nil {
+						return *n.AuthKey.UserID
 					}
 
 					return 0
@@ -2897,19 +2889,12 @@ func (w *world) SetUsers(users []types.User) error {
 					edited, owned = true, true
 				}
 
-				if c.AuthKey != nil && c.AuthKey.User != nil &&
-					c.AuthKey.User.ID == uid &&
-					(u == nil || !sameUserForNodes(*c.AuthKey.User, *u)) {
-					c.AuthKey = c.AuthKey.Clone()
-
-					c.AuthKey.User = u.Clone()
-					if u == nil {
-						// As its row says: a key without a maker is the
-						// operator's, whose login would take the node.
-						c.AuthKey.UserID = nil
-						c.AuthKey.CreatedByUserID = new(types.MakerGone)
-					}
-
+				if u == nil && c.AuthKey != nil && c.AuthKey.UserID != nil &&
+					*c.AuthKey.UserID == uid {
+					// As its row says: a key without a maker is the
+					// operator's, whose login would take the node.
+					c.AuthKey.UserID = nil
+					c.AuthKey.CreatedByUserID = new(types.MakerGone)
 					edited = true
 				}
 
@@ -2917,7 +2902,7 @@ func (w *world) SetUsers(users []types.User) error {
 				case owned:
 					e.Set(id, c)
 				case edited:
-					// Only the key's copy moved: nothing a map shows of the node.
+					// Only the key's owner went: nothing a map shows of the node.
 					e.MapEdit.Set(id, c)
 				}
 			}

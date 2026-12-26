@@ -104,7 +104,7 @@ func TestTailNode(t *testing.T) {
 					Name: "mini",
 				},
 				Tags:     []string{},
-				AuthKey:  &types.Credential{},
+				AuthKey:  &types.JoinKey{},
 				LastSeen: &lastSeen,
 				Expiry:   &expire,
 				Hostinfo: &tailcfg.Hostinfo{

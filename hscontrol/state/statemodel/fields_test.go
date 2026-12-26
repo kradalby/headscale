@@ -21,7 +21,7 @@ func TestEveryFieldIsJudged(t *testing.T) {
 		Unjudged() ([]string, []string)
 	}{
 		"types.Node": &nodeFields, "types.Node row": &rowFields, "types.User": &userFields,
-		"types.User row": &rowUserFields, "types.Credential row": &rowKeyFields,
+		"types.User row": &rowUserFields, "types.JoinKey row": &rowKeyFields,
 		"tailcfg.Node": &entryFields, "tailcfg.MapResponse": &mapFields, "tailcfg.DNSConfig": &dnsFields,
 	} {
 		unjudged, stale := f.Unjudged()
@@ -55,7 +55,7 @@ func TestRowJudgeSeesEveryColumn(t *testing.T) {
 }
 
 // TestRowJudgeSeesWhatANodeHangsOn holds the row judge to objecting to any column of
-// a node's user, its key and the key's user that differs from the copy in memory.
+// a node's user and its key that differs from what the node in memory has.
 func TestRowJudgeSeesWhatANodeHangsOn(t *testing.T) {
 	t.Parallel()
 
@@ -63,7 +63,7 @@ func TestRowJudgeSeesWhatANodeHangsOn(t *testing.T) {
 	u := &types.User{Name: "erin"}
 	u.ID, u.CreatedAt = 3, at
 
-	k := &types.Credential{ID: 7, User: u, UserID: &u.ID, CreatedAt: &at}
+	k := &types.JoinKey{ID: 7, UserID: &u.ID}
 	n := &types.Node{ID: 1, User: u, AuthKey: k}
 
 	assert.Empty(t, rowDiff(&types.Node{ID: 1, User: u, AuthKey: k}, n))

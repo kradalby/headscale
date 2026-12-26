@@ -841,8 +841,8 @@ func TestListsPastTheBindLimit(t *testing.T) {
 			for i, n := range nodes {
 				if i > 0 && n.ID <= nodes[i-1].ID ||
 					n.User.Name != n.Hostname ||
-					n.AuthKey.Identifier != n.Hostname ||
-					n.AuthKey.User.Name != n.Hostname {
+					n.AuthKey.ID != *n.AuthKeyID ||
+					*n.AuthKey.UserID != *n.UserID {
 					t.Fatalf("node %d is out of order or has another's key or user", n.ID)
 				}
 			}
@@ -911,8 +911,8 @@ func TestListNodesReadsOnlyTheirUsers(t *testing.T) {
 			nodes = append(nodes, db.CreateRegisteredNodeForTest(user, user.Name))
 		}
 
-		keyUser := *nodes[1].UserID
-		pak, err := db.CreatePreAuthKey(new(types.UserID(keyUser)), true, false, nil, nil)
+		keyUser := types.UserID(*nodes[1].UserID)
+		pak, err := db.CreatePreAuthKey(&keyUser, true, false, nil, nil)
 		require.NoError(t, err)
 		require.NoError(t, db.DB.Exec(
 			"UPDATE nodes SET auth_key_id = ? WHERE id = ?",
@@ -940,7 +940,7 @@ func TestListNodesReadsOnlyTheirUsers(t *testing.T) {
 		got, err := db.ListNodes(nodes[0].ID)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
-		require.ElementsMatch(t, []uint{*nodes[0].UserID, keyUser}, read)
+		require.Equal(t, []uint{*nodes[0].UserID}, read, "the key's user is not read")
 
 		queries = 0
 

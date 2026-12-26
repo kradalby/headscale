@@ -195,7 +195,10 @@ func partSharedNames(tx *gorm.DB, nodes types.Nodes) error {
 
 		n.GivenName = name
 
-		err := tx.Model(n).UpdateColumn("given_name", name).Error
+		err := tx.Model(&types.Node{}).
+			Where("id = ?", n.ID).
+			UpdateColumn("given_name", name).
+			Error
 		if err != nil {
 			return fmt.Errorf("storing node %d: %w", n.ID, err)
 		}

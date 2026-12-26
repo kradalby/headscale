@@ -213,7 +213,7 @@ func TestSettledDeviceHasTheKeyOfItsRow(t *testing.T) {
 			candidate := prior.Clone()
 			candidate.NodeKey = key.NewNode().Public()
 			candidate.AuthKeyID = &d.newer.ID
-			candidate.AuthKey = d.newer.AsCredential()
+			candidate.AuthKey = d.newer.JoinKey()
 
 			if !tt.unstored {
 				_, err = db.Write(s.db.DB, func(tx *gorm.DB) (struct{}, error) {

@@ -8308,7 +8308,7 @@ func TestAMakerUnderASharedKey(t *testing.T) {
 		ID: taken, MachineKey: c.MachineKey(), NodeKey: key.NewNode().Public(),
 		UserID: &alice.ID, User: alice, GivenName: "alices", Hostname: "alices",
 		IPv4:      new(netip.MustParseAddr("100.64.0.100")),
-		AuthKeyID: new(uint64(9)), AuthKey: &types.Credential{ID: 9},
+		AuthKeyID: new(uint64(9)), AuthKey: &types.JoinKey{ID: 9},
 	})
 
 	told := c.Persist()

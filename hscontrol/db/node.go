@@ -31,14 +31,12 @@ const (
 	defaultTestNodePrefix = "testnode"
 )
 
-// preloadNode returns a session that eager-loads a node's AuthKey, the
-// AuthKey's User, and the node's User. The AuthKey is filtered to pre-auth
-// keys: auth_key_id references the shared credentials table, and only that
-// kind may back a node.
+// preloadNode returns a session that eager-loads a node's AuthKey and its User.
+// The AuthKey is filtered to pre-auth keys: auth_key_id references the shared
+// credentials table, and only that kind may back a node.
 func preloadNode(tx *gorm.DB) *gorm.DB {
 	return tx.
 		Preload("AuthKey", "kind = ?", types.CredentialPreAuthKey).
-		Preload("AuthKey.User").
 		Preload("User")
 }
 
@@ -52,7 +50,7 @@ func listNodes(tx *gorm.DB) (types.Nodes, error) {
 
 	var (
 		nodes = types.Nodes{}
-		keys  []*types.Credential
+		keys  []*types.JoinKey
 		users []*types.User
 	)
 
@@ -77,12 +75,6 @@ func listNodes(tx *gorm.DB) (types.Nodes, error) {
 		}
 	}
 
-	for _, k := range keys {
-		if k.UserID != nil {
-			named.Add(*k.UserID)
-		}
-	}
-
 	of := fresh
 	if len(named) <= idsPerStatement {
 		of = fresh.Where("id IN ?", named.Slice())
@@ -98,12 +90,8 @@ func listNodes(tx *gorm.DB) (types.Nodes, error) {
 		userByID[u.ID] = u
 	}
 
-	keyByID := make(map[uint64]*types.Credential, len(keys))
+	keyByID := make(map[uint64]*types.JoinKey, len(keys))
 	for _, k := range keys {
-		if k.UserID != nil {
-			k.User = userByID[*k.UserID]
-		}
-
 		keyByID[k.ID] = k
 	}
 
@@ -205,7 +193,7 @@ func (hsdb *HSDatabase) ListEphemeralNodes() (types.Nodes, error) {
 	return Read(hsdb.DB, func(rx *gorm.DB) (types.Nodes, error) {
 		nodes := types.Nodes{}
 
-		err := rx.Joins("AuthKey").Where("nodes.ephemeral = true").Find(&nodes).Error
+		err := rx.Where("nodes.ephemeral = true").Find(&nodes).Error
 		if err != nil {
 			return nil, err
 		}

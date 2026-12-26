@@ -1,7 +1,7 @@
-//go:generate go tool viewer --type=User,Node,PreAuthKey,Credential
+//go:generate go tool viewer --type=User,Node,PreAuthKey,Credential,JoinKey
 package types
 
-//go:generate go run tailscale.com/cmd/viewer --type=User,Node,PreAuthKey,Credential
+//go:generate go run tailscale.com/cmd/viewer --type=User,Node,PreAuthKey,Credential,JoinKey
 
 import (
 	"context"

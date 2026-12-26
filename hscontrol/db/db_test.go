@@ -142,7 +142,7 @@ func TestSQLiteMigrationAndDataValidation(t *testing.T) {
 					require.NotNil(t, n.AuthKeyID, "node %d", n.ID)
 					assert.Equal(t, uint64(n.ID), *n.AuthKeyID, "node %d", n.ID)
 					require.NotNil(t, n.AuthKey, "node %d", n.ID)
-					assert.Equal(t, types.CredentialPreAuthKey, n.AuthKey.Kind)
+					assert.Equal(t, *n.AuthKeyID, n.AuthKey.ID)
 				}
 
 				used, err := hsdb.GetPreAuthKeyByID(2)

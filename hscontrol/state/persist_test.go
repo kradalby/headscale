@@ -850,7 +850,6 @@ func TestSingleUsePreAuthKeyUsedInMemory(t *testing.T) {
 		require.True(t, ok)
 		require.True(t, cached.AuthKey().Valid())
 		assert.Equal(t, pak.ID, cached.AuthKey().ID())
-		assert.True(t, cached.AuthKey().Used(), "in-memory copy must be marked used")
 
 		stored, err := s.db.GetPreAuthKeyByID(pak.ID)
 		require.NoError(t, err)
@@ -4342,14 +4341,6 @@ func TestRegistrationPublishesFreshUser(t *testing.T) {
 					)
 				}
 
-				if method != "auth" {
-					assert.Equal(
-						t,
-						stored.TailscaleUserProfile(),
-						current.AuthKey().User().TailscaleUserProfile(),
-					)
-				}
-
 				for _, old := range before.Users() {
 					assert.NotEqual(
 						t,
@@ -5897,7 +5888,6 @@ func TestSingleUsePreAuthKeyUsedInNodeStore(t *testing.T) {
 		require.True(t, ok)
 		require.True(t, cached.AuthKey().Valid())
 		assert.Equal(t, pak.ID, cached.AuthKey().ID())
-		assert.True(t, cached.AuthKey().Used(), "NodeStore copy must be marked used")
 
 		stored, err := s.db.GetPreAuthKeyByID(pak.ID)
 		require.NoError(t, err)
@@ -6944,7 +6934,7 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 	require.NoError(t, err)
 
 	_, ok = s.world.UpdateNode(nodeID, func(n *types.Node) {
-		n.AuthKey = &types.Credential{ID: 1, UserID: new(user.ID), User: user.Clone()}
+		n.AuthKey = &types.JoinKey{ID: 1, UserID: new(user.ID)}
 	})
 	require.True(t, ok)
 
@@ -6952,7 +6942,7 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 		ID: nodeID + 1, Hostname: "tagged", Tags: []string{"tag:server"},
 		IPv4:       new(netip.MustParseAddr("100.64.9.1")),
 		MachineKey: key.NewMachine().Public(), NodeKey: key.NewNode().Public(),
-		AuthKey: &types.Credential{ID: 2, UserID: new(user.ID), User: user.Clone()},
+		AuthKey: &types.JoinKey{ID: 2, UserID: new(user.ID)},
 	})
 	other, err := s.CreateUser(types.User{Name: "other"})
 	require.NoError(t, err)
@@ -6961,7 +6951,7 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 		ID: nodeID + 2, Hostname: "other", UserID: new(other.ID), User: other.Clone(),
 		IPv4:       new(netip.MustParseAddr("100.64.9.2")),
 		MachineKey: key.NewMachine().Public(), NodeKey: key.NewNode().Public(),
-		AuthKey: &types.Credential{ID: 3, UserID: new(other.ID), User: other.Clone()},
+		AuthKey: &types.JoinKey{ID: 3, UserID: new(other.ID)},
 	})
 	before, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)
@@ -6972,25 +6962,20 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 
 	renamedSnapshot := s.Snapshot()
 	assert.Contains(t, renamedSnapshot.Since(beforeCommit).Nodes, nodeID)
-	assert.Contains(t, renamedSnapshot.Since(beforeCommit).Nodes, tagged.ID())
+	assert.NotContains(t, renamedSnapshot.Since(beforeCommit).Nodes, tagged.ID())
 
 	updated, ok := renamedSnapshot.GetNode(nodeID)
 	require.True(t, ok)
 	assert.Equal(t, "renamed-user", updated.User().Name())
-	assert.Equal(t, "renamed-user", updated.AuthKey().User().Name())
 	assert.Equal(t, "persist-user", before.User().Name())
-	assert.Equal(t, "persist-user", before.AuthKey().User().Name())
 
 	updatedTagged, ok := renamedSnapshot.GetNode(tagged.ID())
 	require.True(t, ok)
 	assert.True(t, updatedTagged.IsTagged())
-	assert.Equal(t, "renamed-user", updatedTagged.AuthKey().User().Name())
-	assert.Equal(t, "persist-user", tagged.AuthKey().User().Name())
 
 	unchanged, ok := renamedSnapshot.GetNode(otherNode.ID())
 	require.True(t, ok)
 	assert.Equal(t, "other", unchanged.User().Name())
-	assert.Equal(t, "other", unchanged.AuthKey().User().Name())
 
 	snapshot := s.Snapshot()
 	_, err = s.RenameUser(userID, "renamed-user")
@@ -7025,7 +7010,6 @@ func TestUpdateUserRefreshesNodeCopies(t *testing.T) {
 	updated, ok = providerSnapshot.GetNode(nodeID)
 	require.True(t, ok)
 	assert.Equal(t, "updated-provider", updated.User().Provider())
-	assert.Equal(t, "updated-provider", updated.AuthKey().User().Provider())
 }
 
 func TestUpdateUserPublishesInOrder(t *testing.T) {
@@ -7038,7 +7022,7 @@ func TestUpdateUserPublishesInOrder(t *testing.T) {
 	user := node.User().AsStruct()
 	userID := types.UserID(user.ID)
 	_, ok = s.world.UpdateNode(nodeID, func(n *types.Node) {
-		n.AuthKey = &types.Credential{ID: 1, UserID: new(user.ID), User: user.Clone()}
+		n.AuthKey = &types.JoinKey{ID: 1, UserID: new(user.ID)}
 	})
 	require.True(t, ok)
 
@@ -7119,18 +7103,8 @@ func TestUpdateUserPublishesInOrder(t *testing.T) {
 	)
 	assert.Equal(
 		t,
-		stored.Name,
-		updated.AuthKey().User().Name(),
-	)
-	assert.Equal(
-		t,
 		stored.TailscaleUserProfile(),
 		updated.User().TailscaleUserProfile(),
-	)
-	assert.Equal(
-		t,
-		stored.TailscaleUserProfile(),
-		updated.AuthKey().User().TailscaleUserProfile(),
 	)
 }
 
@@ -9456,9 +9430,6 @@ func TestLoginTakesARenamedUser(t *testing.T) {
 			require.False(t, node.IsTagged())
 			assert.Equal(t, "renamed", node.User().Name())
 
-			if !tt.browser {
-				assert.Equal(t, "renamed", node.AuthKey().User().Name())
-			}
 		})
 	}
 }

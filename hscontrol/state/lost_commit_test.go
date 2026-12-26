@@ -1919,7 +1919,7 @@ func TestEveryStoredFieldOfALoginIsTakenOver(t *testing.T) {
 		RegisterMethod:  "oidc",
 		CreatedByUserID: new(uint(1)),
 		AuthKeyID:       new(uint64(1)),
-		AuthKey:         &types.Credential{ID: 1},
+		AuthKey:         &types.JoinKey{ID: 1},
 		Ephemeral:       true,
 		Approved:        true,
 		Expiry:          at(2),

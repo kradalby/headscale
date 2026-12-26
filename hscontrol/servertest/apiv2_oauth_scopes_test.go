@@ -591,7 +591,10 @@ func TestAPIv2OAuthTailscaleClientAuthKey(t *testing.T) {
 			assert.True(t, node.IsTagged())
 			assert.Equal(t, []string{"tag:ci"}, node.Tags().AsSlice())
 			assert.Equal(t, tt.wantEphemeral, node.IsEphemeral())
-			assert.False(t, node.AuthKey().Reusable(), "client mints single-use keys")
+
+			pak, err := srv.State().GetPreAuthKeyByID(node.AuthKeyID().Get())
+			require.NoError(t, err)
+			assert.False(t, pak.Reusable, "client mints single-use keys")
 		})
 	}
 }

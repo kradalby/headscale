@@ -143,6 +143,11 @@ func newHeadscaleDatabase(
 			return err
 		}
 
+		err = addCredentialFirstUsed(tx)
+		if err != nil {
+			return err
+		}
+
 		err = tx.AutoMigrate(&types.Node{}, &types.Policy{})
 		if err != nil {
 			return err

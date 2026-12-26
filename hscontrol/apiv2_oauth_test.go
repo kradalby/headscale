@@ -447,7 +447,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	nv, ok := app.state.GetNodeByID(node.ID())
 	require.True(t, ok)
 	require.True(t, nv.AuthKey().Valid())
-	assert.False(t, nv.AuthKey().User().Valid())
+	assert.False(t, nv.AuthKey().UserID().Valid())
 }
 
 // TestAPIv2OAuth_TaggedDeviceUser: a tagged device shows the login that made
