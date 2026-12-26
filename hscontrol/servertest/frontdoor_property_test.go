@@ -798,6 +798,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		}
 
 		fd.settle(at)
+		fd.triesTags()
 	}
 
 	// A short clock's case ends past its timeout and the reconnect grace
@@ -7529,23 +7530,54 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 		tags = append(tags, slices.Index(policymodel.Tags, name))
 	}
 
-	held := fd.tagHolder(types.NodeID(id))
-	want := fd.v2TagsRefused(types.NodeID(id), held, tags)
+	let, err := fd.v2TagsAs(
+		fd.tagHolder(types.NodeID(id)),
+		types.NodeID(id),
+		tags,
+		p2,
+		b2,
+		out,
+	)
+	if let {
+		return err
+	}
+
+	v2 := fd.v2
+	fd.v2 = false
+
+	defer func() { fd.v2 = v2 }()
+
+	return fd.api(method, path, body, out)
+}
+
+// v2TagsAs writes tags onto id by a client that holds held, and reports whether the tags
+// of that client let it; if not, the server must have refused it so.
+func (fd *frontDoor) v2TagsAs(
+	held []int,
+	id types.NodeID,
+	tags []int,
+	path string,
+	body, out any,
+) (bool, error) {
+	want := fd.v2TagsRefused(id, held, tags)
 
 	err := fd.apiBearer(
 		fd.tagToken(held),
 		"tags",
 		http.MethodPost,
-		p2,
-		b2,
+		path,
+		body,
 		"",
 		false,
 		out,
 	)
+	if want == "" {
+		return true, err
+	}
+
+	r, ok := errors.AsType[*fdRefusalError](err)
 
 	switch {
-	case want == "":
-		return err
 	case err == nil:
 		fd.t.Fatalf(
 			"v2 tags %v onto n%d by a client holding %v: let through, want the refusal %q",
@@ -7554,8 +7586,8 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 			tagNames(held),
 			want,
 		)
-	//nolint:errorlint,forcetypeassert // refused checked it
-	case !refused(err) || err.(*fdRefusalError).status != http.StatusBadRequest || !strings.Contains(string(err.(*fdRefusalError).msg), `"message":"`+want+`"`):
+	case !ok || r.status != http.StatusBadRequest ||
+		!strings.Contains(string(r.msg), `"message":"`+want+`"`):
 		fd.t.Fatalf(
 			"v2 tags %v onto n%d by a client holding %v: %v, want a 400 %q",
 			tagNames(tags),
@@ -7566,14 +7598,41 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 		)
 	}
 
-	fd.run.tally.step("v2 write: tags (refused: the client's tags)")
+	why, _, _ := strings.Cut(want, ":")
+	why, _, _ = strings.Cut(why, " [")
+	fd.run.tally.step("v2 write: tags (the client's are refused): " + why)
 
-	v2 := fd.v2
-	fd.v2 = false
+	return false, nil
+}
 
-	defer func() { fd.v2 = v2 }()
+// triesTags has a client of v2 write the tags of a tagged node that its own do not let it:
+// few writes that a case makes are of one that has some.
+func (fd *frontDoor) triesTags() {
+	fd.model()
 
-	return fd.api(method, path, body, out)
+	n, ok := fd.pick("tags tried on", func(n policymodel.Node, _ *fdNode) bool {
+		return fd.v2 && n.Tagged()
+	})
+	if !ok {
+		return
+	}
+
+	held := fd.tagHolder(n.ID)
+	tags := slices.DeleteFunc(
+		policymodel.NewView(fd.w).DrawGive(fd.t, held),
+		func(t int) bool { return !fd.w.Policy.DefinesTag(t) },
+	)
+
+	if len(tags) > 0 && fd.v2TagsRefused(n.ID, held, tags) != "" {
+		_, _ = fd.v2TagsAs(
+			held,
+			n.ID,
+			tags,
+			fmt.Sprintf("/api/v2/device/%d/tags", n.ID),
+			map[string]any{"tags": tagNames(tags)},
+			nil,
+		)
+	}
 }
 
 // api2 is [frontDoor.api] for the v2 form of a write: the case's OAuth
