@@ -350,11 +350,15 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 //
 // When its transaction failed before COMMIT, so rolled back for certain, it
 // also returns the addresses it took from i, for the caller to free. A failed
-// COMMIT may still land: then it returns none.
-func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, []netip.Addr, error) {
+// COMMIT may still land: then it returns none. Once committed, it returns
+// every node as stored, so no read after the COMMIT is needed.
+func (db *HSDatabase) BackfillNodeIPs(
+	i *IPAllocator,
+) ([]string, types.Nodes, []netip.Addr, error) {
 	var (
 		err    error
 		ret    []string
+		nodes  types.Nodes
 		taken  []netip.Addr
 		fnDone bool
 	)
@@ -366,7 +370,9 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, []netip.Addr, e
 
 		log.Trace().Caller().Msgf("starting to backfill IPs")
 
-		nodes, err := ListNodes(tx)
+		ret = nil
+
+		nodes, err = ListNodes(tx)
 		if err != nil {
 			return fmt.Errorf("listing nodes to backfill IPs: %w", err)
 		}
@@ -476,7 +482,11 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, []netip.Addr, e
 		taken = nil
 	}
 
-	return ret, taken, err
+	if err != nil {
+		return nil, nil, taken, err
+	}
+
+	return ret, nodes, nil, nil
 }
 
 // InUseForTesting reports whether ip is handed out.

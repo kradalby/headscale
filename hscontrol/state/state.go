@@ -2811,7 +2811,7 @@ func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
-	changes, taken, err := s.db.BackfillNodeIPs(s.ipAlloc)
+	changes, nodes, taken, err := s.db.BackfillNodeIPs(s.ipAlloc)
 	if err != nil {
 		// Rolled back for certain: what it took goes back.
 		if len(taken) > 0 {
@@ -2825,23 +2825,9 @@ func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
 		return nil, readdressed, err
 	}
 
-	var readdressed []types.NodeID
-
-	// Copy only the IPs into [NodeStore]: the database rows lack
-	// runtime-only state such as sessions and online status.
-	if len(changes) > 0 {
-		nodes, err := s.db.ListNodes()
-		if err != nil {
-			return changes, nil, fmt.Errorf(
-				"refreshing NodeStore after IP backfill: %w",
-				err,
-			)
-		}
-
-		readdressed = s.copyStoredIPs(nodes)
-	}
-
-	return changes, readdressed, nil
+	// Every node is compared, not only the changed rows, so a call also
+	// repairs a NodeStore that an earlier one left behind.
+	return changes, s.copyStoredIPs(nodes), nil
 }
 
 // backfillFailed settles a backfill whose COMMIT got no answer: the stored
@@ -2867,20 +2853,24 @@ func (s *State) backfillFailed(err error) ([]types.NodeID, error) {
 func (s *State) copyStoredIPs(nodes types.Nodes) []types.NodeID {
 	var readdressed []types.NodeID
 
-	updates := make(map[types.NodeID]UpdateNodeFunc, len(nodes))
+	updates := make(map[types.NodeID]UpdateNodeFunc)
+
 	for _, node := range nodes {
 		existingNode, exists := s.nodeStore.GetNode(node.ID)
-		if exists && !slices.Equal(existingNode.IPs(), node.IPs()) {
-			readdressed = append(readdressed, node.ID)
+		if !exists || slices.Equal(existingNode.IPs(), node.IPs()) {
+			continue
 		}
 
+		readdressed = append(readdressed, node.ID)
 		updates[node.ID] = func(n *types.Node) {
 			n.IPv4 = node.IPv4
 			n.IPv6 = node.IPv6
 		}
 	}
 
-	s.nodeStore.UpdateNodes(updates)
+	if len(updates) > 0 {
+		s.nodeStore.UpdateNodes(updates)
+	}
 
 	return readdressed
 }
