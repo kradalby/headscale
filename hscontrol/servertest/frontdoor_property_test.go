@@ -6429,6 +6429,22 @@ func (fd *frontDoor) nextUserID() uint {
 	return next
 }
 
+// polledAnew has node id's client, whose stream ends with the old server, poll the new one.
+func (fd *frontDoor) polledAnew(ctx context.Context, at string, id types.NodeID) {
+	tc := fd.nodes[id].tc
+
+	select {
+	case <-tc.pollDone:
+	case <-ctx.Done():
+		fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
+	}
+
+	err := tc.RestartPoll(ctx)
+	if err != nil {
+		fd.t.Fatalf("%s: n%d reconnects after the restart: %v", at, id, err)
+	}
+}
+
 // restart restarts the server from its database; every client that was
 // polling reconnects, in ID order. What each held before must survive
 // but for what a restart may change (see durable).
@@ -6543,16 +6559,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 				continue
 			}
 
-			select {
-			case <-nd.tc.pollDone:
-			case <-ctx.Done():
-				fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
-			}
-
-			err := nd.tc.RestartPoll(ctx)
-			if err != nil {
-				fd.t.Fatalf("%s: n%d reconnects after the restart: %v", at, id, err)
-			}
+			fd.polledAnew(ctx, at, id)
 		}
 	}
 
@@ -6565,16 +6572,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		// pre-pass already reconnected holds a fresh session with this
 		// server: its pollDone is a new channel.
 		if nd.tc.pollDone == stale[id] {
-			select {
-			case <-nd.tc.pollDone:
-			case <-ctx.Done():
-				fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
-			}
-
-			err := nd.tc.RestartPoll(ctx)
-			if err != nil {
-				fd.t.Fatalf("%s: n%d reconnects after the restart: %v", at, id, err)
-			}
+			fd.polledAnew(ctx, at, id)
 		}
 
 		fd.quiet(at)
@@ -8120,6 +8118,8 @@ func (t *fdTally) String() string {
 
 // require fails a deep run that never took some step or join, never
 // restarted, or held nothing of some kind to the reference.
+//
+//nolint:gocyclo // one check per thing that a deep run must have met
 func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	tb.Helper()
 

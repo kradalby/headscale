@@ -948,36 +948,9 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.crowded = len(ops) > 1
 	defer func() { fd.crowded = false }()
 
-	// Such a stop is before the work that the server put off, as a repair.
-	often := 8
-	if fd.faults != nil && fd.faults.servedFirst {
-		often = 2
+	atOnce := fd.stopsAtOnce(ops)
 
-		// Later the rows that failed are stored.
-		if fd.faults.more.Load() > 0 {
-			often = 1
-		}
-	}
-
-	if slices.ContainsFunc(ops, func(o *op) bool { return o.name == newDeletion }) {
-		often = 2
-
-		// The rows show what such a write left only until the server repairs it.
-		if fd.faults != nil && fd.faults.servedFirst {
-			often = 1
-		}
-	}
-
-	atOnce := !fd.breaks && (fd.faults == nil || fd.faults.late == nil) &&
-		uniform(fd.t, often, "the server stops at once") == 0
-
-	if slices.ContainsFunc(ops, func(o *op) bool { return o.renames }) {
-		for _, o := range ops {
-			if o.login != nil {
-				o.login.parts = true
-			}
-		}
-	}
+	reportsApart(ops)
 
 	var turn atomic.Int64
 
@@ -985,27 +958,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	for _, o := range ops {
 		fns = append(fns, func() {
-			o.turn = &turn
-			if fd.faults != nil {
-				o.unsure = &fd.faults.met
-			}
-
-			if o.after != nil {
-				<-o.after.over
-			}
-
-			if o.over != nil {
-				defer close(o.over)
-			}
-
-			o.starts()
-			o.run()
-
-			if o.then != nil {
-				o = o.then
-			}
-
-			o.ends()
+			fd.raceOne(o, &turn)
 		})
 	}
 
@@ -1013,28 +966,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	if len(reads) > 0 {
 		fns = append(fns, func() {
-			for _, r := range reads {
-				o := &op{name: fdReads[r].name, turn: &turn}
-				o.starts()
-
-				got, err := fd.read(fdReads[r], focus)
-				o.read, o.failed = &got, func() error { return err }
-
-				o.ends()
-
-				// What it would have shown nobody knows.
-				if o.lost {
-					unheard = append(unheard, o)
-
-					continue
-				}
-
-				if err != nil {
-					fd.t.Fatalf("%s: %s: %v", at, o.name, err)
-				}
-
-				asked = append(asked, o)
-			}
+			asked, unheard = fd.readInTurn(at, &turn, reads, focus)
 		})
 	}
 
@@ -1046,26 +978,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// The quiet after them runs the sweep and the collector on the model.
 	before := fd.fork()
 
-	before.racers = map[*TestClient]int{}
-
-	for _, nd := range before.nodes {
-		before.racers[nd.tc] = len(nd.tc.RegisterAttempts())
-	}
-
-	for _, o := range ops {
-		if o.client != nil {
-			before.racers[o.client] = len(o.client.RegisterAttempts())
-		}
-	}
-
-	before.streamed = map[*TestClient]key.NodePublic{}
-
-	for id, nd := range before.nodes {
-		if nd.tc.Polling() && !fd.breaks &&
-			!slices.ContainsFunc(ops, func(o *op) bool { return o.client == nd.tc }) {
-			before.streamed[nd.tc] = before.keys[id].node
-		}
-	}
+	fd.notesClients(before, ops)
 
 	if fd.faults != nil {
 		fd.faults.turn = &turn
@@ -1092,43 +1005,9 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.racing = false
 	fd.injected.Store(nil)
 
-	sent := slices.Concat(ops, asked, unheard)
+	sent := slices.Concat(ops, asked, unheard, follow(ops))
 
-	for _, o := range ops {
-		if o.then != nil {
-			sent = append(sent, o.then)
-		}
-	}
-
-	if o := fd.faults.unexcused(sent); o != nil {
-		// A run that cannot be repeated leaves this text alone.
-		var ran strings.Builder
-
-		for _, p := range sent {
-			fmt.Fprintf(
-				&ran,
-				"; %s, turns %d to %d, lost %t: %v",
-				p.name,
-				p.began,
-				p.ended,
-				p.lost,
-				p.err(),
-			)
-		}
-
-		if fd.faults != nil {
-			fmt.Fprintf(&ran, "; the faults struck %+v", fd.faults.struck)
-		}
-
-		fd.t.Fatalf(
-			"%s: %s: %s loses its answer: %v%s",
-			at,
-			shape,
-			o.name,
-			o.failed(),
-			ran.String(),
-		)
-	}
+	fd.excuses(at+": "+shape, sent)
 
 	for _, o := range sent {
 		o.refused = fd.faults.refuses(o)
@@ -1155,29 +1034,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	lost, reloaded := fd.reloads(at, ops, atOnce)
 
-	for _, o := range ops {
-		took := o.at.To.Sub(o.at.From)
-
-		// The time that the test itself lets pass: nobody answered.
-		if took >= fdHang {
-			fd.t.Fatalf(
-				"%s: %s: %s hangs: no answer in %v: %v",
-				at,
-				shape,
-				o.name,
-				took,
-				o.err(),
-			)
-		}
-
-		if took >= time.Second {
-			fd.run.tally.step(fmt.Sprintf(
-				"an operation takes %v: %s",
-				took.Round(time.Second),
-				o.kind(),
-			))
-		}
-	}
+	fd.answersInTime(at+": "+shape, ops)
 
 	// A server that asks for what is stored can take longer than an ephemeral node
 	// with no session may stay.
@@ -1187,34 +1044,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// still, which it may elect.
 	fd.elect()
 
-	// The nodes the operations made, by the IDs the server gave them.
-	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
-		if !was[nv.ID()] {
-			before.new = append(before.new, nv.ID())
-		}
-	}
-
-	before.wasNew = map[types.NodeID]types.NodeView{}
-
-	for _, o := range ops {
-		if !o.newest.Valid() || slices.Contains(before.new, o.newest.ID()) {
-			continue
-		}
-
-		before.new = append(before.new, o.newest.ID())
-		before.wasNew[o.newest.ID()] = o.newest
-	}
-
-	slices.Sort(before.new)
+	before.notesNew(ops, was)
 	before.newNodeIDs(at+": "+shape, before.new...)
 
-	all := slices.Concat(ops, asked)
-
-	for _, o := range ops {
-		if o.then != nil {
-			all = append(all, o.then)
-		}
-	}
+	all := slices.Concat(ops, asked, follow(ops))
 
 	collected := map[types.NodeID]bool{}
 
@@ -1225,43 +1058,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
-		if reloaded {
-			m.elections = fd.elections
-			m.onward = nil
-			clear(m.approvals)
-		}
-
-		for _, nd := range m.nodes {
-			if reloaded {
-				nd.life.Restarted()
-			}
-		}
-
-		if lost {
-			for id, nd := range m.nodes {
-				was := before.nodes[id]
-				nv, ok := fd.srv.State().GetNodeByID(id)
-				nd.unheard = (was == nil || !was.mapped && !was.called) &&
-					ok && !nv.LastControlAddress().Valid()
-
-				if ok {
-					m.settlesName(id, nv.GivenName())
-				}
-			}
-		}
-
-		m.collected(before, fd)
-		m.settleClock()
-		m.sessions()
-
-		// A login asks for tags too, so either may be what the server heard last.
-		for id := range m.nodes {
-			if d := m.lastAsked(id); d != "" {
-				return d
-			}
-		}
-
-		return m.fits(judges)
+		return fd.endsAs(before, m, judges, lost, reloaded)
 	}
 
 	won, order, diffs := before.explain(
@@ -1318,6 +1115,88 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	)
 	fd.adopt(won, before)
 
+	fd.deletedNew(ops, before, reloaded)
+	fd.sameNodes(at + ": " + shape)
+
+	// A write that lands before another elects its node for a moment; it then
+	// holds routes the history never saw it take.
+	fd.strand()
+}
+
+// endsAs is what is wrong with m, an order of a race on before, at the end of it: lost is
+// whether an answer to a COMMIT was, and reloaded whether the server started again.
+func (fd *frontDoor) endsAs(
+	before, m *frontDoor,
+	judges []func(*frontDoor) string,
+	lost, reloaded bool,
+) string {
+	if reloaded {
+		m.elections = fd.elections
+		m.onward = nil
+		clear(m.approvals)
+	}
+
+	for _, nd := range m.nodes {
+		if reloaded {
+			nd.life.Restarted()
+		}
+	}
+
+	if lost {
+		for id, nd := range m.nodes {
+			was := before.nodes[id]
+			nv, ok := fd.srv.State().GetNodeByID(id)
+			nd.unheard = (was == nil || !was.mapped && !was.called) &&
+				ok && !nv.LastControlAddress().Valid()
+
+			if ok {
+				m.settlesName(id, nv.GivenName())
+			}
+		}
+	}
+
+	m.collected(before, fd)
+	m.settleClock()
+	m.sessions()
+
+	// A login asks for tags too, so either may be what the server heard last.
+	for id := range m.nodes {
+		if d := m.lastAsked(id); d != "" {
+			return d
+		}
+	}
+
+	return m.fits(judges)
+}
+
+// follow are the operations that follow from ops.
+func follow(ops []*op) []*op {
+	var out []*op
+
+	for _, o := range ops {
+		if o.then != nil {
+			out = append(out, o.then)
+		}
+	}
+
+	return out
+}
+
+// reportsApart has the reports of the logins count apart beside one that renames a node.
+func reportsApart(ops []*op) {
+	if !slices.ContainsFunc(ops, func(o *op) bool { return o.renames }) {
+		return
+	}
+
+	for _, o := range ops {
+		if o.login != nil {
+			o.login.parts = true
+		}
+	}
+}
+
+// deletedNew counts what the deletions of new nodes among ops met.
+func (fd *frontDoor) deletedNew(ops []*op, before *frontDoor, reloaded bool) {
 	for _, o := range ops {
 		if o.name == newDeletion && o.newest.Valid() {
 			_, taken := before.whose[o.newest.NodeKey()]
@@ -1330,12 +1209,202 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 			))
 		}
 	}
+}
 
-	fd.sameNodes(at + ": " + shape)
+// stopsAtOnce draws whether the server stops as soon as ops are done.
+func (fd *frontDoor) stopsAtOnce(ops []*op) bool {
+	// Such a stop is before the work that the server put off, as a repair.
+	often := 8
+	if fd.faults != nil && fd.faults.servedFirst {
+		often = 2
 
-	// A write that lands before another elects its node for a moment; it then
-	// holds routes the history never saw it take.
-	fd.strand()
+		// Later the rows that failed are stored.
+		if fd.faults.more.Load() > 0 {
+			often = 1
+		}
+	}
+
+	if slices.ContainsFunc(ops, func(o *op) bool { return o.name == newDeletion }) {
+		often = 2
+
+		// The rows show what such a write left only until the server repairs it.
+		if fd.faults != nil && fd.faults.servedFirst {
+			often = 1
+		}
+	}
+
+	return !fd.breaks && (fd.faults == nil || fd.faults.late == nil) &&
+		uniform(fd.t, often, "the server stops at once") == 0
+}
+
+// raceOne runs o of a race whose turns turn counts, and what follows from it.
+func (fd *frontDoor) raceOne(o *op, turn *atomic.Int64) {
+	o.turn = turn
+	if fd.faults != nil {
+		o.unsure = &fd.faults.met
+	}
+
+	if o.after != nil {
+		<-o.after.over
+	}
+
+	if o.over != nil {
+		defer close(o.over)
+	}
+
+	o.starts()
+	o.run()
+
+	if o.then != nil {
+		o = o.then
+	}
+
+	o.ends()
+}
+
+// readInTurn asks for each of reads, one after another. The second it returns are those
+// whose answer was lost.
+func (fd *frontDoor) readInTurn(
+	at string,
+	turn *atomic.Int64,
+	reads []int,
+	focus types.NodeID,
+) ([]*op, []*op) {
+	var asked, unheard []*op
+
+	for _, r := range reads {
+		o := &op{name: fdReads[r].name, turn: turn}
+		o.starts()
+
+		got, err := fd.read(fdReads[r], focus)
+		o.read, o.failed = &got, func() error { return err }
+
+		o.ends()
+
+		// What it would have shown nobody knows.
+		if o.lost {
+			unheard = append(unheard, o)
+
+			continue
+		}
+
+		if err != nil {
+			fd.t.Fatalf("%s: %s: %v", at, o.name, err)
+		}
+
+		asked = append(asked, o)
+	}
+
+	return asked, unheard
+}
+
+// notesClients notes in before how often each client registered until ops, and which
+// stream on through them.
+func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
+	before.racers = map[*TestClient]int{}
+
+	for _, nd := range before.nodes {
+		before.racers[nd.tc] = len(nd.tc.RegisterAttempts())
+	}
+
+	for _, o := range ops {
+		if o.client != nil {
+			before.racers[o.client] = len(o.client.RegisterAttempts())
+		}
+	}
+
+	before.streamed = map[*TestClient]key.NodePublic{}
+
+	for id, nd := range before.nodes {
+		if nd.tc.Polling() && !fd.breaks &&
+			!slices.ContainsFunc(ops, func(o *op) bool { return o.client == nd.tc }) {
+			before.streamed[nd.tc] = before.keys[id].node
+		}
+	}
+}
+
+// excuses fails if one of sent lost its answer and no fault is to blame.
+func (fd *frontDoor) excuses(at string, sent []*op) {
+	o := fd.faults.unexcused(sent)
+	if o == nil {
+		return
+	}
+
+	// A run that cannot be repeated leaves this text alone.
+	var ran strings.Builder
+
+	for _, p := range sent {
+		fmt.Fprintf(
+			&ran,
+			"; %s, turns %d to %d, lost %t: %v",
+			p.name,
+			p.began,
+			p.ended,
+			p.lost,
+			p.err(),
+		)
+	}
+
+	if fd.faults != nil {
+		fmt.Fprintf(&ran, "; the faults struck %+v", fd.faults.struck)
+	}
+
+	fd.t.Fatalf(
+		"%s: %s loses its answer: %v%s",
+		at,
+		o.name,
+		o.failed(),
+		ran.String(),
+	)
+}
+
+// answersInTime fails if an operation hung, and counts the slow ones.
+func (fd *frontDoor) answersInTime(at string, ops []*op) {
+	for _, o := range ops {
+		took := o.at.To.Sub(o.at.From)
+
+		// The time that the test itself lets pass: nobody answered.
+		if took >= fdHang {
+			fd.t.Fatalf(
+				"%s: %s hangs: no answer in %v: %v",
+				at,
+				o.name,
+				took,
+				o.err(),
+			)
+		}
+
+		if took >= time.Second {
+			fd.run.tally.step(fmt.Sprintf(
+				"an operation takes %v: %s",
+				took.Round(time.Second),
+				o.kind(),
+			))
+		}
+	}
+}
+
+// notesNew notes the nodes that ops made, all but those that were there before, by the
+// IDs the server gave them.
+func (fd *frontDoor) notesNew(ops []*op, was map[types.NodeID]bool) {
+	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
+		if !was[nv.ID()] {
+			fd.new = append(fd.new, nv.ID())
+		}
+	}
+
+	fd.wasNew = map[types.NodeID]types.NodeView{}
+
+	for _, o := range ops {
+		if !o.newest.Valid() || slices.Contains(fd.new, o.newest.ID()) {
+			continue
+		}
+
+		fd.new = append(fd.new, o.newest.ID())
+		fd.wasNew[o.newest.ID()] = o.newest
+	}
+
+	slices.Sort(fd.new)
 }
 
 // noOrder fails a race that no order of ops explains, with what the server and
@@ -1863,6 +1932,8 @@ func notDecided(err error) bool {
 // fork of this model what was seen: each read shows it as it is at the read's
 // place, and end finds nothing to say of it after the last. It returns that
 // fork and the order, or how the orders differ.
+//
+//nolint:gocyclo // its closures share what the search is at
 func (fd *frontDoor) explain(
 	ops []*op,
 	collected map[types.NodeID]bool,
@@ -4407,6 +4478,8 @@ func (fd *frontDoor) loginDraw(at string, n policymodel.Node, k *fdNode) *op {
 
 // loginOf is [frontDoor.loginDraw] of n's client, or of a new profile. There is a
 // user.
+//
+//nolint:gocyclo // one draw after another, one branch per kind of login
 func (fd *frontDoor) loginOf(
 	at string,
 	n policymodel.Node,
@@ -5033,6 +5106,8 @@ func (l *loginOp) apply(m *frontDoor) func(*frontDoor) string {
 }
 
 // outcome is what l does to m, and what is wrong with how it ended.
+//
+//nolint:gocyclo // one branch per way a login ends
 func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 	near := l.near
 	machine := near.Machine()
@@ -5430,6 +5505,8 @@ func (fd *frontDoor) contest(at string) {
 
 // holds has the login's client hold node id, and whoever held it before, or
 // that client's node before, no more.
+//
+//nolint:gocyclo // one branch per answer that a login gets
 func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	m.nodes[id].unknownKey, m.nodes[id].madeKey = l.told == nil, false
 
@@ -6652,6 +6729,8 @@ func (fd *frontDoor) streamsUnder(k key.NodePrivate) bool {
 
 // checkOp opens an SSH check, which a person then approves and its destination
 // asks after, in a race. It returns its source too, nil for no pair.
+//
+//nolint:gocyclo // the closures of one operation, one branch per answer
 func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	var none policymodel.Node
 
@@ -7341,6 +7420,8 @@ func (fd *frontDoor) drawFault() {
 }
 
 // raceOps draws the operations of a race, and the node most of them are on.
+//
+//nolint:gocyclo // one draw after another, and their order is the race
 func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.steps[stepNames[stepRace]]++
 	fd.model()
@@ -7878,6 +7959,8 @@ func (l *loginOp) again() *op {
 
 // raceWaits answers a check or login that waits, and opens others. It returns
 // the operations a race gets of it, and the node the race is then on.
+//
+//nolint:gocyclo // one draw after another, and their order is the race
 func (fd *frontDoor) raceWaits(
 	at string,
 	focus policymodel.Node,
