@@ -3776,7 +3776,9 @@ func TestRemovalHistoryFollowsWhatWasWritten(t *testing.T) {
 func TestEphemeralGCArmedAfterNamePersistFailure(t *testing.T) {
 	t.Parallel()
 
-	app := createTestApp(t)
+	app := createTestApp(t, func(cfg *types.Config) {
+		cfg.DNSConfig.BaseDomain = "headscale.test"
+	})
 	app.cfg.Node.Ephemeral.InactivityTimeout = time.Hour
 	app.StartEphemeralGCForTest(t)
 	user := app.state.CreateUserForTest("gc-name-user")
@@ -3797,17 +3799,15 @@ func TestEphemeralGCArmedAfterNamePersistFailure(t *testing.T) {
 	_, err = app.state.RenameNode(first.ID(), "elsewhere")
 	require.NoError(t, err)
 
-	// The name is taken once the row has it. The rename itself is not stored.
+	// A DNS record takes the name once the row has it.
 	app.state.SetNodeInsertedHookForTesting(func() {
-		done := make(chan struct{})
-
-		go func() {
-			defer close(done)
-
-			_, _ = app.state.RenameNode(first.ID(), "shared")
-		}()
-
-		<-done
+		app.state.SetExtraRecords([]tailcfg.DNSRecord{
+			{
+				Name:  "shared." + app.state.Snapshot().DNS().BaseDomain(),
+				Type:  "A",
+				Value: "100.64.0.100",
+			},
+		})
 	})
 
 	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
