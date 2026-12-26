@@ -5369,6 +5369,11 @@ func (l *loginOp) answers(m *frontDoor, id types.NodeID) *loginSeen {
 			seen.rekeyed = true
 		}
 
+		by, held := m.holder(l.holding())
+		if held && by.Machine() != l.near.Machine() {
+			seen.elsewhere = true
+		}
+
 		if ok && m.nodes[id].tc == l.client && (n.Expired ||
 			!n.Deadline.IsZero() && !n.Deadline.After(l.op.at.To)) {
 			seen.expired = true
@@ -5412,7 +5417,8 @@ type loginSeen struct {
 	// expired: its key came to its end, and the client must start over.
 	expired bool
 	// left: the node was gone or another client's; rekeyed: under another key.
-	left, rekeyed bool
+	// elsewhere: a node of another device had its key.
+	left, rekeyed, elsewhere bool
 	// there is whether the operations of the order left the node.
 	there bool
 }
@@ -6551,6 +6557,10 @@ func (l *loginOp) judge(
 			return name + " is told to start over, and nothing overtook it"
 		}
 
+		return ""
+	// Once it is stored, its client asks who has its node key.
+	case l.told == nil && l.key == nil && seen.elsewhere &&
+		strings.Contains(l.err.Error(), errOtherMachine):
 		return ""
 	case l.told == nil:
 		return fmt.Sprintf("%s fails: %v", name, l.err)
@@ -9988,6 +9998,52 @@ func TestLoginAnswersEnd(t *testing.T) {
 			m.watch[0](&op{sent: tt.sent})
 
 			assert.Equal(t, tt.want, seen.was)
+		})
+	}
+}
+
+// TestAStoredLoginLosesItsNodeKey: the client of a login that was stored is refused only
+// if another device had its node key before it was answered.
+func TestAStoredLoginLosesItsNodeKey(t *testing.T) {
+	const own, other types.NodeID = 7, 8
+
+	k := key.NewNode().Public()
+
+	for _, tt := range []struct {
+		name   string
+		sent   int64
+		device types.NodeID
+		err    string
+		want   bool
+	}{
+		{"before its answer", 4, 2, errOtherMachine, true},
+		{"after its answer", 9, 2, errOtherMachine, false},
+		{"to its own device", 4, 1, errOtherMachine, false},
+		{"and another error", 4, 2, "500: internal server error", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				keys:  map[types.NodeID]fdKeys{own: {node: k}},
+				nodes: map[types.NodeID]*fdNode{own: {}, other: {}},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{
+				{ID: own, User: 1, Device: 1}, {ID: other, User: 3, Device: tt.device},
+			}
+
+			l := &loginOp{
+				held: k, near: m.w.Topology.Nodes[0],
+				op:  &op{sent: 3, answered: 8},
+				err: errors.New(tt.err), //nolint:err113
+			}
+
+			seen := l.answers(m, own)
+			m.watch[0](l.op)
+
+			m.keys = map[types.NodeID]fdKeys{other: {node: k}}
+			m.watch[0](&op{sent: tt.sent, answered: tt.sent + 1})
+
+			got := l.judge(m, own, seen)
+			assert.Equal(t, tt.want, got == "", got)
 		})
 	}
 }
