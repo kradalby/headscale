@@ -425,10 +425,12 @@ type frontDoor struct {
 	// sure is when the server has read every device again whose COMMIT failed last.
 	sure time.Time
 	// lag is, of a model an order is played on, what memory may not show yet; beside are
-	// the operations of the order, and gave the names that nodes had before them.
+	// the operations of the order, gave the names that nodes had before them, and chose
+	// those that its logins gave them.
 	lag    *fdLag
 	beside []*op
 	gave   []fdNamed
+	chose  []fdNamed
 	// stopped is, of the models of a race, that the server stopped at once after it, had
 	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored.

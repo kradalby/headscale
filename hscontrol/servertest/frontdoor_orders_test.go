@@ -312,17 +312,21 @@ func (f *fdFaults) refuses(o *op) bool {
 //
 // A write of the node that was answered well since stored that too, unless the database
 // refused the row again: then it stored its own change alone.
+//
+// A login that was let in is stored, and only the name that it settled on after can be
+// refused so ([frontDoor.storedAs]).
 func (f *fdFaults) takesBack(o *op, order []*op) bool {
-	if f == nil || !o.lost || slices.ContainsFunc(order, func(p *op) bool {
-		return o.storedBy(p) && !slices.ContainsFunc(
-			f.struck,
-			func(s fdStrike) bool { return s.refused && s.met(p) },
-		)
-	}) {
+	if f == nil || !o.lost && o.login == nil ||
+		slices.ContainsFunc(order, func(p *op) bool {
+			return o.storedBy(p) && !slices.ContainsFunc(
+				f.struck,
+				func(s fdStrike) bool { return s.refused && s.met(p) },
+			)
+		}) {
 		return false
 	}
 
-	return o.failed != nil && storedLater(o.failed()) ||
+	return o.lost && o.failed != nil && storedLater(o.failed()) ||
 		!o.refused && slices.ContainsFunc(f.struck, func(s fdStrike) bool {
 			return s.refused && s.served && s.met(o)
 		})
@@ -392,6 +396,26 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 	fd.w.Topology.Nodes = slices.Clone(fd.w.Topology.Nodes)
 	fd.w.Topology.Nodes[i], fd.keys[id] = r.node, r.keys
 	*nd = r.nd
+}
+
+// storedAs has the start find the names that login o was stored with, before memory had
+// it: the server chooses again as it is shown, and the row of that was refused.
+func (fd *frontDoor) storedAs(o *op) {
+	for _, g := range fd.chose {
+		nd := fd.nodes[g.node]
+		nv, ok := fd.srv.State().GetNodeByID(g.node)
+
+		if g.by != o || !ok || nd == nil || nd.name != g.name {
+			continue
+		}
+
+		was, on := fd.had, fd.lag.on
+		fd.had, fd.lag.on = map[types.NodeID]string{g.node: nv.GivenName()}, true
+		// Else it is the one who has the name.
+		nd.name = ""
+		nd.name = fd.nameFor(o, g.node, nd.host)
+		fd.had, fd.lag.on = was, on
+	}
 }
 
 // inDoubt reports whether err says that the server does not know what is stored of
@@ -770,7 +794,7 @@ func namesOf(host string) iter.Seq[string] {
 	}
 }
 
-// fdNamed is the name that a node had until by gave it another.
+// fdNamed is the name that a node had until by gave it another, or that by gave it.
 type fdNamed struct {
 	node types.NodeID
 	name string
@@ -2153,7 +2177,7 @@ func (fd *frontDoor) explain(
 				}
 
 				var was *frontDoor
-				if taken[o] {
+				if taken[o] && o.lost {
 					was = m.fork()
 				}
 
@@ -2176,7 +2200,10 @@ func (fd *frontDoor) explain(
 		}
 
 		for _, o := range order {
-			if taken[o] && o.undone != nil {
+			switch {
+			case taken[o] && !o.lost:
+				m.storedAs(o)
+			case taken[o] && o.undone != nil:
 				o.undone(m)
 			}
 		}
@@ -2225,7 +2252,14 @@ func (fd *frontDoor) explain(
 				for i, o := range back {
 					o.lostAtStop = lost&(1<<i) != 0
 
-					if o.lostAtStop {
+					switch {
+					case o.lostAtStop && !o.lost:
+						was.steps = append(was.steps, fmt.Sprintf(
+							"%sthe name a login settled on is gone, stopped %s",
+							fdExcuse,
+							fd.stopHow,
+						))
+					case o.lostAtStop:
 						was.steps = append(was.steps, fmt.Sprintf(
 							"%sa change is gone, stopped %s, put off by a doubt %t",
 							fdExcuse,
@@ -6499,6 +6533,7 @@ func (l *loginOp) join(
 	m.nodes[id] = nd
 	m.editModel(policymodel.Join{Node: n})
 	nd.name = m.nameFor(l.op, id, nd.host)
+	m.chose = append(m.chose, fdNamed{node: id, name: nd.name, by: l.op})
 
 	if l.op.lost {
 		nd.settles = nd.name
@@ -6602,6 +6637,7 @@ func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 
 	if derived {
 		fd.renames(o, id, fd.nameFor(o, id, host))
+		fd.chose = append(fd.chose, fdNamed{node: id, name: nd.name, by: o})
 
 		if o != nil && o.lost {
 			nd.settles = nd.name
@@ -10047,6 +10083,151 @@ func TestAChangeTakenBackWasSeen(t *testing.T) {
 
 	assert.True(t, explains(name(renamed), name(made)))
 	assert.False(t, explains("web", "db"), "a name that a row may have")
+}
+
+// TestALoginSettlesOnANameThatIsRefused: a login is stored under web-1, as the row of
+// another node still has web, and shown as web, which is free by then. The database
+// refuses the second row, and the start after a stop has web-1.
+func TestALoginSettlesOnANameThatIsRefused(t *testing.T) {
+	var (
+		refuses atomic.Bool
+		stored  atomic.Pointer[func()]
+	)
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		err := statemodel.Points(s, func(point string) error {
+			if point == "update nodes" && refuses.Load() {
+				return errWriteFails
+			}
+
+			if then := stored.Load(); point == "committed" && then != nil {
+				stored.Store(nil)
+				(*then)()
+			}
+
+			return nil
+		}, nil)
+		if err != nil {
+			tb.Fatalf("points: %v", err)
+		}
+	}))
+	user := srv.CreateUser(t, "alice")
+	device := key.NewMachine().Public()
+	joins := func(machine key.MachinePublic, host string, then func()) types.NodeID {
+		secret := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+
+		if then != nil {
+			stored.Store(&then)
+		}
+
+		nv, err := srv.State().HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				NodeKey:  key.NewNode().Public(),
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+				Hostinfo: &tailcfg.Hostinfo{Hostname: host},
+			},
+			machine,
+		)
+		require.NoError(t, err)
+
+		return nv.ID()
+	}
+	name := func(id types.NodeID) string {
+		nv, ok := srv.State().GetNodeByID(id)
+		require.True(t, ok)
+
+		return nv.GivenName()
+	}
+
+	renamed := joins(key.NewMachine().Public(), "web", nil)
+	made := joins(device, "app", nil)
+
+	refuses.Store(true)
+
+	_, err := srv.State().RenameNode(renamed, "db")
+	require.Error(t, err)
+
+	refuses.Store(false)
+
+	require.Equal(t, made, joins(device, "web", func() {
+		done := make(chan error)
+
+		go func() {
+			_, err := srv.State().RenameNode(renamed, "db")
+			done <- err
+		}()
+
+		assert.NoError(t, <-done)
+		refuses.Store(true)
+	}))
+	require.Equal(t, "web", name(made))
+
+	had := map[types.NodeID]string{renamed: name(renamed), made: name(made)}
+
+	srv.State().CrashForTest()
+	refuses.Store(false)
+	srv.RestartWith(t, func(*types.Config) {})
+	require.Equal(t, "db", name(renamed))
+	require.Equal(t, "web-1", name(made))
+
+	explains := func(is string, strikes ...fdStrike) bool {
+		before := &frontDoor{
+			srv: srv, run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
+			nodes:   map[types.NodeID]*fdNode{renamed: {name: "web", host: "web"}},
+			faults:  &fdFaults{struck: strikes},
+			stopped: true, loses: true, had: had,
+		}
+		before.w.Topology.Nodes = []policymodel.Node{{ID: renamed, User: user.ID}}
+
+		judge := func(*frontDoor) string { return "" }
+		rename := &op{
+			name: "a rename", node: renamed, sent: 1, answered: 3, began: 1, ended: 3,
+			lost: true, failed: func() error { return errWriteFails },
+			happened: func() bool { return true },
+		}
+		rename.apply = func(m *frontDoor) func(*frontDoor) string {
+			m.renames(rename, renamed, "db")
+
+			return judge
+		}
+		joined := &op{
+			name: "a join", node: made, sent: 4, answered: 6, began: 4, ended: 6,
+			client: &TestClient{}, login: &loginOp{},
+		}
+		joined.apply = func(m *frontDoor) func(*frontDoor) string {
+			m.w.Topology.Nodes = append(
+				slices.Clone(m.w.Topology.Nodes),
+				policymodel.Node{ID: made, User: user.ID},
+			)
+			m.nodes[made] = &fdNode{host: "web", name: m.nameFor(joined, made, "web")}
+			m.chose = append(
+				m.chose,
+				fdNamed{node: made, name: m.nodes[made].name, by: joined},
+			)
+
+			return judge
+		}
+
+		m, _, _ := before.explain([]*op{rename, joined}, nil, func(
+			m *frontDoor, _ []func(*frontDoor) string,
+		) string {
+			if m.nodes[made].name != is || m.nodes[renamed].name != "db" {
+				return "another name"
+			}
+
+			return ""
+		})
+
+		return m != nil
+	}
+
+	first := fdStrike{turn: 2, api: true, request: true, refused: true, served: true}
+	refused := fdStrike{turn: 5, request: true, refused: true, served: true}
+	assert.True(t, explains("web-1", first, refused))
+	assert.False(t, explains("web-2", first, refused), "no row had web-1")
+	assert.False(t, explains("web-1", first), "no row was refused")
 }
 
 // TestReadsLagBehindAStoredLogin holds the gap that [fdStored] allows.
