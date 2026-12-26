@@ -8409,6 +8409,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		ops = append(ops, fd.backfillOp())
 	}
 
+	// Two write on the condition of one read.
+	if len(ops) == 0 && fd.policyFile == "" &&
+		uniform(fd.t, 8, "two write the policy") == 0 {
+		ops = append(ops, fd.policyOp(), fd.policyOp())
+	}
+
 	if len(ops) == 0 {
 		if o, n := fd.operatorComes(at); o != nil {
 			ops, focus = append(ops, o), n
@@ -8482,13 +8488,6 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 				fd.userRename(others[uniform(fd.t, len(others), "who changes")]),
 			)
 		}
-	}
-
-	// Two may write on the condition of one read.
-	if len(ops) < orderLimit && slices.ContainsFunc(ops, func(o *op) bool {
-		return o.name == "a policy if it is the one read"
-	}) && rapid.Bool().Draw(fd.t, "another writes the policy") {
-		ops = append(ops, fd.policyOp())
 	}
 
 	// A client's own request may end the session of its node, or a deletion, or
