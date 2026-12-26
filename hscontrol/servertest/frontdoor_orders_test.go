@@ -2912,6 +2912,11 @@ func (fd *frontDoor) admin(
 		}
 
 		want, other := want, other
+		gone := new(bool)
+
+		if o.retry != nil {
+			gone = m.goesBeside(o, o.node)
+		}
 
 		return func(*frontDoor) string {
 			got := http.StatusOK
@@ -2919,6 +2924,10 @@ func (fd *frontDoor) admin(
 				got = r.status
 			} else if err != nil {
 				return fmt.Sprintf("%s fails: %v", name, err)
+			}
+
+			if got == http.StatusNotFound && *gone {
+				return ""
 			}
 
 			if got != want && (!other || err == nil || !o.other(got, err.Error())) {
@@ -2930,6 +2939,23 @@ func (fd *frontDoor) admin(
 	}
 
 	return o
+}
+
+// goesBeside has m tell whether node id goes after o changed it and before o is answered:
+// memory has such a change first, and to store it finds no row then.
+func (fd *frontDoor) goesBeside(o *op, id types.NodeID) *bool {
+	gone, over := new(bool), false
+
+	fd.watch = append(fd.watch, func(p *op) {
+		if over = over || o.before(p); over {
+			return
+		}
+
+		_, there := fd.w.Topology.Node(id)
+		*gone = *gone || !there
+	})
+
+	return gone
 }
 
 // nodeOps are the operations on node n that its administrator and its client
@@ -3790,6 +3816,8 @@ func (fd *frontDoor) logoutOp(
 			atOnce = !m.nodes[id].Ephemeral
 		}
 
+		gone := new(bool)
+
 		if m.holds(id, k) {
 			nd := m.nodes[id]
 			n, _ := m.w.Topology.Node(id)
@@ -3801,6 +3829,8 @@ func (fd *frontDoor) logoutOp(
 				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
 				nd.life.Expired(o.at)
 				m.sshDoubt(id)
+
+				gone = m.goesBeside(o, id)
 			}
 		}
 
@@ -3809,6 +3839,10 @@ func (fd *frontDoor) logoutOp(
 		return func(*frontDoor) string {
 			if err != nil {
 				return name + " fails: " + err.Error()
+			}
+
+			if *gone && said == (registerAnswer{expired: true}) {
+				return ""
 			}
 
 			if said != want && (!atOnce || said.authorized != want.authorized) {
@@ -9543,6 +9577,51 @@ var (
 	errNotDone      = errors.New("not done")
 	errServerFailed = errors.New("register request: http 500")
 )
+
+// TestAChangeInMemoryLosesItsNode: a change that memory had first is told that its node is
+// gone if that went before the answer, and only then.
+func TestAChangeInMemoryLosesItsNode(t *testing.T) {
+	const id types.NodeID = 7
+
+	for _, tt := range []struct {
+		name  string
+		sent  int64
+		first bool
+		want  bool
+	}{
+		{"before its answer", 4, true, true},
+		{"after its answer", 9, true, false},
+		{"of a change that is stored first", 4, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+			o := m.admin(
+				"a write",
+				func() error { return &fdRefusalError{status: http.StatusNotFound} },
+				func(m *frontDoor) bool { return len(m.w.Topology.Nodes) > 0 },
+				func(*frontDoor, statemodel.Window) {},
+			)
+			if tt.first {
+				o.stores(m, id)
+			}
+
+			o.node, o.sent, o.answered = id, 3, 8
+			o.run()
+
+			judge := o.apply(m)
+
+			m.w.Topology.Nodes = nil
+			for _, see := range m.watch {
+				see(&op{sent: tt.sent, answered: tt.sent + 1})
+			}
+
+			got := judge(m)
+			assert.Equal(t, tt.want, got == "", got)
+		})
+	}
+}
 
 // TestAWriteAnswersBeforeTheStop: a write that was refused for a change that the start took
 // back stays refused, and one that was done stays done.
