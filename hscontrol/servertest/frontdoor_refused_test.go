@@ -90,13 +90,21 @@ func (fd *frontDoor) leavesRefusal(at string, n policymodel.Node) {
 	}
 
 	if uniform(fd.t, 3, "a policy that names its user") > 0 {
-		fd.edit(at, fd.namesMembers(), nil)
-		fd.quiet(at)
-		fd.elect()
+		if e := fd.namesMembers(); fd.writable(e) {
+			fd.edit(at, e, nil)
+			fd.quiet(at)
+			fd.elect()
+		}
 	}
 
 	fd.servesRoute(at, n.ID)
 	fd.meetsRefusal(at, n.ID)
+}
+
+// writable reports whether the server takes the policy that e makes: it refuses one with
+// a token that names several users.
+func (fd *frontDoor) writable(e policymodel.Edit) bool {
+	return len(policymodel.NewView(fd.w.Apply(e)).AmbiguousRefs()) == 0
 }
 
 // servesRoute has the client of node id, a refused device whose key works, announce a
@@ -132,7 +140,7 @@ func (fd *frontDoor) servesRoute(at string, id types.NodeID) {
 			r,
 			policymodel.Sel{Kind: policymodel.SelUser, I: i},
 		)}
-		if policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
+		if fd.writable(e) && policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
 			by = append(by, e)
 		}
 	}
@@ -293,4 +301,26 @@ func TestRefusalMeets(t *testing.T) {
 			assert.Equal(t, tt.want, refusalMeets(w, 1))
 		})
 	}
+}
+
+// TestAPolicyThatNamesTwoUsersIsNotWritten: no policy that this package writes to let a
+// device's user serve a route holds a token of two users, which the server refuses.
+func TestAPolicyThatNamesTwoUsersIsNotWritten(t *testing.T) {
+	ref := slices.Index(policymodel.UserRefs, "alice@")
+	assert.GreaterOrEqual(t, ref, 0)
+
+	e := policymodel.SetAutoApprovers{AutoApprovers: policymodel.Approving(
+		policymodel.AutoApprovers{},
+		0,
+		policymodel.Sel{Kind: policymodel.SelUser, I: ref},
+	)}
+
+	fd := &frontDoor{}
+	fd.w.Topology.Users = []policymodel.User{{ID: 1, Name: "alice"}}
+	assert.True(t, fd.writable(e))
+
+	fd.w.Topology.Users = append(fd.w.Topology.Users, policymodel.User{
+		ID: 3, Name: "alice", Provider: "https://idp.example.com/3",
+	})
+	assert.False(t, fd.writable(e))
 }
