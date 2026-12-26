@@ -51,6 +51,10 @@ type TestServer struct {
 	socketClient  *http.Client
 	connectedSeen func() time.Time
 
+	// EphemeralGCStarted is just before the ephemeral nodes stored at start
+	// got their timeout.
+	EphemeralGCStarted time.Time
+
 	memNet     *memnet.Network
 	ln         net.Listener
 	conns      *connListener
@@ -101,6 +105,7 @@ type serverConfig struct {
 	deviceApproval        bool
 	idp                   *MockIDP
 	oidcSet               []func(*types.OIDCConfig)
+	dir                   string
 }
 
 func defaultServerConfig() *serverConfig {
@@ -148,6 +153,13 @@ func WithNodeStoreBatchTimeout(d time.Duration) ServerOption {
 // WithEphemeralTimeout sets the ephemeral node inactivity timeout.
 func WithEphemeralTimeout(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.ephemeralTimeout = d }
+}
+
+// WithDir keeps the server's keys and database in dir, so a server started on
+// it later is this one restarted. Start that once the test or subtest that owns
+// this one has ended: [TestServer.Close] leaves the database in use.
+func WithDir(dir string) ServerOption {
+	return func(c *serverConfig) { c.dir = dir }
 }
 
 // WithNodeExpiry sets the default node key expiry duration.
@@ -248,7 +260,10 @@ func NewServer(tb testing.TB, opts ...ServerOption) *TestServer {
 		o(sc)
 	}
 
-	tmpDir := tb.TempDir()
+	tmpDir := sc.dir
+	if tmpDir == "" {
+		tmpDir = tb.TempDir()
+	}
 
 	prefixV4 := sc.prefixV4
 	prefixV6 := PrefixV6
@@ -496,6 +511,9 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 	// Start subsystems.
 	app.StartMapSessionsForTest(stb)
 	app.StartPolicyWatchForTest(stb)
+
+	s.EphemeralGCStarted = time.Now()
+
 	app.StartEphemeralGCForTest(stb)
 
 	// Start the HTTP server. By default it binds an in-memory network so all

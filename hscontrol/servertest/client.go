@@ -180,6 +180,12 @@ func WithCopyOf(share *TestClient) ClientOption {
 	return func(c *clientConfig) { c.machineOf, c.copyOf = share, share }
 }
 
+// WithStateOf runs the client on a copy of the state of from: its machine key,
+// node key and login. It starts as a restarted tailscaled does, without a key.
+func WithStateOf(from *TestClient) ClientOption {
+	return func(c *clientConfig) { c.machineOf, c.copyOf = from, from }
+}
+
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
 // Scale tests use this to avoid retaining every client's old peer lists.
 // [TestClient.UpdateCount] still counts every received full netmap.
