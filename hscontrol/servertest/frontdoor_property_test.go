@@ -1101,6 +1101,7 @@ func (fd *frontDoor) drawLate() *fdLate {
 // reads has the reads-th read of the race fail alone, one of a request or of the server's
 // own: what was stored before it stands, whatever the request answers. With readBack it is
 // counted from the first write that was stored, wrote, on: one that asks what became of it.
+// With readOfLogin it is counted among those of logins.
 //
 // doubt has it be a login's, and the server's own question what is stored get no
 // answer until the race is over: then its device stays in doubt while meets, what
@@ -1119,12 +1120,12 @@ type fdFaults struct {
 
 	// more is how many more of the same fail after it.
 	writes, answers, more, reads atomic.Int64
-	readBack                     bool
+	readBack, readOfLogin        bool
 	wrote                        atomic.Bool
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
 	// unread is set once a read failed: a GET may fail then too.
-	unread atomic.Bool
+	unread, unreadOfLogin atomic.Bool
 
 	// unsaid is set once a COMMIT failed, refused or unanswered: the server cannot
 	// tell the two apart, and holds the device in doubt after either.
@@ -1216,9 +1217,12 @@ func (f *fdFaults) failsRead(point string) bool {
 		f.wrote.Store(true)
 	}
 
-	if !readPoint(point) || f.readBack && !f.wrote.Load() || f.reads.Add(-1) != 0 {
+	if !readPoint(point) || f.readBack && !f.wrote.Load() ||
+		f.readOfLogin && !loginCall() || f.reads.Add(-1) != 0 {
 		return false
 	}
+
+	f.unreadOfLogin.Store(loginCall())
 
 	f.failed.Store(time.Now().UnixNano())
 	f.strikes(false, true)
@@ -1317,6 +1321,13 @@ func (fd *frontDoor) lastFailure() time.Time {
 // comes.
 func bestEffort() bool {
 	return inCall("(*State).Disconnect(") || inCall("recordLastControlAddress(")
+}
+
+// loginCall reports whether a login is under way on this goroutine: a client's
+// request for one, or the answer of who approves it.
+func loginCall() bool {
+	return inCall("(*Headscale).handleRegister(") ||
+		inCall("(*State).HandleNodeFromAuthPathBy(")
 }
 
 // inCall reports whether call is under way on this goroutine.

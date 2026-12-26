@@ -10,9 +10,13 @@ import (
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
+	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"tailscale.com/control/controlclient"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/persist"
 )
 
 var errNoAnswer = errors.New("no answer")
@@ -121,4 +125,46 @@ func TestCredentialReadFault(t *testing.T) {
 
 	status, body = mint()
 	assert.Equal(t, http.StatusOK, status, "mint: %s", body)
+}
+
+// TestLoginReadFault: a login whose auth key cannot be read fails as a server's fault,
+// not as one with a key that is no good, which a person would throw away. Once the
+// database answers, the same key logs in.
+func TestLoginReadFault(t *testing.T) {
+	t.Parallel()
+
+	srv := servertest.NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	client := servertest.NewClient(t, srv, "n", servertest.WithUser(user))
+	key := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+
+	var fails atomic.Bool
+
+	require.NoError(t, srv.State().DB().DB.Callback().Query().Before("gorm:query").
+		Register("login-read-fault", func(tx *gorm.DB) {
+			if fails.Load() && tx.Statement.Table == "credentials" {
+				_ = tx.AddError(errNoAnswer)
+			}
+		}))
+
+	login := func() error {
+		return client.Login(
+			t.Context(),
+			persist.Persist{},
+			key,
+			controlclient.LoginDefault,
+			&tailcfg.Hostinfo{Hostname: "n", BackendLogID: "n"},
+			nil,
+		)
+	}
+
+	fails.Store(true)
+
+	err := login()
+	require.ErrorContains(t, err, "500")
+	assert.NotContains(t, err.Error(), "auth key")
+	assert.NotContains(t, err.Error(), "authkey")
+
+	fails.Store(false)
+	require.NoError(t, login())
 }

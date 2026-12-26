@@ -1226,6 +1226,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = false
 	fd.injected.Store(nil)
+	fd.faults.tallies(fd.run.tally)
 
 	sent := slices.Concat(ops, asked, unheard, follow(ops))
 
@@ -8309,6 +8310,15 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 	return fd.loginDraw(at, n, k), n
 }
 
+// tallies counts a read of the race that failed.
+func (f *fdFaults) tallies(t *fdTally) {
+	if f != nil && f.unread.Load() {
+		t.step(
+			fmt.Sprintf("a read fails in a race: of a login %t", f.unreadOfLogin.Load()),
+		)
+	}
+}
+
 // drawFault has one write of the race fail, or the answer to one COMMIT be lost
 // with the connection to a database that cannot be asked for it either, or both
 // in turn. The clients' connections have no part in it: they may break in the
@@ -8324,11 +8334,14 @@ func (fd *frontDoor) drawFault() {
 	fd.faults = f
 
 	if uniform(fd.t, 3, "a read fails") == 0 {
-		f.readBack = rapid.Bool().Draw(fd.t, "a read after a write")
-
 		reads := 16
-		if f.readBack {
-			reads = 4
+
+		switch uniform(fd.t, 3, "whose read") {
+		case 0:
+		case 1:
+			f.readBack, reads = true, 4
+		default:
+			f.readOfLogin, reads = true, 6
 		}
 
 		f.reads.Store(int64(1 + uniform(fd.t, reads, "which read")))
