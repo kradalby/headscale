@@ -1,6 +1,7 @@
 package state
 
 import (
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,4 +147,87 @@ func TestStopStoresNothingUnderAnotherServer(t *testing.T) {
 	row, err := next.db.GetNodeByID(node.ID())
 	require.NoError(t, err)
 	assert.Equal(t, "laptop", row.GivenName)
+}
+
+// TestLaterWriteStoresWhatAFailedOneLeft: whichever write of a node comes after one that
+// failed, its answer says that the row has both.
+func TestLaterWriteStoresWhatAFailedOneLeft(t *testing.T) {
+	expiry := time.Now().Add(time.Hour)
+
+	for name, write := range map[string]func(t *testing.T, s *State, d namedDevice, node types.NodeView) error{
+		"expiry": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.SetNodeExpiry(node.ID(), &expiry)
+
+			return err
+		},
+		"key expiry off": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.SetNodeKeyExpiryDisabled(node.ID(), true)
+
+			return err
+		},
+		"approval": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.SetNodeApproval(node.ID(), "", false)
+
+			return err
+		},
+		"same approval": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.SetNodeApproval(node.ID(), "", node.Approved())
+
+			return err
+		},
+		"routes": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.SetApprovedRoutes(node.ID(), nil)
+
+			return err
+		},
+		"same name": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			_, err := s.RenameNode(node.ID(), "wanted")
+
+			return err
+		},
+		"control address": func(_ *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			return s.SetLastControlAddress(node.ID(), netip.MustParseAddr("192.0.2.1"))
+		},
+		"report": func(t *testing.T, s *State, _ namedDevice, node types.NodeView) error {
+			t.Helper()
+
+			return report(t, s, node, "laptop")
+		},
+		"start of the client": func(_ *testing.T, s *State, d namedDevice, node types.NodeView) error {
+			_, err := d.loginAs(node.NodeKey(), "laptop")
+
+			return err
+		},
+		"login": func(_ *testing.T, _ *State, d namedDevice, _ types.NodeView) error {
+			_, err := d.login("laptop")
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, alice, bob := loginState(t)
+			device := namedDevices(t, s, alice)()
+			node, err := device.login("laptop")
+			require.NoError(t, err)
+
+			// Nobody but the write stores it.
+			s.CrashForTest()
+			s.world.update(func(nodes *nodeEdit) {
+				nodes.update(node.ID(), func(n *types.Node) {
+					n.GivenName, n.CreatedByUserID = "wanted", &bob.ID
+				})
+			})
+			s.rowBehind(node.ID())
+
+			require.NoError(t, write(t, s, device, node))
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+
+			held, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
+			assert.Equal(t, "wanted", row.GivenName)
+			assert.Equal(t, held.CreatedByUserID().Get(), *row.CreatedByUserID)
+		})
+	}
 }

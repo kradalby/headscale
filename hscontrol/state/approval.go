@@ -71,6 +71,16 @@ func (s *State) SetNodeApproval(
 	}
 
 	changed := s.publishApproval(profiles, approved)
+
+	// The decision is made whether the rest can be stored or not.
+	if s.isBehind(id) {
+		_, err = s.persistNodeLocked(node)
+		if err != nil {
+			log.Warn().Err(err).EmbedObject(node).
+				Msg("could not store what the row of a node lacked before its approval")
+		}
+	}
+
 	if len(changed) == 0 {
 		return node, nil
 	}

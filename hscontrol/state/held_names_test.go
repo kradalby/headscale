@@ -46,9 +46,16 @@ func namedDevices(tb testing.TB, s *State, user *types.User) func() namedDevice 
 }
 
 func (d namedDevice) login(hostname string) (types.NodeView, error) {
+	return d.loginAs(key.NewNode().Public(), hostname)
+}
+
+func (d namedDevice) loginAs(
+	nodeKey key.NodePublic,
+	hostname string,
+) (types.NodeView, error) {
 	return d.s.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
-			NodeKey:  key.NewNode().Public(),
+			NodeKey:  nodeKey,
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: d.secret},
 			Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
 		},

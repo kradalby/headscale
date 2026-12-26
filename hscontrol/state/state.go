@@ -2196,10 +2196,18 @@ func (s *State) updateNodeExpiryLocked(
 	if n.IsExpired() {
 		s.clearSSHCheckAuthForNode(nodeID)
 	}
-	// Persist expiry directly to keep this write scoped to the expiry.
-	err := s.db.NodeSetKeyExpiry(nodeID, n.Expiry().Clone(), n.KeyExpiryDisabled())
+
+	var err error
+	if s.isBehind(nodeID) {
+		_, err = s.persistNodeLocked(n)
+	} else {
+		// Persist expiry directly to keep this write scoped to the expiry.
+		err = s.db.NodeSetKeyExpiry(nodeID, n.Expiry().Clone(), n.KeyExpiryDisabled())
+	}
+
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) ||
+			errors.Is(err, ErrNodeNotInNodeStore) {
 			return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, nodeID)
 		}
 
@@ -4981,6 +4989,9 @@ func (s *State) persistPAKReregistration(
 				"AuthKeyID",
 				"CreatedByUserID",
 			)
+		} else if s.isBehind(prior.ID) {
+			// As in [State.writeRowLocked].
+			reregColumns = append(slices.Clone(nodeUpdateColumns), "CreatedByUserID")
 		}
 
 		err := writeLoginRow(tx, reregColumns, prior, candidate)
