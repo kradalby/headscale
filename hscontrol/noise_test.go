@@ -2602,6 +2602,45 @@ func TestSSHActionFollowUp_RetiresOnlyItsOwnSession(t *testing.T) {
 	assert.False(t, recorded, "a retired session's verdict must not record auth")
 }
 
+// TestNULInAHostnameIsDropped: PostgreSQL would refuse the row, and with it every other
+// change of the node; the client would repeat a report that was refused.
+func TestNULInAHostnameIsDropped(t *testing.T) {
+	app := createTestApp(t)
+	user := app.state.CreateUserForTest("user")
+	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+	nodeKey := key.NewNode().Public()
+
+	rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+		Version:  tailcfg.CurrentCapabilityVersion,
+		NodeKey:  nodeKey,
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "lap\x00top"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	node, ok := app.state.GetNodeByNodeKey(nodeKey)
+	require.True(t, ok)
+	assert.Equal(t, "laptop", node.Hostname())
+
+	rec = httptest.NewRecorder()
+	ns.PollNetMapHandler(rec, newMapRequest(t, tailcfg.MapRequest{
+		Version:   tailcfg.CurrentCapabilityVersion,
+		NodeKey:   nodeKey,
+		DiscoKey:  key.NewDisco().Public(),
+		OmitPeers: true,
+		Hostinfo:  &tailcfg.Hostinfo{Hostname: "desk\x00top"},
+	}))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	node, ok = app.state.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.Equal(t, "desktop", node.Hostname())
+	assert.Equal(t, "desktop", node.Hostinfo().Hostname())
+}
+
 // newMapRequest builds a streaming [tailcfg.MapRequest] POST for
 // /machine/map. Version is mandatory: [rejectUnsupported] runs before the
 // handler looks the node up, and a zero version is rejected with 400.

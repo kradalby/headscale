@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -840,6 +841,8 @@ func (ns *noiseServer) PollNetMapHandler(
 		return
 	}
 
+	dropNUL(mapRequest.Hostinfo)
+
 	// Reject unsupported versions
 	if rejectUnsupported(writer, mapRequest.Version, ns.machineKey, mapRequest.NodeKey) {
 		return
@@ -1087,6 +1090,13 @@ func regErr(err error) *tailcfg.RegisterResponse {
 	return &tailcfg.RegisterResponse{Error: err.Error()}
 }
 
+// PostgreSQL refuses NUL in text, and a refused row stops every later write of the node.
+func dropNUL(hi *tailcfg.Hostinfo) {
+	if hi != nil {
+		hi.Hostname = strings.ReplaceAll(hi.Hostname, "\x00", "")
+	}
+}
+
 // RegistrationHandler handles the actual registration process of a node.
 func (ns *noiseServer) RegistrationHandler(
 	writer http.ResponseWriter,
@@ -1102,6 +1112,8 @@ func (ns *noiseServer) RegistrationHandler(
 
 	decodeErr := json.NewDecoder(req.Body).Decode(&registerRequest)
 	if decodeErr == nil {
+		dropNUL(registerRequest.Hostinfo)
+
 		if registerRequest.Followup != "" {
 			// Keep only fields used by logout checks or a refreshed registration.
 			var auth *tailcfg.RegisterResponseAuth
