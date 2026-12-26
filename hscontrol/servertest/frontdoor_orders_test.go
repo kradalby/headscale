@@ -344,12 +344,14 @@ func (o *op) writesRowOf(id types.NodeID) bool {
 		o.login != nil && o.login.told != nil)
 }
 
-// fdRow is what an operation of an order found of a node that it changed.
+// fdRow is what an operation of an order found of a node that it changed, and the
+// client that it left the node with.
 type fdRow struct {
 	by   *op
 	node policymodel.Node
 	nd   fdNode
 	keys fdKeys
+	left *TestClient
 }
 
 // changes returns the rows as they were in was of the nodes that o changed since.
@@ -362,7 +364,13 @@ func (fd *frontDoor) changes(o *op, was *frontDoor) []fdRow {
 
 		if had && has && (!reflect.DeepEqual(n, is) || was.keys[id] != fd.keys[id] ||
 			!reflect.DeepEqual(nd, fd.nodes[id])) {
-			out = append(out, fdRow{by: o, node: n, nd: *nd, keys: was.keys[id]})
+			out = append(out, fdRow{
+				by:   o,
+				node: n,
+				nd:   *nd,
+				keys: was.keys[id],
+				left: fd.nodes[id].tc,
+			})
 		}
 	}
 
@@ -390,8 +398,12 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 		r.nd.life.Expiry, r.nd.life.NoExpiry = nd.life.Expiry, nd.life.NoExpiry
 	}
 
-	// Its client was there all the same.
+	// Its client was there all the same, and may have become another node since, which
+	// is no matter of this row.
 	r.nd.contact = nd.contact
+	if nd.tc != r.left {
+		r.nd.tc, r.nd.extras, r.nd.loggedOut = nd.tc, nd.extras, nd.loggedOut
+	}
 
 	fd.w.Topology.Nodes = slices.Clone(fd.w.Topology.Nodes)
 	fd.w.Topology.Nodes[i], fd.keys[id] = r.node, r.keys
@@ -10228,6 +10240,39 @@ func TestALoginSettlesOnANameThatIsRefused(t *testing.T) {
 	assert.True(t, explains("web-1", first, refused))
 	assert.False(t, explains("web-2", first, refused), "no row had web-1")
 	assert.False(t, explains("web-1", first), "no row was refused")
+}
+
+// TestARowTakenBackLeavesTheClient: the start takes back the name of a node whose client
+// became another node since. The one that it has now is still its client.
+func TestARowTakenBackLeavesTheClient(t *testing.T) {
+	const id = 3
+
+	was, now := &TestClient{Name: "was"}, &TestClient{Name: "now"}
+
+	for _, moves := range []bool{false, true} {
+		before := &frontDoor{
+			keys:  map[types.NodeID]fdKeys{},
+			nodes: map[types.NodeID]*fdNode{id: {name: "web", tc: was}},
+		}
+		before.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+		m := before.fork()
+		rename := &op{node: id}
+		m.nodes[id].name = "db"
+		rows := m.changes(rename, before)
+		require.Len(t, rows, 1)
+
+		want := was
+		if moves {
+			want = now
+			m.nodes[id].tc, m.nodes[id].loggedOut = now, true
+		}
+
+		m.takeBack(rows[0], []*op{rename})
+		assert.Equal(t, "web", m.nodes[id].name)
+		assert.Same(t, want, m.nodes[id].tc)
+		assert.Equal(t, moves, m.nodes[id].loggedOut)
+	}
 }
 
 // TestReadsLagBehindAStoredLogin holds the gap that [fdStored] allows.

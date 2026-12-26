@@ -283,6 +283,15 @@ func TestLedgerNeedsASession(t *testing.T) {
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: seen(), To: seen()}, fd.ended[id])
 
+	// So it is once its client reported since that start, without a session.
+	was := nv.AsStruct()
+	was.SessionStart, was.OfflineSince = time.Time{}, new(from)
+	was.LastSeen = new(from.Add(time.Second))
+	require.Equal(t, from, leftAt(was.View()))
+
+	was.SessionStart = from
+	require.Equal(t, from.Add(time.Second), leftAt(was.View()), "a session since")
+
 	// Another client took the node, and was sent none: no matter what the one
 	// before it had been sent.
 	ended := fd.ended[id]

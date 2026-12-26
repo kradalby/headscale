@@ -8049,6 +8049,16 @@ func (fd *frontDoor) collectible(id types.NodeID) bool {
 	return !time.Now().Before(since.Add(fd.inactivity()))
 }
 
+// leftAt is when nv was last seen, or when it left as its peers are shown it, which a
+// request without a session leaves as a start found it.
+func leftAt(nv types.NodeView) time.Time {
+	if at := nv.OfflineSince(); at.Valid() && nv.SessionStart().IsZero() {
+		return at.Get()
+	}
+
+	return nv.LastSeen().GetOr(time.Time{})
+}
+
 // ledger notes the sessions the step just settled ended: a node the model
 // took offline since the last settle.
 //
@@ -8065,11 +8075,8 @@ func (fd *frontDoor) ledger() {
 			// The end of the session was not stored: the row says what it said before.
 			seen, untold := fd.untold[n.ID]
 			if nv, ok := fd.srv.State().GetNodeByID(n.ID); untold && ok &&
-				nv.LastSeen().Valid() && !nv.LastSeen().Get().After(seen.at) {
-				ended = statemodel.Window{
-					From: nv.LastSeen().Get(),
-					To:   nv.LastSeen().Get(),
-				}
+				!leftAt(nv).IsZero() && !leftAt(nv).After(seen.at) {
+				ended = statemodel.Window{From: leftAt(nv), To: leftAt(nv)}
 
 				if fd.run != nil {
 					fd.run.tally.step(
