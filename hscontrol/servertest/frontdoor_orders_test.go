@@ -344,14 +344,19 @@ func (o *op) writesRowOf(id types.NodeID) bool {
 		o.login != nil && o.login.told != nil)
 }
 
-// fdRow is what an operation of an order found of a node that it changed, and the
-// client that it left the node with.
-type fdRow struct {
-	by   *op
+// fdFound is what a model has of a node.
+type fdFound struct {
 	node policymodel.Node
 	nd   fdNode
 	keys fdKeys
-	left *TestClient
+}
+
+// fdRow is what an operation of an order found of a node that it changed, and left of it.
+type fdRow struct {
+	fdFound
+
+	by   *op
+	left fdFound
 }
 
 // changes returns the rows as they were in was of the nodes that o changed since.
@@ -365,11 +370,9 @@ func (fd *frontDoor) changes(o *op, was *frontDoor) []fdRow {
 		if had && has && (!reflect.DeepEqual(n, is) || was.keys[id] != fd.keys[id] ||
 			!reflect.DeepEqual(nd, fd.nodes[id])) {
 			out = append(out, fdRow{
+				node: n, nd: *nd, keys: was.keys[id],
 				by:   o,
-				node: n,
-				nd:   *nd,
-				keys: was.keys[id],
-				left: fd.nodes[id].tc,
+				left: fdFound{node: is, nd: *fd.nodes[id], keys: fd.keys[id]},
 			})
 		}
 	}
@@ -377,9 +380,10 @@ func (fd *frontDoor) changes(o *op, was *frontDoor) []fdRow {
 	return out
 }
 
-// takeBack has the start find the row r in place of what the node was in the end. Of a
-// row that the database refuses again the server stores the expiry alone, as memory has
-// it, so a later write of the node that was answered well leaves that.
+// takeBack has the start find what the node was before r.by, in all that no later
+// operation changed too. Of a row that the database refuses again the server stores the
+// expiry alone, as memory has it, so a later write of the node that was answered well
+// leaves that.
 func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 	id := r.node.ID
 
@@ -390,24 +394,67 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 		return
 	}
 
-	is, nd := fd.w.Topology.Nodes[i], fd.nodes[id]
+	n, nd, keys := fd.w.Topology.Nodes[i], fd.nodes[id], fd.keys[id]
+	expired, deadline, life := n.Expired, n.Deadline, nd.life
+
+	undoFields(&n, r.left.node, r.node)
+	undoFields(&nd.Joined, r.left.nd.Joined, r.nd.Joined)
+	undoFields(&nd.life, r.left.nd.life, r.nd.life)
+	undo(&keys.node, r.left.keys.node, r.keys.node)
+	undo(&keys.disco, r.left.keys.disco, r.keys.disco)
+	undo(&nd.unknownKey, r.left.nd.unknownKey, r.nd.unknownKey)
+	undo(&nd.madeKey, r.left.nd.madeKey, r.nd.madeKey)
+	undo(&nd.settles, r.left.nd.settles, r.nd.settles)
+	undo(&nd.bare, r.left.nd.bare, r.nd.bare)
+	undo(&nd.called, r.left.nd.called, r.nd.called)
+	undo(&nd.unheard, r.left.nd.unheard, r.nd.unheard)
+	undo(&nd.asked, r.left.nd.asked, r.nd.asked)
+	undo(&nd.host, r.left.nd.host, r.nd.host)
+	undo(&nd.name, r.left.nd.name, r.nd.name)
+	undo(&nd.mapped, r.left.nd.mapped, r.nd.mapped)
+
+	if nd.keyID == r.left.nd.keyID {
+		nd.keyID, nd.reusable, nd.keyMinted = r.nd.keyID, r.nd.reusable, r.nd.keyMinted
+		nd.keyEphemeral, nd.keyTags = r.nd.keyEphemeral, r.nd.keyTags
+	}
+
+	if nd.tc == r.left.nd.tc {
+		nd.tc, nd.extras, nd.loggedOut = r.nd.tc, r.nd.extras, r.nd.loggedOut
+	}
+
 	if slices.ContainsFunc(order[slices.Index(order, r.by)+1:], func(p *op) bool {
 		return p.writesRowOf(id)
 	}) {
-		r.node.Expired, r.node.Deadline = is.Expired, is.Deadline
-		r.nd.life.Expiry, r.nd.life.NoExpiry = nd.life.Expiry, nd.life.NoExpiry
-	}
-
-	// Its client was there all the same, and may have become another node since, which
-	// is no matter of this row.
-	r.nd.contact = nd.contact
-	if nd.tc != r.left {
-		r.nd.tc, r.nd.extras, r.nd.loggedOut = nd.tc, nd.extras, nd.loggedOut
+		n.Expired, n.Deadline = expired, deadline
+		nd.life.Expiry, nd.life.NoExpiry = life.Expiry, life.NoExpiry
 	}
 
 	fd.w.Topology.Nodes = slices.Clone(fd.w.Topology.Nodes)
-	fd.w.Topology.Nodes[i], fd.keys[id] = r.node, r.keys
-	*nd = r.nd
+	fd.w.Topology.Nodes[i], fd.keys[id] = n, keys
+}
+
+// undo has now be was, if it is as an operation left it.
+func undo[T any](now *T, left, was T) {
+	if reflect.DeepEqual(*now, left) {
+		*now = was
+	}
+}
+
+// undoFields is [undo] for each field of a struct.
+func undoFields[T any](now *T, left, was T) {
+	is, then, before := reflect.ValueOf(now).
+		Elem(),
+		reflect.ValueOf(
+			left,
+		), reflect.ValueOf(
+			was,
+		)
+
+	for i := range is.NumField() {
+		if reflect.DeepEqual(is.Field(i).Interface(), then.Field(i).Interface()) {
+			is.Field(i).Set(before.Field(i))
+		}
+	}
 }
 
 // storedAs has the start find the names that login o was stored with, before memory had
@@ -10242,36 +10289,42 @@ func TestALoginSettlesOnANameThatIsRefused(t *testing.T) {
 	assert.False(t, explains("web-1", first), "no row was refused")
 }
 
-// TestARowTakenBackLeavesTheClient: the start takes back the name of a node whose client
-// became another node since. The one that it has now is still its client.
-func TestARowTakenBackLeavesTheClient(t *testing.T) {
+// TestARowTakenBackLeavesWhatCameSince: the start takes back a report, beside which the
+// node logged in with another host name, or its client became another node. What the
+// report alone said is gone, and the rest is not.
+func TestARowTakenBackLeavesWhatCameSince(t *testing.T) {
 	const id = 3
 
 	was, now := &TestClient{Name: "was"}, &TestClient{Name: "now"}
+	said := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
 
-	for _, moves := range []bool{false, true} {
+	for _, more := range []bool{false, true} {
 		before := &frontDoor{
 			keys:  map[types.NodeID]fdKeys{},
-			nodes: map[types.NodeID]*fdNode{id: {name: "web", tc: was}},
+			nodes: map[types.NodeID]*fdNode{id: {name: "web", host: "web", tc: was}},
 		}
 		before.w.Topology.Nodes = []policymodel.Node{{ID: id}}
 
 		m := before.fork()
-		rename := &op{node: id}
-		m.nodes[id].name = "db"
-		rows := m.changes(rename, before)
+		report := &op{node: id}
+		m.nodes[id].name, m.nodes[id].host = "db", "db"
+		m.nodes[id].life.Endpoints = said
+		rows := m.changes(report, before)
 		require.Len(t, rows, 1)
 
-		want := was
-		if moves {
-			want = now
+		name, tc := "web", was
+		if more {
+			name, tc = "app", now
+			m.nodes[id].name, m.nodes[id].host = name, name
 			m.nodes[id].tc, m.nodes[id].loggedOut = now, true
 		}
 
-		m.takeBack(rows[0], []*op{rename})
-		assert.Equal(t, "web", m.nodes[id].name)
-		assert.Same(t, want, m.nodes[id].tc)
-		assert.Equal(t, moves, m.nodes[id].loggedOut)
+		m.takeBack(rows[0], []*op{report})
+		assert.Equal(t, name, m.nodes[id].name)
+		assert.Equal(t, name, m.nodes[id].host)
+		assert.Empty(t, m.nodes[id].life.Endpoints)
+		assert.Same(t, tc, m.nodes[id].tc)
+		assert.Equal(t, more, m.nodes[id].loggedOut)
 	}
 }
 
