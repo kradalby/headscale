@@ -16,6 +16,13 @@ import (
 // it stands. The server takes it exactly when the reference has every test
 // hold, and says of each other what failed; a refused one changes nothing.
 func (fd *frontDoor) policyTestsStep(at string) {
+	// What a refusal names is only in the answers of the API.
+	if fd.policyFile != "" {
+		fd.run.tally.step("policy tests left out (a policy file)")
+
+		return
+	}
+
 	fd.run.tally.steps[stepNames[stepPolicyTests]]++
 	fd.model()
 

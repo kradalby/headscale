@@ -152,6 +152,7 @@ func (fd *frontDoor) policyWritten(doc string) {
 	}
 
 	fd.policyDoc = doc
+	fd.policyStores++
 }
 
 // policyRaced is policyWritten for a write that ran during, beside other
@@ -176,6 +177,7 @@ func (fd *frontDoor) policyRaced(doc string, during statemodel.Window) {
 	}
 
 	fd.policyDoc = doc
+	fd.policyStores++
 }
 
 // approvesUnder reports whether the server may note an approval given in at of a check

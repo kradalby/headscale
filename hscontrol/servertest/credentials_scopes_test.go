@@ -208,6 +208,7 @@ func (c *credCase) reaches() {
 // and certificates, and of all else that it is off, for no setting is changed there.
 func (fd *frontDoor) settings() apiv2.TailnetSettings {
 	return apiv2.TailnetSettings{
+		ACLsExternallyManagedOn:                fd.policyFile != "",
 		DevicesApprovalOn:                      fd.approval,
 		DevicesKeyDurationDays:                 int(fd.expires / (24 * time.Hour)),
 		HTTPSEnabled:                           fd.magicDNS,

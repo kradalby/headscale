@@ -3,6 +3,7 @@ package servertest
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -1113,6 +1114,8 @@ var raceKinds = []string{
 	"a user's end with the nodes",
 	"a user's rename",
 	"a policy",
+	"a policy if it is the one read",
+	"a policy past its file",
 	"the expiry sweep",
 	"extra records",
 	"a DERP refresh",
@@ -1980,10 +1983,13 @@ func (fd *frontDoor) startsAgain(at string) {
 
 	keepsNames := fd.names()
 	start := func() {
+		ends := fd.alonePolicy()
+
 		fd.srv.RestartWith(
 			fd.tb,
 			func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
 		)
+		ends()
 		keepsNames(at)
 	}
 
@@ -2022,12 +2028,8 @@ func (fd *frontDoor) servesStored(at string) {
 	differs := func() string {
 		s := fd.srv.State()
 
-		stored := ""
-
-		p, err := s.DB().GetPolicy()
-		if err == nil {
-			stored = p.Data
-		} else if !errors.Is(err, types.ErrPolicyNotFound) {
+		stored, err := fd.keptPolicy()
+		if err != nil {
 			return fmt.Sprintf("the stored policy cannot be read: %v", err)
 		}
 
@@ -2921,6 +2923,9 @@ func (fd *frontDoor) fork() *frontDoor {
 		restarted:     fd.restarted,
 		policyDoc:     fd.policyDoc,
 		policyWrites:  fd.policyWrites,
+		policyStores:  fd.policyStores,
+		policyFile:    fd.policyFile,
+		policyTurn:    fd.policyTurn,
 		policyRelays:  fd.policyRelays,
 		given:         fd.given,
 		configured:    fd.configured,
@@ -3040,7 +3045,12 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		fd.given = m.given
 	}
 
-	fd.policyWrites = m.policyWrites
+	fd.policyWrites, fd.policyStores = m.policyWrites, m.policyStores
+	// Whether a write that was not answered was done, only its text can say.
+	if fd.faultMet() || fd.breaks {
+		fd.policyTag = nil
+	}
+
 	m.w.Topology.NextID = before.nextNodeID(len(m.joined) - m.untoldJoins)
 	fd.setWorld(m.w)
 }
@@ -3124,13 +3134,17 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 		}
 	}
 
-	held, err := fd.srv.State().GetPolicy()
+	kept, err := fd.keptPolicy()
 	if err != nil {
 		return fmt.Sprintf("the policy cannot be read: %v", err)
 	}
 
-	if held.Data != fd.policyDoc {
-		return fmt.Sprintf("the policy in force is %s, not %s", held.Data, fd.policyDoc)
+	if kept != fd.policyDoc {
+		return fmt.Sprintf("the policy kept is %s, not %s", kept, fd.policyDoc)
+	}
+
+	if held := fd.srv.State().Policy().Data; held != fd.policyDoc {
+		return fmt.Sprintf("the policy in force is %s, not %s", held, fd.policyDoc)
 	}
 
 	// Of a request whose answer was lost only the record tells whether it used
@@ -7692,11 +7706,175 @@ func (fd *frontDoor) userEnds(u uint) {
 // policyOp writes the whole policy, with one edit against the one in force
 // before the race.
 func (fd *frontDoor) policyOp() *op {
-	return fd.policyWrite(fd.w.Apply(policymodel.DrawPolicyEdit(
+	next := fd.w.Apply(policymodel.DrawPolicyEdit(
 		fd.t,
 		fd.w,
 		rapid.Bool().Draw(fd.t, "raced policy: access"),
-	)).Policy)
+	)).Policy
+
+	switch {
+	case fd.policyFile != "" && rapid.Bool().Draw(fd.t, "past the policy file"):
+		return fd.policyPastFile(next)
+	case fd.policyFile == "" && rapid.Bool().Draw(fd.t, "if the policy is the one read"):
+		return fd.policyWriteIf(next)
+	}
+
+	return fd.policyWrite(next)
+}
+
+// policyPastFile writes next through an API while the policy is a file, which refuses it
+// and changes nothing.
+func (fd *frontDoor) policyPastFile(next policymodel.Policy) *op {
+	doc := string(next.HuJSON())
+	wrapped := map[string]any{"policy": doc}
+
+	form := rapid.SampledFrom([]struct {
+		method, path string
+		body         any
+		status       int
+	}{
+		{
+			http.MethodPut,
+			"/api/v1/policy",
+			wrapped,
+			http.StatusBadRequest,
+		},
+		{
+			http.MethodPost,
+			"/api/v2/tailnet/-/acl",
+			json.RawMessage(doc),
+			http.StatusBadRequest,
+		},
+		{
+			http.MethodPut,
+			fdPolicyPath,
+			wrapped,
+			http.StatusConflict,
+		},
+	}).Draw(fd.t, "past the policy file through")
+
+	return fd.admin(
+		"a policy past its file",
+		func() error { return fd.sendIf("", form.method, form.path, form.body, nil) },
+		func(*frontDoor) bool { return false },
+		nil,
+		refusal{func(*frontDoor) bool { return true }, form.status},
+	)
+}
+
+// fdPolicyTag is the ETag that path gave the policy it served, doc, which the server
+// had taken as its write number writes.
+type fdPolicyTag struct {
+	path, etag, doc string
+	writes          int
+}
+
+// readsPolicy is the policy in force now, as v0 or v2 serves and tags it.
+func (fd *frontDoor) readsPolicy() *fdPolicyTag {
+	tag := &fdPolicyTag{
+		path: rapid.SampledFrom([]string{
+			fdPolicyPath, "/api/v2/tailnet/-/acl",
+		}).Draw(fd.t, "the policy read through"),
+		doc:    fd.policyDoc,
+		writes: fd.policyStores,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fd.srv.URL+tag.path, nil)
+	if err != nil {
+		fd.t.Fatal(err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+fd.apiKey)
+
+	resp, err := fd.http.Do(req)
+	if err != nil {
+		fd.t.Fatalf("reading the policy: %v", err)
+	}
+	defer resp.Body.Close()
+
+	tag.etag, err = strconv.Unquote(resp.Header.Get("ETag"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		fd.t.Fatalf("GET %s: %s, ETag %v: %v", tag.path, resp.Status, resp.Header, err)
+	}
+
+	return tag
+}
+
+// is reports whether the tag still names the policy in force, for a write that was
+// answered with err. v2 tags the text alone; v0 the time of the write too, so there the
+// same text written again is another policy, unless both writes had one instant of a
+// bubble, which only the answer tells.
+func (tag *fdPolicyTag) is(m *frontDoor, err error) bool {
+	r, ok := errors.AsType[*fdRefusalError](err)
+	stale := ok && r.status == http.StatusPreconditionFailed
+
+	return m.policyDoc == tag.doc &&
+		(tag.path != fdPolicyPath || m.policyStores == tag.writes || !stale)
+}
+
+// policyWriteIf writes next on the condition that the policy in force is the one that a
+// read gave, now or in an earlier step: of two who read one, the second is refused. A
+// stale tag is refused before the policy is judged
+// (testdata/saas-acl-preconditions.json).
+func (fd *frontDoor) policyWriteIf(next policymodel.Policy) *op {
+	tag := fd.policyTag
+	if tag == nil || !rapid.Bool().Draw(fd.t, "a policy read before") {
+		tag = fd.readsPolicy()
+	}
+
+	fd.policyTag = tag
+
+	doc := string(next.HuJSON())
+	method, body := http.MethodPost, any(json.RawMessage(doc))
+
+	if tag.path == fdPolicyPath {
+		method, body = http.MethodPut, map[string]any{"policy": doc}
+	}
+
+	var err error
+
+	invalid := http.StatusBadRequest
+	if tag.path == fdPolicyPath {
+		invalid = http.StatusUnprocessableEntity
+	}
+
+	o := fd.admin("a policy if it is the one read", func() error {
+		err = fd.sendIf(tag.etag, method, tag.path, body, nil)
+
+		return err
+	}, func(m *frontDoor) bool {
+		return tag.is(m, err) && fits(m, next)
+	}, func(m *frontDoor, during statemodel.Window) {
+		m.w.Policy = next
+		m.policyRaced(doc, during)
+	},
+		refusal{
+			func(m *frontDoor) bool { return !tag.is(m, err) },
+			http.StatusPreconditionFailed,
+		},
+		refusal{func(*frontDoor) bool { return true }, invalid},
+	)
+	o.all = true
+
+	fd.run.tally.step(fmt.Sprintf(
+		"a policy if it is the one read: through %s, stale %t",
+		tag.path,
+		tag.writes != fd.policyStores,
+	))
+
+	return o
+}
+
+// fits reports whether m takes policy next: a user of a name that it uses may have
+// come meanwhile.
+func fits(m *frontDoor, next policymodel.Policy) bool {
+	w := m.w
+	w.Policy = next
+
+	return len(policymodel.NewView(w).AmbiguousRefs()) == 0
 }
 
 // policyWrite writes next, a whole policy.
@@ -7707,13 +7885,10 @@ func (fd *frontDoor) policyWrite(next policymodel.Policy) *op {
 		http.MethodPut,
 		"/api/v1/policy",
 		map[string]any{"policy": doc},
-	), func(m *frontDoor) bool {
-		// A user of a name the policy uses may have come meanwhile.
-		w := m.w
-		w.Policy = next
-
-		return len(policymodel.NewView(w).AmbiguousRefs()) == 0
-	}, func(m *frontDoor, during statemodel.Window) {
+	), func(m *frontDoor) bool { return fits(m, next) }, func(
+		m *frontDoor,
+		during statemodel.Window,
+	) {
 		m.w.Policy = next
 		m.policyRaced(doc, during)
 	}, refusal{func(*frontDoor) bool { return true }, http.StatusBadRequest})
@@ -11519,6 +11694,31 @@ func TestARejectedLoginIsJudged(t *testing.T) {
 
 			says := judge(m)
 			assert.Equal(t, tt.fine, says == "", says)
+		})
+	}
+}
+
+// TestAPolicyTagIsOfOnePolicy: v2 tags the text, v0 the write.
+func TestAPolicyTagIsOfOnePolicy(t *testing.T) {
+	stale := error(&fdRefusalError{status: http.StatusPreconditionFailed})
+
+	for _, tt := range []struct {
+		name, path, doc string
+		writes          int
+		err             error
+		is              bool
+	}{
+		{"v0", fdPolicyPath, "a", 1, stale, true},
+		{"v0, another text", fdPolicyPath, "b", 2, nil, false},
+		{"v0, the text again", fdPolicyPath, "a", 2, stale, false},
+		{"v0, the text again at one instant", fdPolicyPath, "a", 2, nil, true},
+		{"v2, another text", "/acl", "b", 2, nil, false},
+		{"v2, the text again", "/acl", "a", 2, stale, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tag := &fdPolicyTag{path: tt.path, doc: "a", writes: 1}
+			m := &frontDoor{policyDoc: tt.doc, policyStores: tt.writes}
+			assert.Equal(t, tt.is, tag.is(m, tt.err))
 		})
 	}
 }

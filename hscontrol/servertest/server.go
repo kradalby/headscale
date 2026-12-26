@@ -510,7 +510,11 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 
 	// Start subsystems.
 	app.StartMapSessionsForTest(stb)
-	app.StartPolicyWatchForTest(stb)
+
+	// Its watcher waits on I/O too: a policy file of a bubble's server is reloaded by hand.
+	if !s.noSocket {
+		app.StartPolicyWatchForTest(stb)
+	}
 
 	s.EphemeralGCStarted = time.Now()
 

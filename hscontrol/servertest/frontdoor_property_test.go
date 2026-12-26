@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -483,6 +484,14 @@ type frontDoor struct {
 	policyDoc string
 	// policyWrites counts the changes of it.
 	policyWrites int
+	// policyStores counts every write of a policy that the server took, and policyTag is
+	// the last policy read to write another on its condition.
+	policyStores int
+	policyTag    *fdPolicyTag
+	// policyFile is where the policy is kept, "" for the database. Who edits it, or
+	// starts a server that reads it, has policyTurn.
+	policyFile string
+	policyTurn chan struct{}
 	// policyRace is when a policy write that changed the document ran in
 	// the order being played; zero outside one.
 	policyRace statemodel.Window
@@ -1359,6 +1368,15 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 
 	if fd.approval {
 		srvOpts = append(srvOpts, WithDeviceApproval())
+	}
+
+	fd.policyTurn = make(chan struct{}, 1)
+	if uniform(fd.t, 4, "a policy file") == 0 {
+		fd.policyFile = filepath.Join(fd.tb.TempDir(), "policy.hujson")
+		srvOpts = append(srvOpts, WithPolicyFile(fd.policyFile))
+
+		fd.writePolicyFile("{}")
+		fd.run.tally.step("a policy file")
 	}
 
 	fd.onlyIPv4 = uniform(fd.t, 4, "no prefixes.v6") == 0
@@ -6526,6 +6544,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 	fd.stopsUnsure()
 
 	keepsNames := fd.names()
+	ends := fd.alonePolicy()
 
 	fd.srv.RestartWith(
 		fd.tb,
@@ -6545,6 +6564,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 			}
 		},
 	)
+	ends()
 	keepsNames(at)
 	fd.startsAnew()
 	fd.sameNodes(at + ": the start")
@@ -7252,7 +7272,80 @@ func (fd *frontDoor) api(method, path string, body, out any) (err error) {
 
 // send makes an API request as an administrator, as it is given.
 func (fd *frontDoor) send(method, path string, body, out any) error {
+	if fd.policyFile != "" && method == http.MethodPut && path == "/api/v1/policy" {
+		//nolint:forcetypeassert // every policy write's form
+		return fd.editPolicyFile(body.(map[string]any)["policy"].(string))
+	}
+
 	return fd.sendIf("", method, path, body, out)
+}
+
+// alonePolicy waits until no other edits the policy file or reads it at a start: two at
+// once would each have what the other wrote. The caller ends its turn.
+func (fd *frontDoor) alonePolicy() func() {
+	fd.policyTurn <- struct{}{}
+
+	return func() { <-fd.policyTurn }
+}
+
+// editPolicyFile has the operator put doc in the policy file and the server read it
+// again, and take the edit back if the server refuses it, as the API answers a refusal.
+func (fd *frontDoor) editPolicyFile(doc string) error {
+	defer fd.alonePolicy()()
+
+	was, err := os.ReadFile(fd.policyFile)
+	if err != nil {
+		return err
+	}
+
+	fd.writePolicyFile(doc)
+
+	_, err = fd.srv.State().ReloadPolicy()
+	if _, refuses := errors.AsType[*state.InvalidPolicyError](err); !refuses {
+		return err
+	}
+
+	fd.writePolicyFile(string(was))
+
+	// The one before may be refused by now too, and stays in force.
+	_, again := fd.srv.State().ReloadPolicy()
+	if _, refuses := errors.AsType[*state.InvalidPolicyError](again); !refuses &&
+		again != nil {
+		return again
+	}
+
+	return &fdRefusalError{
+		method: http.MethodPut, path: fd.policyFile,
+		status: http.StatusBadRequest, msg: []byte(err.Error()),
+	}
+}
+
+func (fd *frontDoor) writePolicyFile(doc string) {
+	//nolint:gosec // the test's own file
+	err := os.WriteFile(fd.policyFile, []byte(doc), 0o600)
+	if err != nil {
+		fd.t.Fatal(err)
+	}
+}
+
+// keptPolicy is the policy where the server keeps it, "" for none.
+func (fd *frontDoor) keptPolicy() (string, error) {
+	if fd.policyFile != "" {
+		doc, err := os.ReadFile(fd.policyFile)
+
+		return string(doc), err
+	}
+
+	p, err := fd.srv.State().DB().GetPolicy()
+	if errors.Is(err, types.ErrPolicyNotFound) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return p.Data, nil
 }
 
 // sendIf is [frontDoor.send] on the condition that what it writes still has revision,
@@ -7260,7 +7353,9 @@ func (fd *frontDoor) send(method, path string, body, out any) error {
 func (fd *frontDoor) sendIf(revision, method, path string, body, out any) error {
 	var r io.Reader
 
-	if body != nil {
+	if raw, ok := body.(json.RawMessage); ok {
+		r = bytes.NewReader(raw)
+	} else if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
@@ -7516,7 +7611,7 @@ func (fd *frontDoor) translate2(
 			}
 		}
 	case http.MethodPut:
-		if path == "/api/v1/policy" {
+		if path == "/api/v1/policy" && fd.policyFile == "" {
 			tally("policy")
 
 			doc, _ := body.(map[string]any)["policy"].(string)
