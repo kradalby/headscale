@@ -232,7 +232,9 @@ func (s *State) LoginNode(
 // one can have become theirs to take since.
 //
 // A write asks it as late as it can, but the row is stored before the graph has
-// the login. A retag in between is seen before the login, and does not count.
+// the login. A retag by an administrator in between names the node by its ID, and is
+// as good as one after the login. A client's request for other tags is not: it names
+// the node by the node key that the login takes, see DECISIONS.md.
 func (s *State) stillTakes(
 	machine key.MachinePublic,
 	who loginActor,

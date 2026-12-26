@@ -265,6 +265,13 @@ It sees what its user may see, but nobody sees it as that user's. Each write tha
 changes who may see whom computes one more view for it, some tens of
 microseconds. No cache: the device is also expired, so there are never many.
 
+### A login can leave a tagged node without a client
+
+A login of another user under a node key that is in use has chosen its node. Before
+the graph has it, a client asks for other tags under that key. The node that then
+loses the key keeps the tags and no client can use it; no order of the two gives
+that. No login is lost and no tag is given without right. To be fixed.
+
 ### A start stores the names it repairs
 
 Main gives nodes with one name another in memory only. The name a device was served
