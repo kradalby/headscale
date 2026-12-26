@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -179,4 +180,38 @@ func TestAskedExpiryWithLogin(t *testing.T) {
 	require.True(t, ok)
 	assert.NotEqual(t, before.NodeKey(), after.NodeKey())
 	assert.True(t, asked.Equal(after.Expiry().Get()))
+}
+
+// TestAskedExpiryThatIsOver: a time that is over when a client asks for it is a logout,
+// though its expiry is off: an ephemeral node is deleted, any other's key ends.
+func TestAskedExpiryThatIsOver(t *testing.T) {
+	for _, ephemeral := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ephemeral %t", ephemeral), func(t *testing.T) {
+			srv := servertest.NewServer(t, servertest.WithNodeExpiry(24*time.Hour))
+			opts := []servertest.ClientOption{
+				servertest.WithUser(srv.CreateUser(t, "asker")),
+			}
+
+			if ephemeral {
+				opts = append(opts, servertest.WithEphemeral())
+			}
+
+			client := servertest.NewClient(t, srv, "asker", opts...)
+			id := findNodeID(t, srv, "asker")
+
+			_, err := srv.State().SetNodeKeyExpiryDisabled(id, true)
+			require.NoError(t, err)
+
+			// It still has its auth key, with which it does not log in again.
+			err = client.SetExpirySooner(t.Context(), time.Now().Add(-time.Minute))
+			require.ErrorContains(t, err, "server says NodeKeyExpired")
+
+			node, ok := srv.State().GetNodeByID(id)
+			require.Equal(t, ephemeral, !ok)
+
+			if ok {
+				assert.True(t, node.IsExpired())
+			}
+		})
+	}
 }

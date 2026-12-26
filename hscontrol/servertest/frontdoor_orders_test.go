@@ -1081,6 +1081,7 @@ var raceKinds = []string{
 	"a restart with a key",
 	"a logout",
 	"a stale logout",
+	"an expiry that is over",
 	"a reconnect",
 	"a report",
 	"tags asked for in a report",
@@ -3337,7 +3338,9 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	out = append(out,
 		func() *op { return fd.reportOp(id, nd.tc, held) },
 		func() *op { return fd.asksOp(id, nd.tc, held, fd.tagsToAsk(n)) },
-		func() *op { return fd.logoutOp("a logout", id, nd.tc, held) },
+		func() *op {
+			return fd.logoutOp("a logout", id, nd.tc, held, nd.tc.LogoutAndDisconnect)
+		},
 	)
 
 	if !fd.expired(n) {
@@ -3349,10 +3352,56 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 	// A logout an earlier request of the machine still carries.
 	out = append(out, func() *op {
-		return fd.logoutOp("a stale logout", id, fd.sibling(nd.tc, nd.tc.Persist()), held)
-	})
+		tc := fd.sibling(nd.tc, nd.tc.Persist())
+
+		return fd.logoutOp("a stale logout", id, tc, held, tc.LogoutAndDisconnect)
+	}, func() *op { return fd.overOp(n, held) })
 
 	return out
+}
+
+// overOp has a client of n's device, under node key k, ask for an expiry that is over,
+// also with an auth key, as a client that restarts with one does. It is a logout: the
+// client is told that its key has ended, and so is the new one that it tries then, and
+// the auth key is left alone, whether n is there or not.
+func (fd *frontDoor) overOp(n policymodel.Node, k key.NodePublic) *op {
+	nd := fd.nodes[n.ID]
+	tc := fd.sibling(nd.tc, nd.tc.Persist())
+	keyed := len(fd.w.Topology.Users) > 0 &&
+		rapid.Bool().Draw(fd.t, "an expiry that is over with an auth key")
+
+	if keyed {
+		direct, err := tc.newDirect(
+			nd.tc.Persist(),
+			fd.mint("an expiry that is over", fd.loginUserDraw(n), nil).Key,
+			&tailcfg.Hostinfo{BackendLogID: "frontdoor-sibling"},
+		)
+		if err != nil {
+			fd.t.Fatal(err)
+		}
+
+		tc.direct.Close()
+		tc.direct = direct
+	}
+
+	return fd.logoutOp("an expiry that is over", n.ID, tc, k, func(
+		ctx context.Context,
+	) error {
+		err := tc.SetExpirySooner(ctx, time.Now().Add(-time.Minute))
+
+		fd.run.tally.step(fmt.Sprintf(
+			"an expiry that is over: with an auth key %t, ephemeral %t, its node known %t",
+			keyed,
+			nd.Ephemeral,
+			firstAnswer(tc.RegisterAttempts()).authorized,
+		))
+
+		if err != nil && strings.Contains(err.Error(), "server says NodeKeyExpired") {
+			return nil
+		}
+
+		return err
+	})
 }
 
 // deadlineOp has an administrator give node id's key another end, one that is over too.
@@ -4075,6 +4124,7 @@ func (fd *frontDoor) logoutOp(
 	id types.NodeID,
 	tc *TestClient,
 	k key.NodePublic,
+	out func(context.Context) error,
 ) *op {
 	own := fd.nodes[id].tc == tc
 
@@ -4088,8 +4138,8 @@ func (fd *frontDoor) logoutOp(
 		defer cancel()
 
 		before := len(tc.RegisterAttempts())
-		err = tc.LogoutAndDisconnect(ctx)
-		said = answeredSince(tc, before)
+		err = out(ctx)
+		said = firstAnswer(tc.RegisterAttempts()[before:])
 	}, failed: func() error { return err }}
 
 	o.stores(fd, id)
@@ -4133,17 +4183,12 @@ func (fd *frontDoor) logoutOp(
 		gone := new(bool)
 
 		if m.holds(id, k) {
-			nd := m.nodes[id]
 			n, _ := m.w.Topology.Node(id)
+			lives := !m.nodes[id].Ephemeral && !m.expired(n)
 
-			switch {
-			case nd.Ephemeral:
-				m.forget(id)
-			case !n.Expired:
-				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
-				nd.life.Expired(o.at)
-				m.sshDoubt(id)
+			m.logsOut(n, o.at)
 
+			if lives {
 				gone = m.goesBeside(o, id)
 			}
 		}
@@ -4300,6 +4345,21 @@ func (fd *frontDoor) asksExpiry(
 	life.Expiry = statemodel.ExpiryAt(&at)
 
 	return false
+}
+
+// logsOut has n be what a logout of its client during makes it: an ephemeral node is
+// deleted, and any other's key ends, though its expiry was off.
+func (fd *frontDoor) logsOut(n policymodel.Node, during statemodel.Window) {
+	nd := fd.nodes[n.ID]
+
+	switch {
+	case nd.Ephemeral:
+		fd.forget(n.ID)
+	case !fd.expired(n):
+		fd.editModel(policymodel.SetExpired{ID: n.ID, Expired: true})
+		nd.life.Expired(during)
+		fd.sshDoubt(n.ID)
+	}
 }
 
 // asksOp has the client of node id, under node key k, ask for tags from now on, as
@@ -4604,7 +4664,15 @@ type registerAnswer struct{ expired, authorized, none bool }
 
 // answeredSince is the last answer tc's registrations had after the first n.
 func answeredSince(tc *TestClient, n int) registerAnswer {
-	for _, r := range slices.Backward(tc.RegisterAttempts()[n:]) {
+	since := tc.RegisterAttempts()[n:]
+	slices.Reverse(since)
+
+	return firstAnswer(since)
+}
+
+// firstAnswer is the first answer that attempts had.
+func firstAnswer(attempts []testcapture.RegisterAttempt) registerAnswer {
+	for _, r := range attempts {
 		if r.NodeKeyExpired != nil && r.MachineAuthorized != nil {
 			return registerAnswer{
 				expired:    *r.NodeKeyExpired,
