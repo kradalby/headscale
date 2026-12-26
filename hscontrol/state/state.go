@@ -2198,10 +2198,15 @@ func (s *State) updateNodeExpiryLocked(
 	}
 
 	var err error
-	if s.isBehind(nodeID) {
+
+	behind := s.isBehind(nodeID)
+	if behind {
 		_, err = s.persistNodeLocked(n)
-	} else {
-		// Persist expiry directly to keep this write scoped to the expiry.
+	}
+
+	// By itself, to keep this write scoped to the expiry, and as the database can refuse
+	// something else of a row that lacks more.
+	if !behind || err != nil && !errors.Is(err, ErrNodeNotInNodeStore) {
 		err = s.db.NodeSetKeyExpiry(nodeID, n.Expiry().Clone(), n.KeyExpiryDisabled())
 	}
 

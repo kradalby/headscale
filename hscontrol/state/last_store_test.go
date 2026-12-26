@@ -205,6 +205,28 @@ func TestLearnerStoresNothingUnderAnotherServer(t *testing.T) {
 	}
 }
 
+// TestExpiryBesideARefusedColumn: the database refuses something else of the row for good.
+// What an administrator decides is stored all the same.
+func TestExpiryBesideARefusedColumn(t *testing.T) {
+	s := newPostgresStateForTest(t)
+	node, err := namedDevices(t, s, s.CreateUserForTest("alice"))().login("laptop")
+	require.NoError(t, err)
+	require.Error(t, report(t, s, node, "lap\x00top"))
+
+	past := time.Now().Add(-time.Minute)
+	_, err = s.SetNodeExpiry(node.ID(), &past)
+	require.NoError(t, err)
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.NoError(t, err)
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	assert.True(t, row.IsExpired())
+	assert.False(t, row.Approved)
+	assert.True(t, s.isBehind(node.ID()))
+}
+
 // TestLaterWriteStoresWhatAFailedOneLeft: whichever write of a node comes after one that
 // failed, its answer says that the row has both.
 func TestLaterWriteStoresWhatAFailedOneLeft(t *testing.T) {
