@@ -307,8 +307,13 @@ func (f *fdFaults) refuses(o *op) bool {
 }
 
 // takesBack reports whether a start may take back what o did: the database refused the
-// row, memory had it, and o was told that it failed.
+// row, memory had it, and o was told that it failed. Or the row waited for what is
+// stored of its device, as o was told.
 func (f *fdFaults) takesBack(o *op) bool {
+	if o.lost && o.failed != nil && storedLater(o.failed()) {
+		return true
+	}
+
 	return f != nil && o.lost && !o.refused &&
 		slices.ContainsFunc(f.struck, func(s fdStrike) bool {
 			return s.refused && s.served && s.met(o)
@@ -8976,6 +8981,12 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			refuses: true,
 			answers: errNotDone,
 			other:   true,
+		},
+		"put off by a doubt": {
+			refuses: true,
+			answers: state.ErrStoredLater,
+			other:   true,
+			fits:    true,
 		},
 		"refused, the start keeps it": {
 			answers: errWriteFails,
