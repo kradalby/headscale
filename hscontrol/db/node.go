@@ -19,6 +19,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
+	"tailscale.com/util/set"
 	"tailscale.com/version"
 )
 
@@ -43,7 +44,8 @@ func preloadNode(tx *gorm.DB) *gorm.DB {
 
 // listNodes returns the nodes tx selects as [preloadNode] loads them, in ID
 // order. A preload binds an ID for each node, and a database refuses a
-// statement that binds too many; here the keys come by a subquery, and all users.
+// statement that binds too many. Here the keys come by a subquery, and only the
+// users that the nodes name, or all if those are too many to bind.
 func listNodes(tx *gorm.DB) (types.Nodes, error) {
 	fresh := tx.Session(&gorm.Session{NewDB: true})
 	tx = tx.Model(&types.Node{}).Session(&gorm.Session{})
@@ -55,8 +57,8 @@ func listNodes(tx *gorm.DB) (types.Nodes, error) {
 	)
 
 	err := tx.Order("id").Find(&nodes).Error
-	if err != nil {
-		return nil, err
+	if err != nil || len(nodes) == 0 {
+		return nodes, err
 	}
 
 	err = fresh.
@@ -67,7 +69,26 @@ func listNodes(tx *gorm.DB) (types.Nodes, error) {
 		return nil, err
 	}
 
-	err = fresh.Find(&users).Error
+	named := set.Set[uint]{}
+
+	for _, n := range nodes {
+		if n.UserID != nil {
+			named.Add(*n.UserID)
+		}
+	}
+
+	for _, k := range keys {
+		if k.UserID != nil {
+			named.Add(*k.UserID)
+		}
+	}
+
+	of := fresh
+	if len(named) <= idsPerStatement {
+		of = fresh.Where("id IN ?", named.Slice())
+	}
+
+	err = of.Find(&users).Error
 	if err != nil {
 		return nil, err
 	}

@@ -898,6 +898,59 @@ func TestListsPastTheBindLimit(t *testing.T) {
 	})
 }
 
+// TestListNodesReadsOnlyTheirUsers: the recovery of one device reads its nodes under
+// locks that every login needs, so its cost must not follow the number of users.
+func TestListNodesReadsOnlyTheirUsers(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		nodes := make(types.Nodes, 0, 5)
+
+		for i := range cap(nodes) {
+			user := db.CreateUserForTest(fmt.Sprintf("user%d", i))
+			nodes = append(nodes, db.CreateRegisteredNodeForTest(user, user.Name))
+		}
+
+		keyUser := *nodes[1].UserID
+		pak, err := db.CreatePreAuthKey(new(types.UserID(keyUser)), true, false, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, db.DB.Exec(
+			"UPDATE nodes SET auth_key_id = ? WHERE id = ?",
+			pak.ID,
+			nodes[0].ID,
+		).Error)
+
+		var read []uint
+
+		queries := 0
+
+		require.NoError(t, db.DB.Callback().Query().After("gorm:query").Register(
+			"test:users",
+			func(tx *gorm.DB) {
+				queries++
+
+				if users, ok := tx.Statement.Dest.(*[]*types.User); ok {
+					for _, u := range *users {
+						read = append(read, u.ID)
+					}
+				}
+			},
+		))
+
+		got, err := db.ListNodes(nodes[0].ID)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.ElementsMatch(t, []uint{*nodes[0].UserID, keyUser}, read)
+
+		queries = 0
+
+		got, err = db.ListNodes(nodes[4].ID + 1)
+		require.NoError(t, err)
+		require.Empty(t, got)
+		require.Equal(t, 1, queries, "nothing more to read for no nodes")
+	})
+}
+
 // TestListNodesAsLoadedAlone: a list has each node as [GetNodeByID] has it,
 // whoever owns it and whatever backs it.
 func TestListNodesAsLoadedAlone(t *testing.T) {
