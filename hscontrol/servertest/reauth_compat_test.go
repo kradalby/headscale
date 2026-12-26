@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
@@ -368,7 +369,9 @@ func TestReauthCompat(t *testing.T) {
 	t.Run("owner-routes", func(t *testing.T) {
 		t.Parallel()
 
-		runRouteLifecycleCompat(t, "owner-routes", "obs", reauthSkipReasons)
+		synctest.Test(t, func(t *testing.T) {
+			runRouteLifecycleCompat(t, "owner-routes", "obs", reauthSkipReasons)
+		})
 	})
 
 	for _, id := range slices.Concat(reauthCompatTests, nodeCaptures(t)) {
@@ -376,7 +379,9 @@ func TestReauthCompat(t *testing.T) {
 			t.Run(id+"/via="+via, func(t *testing.T) {
 				t.Parallel()
 
-				runReauthCompat(t, id, via == "login")
+				synctest.Test(t, func(t *testing.T) {
+					runReauthCompat(t, id, via == "login")
+				})
 			})
 		}
 	}
@@ -589,6 +594,7 @@ func newReauthRun(
 			t,
 			c,
 			servertest.WithNodeExpiry(time.Duration(*days)*24*time.Hour),
+			servertest.ForSynctest(),
 		),
 		viaLogin:  viaLogin,
 		loggedOut: map[string]bool{},
@@ -833,16 +839,8 @@ func (run *reauthRun) hold(t *testing.T, step string, checks []stepCheck) {
 		}
 	}
 
-	// Marked here, so a run filtered to other steps does not call these
-	// entries stale.
-	for _, ch := range checks {
-		run.evaluated[prefix+ch.name] = true
-	}
-
 	if len(checks) > 0 {
-		t.Run(step, func(t *testing.T) {
-			holdChecks(t, run.skips, prefix, checks, run.evaluated)
-		})
+		holdChecks(t, run.skips, prefix, checks, run.evaluated)
 	}
 }
 

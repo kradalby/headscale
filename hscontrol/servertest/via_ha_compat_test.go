@@ -1019,6 +1019,10 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 	}
 
 	for i, a := range step.Actions {
+		// A bubble's clock stands still while the server works: what the action
+		// before ended "now" is past only once it moves.
+		<-time.After(time.Millisecond)
+
 		switch a.Kind {
 		case "join", "relogin", "login", "switch_profile":
 			r.awaitsLogin[a.Node] = false

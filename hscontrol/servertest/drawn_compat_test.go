@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
@@ -144,61 +145,67 @@ func TestDrawnHistories(t *testing.T) {
 		t.Run(strings.TrimSuffix(filepath.Base(f), ".hujson"), func(t *testing.T) {
 			t.Parallel()
 
-			c, err := testcapture.Read(f)
-			require.NoError(t, err)
-
-			run := newReauthRun(t, c, false)
-			run.addrs = &addrPairs{
-				map[netip.Addr]netip.Addr{},
-				map[netip.Addr]netip.Addr{},
-			}
-
-			for k, reason := range drawnDiffers {
-				if !strings.HasPrefix(k, c.TestID+"/") {
-					continue
-				}
-
-				run.skips[k] = reason
-				if reason == addressesBack {
-					run.headscale[k] = "new: IPv4 fresh, IPv6 fresh, node key reused"
-				}
-			}
-
-			for i, step := range c.Steps {
-				if step.Name == "teardown" {
-					break
-				}
-
-				// A rename to a taken name: the recording ends there, its
-				// answer still counts.
-				renameRefused := step.Result == "setup-failed" &&
-					strings.Contains(step.Note, "admin-name") &&
-					strings.Contains(step.Note, "status 400")
-
-				if !renameRefused &&
-					!slices.Contains(
-						[]string{"observed", "expected-refusal"},
-						step.Result,
-					) {
-					t.Logf("ENDS %s: %s: %s", step.Name, step.Result, step.Note)
-
-					break
-				}
-
-				run.step(t, step)
-
-				if t.Failed() {
-					t.Fatalf("FIRST %s (%d of %d)", step.Name, i, len(c.Steps))
-				}
-			}
-
-			for k := range run.skips {
-				if strings.HasPrefix(k, c.TestID+"/") && !run.evaluated[k] {
-					t.Errorf("entry %q names no check", k)
-				}
-			}
-
-			run.r.requireAnswered(t)
+			synctest.Test(t, func(t *testing.T) { runDrawnHistory(t, f) })
 		})
 	}
+}
+
+func runDrawnHistory(t *testing.T, file string) {
+	t.Helper()
+
+	c, err := testcapture.Read(file)
+	require.NoError(t, err)
+
+	run := newReauthRun(t, c, false)
+	run.addrs = &addrPairs{
+		map[netip.Addr]netip.Addr{},
+		map[netip.Addr]netip.Addr{},
+	}
+
+	for k, reason := range drawnDiffers {
+		if !strings.HasPrefix(k, c.TestID+"/") {
+			continue
+		}
+
+		run.skips[k] = reason
+		if reason == addressesBack {
+			run.headscale[k] = "new: IPv4 fresh, IPv6 fresh, node key reused"
+		}
+	}
+
+	for i, step := range c.Steps {
+		if step.Name == "teardown" {
+			break
+		}
+
+		// A rename to a taken name: the recording ends there, its
+		// answer still counts.
+		renameRefused := step.Result == "setup-failed" &&
+			strings.Contains(step.Note, "admin-name") &&
+			strings.Contains(step.Note, "status 400")
+
+		if !renameRefused &&
+			!slices.Contains(
+				[]string{"observed", "expected-refusal"},
+				step.Result,
+			) {
+			t.Logf("ENDS %s: %s: %s", step.Name, step.Result, step.Note)
+
+			break
+		}
+
+		run.step(t, step)
+
+		if t.Failed() {
+			t.Fatalf("FIRST %s (%d of %d)", step.Name, i, len(c.Steps))
+		}
+	}
+
+	for k := range run.skips {
+		if strings.HasPrefix(k, c.TestID+"/") && !run.evaluated[k] {
+			t.Errorf("entry %q names no check", k)
+		}
+	}
+
+	run.r.requireAnswered(t)
 }

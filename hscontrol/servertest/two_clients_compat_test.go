@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
@@ -68,23 +69,33 @@ func TestTwoClientsCompat(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 
-			c := readStepCapture(t, id)
-			run := &twoClientsRun{
-				differs: twoClientsDiffers[id],
-				r:       newStepReplay(t, c, servertest.WithNodeExpiry(180*24*time.Hour)),
-			}
-
-			for _, step := range c.Steps {
-				if step.Name == "teardown" {
-					break
-				}
-
-				run.step(t, step)
-			}
-
-			run.r.requireAnswered(t)
+			synctest.Test(t, func(t *testing.T) { runTwoClientsCompat(t, id) })
 		})
 	}
+}
+
+func runTwoClientsCompat(t *testing.T, id string) {
+	t.Helper()
+
+	run := &twoClientsRun{
+		differs: twoClientsDiffers[id],
+		r: newStepReplay(
+			t,
+			readStepCapture(t, id),
+			servertest.WithNodeExpiry(180*24*time.Hour),
+			servertest.ForSynctest(),
+		),
+	}
+
+	for _, step := range run.r.c.Steps {
+		if step.Name == "teardown" {
+			break
+		}
+
+		run.step(t, step)
+	}
+
+	run.r.requireAnswered(t)
 }
 
 type twoClientsRun struct {
@@ -212,9 +223,7 @@ func (run *twoClientsRun) step(t *testing.T, step testcapture.Step) {
 		)
 	}
 
-	t.Run(step.Name, func(t *testing.T) {
-		holdChecks(t, run.differs, step.Name+"/", checks, map[string]bool{})
-	})
+	holdChecks(t, run.differs, step.Name+"/", checks, map[string]bool{})
 
 	for _, name := range names {
 		if nm := step.Captures[name].Netmap; nm != nil {

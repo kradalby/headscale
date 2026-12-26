@@ -408,3 +408,31 @@ zstd in test binaries has the extra stack inspection described above. A
 warm, uncompressed map is therefore not evidence of cold server restart
 behavior, and none of these microbenchmarks establish restart convergence
 or a production latency guarantee.
+
+## Replayed recordings
+
+`TestDrawnHistories`, `TestReauthCompat`, `TestTwoClientsCompat` and
+`TestRouteApprovalCompat` replay `testdata/steps/` step by step and hold every
+check to what Tailscale showed. Each recording runs in a `testing/synctest`
+bubble, whose clock moves only while the server and its clients wait: a wait
+costs nothing, and a check has the same time to settle as on a real clock.
+
+```sh
+go test ./hscontrol/servertest -run 'TestReauthCompat|TestDrawnHistories'
+
+# One recording. A failed check names recording/step/check.
+go test ./hscontrol/servertest -run 'TestDrawnHistories/draw-107$'
+
+# The same on PostgreSQL. -count=1, as the test cache does not see the switch.
+HEADSCALE_TEST_POSTGRES=1 go test -count=1 ./hscontrol/servertest \
+  -run 'TestReauthCompat|TestDrawnHistories'
+```
+
+In a bubble:
+
+- no `t.Run`, `t.Parallel` or `t.Deadline`;
+- no real socket: build the server with `ForSynctest()`;
+- share no channel, timer or connection pool with another test: a wait for what is
+  outside the bubble ends the run with "all goroutines in bubble are blocked";
+- no time passes while the server works: what ended "now" is past only once the
+  clock moves.

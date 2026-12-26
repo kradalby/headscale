@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
@@ -52,7 +53,14 @@ func TestRouteApprovalCompat(t *testing.T) {
 	t.Run("route-approval", func(t *testing.T) {
 		t.Parallel()
 
-		runRouteLifecycleCompat(t, "route-approval", "t-client", lifecycleSkipReasons)
+		synctest.Test(t, func(t *testing.T) {
+			runRouteLifecycleCompat(
+				t,
+				"route-approval",
+				"t-client",
+				lifecycleSkipReasons,
+			)
+		})
 	})
 }
 
@@ -99,7 +107,8 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 	t.Helper()
 
 	c := readStepCapture(t, id)
-	r := newStepReplay(t, c)
+	r := newStepReplay(t, c, servertest.ForSynctest())
+	r.expireOnTime(t)
 
 	type joined struct {
 		saasID, saasAddrs string
@@ -150,224 +159,222 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 		dev := saasDeviceOf(t, step, router)
 		saasRouterID := c.NodeIDs[router]
 
-		t.Run(step.Name, func(t *testing.T) {
-			if _, ok := first[router]; !ok {
-				nv := r.node(t, router)
-				first[router] = joined{
-					saasID: dev.ID, saasAddrs: sortedStrings(dev.Addresses),
-					hsID: nv.ID(), hsAddrs: sortedStrings(nv.IPsAsString()),
-				}
+		if _, ok := first[router]; !ok {
+			nv := r.node(t, router)
+			first[router] = joined{
+				saasID: dev.ID, saasAddrs: sortedStrings(dev.Addresses),
+				hsID: nv.ID(), hsAddrs: sortedStrings(nv.IPsAsString()),
+			}
+		}
+
+		join := first[router]
+
+		hsRoutes := func() (deviceRoutes, bool) { return r.hsDeviceRoutes(t, router) }
+
+		// hsPeer is the router as the observer's peer in headscale.
+		hsPeer := func() (tailcfg.NodeView, string) {
+			nodes := r.machineNodes(router)
+			if len(nodes) != 1 {
+				return tailcfg.NodeView{}, fmt.Sprintf("devices %d", len(nodes))
 			}
 
-			join := first[router]
-
-			hsRoutes := func() (deviceRoutes, bool) { return r.hsDeviceRoutes(t, router) }
-
-			// hsPeer is the router as the observer's peer in headscale.
-			hsPeer := func() (tailcfg.NodeView, string) {
-				nodes := r.machineNodes(router)
-				if len(nodes) != 1 {
-					return tailcfg.NodeView{}, fmt.Sprintf("devices %d", len(nodes))
-				}
-
-				nm := r.clients[observer].Netmap()
-				if nm == nil {
-					return tailcfg.NodeView{}, "no netmap"
-				}
-
-				return peerByID(nm, nodes[0].ID().NodeID())
+			nm := r.clients[observer].Netmap()
+			if nm == nil {
+				return tailcfg.NodeView{}, "no netmap"
 			}
 
-			saasPeer, saasPeerState := peerByID(
-				step.Captures[observer].Netmap,
-				saasRouterID,
-			)
+			return peerByID(nm, nodes[0].ID().NodeID())
+		}
 
-			checks := []stepCheck{
-				{
-					"advertised",
-					sortedStrings(saasRoutes.Advertised),
-					func() string {
-						got, ok := hsRoutes()
-						if !ok {
-							return "no single device"
-						}
+		saasPeer, saasPeerState := peerByID(
+			step.Captures[observer].Netmap,
+			saasRouterID,
+		)
 
-						return sortedStrings(got.Advertised)
-					},
-				},
-				{
-					"enabled",
-					sortedStrings(saasRoutes.Enabled),
-					func() string {
-						got, ok := hsRoutes()
-						if !ok {
-							return "no single device"
-						}
-
-						return sortedStrings(got.Enabled)
-					},
-				},
-				{
-					"owner",
-					saasOwner(dev),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						if nodes[0].IsTagged() {
-							return "tags " + sortedStrings(nodes[0].Tags().AsSlice())
-						}
-
-						return "user " + nodes[0].User().Name()
-					},
-				},
-				{
-					"filter-routes",
-					filterRouteSources(step.Captures[observer].Netmap),
-					func() string {
-						return filterRouteSources(r.clients[observer].Netmap())
-					},
-				},
-				{
-					"name",
-					firstLabel(dev.Name),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						return nodes[0].GivenName()
-					},
-				},
-				{
-					"device",
-					deviceState(
-						countDevicesOnMachine(t, step, dev.MachineKey),
-						dev.ID == join.saasID,
-						sortedStrings(dev.Addresses) == join.saasAddrs,
-					),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return deviceState(len(nodes), false, false)
-						}
-
-						return deviceState(
-							1,
-							nodes[0].ID() == join.hsID,
-							sortedStrings(nodes[0].IPsAsString()) == join.hsAddrs,
-						)
-					},
-				},
-				{
-					"served",
-					servedRoutes(saasPeer, saasPeerState),
-					func() string {
-						return servedRoutes(hsPeer())
-					},
-				},
-				{
-					"expired",
-					peerExpired(saasPeer, saasPeerState),
-					func() string {
-						return peerExpired(hsPeer())
-					},
-				},
-				{
-					"online",
-					peerOnline(saasPeer, saasPeerState),
-					func() string {
-						return peerOnline(hsPeer())
-					},
-				},
-			}
-
-			if prev, ok := saasKey[router]; ok {
-				prevHS := hsKey[router]
-
-				checks = append(
-					checks,
-					stepCheck{"node-key", keyChange(prev == dev.NodeKey), func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						return keyChange(nodes[0].NodeKey() == prevHS)
-					}},
-				)
-			}
-
-			if self := step.Captures[router]; self.BackendState == "Running" &&
-				self.Netmap != nil {
-				checks = append(
-					checks,
-					stepCheck{"self-routes", selfRoutes(self.Netmap), func() string {
-						nm := r.clients[router].Netmap()
-						if nm == nil {
-							return "no netmap"
-						}
-
-						return selfRoutes(nm)
-					}},
-				)
-			}
-
-			if streamed {
-				frames := step.Frames[observer]
-				hsHistory := func() ([]*netmap.NetworkMap, tailcfg.NodeID, string) {
-					nodes := r.machineNodes(router)
-					if len(nodes) != 1 {
-						return nil, 0, fmt.Sprintf("devices %d", len(nodes))
+		checks := []stepCheck{
+			{
+				"advertised",
+				sortedStrings(saasRoutes.Advertised),
+				func() string {
+					got, ok := hsRoutes()
+					if !ok {
+						return "no single device"
 					}
 
-					return r.clients[observer].History()[historyStart:], nodes[0].ID().
-							NodeID(),
-						""
+					return sortedStrings(got.Advertised)
+				},
+			},
+			{
+				"enabled",
+				sortedStrings(saasRoutes.Enabled),
+				func() string {
+					got, ok := hsRoutes()
+					if !ok {
+						return "no single device"
+					}
+
+					return sortedStrings(got.Enabled)
+				},
+			},
+			{
+				"owner",
+				saasOwner(dev),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					if nodes[0].IsTagged() {
+						return "tags " + sortedStrings(nodes[0].Tags().AsSlice())
+					}
+
+					return "user " + nodes[0].User().Name()
+				},
+			},
+			{
+				"filter-routes",
+				filterRouteSources(step.Captures[observer].Netmap),
+				func() string {
+					return filterRouteSources(r.clients[observer].Netmap())
+				},
+			},
+			{
+				"name",
+				firstLabel(dev.Name),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					return nodes[0].GivenName()
+				},
+			},
+			{
+				"device",
+				deviceState(
+					countDevicesOnMachine(t, step, dev.MachineKey),
+					dev.ID == join.saasID,
+					sortedStrings(dev.Addresses) == join.saasAddrs,
+				),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return deviceState(len(nodes), false, false)
+					}
+
+					return deviceState(
+						1,
+						nodes[0].ID() == join.hsID,
+						sortedStrings(nodes[0].IPsAsString()) == join.hsAddrs,
+					)
+				},
+			},
+			{
+				"served",
+				servedRoutes(saasPeer, saasPeerState),
+				func() string {
+					return servedRoutes(hsPeer())
+				},
+			},
+			{
+				"expired",
+				peerExpired(saasPeer, saasPeerState),
+				func() string {
+					return peerExpired(hsPeer())
+				},
+			},
+			{
+				"online",
+				peerOnline(saasPeer, saasPeerState),
+				func() string {
+					return peerOnline(hsPeer())
+				},
+			},
+		}
+
+		if prev, ok := saasKey[router]; ok {
+			prevHS := hsKey[router]
+
+			checks = append(
+				checks,
+				stepCheck{"node-key", keyChange(prev == dev.NodeKey), func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					return keyChange(nodes[0].NodeKey() == prevHS)
+				}},
+			)
+		}
+
+		if self := step.Captures[router]; self.BackendState == "Running" &&
+			self.Netmap != nil {
+			checks = append(
+				checks,
+				stepCheck{"self-routes", selfRoutes(self.Netmap), func() string {
+					nm := r.clients[router].Netmap()
+					if nm == nil {
+						return "no netmap"
+					}
+
+					return selfRoutes(nm)
+				}},
+			)
+		}
+
+		if streamed {
+			frames := step.Frames[observer]
+			hsHistory := func() ([]*netmap.NetworkMap, tailcfg.NodeID, string) {
+				nodes := r.machineNodes(router)
+				if len(nodes) != 1 {
+					return nil, 0, fmt.Sprintf("devices %d", len(nodes))
 				}
 
-				checks = append(
-					checks,
-					stepCheck{
-						"removed",
-						saasRemoved(prevSaaS, frames, saasRouterID),
-						func() string {
-							history, nodeID, missing := hsHistory()
-							if missing != "" {
-								return missing
-							}
-
-							return hsRemoved(history, nodeID)
-						},
-					},
-					stepCheck{
-						"dropped",
-						droppedRoutes(
-							saasServedViews(
-								prevSaaS,
-								frames,
-								step.Captures[observer].Netmap,
-								saasRouterID,
-							),
-						),
-						func() string {
-							history, nodeID, missing := hsHistory()
-							if missing != "" {
-								return missing
-							}
-
-							return droppedRoutes(hsServedViews(history, nodeID))
-						},
-					},
-				)
+				return r.clients[observer].History()[historyStart:], nodes[0].ID().
+						NodeID(),
+					""
 			}
 
-			holdChecks(t, skips, id+"/"+step.Name+"/", checks, evaluated)
-		})
+			checks = append(
+				checks,
+				stepCheck{
+					"removed",
+					saasRemoved(prevSaaS, frames, saasRouterID),
+					func() string {
+						history, nodeID, missing := hsHistory()
+						if missing != "" {
+							return missing
+						}
+
+						return hsRemoved(history, nodeID)
+					},
+				},
+				stepCheck{
+					"dropped",
+					droppedRoutes(
+						saasServedViews(
+							prevSaaS,
+							frames,
+							step.Captures[observer].Netmap,
+							saasRouterID,
+						),
+					),
+					func() string {
+						history, nodeID, missing := hsHistory()
+						if missing != "" {
+							return missing
+						}
+
+						return droppedRoutes(hsServedViews(history, nodeID))
+					},
+				},
+			)
+		}
+
+		holdChecks(t, skips, id+"/"+step.Name+"/", checks, evaluated)
 
 		saasKey[router] = dev.NodeKey
 		if nodes := r.machineNodes(router); len(nodes) == 1 {
@@ -384,7 +391,8 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 
 // holdChecks polls the checks until, for several ticks in a row, each one
 // listed in skips differs from SaaS and every other one matches, then
-// reports each as a subtest. A listed check that matches fails.
+// reports each by its key: a synctest bubble takes no subtests. A listed check
+// that matches fails.
 func holdChecks(
 	t *testing.T,
 	skips map[string]string,
@@ -435,18 +443,16 @@ func holdChecks(
 		key := prefix + c.name
 		evaluated[key] = true
 
-		t.Run(c.name, func(t *testing.T) {
-			reason, listed := skips[key]
+		reason, listed := skips[key]
 
-			switch {
-			case listed && got[i] == c.want:
-				t.Errorf("matches SaaS; delete the skip entry %q (%s)", key, reason)
-			case listed:
-				t.Skip(reason)
-			default:
-				assert.Equal(t, c.want, got[i])
-			}
-		})
+		switch {
+		case listed && got[i] == c.want:
+			t.Errorf("matches SaaS; delete the skip entry %q (%s)", key, reason)
+		case !listed:
+			assert.Equal(t, c.want, got[i], "%s", key)
+		case testing.Verbose():
+			t.Logf("%s: not as SaaS: %s", key, reason)
+		}
 	}
 }
 
