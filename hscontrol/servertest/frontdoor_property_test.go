@@ -392,6 +392,8 @@ type frontDoor struct {
 	unsure    *bool
 	// raceKeys are the auth keys made for the logins of a race.
 	raceKeys []*fdNode
+	// goodKey has the key that is drawn next be good for every login.
+	goodKey bool
 	// raceUsers are the users its logins are of.
 	raceUsers []policymodel.User
 	// numbered are the IDs the server gave users the step at hand makes, by
@@ -421,8 +423,16 @@ type frontDoor struct {
 	onward map[*TestClient]types.NodeID
 	// sure is when the server has read every device again whose COMMIT failed last.
 	sure time.Time
-	// lag is, of a model an order is played on, what memory may not show yet.
-	lag *fdLag
+	// lag is, of a model an order is played on, what memory may not show yet; beside are
+	// the operations of the order, and gave the names that nodes had before them.
+	lag    *fdLag
+	beside []*op
+	gave   []fdNamed
+	// stopped is, of the models of a race, that the server stopped at once after it, had
+	// what it called its nodes until then, blind that no read is judged, and meanwhile
+	// that a login leaves what a report said while it was stored.
+	stopped, blind, meanwhile bool
+	had                       map[types.NodeID]string
 	// sat are the nodes that had a session open since the last settle, noted
 	// when the server started again before the next.
 	sat map[types.NodeID]bool
@@ -1039,9 +1049,12 @@ type fdFaults struct {
 	// in is the call in which the COMMIT is that gets no answer, "" for any.
 	in    string
 	meets []string
-	late  *fdLate
+	// stores, if set, is told that the row of a node is about to be written.
+	stores func()
+	late   *fdLate
 
-	writes, answers atomic.Int64
+	// more is how many more of the same fail after it.
+	writes, answers, more atomic.Int64
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
 
@@ -1117,21 +1130,28 @@ func (fd *frontDoor) fault(point string) error {
 		return errNoAnswerYet
 	}
 
+	if f.stores != nil && point == "update nodes" {
+		f.stores()
+	}
+
 	at := "committed"
 	if f.late != nil {
 		at = "commit"
 	}
 
-	if f.fails && !f.met.Load() {
+	if first := !f.met.Load(); f.fails && (first || f.more.Load() > 0) {
 		kind, _, _ := strings.Cut(point, " ")
 		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
 			f.failsNodes && point != "update nodes" ||
 			f.servedFirst && !inCall(fdServedFirst[0]) ||
-			f.writes.Add(-1) != 0 {
+			first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0 {
 			return nil
 		}
 
-		f.onlyLogged.Store(bestEffort())
+		if bestEffort() {
+			f.onlyLogged.Store(true)
+		}
+
 		f.failed.Store(time.Now().UnixNano())
 		f.strikes(true)
 		f.unsaid.Store(kind == "commit")
@@ -6430,6 +6450,9 @@ func (fd *frontDoor) restart(at string, turn bool) {
 	var double, unread func(string)
 
 	fd.stopsUnsure()
+
+	keepsNames := fd.names()
+
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) {
@@ -6448,6 +6471,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 			}
 		},
 	)
+	keepsNames(at)
 	fd.startsAnew()
 	fd.sameNodes(at + ": the start")
 
@@ -7754,6 +7778,7 @@ func (fd *frontDoor) collect(at string, judge bool) {
 		}
 
 		since := fd.idleSince(n.ID, nd, held)
+
 		if live {
 			continue
 		}

@@ -338,6 +338,10 @@ func Persisted(s *state.State) string {
 		}
 	}
 
+	if held := s.HeldNamesForTest(); len(held) > 0 {
+		return fmt.Sprintf("persisted: every row is stored, and names are held: %v", held)
+	}
+
 	return ""
 }
 
