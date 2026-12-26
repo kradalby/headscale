@@ -481,7 +481,8 @@ func registerDevices(api huma.API, b Backend) {
 					}
 
 					// A request that changes nothing passes, whoever's the tags are.
-					asked := slices.Compact(slices.Sorted(slices.Values(in.Body.Tags)))
+					// One that names a tag twice is, as on Tailscale, not that.
+					asked := slices.Sorted(slices.Values(in.Body.Tags))
 					if slices.Equal(asked, now.Tags().AsSlice()) {
 						return now.Revision(), nil
 					}

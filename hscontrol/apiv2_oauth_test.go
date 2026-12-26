@@ -1120,6 +1120,96 @@ func TestAPIv2OAuth_SetDeviceTagsHeldNow(t *testing.T) {
 	}
 }
 
+// TestAPIv2OAuth_SetDeviceTagsTwice: a tag named twice is not the set that a token
+// holds or the device has. A token may name a tag that its
+// own ones own twice, and an API key any tag; it is stored once.
+func TestAPIv2OAuth_SetDeviceTagsTwice(t *testing.T) {
+	app, baseURL, admin := newOAuthTestServer(t)
+
+	_, err := app.state.SetPolicy([]byte(
+		`{"tagOwners": {"tag:base": [], "tag:other": [], "tag:mid": ["tag:base"]}}`,
+	))
+	require.NoError(t, err)
+
+	view := app.state.PutNodeInStoreForTest(
+		*app.state.CreateRegisteredNodeForTest(app.state.CreateUserForTest("dut"), "dut"),
+	)
+	devURL := baseURL + "/api/v2/device/" + view.StringID() + "/tags"
+
+	token := func(tags ...string) string {
+		_, secret := createClient(t, baseURL, admin, []string{"devices:core"}, tags)
+
+		return tokenFor(t, baseURL, secret)
+	}
+	base, both := token("tag:base"), token("tag:base", "tag:other")
+
+	for name, tt := range map[string]struct {
+		by         string
+		now, asked []string
+		refused    string
+	}{
+		"all it holds, as the device has": {
+			by:      base,
+			now:     []string{"tag:base"},
+			asked:   []string{"tag:base", "tag:base"},
+			refused: "requested tags [tag:base tag:base] are",
+		},
+		"one of two it holds, as the device has": {
+			by:      both,
+			now:     []string{"tag:base", "tag:other"},
+			asked:   []string{"tag:base", "tag:other", "tag:base"},
+			refused: "requested tags [tag:base tag:other tag:base] are",
+		},
+		"a part of what it holds, as the device has": {
+			by:      both,
+			now:     []string{"tag:base"},
+			asked:   []string{"tag:base", "tag:base"},
+			refused: "cannot remove current tags: requested tags [tag:base] are",
+		},
+		"owned, as the device has": {
+			by:    base,
+			now:   []string{"tag:mid"},
+			asked: []string{"tag:mid", "tag:mid"},
+		},
+		"owned, new": {
+			by:    base,
+			now:   []string{"tag:base"},
+			asked: []string{"tag:mid", "tag:mid"},
+		},
+		"an API key, as the device has": {
+			by:    admin,
+			now:   []string{"tag:base"},
+			asked: []string{"tag:base", "tag:base"},
+		},
+		"an API key, new": {
+			by:    admin,
+			now:   []string{"tag:other"},
+			asked: []string{"tag:base", "tag:other", "tag:base"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, body := apiPost(t, devURL, admin, map[string]any{"tags": tt.now})
+			require.Equalf(t, http.StatusOK, st, "%s", body)
+
+			st, body = apiPost(t, devURL, tt.by, map[string]any{"tags": tt.asked})
+			want := slices.Compact(slices.Sorted(slices.Values(tt.asked)))
+
+			if tt.refused != "" {
+				want = tt.now
+
+				require.Equalf(t, http.StatusBadRequest, st, "%s", body)
+				require.Contains(t, string(body), `"`+tt.refused)
+			} else {
+				require.Equalf(t, http.StatusOK, st, "%s", body)
+			}
+
+			got, ok := app.state.GetNodeByID(view.ID())
+			require.True(t, ok)
+			require.Equal(t, want, got.Tags().AsSlice())
+		})
+	}
+}
+
 // TestAPIv2OAuth_UndefinedTagRejected asserts no caller, an admin API key
 // included, can create a client or auth key carrying a tag absent from policy:
 // Tailscale answers 400 for each (probe-A A1, probe-R R2-R5).
