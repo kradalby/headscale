@@ -2744,7 +2744,11 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
+		// It is over once the server answered: what came later came before the request.
 		err = tc.RestartPoll(ctx)
+		if err == nil {
+			err = tc.AwaitStream(ctx)
+		}
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		on, there := m.named(id, near.Machine(), k)
@@ -2754,12 +2758,12 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 		}
 
 		// A login took the key and another brought it back: a request between the two is
-		// told that no node has it, and the client asks again ([frontDoor.afterRace]).
-		missed := !there
+		// told that no node has it, and one before them that the node changed, or its
+		// stream ends. The client asks again ([frontDoor.afterRace]).
+		lost := false
 
 		m.watch = append(m.watch, func(*op) {
-			_, there := m.named(id, near.Machine(), k)
-			missed = missed || !there
+			lost = lost || !m.holds(id, k)
 		})
 
 		return func(m *frontDoor) string {
@@ -2768,8 +2772,10 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 			switch {
 			case err != nil:
 				return fmt.Sprintf("a reconnect fails: %v", err)
-			case missed && !o.polls && tc.PollErr() != nil &&
-				strings.Contains(tc.PollErr().Error(), "404"):
+			case !o.polls && tc.PollErr() != nil && slices.ContainsFunc(
+				reconnectEnds(there, lost),
+				func(e string) bool { return strings.Contains(tc.PollErr().Error(), e) },
+			):
 			case !fd.breaks && m.holds(id, k) && !m.expired(n) &&
 				!m.nodes[id].loggedOut && !o.polls:
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
@@ -2780,6 +2786,19 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 	}
 
 	return o
+}
+
+// reconnectEnds are the errors that a reconnect may end with, of a client whose node key
+// a node had or not when it asked, and lost to another node after that or not.
+func reconnectEnds(there, lost bool) []string {
+	switch {
+	case !there:
+		return []string{"404"}
+	case lost:
+		return []string{"503", "EOF"}
+	}
+
+	return nil
 }
 
 // streamsAs has the stream that tc, node id's client before, opens under a node key that
@@ -9380,8 +9399,11 @@ func TestAReconnectBetweenTwoLogins(t *testing.T) {
 		fine         bool
 	}{
 		{"before it", true, false, "404: node not found", true},
-		{"after it", false, true, "404: node not found", true},
+		{"after it", false, true, "404: node not found", false},
+		{"after it, refused", false, true, "503: the node changed", true},
+		{"after it, ended", false, true, "unexpected EOF", true},
 		{"never", false, false, "404: node not found", false},
+		{"never, ended", false, false, "unexpected EOF", false},
 		{"with another error", true, false, "500: internal error", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

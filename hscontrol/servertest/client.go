@@ -1436,6 +1436,25 @@ func (c *TestClient) RestartPoll(ctx context.Context) error {
 	return nil
 }
 
+// AwaitStream returns once the map session that began last got its first map, or ended.
+//
+// Safe to call from non-test goroutines.
+func (c *TestClient) AwaitStream(ctx context.Context) error {
+	for {
+		if _, got := c.Stream(); got > 0 {
+			return nil
+		}
+
+		select {
+		case <-c.updates:
+		case <-c.pollDone:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("servertest: AwaitStream(%s): %w", c.Name, ctx.Err())
+		}
+	}
+}
+
 // ReconnectAfter disconnects, waits for d, then reconnects.
 // The timer works correctly with testing/synctest for
 // time-controlled tests.
