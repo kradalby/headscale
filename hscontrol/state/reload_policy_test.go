@@ -1668,6 +1668,8 @@ func TestLearnersEndWithTheState(t *testing.T) {
 			s, err := NewState(t.Context(), cfg)
 			require.NoError(t, err)
 
+			s.storeLastFor = 100 * time.Millisecond
+
 			asked := make(chan struct{})
 
 			require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").

@@ -598,7 +598,7 @@ func TestUnknownRefusedAsk(t *testing.T) {
 
 				require.True(t, p.happened())
 				p.reach(true)
-				s.learners.Wait()
+				s.WaitLearnedForTest()
 
 				held, ok := s.GetNodeByID(node.ID())
 				require.True(t, ok)
@@ -644,7 +644,7 @@ func TestUnknownEndOfAKey(t *testing.T) {
 			require.True(t, errorIsUnknown(err), "%v", err)
 			p.reach(true)
 
-			s.learners.Wait()
+			s.WaitLearnedForTest()
 
 			held, ok := s.GetNodeByID(node.ID())
 			require.True(t, ok)
@@ -1168,7 +1168,7 @@ func TestUnknownJoinEndsWithItsUser(t *testing.T) {
 	mine, theirs := l.key(true), bob.key(true)
 
 	// So that nothing else settles it.
-	s.beforeLearn = func() { <-s.closing.Done() }
+	s.beforeLearn = func() { <-s.stopping.Done() }
 
 	p.fault(commitFault{down: true})
 
@@ -1202,7 +1202,7 @@ func TestUnknownJoinKeepsItsNodeKey(t *testing.T) {
 	machine := key.NewMachine().Public()
 	authKey := l.key(true)
 
-	s.beforeLearn = func() { <-s.closing.Done() }
+	s.beforeLearn = func() { <-s.stopping.Done() }
 
 	p.fault(commitFault{down: true})
 
@@ -1294,7 +1294,7 @@ func doubtfulState(
 
 	s, p, cfg := lostCommitState(t, nil)
 	s = withoutCommitStatus(t, s, cfg)
-	s.beforeLearn = func() { <-s.closing.Done() }
+	s.beforeLearn = func() { <-s.stopping.Done() }
 
 	alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
 	bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
@@ -1503,7 +1503,7 @@ func TestUnknownEndOfAUser(t *testing.T) {
 			}
 
 			if fault.drop {
-				s.learners.Wait()
+				s.WaitLearnedForTest()
 				assert.True(t, knows(alice.user.ID))
 
 				_, ok := s.GetNodeByID(owned.ID())

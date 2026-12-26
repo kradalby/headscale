@@ -54,7 +54,7 @@ func readsLate(t *testing.T, s *State) *backgroundReads {
 // have, of the nodes with an ID after before.
 func (b *backgroundReads) over(rt *rapid.T, s *State, before types.NodeID) {
 	b.away.Store(false)
-	s.learners.Wait()
+	s.WaitLearnedForTest()
 	require.Empty(rt, memoryDiff(s, before))
 }
 
@@ -650,7 +650,7 @@ func TestRapidUserWriteOfUnknownEnd(t *testing.T) {
 
 		close(arrives)
 
-		s.learners.Wait()
+		s.WaitLearnedForTest()
 
 		if wanted {
 			require.ErrorIs(rt, err, ErrUserUnsure)

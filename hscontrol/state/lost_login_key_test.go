@@ -166,7 +166,7 @@ func TestSettledDeviceHasTheKeyOfItsRow(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _, _ := loginState(t)
-			s.beforeLearn = func() { <-s.closing.Done() }
+			s.beforeLearn = func() { <-s.stopping.Done() }
 
 			newKey := func(user string, tags ...string) authKey {
 				owner := s.CreateUserForTest(user)

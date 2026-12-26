@@ -359,15 +359,23 @@ type State struct {
 	rows rowLocks[lockorder.Rows]
 	// doubts are the devices of which the database may hold more than memory.
 	doubts *xsync.Map[device, *deviceDoubt]
-	// learners ask the database for the end of a write, or write again.
-	learners sync.WaitGroup
+	// learning counts the learners, who ask the database for the end of a write, or
+	// write again; idle, if not nil, is closed once there is none. durableMu holds both.
+	learning int
+	idle     chan struct{}
 	// beforeLearn, for tests, holds back [State.learn].
 	beforeLearn func()
 	// betweenKeyReads, for tests, runs between the reads of
 	// [State.nodeKeyTaken].
 	betweenKeyReads func()
-	closing         context.Context //nolint:containedctx // the life of the State
-	closed          context.CancelFunc
+	// stopping ends when [State.Close] begins: a learner tries once more then.
+	// closing ends when none may go on.
+	stopping context.Context //nolint:containedctx // the life of the State
+	stop     context.CancelFunc
+	closing  context.Context //nolint:containedctx // the life of the State
+	closed   context.CancelFunc
+	// storeLastFor is [lastStoreTimeout]; tests shorten it.
+	storeLastFor time.Duration
 
 	// admission serialises session admission and lifetime deletes per node:
 	// a Connect arriving while its row is being removed must wait or find
@@ -713,6 +721,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		doubts:        xsync.NewMap[device, *deviceDoubt](),
 
 		beforeAuthWrite: func() {},
+		storeLastFor:    lastStoreTimeout,
 
 		ambiguousWarned: ambiguousWarned,
 		policyCheck:     make(chan struct{}, 1),
@@ -720,6 +729,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 
 	// ctx is the start's alone.
 	s.closing, s.closed = context.WithCancel(context.WithoutCancel(ctx))
+	s.stopping, s.stop = context.WithCancel(s.closing)
 
 	s.deviceApproval.Store(cfg.Node.DeviceApproval)
 	s.storePolicy = db.SetPolicyContext
@@ -757,13 +767,9 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 	return s, nil
 }
 
-// Close gracefully shuts down the [State] instance and releases all resources.
+// Close gracefully shuts down the [State] instance and releases all resources. It
+// stores what only memory has, if the database takes it within [lastStoreTimeout].
 func (s *State) Close() error {
-	// See [State.startLearner].
-	s.durableMu.Lock()
-	s.closed()
-	s.durableMu.Unlock()
-
 	s.pings.drain()
 
 	s.authCacheMu.Lock()
@@ -774,9 +780,15 @@ func (s *State) Close() error {
 	// would never expire and its WaitForAuth caller would hang.
 	s.authCache.Purge()
 	s.authCache.Close()
-	s.learners.Wait()
+	s.storeLast()
 
 	err := s.db.Close()
+
+	if lost := s.unstored(); len(lost) > 0 {
+		log.Error().Any(zf.NodeIDs, lost).
+			Msg("the server stopped and could not store the last changes of these nodes")
+	}
+
 	if err != nil {
 		return fmt.Errorf("closing database: %w", err)
 	}
@@ -1446,6 +1458,12 @@ func (s *State) rowBehind(id types.NodeID) {
 	// A deletion takes the node out before it forgets the ID.
 	if _, ok := s.world.snapshot().GetNode(id); !ok {
 		return
+	}
+
+	// The log of [State.Close] is without who writes after the last try.
+	if s.closing.Err() != nil && !s.behind.Contains(id) {
+		log.Error().Uint64(zf.NodeID, id.Uint64()).
+			Msg("the server stops: a change of the node is not stored")
 	}
 
 	s.behind.Make()
@@ -2794,7 +2812,11 @@ func (s *State) UpdatePolicyManagerNodesForTest() error {
 
 // WaitLearnedForTest returns when no write is in doubt any more, so a test can
 // go on once the database answers again.
-func (s *State) WaitLearnedForTest() { s.learners.Wait() }
+func (s *State) WaitLearnedForTest() { <-s.learned() }
+
+// CrashForTest has nothing tried again from now on, and [State.Close] store nothing: what
+// only memory has is lost, as by a crash. The caller's own writes go on.
+func (s *State) CrashForTest() { s.endLearners() }
 
 // SkipAddressForTest takes the next node address out of the pool, so a test
 // can register its next node at an address of its choosing.

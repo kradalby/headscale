@@ -59,3 +59,34 @@ func (l postgresLock) Close() error {
 
 	return errors.Join(err, l.Conn.Close())
 }
+
+// HoldLock has this server hold the database still. A lost connection drops the lock of
+// PostgreSQL unseen, and another server can have taken it, for which it fails with
+// [ErrDatabaseInUse]: also as long as PostgreSQL has not noticed the loss.
+func (hsdb *HSDatabase) HoldLock(ctx context.Context) error {
+	lock, ok := hsdb.lock.(postgresLock)
+	if !ok {
+		return nil
+	}
+
+	_, err := lock.ExecContext(ctx, "SELECT 1")
+	if err == nil {
+		return nil
+	}
+
+	_ = lock.Conn.Close()
+
+	sqlDB, err := hsdb.DB.DB()
+	if err != nil {
+		return err
+	}
+
+	again, err := lockPostgres(ctx, sqlDB)
+	if err != nil {
+		return err
+	}
+
+	hsdb.lock = again
+
+	return nil
+}

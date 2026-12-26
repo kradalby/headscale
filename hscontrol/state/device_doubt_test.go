@@ -36,7 +36,7 @@ func newDoubtNode(tb testing.TB) doubtNode {
 	tb.Helper()
 
 	s, alice, bob := loginState(tb)
-	s.beforeLearn = func() { <-s.closing.Done() }
+	s.beforeLearn = func() { <-s.stopping.Done() }
 
 	node, err := s.loginForTest(key.NewMachine().Public(), alice)
 	require.NoError(tb, err)
@@ -423,7 +423,7 @@ func TestCloseWaitsForTheLearners(t *testing.T) {
 	var ended atomic.Bool
 
 	s.beforeLearn = func() {
-		<-s.closing.Done()
+		<-s.stopping.Done()
 		<-time.After(50 * time.Millisecond)
 		ended.Store(true)
 	}
@@ -444,7 +444,7 @@ func TestNoLearnerStartsAfterTheEnd(t *testing.T) {
 
 	require.NoError(t, d.Close())
 	d.startOther()
-	d.learners.Wait()
+	d.WaitLearnedForTest()
 	assert.False(t, started.Load())
 }
 
@@ -1003,6 +1003,7 @@ func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
 // end of the server while it waits for a connection.
 func TestCloseEndsTheStoring(t *testing.T) {
 	d := newDoubtNode(t)
+	d.storeLastFor = 100 * time.Millisecond
 
 	pool, err := d.db.DB.DB()
 	require.NoError(t, err)

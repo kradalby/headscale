@@ -761,8 +761,8 @@ func (l *dbLevel) batch(at string) {
 	mem, db := l.quiet(at, l.s, before, ops, results)
 	l.w, l.doc, l.keys = mem.w, mem.doc, mem.keys
 
-	// Memory ahead of the database is what a restart loses; the level
-	// restarts from the database so the next writes start from one world.
+	// Memory ahead of the database is what a crash loses and an orderly stop
+	// stores; the level restarts so the next writes start from one world.
 	// The model sees an expiry as expired or not, so a failed memory-first
 	// write may run ahead where the projections agree (a node expired again).
 	ahead := !reflect.DeepEqual(modelProjection(mem), modelProjection(db))
@@ -772,7 +772,14 @@ func (l *dbLevel) batch(at string) {
 
 	if ahead {
 		l.tally.add("served ahead of the database")
-		l.restart(at, l.image(), db)
+
+		if rapid.Bool().Draw(l.t, "orderly stop") {
+			l.tally.add("orderly stops")
+			l.restart(at+", stopped", l.cfg.Database.Sqlite.Path, mem)
+		} else {
+			l.s.CrashForTest()
+			l.restart(at, l.image(), db)
+		}
 	}
 
 	if d := statemodel.Stored(l); d != "" {
@@ -817,8 +824,8 @@ func (l *dbLevel) batch(at string) {
 	}
 }
 
-// restart starts the level's State anew on the copy at path, which holds
-// m, as a crash leaves the server: no session survives. On PostgreSQL, of
+// restart starts the level's State anew on the database at path, its own or a copy,
+// which holds m once the State has ended: no session survives. On PostgreSQL, of
 // which there is no copy, it starts on the same database.
 func (l *dbLevel) restart(at, path string, m dbWorld) {
 	cfg := l.cfg

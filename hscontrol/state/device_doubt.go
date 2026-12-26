@@ -137,8 +137,7 @@ func (s *State) doubt(dev device, add func(d *deviceDoubt)) {
 	}
 }
 
-// startLearner runs do beside the caller, unless the State closes: no learner
-// may start while [State.Close] waits for them.
+// startLearner runs do beside the caller, unless [State.Close] waits for no more.
 func (s *State) startLearner(do func()) {
 	s.durableMu.Lock()
 	defer s.durableMu.Unlock()
@@ -148,9 +147,138 @@ func (s *State) startLearner(do func()) {
 
 // startLearnerLocked is [State.startLearner] for a caller holding durableMu.
 func (s *State) startLearnerLocked(do func()) {
-	if s.closing.Err() == nil {
-		s.learners.Go(do)
+	if s.closing.Err() != nil {
+		return
 	}
+
+	s.learning++
+
+	go func() {
+		defer s.learnerEnded()
+
+		do()
+	}()
+}
+
+func (s *State) learnerEnded() {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	s.learning--
+	if s.learning == 0 && s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
+}
+
+// learned is closed once no learner runs.
+func (s *State) learned() <-chan struct{} {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	if s.learning == 0 {
+		none := make(chan struct{})
+		close(none)
+
+		return none
+	}
+
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+
+	return s.idle
+}
+
+func (s *State) endLearners() {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	s.closed()
+}
+
+const (
+	// lastStoreTimeout bounds the last try of [State.Close]: after a full drain a
+	// service manager waits little longer.
+	lastStoreTimeout = 5 * time.Second
+	// endLearnersTimeout is how long it then waits for learners that hang on a lock,
+	// which a request that outlived the drain can hold.
+	endLearnersTimeout = time.Second
+)
+
+// storeLast has every learner try once more, then stores the rows that still lack what
+// memory has, and ends the learners. No learner runs after it but one that hangs.
+func (s *State) storeLast() {
+	timeout := time.AfterFunc(s.storeLastFor, s.endLearners)
+	defer timeout.Stop()
+
+	err := s.lastTry()
+	if err != nil {
+		log.Error().Err(err).Msg("the server stops and could not store all")
+	}
+
+	s.endLearners()
+
+	select {
+	case <-s.learned():
+	case <-time.After(endLearnersTimeout):
+		log.Warn().Msg("the server stops while a write still waits")
+	}
+}
+
+func (s *State) lastTry() error {
+	select {
+	case <-s.closing.Done():
+		return nil
+	case <-s.learned():
+		// Nothing to store or to learn: a row that falls behind has a learner.
+		return nil
+	default:
+	}
+
+	// Another server can have the database since a connection broke.
+	err := s.db.HoldLock(s.closing)
+	if err != nil {
+		return err
+	}
+
+	s.stop()
+
+	select {
+	case <-s.learned():
+	case <-s.closing.Done():
+	}
+
+	// Now no doubt holds back a row that can be stored.
+	stored := make(chan error, 1)
+
+	s.startLearner(func() { stored <- notPanicking(s.tryStoreRows) })
+
+	select {
+	case err := <-stored:
+		return err
+	case <-s.closing.Done():
+		return s.closing.Err()
+	}
+}
+
+// unstored are the nodes of which a restart brings something old back.
+func (s *State) unstored() []types.NodeID {
+	s.durableMu.Lock()
+	lost := s.behind.Clone()
+	s.durableMu.Unlock()
+
+	// A decision that was not stored either.
+	snap := s.Snapshot()
+
+	for dev, doubt := range s.doubts.All() {
+		if doubt.decided {
+			lost.Make()
+			lost.AddSlice(snap.profiles(dev.machine))
+		}
+	}
+
+	return slices.Sorted(maps.Keys(lost))
 }
 
 func (dev device) MarshalZerologObject(e *zerolog.Event) {
@@ -209,17 +337,17 @@ func (s *State) learn(dev device) {
 	)
 }
 
-// untilAnswered runs ask until the database answers it or the State closes.
-// about says in the log what it asks about.
-func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) {
+// untilAnswered runs ask until the database answers it, and once more when the State
+// closes. It reports whether it was answered. about says in the log what it asks about.
+func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool {
 	wait := backoff.NewExponentialBackOff()
 	wait.MaxInterval = maxLearnInterval
 
 	var logged time.Time
 
 	// Fails only when the State closes.
-	_, _ = backoff.Retry(
-		s.closing,
+	_, err := backoff.Retry(
+		s.stopping,
 		func() (struct{}, error) { return struct{}{}, notPanicking(ask) },
 		backoff.WithBackOff(wait),
 		backoff.WithMaxElapsedTime(0),
@@ -232,6 +360,11 @@ func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) {
 			}
 		}),
 	)
+	if err == nil {
+		return true
+	}
+
+	return s.closing.Err() == nil && notPanicking(ask) == nil
 }
 
 var errStillBehind = errors.New("rows lack what memory has")
@@ -241,7 +374,8 @@ var errStillBehind = errors.New("rows lack what memory has")
 // What failed a write is seldom gone at once, and who retries it comes first.
 func (s *State) storeRows() {
 	select {
-	case <-s.closing.Done():
+	case <-s.stopping.Done():
+		// The last try is of [State.storeLast].
 		return
 	case <-time.After(storeDelay):
 	}
@@ -665,12 +799,11 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 func (s *State) learnUserWrite(id uint) {
 	about := func(e *zerolog.Event) { e.Uint64(zf.UserID, uint64(id)) }
 
-	s.untilAnswered(
+	ended := s.untilAnswered(
 		func() error { return s.awaitWrite("users", uint64(id), true) },
 		about,
 	)
-
-	if s.closing.Err() != nil {
+	if !ended {
 		return
 	}
 

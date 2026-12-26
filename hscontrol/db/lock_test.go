@@ -44,26 +44,32 @@ func TestDatabaseRefusesASecondServer(t *testing.T) {
 	})
 
 	t.Run("postgres", func(t *testing.T) {
-		pu := newPostgresDBForTest(t)
-		pass, _ := pu.User.Password()
-		port, _ := strconv.Atoi(pu.Port())
-
-		check(t, &types.Config{
-			Database: types.DatabaseConfig{
-				Type: types.DatabasePostgres,
-				Postgres: types.PostgresConfig{
-					Host:               pu.Hostname(),
-					User:               pu.User.Username(),
-					Name:               strings.TrimLeft(pu.Path, "/"),
-					Pass:               types.Secret(pass),
-					Port:               port,
-					Ssl:                "disable",
-					MaxOpenConnections: 1,
-				},
-			},
-			Policy: types.PolicyConfig{Mode: types.PolicyModeDB},
-		})
+		check(t, postgresConfigForTest(t))
 	})
+}
+
+func postgresConfigForTest(t *testing.T) *types.Config {
+	t.Helper()
+
+	pu := newPostgresDBForTest(t)
+	pass, _ := pu.User.Password()
+	port, _ := strconv.Atoi(pu.Port())
+
+	return &types.Config{
+		Database: types.DatabaseConfig{
+			Type: types.DatabasePostgres,
+			Postgres: types.PostgresConfig{
+				Host:               pu.Hostname(),
+				User:               pu.User.Username(),
+				Name:               strings.TrimLeft(pu.Path, "/"),
+				Pass:               types.Secret(pass),
+				Port:               port,
+				Ssl:                "disable",
+				MaxOpenConnections: 1,
+			},
+		},
+		Policy: types.PolicyConfig{Mode: types.PolicyModeDB},
+	}
 }
 
 // TestPostgresLockGivenUpBeforeItsConnection: the lock is free once it is
@@ -117,4 +123,35 @@ func TestPrivateSQLiteDatabasesOpenTogether(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, users)
 	require.NoFileExists(t, ":memory:.lock")
+}
+
+// TestHoldLockAfterItsConnectionBroke: the server has the lock again, unless another one
+// took it in between.
+func TestHoldLockAfterItsConnectionBroke(t *testing.T) {
+	cfg := postgresConfigForTest(t)
+	first, err := NewHeadscaleDatabase(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+
+	breakLock := func() {
+		require.NoError(t, first.DB.Exec(
+			"SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "+
+				"WHERE locktype = 'advisory' AND pid <> pg_backend_pid()",
+		).Error)
+	}
+
+	require.NoError(t, first.HoldLock(t.Context()))
+	breakLock()
+	require.NoError(t, first.HoldLock(t.Context()))
+
+	_, err = NewHeadscaleDatabase(t.Context(), cfg)
+	require.ErrorIs(t, err, ErrDatabaseInUse)
+
+	breakLock()
+
+	second, err := NewHeadscaleDatabase(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = second.Close() })
+
+	require.ErrorIs(t, first.HoldLock(t.Context()), ErrDatabaseInUse)
 }

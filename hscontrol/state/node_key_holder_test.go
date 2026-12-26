@@ -345,7 +345,7 @@ func TestLostLoginKeepsATakenNodeKey(t *testing.T) {
 
 	s, p, cfg := lostCommitState(t, nil)
 	s = withoutCommitStatus(t, s, cfg)
-	s.beforeLearn = func() { <-s.closing.Done() }
+	s.beforeLearn = func() { <-s.stopping.Done() }
 
 	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bobby")
 	require.NoError(t, s.UpdatePolicyManagerUsersForTest())

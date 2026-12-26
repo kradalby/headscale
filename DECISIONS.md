@@ -59,10 +59,12 @@ it wrote. Memory may run ahead of the database only by a write whose own
 statement failed: node writes go to memory first, and a failed persist
 leaves the change served and unstored until another write of the node, or the
 server itself, stores it (`State.behind`). The server tries again within ten
-seconds until it can, so only a restart before that loses the change: readers
-saw it, and its writer was told that it failed. Every other refused write,
-such as a login, a user, a key or a policy, changes nothing: no reader and no
-restart sees it.
+seconds until it can, and once more in an orderly stop, for a few seconds at
+most. Only a crash, or a last try that fails too, loses the change: readers saw
+it, and its writer was told that it failed. After such a try the log names the
+nodes. A server that finds at its stop that another one has its database does
+not try. Every other refused write, such as a login, a user, a key or a policy,
+changes nothing: no reader and no restart sees it.
 `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
 The one exception is a PostgreSQL connection that breaks at COMMIT while the
@@ -81,7 +83,8 @@ database cannot say, within a few seconds or at all, how the write ended
   stored after the doubt.
 - a decision on a new device that failed to be stored: memory has it, and the
   rows get it before they are read, so that a device which has to wait is not let
-  in by an older row. Only a restart before that takes the row's
+  in by an older row. Only a crash before that, or a last try that fails too,
+  brings the row's back
 - a change of a user: the server waits in the background until the write has
   ended, and reads the users again
 - a policy: the write answers an error unless the row can be read and has it.

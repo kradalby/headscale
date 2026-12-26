@@ -47,6 +47,7 @@ func TestRapidCloseDoesNotWaitForAStalledDatabase(t *testing.T) {
 		d := newDoubtNode(caseTB{t, rt})
 		s, node := d.State, d.node
 		s.beforeLearn = nil
+		s.storeLastFor = 100 * time.Millisecond
 
 		var (
 			refuses, counts, stalled atomic.Bool

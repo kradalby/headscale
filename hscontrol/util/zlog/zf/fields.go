@@ -13,6 +13,7 @@ package zf
 // Node fields.
 const (
 	NodeID             = "node.id"
+	NodeIDs            = "node.ids"
 	NodeName           = "node.name"
 	NodeKey            = "node.key"
 	NodeTags           = "node.tags"
