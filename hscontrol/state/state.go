@@ -5560,10 +5560,9 @@ func (s *State) judgeRoutes(before types.NodeView, n *types.Node) bool {
 	}
 
 	approved, auto := n.ApprovedRoutes, n.AutoApprovedRoutes
-	byAdmin := slices.DeleteFunc(
-		slices.Clone(approved),
-		func(r netip.Prefix) bool { return slices.Contains(auto, r) },
-	)
+	byPolicy := set.SetOf(auto)
+	byAdmin := slices.DeleteFunc(slices.Clone(approved), byPolicy.Contains)
+	enabled := set.SetOf(byAdmin)
 
 	n.ApprovedRoutes, _ = policy.ApproveRoutesWithPolicy(
 		s.Snapshot().Policy(),
@@ -5574,7 +5573,7 @@ func (s *State) judgeRoutes(before types.NodeView, n *types.Node) bool {
 
 	n.AutoApprovedRoutes = nil
 	for _, r := range n.ApprovedRoutes {
-		if !slices.Contains(byAdmin, r) {
+		if !enabled.Contains(r) {
 			n.AutoApprovedRoutes = append(n.AutoApprovedRoutes, r)
 		}
 	}

@@ -1814,26 +1814,53 @@ func (pm *PolicyManager) compiledFor(node types.NodeView) bool {
 		slices.Equal(held.IPs(), node.IPs())
 }
 
-// usersWith is the users of the compile, with user if it knows none of that
-// ID: a login may just have created it. Of one it knows, a login holds the copy
-// that it read as it began.
-func (pm *PolicyManager) usersWith(user types.UserView) []types.User {
-	if !user.Valid() || slices.ContainsFunc(
-		pm.users,
-		func(u types.User) bool { return u.ID == user.ID() },
-	) {
-		return pm.users
+// namesakes is user, as the compile knows it if it does, and every user of the
+// compile that shares an identifier with it: whom else an identifier of user can mean
+// decides whether it means user. A login may just have created user, and of one that
+// the compile knows it holds the copy that it read as it began.
+func (pm *PolicyManager) namesakes(user types.UserView) types.Users {
+	if !user.Valid() {
+		return nil
 	}
 
-	return append(slices.Clone(pm.users), *user.AsStruct())
+	users := pm.users
+	i := slices.IndexFunc(users, func(u types.User) bool { return u.ID == user.ID() })
+
+	if i < 0 {
+		i, users = len(users), append(slices.Clip(users), *user.AsStruct())
+	}
+
+	self := users[i]
+	names := []string{self.Name, self.Email, self.ProviderIdentifier.String}
+	shares := func(name string) bool { return name != "" && slices.Contains(names, name) }
+
+	var same types.Users
+
+	// In their order: the first of two with one provider identifier has it.
+	for _, u := range users {
+		if u.ID == self.ID || shares(u.Name) || shares(u.Email) ||
+			shares(u.ProviderIdentifier.String) {
+			same = append(same, u)
+		}
+	}
+
+	return same
 }
 
 func (pm *PolicyManager) NodeCanApproveRoute(
 	node types.NodeView,
 	route netip.Prefix,
 ) bool {
+	return pm.RouteApprover(node)(route)
+}
+
+// RouteApprover resolves the auto-approvers for node once, and returns whether it may
+// approve a route. A client chooses how many routes it announces, and every other
+// write of a node can wait for this one.
+func (pm *PolicyManager) RouteApprover(node types.NodeView) func(netip.Prefix) bool {
+	none := func(netip.Prefix) bool { return false }
 	if pm == nil {
-		return false
+		return none
 	}
 
 	// Approvers match by address, each held by one node: NewState refuses a
@@ -1845,60 +1872,65 @@ func (pm *PolicyManager) NodeCanApproveRoute(
 	// its approval serves the routes with no new report. A node as a write
 	// is about to make it has an owner that the compile does not know yet.
 	if !node.Approved() || !pm.compiledFor(node) {
+		if !pm.pol.hasAutoApprovers() {
+			return none
+		}
+
 		var err error
 
 		asked := node.WithoutRefusal()
 
+		// Many prefixes can name one large group.
+		pol := *pm.pol
+		pol.aliases = map[aliasKey]aliasResult{}
+
 		autoMap, exitSet, err = resolveAutoApprovers(
-			pm.pol,
-			pm.usersWith(asked.PolicyUser()),
+			&pol,
+			pm.namesakes(asked.PolicyUser()),
 			views.SliceOf([]types.NodeView{asked}),
 		)
 		if err != nil {
-			return false
+			return none
 		}
 	}
 
-	// If the route to-be-approved is an exit route, then we need to check
-	// if the node is in allowed to approve it. This is treated differently
-	// than the auto-approvers, as the auto-approvers are not allowed to
-	// approve the whole /0 range.
-	// However, an auto approver might be /0, meaning that they can approve
-	// all routes available, just not exit nodes.
-	if tsaddr.IsExitRoute(route) {
-		if exitSet == nil {
-			return false
-		}
+	ips := node.IPs()
+	mayExit := exitSet != nil && slices.ContainsFunc(ips, exitSet.Contains)
 
-		return slices.ContainsFunc(node.IPs(), exitSet.Contains)
-	}
+	var all []netip.Prefix
 
-	// The fast path is that a node requests to approve a prefix
-	// where there is an exact entry, e.g. 10.0.0.0/8, then
-	// check and return quickly
-	if approvers, ok := autoMap[route]; ok {
-		canApprove := slices.ContainsFunc(node.IPs(), approvers.Contains)
-		if canApprove {
-			return true
+	for prefix, approvers := range autoMap {
+		if slices.ContainsFunc(ips, approvers.Contains) {
+			all = append(all, prefix.Masked())
 		}
 	}
 
-	// The slow path is that the node tries to approve
-	// 10.0.10.0/24, which is a part of 10.0.0.0/8, then we
-	// cannot just lookup in the prefix map and have to check
-	// if there is a "parent" prefix available.
-	for prefix, approveAddrs := range autoMap {
-		// Check if prefix is larger (so containing) and then overlaps
-		// the route to see if the node can approve a subset of an autoapprover
-		if prefix.Bits() <= route.Bits() && prefix.Overlaps(route) {
-			canApprove := slices.ContainsFunc(node.IPs(), approveAddrs.Contains)
-			if canApprove {
-				return true
-			}
+	slices.SortFunc(all, netip.Prefix.Compare)
+
+	// Without those inside another, the only one that can hold a route is the last
+	// that does not sort after it.
+	mayServe := all[:0]
+	for _, prefix := range all {
+		if n := len(mayServe); n == 0 || !mayServe[n-1].Overlaps(prefix) {
+			mayServe = append(mayServe, prefix)
 		}
 	}
 
-	return false
+	return func(route netip.Prefix) bool {
+		// An approver of 0.0.0.0/0 may approve every route but an exit route, which
+		// has approvers of its own.
+		if tsaddr.IsExitRoute(route) {
+			return mayExit
+		}
+
+		i, found := slices.BinarySearchFunc(
+			mayServe,
+			route.Masked(),
+			netip.Prefix.Compare,
+		)
+
+		return found || i > 0 && mayServe[i-1].Overlaps(route)
+	}
 }
 
 // viaPrep is the part of [PolicyManager.ViaRoutesForPeer] that is the same

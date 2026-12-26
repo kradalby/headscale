@@ -50,6 +50,10 @@ type PolicyManager interface {
 	// NodeCanApproveRoute reports whether the given node can approve the given route.
 	NodeCanApproveRoute(node types.NodeView, route netip.Prefix) bool
 
+	// RouteApprover is NodeCanApproveRoute for many routes of node: what the policy
+	// says of node is resolved once.
+	RouteApprover(node types.NodeView) func(route netip.Prefix) bool
+
 	// NodeCapMap returns compiled policy capabilities for the given node,
 	// or nil when none target it. The map is a defensive clone; its values
 	// are shared and read-only. It describes the node's own capabilities,
