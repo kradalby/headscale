@@ -1630,6 +1630,79 @@ func TestUnknownPolicyIsPutInForce(t *testing.T) {
 	}
 }
 
+// TestStartWaitsForUnknownWrites: a server that stopped can leave a write of the policy
+// or of a user whose COMMIT is still on its way. The next one has it from its start, so
+// that it serves no older policy and gives no second user the same address.
+func TestStartWaitsForUnknownWrites(t *testing.T) {
+	t.Parallel()
+
+	const (
+		wanted = `{"hosts": {"lost": "192.0.2.1"}}`
+		email  = "new@example.com"
+	)
+
+	for name, tt := range map[string]struct {
+		write func(s *State, alice types.UserID) error
+		has   func(t *testing.T, s *State)
+	}{
+		"policy": {
+			write: func(s *State, _ types.UserID) error {
+				_, _, err := s.UpdatePolicy([]byte(wanted))
+
+				return err
+			},
+			has: func(t *testing.T, s *State) {
+				t.Helper()
+
+				assert.JSONEq(t, wanted, s.Policy().Data)
+			},
+		},
+		"user": {
+			write: func(s *State, alice types.UserID) error {
+				_, err := s.UpdateUser(alice, func(u *types.User) error {
+					u.Email = email
+
+					return nil
+				})
+
+				return err
+			},
+			has: func(t *testing.T, s *State) {
+				t.Helper()
+
+				_, err := s.CreateLocalUser(types.User{Name: "carol", Email: email})
+				require.ErrorIs(t, err, db.ErrUserEmailTaken)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, cfg := lostCommitState(t, nil)
+			s = withoutCommitStatus(t, s, cfg)
+			alice := s.CreateUserForTest("alice")
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			lands := make(chan struct{})
+			p.fault(commitFault{lands: lands})
+
+			err := tt.write(s, types.UserID(alice.ID))
+			require.True(t, errorIsUnknown(err), "%v", err)
+			require.NoError(t, s.Close())
+
+			// Long enough for a start that does not wait.
+			time.AfterFunc(2*time.Second, func() { close(lands) })
+
+			s, err = NewState(t.Context(), cfg)
+			require.NoError(t, err)
+
+			defer s.Close()
+
+			tt.has(t, s)
+		})
+	}
+}
+
 // TestUnknownBackfillIsServed: the addresses that a backfill stored are in memory
 // though its COMMIT got no answer, and those it did not store are free. If the
 // database is away then, the next backfill does it, which has nothing to store.

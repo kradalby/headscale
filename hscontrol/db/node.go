@@ -141,12 +141,13 @@ func ListNodes(tx *gorm.DB, nodeIDs ...types.NodeID) (types.Nodes, error) {
 	return listNodes(tx.Where(nodeIDs))
 }
 
-// maxWriterWait bounds how long a start waits for writes of nodes.
+// maxWriterWait bounds how long a start waits for the writes of the server before it.
 const maxWriterWait = 30 * time.Second
 
-// NodesAtStart returns the nodes that no write still on its way will change: a server
-// that stopped can leave one whose COMMIT PostgreSQL has yet to do, and an address in
-// it would be handed out again. It also forgets who made a node when that user is gone.
+// NodesAtStart returns the nodes, once no write of what a start reads is still on its
+// way: a server that stopped can leave one whose COMMIT PostgreSQL has yet to do. An
+// address in it would be handed out again, or the policy before it be served. It also
+// forgets who made a node when that user is gone.
 func (hsdb *HSDatabase) NodesAtStart(ctx context.Context) (types.Nodes, error) {
 	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (types.Nodes, error) {
 		if tx.Name() == "postgres" {
@@ -155,10 +156,12 @@ func (hsdb *HSDatabase) NodesAtStart(ctx context.Context) (types.Nodes, error) {
 				return nil, err
 			}
 
-			err = tx.Exec("LOCK TABLE nodes IN SHARE ROW EXCLUSIVE MODE").Error
+			err = tx.Exec(
+				"LOCK TABLE users, nodes, policies IN SHARE ROW EXCLUSIVE MODE",
+			).Error
 			if err != nil {
 				return nil, fmt.Errorf(
-					"waiting for the writes of nodes of another connection to end: %w",
+					"waiting for the writes of another connection to end: %w",
 					err,
 				)
 			}
