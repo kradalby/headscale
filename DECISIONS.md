@@ -278,6 +278,11 @@ keeps the name it chose until its write has ended. Another node gets a suffix, o
 rename is refused, though no node shows that name. Else two rows can have one name, and
 the next start renames a node (`TestNameIsHeldUntilTheRowHasTheNext`).
 
+Only the writer of the graph changes the held names, so a join takes a turn of it. A
+concurrent map that a join claims a name in, before it looks for it in a snapshot, saves
+the turn but has a hole: a join that claims the old name just before a rename finds it
+free after, while the row of the renamed node still has it.
+
 ### Reserve the capability-source namespace
 
 Policy-authored capabilities under `https://headscale.net/cap/src/` are
