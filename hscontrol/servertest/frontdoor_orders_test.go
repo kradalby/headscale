@@ -7703,14 +7703,19 @@ func (fd *frontDoor) userEnds(u uint) {
 	}
 }
 
-// policyOp writes the whole policy, with one edit against the one in force
-// before the race.
-func (fd *frontDoor) policyOp() *op {
-	next := fd.w.Apply(policymodel.DrawPolicyEdit(
+// policyNext draws one edit of the policy.
+func (fd *frontDoor) policyNext() policymodel.Policy {
+	return fd.w.Apply(policymodel.DrawPolicyEdit(
 		fd.t,
 		fd.w,
 		rapid.Bool().Draw(fd.t, "raced policy: access"),
 	)).Policy
+}
+
+// policyOp writes the whole policy, with one edit against the one in force
+// before the race.
+func (fd *frontDoor) policyOp() *op {
+	next := fd.policyNext()
 
 	switch {
 	case fd.policyFile != "" && rapid.Bool().Draw(fd.t, "past the policy file"):
@@ -8411,8 +8416,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	// Two write on the condition of one read.
 	if len(ops) == 0 && fd.policyFile == "" &&
-		uniform(fd.t, 8, "two write the policy") == 0 {
-		ops = append(ops, fd.policyOp(), fd.policyOp())
+		uniform(fd.t, 6, "two write the policy") == 0 {
+		ops = append(ops, fd.policyWriteIf(fd.policyNext()), fd.policyOp())
 	}
 
 	if len(ops) == 0 {
