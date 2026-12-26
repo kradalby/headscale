@@ -676,7 +676,9 @@ type DatabaseConfig struct {
 	// that setting to the driver, which reads the `PG*` environment
 	// variables and falls back to the defaults of libpq, PostgreSQL's
 	// client library: a local socket, the OS user, and TLS if the server
-	// offers it.
+	// offers it. A connection pooler in front of PostgreSQL must run in
+	// session mode: the lock that keeps a second server off the database
+	// belongs to a session.
 	Postgres PostgresConfig `koanf:"postgres"`
 }
 

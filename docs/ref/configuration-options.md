@@ -1564,7 +1564,7 @@ The number of WAL frames after which the WAL is checkpointed automatically; zero
 
 ### `database.postgres` { #database.postgres data-toc-label="postgres" }
 
-PostgreSQL, read only when [`database.type`](#database.type) is `postgres`. An empty `host`, `name`, `user`, `pass` or `ssl` leaves that setting to the driver, which reads the `PG*` environment variables and falls back to the defaults of libpq, PostgreSQL's client library: a local socket, the OS user, and TLS if the server offers it.
+PostgreSQL, read only when [`database.type`](#database.type) is `postgres`. An empty `host`, `name`, `user`, `pass` or `ssl` leaves that setting to the driver, which reads the `PG*` environment variables and falls back to the defaults of libpq, PostgreSQL's client library: a local socket, the OS user, and TLS if the server offers it. A connection pooler in front of PostgreSQL must run in session mode: the lock that keeps a second server off the database belongs to a session.
 
 ??? example "All `database.postgres` keys and defaults"
 
