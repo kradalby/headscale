@@ -172,6 +172,7 @@ func TestWorldMembershipWritesWalkNoNodes(t *testing.T) {
 
 	const pol = `{
 		"tagOwners": {"tag:a": ["alice@"], "tag:b": ["alice@"]},
+		"autoApprovers": {"routes": {"10.1.0.0/16": ["tag:b"]}},
 		"acls": [
 			{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:a:*"]},
 			{"action": "accept", "src": ["tag:a"], "dst": ["tag:b:*"]}

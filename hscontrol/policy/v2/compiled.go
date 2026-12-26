@@ -1289,6 +1289,7 @@ type nodeChange struct {
 	users    map[uint]struct{}
 	routes   bool // a node's approved routes changed
 	untagged bool // an untagged node, an autogroup:member, changed
+	refused  int  // how many more nodes have their client ask for refused tags
 
 	// Current identities of changed owners, populated by indexUsers.
 	userNames map[string]struct{}
@@ -1375,12 +1376,20 @@ func diffNodes(prev, pm *PolicyManager) *nodeChange {
 			note(old)
 
 			was = rawSubnetApprovals(old)
+
+			if old.AskRefused() {
+				c.refused--
+			}
 		}
 
 		if has {
 			note(n)
 
 			is = rawSubnetApprovals(n)
+
+			if n.AskRefused() {
+				c.refused++
+			}
 		}
 
 		c.routes = c.routes || !slices.Equal(was, is)

@@ -1868,10 +1868,53 @@ func (ap AutoApproverPolicy) MarshalJSON() ([]byte, error) {
 	return json.Marshal(&obj)
 }
 
+// hasAutoApprovers reports whether pol names any auto-approver.
+func (pol *Policy) hasAutoApprovers() bool {
+	return pol != nil &&
+		(len(pol.AutoApprovers.Routes) > 0 || len(pol.AutoApprovers.ExitNode) > 0)
+}
+
+// countRefused returns how many of nodes have their client ask for refused tags.
+func countRefused(nodes views.Slice[types.NodeView]) int {
+	nodeWalks.Add(1)
+
+	refused := 0
+
+	for _, n := range nodes.All() {
+		if n.AskRefused() {
+			refused++
+		}
+	}
+
+	return refused
+}
+
+// withoutRefusals returns nodes, and pol to resolve against them, as the
+// auto-approvers take them: a node serves the routes of its user also while the
+// tags it asks for are refused, as on Tailscale SaaS.
+func (pol *Policy) withoutRefusals(
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+) (*Policy, views.Slice[types.NodeView]) {
+	all := nodes.AsSlice()
+	for i, n := range all {
+		all[i] = n.WithoutRefusal()
+	}
+
+	nodes = views.SliceOf(all)
+
+	// What pol has resolved already is for the refused nodes, and the rest of the
+	// compile must not find what is resolved here.
+	pol = pol.withNodesByTag(nodes).withResolvedGroups(users, nodes)
+	pol.aliases = nil
+
+	return pol, nodes
+}
+
 // resolveAutoApprovers resolves the [AutoApprovers] to a map of [netip.Prefix] to [netipx.IPSet].
 // The resulting map can be used to quickly look up if a node can self-approve a route.
-// It is intended for internal use in a [PolicyManager]. A node serves the routes of
-// its user also while the tags it asks for are refused, as on Tailscale SaaS.
+// It is intended for internal use in a [PolicyManager]. The nodes are to be without
+// their refusals: see [Policy.withoutRefusals].
 func resolveAutoApprovers(
 	p *Policy,
 	users types.Users,
@@ -1879,20 +1922,6 @@ func resolveAutoApprovers(
 ) (map[netip.Prefix]*netipx.IPSet, *netipx.IPSet, error) {
 	if p == nil {
 		return nil, nil, nil
-	}
-
-	if slices.ContainsFunc(nodes.AsSlice(), types.NodeView.AskRefused) {
-		all := nodes.AsSlice()
-		for i, n := range all {
-			all[i] = n.WithoutRefusal()
-		}
-
-		nodes = views.SliceOf(all)
-
-		// What p has resolved already is for the refused nodes, and the rest of
-		// the compile must not find what is resolved here.
-		p = p.withNodesByTag(nodes).withResolvedGroups(users, nodes)
-		p.aliases = nil
 	}
 
 	var err error

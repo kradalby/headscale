@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -146,6 +147,88 @@ func TestRefusedAskKeepsRoutesOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRefusalsAreCountedFromTheLastCompile: a compile that takes over from the last one
+// knows as one from scratch whether a node is refused, so its auto-approvers are the same.
+func TestRefusalsAreCountedFromTheLastCompile(t *testing.T) {
+	t.Parallel()
+
+	alice := types.User{Name: "alice", ID: 1}
+	users := []types.User{alice}
+	node := func(id types.NodeID, refused bool) *types.Node {
+		ip := netip.MustParseAddr(fmt.Sprintf("100.64.0.%d", id))
+
+		return &types.Node{
+			ID: id, IPv4: &ip, Approved: true,
+			UserID: &alice.ID, User: &alice, AskRefused: refused,
+		}
+	}
+	tagged := node(1, false)
+	tagged.Tags, tagged.UserID, tagged.User = types.Strings{"tag:server"}, nil, nil
+
+	const policy = `{
+		"tagOwners": {"tag:server": []},
+		"autoApprovers": {
+			"routes": {"10.1.0.0/16": ["alice@"]}, "exitNode": ["alice@"],
+		},
+	}`
+
+	for _, maps := range []bool{true, false} {
+		var prev *PolicyManager
+
+		for i, step := range []struct {
+			nodes   types.Nodes
+			refused int
+		}{
+			{types.Nodes{node(1, false), node(2, false)}, 0},
+			{types.Nodes{node(1, true), node(2, false)}, 1},
+			{types.Nodes{node(1, true), node(2, false), node(3, true)}, 2},
+			{types.Nodes{node(1, true), node(2, true), node(3, true)}, 3},
+			{types.Nodes{tagged, node(2, true), node(3, true)}, 2},
+			{types.Nodes{tagged, node(2, true)}, 1},
+			{types.Nodes{tagged, node(2, false)}, 0},
+		} {
+			var members *NodeMap
+			if maps {
+				members = nodeMapOf(step.nodes)
+			}
+
+			nodes := step.nodes.ViewSlice()
+
+			next, err := NewPolicyManagerFromMembers(
+				prev,
+				[]byte(policy),
+				users,
+				nodes,
+				members,
+			)
+			require.NoError(t, err)
+
+			fresh, err := NewPolicyManager([]byte(policy), users, nodes)
+			require.NoError(t, err)
+
+			assert.Equal(t, step.refused, next.refused, "maps=%t step %d", maps, i)
+			assert.Equal(t, step.refused, fresh.refused, "maps=%t step %d", maps, i)
+
+			for _, n := range step.nodes {
+				for _, route := range []string{"10.1.1.0/24", "0.0.0.0/0"} {
+					assert.Equal(
+						t,
+						!n.IsTagged(),
+						next.NodeCanApproveRoute(n.View(), netip.MustParsePrefix(route)),
+						"maps=%t step %d node %d %s",
+						maps,
+						i,
+						n.ID,
+						route,
+					)
+				}
+			}
+
+			prev = next
+		}
 	}
 }
 

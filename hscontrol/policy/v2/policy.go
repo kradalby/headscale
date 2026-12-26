@@ -67,6 +67,9 @@ type PolicyManager struct {
 	tagOwnerMap    map[Tag]*netipx.IPSet
 	exitSet        *netipx.IPSet
 	autoApproveMap map[netip.Prefix]*netipx.IPSet
+	// refused is how many nodes have their client ask for refused tags. Only a
+	// policy with auto-approvers reads it, and only then is it counted.
+	refused int
 
 	// userNodeIdx is built on first read: no node write reads it unless SSH
 	// rules name a user's own devices.
@@ -462,7 +465,20 @@ func newPolicyManager(
 		return nil, fmt.Errorf("resolving tag owners map: %w", err)
 	}
 
-	autoMap, exitSet, err := resolveAutoApprovers(indexed, users, nodes)
+	if pol.hasAutoApprovers() {
+		if change != nil {
+			pm.refused = prev.refused + change.refused
+		} else {
+			pm.refused = countRefused(nodes)
+		}
+	}
+
+	approverPol, approverNodes := indexed, nodes
+	if pm.refused > 0 {
+		approverPol, approverNodes = indexed.withoutRefusals(users, nodes)
+	}
+
+	autoMap, exitSet, err := resolveAutoApprovers(approverPol, users, approverNodes)
 	if err != nil {
 		return nil, fmt.Errorf("resolving auto approvers map: %w", err)
 	}
@@ -1887,10 +1903,12 @@ func (pm *PolicyManager) NodeCanApproveRoute(
 	if !node.Approved() || !pm.compiledFor(node) {
 		var err error
 
+		asked := node.WithoutRefusal()
+
 		autoMap, exitSet, err = resolveAutoApprovers(
 			pm.pol,
-			pm.usersWith(node.WithoutRefusal().PolicyUser()),
-			views.SliceOf([]types.NodeView{node}),
+			pm.usersWith(asked.PolicyUser()),
+			views.SliceOf([]types.NodeView{asked}),
 		)
 		if err != nil {
 			return false
