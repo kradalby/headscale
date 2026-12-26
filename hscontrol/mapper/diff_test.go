@@ -2255,3 +2255,43 @@ func TestNodeWithoutHostinfoRenders(t *testing.T) {
 		})
 	}
 }
+
+// TestDERPScoresGoInOneSharedCopy: the sessions that lose the region scores at one
+// commit send one map, with a score of 1 for each region that had one, and the
+// snapshots' maps stay as they are.
+func TestDERPScoresGoInOneSharedCopy(t *testing.T) {
+	scored := &tailcfg.DERPMap{
+		Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{900: {RegionID: 900}},
+		HomeParams: &tailcfg.DERPHomeParams{
+			RegionScore: map[tailcfg.DERPRegionID]float64{900: 0.5, 901: 2},
+		},
+	}
+	plain := &tailcfg.DERPMap{Regions: scored.Regions}
+
+	sent, next := testNetMap(), testNetMap()
+	sent.derpMap, next.derpMap = scored, plain
+
+	var frames frameCache
+
+	first := diff(capVer, sent, next, &frames)
+	second := diff(capVer, sent, next, &frames)
+
+	require.Len(t, first, 1)
+	require.Len(t, second, 1)
+	require.Same(t, first[0].DERPMap, second[0].DERPMap)
+	require.Equal(
+		t,
+		map[tailcfg.DERPRegionID]float64{900: 1, 901: 1},
+		first[0].DERPMap.HomeParams.RegionScore,
+	)
+	require.Equal(
+		t,
+		plain.Regions,
+		first[0].DERPMap.Regions,
+	)
+	require.Nil(t, plain.HomeParams)
+	require.InDelta(t, 0.5, scored.HomeParams.RegionScore[900], 0)
+
+	sent.derpMap, next.derpMap = plain, scored
+	require.Same(t, scored, diff(capVer, sent, next, &frames)[0].DERPMap)
+}

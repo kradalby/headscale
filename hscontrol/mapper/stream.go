@@ -1905,6 +1905,11 @@ type frameCache struct {
 	// sending it hold the same one.
 	patches map[[2]*tailcfg.Node]patchResult
 
+	// derpMaps holds the DERP map between two of the snapshots' that lose
+	// their region scores ([derpMapAfter]), so sessions sending it hold the
+	// same one.
+	derpMaps map[[2]*tailcfg.DERPMap]*tailcfg.DERPMap
+
 	// frames holds the shared response by what it carries: its one patch
 	// or its DERP map.
 	frames map[any]*sharedFrame
@@ -1922,6 +1927,7 @@ func (fc *frameCache) advance(at time.Time) bool {
 	if fc.frames == nil || at.After(fc.at) {
 		fc.at = at
 		fc.patches = map[[2]*tailcfg.Node]patchResult{}
+		fc.derpMaps = map[[2]*tailcfg.DERPMap]*tailcfg.DERPMap{}
 		fc.frames = map[any]*sharedFrame{}
 		fc.byResp = map[*tailcfg.MapResponse]*sharedFrame{}
 	}
@@ -1939,7 +1945,7 @@ func (fc *frameCache) release(at time.Time) {
 
 	if at.After(fc.at) {
 		fc.at = at
-		fc.patches, fc.frames, fc.byResp = nil, nil, nil
+		fc.patches, fc.derpMaps, fc.frames, fc.byResp = nil, nil, nil, nil
 	}
 }
 
@@ -1992,6 +1998,31 @@ func (fc *frameCache) patch(
 	return p, ok
 }
 
+// derpMap is [derpMapAfter], shared between sessions sending it at commit
+// time at.
+func (fc *frameCache) derpMap(
+	at time.Time,
+	before, after *tailcfg.DERPMap,
+) *tailcfg.DERPMap {
+	if fc == nil || !losesScores(before, after) {
+		return derpMapAfter(before, after)
+	}
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	if !fc.advance(at) {
+		return derpMapAfter(before, after)
+	}
+
+	key := [2]*tailcfg.DERPMap{before, after}
+	if _, ok := fc.derpMaps[key]; !ok {
+		fc.derpMaps[key] = derpMapAfter(before, after)
+	}
+
+	return fc.derpMaps[key]
+}
+
 // share returns the response all sessions with resp's content send: one
 // holding just a single shared patch and a ControlTime is shared, any
 // other is returned as is.
@@ -2028,7 +2059,8 @@ func (fc *frameCache) share(resp *tailcfg.MapResponse) *tailcfg.MapResponse {
 }
 
 // derpOnly reports whether resp holds a DERP map and its time and nothing
-// else; every session is sent the snapshot's.
+// else; every session is sent the snapshot's, or the same one made from it
+// ([frameCache.derpMap]).
 func derpOnly(resp *tailcfg.MapResponse) bool {
 	if resp.ControlTime == nil || resp.DERPMap == nil {
 		return false

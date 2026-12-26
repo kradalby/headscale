@@ -150,7 +150,7 @@ func diff(
 	}
 
 	if sent.derpMap != next.derpMap && !reflect.DeepEqual(sent.derpMap, next.derpMap) {
-		resp.DERPMap = next.derpMap
+		resp.DERPMap = frames.derpMap(next.at, sent.derpMap, next.derpMap)
 		changed = true
 	}
 
@@ -183,6 +183,38 @@ func diff(
 	}
 
 	return out
+}
+
+// derpMapAfter returns the DERP map that takes a client holding before to after.
+// A client keeps its region scores when a map has none, so scores that go are
+// sent as 1, what a region without a score counts as. after is shared and stays
+// as it is.
+func derpMapAfter(before, after *tailcfg.DERPMap) *tailcfg.DERPMap {
+	if !losesScores(before, after) {
+		return after
+	}
+
+	scores := make(
+		map[tailcfg.DERPRegionID]float64,
+		len(before.HomeParams.RegionScore),
+	)
+	for id := range before.HomeParams.RegionScore {
+		scores[id] = 1
+	}
+
+	out := *after
+	out.HomeParams = &tailcfg.DERPHomeParams{RegionScore: scores}
+
+	return &out
+}
+
+// losesScores reports whether before has region scores and after has none.
+func losesScores(before, after *tailcfg.DERPMap) bool {
+	scored := func(dm *tailcfg.DERPMap) bool {
+		return dm.HomeParams != nil && len(dm.HomeParams.RegionScore) > 0
+	}
+
+	return before != nil && after != nil && scored(before) && !scored(after)
 }
 
 // appendLastSeen adds to patches the LastSeen a whole after carries that

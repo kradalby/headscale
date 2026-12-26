@@ -14,8 +14,8 @@ import (
 // DERP region scores headscale sends (#2918). Without scores the map has no
 // HomeParams, as SaaS sends (nodeattrs-derpmap-* captures). A client keeps
 // its last scores when a later map has none: nil means "no change", and an
-// empty map is dropped by omitempty on the wire. Only a new map session
-// clears them, which docs/ref/derp.md tells operators.
+// empty map is dropped by omitempty on the wire. So scores that go are sent
+// as 1, the same as no score.
 func TestDERPHomeParamsReachClient(t *testing.T) {
 	srv := servertest.NewServer(t)
 	client := servertest.NewClient(
@@ -101,19 +101,19 @@ func TestDERPHomeParamsReachClient(t *testing.T) {
 	waitScores("rescored", map[tailcfg.DERPRegionID]float64{900: 2})
 
 	push("removed", nil)
-	waitScores("removed", map[tailcfg.DERPRegionID]float64{900: 2})
+	waitScores("removed", map[tailcfg.DERPRegionID]float64{900: 1})
+
+	push(
+		"scored again",
+		&tailcfg.DERPHomeParams{RegionScore: map[tailcfg.DERPRegionID]float64{900: 3}},
+	)
+	waitScores("scored again", map[tailcfg.DERPRegionID]float64{900: 3})
 
 	push(
 		"emptied",
 		&tailcfg.DERPHomeParams{RegionScore: map[tailcfg.DERPRegionID]float64{}},
 	)
-	waitScores("emptied", map[tailcfg.DERPRegionID]float64{900: 2})
-
-	push(
-		"reset",
-		&tailcfg.DERPHomeParams{RegionScore: map[tailcfg.DERPRegionID]float64{900: 1}},
-	)
-	waitScores("reset", map[tailcfg.DERPRegionID]float64{900: 1})
+	waitScores("emptied", map[tailcfg.DERPRegionID]float64{900: 1})
 
 	push("reconnected", nil)
 	client.Reconnect(t)
