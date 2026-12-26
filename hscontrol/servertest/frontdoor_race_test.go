@@ -16,6 +16,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"tailscale.com/types/key"
@@ -262,8 +263,25 @@ func (fd *frontDoor) readDiffers(r *fdRead, collected map[types.NodeID]bool) str
 	return ""
 }
 
-// anyKey reports whether a node of this model has the node key that k says.
+// anyKey reports whether a node of this model has the node key that k says, or a client
+// ever sent it.
 func (fd *frontDoor) anyKey(k string) bool {
+	var sent key.NodePublic
+
+	err := sent.UnmarshalText([]byte(k))
+	if err != nil {
+		return true
+	}
+
+	for tc := range fd.racers {
+		if slices.ContainsFunc(
+			tc.RegisterAttempts(),
+			func(r testcapture.RegisterAttempt) bool { return r.NodeKey == sent.ShortString() },
+		) {
+			return true
+		}
+	}
+
 	return slices.ContainsFunc(fd.w.Topology.Nodes, func(n policymodel.Node) bool {
 		return fd.keys[n.ID].node.String() == k
 	})

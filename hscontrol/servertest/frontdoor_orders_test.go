@@ -93,9 +93,6 @@ type op struct {
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
 
-	// tells: it is a report, with the tags that its client asks for.
-	tells bool
-
 	// approves: it is an SSH check that a person approves.
 	approves bool
 
@@ -1050,11 +1047,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		m.settleClock()
 		m.sessions()
 
-		for _, o := range ops {
-			if o.tells && o.lost {
-				if d := m.lastAsked(o.node); d != "" {
-					return d
-				}
+		// A login asks for tags too, so either may be what the server heard last.
+		for id := range m.nodes {
+			if d := m.lastAsked(id); d != "" {
+				return d
 			}
 		}
 
@@ -1864,6 +1860,13 @@ func (fd *frontDoor) differs(other *frontDoor) string {
 
 		n, _ := fd.w.Topology.Node(id)
 		o, _ := other.w.Topology.Node(id)
+
+		// A key that is over is not due again: when it ended the life has, which the
+		// stored time is held to.
+		if n.Expired && o.Expired {
+			n.Deadline, o.Deadline = time.Time{}, time.Time{}
+		}
+
 		out = cmp.Or(out, fields(fmt.Sprintf("n%d:", id), n, o))
 	}
 
@@ -2710,10 +2713,20 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 		err = tc.RestartPoll(ctx)
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		if on, there := m.named(id, near.Machine(), k); there {
+		on, there := m.named(id, near.Machine(), k)
+		if there {
 			m.heardOf(on)
 			m.streamsAs(tc, id, on)
 		}
+
+		// A login took the key and another brought it back: a request between the two is
+		// told that no node has it, and the client asks again ([frontDoor.afterRace]).
+		missed := !there
+
+		m.watch = append(m.watch, func(*op) {
+			_, there := m.named(id, near.Machine(), k)
+			missed = missed || !there
+		})
 
 		return func(m *frontDoor) string {
 			n, _ := m.w.Topology.Node(id)
@@ -2721,6 +2734,8 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 			switch {
 			case err != nil:
 				return fmt.Sprintf("a reconnect fails: %v", err)
+			case missed && !o.polls && tc.PollErr() != nil &&
+				strings.Contains(tc.PollErr().Error(), "404"):
 			case !fd.breaks && m.holds(id, k) && !m.expired(n) &&
 				!m.nodes[id].loggedOut && !o.polls:
 				return fmt.Sprintf("n%d's client has no stream: %v", id, tc.PollErr())
@@ -2925,7 +2940,7 @@ func (fd *frontDoor) saysOp(
 	itself := &loginOp{near: near}
 	host := fd.nodes[id].host
 
-	o := &op{name: name, client: tc, tells: true, run: func() {
+	o := &op{name: name, client: tc, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -3223,7 +3238,8 @@ func (fd *frontDoor) asksOp(
 }
 
 // lastAsked is how the tags that the server last heard node id ask for differ from the
-// model's, or "": whether a report without an answer was heard, nothing else may show.
+// model's, or "": where the tags of the node are the same, nothing else shows whether a
+// report without an answer was heard, or which of a report and a login came last.
 func (fd *frontDoor) lastAsked(id types.NodeID) string {
 	nv, ok := fd.srv.State().GetNodeByID(id)
 
@@ -4529,8 +4545,12 @@ func (l *loginOp) holding() key.NodePublic {
 func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) string {
 	l.op.node = n.ID
 
-	// Its report came with the answer, and asks for the tags that it asked for last.
-	if l.told != nil && l.op.then == nil {
+	// Its report came with the answer, and says all that this client is: the node may be
+	// that of a login whose own client never reported.
+	reported := l.told != nil && l.err == nil && l.op.then == nil
+	if reported {
+		l.describes(m, n.ID)
+		m.rehosted(l.op, n.ID, l.host)
 		m.heardOf(n.ID)
 		m.keys[n.ID] = fdKeys{node: m.keys[n.ID].node, disco: l.client.discoKey}
 	}
@@ -4555,6 +4575,10 @@ func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) strin
 	if arm := m.armed[n.ID]; !refused && l.op.at.To.After(arm.at) {
 		arm.at = l.op.at.To
 		m.armed[n.ID] = arm
+	}
+
+	if reported && !slices.Equal(m.nodes[n.ID].asked, l.tags) {
+		m.asks(n.ID, l.tags, l.op.at)
 	}
 
 	return func(m *frontDoor) string {
@@ -4731,8 +4755,9 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 			disco: l.client.discoKey,
 		}
 
-		// The report brings it, if that counts apart.
-		if l.op.then != nil {
+		// The report brings it, if that counts apart, and one turned away brings none.
+		if l.op.then != nil ||
+			l.err != nil && strings.Contains(l.err.Error(), "initial fetch failed 404") {
 			m.keys[id] = fdKeys{node: m.keys[id].node, disco: was}
 		}
 	}
@@ -4756,6 +4781,14 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 			m.keys[id] = fdKeys{node: l.held, disco: disco}
 		case ok && nv.NodeKey() != was:
 			m.sentKey(nv)
+
+			// The login of the client that sent it brings it, after this one.
+			if !m.registered(l.client, nv.NodeKey()) && m.sentByAny(nv.NodeKey()) {
+				m.nodes[id].madeKey = true
+				m.keys[id] = fdKeys{disco: disco}
+
+				break
+			}
 
 			m.keys[id] = fdKeys{node: nv.NodeKey(), disco: nv.DiscoKey()}
 		}
@@ -4815,9 +4848,12 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 
 		m.keys[other] = fdKeys{disco: m.keys[other].disco}
 		// One that the server has under the key still lost nothing: this order is
-		// wrong, unless a later login gives it the key back.
-		if nv, ok := l.fd.srv.State().GetNodeByID(other); ok &&
-			nv.NodeKey() != l.holding() {
+		// wrong, unless a later login gives it the key back. Of one that is gone since,
+		// a read may show the key that the server made.
+		nv, ok := l.fd.srv.State().GetNodeByID(other)
+
+		o.madeKey = o.madeKey || !ok
+		if ok && nv.NodeKey() != l.holding() {
 			o.madeKey = true
 
 			// One that a client sent is of a login after this one, which gives it.
@@ -8583,6 +8619,46 @@ func TestAStartThatAsksForOtherTags(t *testing.T) {
 	assert.Empty(t, judge(m))
 }
 
+// TestAStartSaysWhatItsClientIs: a client that starts under the node key of a login whose
+// answer was lost is that node's client, and says so. One that was not answered says
+// nothing.
+func TestAStartSaysWhatItsClientIs(t *testing.T) {
+	const id types.NodeID = 7
+
+	held := key.NewNode()
+	near := policymodel.Node{
+		ID: 3, Client: policymodel.AppConnector, Announced: []int{0},
+	}
+
+	for _, told := range []bool{false, true} {
+		l := &loginOp{
+			op: &op{}, client: &TestClient{}, held: held.Public(), near: near,
+			host: "web", tags: []int{0}, err: errNotDone,
+		}
+		if told {
+			l.told, l.err = &persist.Persist{PrivateNodeKey: held}, nil
+		}
+
+		m := &frontDoor{
+			order: true,
+			nodes: map[types.NodeID]*fdNode{id: {tc: l.client, host: "old", name: "old"}},
+			keys:  map[types.NodeID]fdKeys{id: {node: held.Public()}},
+			spoke: map[types.NodeID]bool{},
+			armed: map[types.NodeID]fdArm{},
+		}
+		n := policymodel.Node{ID: id, Client: policymodel.Unknown}
+		m.w.Topology.Nodes = []policymodel.Node{n}
+
+		l.wakes(m, n)
+
+		n, _ = m.w.Topology.Node(id)
+		assert.Equal(t, told, n.Client == near.Client)
+		assert.Equal(t, told, slices.Equal(near.Announced, n.Announced))
+		assert.Equal(t, told, slices.Equal(l.tags, m.nodes[id].asked))
+		assert.Equal(t, told, m.nodes[id].host == l.host)
+	}
+}
+
 // TestAReportMissesItsNodeKey: a report is told that it has no node if a login took the
 // key while it ran, and not for one that was over before, came later or took another.
 func TestAReportMissesItsNodeKey(t *testing.T) {
@@ -8971,6 +9047,89 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 	}
 }
 
+// TestALoginStartedOverBringsItsOwnKey: a login that is told to start over, once another
+// login of the race took its node, does not give the node that one's key: that one does,
+// and an order without it is wrong. A key that nobody sent is wrong in any.
+func TestALoginStartedOverBringsItsOwnKey(t *testing.T) {
+	srv := NewServer(t)
+	first := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	now := first.Persist().PrivateNodeKey.Public()
+	nv, ok := srv.State().GetNodeByNodeKey(now)
+	require.True(t, ok)
+
+	id := nv.ID()
+
+	for _, tt := range []struct {
+		name         string
+		sent, itsOwn bool
+		node         key.NodePublic
+		wrong        string
+	}{
+		{"another's", true, false, key.NodePublic{}, "no login gave it that"},
+		{"its own", true, true, now, ""},
+		{"nobody's", false, false, now, "no client of the race sent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				tb:     &caseTB{T: t, ctx: t.Context()},
+				srv:    srv,
+				nodes:  map[types.NodeID]*fdNode{id: {tc: first}},
+				keys:   map[types.NodeID]fdKeys{id: {node: key.NewNode().Public()}},
+				spoke:  map[types.NodeID]bool{},
+				racers: map[*TestClient]int{},
+			}
+
+			l := &loginOp{fd: m, client: first, err: errLoginStartedOver, op: &op{}}
+			if !tt.itsOwn {
+				l.client = m.sibling(first, persist.Persist{})
+			}
+
+			if tt.sent {
+				m.racers[first] = 0
+			}
+
+			l.holds(m, id)
+
+			assert.Equal(t, tt.node, m.keys[id].node)
+
+			if tt.wrong != "" {
+				assert.Contains(t, m.fits(nil), tt.wrong)
+			}
+		})
+	}
+}
+
+// TestALoginTurnedAwayBringsNoDiscoKey: a login that is let in, and whose node another
+// took before its first map request, told the server no disco key.
+func TestALoginTurnedAwayBringsNoDiscoKey(t *testing.T) {
+	const id types.NodeID = 7
+
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	was, k := key.NewDisco().Public(), key.NewNode()
+
+	for _, away := range []bool{true, false} {
+		m := &frontDoor{
+			srv:   srv,
+			nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
+			keys:  map[types.NodeID]fdKeys{id: {disco: was}},
+			spoke: map[types.NodeID]bool{},
+		}
+		l := &loginOp{
+			fd: m, client: tc, told: &persist.Persist{PrivateNodeKey: k}, op: &op{},
+		}
+
+		if away {
+			l.err = errors.New("initial fetch failed 404: node not found") //nolint:err113
+		}
+
+		l.holds(m, id)
+
+		assert.Equal(t, k.Public(), m.keys[id].node)
+		assert.Equal(t, away, m.keys[id].disco == was)
+	}
+}
+
 // TestAKeyTakenIsNotTheNextLogins: a node whose key a login takes has one that the
 // server makes, not yet the one that a later login of the race brings: under that the
 // later one is a login, not a start.
@@ -9006,6 +9165,76 @@ func TestAKeyTakenIsNotTheNextLogins(t *testing.T) {
 		if sent {
 			assert.Contains(t, m.fits(nil), "no login gave it that")
 		}
+	}
+
+	// A read may have shown it before it was deleted, with a key that nobody knows.
+	const gone types.NodeID = 99
+
+	m := &frontDoor{
+		tb:    &caseTB{T: t, ctx: t.Context()},
+		srv:   srv,
+		keys:  map[types.NodeID]fdKeys{gone: {node: taken}},
+		nodes: map[types.NodeID]*fdNode{gone: {tc: first}},
+	}
+	l := &loginOp{fd: m, shares: true, held: taken, op: &op{}}
+	l.takesKey(m, gone+1)
+
+	assert.True(t, m.nodes[gone].madeKey)
+	assert.Zero(t, m.keys[gone].node)
+
+	// One that a client sent, before the race too, is not one that the server made.
+	m.racers = map[*TestClient]int{first: len(first.RegisterAttempts())}
+
+	assert.True(t, m.anyKey(now.String()))
+	assert.False(t, m.anyKey(key.NewNode().Public().String()))
+}
+
+// TestAReconnectBetweenTwoLogins: a client that asks for its stream while no node has its
+// node key is told so, though a later login gives the node that key again. It is wrong
+// where the node had the key all the while, and any other answer is.
+func TestAReconnectBetweenTwoLogins(t *testing.T) {
+	const id types.NodeID = 7
+
+	k := key.NewNode().Public()
+
+	for _, tt := range []struct {
+		name         string
+		before, lost bool
+		answer       string
+		fine         bool
+	}{
+		{"before it", true, false, "404: node not found", true},
+		{"after it", false, true, "404: node not found", true},
+		{"never", false, false, "404: node not found", false},
+		{"with another error", true, false, "500: internal error", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			//nolint:err113 // what the server answers
+			tc := &TestClient{pollErr: errors.New(tt.answer)}
+			m := &frontDoor{
+				nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
+				keys:  map[types.NodeID]fdKeys{id: {node: k}},
+				spoke: map[types.NodeID]bool{},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+			o := m.reconnectOp(id, tc, k)
+
+			if tt.before {
+				m.keys[id] = fdKeys{}
+			}
+
+			judge := o.apply(m)
+
+			if tt.lost {
+				m.keys[id] = fdKeys{}
+				m.watch[0](o)
+			}
+
+			m.keys[id] = fdKeys{node: k}
+
+			assert.Equal(t, tt.fine, judge(m) == "", judge(m))
+		})
 	}
 }
 
@@ -9178,6 +9407,31 @@ func TestAReportSpendsTheLoginsHostinfo(t *testing.T) {
 
 	assert.Empty(t, model(bare, true).differs(model(nil, true)))
 	assert.Contains(t, model(bare, false).differs(model(nil, false)), "bare")
+}
+
+// TestAKeyThatIsOverIsNotDue: two orders of a race that differ only in whether a key that
+// is over ended on the clock or by a request leave the same, and not if the time that is
+// stored differs, or if the key still works.
+func TestAKeyThatIsOverIsNotDue(t *testing.T) {
+	due := time.Now()
+	model := func(expired bool, deadline, stored time.Time) *frontDoor {
+		nd := &fdNode{}
+		nd.life.Expired(statemodel.Window{From: stored, To: stored})
+
+		m := &frontDoor{nodes: map[types.NodeID]*fdNode{7: nd}}
+		m.w.Topology.Nodes = []policymodel.Node{
+			{ID: 7, Expired: expired, Deadline: deadline},
+		}
+
+		return m
+	}
+
+	over := model(true, due, due)
+	assert.Empty(t, over.differs(model(true, time.Time{}, due)))
+	assert.Contains(t, over.differs(model(true, due, due.Add(1))), "Expiry")
+
+	lives := model(false, due, due)
+	assert.Contains(t, lives.differs(model(false, time.Time{}, due)), "Deadline")
 }
 
 // TestAFailedReportIsNotSentAgainAtOnce: a report whose write failed is not sent again
