@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -511,4 +512,79 @@ func TestRefusedAskSticks(t *testing.T) {
 			assert.Equal(t, tt.refused, row.AskRefused)
 		})
 	}
+}
+
+// TestRefusedAskEndsApprovalsOfItsMoment: an SSH check that is approved after the report
+// is judged and before memory has the answer does not outlive the refusal.
+func TestRefusedAskEndsApprovalsOfItsMoment(t *testing.T) {
+	s, alice, _ := loginState(t)
+
+	src, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+
+	dst, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+
+	check, _ := s.SSHCheck(src.ID(), dst.ID(), "root")
+
+	hi := src.Hostinfo().AsStruct()
+	hi.RequestTags = []string{"tag:none"}
+
+	var (
+		writes   sync.WaitGroup
+		held     = make(chan struct{})
+		release  = make(chan struct{})
+		accepted bool
+		reported error
+	)
+
+	// waiting returns once n writes wait for the one that is held.
+	waiting := func(n int) {
+		require.Eventually(t, func() bool {
+			s.world.writeMu.Lock()
+			defer s.world.writeMu.Unlock()
+
+			return len(s.world.writes) == n
+		}, 10*time.Second, time.Millisecond)
+	}
+
+	writes.Go(func() {
+		s.world.update(func(*nodeEdit) {
+			close(held)
+			<-release
+		})
+	})
+	<-held
+
+	writes.Go(func() {
+		reported = s.UpdateNodeFromMapRequest(
+			t.Context(),
+			src.ID(),
+			tailcfg.MapRequest{NodeKey: src.NodeKey(), Hostinfo: hi},
+		)
+	})
+	waiting(1)
+
+	// One commit has both, in this order.
+	writes.Go(func() {
+		s.world.update(func(*nodeEdit) {
+			accepted = s.AcceptSSHCheck(check.AuthRequest().SSHCheckBinding())
+		})
+	})
+	waiting(2)
+	close(release)
+	writes.Wait()
+
+	require.NoError(t, reported)
+	require.True(t, accepted, "approved for the node as memory still had it")
+
+	node, ok := s.GetNodeByID(src.ID())
+	require.True(t, ok)
+	require.True(t, node.IsExpired())
+
+	// The record itself, which also a login of the node would bring back.
+	s.sshCheckMu.RLock()
+	defer s.sshCheckMu.RUnlock()
+
+	assert.Empty(t, s.sshCheckAuth)
 }
