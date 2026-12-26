@@ -1094,6 +1094,10 @@ func (fd *frontDoor) drawLate() *fdLate {
 // to the answers-th COMMIT, after the write that failed if both are drawn, and late, not
 // nil, has that COMMIT arrive after its connection broke.
 //
+// reads has the reads-th read of the race fail alone, one of a request or of the server's
+// own: what was stored before it stands, whatever the request answers. With readBack it is
+// counted from the first write that was stored, wrote, on: one that asks what became of it.
+//
 // doubt has it be a login's, and the server's own question what is stored get no
 // answer until the race is over: then its device stays in doubt while meets, what
 // the login depended on, change.
@@ -1110,9 +1114,13 @@ type fdFaults struct {
 	late   *fdLate
 
 	// more is how many more of the same fail after it.
-	writes, answers, more atomic.Int64
+	writes, answers, more, reads atomic.Int64
+	readBack                     bool
+	wrote                        atomic.Bool
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
+	// unread is set once a read failed: a GET may fail then too.
+	unread atomic.Bool
 
 	// unsaid is set once a COMMIT failed, refused or unanswered: the server cannot
 	// tell the two apart, and holds the device in doubt after either.
@@ -1141,6 +1149,8 @@ type fdStrike struct {
 	api, request bool
 
 	refused, served bool
+	// read says that it was a read: what was written before it may be stored.
+	read bool
 }
 
 // fdServedFirst are the writes of a node that memory has first: the one kind that may
@@ -1152,7 +1162,7 @@ var fdServedFirst = []string{
 }
 
 // strikes notes that the statement under way on this goroutine meets a fault.
-func (f *fdFaults) strikes(refused bool) {
+func (f *fdFaults) strikes(refused, read bool) {
 	stack := string(debug.Stack())
 	api := strings.Contains(stack, "/hscontrol/api/")
 
@@ -1166,6 +1176,7 @@ func (f *fdFaults) strikes(refused bool) {
 		api:     api,
 		request: api || strings.Contains(stack, ".ServeHTTP("),
 		refused: refused,
+		read:    read,
 		served: slices.ContainsFunc(
 			fdServedFirst,
 			func(call string) bool { return strings.Contains(stack, call) },
@@ -1180,12 +1191,37 @@ func fdWrites(point string) bool {
 	return slices.Contains([]string{"create", "update", "delete", "commit"}, kind)
 }
 
+// readPoint reports whether point is of a read.
+func readPoint(point string) bool {
+	kind, _, _ := strings.Cut(point, " ")
+
+	return kind == "query" || kind == "row"
+}
+
 // spares reports whether the write point is not the one to fail, the first that fails or
 // one more.
 func (f *fdFaults) spares(point string, first bool) bool {
 	return !fdWrites(point) || f.failsNodes && point != "update nodes" ||
 		f.servedFirst && !inCall(fdServedFirst[0]) ||
 		first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0
+}
+
+// failsRead reports whether point is of the read of the race that is drawn to fail.
+func (f *fdFaults) failsRead(point string) bool {
+	if f.readBack && point == "committed" && !bestEffort() {
+		f.wrote.Store(true)
+	}
+
+	if !readPoint(point) || f.readBack && !f.wrote.Load() || f.reads.Add(-1) != 0 {
+		return false
+	}
+
+	f.failed.Store(time.Now().UnixNano())
+	f.strikes(false, true)
+	f.unread.Store(true)
+	f.met.Store(true)
+
+	return true
 }
 
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
@@ -1203,6 +1239,10 @@ func (fd *frontDoor) fault(point string) error {
 
 	if f.doubt && f.noAnswer.Load() && inCall(").untilAnswered(") {
 		return errNoAnswerYet
+	}
+
+	if f.failsRead(point) {
+		return fmt.Errorf("%w: %s", errReadFails, point)
 	}
 
 	if f.stores != nil && point == "update nodes" {
@@ -1224,7 +1264,7 @@ func (fd *frontDoor) fault(point string) error {
 		}
 
 		f.failed.Store(time.Now().UnixNano())
-		f.strikes(true)
+		f.strikes(true, false)
 		f.unsaid.Store(point == "commit")
 		f.met.Store(true)
 
@@ -1245,7 +1285,7 @@ func (fd *frontDoor) fault(point string) error {
 	}
 
 	f.joined.Store(inCall("(*State).createAndSaveNewNode"))
-	f.strikes(false)
+	f.strikes(false, false)
 	f.noAnswer.Store(true)
 	f.unsaid.Store(true)
 	f.met.Store(true)
@@ -7450,10 +7490,44 @@ func isProblem(err error, status int, code string) bool {
 	return json.Unmarshal(r.msg, &p) == nil && p.Code == code
 }
 
+// readFails fails for an answer to a read that failed other than its API gives. A key that
+// could not be checked is known by its text, and is not one that is no good.
+func (fd *frontDoor) readFails(method, path string, status int, msg []byte) {
+	version, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
+	want := http.StatusInternalServerError
+	unchecked := bytes.Contains(msg, []byte("could not be checked"))
+
+	if version == "headscale" {
+		unchecked = bytes.Contains(msg, []byte("cannot reach its database"))
+		if unchecked {
+			want = http.StatusServiceUnavailable
+		}
+	}
+
+	if status != want {
+		fd.t.Fatalf(
+			"%s %s: %d for a read that failed, not %d: %s",
+			method,
+			path,
+			status,
+			want,
+			msg,
+		)
+	}
+
+	fd.run.tally.step(
+		fmt.Sprintf("a read fails: through %s, of the key %t", version, unchecked),
+	)
+}
+
 // answer holds an API answer to its class: the front door injects no
 // fault, so no request may fail on the server's side; outside 2xx it is
 // a refusal, which the caller judges.
 func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
+	if status/100 == 5 && fd.faults != nil && fd.faults.unread.Load() {
+		fd.readFails(method, path, status, msg)
+	}
+
 	if status/100 == 5 && !fd.faultMet() {
 		fd.t.Fatalf(
 			"%s %s: %d with no fault injected: %s",

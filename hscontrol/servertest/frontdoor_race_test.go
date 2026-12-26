@@ -3,6 +3,7 @@ package servertest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -338,6 +339,9 @@ func (fd *frontDoor) read(kind fdReadKind, id types.NodeID) (fdRead, error) {
 	switch {
 	case kind.one && refused(err) && resp.StatusCode == http.StatusNotFound:
 		return out, nil
+	case fd.racing && fd.faults != nil && fd.faults.unread.Load() &&
+		(resp.StatusCode/100 == 5 || errors.Is(err, errReadFails)):
+		return fdRead{}, err
 	case err != nil:
 		fd.t.Fatalf("%s: a read is refused: %v", kind.name, err)
 	}

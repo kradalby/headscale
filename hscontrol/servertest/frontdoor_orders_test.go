@@ -201,7 +201,8 @@ func (o *op) unsureOf(err error) bool {
 
 	return err != nil && o.unsure != nil && o.unsure.Load() &&
 		(!refused(err) && !told || strings.Contains(err.Error(), errCommitAnswer.Error()) ||
-			strings.Contains(err.Error(), errWriteFails.Error()))
+			strings.Contains(err.Error(), errWriteFails.Error()) ||
+			strings.Contains(err.Error(), errReadFails.Error()))
 }
 
 // err is what o failed with, nil for nothing or for one that does not tell.
@@ -227,7 +228,9 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	}
 
 	// Those that name the fault are known to have met it.
-	mine := func(o *op) bool { return o.names(errWriteFails) || o.names(errCommitAnswer) }
+	mine := func(o *op) bool {
+		return o.names(errWriteFails) || o.names(errCommitAnswer) || o.names(errReadFails)
+	}
 	failed := slices.DeleteFunc(slices.Clone(ops), func(o *op) bool { return !o.lost })
 
 	slices.SortStableFunc(failed, func(a, b *op) int {
@@ -309,8 +312,12 @@ func (s fdStrike) met(o *op) bool {
 		return false
 	}
 
+	if o.names(errReadFails) {
+		return s.read
+	}
+
 	if refused := o.names(errWriteFails); refused || o.names(errCommitAnswer) {
-		return refused && s.refused || o.names(errCommitAnswer) && !s.refused
+		return refused && s.refused || o.names(errCommitAnswer) && !s.refused && !s.read
 	}
 
 	return s.api || s.request && o.client != nil
@@ -1503,6 +1510,10 @@ func (fd *frontDoor) readInTurn(
 
 	for _, r := range reads {
 		o := &op{name: fdReads[r].name, turn: turn}
+		if fd.faults != nil {
+			o.unsure = &fd.faults.unread
+		}
+
 		o.starts()
 
 		got, err := fd.read(fdReads[r], focus)
@@ -1867,7 +1878,8 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 
 	fd.run.tally.step(
 		fmt.Sprintf(
-			"the database fails: a write %t, a COMMIT unanswered %t, late %t",
+			"the database fails: a read %t, a write %t, a COMMIT unanswered %t, late %t",
+			!fd.faults.fails && !fd.faults.loses,
 			fd.faults.fails,
 			fd.faults.noAnswer.Load(),
 			fd.faults.noAnswer.Load() && fd.faults.late != nil,
@@ -7459,11 +7471,11 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
-		// A person whose approval met a connection that broke approves again: the
-		// destination asks for as long as nobody has answered.
+		// A person whose approval met a connection that broke, or a database that did,
+		// approves again: the destination asks for as long as nobody has answered.
 		approve := func() {
 			answer = fd.send(http.MethodPost, path, body, nil)
-			if lostAnswer(answer) {
+			if o.lostWith(answer) {
 				_ = fd.send(http.MethodPost, path, body, nil)
 			}
 		}
@@ -8314,6 +8326,19 @@ func (fd *frontDoor) drawFault() {
 
 	f := &fdFaults{}
 	fd.faults = f
+
+	if uniform(fd.t, 3, "a read fails") == 0 {
+		f.readBack = rapid.Bool().Draw(fd.t, "a read after a write")
+
+		reads := 16
+		if f.readBack {
+			reads = 4
+		}
+
+		f.reads.Store(int64(1 + uniform(fd.t, reads, "which read")))
+
+		return
+	}
 
 	kind := 0
 	if fd.forgetful {
