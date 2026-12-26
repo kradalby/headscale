@@ -614,7 +614,7 @@ func (ns *noiseServer) sshAction(
 	}
 
 	// No auto-approval — create an auth session and hold.
-	return ns.sshActionHoldAndDelegate(reqLog, &action, srcNodeID, dstNodeID, localUser)
+	return ns.sshActionHoldAndDelegate(reqLog, &action, check, localUser)
 }
 
 // sshActionDeny rejects a check the current policy does not require. It is a
@@ -628,13 +628,12 @@ func sshActionDeny(reqLog zerolog.Logger, action *tailcfg.SSHAction) *tailcfg.SS
 	return action
 }
 
-// sshActionHoldAndDelegate creates a new auth session bound to the
-// (src, dst) pair and returns a [tailcfg.SSHAction.HoldAndDelegate] action that directs the
+// sshActionHoldAndDelegate creates a new auth session bound to check and returns a [tailcfg.SSHAction.HoldAndDelegate] action that directs the
 // client to authenticate.
 func (ns *noiseServer) sshActionHoldAndDelegate(
 	reqLog zerolog.Logger,
 	action *tailcfg.SSHAction,
-	srcNodeID, dstNodeID types.NodeID,
+	check state.SSHCheck,
 	localUser string,
 ) (*tailcfg.SSHAction, error) {
 	holdURL, err := url.Parse(
@@ -658,10 +657,7 @@ func (ns *noiseServer) sshActionHoldAndDelegate(
 		)
 	}
 
-	err = ns.headscale.state.SetAuthCacheEntry(
-		authID,
-		types.NewSSHCheckAuthRequest(srcNodeID, dstNodeID),
-	)
+	err = ns.headscale.state.SetAuthCacheEntry(authID, check.AuthRequest())
 	if err != nil {
 		return nil, authAdmissionError(err)
 	}
@@ -717,18 +713,17 @@ func (ns *noiseServer) sshActionFollowUp(
 	reqLog = reqLog.With().Str("auth_id", authID.Hidden()).Logger()
 
 	// A missing session or consumed verdict must never approve access.
-	// The caller checked that the policy still requires authentication;
-	// re-delegate so the client can complete a fresh check.
+	// Re-delegate so the client can complete a fresh check, of the policy as it
+	// is after the wait.
 	sessionGone := func(logMsg string) (*tailcfg.SSHAction, error) {
 		reqLog.Info().Caller().Msg(logMsg)
 
-		return ns.sshActionHoldAndDelegate(
-			reqLog,
-			action,
-			srcNodeID,
-			dstNodeID,
-			localUser,
-		)
+		check, ok := ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
+		if !ok {
+			return sshActionDeny(reqLog, action), nil
+		}
+
+		return ns.sshActionHoldAndDelegate(reqLog, action, check, localUser)
 	}
 
 	auth, ok := ns.headscale.state.GetAuthCacheEntryForFollowup(authID)

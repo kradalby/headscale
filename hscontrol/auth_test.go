@@ -7283,8 +7283,7 @@ func TestAuthAdmissionErrors(t *testing.T) {
 				action, err = ns.sshActionHoldAndDelegate(
 					zerolog.Nop(),
 					&tailcfg.SSHAction{},
-					1,
-					2,
+					state.SSHCheck{},
 					"alice",
 				)
 				require.Nil(

@@ -122,14 +122,14 @@ type SSHCheckBinding struct {
 	SrcNodeID NodeID
 	DstNodeID NodeID
 
-	// Src is the source node as the check was asked. State sets it when it
-	// admits the request: the check is for the owner and login it had then.
+	// Src is the source node as the check was asked: the check is for the owner
+	// and login it had then.
 	Src NodeView
 	// SrcExpired is whether its node key had expired by then. Src cannot say:
 	// it answers for the time it is read.
 	SrcExpired bool
-	// Policy is the revision of the policy in force then, which State sets too: who
-	// approves the check has seen no later one.
+	// Policy is the revision of the policy whose rule asked for the check: who
+	// approves it has seen no later one.
 	Policy uint64
 }
 

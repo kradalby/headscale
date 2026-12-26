@@ -184,8 +184,17 @@ type sshCheckAuthRecord struct {
 // SSHCheck is the check rule of an SSH login, as one policy has it.
 type SSHCheck struct {
 	// Period is how long an approval lets later logins in unasked.
-	Period time.Duration
-	policy uint64
+	Period  time.Duration
+	binding types.SSHCheckBinding
+}
+
+// AuthRequest returns the pending request for c: it is approved for the policy and
+// the source c was read with, whatever changes until then.
+func (c SSHCheck) AuthRequest() *types.AuthRequest {
+	req := types.NewSSHCheckAuthRequest(c.binding.SrcNodeID, c.binding.DstNodeID)
+	*req.SSHCheckBinding() = c.binding
+
+	return req
 }
 
 type sshCheckPair struct {
@@ -2316,8 +2325,8 @@ func (s *State) SSHCheckParams(
 	return s.Snapshot().Policy().SSHCheckParams(srcNodeID, dstNodeID, localUser)
 }
 
-// SSHCheck is [State.SSHCheckParams] with the policy that has the rule, both
-// of one snapshot.
+// SSHCheck is [State.SSHCheckParams] with the policy that has the rule and the
+// source it is asked of, all of one snapshot.
 func (s *State) SSHCheck(
 	srcNodeID, dstNodeID types.NodeID,
 	localUser string,
@@ -2325,7 +2334,18 @@ func (s *State) SSHCheck(
 	snap := s.Snapshot()
 	period, ok := snap.Policy().SSHCheckParams(srcNodeID, dstNodeID, localUser)
 
-	return SSHCheck{Period: period, policy: snap.policyRevision()}, ok
+	src, _ := snap.GetNode(srcNodeID)
+
+	return SSHCheck{
+		Period: period,
+		binding: types.SSHCheckBinding{
+			SrcNodeID:  srcNodeID,
+			DstNodeID:  dstNodeID,
+			Src:        src,
+			SrcExpired: src.Valid() && src.IsExpired(),
+			Policy:     snap.policyRevision(),
+		},
+	}, ok
 }
 
 // Filter returns the current network filter rules and matches: the rules
@@ -3076,12 +3096,7 @@ func (s *State) SetAuthCacheEntry(id types.AuthID, entry *types.AuthRequest) err
 		return err
 	}
 
-	if entry.IsSSHCheck() {
-		binding := entry.SSHCheckBinding()
-		binding.Src, _ = s.GetNodeByID(binding.SrcNodeID)
-		binding.SrcExpired = binding.Src.Valid() && binding.Src.IsExpired()
-		binding.Policy = s.Snapshot().policyRevision()
-	} else {
+	if !entry.IsSSHCheck() {
 		s.authCacheRegularEntries.Add(1)
 	}
 
@@ -3181,7 +3196,9 @@ func (s *State) SetLastSSHAuthForTest(src, dst types.NodeID) {
 
 // GetLastSSHAuth is [State.LastSSHAuth] under the policy in force.
 func (s *State) GetLastSSHAuth(src, dst types.NodeID) (time.Time, bool) {
-	return s.LastSSHAuth(SSHCheck{policy: s.Snapshot().policyRevision()}, src, dst)
+	check := types.SSHCheckBinding{Policy: s.Snapshot().policyRevision()}
+
+	return s.LastSSHAuth(SSHCheck{binding: check}, src, dst)
 }
 
 // LastSSHAuth returns when src last authenticated for SSH check to dst,
@@ -3191,7 +3208,7 @@ func (s *State) LastSSHAuth(check SSHCheck, src, dst types.NodeID) (time.Time, b
 	defer s.sshCheckMu.RUnlock()
 
 	record, ok := s.sshCheckAuth[sshCheckPair{Src: src, Dst: dst}]
-	if !ok || record.policy != check.policy {
+	if !ok || record.policy != check.binding.Policy {
 		return time.Time{}, false
 	}
 

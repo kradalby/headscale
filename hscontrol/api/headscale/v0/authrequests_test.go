@@ -82,7 +82,8 @@ func pendingSSHCheck(
 	}
 
 	id := types.MustAuthID()
-	req := types.NewSSHCheckAuthRequest(nodes[0].ID(), nodes[1].ID())
+	check, _ := b.State.SSHCheck(nodes[0].ID(), nodes[1].ID(), "root")
+	req := check.AuthRequest()
 	require.NoError(t, b.State.SetAuthCacheEntry(id, req))
 
 	return id, req, nodes

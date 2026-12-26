@@ -1268,7 +1268,7 @@ func TestOIDCPendingCallbackPreservesSSHVerdict(t *testing.T) {
 	b.app.state.PutNodeInStoreForTest(*dst)
 
 	authID := types.MustAuthID()
-	authReq := types.NewSSHCheckAuthRequest(src.ID, dst.ID)
+	authReq := askedSSHCheck(b.app, src.ID, dst.ID)
 	require.NoError(t, b.app.state.SetAuthCacheEntry(authID, authReq))
 
 	status, landed, body := b.get(t, a.AuthURL(authID))
@@ -2151,7 +2151,7 @@ func (b *oidcBrowser) pendingSSHCheck(t *testing.T) (types.AuthID, types.Nodes) 
 		t,
 		b.app.state.SetAuthCacheEntry(
 			authID,
-			types.NewSSHCheckAuthRequest(nodes[0].ID, nodes[1].ID),
+			askedSSHCheck(b.app, nodes[0].ID, nodes[1].ID),
 		),
 	)
 

@@ -1491,7 +1491,7 @@ func TestSSHActionFollowUp_RejectsBindingMismatch(t *testing.T) {
 	authID := types.MustAuthID()
 	require.NoError(t, app.state.SetAuthCacheEntry(
 		authID,
-		types.NewSSHCheckAuthRequest(srcCached.ID, dstCached.ID),
+		askedSSHCheck(app, srcCached.ID, dstCached.ID),
 	))
 
 	// Build a follow-up that claims to be for (srcOther, dstOther) but
@@ -1674,7 +1674,7 @@ func TestSSHActionFollowUp_RejectsVerdictAfterCheckRemoved(t *testing.T) {
 				t,
 				app.state.SetAuthCacheEntry(
 					authID,
-					types.NewSSHCheckAuthRequest(src.ID, dst.ID),
+					askedSSHCheck(app, src.ID, dst.ID),
 				),
 			)
 
@@ -1816,7 +1816,7 @@ func TestSSHActionFollowUp_HoldsForTheOwnerAsked(t *testing.T) {
 				t,
 				app.state.SetAuthCacheEntry(
 					authID,
-					types.NewSSHCheckAuthRequest(src.ID, dst.ID),
+					askedSSHCheck(app, src.ID, dst.ID),
 				),
 			)
 
@@ -1884,6 +1884,69 @@ func TestSSHActionFollowUp_HoldsForTheOwnerAsked(t *testing.T) {
 	}
 }
 
+// askedSSHCheck is the request of the check src has to pass to log in to dst.
+func askedSSHCheck(app *Headscale, src, dst types.NodeID) *types.AuthRequest {
+	check, _ := app.state.SSHCheck(src, dst, sshTestLocalUser)
+
+	return check.AuthRequest()
+}
+
+// TestSSHCheckIsOfThePolicyThatAsked: a policy that comes between the rule and the
+// session does not take over the check.
+func TestSSHCheckIsOfThePolicyThatAsked(t *testing.T) {
+	t.Parallel()
+
+	const userName = "ssh-asked-user"
+
+	app := createTestApp(t)
+	nodes := putSSHCheckNodes(t, app, userName, "src-node", "dst-node")
+	src, dst := nodes[0].ID, nodes[1].ID
+	ns := &noiseServer{headscale: app, machineKey: nodes[1].MachineKey}
+
+	check, ok := app.state.SSHCheck(src, dst, sshTestLocalUser)
+	require.True(t, ok)
+
+	changed, err := app.state.SetPolicy([]byte(strings.Replace(
+		sshCheckPolicy(userName),
+		`"action": "check",`,
+		`"action": "check", "checkPeriod": "1h",`,
+		1,
+	)))
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	action, err := ns.sshActionHoldAndDelegate(
+		zerolog.Nop(),
+		&tailcfg.SSHAction{},
+		check,
+		sshTestLocalUser,
+	)
+	require.NoError(t, err)
+
+	hold, err := url.Parse(action.HoldAndDelegate)
+	require.NoError(t, err)
+
+	authID := types.AuthID(hold.Query().Get("auth_id"))
+	auth, ok := app.state.GetAuthCacheEntry(authID)
+	require.True(t, ok)
+	auth.FinishAuth(types.AuthVerdict{})
+
+	action, err = ns.sshActionFollowUp(
+		t.Context(),
+		zerolog.Nop(),
+		&tailcfg.SSHAction{},
+		authID.Raw(),
+		src,
+		dst,
+		sshTestLocalUser,
+	)
+	require.NoError(t, err)
+	require.True(t, action.Accept)
+
+	_, counts := app.state.GetLastSSHAuth(src, dst)
+	require.False(t, counts, "the approval is of the policy before")
+}
+
 // TestSSHActionFollowUp_ApprovalHeldToItsPolicy changes the policy after a check
 // was asked: before its approval, or between the follow-up's check of the rule and the
 // record. A later login under the new policy is asked again.
@@ -1910,7 +1973,7 @@ func sshApprovalUnderAnotherPolicy(t *testing.T, approvedFirst bool) {
 	authID := types.MustAuthID()
 	require.NoError(
 		t,
-		app.state.SetAuthCacheEntry(authID, types.NewSSHCheckAuthRequest(src.ID, dst.ID)),
+		app.state.SetAuthCacheEntry(authID, askedSSHCheck(app, src.ID, dst.ID)),
 	)
 
 	auth, ok := app.state.GetAuthCacheEntry(authID)
@@ -2524,7 +2587,7 @@ func TestSSHActionFollowUp_RetiresOnlyItsOwnSession(t *testing.T) {
 
 	f.ns.headscale.state.DeleteAuthCacheEntryForTest(authID)
 
-	replacement := types.NewSSHCheckAuthRequest(f.src, f.dst)
+	replacement := askedSSHCheck(f.ns.headscale, f.src, f.dst)
 	require.NoError(t, f.ns.headscale.state.SetAuthCacheEntry(authID, replacement))
 
 	auth.Deliver(types.AuthVerdict{})
@@ -3551,7 +3614,7 @@ func TestSSHActionFollowUp_ParksOneRequestPerSession(t *testing.T) {
 	src, dst := nodes[0], nodes[1]
 
 	authID := types.MustAuthID()
-	auth := types.NewSSHCheckAuthRequest(src.ID, dst.ID)
+	auth := askedSSHCheck(app, src.ID, dst.ID)
 	require.NoError(t, app.state.SetAuthCacheEntry(authID, auth))
 
 	ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
