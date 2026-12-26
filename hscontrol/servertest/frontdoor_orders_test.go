@@ -7715,7 +7715,7 @@ func (fd *frontDoor) policyOp() *op {
 	switch {
 	case fd.policyFile != "" && rapid.Bool().Draw(fd.t, "past the policy file"):
 		return fd.policyPastFile(next)
-	case fd.policyFile == "" && rapid.Bool().Draw(fd.t, "if the policy is the one read"):
+	case fd.policyFile == "" && uniform(fd.t, 3, "if the policy is the one read") > 0:
 		return fd.policyWriteIf(next)
 	}
 
@@ -7828,11 +7828,7 @@ func (fd *frontDoor) policyWriteIf(next policymodel.Policy) *op {
 	fd.policyTag = tag
 
 	doc := string(next.HuJSON())
-	method, body := http.MethodPost, any(json.RawMessage(doc))
-
-	if tag.path == fdPolicyPath {
-		method, body = http.MethodPut, map[string]any{"policy": doc}
-	}
+	method, body := tag.write(doc)
 
 	var err error
 
@@ -7866,6 +7862,41 @@ func (fd *frontDoor) policyWriteIf(next policymodel.Policy) *op {
 	))
 
 	return o
+}
+
+// triesPolicyTag writes the policy on the condition that it is one read before, which it
+// is not any more, and reads it again.
+func (fd *frontDoor) triesPolicyTag(at string) {
+	tag := fd.policyTag
+	if tag == nil || tag.doc == fd.policyDoc {
+		return
+	}
+
+	method, body := tag.write(fd.policyDoc)
+
+	err := fd.sendIf(tag.etag, method, tag.path, body, nil)
+
+	r, ok := errors.AsType[*fdRefusalError](err)
+	if !ok || r.status != http.StatusPreconditionFailed {
+		fd.t.Fatalf(
+			"%s: a policy if it is the one read, of %s, which it is not: %v",
+			at,
+			tag.path,
+			err,
+		)
+	}
+
+	fd.run.tally.step("a policy if it is the one read: not any more, through " + tag.path)
+	fd.policyTag = fd.readsPolicy()
+}
+
+// write is the request to the API of the tag that writes doc.
+func (tag *fdPolicyTag) write(doc string) (string, any) {
+	if tag.path == fdPolicyPath {
+		return http.MethodPut, map[string]any{"policy": doc}
+	}
+
+	return http.MethodPost, json.RawMessage(doc)
 }
 
 // fits reports whether m takes policy next: a user of a name that it uses may have
@@ -8451,6 +8482,13 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 				fd.userRename(others[uniform(fd.t, len(others), "who changes")]),
 			)
 		}
+	}
+
+	// Two may write on the condition of one read.
+	if len(ops) < orderLimit && slices.ContainsFunc(ops, func(o *op) bool {
+		return o.name == "a policy if it is the one read"
+	}) && rapid.Bool().Draw(fd.t, "another writes the policy") {
+		ops = append(ops, fd.policyOp())
 	}
 
 	// A client's own request may end the session of its node, or a deletion, or

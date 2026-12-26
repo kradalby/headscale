@@ -813,6 +813,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 		fd.settle(at)
 		fd.triesTags()
+		fd.triesPolicyTag(at)
 	}
 
 	// A short clock's case ends past its timeout and the reconnect grace
@@ -1409,6 +1410,10 @@ func (fd *frontDoor) begin(start policymodel.World) {
 	}
 
 	fd.setPolicy(start.Policy)
+
+	if fd.policyFile == "" {
+		fd.policyTag = fd.readsPolicy()
+	}
 
 	for _, n := range start.Topology.Nodes[:min(len(start.Topology.Nodes), fdMaxNodes)] {
 		fd.join("the start", n)
