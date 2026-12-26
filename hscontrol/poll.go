@@ -60,6 +60,15 @@ var errServerShuttingDown = NewHTTPError(
 	nil,
 )
 
+// errMapNodeChanged ends a map request whose node was deleted or got another node key
+// after it was looked up. The client asks again, and is then told what became of it: a
+// 404 now would have it log in again though its node key can live.
+var errMapNodeChanged = NewHTTPError(
+	http.StatusServiceUnavailable,
+	"node changed, try again",
+	nil,
+)
+
 type mapSession struct {
 	h      *Headscale
 	req    tailcfg.MapRequest
@@ -368,7 +377,7 @@ func (m *mapSession) serveLongPoll() {
 	connectGen = m.h.state.ConnectForMapRequest(m.node.ID(), m.node.NodeKey(), m.capVer)
 	if connectGen == 0 {
 		// An empty 200 would make the client retry an unexpected EOF (#3346).
-		httpError(m.w, state.ErrNodeNotFound)
+		httpError(m.w, errMapNodeChanged)
 
 		return
 	}
@@ -388,7 +397,7 @@ func (m *mapSession) serveLongPoll() {
 
 	// A login since Connect woke nothing.
 	if m.nodeKeyTaken() {
-		httpError(m.w, state.ErrNodeNotFound)
+		httpError(m.w, errMapNodeChanged)
 
 		return
 	}

@@ -516,13 +516,12 @@ func TestDelayedStreamDoesNotOverwriteReauthentication(t *testing.T) {
 		t.Fatal("a stale-key stream must be refused before starting a session")
 	}
 
-	require.NotEqual(
+	require.Equal(
 		t,
-		http.StatusOK,
+		http.StatusServiceUnavailable,
 		writer.Code,
 		"a stale authorized key must not open a map stream",
 	)
-	assert.Contains(t, writer.Body.String(), "internal server error")
 	assert.False(t, app.mapHub.IsConnected(current.ID()))
 
 	got, ok := app.state.GetNodeByID(current.ID())
@@ -746,11 +745,11 @@ func TestFailedReconnectDoesNotCancelEphemeralGC(t *testing.T) {
 
 	session.serveLongPoll()
 
-	assert.GreaterOrEqual(
+	assert.Equal(
 		t,
+		http.StatusServiceUnavailable,
 		writer.statusCode(),
-		http.StatusInternalServerError,
-		"failed reconnect must write an HTTP error before Connect",
+		"the client asks again, and is not told that its node is gone",
 	)
 	assert.True(
 		t,
