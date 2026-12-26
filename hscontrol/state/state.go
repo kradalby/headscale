@@ -4406,9 +4406,11 @@ func (s *State) writeLogin(
 		siblings, err := write(tx)
 		stored := loginStored{approved: siblings, parted: parted}
 
-		if hsdb.IsAuthKeyMissing(err) {
-			// A deletion that ended without an answer committed since the key was read.
-			err = fmt.Errorf("%w: %w", hsdb.ErrPreAuthKeyNotFound, err)
+		refusal := hsdb.NodeRefusal(err)
+		if refusal != nil {
+			// A deletion that ended without an answer committed since the key or
+			// the user was read.
+			err = fmt.Errorf("%w: %w", refusal, err)
 		}
 
 		if err != nil || user == nil {
@@ -4595,6 +4597,11 @@ func (s *State) HandleNodeFromPreAuthKey(
 
 		return existing.ID(), err
 	})
+
+	// A user's keys go with the user.
+	if errors.Is(err, hsdb.ErrUserNotFound) && !pak.IsTagged() {
+		return types.NodeView{}, fmt.Errorf("%w: %w", hsdb.ErrPreAuthKeyNotFound, err)
+	}
 
 	// The node went away or changed its node key meanwhile, so this was a login:
 	// what refused it is the stand-in, and the client's key is not there.

@@ -714,14 +714,24 @@ func (hsdb *HSDatabase) DeletePreAuthKey(id uint64) error {
 	})
 }
 
-// IsAuthKeyMissing reports whether PostgreSQL refused the write of a node for
-// the auth key it names, which is not there. SQLite does not name the
-// constraint, and there no deletion can commit during a write.
-func IsAuthKeyMissing(err error) bool {
+// NodeRefusal is why PostgreSQL refused the write of a node for the auth key or the user
+// it names, which is not there: [ErrPreAuthKeyNotFound], [ErrUserNotFound], or nil for
+// any other err. SQLite does not name the constraint, and there no deletion can commit
+// during a write.
+func NodeRefusal(err error) error {
 	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || !errors.Is(err, gorm.ErrForeignKeyViolated) {
+		return nil
+	}
 
-	return ok && errors.Is(err, gorm.ErrForeignKeyViolated) &&
-		pgErr.ConstraintName == "fk_nodes_auth_key"
+	switch pgErr.ConstraintName {
+	case "fk_nodes_auth_key":
+		return ErrPreAuthKeyNotFound
+	case "fk_nodes_user":
+		return ErrUserNotFound
+	default:
+		return nil
+	}
 }
 
 func (hsdb *HSDatabase) RevokePreAuthKey(id uint64) error {

@@ -2,6 +2,7 @@ package state
 
 import (
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/db"
@@ -259,27 +260,103 @@ func TestSettledDeviceHasTheKeyOfItsRow(t *testing.T) {
 	}
 }
 
-// TestPostgresLoginNamesAMissingKey: only the constraint of the auth key says
-// that the key is gone.
-func TestPostgresLoginNamesAMissingKey(t *testing.T) {
+// TestLoginOfAUserWhoGoes: the COMMIT of a user's deletion lost its answer and lands
+// while a login of that user runs. The login is refused as it is after the deletion.
+func TestLoginOfAUserWhoGoes(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		known, browser bool
+		want           error
+	}{
+		"with a key":                {want: db.ErrPreAuthKeyNotFound},
+		"with a key, a known one":   {known: true, want: db.ErrPreAuthKeyNotFound},
+		"in a browser":              {browser: true, want: db.ErrUserNotFound},
+		"in a browser, a known one": {known: true, browser: true, want: db.ErrUserNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, l, _ := doubtfulState(t)
+
+			machine, authKey := key.NewMachine().Public(), l.key(true)
+			if tt.known {
+				_, err := l.join(machine, authKey)
+				require.NoError(t, err)
+			}
+
+			login := func() error {
+				if tt.browser {
+					return l.browser(machine)
+				}
+
+				_, err := l.join(machine, authKey)
+
+				return err
+			}
+
+			lands := make(chan struct{})
+			land := sync.OnceFunc(func() { close(lands) })
+			t.Cleanup(land)
+			p.fault(commitFault{lands: lands})
+
+			_, err := s.DeleteUserIf(types.UserID(l.user.ID), true, false, "")
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+
+			// The login has read its key and its user by the time it writes a node.
+			const hook = "test:deletion-lands"
+
+			atNode := func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" {
+					land()
+				}
+			}
+			callbacks := s.db.DB.Callback()
+			require.NoError(
+				t,
+				callbacks.Create().Before("gorm:create").Register(hook, atNode),
+			)
+			require.NoError(
+				t,
+				callbacks.Update().Before("gorm:update").Register(hook, atNode),
+			)
+
+			require.ErrorIs(t, login(), tt.want)
+
+			select {
+			case <-lands:
+			default:
+				t.Fatal("the login was refused before it wrote a node")
+			}
+
+			_, err = s.db.GetUserByID(types.UserID(l.user.ID))
+			require.ErrorIs(t, err, db.ErrUserNotFound)
+		})
+	}
+}
+
+// TestPostgresLoginNamesWhatIsMissing: the constraint of a refused write says what is
+// gone.
+func TestPostgresLoginNamesWhatIsMissing(t *testing.T) {
 	s := newPostgresStateForTest(t)
 
-	write := func(n types.Node) error {
+	for _, tt := range []struct {
+		node types.Node
+		want error
+	}{
+		{node: types.Node{AuthKeyID: new(uint64(99))}, want: db.ErrPreAuthKeyNotFound},
+		{node: types.Node{UserID: new(uint(99))}, want: db.ErrUserNotFound},
+	} {
 		_, err := s.writeLogin(
 			nil,
 			&types.Node{},
 			func(tx *gorm.DB) ([]types.NodeID, error) {
-				return nil, tx.Create(&n).Error
+				return nil, tx.Create(&tt.node).Error
 			},
 		)
 		require.ErrorIs(t, err, gorm.ErrForeignKeyViolated)
-
-		return err
+		require.ErrorIs(t, err, tt.want)
 	}
-
-	err := write(types.Node{AuthKeyID: new(uint64(99))})
-	require.ErrorIs(t, err, db.ErrPreAuthKeyNotFound)
-
-	err = write(types.Node{UserID: new(uint(99))})
-	require.NotErrorIs(t, err, db.ErrPreAuthKeyNotFound)
 }
