@@ -387,8 +387,9 @@ func TestReauthCompat(t *testing.T) {
 	}
 }
 
-// runReauthCompat replays capture id step by step and checks each cell the
-// step acted on against SaaS:
+// runReauthCompat replays capture id step by step and checks every device, the
+// observers and those the step leaves alone too, against SaaS; with via=login
+// only those that log in:
 //   - outcome: the login's register answers, see [registerOutcome];
 //   - devices, owner, node-key, expiry, ephemeral: every device on the
 //     cell's machine, in join order;
@@ -594,6 +595,9 @@ func newReauthRun(
 			t,
 			c,
 			servertest.WithNodeExpiry(time.Duration(*days)*24*time.Hour),
+			// SaaS keeps an ephemeral device that is offline for 60 minutes and
+			// not for 65: node-ephemeral.
+			servertest.WithEphemeralTimeout(62*time.Minute),
 			servertest.ForSynctest(),
 		),
 		viaLogin:  viaLogin,
@@ -624,6 +628,7 @@ func newReauthRun(
 	}
 
 	run.r.expireOnTime(t)
+	run.r.waits = c.TestID == "node-ephemeral"
 
 	if viaLogin {
 		run.r.interactive = func(step testcapture.Step, a testcapture.Action) bool {
@@ -640,6 +645,16 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 
 	r := run.r
 	cells, logins := stepCells(step)
+
+	// The devices the step leaves alone must stay as they are, the observers'
+	// too.
+	if !run.viaLogin {
+		for _, node := range slices.Sorted(maps.Keys(r.clients)) {
+			if !slices.Contains(cells, node) {
+				cells = append(cells, node)
+			}
+		}
+	}
 
 	prev := before{
 		attempts: map[string]int{},
@@ -716,6 +731,17 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 	}
 
 	clear(run.chance)
+
+	// The observers join before the first list of devices: what it says of them
+	// is what later ones are held to.
+	for _, node := range reauthObservers {
+		for _, v := range saasDeviceViews(run.c, devices, node, readAt) {
+			_, seen := run.saasLast[node]
+			if _, joined := logins[node]; !seen && !joined {
+				run.saasPrev[v.id] = v
+			}
+		}
+	}
 
 	for _, cell := range cells {
 		if run.viaLogin && !replayed[cell] {

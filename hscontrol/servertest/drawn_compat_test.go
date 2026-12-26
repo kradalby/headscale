@@ -26,6 +26,13 @@ const (
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
 	"draw-147/draw-147-14-relogin/dr-3/outcome":               slowAnswer,
+	"draw-181/draw-181-10-admin-tags/dr-2/expiry-switch":      switchWorks,
+	"draw-181/draw-181-11-join/dr-2/expiry-switch":            switchWorks,
+	"draw-181/draw-181-12-set-hostname/dr-2/expiry-switch":    switchWorks,
+	"draw-181/draw-181-13-relogin/dr-2/expiry-switch":         switchWorks,
+	"draw-181/draw-181-14-admin-routes/dr-2/expiry-switch":    switchWorks,
+	"draw-181/draw-181-16-admin-tags/dr-2/expiry-switch":      switchWorks,
+	"draw-181/draw-181-18-relogin/dr-2/expiry-switch":         switchWorks,
 	"draw-181/draw-181-15-admin-routes/dr-2/expiry-switch":    switchWorks,
 	"draw-181/draw-181-17-advertise/dr-2/expiry-switch":       switchWorks,
 	"draw-115/draw-115-18-relogin/dr-1/addresses":             addressesBack,

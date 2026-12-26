@@ -850,6 +850,8 @@ type stepReplay struct {
 	// expirySet is when each machine's last action that can set an expiry ran.
 	expirySet map[string]time.Time
 
+	// waits passes the recorded waits in full, for a replay on a fake clock.
+	waits bool
 	// memState lists the nodes whose tailscaled ran with --state=mem:.
 	memState map[string]bool
 
@@ -1188,9 +1190,12 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 		case "wait", "barrier":
 			// SaaS settle time, and the probe's wait for SaaS to show the
 			// step's outcome; consumers hold their checks instead. Only a wait
-			// for an asked expiry is real: what follows needs it passed.
+			// for an asked expiry is real, or for an ephemeral device to be
+			// removed: what follows needs it passed.
 			d, err := time.ParseDuration(strings.Join(a.Args, ""))
-			if err == nil &&
+			if err == nil && r.waits {
+				<-time.After(d)
+			} else if err == nil &&
 				d > time.Minute && time.Until(r.asked) < time.Minute {
 				<-time.After(time.Until(r.asked) + time.Second)
 			}
