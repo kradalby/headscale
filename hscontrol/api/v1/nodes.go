@@ -603,12 +603,8 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 		}
 
 		node, err := b.State.SetNodeTags(nodeID, in.Body.Tags)
-		if state.Unsure(err) != nil {
-			return nil, mapError("setting tags", err)
-		}
-
 		if err != nil {
-			return nil, huma.Error400BadRequest("setting tags", err)
+			return nil, mapError("setting tags", err)
 		}
 
 		return b.nodeOut(node, joined), nil
