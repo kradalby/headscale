@@ -262,6 +262,9 @@ var reauthDiffers = map[string]map[string]string{
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
 	},
 	clientSubset: {
+		"tag-current/tc-held-owned-all/tc-dev/owner":              "tags [tag:own-base tag:own-other]",
+		"tag-current/tc-part-more/tc-dev/owner":                   "tags [tag:own-base tag:own-other]",
+		"tag-current/tc-part-owned/tc-dev/owner":                  "tags [tag:own-mid]",
 		"tag-part/tp-join-first/tp-first/created-by":              "user odin",
 		"tag-part/tp-join-first/tp-first/devices":                 "devices 1, first kept true",
 		"tag-part/tp-join-first/tp-first/ephemeral":               "false",
@@ -321,6 +324,7 @@ var reauthCompatTests = []string{
 	"tag-tagged",
 	"tag-part",
 	"tag-part-again",
+	"tag-current",
 	"reauth-wake",
 	"reauth-wake-tsnet",
 	"reauth-wake-tags",

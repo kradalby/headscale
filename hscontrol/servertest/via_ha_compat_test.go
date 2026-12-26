@@ -888,7 +888,13 @@ var answerDiffers = map[string]map[string]string{
 		"tag-part-again/tq-token-client-all POST /tailnet/-/keys":  "401",
 		"tag-part-again/tq-token-with-held POST /tailnet/-/keys":   "401",
 	},
+	sameTags: {
+		"tag-current/tc-foreign-same POST /device/{device:tc-dev}/tags": "400",
+	},
 	clientSubset: {
+		"tag-current/tc-held-owned-all POST /device/{device:tc-dev}/tags":    "200",
+		"tag-current/tc-part-more POST /device/{device:tc-dev}/tags":         "200",
+		"tag-current/tc-part-owned POST /device/{device:tc-dev}/tags":        "200",
 		"tag-part-again/tq-client-held POST /tailnet/-/keys":                 "200",
 		"tag-part-again/tq-client-held-owned POST /tailnet/-/keys":           "200",
 		"tag-part-again/tq-narrow-held token TQ-narrow":                      "200",
@@ -944,6 +950,8 @@ var answerDiffers = map[string]map[string]string{
 const (
 	tokenOwned = "TOKEN_OWNED: SaaS lets a token be narrowed to tags its client's tags own; headscale refuses it, " +
 		"so there is no token to make keys with"
+	sameTags = "SAME_TAGS: SaaS lets a token set the tags a device has already, whoever's they are; headscale " +
+		"refuses tags the token may not use"
 	clientSubset = "CLIENT_SUBSET: SaaS lets an OAuth client with several tags mint a key with all of them, " +
 		"not with a part; headscale takes a part"
 	noRoles = "NO_ROLES: headscale's users have no roles, so its API has no call to " +
@@ -1330,18 +1338,12 @@ func (r *stepReplay) relogin(
 		return cl.RestartWithKey(ctx, r.keys[a.Key], r.hostinfo[a.Node].Clone())
 	}
 
-	// The probe restates hostname and routes on every login.
+	// The probe restates hostname, routes and tags on every login: no tags
+	// recorded is none asked for.
 	hi := r.hostinfo[a.Node].Clone()
 	hi.Hostname = a.Hostname
 	hi.RoutableIPs = prefixes(t, a.Routes)
-	// `tailscale up --force-reauth` restates every flag: no tags sent is
-	// none asked for.
-	last := hi.RequestTags
-	if a.Force {
-		last = nil
-	}
-
-	hi.RequestTags = requestTags(a, last)
+	hi.RequestTags = requestTags(a, nil)
 	r.hostinfo[a.Node] = hi
 
 	if r.interactive != nil && r.interactive(step, a) {
