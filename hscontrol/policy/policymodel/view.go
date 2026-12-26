@@ -195,6 +195,34 @@ func (v *View) tagsMayGive(held []int, t int) bool {
 	})
 }
 
+// MayNotGive returns the tags of asked that a holder of the tags held may not give, nil
+// when it may give them all: every tag it holds and no other, in any order, or tags that
+// each have one of its own among their owners, one step and no further (tag-part and
+// tag-part-again captures). So it may not give a part of its tags, nor one of them beside
+// a tag they own. A tag asked for twice is no tag it holds once. The holder is an OAuth
+// client or its token, a tagged auth key, or a tagged device.
+func (v *View) MayNotGive(held, asked []int) []int {
+	whole := len(asked) == len(held)
+
+	for _, t := range held {
+		whole = whole && slices.Contains(asked, t)
+	}
+
+	if whole {
+		return nil
+	}
+
+	var not []int
+
+	for _, t := range asked {
+		if !v.tagsMayGive(held, t) {
+			not = append(not, t)
+		}
+	}
+
+	return not
+}
+
 // DeviceOwnsTag reports whether device n may take tag t on its own account: a
 // user's as its user, a tagged one by the tags it has.
 func (v *View) DeviceOwnsTag(n Node, t int) bool {

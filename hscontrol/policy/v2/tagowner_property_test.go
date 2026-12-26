@@ -82,8 +82,38 @@ func TestRapidTagOwnersFollowReference(t *testing.T) {
 			slices.Sort(own)
 
 			if got := pm.TagsOwnedByTags(names); !slices.Equal(got, own) {
-				t.Fatalf("a credential of %v may give %v, want %v", names, got, own)
+				t.Fatalf("a credential of %v has %v to give, want %v", names, got, own)
+			}
+
+			// Each tag of the asked ones not at all, once or twice, either way round.
+			for n := range 27 {
+				var asked []int
+
+				for tag, left := 0, n; tag < len(policymodel.Tags); tag++ {
+					asked = append(asked, slices.Repeat([]int{tag}, left%3)...)
+					left /= 3
+				}
+
+				if set%2 == 0 {
+					slices.Reverse(asked)
+				}
+
+				gives := tagNames(asked)
+				not := tagNames(v.MayNotGive(held, asked))
+
+				if got := pm.TagsRefused(names, gives); !slices.Equal(got, not) {
+					t.Fatalf("%v give %v: refused %v, want %v", names, gives, got, not)
+				}
 			}
 		}
 	})
+}
+
+func tagNames(tags []int) []string {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		out = append(out, policymodel.Tags[tag])
+	}
+
+	return out
 }

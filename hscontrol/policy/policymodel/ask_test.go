@@ -274,3 +274,36 @@ func TestARefusedDeviceServesRoutes(t *testing.T) {
 	assert.True(t, v.Approvable(n, 1))
 	assert.False(t, v.holds(member, n))
 }
+
+// TestMayNotGive holds what a holder of tags may give to what Tailscale answered in the
+// tag-part, tag-part-again and tag-current captures.
+func TestMayNotGive(t *testing.T) {
+	const a, b, c = 0, 1, 2
+
+	gives := [numTags][]Sel{c: {{Kind: SelTag, I: a}}}
+	itself := [numTags][]Sel{a: {{Kind: SelTag, I: a}}}
+	tagged := [numTags][]Sel{b: {{Kind: SelTagged}}}
+
+	for _, tt := range []struct {
+		name              string
+		owners            [numTags][]Sel
+		held, asked, want []int
+	}{
+		{"all", gives, []int{a, b}, []int{a, b}, nil},
+		{"all, the other way round", gives, []int{a, b}, []int{b, a}, nil},
+		{"a part", gives, []int{a, b}, []int{a}, []int{a}},
+		{"a part that owns itself", itself, []int{a, b}, []int{a}, nil},
+		{"an owned one", gives, []int{a, b}, []int{c}, nil},
+		{"an owned one beside all", gives, []int{a, b}, []int{b, c, a}, []int{b, a}},
+		{"an owned one beside its owner", gives, []int{a}, []int{a, c}, []int{a}},
+		{"its only one twice", gives, []int{a}, []int{a, a}, []int{a, a}},
+		{"every tagged one's", tagged, []int{a}, []int{b}, nil},
+		{"every tagged one's, by none", tagged, nil, []int{b}, []int{b}},
+		{"none", gives, []int{a}, nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := NewView(World{Policy: Policy{TagOwners: tt.owners}})
+			assert.Equal(t, tt.want, v.MayNotGive(tt.held, tt.asked))
+		})
+	}
+}
