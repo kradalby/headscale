@@ -22,6 +22,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"pgregory.net/rapid"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -57,7 +58,8 @@ type cred struct {
 	id, prefix, secret string
 	// user owns it, 0 for none: it goes with the user.
 	user uint
-	tags []string
+	// tags are what an auth key gives, and what a client or a token holds.
+	tags []int
 	// expiry is when it stops working, zero for never.
 	expiry time.Time
 	// revoked is the time an end landed, between the two; gone that its record
@@ -67,11 +69,11 @@ type cred struct {
 
 	reusable, ephemeral, used bool
 	// preapproved and about are an auth key's; maker owns the API key that made
-	// it, 0 for none, and tag is the index of its tag.
+	// it, 0 for none, and byToken is set on one that a token made.
 	preapproved bool
 	about       string
 	maker       uint
-	tag         int
+	byToken     bool
 	// made is when it was made, firstUse when a node first joined with it,
 	// expired when an administrator had it expire.
 	made, firstUse, expired statemodel.Window
@@ -128,6 +130,8 @@ type credCase struct {
 	booted    time.Time
 	last      time.Time
 	met       map[string]int
+	// nodeTags are the tags of the nodes that joined.
+	nodeTags map[types.NodeID][]int
 	// beside is set in a history of the front door, which makes the auth keys
 	// itself and runs no hourly job.
 	beside bool
@@ -159,15 +163,17 @@ func (fd *frontDoor) credentialsStep() {
 
 		x := c.creds[uniform(fd.t, len(c.creds), "credential")]
 
-		switch uniform(fd.t, 4, "credential op") {
+		switch uniform(fd.t, 5, "credential op") {
 		case 0:
 			c.mint()
 		case 1:
-			c.used(x, x.state(time.Now()), c.use(x))
+			c.used(x, c.lets(x, nil), c.use(x))
 		case 2:
 			c.end(x)
 		case 3:
 			c.race(x)
+		case 4:
+			c.gives()
 		}
 	}
 
@@ -218,7 +224,8 @@ func TestRapidCredentialsEnd(t *testing.T) {
 				retention: rapid.SampledFrom([]time.Duration{
 					0, time.Minute, time.Hour, 150 * time.Minute, 24 * time.Hour,
 				}).Draw(rt, "retention"),
-				met: met,
+				met:      met,
+				nodeTags: map[types.NodeID][]int{},
 			}
 
 			fd.boot(opts, false, WithRevokedRetention(c.retention))
@@ -262,13 +269,26 @@ func (c *credCase) step() {
 		"wait",
 		"wait",
 		"race",
+		"gives",
+		"gives",
+		"policy",
 		"node",
 		"user",
 	}).Draw(c.t, "op") {
 	case "mint":
 		c.mint()
 	case "use":
-		c.used(x, x.state(time.Now()), c.use(x))
+		if x.kind == credAuthKey && rapid.Bool().Draw(c.t, "asks for tags") {
+			c.joinAsking(x)
+
+			return
+		}
+
+		c.used(x, c.lets(x, nil), c.use(x))
+	case "gives":
+		c.gives()
+	case "policy":
+		c.owners()
 	case "end":
 		c.end(x)
 	case "wait":
@@ -355,7 +375,11 @@ func (c *credCase) must(method, path string, body, out any) {
 
 // mint makes a credential of any kind, an access token of any client.
 func (c *credCase) mint() {
-	kind := credKind(rapid.IntRange(0, int(credToken)).Draw(c.t, "kind"))
+	c.mintOf(credKind(rapid.IntRange(0, int(credToken)).Draw(c.t, "kind")))
+}
+
+// mintOf makes a credential of the kind, or none where the case has nobody for it.
+func (c *credCase) mintOf(kind credKind) {
 	x := &cred{kind: kind}
 	now := time.Now()
 	lives := []time.Duration{
@@ -398,8 +422,8 @@ func (c *credCase) mint() {
 
 		switch {
 		case defined && (len(us) == 0 || rapid.Bool().Draw(c.t, "tagged")):
-			x.tags, x.tag = tagNames([]int{t}), t
-			body["tags"] = x.tags
+			x.tags = c.keyTagsDraw(t)
+			body["tags"] = tagNames(x.tags)
 		case len(us) == 0:
 			return
 		default:
@@ -444,10 +468,14 @@ func (c *credCase) mint() {
 
 		c.must(http.MethodPost, "/api/headscale/v0/api-keys", body, &made)
 	case credClient:
+		if defined && uniform(c.t, 4, "a client without tags") > 0 {
+			x.tags = c.keyTagsDraw(t)
+		}
+
 		c.must(
 			http.MethodPost,
 			"/api/headscale/v0/oauth-clients",
-			map[string]any{"scopes": []string{"all"}},
+			map[string]any{"scopes": []string{"all"}, "tags": tagNames(x.tags)},
 			&made,
 		)
 	case credToken:
@@ -455,7 +483,7 @@ func (c *credCase) mint() {
 			"client",
 			func(x *cred) bool { return x.kind == credClient },
 		); x != nil {
-			c.used(x, x.state(time.Now()), c.use(x))
+			c.used(x, c.lets(x, nil), c.use(x))
 		}
 
 		return
@@ -490,7 +518,9 @@ type credUse struct {
 	why  string
 	node types.NodeID
 	// token is what a client's secret was traded for.
-	token  string
+	token string
+	// tags are what the token holds, or those of the node.
+	tags   []int
 	at     time.Time
 	client *TestClient
 	// from and to are when the use began and ended.
@@ -510,30 +540,9 @@ func (c *credCase) use(x *cred) credUse {
 func (c *credCase) useOf(x *cred) credUse {
 	switch x.kind {
 	case credAuthKey:
-		return c.join(x)
+		return c.join(x, nil)
 	case credClient:
-		var tok struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int    `json:"expires_in"`
-		}
-
-		at := time.Now()
-		status, msg := c.call(
-			"",
-			http.MethodPost,
-			"/api/v2/oauth/token",
-			url.Values{
-				"grant_type": {"client_credentials"}, "client_secret": {x.secret},
-			},
-			&tok,
-		)
-
-		return credUse{
-			in:    status == http.StatusOK,
-			why:   fmt.Sprintf("%d %s", status, msg),
-			token: tok.AccessToken,
-			at:    at.Add(time.Duration(tok.ExpiresIn) * time.Second),
-		}
+		return c.trade(x, nil)
 	case credAPIKey, credToken:
 		status, msg := c.call(
 			x.secret,
@@ -552,8 +561,38 @@ func (c *credCase) useOf(x *cred) credUse {
 	return credUse{}
 }
 
-// join has a new machine join with auth key x.
-func (c *credCase) join(x *cred) credUse {
+// trade has client x ask for a token that holds the tags asked, or for no tags of its
+// own.
+func (c *credCase) trade(x *cred, asked []int) credUse {
+	var tok struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+
+	form := url.Values{
+		"grant_type": {"client_credentials"}, "client_secret": {x.secret},
+	}
+	holds := x.tags
+
+	if len(asked) > 0 {
+		form.Set("tags", strings.Join(tagNames(asked), " "))
+		holds = asked
+	}
+
+	at := time.Now()
+	status, msg := c.call("", http.MethodPost, "/api/v2/oauth/token", form, &tok)
+
+	return credUse{
+		in:    status == http.StatusOK,
+		why:   fmt.Sprintf("%d %s", status, msg),
+		token: tok.AccessToken,
+		tags:  holds,
+		at:    at.Add(time.Duration(tok.ExpiresIn) * time.Second),
+	}
+}
+
+// join has a new machine join with auth key x, and ask for tags, or none.
+func (c *credCase) join(x *cred, asks []int) credUse {
 	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
 
 	tc, err := TryNewClient(
@@ -566,6 +605,11 @@ func (c *credCase) join(x *cred) credUse {
 		WithoutNetmapHistory(),
 		WithoutPoll(),
 		WithMachineOf(&TestClient{machineKey: key.NewMachine()}),
+		WithHostinfo(&tailcfg.Hostinfo{
+			Hostname:     "joins",
+			BackendLogID: "joins",
+			RequestTags:  tagNames(asks),
+		}),
 	)
 	if err != nil {
 		return credUse{why: err.Error(), client: tc}
@@ -576,7 +620,12 @@ func (c *credCase) join(x *cred) credUse {
 		return credUse{why: "let in without a node", client: tc}
 	}
 
-	return credUse{in: true, node: nv.ID(), client: tc}
+	tags := make([]int, 0, nv.Tags().Len())
+	for _, t := range nv.Tags().All() {
+		tags = append(tags, slices.Index(policymodel.Tags, t))
+	}
+
+	return credUse{in: true, node: nv.ID(), client: tc, tags: tags}
 }
 
 // used holds a use of x in state to what the state lets in, and takes what it
@@ -613,11 +662,13 @@ func (c *credCase) effect(x *cred, u credUse) {
 
 		x.used = true
 		x.nodes = append(x.nodes, u.node)
+		c.nodeTags[u.node] = u.tags
 	case x.kind == credAPIKey:
 		x.seesWithin(u.from, u.to)
 	case x.kind == credClient:
 		c.creds = append(c.creds, &cred{
 			kind: credToken, id: "of " + x.id, secret: u.token, client: x, expiry: u.at,
+			tags: u.tags,
 		})
 		c.met["made: "+credKinds[credToken]]++
 	}
@@ -810,7 +861,7 @@ func (c *credCase) wait(x *cred) {
 // be one an order gives: the end always lands, and a use is let in only if the
 // credential was valid before it; two uses of a single-use key, one.
 func (c *credCase) race(x *cred) {
-	state := x.state(time.Now())
+	state := c.lets(x, nil)
 	from := time.Now()
 
 	var uses [2]credUse
@@ -1336,14 +1387,10 @@ func (c *credCase) judgeFields(x *cred, msg []byte, now time.Time) {
 			k: &fdKey{
 				secret: x.secret, reusable: x.reusable, ephemeral: x.ephemeral,
 				preapproved: x.preapproved, used: x.used, expiry: x.expiry, made: x.made,
-				firstUse: x.firstUse,
-				revoked:  statemodel.Window{From: x.revoked[0], To: x.revoked[1]},
+				firstUse: x.firstUse, tags: x.tags, token: x.byToken,
+				revoked: statemodel.Window{From: x.revoked[0], To: x.revoked[1]},
 			},
 		}
-		if len(x.tags) > 0 {
-			want.k.tags = []int{x.tag}
-		}
-
 		if by, ok := c.w.Topology.User(x.maker); ok && x.maker != 0 {
 			want.by = &apiv0.UserReference{
 				ID: strconv.FormatUint(uint64(by.ID), 10), LoginName: loginName(by),
