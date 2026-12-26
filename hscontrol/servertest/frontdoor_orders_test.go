@@ -3369,7 +3369,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		tc := fd.sibling(nd.tc, nd.tc.Persist())
 
 		return fd.logoutOp("a stale logout", id, tc, held, tc.LogoutAndDisconnect)
-	}, func() *op { return fd.overOp(n, held) })
+	})
 
 	return out
 }
@@ -8981,6 +8981,11 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 		}
 
 		return fd.userOp(us[uniform(fd.t, len(us), "user")])
+	}
+
+	if nd := fd.nodes[n.ID]; !nd.loggedOut &&
+		uniform(fd.t, 8, "an expiry that is over") == 0 {
+		return fd.overOp(n, fd.keys[n.ID].node)
 	}
 
 	ops := fd.nodeOps(n)
