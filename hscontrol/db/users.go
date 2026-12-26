@@ -242,7 +242,9 @@ func userContents(tx *gorm.DB, uid types.UserID, lock bool) (*UserContents, erro
 	var keys []types.Credential
 
 	readKeys := func(tx *gorm.DB) error {
-		return tx.Where("user_id = ? AND kind IN ?", uid, []types.CredentialKind{types.CredentialPreAuthKey, types.CredentialAPIKey}).
+		// Only what is used: there can be very many.
+		return tx.Select("id", "kind", "tags").
+			Where("user_id = ? AND kind IN ?", uid, []types.CredentialKind{types.CredentialPreAuthKey, types.CredentialAPIKey}).
 			Order("id").
 			Find(&keys).
 			Error
