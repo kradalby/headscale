@@ -4280,6 +4280,8 @@ type loginOp struct {
 	sub     string
 	profile fdProfile
 
+	// pauses, if set, runs between its answer and its client's report.
+	pauses func()
 	// parts: its report counts apart, answered or not.
 	parts bool
 	told  *persist.Persist
@@ -4712,7 +4714,8 @@ func (fd *frontDoor) mint(at string, u policymodel.User, tags []int) *fdNode {
 
 // namesCross has n's user log in with a new client under another host name, while n's
 // client reports a third, and another device log in under the first: the row of n can have
-// that name though memory has the next, above all if the writes of the next fail.
+// that name though memory has the next, above all if the writes of the next fail. Or an
+// administrator gives n the next name, and the other device wants the one that n had.
 func (fd *frontDoor) namesCross(
 	at string,
 	n policymodel.Node,
@@ -4721,9 +4724,27 @@ func (fd *frontDoor) namesCross(
 	now := time.Now().UnixMilli()
 	first, next := fmt.Sprintf("crossed%d", now), fmt.Sprintf("between%d", now)
 
-	u, owned := fd.w.Topology.User(n.User)
-	if !owned || n.Tagged() || !fd.keeps(n) || uniform(fd.t, 3, "names cross") > 0 {
+	if fd.nodes[n.ID] == nil || len(fd.w.Topology.Users) == 0 ||
+		uniform(fd.t, 3, "names cross") > 0 {
 		return nil, n
+	}
+
+	byHand := uniform(fd.t, 3, "an administrator renames it") == 0
+	if byHand {
+		// The name that n's row has until the next is stored.
+		first = fd.nodes[n.ID].name
+	} else {
+		// Its user logs in beside its client. A name that a person gave it stays.
+		var fits bool
+
+		n, fits = fd.pick("whose name", func(n policymodel.Node, nd *fdNode) bool {
+			_, owned := fd.w.Topology.User(n.User)
+
+			return owned && !n.Tagged() && fd.keeps(n) && nd.derived()
+		})
+		if !fits {
+			return nil, n
+		}
 	}
 
 	other, some := fd.pick(
@@ -4742,7 +4763,27 @@ func (fd *frontDoor) namesCross(
 		return l.op
 	}
 
-	again, wants := login(n, u), login(other, fd.loginUserDraw(other))
+	wants := login(other, fd.loginUserDraw(other))
+
+	if byHand {
+		renames := fd.renameOp(n.ID, next)
+		renames.machine, renames.node = n.Machine(), n.ID
+
+		if rapid.Bool().Draw(fd.t, "once the first is in") {
+			renames.over = make(chan struct{})
+			wants.after = renames
+		}
+
+		fd.namesFail()
+		fd.run.tally.step(
+			fmt.Sprintf("names cross: by hand, a write fails %t", fd.faults != nil),
+		)
+
+		return []*op{renames, wants}, n
+	}
+
+	u, _ := fd.w.Topology.User(n.User)
+	again := login(n, u)
 	says := fd.reportAs(n.ID, fd.nodes[n.ID].tc, fd.keys[n.ID].node, next)
 	says.machine, says.node = n.Machine(), n.ID
 
@@ -4751,28 +4792,89 @@ func (fd *frontDoor) namesCross(
 		wants.after = again
 	}
 
-	if fd.patient && fd.faults == nil && uniform(fd.t, 4, "the rows fail") > 0 {
-		fd.faults = &fdFaults{fails: true, failsNodes: true, servedFirst: true}
-		fd.faults.writes.Store(1)
-		fd.faults.more.Store(int64(3 * uniform(fd.t, 3, "how many more")))
-
-		// The login chose its name then, and memory does not have it yet.
+	if fd.namesFail() {
 		if rapid.Bool().Draw(fd.t, "the report meets the login's write") {
-			says.after = &op{over: make(chan struct{})}
-			fd.faults.stores = sync.OnceFunc(func() { close(says.after.over) })
-
-			run := again.run
-			again.run = func() {
-				defer fd.faults.stores()
-
-				run()
-			}
+			fd.meetsWrite(again, says, wants, next)
 		}
 	}
 
 	fd.run.tally.step(fmt.Sprintf("names cross: a write fails %t", fd.faults != nil))
 
 	return []*op{again, says, wants}, n
+}
+
+// meetsWrite has says, a report that calls the node of login again name, come once that
+// login chose its name and before memory has it, and wants, another login, before again's
+// client reports: until then the row can have the one name and memory the other.
+func (fd *frontDoor) meetsWrite(again, says, wants *op, name string) {
+	writes, stored := make(chan struct{}), make(chan struct{})
+	reports := sync.OnceFunc(func() { close(writes) })
+	logsIn := sync.OnceFunc(func() { close(stored) })
+	says.after, wants.after = &op{over: writes}, &op{over: stored}
+	again.over, wants.over = nil, make(chan struct{})
+
+	waits := sync.OnceFunc(func() {
+		reports()
+		fd.letGo("the report comes first", func() bool {
+			nv, ok := fd.srv.State().GetNodeByID(says.node)
+
+			return !ok || nv.GivenName() == name
+		})
+	})
+	fd.faults.stores = func() {
+		if inCall("(*State).HandleNodeFromPreAuthKey(") {
+			waits()
+		}
+	}
+
+	again.login.pauses = func() {
+		logsIn()
+		fd.letGo("another login comes first", func() bool {
+			select {
+			case <-wants.over:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+
+	run := again.run
+	again.run = func() {
+		// It may be refused before any of this.
+		defer reports()
+		defer logsIn()
+
+		run()
+	}
+}
+
+// letGo lets others go on until done, for a while.
+func (fd *frontDoor) letGo(point string, done func() bool) {
+	for range 20 {
+		if done() {
+			return
+		}
+
+		fd.sched.Yield(point)
+	}
+}
+
+// namesFail draws that the database refuses the first row of a name that memory serves
+// already, and reports whether it does.
+func (fd *frontDoor) namesFail() bool {
+	if !fd.patient || fd.faults != nil || uniform(fd.t, 4, "the rows fail") == 0 {
+		return false
+	}
+
+	fd.faults = &fdFaults{fails: true, failsNodes: true, servedFirst: true}
+	fd.faults.writes.Store(1)
+
+	// The server soon tries again, and the last is all until the race is over.
+	more := []int64{0, 3, math.MaxInt64}
+	fd.faults.more.Store(more[uniform(fd.t, len(more), "how many more")])
+
+	return true
 }
 
 // sureLogin is a login of u with a new client on n's device, by a key that is good.
@@ -5005,6 +5107,14 @@ func (l *loginOp) run() {
 	l.client.onTold = l.thenReports
 	if l.key != nil && !l.shares && !l.retags {
 		l.client.onTold = func() { told, toldAt = l.op.turn.Add(2)-1, time.Now() }
+	}
+
+	if l.pauses != nil {
+		told := l.client.onTold
+		l.client.onTold = func() {
+			told()
+			l.pauses()
+		}
 	}
 
 	l.client.asks = l.asks
@@ -6226,6 +6336,11 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 	}
 }
 
+// derived reports whether nd's name follows its host name.
+func (nd *fdNode) derived() bool {
+	return nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
+}
+
 // rehosted has node id's client call itself host, which a derived name follows, in
 // login o of a race.
 func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
@@ -6234,7 +6349,7 @@ func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 		return
 	}
 
-	derived := nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
+	derived := nd.derived()
 	nd.host = host
 
 	// The login says so before any report does.
