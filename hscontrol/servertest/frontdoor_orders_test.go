@@ -1546,6 +1546,9 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 	if !fd.faults.noAnswer.Load() {
 		if atOnce {
 			fd.run.tally.step(fdStopsAtOnce + ": a write failed")
+
+			// The end of a stream stores the row that failed, unless the server is killed.
+			fd.killed.Store(uniform(fd.t, 3, "it is killed") > 0)
 			fd.startsAgain(at)
 		}
 
@@ -1741,9 +1744,9 @@ const fdAsksAgain = 15 * time.Second
 // stopsUnsure notes, of a server about to stop, the nodes with a session whose
 // device may be in doubt still: the end of the session is in memory alone, and a
 // restart loses it (DECISIONS.md, "What is durable is served"). So is one that the
-// database refused, until the server writes it again.
+// database refused, until the server writes it again, and any of a server that is killed.
 func (fd *frontDoor) stopsUnsure() {
-	if f := fd.faults; f != nil &&
+	if f := fd.faults; fd.killed.Load() || f != nil &&
 		slices.ContainsFunc(
 			f.struck,
 			func(s fdStrike) bool { return s.refused && s.served },
@@ -1756,7 +1759,10 @@ func (fd *frontDoor) stopsUnsure() {
 		for _, row := range rows {
 			nv, ok := fd.srv.State().GetNodeByID(row.ID)
 			if ok && row.LastSeen != nil && nv.LastSeen().Valid() &&
-				row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond)) {
+				(fd.killed.Load() && nv.ActiveSessions() > 0 ||
+					row.LastSeen.Before(
+						nv.LastSeen().Get().Truncate(time.Microsecond),
+					)) {
 				fd.untold[row.ID] = *row.LastSeen
 			}
 		}
@@ -6266,6 +6272,7 @@ func (l *loginOp) reportsAgain(at string) {
 		fd.t.Fatalf("%s: n%d reports again: %v", at, id, err)
 	}
 
+	fd.rehosted(nil, id, l.host)
 	l.describes(fd, id)
 	fd.heardOf(id)
 	fd.asks(id, l.tags, statemodel.Window{From: from, To: time.Now()})

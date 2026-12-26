@@ -455,6 +455,8 @@ type frontDoor struct {
 	// while it runs, for the goroutines of the server.
 	faults   *fdFaults
 	injected atomic.Pointer[fdFaults]
+	// killed: the server is stopping and stores nothing more, as one that is killed.
+	killed atomic.Bool
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -1117,10 +1119,29 @@ func (f *fdFaults) strikes(refused bool) {
 	})
 }
 
+// fdWrites reports whether point is of a write.
+func fdWrites(point string) bool {
+	kind, _, _ := strings.Cut(point, " ")
+
+	return slices.Contains([]string{"create", "update", "delete", "commit"}, kind)
+}
+
+// spares reports whether the write point is not the one to fail, the first that fails or
+// one more.
+func (f *fdFaults) spares(point string, first bool) bool {
+	return !fdWrites(point) || f.failsNodes && point != "update nodes" ||
+		f.servedFirst && !inCall(fdServedFirst[0]) ||
+		first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0
+}
+
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
 // answer is lost. The server's own writes come here too, also once the race is over:
 // it reads nothing else of the test.
 func (fd *frontDoor) fault(point string) error {
+	if fd.killed.Load() && fdWrites(point) {
+		return fmt.Errorf("%w: %s", errWriteFails, point)
+	}
+
 	f := fd.injected.Load()
 	if f == nil {
 		return nil
@@ -1140,11 +1161,7 @@ func (fd *frontDoor) fault(point string) error {
 	}
 
 	if first := !f.met.Load(); f.fails && (first || f.more.Load() > 0) {
-		kind, _, _ := strings.Cut(point, " ")
-		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
-			f.failsNodes && point != "update nodes" ||
-			f.servedFirst && !inCall(fdServedFirst[0]) ||
-			first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0 {
+		if f.spares(point, first) {
 			return nil
 		}
 
@@ -1154,7 +1171,7 @@ func (fd *frontDoor) fault(point string) error {
 
 		f.failed.Store(time.Now().UnixNano())
 		f.strikes(true)
-		f.unsaid.Store(kind == "commit")
+		f.unsaid.Store(point == "commit")
 		f.met.Store(true)
 
 		return fmt.Errorf("%w: %s", errWriteFails, point)
@@ -1229,6 +1246,8 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		// read of the world is.
 		OnBoot(func(tb testing.TB, s *state.State) {
 			tb.Helper()
+
+			fd.killed.Store(false)
 
 			if fd.forgetful {
 				delete(s.DB().DB.Plugins, "headscale:commit-status")
