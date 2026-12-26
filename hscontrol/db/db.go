@@ -1342,6 +1342,9 @@ func (hsdb *HSDatabase) Vacuum(ctx context.Context) error {
 	return hsdb.DB.WithContext(ctx).Exec("VACUUM").Error
 }
 
+// Close closes the database, then lets another server have it.
+//
+//nolint:contextcheck // for all that call it: a close has no context
 func (hsdb *HSDatabase) Close() error {
 	db, err := hsdb.DB.DB()
 	if err != nil {

@@ -494,10 +494,10 @@ func (s *State) askFirst(dev device) error {
 	}
 
 	if doubt.decided {
-		ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+		db, cancel := s.answering(s.db.DB)
 		defer cancel()
 
-		err := s.db.HoldLock(ctx)
+		err := s.db.HoldLock(db.Statement.Context)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
 		}
