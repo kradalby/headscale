@@ -5396,7 +5396,9 @@ func TestReauthDuringOutageDoesNotStallPersistNode(t *testing.T) {
 	})
 }
 
-func TestLoadedDuplicateNamesAreResolvedInMemory(t *testing.T) {
+// TestStartPartsSharedNames: a start gives each node a name of its own and stores it, so
+// no name changes when a node that had it too is deleted before the next start.
+func TestStartPartsSharedNames(t *testing.T) {
 	dbPath := t.TempDir() + "/headscale.db"
 	cfg := persistTestConfig(dbPath)
 	cfg.DNSConfig.ExtraRecords = []tailcfg.DNSRecord{
@@ -5444,7 +5446,7 @@ func TestLoadedDuplicateNamesAreResolvedInMemory(t *testing.T) {
 
 	require.NoError(t, database.Close())
 
-	for range 2 {
+	for start := range 2 {
 		s, err := NewState(t.Context(), cfg)
 		require.NoError(t, err)
 
@@ -5455,7 +5457,16 @@ func TestLoadedDuplicateNamesAreResolvedInMemory(t *testing.T) {
 
 			row, err := s.db.GetNodeByID(id)
 			require.NoError(t, err)
-			assert.Equal(t, stored[i], row.GivenName, "startup must not write the repair")
+			assert.Equal(t, want[i], row.GivenName)
+		}
+
+		// The next start does not find the node that kept "db".
+		if start == 0 {
+			holder, ok := s.GetNodeByID(ids[0])
+			require.True(t, ok)
+			require.NoError(t, s.DeleteNode(holder))
+
+			ids, want = ids[1:], want[1:]
 		}
 
 		require.NoError(t, s.Close())

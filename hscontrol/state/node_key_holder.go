@@ -180,3 +180,26 @@ func partSharedNodeKeys(tx *gorm.DB, nodes types.Nodes) error {
 
 	return nil
 }
+
+// partSharedNames gives each of nodes, as a start read them, a name of its own and
+// stores it: a name that people know must not depend on which other node there is at the
+// next start.
+func partSharedNames(tx *gorm.DB, nodes types.Nodes) error {
+	named := uniqueGivenNames(nodes)
+
+	for _, n := range nodes {
+		name := named[n.ID].GivenName
+		if name == n.GivenName {
+			continue
+		}
+
+		n.GivenName = name
+
+		err := tx.Model(n).UpdateColumn("given_name", name).Error
+		if err != nil {
+			return fmt.Errorf("storing node %d: %w", n.ID, err)
+		}
+	}
+
+	return nil
+}

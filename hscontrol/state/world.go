@@ -4172,7 +4172,7 @@ func bumpedLabel(base string, n int) string {
 	) + suffix
 }
 
-// uniqueGivenNames repairs duplicate stored labels in memory, keeping the lowest ID.
+// uniqueGivenNames repairs duplicate stored labels, keeping the lowest ID.
 func uniqueGivenNames(nodes types.Nodes) map[types.NodeID]*types.Node {
 	ordered := slices.SortedFunc(
 		slices.Values(nodes),
@@ -4212,7 +4212,7 @@ func uniqueGivenNames(nodes types.Nodes) map[types.NodeID]*types.Node {
 			Uint64("node.id", n.ID.Uint64()).
 			Str("old.given_name", prior.GivenName).
 			Str("new.given_name", n.GivenName).
-			Msg("renaming duplicate node name in memory")
+			Msg("renaming duplicate node name")
 	}
 
 	return out

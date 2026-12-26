@@ -265,6 +265,12 @@ It sees what its user may see, but nobody sees it as that user's. Each write tha
 changes who may see whom computes one more view for it, some tens of
 microseconds. No cache: the device is also expired, so there are never many.
 
+### A start stores the names it repairs
+
+Main gives nodes with one name another in memory only. The name a device was served
+must not depend on which other device is deleted before the next start
+(`TestStartPartsSharedNames`).
+
 ### Reserve the capability-source namespace
 
 Policy-authored capabilities under `https://headscale.net/cap/src/` are
