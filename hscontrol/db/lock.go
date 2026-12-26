@@ -76,17 +76,23 @@ func (l postgresLock) Close() error {
 // HoldLock has this server hold the database still. A lost connection drops the lock of
 // PostgreSQL unseen, and another server can have taken it, for which it fails with
 // [ErrDatabaseInUse]: also as long as PostgreSQL has not noticed the loss. It cannot tell
-// that another server came and went since.
+// that another server came and went since. The connection can hang while all others answer:
+// the caller must hold no lock that others wait for.
 func (hsdb *HSDatabase) HoldLock(ctx context.Context) error {
-	hsdb.lockMu.Lock()
-	defer hsdb.lockMu.Unlock()
+	// A statement under a context that has ended would break a good connection: Acquire
+	// fails for one.
+	err := hsdb.locking.Acquire(ctx, 1)
+	if err != nil {
+		return fmt.Errorf("asking for the database lock: %w", err)
+	}
+	defer hsdb.locking.Release(1)
 
 	lock, ok := hsdb.lock.(postgresLock)
 	if !ok {
 		return nil
 	}
 
-	_, err := lock.ExecContext(ctx, "SELECT 1")
+	_, err = lock.ExecContext(ctx, "SELECT 1")
 	if err == nil {
 		return nil
 	}

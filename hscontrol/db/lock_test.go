@@ -1,10 +1,12 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
@@ -168,4 +170,32 @@ func TestHoldLockAfterItsConnectionBroke(t *testing.T) {
 	t.Cleanup(func() { _ = second.Close() })
 
 	require.ErrorIs(t, first.HoldLock(t.Context()), ErrDatabaseInUse)
+}
+
+// TestHoldLockWithAnEndedContext: who came too late does not cost the server its lock, nor
+// does it wait for another who asks.
+func TestHoldLockWithAnEndedContext(t *testing.T) {
+	server, err := NewHeadscaleDatabase(t.Context(), postgresConfigForTest(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Close() })
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	held, ok := server.lock.(postgresLock)
+	require.True(t, ok)
+	require.ErrorIs(t, server.HoldLock(ended), context.Canceled)
+	require.NoError(t, server.HoldLock(t.Context()))
+
+	still, ok := server.lock.(postgresLock)
+	require.True(t, ok)
+	require.Same(t, held.Conn, still.Conn)
+
+	require.NoError(t, server.locking.Acquire(t.Context(), 1))
+	defer server.locking.Release(1)
+
+	soon, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+
+	require.ErrorIs(t, server.HoldLock(soon), context.DeadlineExceeded)
 }

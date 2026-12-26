@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"github.com/tailscale/squibble"
+	"golang.org/x/sync/semaphore"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -52,9 +52,10 @@ type HSDatabase struct {
 	// othersOpen is a database of OpenAsIs that another process has open.
 	othersOpen bool
 
-	// lock keeps a second server off the database until Close. lockMu guards it.
-	lock   io.Closer
-	lockMu sync.Mutex
+	// lock keeps a second server off the database until Close. locking guards it: who
+	// waits for it can give up.
+	lock    io.Closer
+	locking *semaphore.Weighted
 }
 
 // NewHeadscaleDatabase creates a new database connection and runs migrations.
@@ -259,9 +260,10 @@ func newHeadscaleDatabase(
 	}
 
 	db := HSDatabase{
-		lock: lock,
-		DB:   dbConn,
-		cfg:  cfg,
+		lock:    lock,
+		locking: semaphore.NewWeighted(1),
+		DB:      dbConn,
+		cfg:     cfg,
 	}
 
 	return &db, err
@@ -437,7 +439,7 @@ func OpenAsIs(cfg *types.Config, readOnly bool) (*HSDatabase, error) {
 		)
 	}
 
-	hsdb := &HSDatabase{DB: db, cfg: cfg, asIs: true}
+	hsdb := &HSDatabase{DB: db, cfg: cfg, asIs: true, locking: semaphore.NewWeighted(1)}
 
 	// The first read takes the locks and finds what a crash left; a check
 	// of a table that hides its error must not come first.
@@ -1349,8 +1351,9 @@ func (hsdb *HSDatabase) Close() error {
 	// The lock goes last: a second server may open the database only after
 	// this one is done with it.
 	defer func() {
-		hsdb.lockMu.Lock()
-		defer hsdb.lockMu.Unlock()
+		// Without an end, it does not fail.
+		_ = hsdb.locking.Acquire(context.Background(), 1)
+		defer hsdb.locking.Release(1)
 
 		closeLock(hsdb.lock)
 	}()
