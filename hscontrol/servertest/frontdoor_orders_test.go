@@ -4722,7 +4722,7 @@ func (fd *frontDoor) namesCross(
 	first, next := fmt.Sprintf("crossed%d", now), fmt.Sprintf("between%d", now)
 
 	u, owned := fd.w.Topology.User(n.User)
-	if !owned || n.Tagged() || !fd.keeps(n) || uniform(fd.t, 6, "names cross") > 0 {
+	if !owned || n.Tagged() || !fd.keeps(n) || uniform(fd.t, 3, "names cross") > 0 {
 		return nil, n
 	}
 
@@ -7542,14 +7542,14 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	}
 
 	if len(ops) == 0 {
-		if crossed, n := fd.namesCross(at, focus); len(crossed) > 0 {
-			ops, focus = crossed, n
+		if pair, n := fd.oneNodeKey(at); len(pair) > 0 {
+			ops, focus = pair, n
 		}
 	}
 
 	if len(ops) == 0 {
-		if pair, n := fd.oneNodeKey(at); len(pair) > 0 {
-			ops, focus = pair, n
+		if crossed, n := fd.namesCross(at, focus); len(crossed) > 0 {
+			ops, focus = crossed, n
 		}
 	}
 
