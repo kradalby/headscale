@@ -818,18 +818,22 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 		return name
 	}
 
-	given, ok := fd.namedAs(id)
-	if !ok || given == name {
+	given := fd.namedAs(id)
+	if len(given) == 0 || slices.Contains(given, name) {
 		return name
 	}
 
 	could := fd.lag.unanswered(o)
 	for misses := could; misses > 0; misses = (misses - 1) & could {
 		at := fd.missing(fd.lag.stored, misses)
-		if at != nil && at.uniqueName(id, host) == given {
+		if at == nil {
+			continue
+		}
+
+		if got := at.uniqueName(id, host); slices.Contains(given, got) {
 			fd.run.tally.steps["race: a login avoids a name that is free since"]++
 
-			return given
+			return got
 		}
 	}
 
@@ -837,7 +841,7 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 		has := fd.nameHolder(got)
 
 		switch {
-		case got == given && (has == 0 || has == id):
+		case slices.Contains(given, got) && (has == 0 || has == id):
 			fd.run.tally.steps["race: a node gets no name that is held"]++
 
 			return got
@@ -850,21 +854,31 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 	return name
 }
 
-// namedAs is the name that the server gives node id, if it has it. It is of the server
-// before a stop, but for what is played to see what the start has of it.
-func (fd *frontDoor) namedAs(id types.NodeID) (string, bool) {
+// namedAs is the name that the server gives node id, or, if it has it no more, those
+// that the reads of the race show. It is of the server before a stop, but for what is
+// played to see what the start has of it.
+func (fd *frontDoor) namedAs(id types.NodeID) []string {
 	if fd.stopped {
-		name, ok := fd.had[id]
-
-		return name, ok
+		if name, ok := fd.had[id]; ok {
+			return []string{name}
+		}
+	} else if nv, ok := fd.srv.State().GetNodeByID(id); ok {
+		return []string{nv.GivenName()}
 	}
 
-	nv, ok := fd.srv.State().GetNodeByID(id)
-	if !ok {
-		return "", false
+	var shown []string
+
+	for _, o := range fd.beside {
+		if o.read == nil {
+			continue
+		}
+
+		if name, ok := o.read.nodes[id]["name"]; ok {
+			shown = append(shown, name)
+		}
 	}
 
-	return nv.GivenName(), true
+	return shown
 }
 
 // namesOf are the names a node of hostname host may get, the first that is free.
@@ -10851,6 +10865,17 @@ func TestLoginAvoidsNameFreeSince(t *testing.T) {
 	beside, after := &op{began: 2, ended: 4}, &op{began: 4, ended: 5}
 	assert.Equal(t, "web-1", now.nameFor(beside, made.ID(), "web"), "beside a rename")
 	assert.Equal(t, "web", now.nameFor(after, made.ID(), "web"), "after a rename")
+
+	// Of a node that is deleted since, only a read of the race has the name.
+	const since types.NodeID = 9
+
+	assert.Equal(t, "web", now.nameFor(beside, since, "web"), "no read shows it")
+
+	now.beside = []*op{{read: &fdRead{
+		nodes: map[types.NodeID]fdShown{since: {"name": "web-1"}},
+	}}}
+	assert.Equal(t, "web-1", now.nameFor(beside, since, "web"), "a read shows it")
+	assert.Equal(t, "web", now.nameFor(after, since, "web"), "after a rename")
 
 	// What its client said of its host in the browser goes with the name.
 	nd := &fdNode{host: "old", name: "given", bare: &tailcfg.Hostinfo{Hostname: "old"}}
