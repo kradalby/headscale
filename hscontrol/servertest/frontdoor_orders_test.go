@@ -1190,24 +1190,32 @@ func (fd *frontDoor) noOrder(
 		)
 	}
 
-	for _, n := range fd.srv.State().ListNodes().All() {
+	nodes := fd.srv.State().ListNodes()
+	held := make([]string, 0, nodes.Len())
+
+	for _, n := range nodes.All() {
 		by, _ := n.LoginUser()
-		fd.t.Logf(
-			"n%d of u%d by u%d tags %v key %s",
+		held = append(held, fmt.Sprintf(
+			"n%d %s of u%d by u%d tags %v key %s auth key %d ephemeral %t",
 			n.ID(),
+			n.GivenName(),
 			n.TypedUserID(),
 			by,
 			n.Tags().AsSlice(),
 			n.NodeKey().ShortString(),
-		)
+			n.AuthKeyID().GetOr(0),
+			n.IsEphemeral(),
+		))
 	}
 
 	fd.t.Fatalf(
-		"%s: %s at once: what the server holds and answered is no order of them: %s; they ran: %s",
+		"%s: %s at once: what the server holds and answered is no order of them: "+
+			"%s; they ran: %s; the server has %s",
 		at,
 		shape,
 		strings.Join(diffs, "; "),
 		strings.Join(ran, "; "),
+		strings.Join(held, "; "),
 	)
 }
 
