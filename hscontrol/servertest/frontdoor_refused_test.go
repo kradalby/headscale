@@ -90,11 +90,9 @@ func (fd *frontDoor) leavesRefusal(at string, n policymodel.Node) {
 	}
 
 	if uniform(fd.t, 3, "a policy that names its user") > 0 {
-		if e := fd.namesMembers(); fd.writable(e) {
-			fd.edit(at, e, nil)
-			fd.quiet(at)
-			fd.elect()
-		}
+		fd.edit(at, fd.namesMembers(), nil)
+		fd.quiet(at)
+		fd.elect()
 	}
 
 	fd.servesRoute(at, n.ID)
@@ -140,7 +138,7 @@ func (fd *frontDoor) servesRoute(at string, id types.NodeID) {
 			r,
 			policymodel.Sel{Kind: policymodel.SelUser, I: i},
 		)}
-		if fd.writable(e) && policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
+		if policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
 			by = append(by, e)
 		}
 	}
@@ -303,9 +301,9 @@ func TestRefusalMeets(t *testing.T) {
 	}
 }
 
-// TestAPolicyThatNamesTwoUsersIsNotWritten: no policy that this package writes to let a
-// device's user serve a route holds a token of two users, which the server refuses.
-func TestAPolicyThatNamesTwoUsersIsNotWritten(t *testing.T) {
+// TestAPolicyThatNamesTwoUsersIsRefused: a policy with a token of two users is none that
+// the server takes.
+func TestAPolicyThatNamesTwoUsersIsRefused(t *testing.T) {
 	ref := slices.Index(policymodel.UserRefs, "alice@")
 	assert.GreaterOrEqual(t, ref, 0)
 

@@ -1693,13 +1693,38 @@ func (fd *frontDoor) edit(
 		fd.model()
 
 		next := fd.w.Apply(e)
-		if !bytes.Equal(next.Policy.HuJSON(), fd.w.Policy.HuJSON()) {
+
+		switch {
+		case bytes.Equal(next.Policy.HuJSON(), fd.w.Policy.HuJSON()):
+		case fd.writable(e):
 			fd.setPolicy(next.Policy)
+		default:
+			fd.refusesPolicy(at, next.Policy)
+
+			return
 		}
 
 		fd.made("policy", "API")
 		fd.setWorld(next)
 	}
+}
+
+// refusesPolicy has an admin write p, which holds a token of several users: what was
+// drawn with it, or came since, gave them one name.
+func (fd *frontDoor) refusesPolicy(at string, p policymodel.Policy) {
+	err := fd.api(
+		http.MethodPut,
+		"/api/v1/policy",
+		map[string]any{"policy": string(p.HuJSON())},
+		nil,
+	)
+
+	r, refused := errors.AsType[*fdRefusalError](err)
+	if !refused || r.status != http.StatusBadRequest {
+		fd.t.Fatalf("%s: a policy with a token of several users: %v", at, err)
+	}
+
+	fd.made("policy", "refused, a token names several users")
 }
 
 // deleteUser deletes e's user through the API, and holds the nodes that
