@@ -938,7 +938,7 @@ var fdStepWeights = [numSteps]int{
 	stepIdentity:      3,
 	stepRace:          20,
 	stepClock:         1,
-	stepRecords:       3,
+	stepRecords:       5,
 	stepSecond:        1,
 	stepSSHCheck:      4,
 	stepOIDC:          1,

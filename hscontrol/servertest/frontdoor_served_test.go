@@ -177,7 +177,7 @@ func (fd *frontDoor) refreshOp() *op {
 	return o
 }
 
-var recordsKinds = [...]string{"the policy's regions", "extra records", "DERP map"}
+var recordsKinds = [...]string{"the policy's regions", "DERP map"}
 
 // recordsStep changes what the running server serves beside its nodes: its extra
 // records, its DERP map, or the regions of the policy, which the next policy write, here
@@ -185,13 +185,14 @@ var recordsKinds = [...]string{"the policy's regions", "extra records", "DERP ma
 func (fd *frontDoor) recordsStep(at string) {
 	fd.run.tally.steps[stepNames[stepRecords]]++
 
+	// The second may take what the first gave.
+	for range 2 {
+		fd.alone(fd.recordsOp())
+		fd.quiet(at)
+	}
+
 	for i, change := range []func(){
 		func() { fd.policyRelaysStep(at) },
-		func() {
-			fd.alone(fd.recordsOp())
-			fd.quiet(at)
-			fd.alone(fd.recordsOp())
-		},
 		func() { fd.alone(fd.refreshOp()) },
 	} {
 		if rapid.Bool().Draw(fd.t, "changed: "+recordsKinds[i]) {
