@@ -294,6 +294,7 @@ var reauthCompatTests = []string{
 	"tag-part",
 	"tag-part-again",
 	"tag-current",
+	"tag-owner",
 	"reauth-wake",
 	"reauth-wake-tsnet",
 	"reauth-wake-tags",

@@ -913,7 +913,11 @@ var answerDiffers = map[string]map[string]string{
 		"node-name-owner/no-held-address POST /device/{device:no-held}/ip": "404",
 	},
 	noSettingsWrites: {
-		"node-approval/ap-on PATCH /tailnet/-/settings": "501",
+		"draw-1005/draw-1005-04-approval-on PATCH /tailnet/-/settings":  "501",
+		"draw-1005/draw-1005-08-approval-off PATCH /tailnet/-/settings": "501",
+		"draw-1005/draw-1005-09-approval-on PATCH /tailnet/-/settings":  "501",
+		"draw-1015/draw-1015-05-approval-on PATCH /tailnet/-/settings":  "501",
+		"node-approval/ap-on PATCH /tailnet/-/settings":                 "501",
 	},
 }
 
@@ -1825,6 +1829,22 @@ func (r *stepReplay) sameAnswer(
 	}
 
 	assert.Equal(t, want, got, "%s: %s", key, detail)
+
+	if want == got && !r.answered[key] && a.Status >= http.StatusBadRequest {
+		var hs, saas struct {
+			Message string `json:"message"`
+			OAuth   string `json:"error_description"`
+		}
+
+		_, _ = json.Unmarshal(detail, &hs), json.Unmarshal(a.Response, &saas)
+		assert.Equal(
+			t,
+			saas.Message,
+			cmp.Or(hs.Message, hs.OAuth),
+			"%s: refusal text",
+			key,
+		)
+	}
 
 	return !r.answered[key]
 }
