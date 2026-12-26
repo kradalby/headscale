@@ -241,6 +241,7 @@ const (
 		"filters; headscale has it there as a source"
 	profileTagged = "PROFILE_TAGGED: a tagged key's login on a new profile makes a device of its own on SaaS; " +
 		"headscale turns the machine's only user node into the tagged one"
+	tagOnce = "TAG_ONCE: SaaS stores a tag as often as the request names it; headscale stores it once on purpose"
 )
 
 // reauthDiffers lists, by reason, checks where headscale differs from SaaS,
@@ -261,6 +262,14 @@ var reauthDiffers = map[string]map[string]string{
 	},
 	expiryFirst: {
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
+	},
+	//nolint:gosec // step names, no credentials
+	tagOnce: {
+		"tag-twice/td-token-one-new/td-dev/owner":   "tags [tag:own-mid]",
+		"tag-twice/td-token-one-owned/td-dev/owner": "tags [tag:own-mid]",
+		"tag-twice/td-user-more/td-dev/owner":       "tags [tag:own-base tag:own-other]",
+		"tag-twice/td-user-new/td-dev/owner":        "tags [tag:own-base]",
+		"tag-twice/td-user-same/td-dev/owner":       "tags [tag:own-base]",
 	},
 }
 
@@ -295,6 +304,7 @@ var reauthCompatTests = []string{
 	"tag-part",
 	"tag-part-again",
 	"tag-current",
+	"tag-twice",
 	"tag-owner",
 	"reauth-wake",
 	"reauth-wake-tsnet",
