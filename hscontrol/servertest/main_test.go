@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,9 @@ import (
 // postgresEnv, set to a boolean, has every server of [NewServer] keep its
 // database on PostgreSQL; unset, on SQLite.
 const postgresEnv = "HEADSCALE_TEST_POSTGRES"
+
+// creates orders the cases that make a database.
+var creates sync.Mutex
 
 func TestMain(m *testing.M) {
 	if !envknob.Bool(postgresEnv) {
@@ -50,7 +54,14 @@ func TestMain(m *testing.M) {
 func onPostgres(tb testing.TB, pg *postgrestest.Server, cfg *types.DatabaseConfig) {
 	tb.Helper()
 
+	// The server makes databases on one connection. A case that waits for it on a
+	// channel, not on a mutex, looks to its bubble as if nothing could wake it.
+	creates.Lock()
+
 	dsn, err := pg.CreateDatabase(context.Background())
+
+	creates.Unlock()
+
 	if err != nil {
 		tb.Fatalf("a database: %v", err)
 	}
