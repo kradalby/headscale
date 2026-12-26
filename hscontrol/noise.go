@@ -628,8 +628,8 @@ func sshActionDeny(reqLog zerolog.Logger, action *tailcfg.SSHAction) *tailcfg.SS
 	return action
 }
 
-// sshActionHoldAndDelegate creates a new auth session bound to check and returns a [tailcfg.SSHAction.HoldAndDelegate] action that directs the
-// client to authenticate.
+// sshActionHoldAndDelegate creates a new auth session bound to check and returns a
+// [tailcfg.SSHAction.HoldAndDelegate] action that directs the client to authenticate.
 func (ns *noiseServer) sshActionHoldAndDelegate(
 	reqLog zerolog.Logger,
 	action *tailcfg.SSHAction,
