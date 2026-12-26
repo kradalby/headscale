@@ -1048,7 +1048,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	lost, reloaded := fd.reloads(at, ops, atOnce)
-	before.loses = fd.loses
+	before.loses, before.stopHow = fd.loses, fd.stopHow
 
 	fd.answersInTime(at+": "+shape, ops)
 
@@ -1708,14 +1708,14 @@ var fdStops = []string{
 func (fd *frontDoor) stops() {
 	f := fd.faults
 	if f != nil && f.late != nil && f.late.waitsForStart(f) {
-		fd.loses = true
+		fd.loses, fd.stopHow = true, "with a COMMIT on its way"
 
 		return
 	}
 
 	// In order as often as not: it is the one that must keep all.
 	how := max(uniform(fd.t, len(fdStops)+1, "how it stops")-1, 0)
-	fd.loses = how > 0
+	fd.loses, fd.stopHow = how > 0, fdStops[how]
 	fd.killed.Store(fd.loses)
 
 	if how == len(fdStops)-1 {
@@ -1857,6 +1857,13 @@ func usersDiffer(stored, served []types.User) string {
 // ask it: its longest wait, and half of that at random.
 const fdAsksAgain = 15 * time.Second
 
+// fdUntold is when the row of a node said that it was last seen, as the server stopped
+// in the way that stop says, and memory knew better.
+type fdUntold struct {
+	at   time.Time
+	stop string
+}
+
 // stopsUnsure notes, of a server about to stop, the nodes whose last seen a restart
 // loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those of a
 // device that stays in doubt, and all if the server stores nothing more.
@@ -1885,7 +1892,7 @@ func (fd *frontDoor) stopsUnsure() {
 
 		if (doubted || fd.killed.Load()) && (nv.ActiveSessions() > 0 ||
 			row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
-			fd.untold[row.ID] = *row.LastSeen
+			fd.untold[row.ID] = fdUntold{at: *row.LastSeen, stop: fd.stopHow}
 		}
 	}
 }
@@ -2121,10 +2128,17 @@ func (fd *frontDoor) explain(
 
 			without := end(was, judges)
 			if without == "" {
-				was.steps = append(was.steps, "a start takes back a change that failed")
-
 				for i, o := range back {
 					o.lostAtStop = lost&(1<<i) != 0
+
+					if o.lostAtStop {
+						was.steps = append(was.steps, fmt.Sprintf(
+							"%sa change is gone, stopped %s, put off by a doubt %t",
+							fdExcuse,
+							fd.stopHow,
+							storedLater(o.failed()),
+						))
+					}
 				}
 
 				return was, ""
@@ -2627,6 +2641,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		faults:       fd.faults,
 		stopped:      fd.stopped,
 		loses:        fd.loses,
+		stopHow:      fd.stopHow,
 		blind:        fd.blind,
 		had:          fd.had,
 	}
@@ -2927,6 +2942,8 @@ func (fd *frontDoor) admin(
 			}
 
 			if got == http.StatusNotFound && *gone {
+				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+
 				return ""
 			}
 
@@ -2940,6 +2957,13 @@ func (fd *frontDoor) admin(
 
 	return o
 }
+
+// fdExcuse begins the count of what is accepted for once, in the order that explains a
+// race. One that no long run needs is to go.
+const (
+	fdExcuse     = "excuse: "
+	fdGoesBeside = "its node goes before the answer to "
+)
 
 // goesBeside has m tell whether node id goes after o changed it and before o is answered:
 // memory has such a change first, and to store it finds no row then.
@@ -3726,8 +3750,12 @@ func (fd *frontDoor) saysOp(
 			return func(*frontDoor) string { return "" }
 		}
 
+		gone := new(bool)
+
 		on, there := m.named(id, near.Machine(), k)
 		if there {
+			gone = m.goesBeside(o, on)
+
 			if on != id {
 				itself.describes(m, on)
 				m.rehosted(o, on, host)
@@ -3739,6 +3767,12 @@ func (fd *frontDoor) saysOp(
 		}
 
 		return func(*frontDoor) string {
+			if *gone && err != nil && strings.Contains(err.Error(), "404") {
+				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+
+				return ""
+			}
+
 			// The client reads a refusal's status from its text alone.
 			if (err == nil) != there ||
 				err != nil && !strings.Contains(err.Error(), "404") {
@@ -3841,7 +3875,9 @@ func (fd *frontDoor) logoutOp(
 				return name + " fails: " + err.Error()
 			}
 
-			if *gone && said == (registerAnswer{expired: true}) {
+			if *gone && said == (registerAnswer{expired: true}) && said != want {
+				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+
 				return ""
 			}
 
@@ -5881,9 +5917,13 @@ func (fd *frontDoor) names() func(at string) {
 		fd.t.Fatalf("the rows of a server about to stop: %v", err)
 	}
 
+	// The name of the row may come back only if the server may lose something.
 	had := map[types.NodeID][]string{}
+
 	for _, row := range rows {
-		had[row.ID] = append(had[row.ID], row.GivenName)
+		if fd.loses {
+			had[row.ID] = append(had[row.ID], row.GivenName)
+		}
 	}
 
 	for _, nv := range fd.srv.State().ListNodes().All() {
@@ -6528,8 +6568,11 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	// Of the node that has its node key by now, which another login may have taken.
 	n, held := m.holder(l.told.PrivateNodeKey.Public())
 	id := n.ID
+	gone := new(bool)
 
 	if held {
+		gone = m.goesBeside(l.op.then, id)
+
 		l.describes(m, id)
 		m.rehosted(l.op.then, id, l.host)
 		m.heardOf(id)
@@ -6538,6 +6581,12 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	}
 
 	return func(*frontDoor) string {
+		if *gone && l.err != nil && strings.Contains(l.err.Error(), "404") {
+			m.steps = append(m.steps, fdExcuse+fdGoesBeside+"a login's report")
+
+			return ""
+		}
+
 		if (l.err == nil) != held ||
 			l.err != nil && !strings.Contains(l.err.Error(), "404") {
 			return fmt.Sprintf(
@@ -6657,6 +6706,8 @@ func (l *loginOp) judge(
 	// Once it is stored, its client asks who has its node key.
 	case l.told == nil && l.key == nil && seen.elsewhere &&
 		strings.Contains(l.err.Error(), errOtherMachine):
+		m.steps = append(m.steps, fdExcuse+"a stored login loses its node key")
+
 		return ""
 	case l.told == nil:
 		return fmt.Sprintf("%s fails: %v", name, l.err)
@@ -9376,6 +9427,10 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 		},
 		"done, and gone": {
 			refuses: true,
+		},
+		"done, stopped in order, and gone": {
+			refuses: true,
+			inOrder: true,
 		},
 		"another's row refused, and gone": {
 			refuses: true,

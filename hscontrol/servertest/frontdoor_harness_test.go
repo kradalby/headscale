@@ -271,14 +271,14 @@ func TestLedgerNeedsASession(t *testing.T) {
 		return nv.LastSeen().Get()
 	}
 	from, fd.live[id] = fd.settled, true
-	fd.untold = map[types.NodeID]time.Time{id: seen()}
+	fd.untold = map[types.NodeID]fdUntold{id: {at: seen()}}
 
 	require.NoError(t, st.Disconnect(id, st.Connect(id)))
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: from, To: fd.settled}, fd.ended[id])
 
 	fd.live[id], nd.maps = true, -1
-	fd.untold[id] = seen()
+	fd.untold[id] = fdUntold{at: seen()}
 
 	fd.ledger()
 	require.Equal(t, statemodel.Window{From: seen(), To: seen()}, fd.ended[id])
@@ -326,7 +326,7 @@ func TestARowBehindMemoryIsForgiven(t *testing.T) {
 			fd := &frontDoor{
 				srv: srv, loses: tt.loses,
 				doubts: map[types.NodeID]time.Time{id: time.Now().Add(tt.doubted)},
-				untold: map[types.NodeID]time.Time{},
+				untold: map[types.NodeID]fdUntold{},
 			}
 			fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
 			fd.killed.Store(tt.killed)
@@ -335,7 +335,7 @@ func TestARowBehindMemoryIsForgiven(t *testing.T) {
 
 			seen, untold := fd.untold[id]
 			require.Equal(t, tt.want, untold)
-			require.True(t, !untold || seen.Equal(was))
+			require.True(t, !untold || seen.at.Equal(was))
 		})
 	}
 }

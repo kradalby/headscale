@@ -410,7 +410,7 @@ type frontDoor struct {
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
 	doubts map[types.NodeID]time.Time
-	untold map[types.NodeID]time.Time
+	untold map[types.NodeID]fdUntold
 	// keyless are the clients whose node lost its node key to a login of the race.
 	keyless []*TestClient
 	// outdated are the logins of the pairs whose SSH check was approved in the race
@@ -458,8 +458,10 @@ type frontDoor struct {
 	injected atomic.Pointer[fdFaults]
 	// killed: the server is stopping and the database takes no write any more. loses: what
 	// memory alone had was lost at the last stop, or could be ([frontDoor.stops]).
-	killed atomic.Bool
-	loses  bool
+	// stopHow is the kind of that stop.
+	killed  atomic.Bool
+	loses   bool
+	stopHow string
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -853,7 +855,7 @@ func newFrontDoor(
 		elections: policymodel.NewElections(),
 		ended:     map[types.NodeID]statemodel.Window{},
 		doubts:    map[types.NodeID]time.Time{},
-		untold:    map[types.NodeID]time.Time{},
+		untold:    map[types.NodeID]fdUntold{},
 		live:      map[types.NodeID]bool{},
 		held:      map[types.NodeID]bool{},
 		unheld:    map[netip.Prefix]bool{},
@@ -8014,10 +8016,16 @@ func (fd *frontDoor) ledger() {
 			// The end of the session was not stored: the row says what it said before.
 			seen, untold := fd.untold[n.ID]
 			if nv, ok := fd.srv.State().GetNodeByID(n.ID); untold && ok &&
-				nv.LastSeen().Valid() && !nv.LastSeen().Get().After(seen) {
+				nv.LastSeen().Valid() && !nv.LastSeen().Get().After(seen.at) {
 				ended = statemodel.Window{
 					From: nv.LastSeen().Get(),
 					To:   nv.LastSeen().Get(),
+				}
+
+				if fd.run != nil {
+					fd.run.tally.step(
+						fdExcuse + "last seen is gone, stopped " + seen.stop,
+					)
 				}
 			}
 
