@@ -1861,9 +1861,12 @@ func (fd *frontDoor) apply(e policymodel.Edit) {
 	fd.sshExpiring(e)
 }
 
-// setWorld moves the model to w, noting who it has online for the ledger.
+// setWorld moves the model to w, noting who it has online for the ledger. Each write
+// may move a primary, also one that the next write of the same step takes back, so the
+// election history reads the server here.
 func (fd *frontDoor) setWorld(w policymodel.World) {
 	fd.w = w
+	fd.elect()
 
 	for _, n := range w.Topology.Nodes {
 		if !n.Offline {
