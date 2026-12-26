@@ -235,32 +235,72 @@ func TestTagsAskedAwake(t *testing.T) {
 	}
 }
 
-// TestUpgradeAsksForNoTags: a node whose row has no Hostinfo has not asked before.
-func TestUpgradeAsksForNoTags(t *testing.T) {
-	s, alice, _ := loginState(t)
+// TestStoredAskDecidesWhatIsNew: a node without stored host information, which a start
+// can discard, asked for nothing before, also when its client starts again first. A
+// request that an older version stored unanswered is not new.
+func TestStoredAskDecidesWhatIsNew(t *testing.T) {
+	refused := []string{"tag:none"}
 
-	node, err := s.loginForTest(key.NewMachine().Public(), alice)
-	require.NoError(t, err)
-
-	_, ok := s.world.UpdateNode(node.ID(), func(n *types.Node) { n.Hostinfo = nil })
-	require.True(t, ok)
-
-	require.NoError(t, s.UpdateNodeFromMapRequest(
-		t.Context(),
-		node.ID(),
-		tailcfg.MapRequest{
-			NodeKey: node.NodeKey(),
-			Hostinfo: &tailcfg.Hostinfo{
-				Hostname:    "login",
-				RequestTags: []string{"tag:none"},
-			},
+	for _, tt := range []struct {
+		name    string
+		stored  *tailcfg.Hostinfo
+		wakes   bool
+		expired bool
+	}{
+		{
+			name:    "nothing stored",
+			expired: true,
 		},
-	))
+		{
+			name:    "nothing stored, starts again",
+			wakes:   true,
+			expired: true,
+		},
+		{
+			name:   "stored by an older version",
+			stored: &tailcfg.Hostinfo{Hostname: "h0", RequestTags: refused},
+		},
+		{
+			name:   "stored by an older version, starts again",
+			stored: &tailcfg.Hostinfo{Hostname: "h0", RequestTags: refused},
+			wakes:  true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice, _ := loginState(t)
 
-	got, ok := s.GetNodeByID(node.ID())
-	require.True(t, ok)
-	assert.False(t, got.IsExpired())
-	assert.False(t, got.IsTagged())
+			pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+
+			d := registerForPAKRereg(t, s, pak)
+			d.regReq.Hostinfo.RequestTags = refused
+
+			_, ok := s.world.UpdateNode(
+				d.node.ID(),
+				func(n *types.Node) { n.Hostinfo = tt.stored },
+			)
+			require.True(t, ok)
+
+			if tt.wakes {
+				_, err = s.HandleNodeFromPreAuthKey(d.regReq, d.machineKey)
+				require.NoError(t, err)
+			}
+
+			require.NoError(t, s.UpdateNodeFromMapRequest(
+				t.Context(),
+				d.node.ID(),
+				tailcfg.MapRequest{
+					NodeKey:  d.regReq.NodeKey,
+					Hostinfo: d.regReq.Hostinfo,
+				},
+			))
+
+			got, ok := s.GetNodeByID(d.node.ID())
+			require.True(t, ok)
+			assert.Equal(t, tt.expired, got.IsExpired())
+			assert.False(t, got.IsTagged())
+		})
+	}
 }
 
 // TestAskedTagsTakenBack: a device without tags that asks for none any more stays as it

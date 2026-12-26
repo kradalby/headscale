@@ -4766,8 +4766,8 @@ func (s *State) reregisterNodeWithPAK(
 
 		// This is no login: the map request that follows is judged by what the
 		// client asked for before ([State.judgeAskedTags]).
-		if !reauth && prior.Hostinfo != nil {
-			hostinfo.RequestTags = prior.Hostinfo.RequestTags
+		if !reauth {
+			hostinfo.RequestTags = prior.RequestTags()
 		}
 
 		node.Hostinfo = hostinfo
@@ -5224,12 +5224,11 @@ func (s *State) UpdateNodeFromMapRequest(
 var errAskedTagsMoved = errors.New("the tags the client asked for last changed")
 
 // asksOtherTags reports whether a client that sends hi asks for other tags than it did
-// last, in any order. What it asked last is in the stored Hostinfo. A node without one
-// asks for nothing new, and so does one whose row holds a request that an older version
-// stored and left unanswered: an upgrade alone expires no node.
+// last, in any order. What it asked last is in the stored Hostinfo, and without one it
+// asked for nothing. A request that an older version stored and left unanswered is no
+// new one: an upgrade alone expires no node.
 func asksOtherTags(node types.NodeView, hi *tailcfg.Hostinfo) bool {
-	return hi != nil && node.Hostinfo().Valid() &&
-		!sameTags(node.Hostinfo().RequestTags().AsSlice(), hi.RequestTags)
+	return hi != nil && !sameTags(node.RequestTags(), hi.RequestTags)
 }
 
 func sameTags(a, b []string) bool {
