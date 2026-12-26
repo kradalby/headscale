@@ -73,6 +73,11 @@ const fdQuietLimit = time.Minute
 // a loaded host takes to answer.
 const fdHang = 2 * time.Minute
 
+// fdTooLate is how long an operation may take while the database has no fault: the server
+// then has nothing to wait for. It is time of the bubble's clock, which stands still while
+// anything runs or waits for I/O, so a crowded host adds none.
+const fdTooLate = 5 * time.Second
+
 // How a node joins.
 const (
 	// joinKey: a pre-auth key of its user, or of its tags alone.

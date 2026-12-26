@@ -1571,7 +1571,8 @@ func (fd *frontDoor) excuses(at string, sent []*op) {
 	)
 }
 
-// answersInTime fails if an operation hung, and counts the slow ones.
+// answersInTime fails if an operation hung or was answered late, and counts the slow
+// ones.
 func (fd *frontDoor) answersInTime(at string, ops []*op) {
 	for _, o := range ops {
 		took := o.at.To.Sub(o.at.From)
@@ -1580,6 +1581,16 @@ func (fd *frontDoor) answersInTime(at string, ops []*op) {
 		if took >= fdHang {
 			fd.t.Fatalf(
 				"%s: %s hangs: no answer in %v: %v",
+				at,
+				o.name,
+				took,
+				o.err(),
+			)
+		}
+
+		if took >= fdTooLate && !fd.faultMet() && !fd.breaks {
+			fd.t.Fatalf(
+				"%s: %s is late: %v for its answer: %v",
 				at,
 				o.name,
 				took,
