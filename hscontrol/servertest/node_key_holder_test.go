@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -231,4 +233,93 @@ func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestReportForTagsBesideALogin: a client asks for other tags while bob's login, which
+// takes its node key, is being stored. It is told that no node has the key, and alice's
+// node stays hers; its next report is of bob's node, which gets the tags.
+func TestReportForTagsBesideALogin(t *testing.T) {
+	t.Parallel()
+
+	srv := servertest.NewServer(t)
+	alice, bob := srv.CreateUser(t, "alice"), srv.CreateUser(t, "bob")
+
+	_, err := srv.State().SetPolicy(
+		[]byte(`{"tagOwners": {"tag:a": ["alice@", "bob@"]}}`),
+	)
+	require.NoError(t, err)
+
+	client := servertest.NewClient(t, srv, "laptop", servertest.WithUser(alice))
+	id := findNodeID(t, srv, "laptop")
+	alices, ok := srv.State().GetNodeByID(id)
+	require.True(t, ok)
+
+	client.Direct().SetHostinfo(&tailcfg.Hostinfo{
+		Hostname:     "laptop",
+		BackendLogID: "laptop",
+		RequestTags:  []string{"tag:a"},
+	})
+
+	var once sync.Once
+
+	said := make(chan error, 1)
+	report := func(tx *gorm.DB) {
+		if tx.Statement.Table != "nodes" {
+			return
+		}
+
+		once.Do(func() {
+			go func() { said <- client.Direct().SendUpdate(t.Context()) }()
+
+			// It waits for the login, so nothing says that it came: give it time to
+			// make the node tagged where it does not.
+			assert.Never(t, func() bool {
+				nv, _ := srv.State().GetNodeByID(id)
+
+				return nv.IsTagged()
+			}, 300*time.Millisecond, time.Millisecond, "the node that loses its key")
+		})
+	}
+
+	callbacks := srv.State().DB().DB.Callback()
+	require.NoError(
+		t,
+		callbacks.Create().Before("gorm:create").Register("test:report", report),
+	)
+	require.NoError(
+		t,
+		callbacks.Update().Before("gorm:update").Register("test:report", report),
+	)
+
+	authID := types.MustAuthID()
+	require.NoError(t, srv.State().SetAuthCacheEntry(
+		authID,
+		types.NewRegisterAuthRequest(&types.RegistrationData{
+			MachineKey: alices.MachineKey(),
+			NodeKey:    alices.NodeKey(),
+			Hostname:   "laptop",
+			Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
+		}),
+	))
+
+	bobs, err := srv.State().HandleNodeFromAuthPath(
+		authID,
+		types.UserID(bob.ID),
+		nil,
+		util.RegisterMethodCLI,
+	)
+	require.NoError(t, err)
+	require.NotEqual(t, id, bobs.ID())
+	require.ErrorContains(t, <-said, "404")
+
+	alices, ok = srv.State().GetNodeByID(id)
+	require.True(t, ok)
+	assert.Equal(t, alice.ID, alices.UserID().Get())
+	assert.False(t, alices.IsTagged())
+
+	require.NoError(t, client.Direct().SendUpdate(t.Context()))
+
+	bobs, ok = srv.State().GetNodeByID(bobs.ID())
+	require.True(t, ok)
+	assert.Equal(t, []string{"tag:a"}, bobs.Tags().AsSlice())
 }

@@ -3308,6 +3308,17 @@ func (fd *frontDoor) saysOp(
 	}
 
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		err := o.failed()
+
+		// It waits for a login of the device, which took its node key: nobody was heard.
+		if err != nil && strings.Contains(err.Error(), "404") && m.takenBeside(o, k) {
+			m.steps = append(m.steps, "a report whose node key is taken meanwhile")
+
+			m.called(id)
+
+			return func(*frontDoor) string { return "" }
+		}
+
 		on, there := m.named(id, near.Machine(), k)
 		if there {
 			if on != id {
@@ -3435,7 +3446,12 @@ func (fd *frontDoor) logoutOp(
 func (fd *frontDoor) movedBeside(o *op, k key.NodePublic) bool {
 	n, held := fd.holder(k)
 
-	return held && !n.Pending && slices.ContainsFunc(fd.moved, func(l *loginOp) bool {
+	return held && !n.Pending && fd.takenBeside(o, k)
+}
+
+// takenBeside reports whether a login that ran beside o took node key k from a node.
+func (fd *frontDoor) takenBeside(o *op, k key.NodePublic) bool {
+	return slices.ContainsFunc(fd.moved, func(l *loginOp) bool {
 		return l.holding() == k && !l.op.before(o) && !o.before(l.op)
 	})
 }
@@ -4483,7 +4499,7 @@ func (l *loginOp) thenReports() {
 		turn: l.op.turn, unsure: l.op.unsure,
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
-		undone: l.called,
+		undone: func(m *frontDoor) { m.called(l.op.node) },
 	}
 	l.op.then.retry = l.fd.storesOf(l.op.then, l.client)
 	l.op.then.starts()
@@ -5786,7 +5802,7 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 		}) {
 		m.steps = append(m.steps, "a report whose node key is taken meanwhile")
 
-		l.called(m)
+		m.called(l.op.node)
 
 		return func(*frontDoor) string { return "" }
 	}
@@ -5831,11 +5847,11 @@ func (l *loginOp) heals() {
 	l.fd.writesOf(l.client)
 }
 
-// called has a report that broke off leave the address it came from, if the
+// called has a report of node id that broke off leave the address it came from, if the
 // server got that far: it notes that first, in a write of its own.
-func (l *loginOp) called(m *frontDoor) {
-	nv, ok := l.fd.srv.State().GetNodeByID(l.op.node)
-	if nd := m.nodes[l.op.node]; ok && nd != nil && nv.LastControlAddress().Valid() {
+func (fd *frontDoor) called(id types.NodeID) {
+	nv, ok := fd.srv.State().GetNodeByID(id)
+	if nd := fd.nodes[id]; ok && nd != nil && nv.LastControlAddress().Valid() {
 		nd.arrived(false)
 	}
 }
@@ -9302,6 +9318,7 @@ func TestAReportMissesItsNodeKey(t *testing.T) {
 				err: errors.New("initial fetch failed 404: node not found"),
 			}
 			m := &frontDoor{
+				srv:   l.fd.srv,
 				nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
 				keys:  map[types.NodeID]fdKeys{id: {node: held.Public()}},
 				moved: []*loginOp{{
@@ -9352,6 +9369,55 @@ func TestALogoutMissesItsNodeKey(t *testing.T) {
 			}
 
 			assert.Equal(t, tt.want, m.movedBeside(logout, k))
+		})
+	}
+}
+
+// TestAReportWhoseKeyIsTaken: a report may say that no node has its node key, though one
+// has it, if a login took that key while the report ran. It then changed nothing.
+func TestAReportWhoseKeyIsTaken(t *testing.T) {
+	const id, winner types.NodeID = 7, 8
+
+	srv, k := NewServer(t), key.NewNode().Public()
+
+	for _, tt := range []struct {
+		name           string
+		sent, answered int64
+		answer         string
+		pending, fine  bool
+	}{
+		{"meanwhile", 1, 5, "404: node not found", false, true},
+		{"meanwhile, by a pending device", 1, 5, "404: node not found", true, true},
+		{"meanwhile, another error", 1, 5, "500: internal server error", false, false},
+		{"before", 1, 2, "404: node not found", false, false},
+		{"after", 7, 8, "404: node not found", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				srv:   srv,
+				nodes: map[types.NodeID]*fdNode{id: {}, winner: {}},
+				keys:  map[types.NodeID]fdKeys{winner: {node: k}},
+				spoke: map[types.NodeID]bool{},
+				moved: []*loginOp{{
+					op:   &op{sent: tt.sent, answered: tt.answered},
+					held: k,
+				}},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{
+				{ID: id, User: 1, Device: 1},
+				{ID: winner, User: 2, Device: 1, Pending: tt.pending},
+			}
+
+			heard := false
+			o := m.saysOp("a report", id, &TestClient{}, k, func() {},
+				func(*frontDoor, types.NodeID, statemodel.Window) { heard = true })
+			o.sent, o.answered = 4, 6
+			//nolint:err113 // what the server answers
+			o.failed = func() error { return errors.New(tt.answer) }
+
+			says := o.apply(m)(m)
+			assert.Equal(t, tt.fine, says == "", says)
+			assert.Equal(t, !tt.fine, heard)
 		})
 	}
 }
