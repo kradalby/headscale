@@ -15,7 +15,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"tailscale.com/net/tsaddr"
 )
@@ -149,9 +148,10 @@ type (
 		KeyExpiryDisabled bool `json:"keyExpiryDisabled"`
 	}
 	setSubnetRoutesRequest struct {
-		_ struct{} `additionalProperties:"true"`
+		_ struct{} `additionalProperties:"true" nullable:"true"`
 
-		Routes []string `json:"routes" nullable:"false"`
+		// Routes left out or null clears them, as Tailscale answers.
+		Routes []string `json:"routes" required:"false"`
 	}
 )
 
@@ -188,7 +188,8 @@ type (
 	}
 	setSubnetRoutesInput struct {
 		DeviceID string `path:"id"`
-		Body     setSubnetRoutesRequest
+		// No body clears the routes, as Tailscale answers.
+		Body *setSubnetRoutesRequest `required:"false"`
 	}
 	deviceIDInput struct {
 		DeviceID string `path:"id"`
@@ -238,7 +239,12 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		return &deviceOutput{
-			Body: deviceFromView(node, in.Fields == "all", b.Cfg.DNSConfig.BaseDomain),
+			Body: deviceFromView(
+				node,
+				userNames(b),
+				in.Fields == "all",
+				b.Cfg.DNSConfig.BaseDomain,
+			),
 		}, nil
 	})
 
@@ -290,6 +296,7 @@ func registerDevices(api huma.API, b Backend) {
 		}
 
 		nodes := b.State.ListNodes()
+		names := userNames(b)
 		allFields := in.Fields == "all"
 
 		out := &listDevicesOutput{}
@@ -302,7 +309,7 @@ func registerDevices(api huma.API, b Backend) {
 
 			out.Body.Devices = append(
 				out.Body.Devices,
-				deviceFromView(node, allFields, b.Cfg.DNSConfig.BaseDomain),
+				deviceFromView(node, names, allFields, b.Cfg.DNSConfig.BaseDomain),
 			)
 		}
 
@@ -327,6 +334,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesCore,
@@ -349,6 +357,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesCore,
@@ -358,9 +367,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, c, err := b.State.SetNodeApproval(node.ID(), "", in.Body.Authorized)
-		b.Change(c)
-
+		_, err = b.State.SetNodeApproval(node.ID(), "", in.Body.Authorized)
 		if err != nil {
 			return nil, mapError("setting device authorization", err)
 		}
@@ -383,6 +390,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesCore,
@@ -392,9 +400,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.RenameNode(node.ID(), in.Body.Name)
-		b.Change(nodeChange)
-
+		_, err = b.State.RenameNode(node.ID(), in.Body.Name)
 		if err != nil {
 			return nil, mapError("renaming device", err)
 		}
@@ -416,6 +422,7 @@ func registerDevices(api huma.API, b Backend) {
 			http.StatusUnauthorized,
 			http.StatusForbidden,
 			http.StatusNotFound,
+			http.StatusServiceUnavailable,
 		},
 		// Declared as it is sent, v2's own body, so a generated client reads
 		// the message.
@@ -456,10 +463,10 @@ func registerDevices(api huma.API, b Backend) {
 		// refusal to the caller, as v0 does.
 		var refused error
 
-		write := func() (change.Change, error) {
+		write := func() error {
 			refused = nil
 
-			_, c, err := b.State.SetNodeTagsIf(
+			_, err := b.State.SetNodeTagsIf(
 				node.ID(),
 				in.Body.Tags,
 				func(pol state.TagPolicy) (string, error) {
@@ -484,13 +491,11 @@ func registerDevices(api huma.API, b Backend) {
 				},
 			)
 
-			return c, err
+			return err
 		}
 
-		var nodeChange change.Change
-
 		for range tagWriteAttempts {
-			nodeChange, err = write()
+			err = write()
 			if !errors.Is(err, state.ErrNodeRevisionChanged) {
 				break
 			}
@@ -499,8 +504,6 @@ func registerDevices(api huma.API, b Backend) {
 		if refused != nil {
 			return nil, refused
 		}
-
-		b.Change(nodeChange)
 
 		if err != nil {
 			return nil, mapError("setting device tags", err)
@@ -522,6 +525,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesCore,
@@ -533,9 +537,7 @@ func registerDevices(api huma.API, b Backend) {
 
 		now := time.Now()
 
-		_, nodeChange, err := b.State.SetNodeExpiry(node.ID(), &now)
-		b.Change(nodeChange)
-
+		_, err = b.State.SetNodeExpiry(node.ID(), &now)
 		if err != nil {
 			return nil, mapError("expiring device", err)
 		}
@@ -558,6 +560,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesCore,
@@ -567,12 +570,7 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		_, nodeChange, err := b.State.SetNodeKeyExpiryDisabled(
-			node.ID(),
-			in.Body.KeyExpiryDisabled,
-		)
-		b.Change(nodeChange)
-
+		_, err = b.State.SetNodeKeyExpiryDisabled(node.ID(), in.Body.KeyExpiryDisabled)
 		if err != nil {
 			return nil, mapError("setting device key expiry", err)
 		}
@@ -595,6 +593,7 @@ func registerDevices(api huma.API, b Backend) {
 				http.StatusUnauthorized,
 				http.StatusForbidden,
 				http.StatusNotFound,
+				http.StatusServiceUnavailable,
 			},
 		},
 		scope.DevicesRoutes,
@@ -604,14 +603,17 @@ func registerDevices(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		approved, err := parseRoutes(in.Body.Routes)
+		var routes []string
+		if in.Body != nil {
+			routes = in.Body.Routes
+		}
+
+		approved, err := parseRoutes(routes)
 		if err != nil {
 			return nil, err
 		}
 
-		updated, nodeChange, err := b.State.SetApprovedRoutes(node.ID(), approved)
-		b.Change(nodeChange)
-
+		updated, err := b.State.SetApprovedRoutes(node.ID(), approved)
 		if err != nil {
 			return nil, mapError("setting device routes", err)
 		}
@@ -673,12 +675,7 @@ func registerDeviceUpdates(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(
-			ctx,
-			node.ID(),
-			b.Connected(node.ID()),
-			b.Change,
-		)
+		err = b.State.RequestClientUpdate(ctx, node.ID(), b.Connected(node.ID()), b.Ping)
 
 		refused, isRefused := errors.AsType[*state.ClientUpdateRefusedError](err)
 
@@ -743,8 +740,7 @@ func deleteDevice(b Backend, id string) (*emptyOutput, error) {
 		return nil, err
 	}
 
-	changes, err := b.State.DeleteNode(node)
-	b.Change(changes...)
+	err = b.State.DeleteNode(node)
 
 	// Another delete removed it after the lookup.
 	if errors.Is(err, state.ErrNodeNotInNodeStore) {
@@ -807,7 +803,12 @@ func parseRoutes(routes []string) ([]netip.Prefix, error) {
 // deviceFromView maps a Headscale node onto the Tailscale Device, reading
 // through the [types.NodeView] accessors. allFields gates the route slices,
 // which Tailscale only returns for fields=all.
-func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Device {
+func deviceFromView(
+	view types.NodeView,
+	users map[uint]string,
+	allFields bool,
+	baseDomain string,
+) Device {
 	id := view.StringID()
 
 	// Tailscale names a device by its MagicDNS FQDN, without the root dot.
@@ -817,18 +818,19 @@ func deviceFromView(view types.NodeView, allFields bool, baseDomain string) Devi
 	}
 
 	d := Device{
-		Addresses:          emptyIfNil(view.IPsAsString()),
-		Name:               name,
-		ID:                 id,
-		NodeID:             id,
-		Authorized:         view.Approved(),
-		User:               deviceUser(view),
-		Tags:               emptyIfNil(view.Tags().AsSlice()),
-		KeyExpiryDisabled:  view.KeyExpiryDisabled(),
-		Created:            view.CreatedAt(),
-		Hostname:           view.Hostname(),
-		IsEphemeral:        view.IsEphemeral(),
-		ConnectedToControl: view.ActiveSessions() > 0, // an expired device that polls stays connected
+		Addresses:         emptyIfNil(view.IPsAsString()),
+		Name:              name,
+		ID:                id,
+		NodeID:            id,
+		Authorized:        view.Approved(),
+		User:              deviceUser(view, users),
+		Tags:              emptyIfNil(view.Tags().AsSlice()),
+		KeyExpiryDisabled: view.KeyExpiryDisabled(),
+		Created:           view.CreatedAt(),
+		Hostname:          view.Hostname(),
+		IsEphemeral:       view.IsEphemeral(),
+		// an expired device that polls stays connected
+		ConnectedToControl: view.ActiveSessions() > 0,
 		MachineKey:         view.MachineKey().String(),
 		NodeKey:            view.NodeKey().String(),
 		OS:                 hostinfoOS(view),
@@ -921,13 +923,25 @@ func routesFromView(view types.NodeView) DeviceRoutes {
 	}
 }
 
+// userNames is the login of every user, by ID.
+func userNames(b Backend) map[uint]string {
+	users := b.State.NodeSnapshot().Users()
+
+	names := make(map[uint]string, len(users))
+	for i := range users {
+		names[users[i].ID] = users[i].Username()
+	}
+
+	return names
+}
+
 // deviceUser is the owning login. A tagged device, owned by its tags, shows
 // the login that made the key it joined with, as Tailscale does: nothing when
 // a token made that key.
-func deviceUser(view types.NodeView) string {
+func deviceUser(view types.NodeView, users map[uint]string) string {
 	if view.IsTagged() {
-		if key := view.AuthKey(); key.Valid() && key.User().Valid() {
-			return key.User().Username()
+		if key := view.AuthKey(); key.Valid() && key.UserID().Valid() {
+			return users[key.UserID().Get()]
 		}
 
 		return ""

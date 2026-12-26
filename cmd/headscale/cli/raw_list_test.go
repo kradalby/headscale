@@ -42,7 +42,7 @@ func TestRapidRawListRows(t *testing.T) {
 
 			rapid.Check(t, func(rt *rapid.T) {
 				count := rapid.IntRange(1, len(ids)).Draw(rt, "rows")
-				size := rapid.IntRange(1, count).Draw(rt, "page size")
+				size := drawPageSize(rt, count)
 				start := rapid.IntRange(0, count).Draw(rt, "rows to filter out")
 
 				end := rapid.IntRange(0, count).Draw(rt, "end of included rows")
@@ -134,18 +134,16 @@ func TestRapidRawListRows(t *testing.T) {
 						env:      []string{"HEADSCALE_UNIX_SOCKET=" + socket},
 					},
 				)
-				if got.code != 0 || got.stderr != "" ||
-					len(got.answers[path]) != (count+size-1)/size {
-					fatalf(
-						rt,
-						"exit=%d pages=%d stderr=%q",
-						got.code,
-						len(got.answers[path]),
-						got.stderr,
-					)
+				if got.code != 0 || got.stderr != "" {
+					fatalf(rt, "exit=%d stderr=%q", got.code, got.stderr)
 				}
 
-				if count > size {
+				walked := walkedPageSize(rt, got, path, size)
+				if len(got.answers[path]) != (count+walked-1)/walked {
+					fatalf(rt, "%d pages of %d", len(got.answers[path]), walked)
+				}
+
+				if count > walked {
 					severalPages++
 				}
 
@@ -263,6 +261,12 @@ func rawListServer(
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := current.Load()
 		rows, size := p.rows, p.size
+
+		// v0 takes any size within its bounds; the CLI picks its own.
+		asked, parseErr := strconv.Atoi(r.URL.Query().Get("pageSize"))
+		if size == cliPages && parseErr == nil && asked >= 1 && asked <= serverMaxPage {
+			size = asked
+		}
 
 		w.Header().Set("Headscale-Version", "0.30.1")
 

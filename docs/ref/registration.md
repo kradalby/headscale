@@ -97,6 +97,15 @@ Registration with an auth key (or pre authenticated key) is a non-interactive wa
 administrator creates an auth key upfront and this auth key can then be used to register a node non-interactively. Its
 best suited for automation.
 
+An unexpired node can restart with its unchanged node key, regardless of the auth key it presents, including a previously
+used, expired, revoked, deleted or different key. This wakes the existing identity without changing ownership, tags or expiry.
+Changing those fields requires fresh authorized reauthentication with a new node key. A node's ephemeral lifetime is
+fixed when it is created; reauthentication does not change it. An expired node, including an admin-expired tagged node,
+requires fresh authorization and cannot use the unchanged-key wake path.
+A logout whose node key a reauthentication replaced, or that no node holds any more, changes nothing and is answered with
+the key expired (`NodeKeyExpired`); it starts no registration and spends no auth key. A non-streaming map request from a
+replaced node key is rejected with HTTP 404 instead of modifying the newer registration.
+
 === "Personal devices"
 
     A personal node is always assigned to a Headscale user. Use the `headscale users` command to create a new user[^1]:
@@ -140,6 +149,57 @@ best suited for automation.
     The registration of a tagged node is complete and it should be listed as "online" in the output of
     `headscale nodes list`. The `OWNER` column displays the tags that own the node.
 
+## Log in again on the same device
+
+A device can hold several nodes, one for each `tailscale` profile that logged in on it. A new login on the device takes
+over an existing node instead of adding one if the user of the login:
+
+- was the last to log that node in, or
+- owns every tag of that node in [`tagOwners`](https://tailscale.com/docs/reference/syntax/policy-file#tag-owners). A tag
+  that owns a tag does not count.
+
+If several nodes qualify, the login takes the oldest one, also when that is a node of the user and a younger one is a
+tagged node the user could take over: the tagged node then stays tagged. If none qualifies, the login adds a new node
+and leaves the others alone.
+The node keeps its ID, its addresses and whether it is ephemeral: a node that joined with an ephemeral auth key is still
+deleted when it goes offline, whoever takes it over. It then belongs to the user, or to the tags of the auth key or
+`--advertise-tags`. Tags an administrator set before the login are gone, also when the login uses the auth key the node
+joined with.
+
+The login also sets when the node key expires, whatever time the node had before. While key expiry is turned off for the
+node it gets no time. A login that gives the node tags, from the auth key or `--advertise-tags`, turns key expiry off. A
+login that gives a tagged node back to a user leaves key expiry as it is: turn it on if the node should expire.
+
+A client can also ask for other tags without a login, with `tailscale set --advertise-tags`. If the user may give each of
+them, the node takes them at once. If not, the node key expires. The policy then no longer finds the device by its user:
+rules for the user, for groups, `autogroup:member` and `autogroup:self` do not apply to it, also when an administrator
+turns its key expiry off. Only rules for `*` or for its address do. This ends when the client asks for no tags or for tags
+the user may give, when the user logs the device in again, or when an administrator sets its tags. A policy that allows
+the tags later does not end it. Tailscale does the same.
+
+!!! note "The owner of a tag can turn key expiry off for their own devices"
+
+    A user who owns a tag in `tagOwners` can log a device in with that tag and then again without it. Key expiry is then
+    off and stays off, also after later logins, so [`node.expiry`](configuration-options.md#node.expiry) no longer applies
+    to that device. Tailscale does the same. To turn key expiry on again, set an expiry as an administrator:
+
+    ```console
+    headscale nodes set <NODE> --expiry 90d
+    ```
+
+    Later logins then follow `node.expiry` again, until the user repeats the two logins.
+
+The user of a login with an auth key is the user the key belongs to, or the user who made a tagged key:
+
+- A tagged key made with `headscale auth keys create tag:<TAG>` has no user. It takes over only a node that another such
+  key made.
+- A key made by an [OAuth client](api.md) always adds a new node.
+- After its user is deleted, a tagged key always adds a new node. A key whose user was deleted before Headscale recorded
+  this cannot be told from one that has no user, and counts as such: revoke it if it should not take over nodes.
+
+A client that restarts and kept its state is not a new login. It stays the node it was, even if it sends an auth key that
+is used, expired, revoked or deleted.
+
 ## Device approval
 
 With device approval a new device registers but waits until an administrator approves it. It is off by default. Turn it
@@ -154,6 +214,8 @@ A device that waits is registered and connected to Headscale, but it is not part
 peer sees it, its MagicDNS name does not resolve, it gets no DNS configuration or certificate, it serves no routes and the embedded DERP server refuses it when
 `derp.server.verify_clients` is on. On the device, `tailscale status` reports that
 it is not yet approved; it starts to work as soon as it is approved, without a new login.
+[Auto approvers](routes.md#automatically-approve-routes-of-a-subnet-router) approve the routes it announces while it waits, as they are announced; they are served
+once it is approved.
 `tailscale up` prints a link to `<server_url>/admin`. Headscale shows approval instructions there when `node.device_approval`
 is enabled. When the setting is disabled, `/admin` returns `404`, even for a manually unapproved device.
 
@@ -181,8 +243,8 @@ off; existing keys are not pre-approved.
 headscale auth keys create <OWNER> --preapproved
 ```
 
-Approval belongs to the device, not to the node. Each user who logs in on a device gets a node of their own; approving
-or unapproving one of them changes all of them, and a later login on a device keeps the decision the device has. Two
+Approval belongs to the device, not to the node: approving or unapproving any node of a device changes every node the
+device holds, and a later login on the device, whichever node it takes over or adds, keeps the decision the device has. Two
 logins approve a device again: `headscale auth register`, and a new login with a pre-approved key. Revoke the key
 before you unapprove a device that holds one. The decision is stored with the nodes of the device; a device whose
 nodes are all deleted is a new device when it comes back.

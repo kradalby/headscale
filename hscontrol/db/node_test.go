@@ -70,6 +70,8 @@ func TestHardDeleteNode(t *testing.T) {
 	require.Error(t, err)
 
 	require.ErrorIs(t, db.DeleteNode(node), ErrNodeNotFound)
+	require.ErrorIs(t, db.NodeSetExpiry(node.ID, nil), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, db.NodeSetKeyExpiry(node.ID, nil, true), gorm.ErrRecordNotFound)
 }
 
 func TestListPeersManyNodes(t *testing.T) {
@@ -233,10 +235,12 @@ func TestAutoApproveRoutes(t *testing.T) {
 		"exitNode": []
 	}
 }`,
-			routes:       []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-			want:         []netip.Prefix{}, // Should be empty - explicitly empty auto-approvers
-			want2:        []netip.Prefix{}, // Should be empty - explicitly empty auto-approvers
-			expectChange: false,            // No changes expected
+			routes: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
+			// Should be empty - explicitly empty auto-approvers
+			want: []netip.Prefix{},
+			// Should be empty - explicitly empty auto-approvers
+			want2:        []netip.Prefix{},
+			expectChange: false, // No changes expected
 		},
 		{
 			name: "2068-approve-issue-sub-kube",
@@ -320,8 +324,10 @@ func TestAutoApproveRoutes(t *testing.T) {
 				taggedUser, err := adb.CreateUser(types.User{Name: "tagged"})
 				require.NoError(t, err)
 
+				// Device approval is off, so every node is approved.
 				node := types.Node{
 					ID:             1,
+					Approved:       true,
 					MachineKey:     key.NewMachine().Public(),
 					NodeKey:        key.NewNode().Public(),
 					Hostname:       "testnode",
@@ -338,6 +344,7 @@ func TestAutoApproveRoutes(t *testing.T) {
 
 				nodeTagged := types.Node{
 					ID:             2,
+					Approved:       true,
 					MachineKey:     key.NewMachine().Public(),
 					NodeKey:        key.NewNode().Public(),
 					Hostname:       "taggednode",
@@ -776,4 +783,263 @@ func TestListNodes(t *testing.T) {
 	assert.Len(t, nodes, 2)
 	assert.Equal(t, "test1", nodes[0].Hostname)
 	assert.Equal(t, "test2", nodes[1].Hostname)
+}
+
+// TestListsPastTheBindLimit: a list of more nodes or keys than one statement
+// can bind IDs for (SQLite 32766, PostgreSQL 65535) is in ID order, with each
+// row's own key and users.
+func TestListsPastTheBindLimit(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		// One past the limit of each.
+		rows := 65535 + 1
+		if db.DB.Name() == "sqlite" {
+			rows = 32766 + 1
+		}
+
+		// Each user has one key and one node, all of one name.
+		for _, fill := range []struct {
+			sql  string
+			args []any
+		}{
+			{
+				`INSERT INTO users (name)
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+				SELECT 'user' || i FROM n`,
+				[]any{rows},
+			},
+			{
+				`INSERT INTO credentials (kind, identifier, hash, user_id)
+				SELECT ?, name, ?, id FROM users ORDER BY id`,
+				[]any{types.CredentialPreAuthKey, []byte("$x")},
+			},
+			{
+				`INSERT INTO nodes (hostname, auth_key_id, user_id)
+				SELECT identifier, id, user_id FROM credentials ORDER BY id`,
+				nil,
+			},
+		} {
+			require.NoError(t, db.DB.Exec(fill.sql, fill.args...).Error)
+		}
+
+		most := 0
+
+		require.NoError(
+			t,
+			db.DB.Callback().Query().After("gorm:query").
+				Register("test:binds", func(tx *gorm.DB) {
+					most = max(most, len(tx.Statement.Vars))
+				}),
+		)
+
+		inOrder := func(nodes types.Nodes) {
+			t.Helper()
+
+			require.Len(t, nodes, rows)
+
+			for i, n := range nodes {
+				if i > 0 && n.ID <= nodes[i-1].ID ||
+					n.User.Name != n.Hostname ||
+					n.AuthKey.ID != *n.AuthKeyID ||
+					*n.AuthKey.UserID != *n.UserID {
+					t.Fatalf("node %d is out of order or has another's key or user", n.ID)
+				}
+			}
+		}
+
+		nodes, err := db.ListNodes()
+		require.NoError(t, err)
+		inOrder(nodes)
+
+		first := nodes[0]
+
+		// Another kind of credential backs no node.
+		require.NoError(
+			t,
+			db.DB.Model(&types.Credential{}).
+				Where("id = ?", first.AuthKeyID).
+				Update("kind", types.CredentialAPIKey).
+				Error,
+		)
+
+		nodes, err = db.ListNodes()
+		require.NoError(t, err)
+		require.Len(t, nodes, rows)
+		require.Nil(t, nodes[0].AuthKey)
+		require.NotNil(t, nodes[1].AuthKey)
+
+		peers, err := db.ListPeers(first.ID)
+		require.NoError(t, err)
+		require.Len(t, peers, rows-1)
+		require.Equal(t, nodes[1].ID, peers[0].ID)
+
+		keys, err := db.ListPreAuthKeys()
+		require.NoError(t, err)
+		require.Len(t, keys, rows-1)
+
+		for i := range keys {
+			if keys[i].ID != *nodes[i+1].AuthKeyID ||
+				keys[i].User.ID != *nodes[i+1].UserID {
+				t.Fatalf("key %d is out of order or has another's user", keys[i].ID)
+			}
+		}
+
+		require.NoError(
+			t,
+			db.DB.Exec("UPDATE nodes SET user_id = ?", first.UserID).Error,
+		)
+
+		nodes, err = ListNodesByUser(db.DB, types.UserID(*first.UserID))
+		require.NoError(t, err)
+		require.Len(t, nodes, rows)
+
+		require.LessOrEqual(t, most, idsPerStatement, "values one statement binds")
+	})
+}
+
+// TestListNodesReadsOnlyTheirUsers: the recovery of one device reads its nodes under
+// locks that every login needs, so its cost must not follow the number of users.
+func TestListNodesReadsOnlyTheirUsers(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		nodes := make(types.Nodes, 0, 5)
+
+		for i := range cap(nodes) {
+			user := db.CreateUserForTest(fmt.Sprintf("user%d", i))
+			nodes = append(nodes, db.CreateRegisteredNodeForTest(user, user.Name))
+		}
+
+		keyUser := types.UserID(*nodes[1].UserID)
+		pak, err := db.CreatePreAuthKey(&keyUser, true, false, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, db.DB.Exec(
+			"UPDATE nodes SET auth_key_id = ? WHERE id = ?",
+			pak.ID,
+			nodes[0].ID,
+		).Error)
+
+		var read []uint
+
+		queries := 0
+
+		require.NoError(t, db.DB.Callback().Query().After("gorm:query").Register(
+			"test:users",
+			func(tx *gorm.DB) {
+				queries++
+
+				if users, ok := tx.Statement.Dest.(*[]*types.User); ok {
+					for _, u := range *users {
+						read = append(read, u.ID)
+					}
+				}
+			},
+		))
+
+		got, err := db.ListNodes(nodes[0].ID)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, []uint{*nodes[0].UserID}, read, "the key's user is not read")
+
+		queries = 0
+
+		got, err = db.ListNodes(nodes[4].ID + 1)
+		require.NoError(t, err)
+		require.Empty(t, got)
+		require.Equal(t, 1, queries, "nothing more to read for no nodes")
+	})
+}
+
+// TestListNodesAsLoadedAlone: a list has each node as [GetNodeByID] has it,
+// whoever owns it and whatever backs it.
+func TestListNodesAsLoadedAlone(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		alice := db.CreateUserForTest("alice")
+		bob := db.CreateUserForTest("bob")
+		gone := db.CreateUserForTest("gone")
+		tags := []string{"tag:a"}
+		later := time.Now().Add(time.Hour)
+
+		owned, err := db.CreatePreAuthKey(alice.TypedID(), true, true, &later, nil)
+		require.NoError(t, err)
+		tagged, err := db.CreatePreAuthKey(nil, false, false, nil, tags)
+		require.NoError(t, err)
+		goneKey, err := db.CreatePreAuthKey(gone.TypedID(), true, false, nil, nil)
+		require.NoError(t, err)
+
+		api := types.Credential{
+			Kind:       types.CredentialAPIKey,
+			Identifier: "api",
+			Hash:       []byte("$x"),
+			UserID:     &alice.ID,
+		}
+		require.NoError(t, db.DB.Create(&api).Error)
+
+		for _, n := range []types.Node{
+			{Hostname: "no key", UserID: &alice.ID},
+			{Hostname: "own key", UserID: &alice.ID, AuthKeyID: &owned.ID},
+			{Hostname: "key of another", UserID: &bob.ID, AuthKeyID: &owned.ID},
+			{Hostname: "tagged", Tags: tags, AuthKeyID: &tagged.ID},
+			{Hostname: "tagged, no key", Tags: tags},
+			{Hostname: "tagged, key of a user", Tags: tags, AuthKeyID: &owned.ID},
+			{Hostname: "not an auth key", UserID: &alice.ID, AuthKeyID: &api.ID},
+			{Hostname: "user soft-deleted", UserID: &gone.ID, AuthKeyID: &goneKey.ID},
+		} {
+			n.MachineKey = key.NewMachine().Public()
+			n.NodeKey = key.NewNode().Public()
+			n.Hostinfo = &tailcfg.Hostinfo{OS: "linux"}
+			n.Expiry = &later
+			require.NoError(t, db.DB.Create(&n).Error)
+		}
+
+		require.NoError(t, db.DB.Delete(gone).Error)
+
+		alone := func(nodes types.Nodes) types.Nodes {
+			t.Helper()
+
+			want := make(types.Nodes, len(nodes))
+
+			for i, n := range nodes {
+				var err error
+
+				want[i], err = GetNodeByID(db.DB, n.ID)
+				require.NoError(t, err)
+			}
+
+			return want
+		}
+
+		all, err := db.ListNodes()
+		require.NoError(t, err)
+		require.Len(t, all, 8)
+		require.Equal(t, alone(all), all)
+
+		peers, err := db.ListPeers(all[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, all[1:], peers)
+
+		some, err := db.ListPeers(all[0].ID, all[0].ID, all[2].ID, all[1].ID)
+		require.NoError(t, err)
+		require.Equal(t, all[1:3], some)
+
+		for uid, want := range map[uint]int{alice.ID: 3, bob.ID: 1} {
+			owned, err := ListNodesByUser(db.DB, types.UserID(uid))
+			require.NoError(t, err)
+			require.Len(t, owned, want)
+			require.Equal(t, alone(owned), owned)
+		}
+
+		keys, err := db.ListPreAuthKeys()
+		require.NoError(t, err)
+		require.Len(t, keys, 3)
+
+		for i := range keys {
+			want, err := db.GetPreAuthKeyByID(keys[i].ID)
+			require.NoError(t, err)
+			require.Equal(t, *want, keys[i])
+		}
+	})
 }

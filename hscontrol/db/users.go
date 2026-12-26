@@ -15,6 +15,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"tailscale.com/util/set"
 )
 
 var (
@@ -156,9 +157,10 @@ type UserContents struct {
 // [holdUser], waits for tx and then finds the user gone. Its keys' rows are
 // locked too, so the hourly removal of revoked credentials, which skips a
 // held row, leaves them to this delete: what it reports is what it removed.
-// SQLite has one writer. Nodes
-// come and go only through State, which orders them against the delete
-// itself.
+// So are its nodes' rows: State orders the writes of nodes against the delete, but
+// the COMMIT of one can come late, after State gave up on its answer. The rows of
+// every other node that the delete writes are locked with them ([holdNodesThenKeys]).
+// SQLite has one writer.
 func LockUserContents(tx *gorm.DB, uid types.UserID) (*UserContents, error) {
 	return userContents(tx, uid, true)
 }
@@ -168,8 +170,61 @@ func ReadUserContents(rx *gorm.DB, uid types.UserID) (*UserContents, error) {
 	return userContents(rx, uid, false)
 }
 
+var errNodeCame = errors.New("a login with the key committed meanwhile")
+
+// holdNodesThenKeys locks for update the nodes that which selects, in ID order, and
+// then the keys that keys reads, until tx ends. A login locks its node before its key
+// too, so none of them has what another waits for. A login that had its key first
+// commits before keys gets it: the locks are given back, and the node is locked with
+// the others.
+func holdNodesThenKeys(
+	tx *gorm.DB,
+	which func(*gorm.DB) *gorm.DB,
+	keys func(*gorm.DB) error,
+) error {
+	lock := clause.Locking{Strength: clause.LockingStrengthUpdate}
+
+	for {
+		err := tx.Transaction(func(tx *gorm.DB) error {
+			var held, now []types.NodeID
+
+			err := which(tx.Model(&types.Node{}).Clauses(lock)).
+				Order("id").
+				Pluck("id", &held).
+				Error
+			if err != nil {
+				return fmt.Errorf("locking the nodes of a key: %w", err)
+			}
+
+			err = keys(tx.Clauses(lock))
+			if err != nil {
+				return err
+			}
+
+			err = which(tx.Model(&types.Node{})).Pluck("id", &now).Error
+			if err != nil {
+				return fmt.Errorf("reading the nodes of a key: %w", err)
+			}
+
+			holds := set.SetOf(held)
+
+			if slices.ContainsFunc(
+				now,
+				func(id types.NodeID) bool { return !holds.Contains(id) },
+			) {
+				return errNodeCame
+			}
+
+			return nil
+		})
+		if !errors.Is(err, errNodeCame) {
+			return err
+		}
+	}
+}
+
 // userContents reads the user and what its delete removes; with lock, the
-// rows of the user and its keys are locked for update.
+// rows are locked for update.
 func userContents(tx *gorm.DB, uid types.UserID, lock bool) (*UserContents, error) {
 	q := func() *gorm.DB {
 		if lock {
@@ -184,21 +239,39 @@ func userContents(tx *gorm.DB, uid types.UserID, lock bool) (*UserContents, erro
 		return nil, err
 	}
 
-	nodes, err := ListNodesByUser(tx, uid)
-	if err != nil {
-		return nil, err
-	}
-
-	slices.SortFunc(nodes, func(a, b *types.Node) int { return cmp.Compare(a.ID, b.ID) })
-
 	var keys []types.Credential
 
-	err = q().Where("user_id = ? AND kind IN ?", uid, []types.CredentialKind{types.CredentialPreAuthKey, types.CredentialAPIKey}).
-		Order("id").
-		Find(&keys).
-		Error
+	readKeys := func(tx *gorm.DB) error {
+		// Only what is used: there can be very many.
+		return tx.Select("id", "kind", "tags").
+			Where("user_id = ? AND kind IN ?", uid, []types.CredentialKind{types.CredentialPreAuthKey, types.CredentialAPIKey}).
+			Order("id").
+			Find(&keys).
+			Error
+	}
+
+	if lock {
+		err = holdNodesThenKeys(tx, func(tx *gorm.DB) *gorm.DB {
+			return tx.Where(
+				"user_id = ? OR created_by_user_id = ? OR auth_key_id IN (?)",
+				uid,
+				uid,
+				tx.Session(&gorm.Session{NewDB: true}).Model(&types.Credential{}).
+					Select("id").
+					Where("user_id = ? AND kind = ?", uid, types.CredentialPreAuthKey),
+			)
+		}, readKeys)
+	} else {
+		err = readKeys(tx)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("reading the keys of the user: %w", err)
+	}
+
+	nodes, err := ListNodesByUser(tx.Order("id"), uid)
+	if err != nil {
+		return nil, err
 	}
 
 	c := &UserContents{
@@ -275,6 +348,21 @@ func DestroyUserContents(tx *gorm.DB, c *UserContents) error {
 	})
 	if err != nil {
 		return fmt.Errorf("deleting the keys of the user: %w", err)
+	}
+
+	// The keys left are tagged, or another user's. Older code has the maker of a
+	// tagged one as its owner.
+	err = tx.Model(&types.Credential{}).
+		Where(
+			"kind = ? AND (user_id = ? OR created_by_user_id = ?)",
+			types.CredentialPreAuthKey,
+			c.User.ID,
+			c.User.ID,
+		).
+		Update("created_by_user_id", types.MakerGone).
+		Error
+	if err != nil {
+		return fmt.Errorf("forgetting the user who made a key: %w", err)
 	}
 
 	for _, table := range []string{"nodes", "credentials"} {
@@ -416,16 +504,9 @@ func (hsdb *HSDatabase) GetUserByName(name string) (*types.User, error) {
 
 // ListNodesByUser gets all the nodes in a given user.
 func ListNodesByUser(tx *gorm.DB, uid types.UserID) (types.Nodes, error) {
-	nodes := types.Nodes{}
-
 	uidPtr := uint(uid)
 
-	err := preloadNode(tx).Where(&types.Node{UserID: &uidPtr}).Find(&nodes).Error
-	if err != nil {
-		return nil, err
-	}
-
-	return nodes, nil
+	return listNodes(tx.Where(&types.Node{UserID: &uidPtr}))
 }
 
 func (hsdb *HSDatabase) CreateUserForTest(name ...string) *types.User {

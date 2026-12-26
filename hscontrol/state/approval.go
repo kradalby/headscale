@@ -1,15 +1,14 @@
 package state
 
 import (
-	"errors"
+	"maps"
+	"slices"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
-	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -24,43 +23,67 @@ func (s *State) SetDeviceApprovalForTesting(on bool) {
 }
 
 // SetNodeApproval approves or unapproves the device node id runs on. Every
-// profile of the device takes the decision: the row commits first, then the
-// NodeStore.
+// profile of the device takes the decision: the row commits first, then
+// memory.
 func (s *State) SetNodeApproval(
 	id types.NodeID,
 	revision string,
 	approved bool,
-) (types.NodeView, change.Change, error) {
-	node, ok := s.nodeStore.GetNode(id)
+) (types.NodeView, error) {
+	node, ok := s.GetNodeByID(id)
 	if !ok {
-		return types.NodeView{}, change.Change{}, nodeWriteRefused(id, ErrNodeNotFound)
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
 	}
 
 	// A registration on the device inherits the decision; it sees this one
 	// whole or not at all.
 	defer s.lockRegistration(node.MachineKey())()
 
-	node, ok = s.nodeStore.GetNode(id)
+	// The row is stored before memory has the decision. Every other write that
+	// checks a revision holds this from the check until its own is visible.
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
+
+	node, ok = s.GetNodeByID(id)
 	if !ok {
-		return types.NodeView{}, change.Change{}, nodeWriteRefused(id, ErrNodeNotFound)
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
 	}
 
 	if revision != "" && node.Revision() != revision {
-		return types.NodeView{}, change.Change{}, ErrNodeRevisionChanged
+		return types.NodeView{}, ErrNodeRevisionChanged
 	}
 
-	changed, err := hsdb.Write(s.db.DB, func(tx *gorm.DB) ([]types.NodeID, error) {
+	profiles, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
-		return types.NodeView{}, change.Change{}, err
+		s.deviceWriteEnded(node.MachineKey(), id, nil, err)
+
+		return types.NodeView{}, err
+	}
+
+	// The last of them was deleted since.
+	if len(profiles) == 0 {
+		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
+	}
+
+	changed := s.publishApproval(profiles, approved)
+
+	// The decision is made whether the rest can be stored or not.
+	if s.isBehind(id) {
+		_, err = s.persistNodeLocked(node)
+		if err != nil {
+			log.Warn().Err(err).EmbedObject(node).
+				Msg("could not store what the row of a node lacked before its approval")
+		}
 	}
 
 	if len(changed) == 0 {
-		return node, change.Change{}, nil
+		return node, nil
 	}
-
-	s.publishApproval(changed, approved)
 
 	log.Info().
 		EmbedObject(node).
@@ -68,75 +91,82 @@ func (s *State) SetNodeApproval(
 		Interface(zf.NodeProfiles, changed).
 		Msg("device approval changed")
 
-	node, _ = s.nodeStore.GetNode(id)
+	// Not looked up again: a delete since then takes the node, but not the
+	// decision, which the other profiles of the device keep.
+	decided := node.AsStruct()
+	decided.Approved = approved
 
-	return node, change.FullUpdate(), nil
+	return decided.View(), nil
 }
 
-// admit decides the approval of node inside its registration transaction
-// and returns the profiles of the device that change with it.
-// approve is an explicit approval: an administrator's registration or a
-// pre-approved key. Without one a known device keeps its decision and a new
-// one waits when device approval is on.
-func (s *State) admit(
-	tx *gorm.DB,
-	node *types.Node,
-	approve bool,
-) ([]types.NodeID, error) {
-	if approve {
-		node.Approved = true
+// admit approves node, and the other profiles of its device, inside its
+// registration transaction: an administrator registered it, or it came with a
+// pre-approved key. It returns the profiles that memory must then have so too.
+func (s *State) admit(tx *gorm.DB, node *types.Node) ([]types.NodeID, error) {
+	node.Approved = true
 
-		return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
-	}
-
-	approved, known, err := hsdb.DeviceApproved(tx, node.MachineKey)
-	if err != nil {
-		return nil, err
-	}
-
-	node.Approved = approved
-	if !known {
-		node.Approved = !s.DeviceApproval()
-	}
-
-	return nil, nil
+	return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
 }
 
-// deviceWaits reports whether a profile of the device machine is
-// unapproved. A login that ends the wait changes what every peer of every
-// profile sees, which only a full update carries; a new device that is
-// approved as it joins is an ordinary new node. The caller holds the
-// registration lock of machine.
-func (s *State) deviceWaits(machine key.MachinePublic) bool {
-	for _, nv := range s.nodeStore.ListNodes().All() {
-		if nv.MachineKey() == machine && !nv.Approved() {
-			return true
+// approvedAsNew is the approval of a node that joins the device of profiles
+// without one of its own: a known device keeps its decision, and a new one waits
+// when device approval is on. nodes is the moment that decides which profiles
+// are left. The caller holds the registration lock of the device, which keeps
+// its profiles equal and lets no other join them.
+func (s *State) approvedAsNew(
+	nodes interface {
+		Get(id types.NodeID) (*types.Node, bool)
+	},
+	profiles []types.NodeID,
+) bool {
+	for _, id := range profiles {
+		if n, ok := nodes.Get(id); ok {
+			return n.Approved
 		}
 	}
 
-	return false
+	return !s.DeviceApproval()
 }
 
-// publishApproval gives the NodeStore a committed decision.
-func (s *State) publishApproval(ids []types.NodeID, approved bool) {
-	if len(ids) == 0 {
-		return
+// decideAgain is for a new node of the device of profiles that lost its name to
+// another node. It gets one made from base, which a delete of a profile can have
+// set free, so its approval is of the same moment, unless its login approves it.
+func (s *State) decideAgain(
+	base string,
+	profiles []types.NodeID,
+	approves bool,
+) func(nodes *nodeEdit, n *types.Node) {
+	return func(nodes *nodeEdit, n *types.Node) {
+		n.GivenName = uniqueGivenName(nodes, n.ID, base)
+		if !approves {
+			n.Approved = s.approvedAsNew(nodes, profiles)
+		}
 	}
+}
 
+// publishApproval gives memory a committed decision, in one revision, and
+// returns the nodes it was new to. The rows can have it before memory does:
+// the outcome of the write that stored it may have stayed unknown.
+func (s *State) publishApproval(ids []types.NodeID, approved bool) []types.NodeID {
+	updates := s.approvalUpdates(ids, approved)
+	s.world.UpdateNodes(updates)
+
+	return slices.Sorted(maps.Keys(updates))
+}
+
+// approvalUpdates are the edits of ids that give memory a decision it lacks.
+func (s *State) approvalUpdates(
+	ids []types.NodeID,
+	approved bool,
+) map[types.NodeID]UpdateNodeFunc {
+	snap := s.Snapshot()
 	updates := make(map[types.NodeID]UpdateNodeFunc, len(ids))
+
 	for _, id := range ids {
-		updates[id] = func(n *types.Node) { n.Approved = approved }
+		if node, ok := snap.GetNode(id); ok && node.Approved() != approved {
+			updates[id] = func(n *types.Node) { n.Approved = approved }
+		}
 	}
 
-	s.nodeStore.UpdateNodes(updates)
-}
-
-// publishAdmitted publishes the approval a login gave the other profiles of
-// its device, where err is what the login's write returned. A node deleted
-// between the commit and its publish leaves them approved in the database;
-// any other error rolled the approval back.
-func (s *State) publishAdmitted(siblings []types.NodeID, err error) {
-	if err == nil || errors.Is(err, ErrNodeNotInNodeStore) {
-		s.publishApproval(siblings, true)
-	}
+	return updates
 }

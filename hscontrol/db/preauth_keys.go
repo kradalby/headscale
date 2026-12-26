@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 	"tailscale.com/util/set"
@@ -139,8 +140,8 @@ func CreatePreAuthKeyFrom(
 		return nil, nil, err
 	}
 
-	// A maker deleted while the request ran leaves createdBy null, as its
-	// delete does to every key it made.
+	// A maker deleted while the request ran is recorded as gone, as its delete
+	// does to every key it made. No maker at all would be the operator.
 	var (
 		createdBy *uint
 		maker     *types.User
@@ -152,6 +153,7 @@ func CreatePreAuthKeyFrom(
 			return nil, nil, err
 		}
 
+		createdBy = new(types.MakerGone)
 		if maker != nil {
 			createdBy = &maker.ID
 		}
@@ -218,8 +220,10 @@ func (hsdb *HSDatabase) ListPreAuthKeys() ([]types.PreAuthKey, error) {
 func ListPreAuthKeys(tx *gorm.DB) ([]types.PreAuthKey, error) {
 	var creds []types.Credential
 
-	err := tx.Preload("User").
+	// A preload binds an ID for each user; see [listNodes].
+	err := tx.Joins("User").
 		Where("kind = ?", types.CredentialPreAuthKey).
+		Order("credentials.id").
 		Find(&creds).Error
 	if err != nil {
 		return nil, err
@@ -228,6 +232,36 @@ func ListPreAuthKeys(tx *gorm.DB) ([]types.PreAuthKey, error) {
 	keys := make([]types.PreAuthKey, 0, len(creds))
 	for i := range creds {
 		keys = append(keys, *credentialToPreAuthKey(&creds[i]))
+	}
+
+	return keys, nil
+}
+
+// maxKeysAsked is how many keys one query asks for: a database limits the
+// parameters of a statement.
+const maxKeysAsked = 1000
+
+// PreAuthKeysByID returns those of the auth keys ids that are stored, by ID.
+//
+// TODO(0.33): remove with /api/v1.
+func (hsdb *HSDatabase) PreAuthKeysByID(
+	ids []uint64,
+) (map[uint64]*types.PreAuthKey, error) {
+	keys := make(map[uint64]*types.PreAuthKey, len(ids))
+
+	for some := range slices.Chunk(ids, maxKeysAsked) {
+		var creds []types.Credential
+
+		err := hsdb.DB.Preload("User").
+			Where("kind = ? AND id IN ?", types.CredentialPreAuthKey, some).
+			Find(&creds).Error
+		if err != nil {
+			return nil, err
+		}
+
+		for i := range creds {
+			keys[creds[i].ID] = credentialToPreAuthKey(&creds[i])
+		}
 	}
 
 	return keys, nil
@@ -614,6 +648,26 @@ func (hsdb *HSDatabase) GetPreAuthKeyByID(id uint64) (*types.PreAuthKey, error) 
 // TODO(0.33): remove with /api/v1, the only caller of State.DeletePreAuthKey.
 func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 	return tx.Transaction(func(db *gorm.DB) error {
+		// A login with the key may be about to commit. What follows must see its node.
+		err := holdNodesThenKeys(db, func(tx *gorm.DB) *gorm.DB {
+			return tx.Where("auth_key_id = ?", id)
+		}, func(tx *gorm.DB) error {
+			res := tx.Select("id").Find(
+				&[]types.Credential{},
+				"kind = ? AND id = ?",
+				types.CredentialPreAuthKey,
+				id,
+			)
+			if res.Error == nil && res.RowsAffected == 0 {
+				return ErrPreAuthKeyNotFound
+			}
+
+			return res.Error
+		})
+		if err != nil {
+			return err
+		}
+
 		res := db.Model(&types.Credential{}).
 			Where("kind = ? AND id = ? AND ephemeral = ?", types.CredentialPreAuthKey, id, true).
 			Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
@@ -627,7 +681,7 @@ func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 		}
 
 		// First, clear the foreign key reference on any nodes using this key
-		err := db.Model(&types.Node{}).
+		err = db.Model(&types.Node{}).
 			Where("auth_key_id = ?", id).
 			Update("auth_key_id", nil).Error
 		if err != nil {
@@ -636,17 +690,9 @@ func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 
 		// Then delete the pre-auth key, on the same savepoint as the
 		// node update so both roll back together.
-		res = db.Unscoped().
-			Delete(&types.Credential{}, "kind = ? AND id = ?", types.CredentialPreAuthKey, id)
-		if res.Error != nil {
-			return res.Error
-		}
-
-		if res.RowsAffected == 0 {
-			return ErrPreAuthKeyNotFound
-		}
-
-		return nil
+		return db.Unscoped().
+			Delete(&types.Credential{}, "kind = ? AND id = ?", types.CredentialPreAuthKey, id).
+			Error
 	})
 }
 
@@ -666,6 +712,16 @@ func (hsdb *HSDatabase) DeletePreAuthKey(id uint64) error {
 	return hsdb.Write(func(tx *gorm.DB) error {
 		return DestroyPreAuthKey(tx, id)
 	})
+}
+
+// IsAuthKeyMissing reports whether PostgreSQL refused the write of a node for
+// the auth key it names, which is not there. SQLite does not name the
+// constraint, and there no deletion can commit during a write.
+func IsAuthKeyMissing(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+
+	return ok && errors.Is(err, gorm.ErrForeignKeyViolated) &&
+		pgErr.ConstraintName == "fk_nodes_auth_key"
 }
 
 func (hsdb *HSDatabase) RevokePreAuthKey(id uint64) error {
@@ -753,23 +809,10 @@ func ClaimPreAuthKey(tx *gorm.DB, k *types.PreAuthKey, consume bool) error {
 	return nil
 }
 
-// ExpirePreAuthKey marks a [types.PreAuthKey] as expired, returning
+// ExpirePreAuthKey marks a [types.PreAuthKey] as expired ([expireCredential]), returning
 // [ErrPreAuthKeyNotFound] rather than succeeding silently when no such key exists.
 //
 // TODO(0.33): remove with /api/v1, the only caller of State.ExpirePreAuthKey.
 func ExpirePreAuthKey(tx *gorm.DB, id uint64) error {
-	now := time.Now()
-
-	res := tx.Model(&types.Credential{}).
-		Where("kind = ? AND id = ?", types.CredentialPreAuthKey, id).
-		Update("expiration", now)
-	if res.Error != nil {
-		return res.Error
-	}
-
-	if res.RowsAffected == 0 {
-		return ErrPreAuthKeyNotFound
-	}
-
-	return nil
+	return expireCredential(tx, types.CredentialPreAuthKey, id, ErrPreAuthKeyNotFound)
 }

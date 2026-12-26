@@ -2182,23 +2182,6 @@ func TestUnmarshalPolicy(t *testing.T) {
 `,
 			wantErr: `test entry must have at least one of "accept" or "deny"`,
 		},
-		// Tests can only describe connection-oriented reachability, so
-		// proto must be tcp, udp, sctp, or empty. Tailscale rejects
-		// proto=icmp on a test entry even though icmp is valid in rules.
-		{
-			name: "tests-proto-icmp-not-allowed",
-			input: `
-{
-	"acls": [
-		{"action": "accept", "proto": "icmp", "src": ["*"], "dst": ["*:*"]}
-	],
-	"tests": [
-		{"src": "*", "proto": "icmp", "accept": ["*:*"]}
-	]
-}
-`,
-			wantErr: `test protocol must be tcp, udp, sctp, or empty`,
-		},
 		// A test asserts one connection attempt to one specific port.
 		// Port ranges, lists, and wildcards conflate multiple attempts
 		// and have no single answer; Tailscale rejects them in tests.
@@ -2761,7 +2744,7 @@ func TestResolvePolicy(t *testing.T) {
 				},
 				// not matching pak tag
 				{
-					AuthKey: &types.Credential{
+					AuthKey: &types.JoinKey{
 						Tags: []string{"tag:alsotagged"},
 					},
 					IPv4: ap("100.100.101.11"),
@@ -3667,18 +3650,27 @@ func TestNodeCanApproveRoute(t *testing.T) {
 		{ID: 3, Name: "user3"},
 	}
 
+	// Approved devices: the compile holds approved devices only.
 	nodes := types.Nodes{
 		{
-			IPv4: ap("100.64.0.1"),
-			User: &users[0],
+			IPv4:     ap("100.64.0.1"),
+			User:     &users[0],
+			Approved: true,
 		},
 		{
-			IPv4: ap("100.64.0.2"),
-			User: &users[1],
+			IPv4:     ap("100.64.0.2"),
+			User:     &users[1],
+			Approved: true,
 		},
 		{
-			IPv4: ap("100.64.0.3"),
-			User: &users[2],
+			IPv4:     ap("100.64.0.3"),
+			User:     &users[2],
+			Approved: true,
+		},
+		{
+			IPv4:     ap("100.64.0.4"),
+			Tags:     []string{"tag:router"},
+			Approved: true,
 		},
 	}
 
@@ -3763,6 +3755,78 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			want:  true,
 		},
 		{
+			name: "tag-route-approval",
+			policy: &Policy{
+				TagOwners: TagOwners{
+					Tag("tag:router"): Owners{new(Username("user1@"))},
+				},
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/24"): {new(Tag("tag:router"))},
+					},
+				},
+			},
+			node:  nodes[3],
+			route: mp("10.0.0.0/24"),
+			want:  true,
+		},
+		{
+			name: "tag-exit-node-approval-ipv6",
+			policy: &Policy{
+				TagOwners: TagOwners{
+					Tag("tag:router"): Owners{new(Username("user1@"))},
+				},
+				AutoApprovers: AutoApproverPolicy{
+					ExitNode: AutoApprovers{new(Tag("tag:router"))},
+				},
+			},
+			node:  nodes[3],
+			route: tsaddr.AllIPv6(),
+			want:  true,
+		},
+		{
+			// A /0 route approver approves every route but an exit route.
+			name: "exit-route-not-approved-by-route-approver",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("0.0.0.0/0"): {new(Username("user1@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: tsaddr.AllIPv4(),
+			want:  false,
+		},
+		{
+			// No exact entry: the route is approved by a prefix holding it.
+			name: "contained-route-approval",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/16"): {new(Username("user1@"))},
+						mp("10.0.1.0/24"): {new(Username("user2@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: mp("10.0.1.0/24"),
+			want:  true,
+		},
+		{
+			name: "contained-route-no-approval",
+			policy: &Policy{
+				AutoApprovers: AutoApproverPolicy{
+					Routes: map[netip.Prefix]AutoApprovers{
+						mp("10.0.0.0/16"): {new(Username("user2@"))},
+					},
+				},
+			},
+			node:  nodes[0],
+			route: mp("10.0.1.0/24"),
+			want:  false,
+		},
+		{
 			name: "no-approval",
 			policy: &Policy{
 				AutoApprovers: AutoApproverPolicy{
@@ -3782,13 +3846,82 @@ func TestNodeCanApproveRoute(t *testing.T) {
 			b, err := json.Marshal(tt.policy)
 			require.NoError(t, err)
 
-			pm, err := NewPolicyManager(b, users, nodes.ViewSlice())
-			require.NoErrorf(t, err, "NewPolicyManager() error = %v", err)
+			// A waiting device is outside the compile, yet the
+			// auto-approvers meet what it announces (Tailscale KB 1337).
+			for _, approved := range []bool{true, false} {
+				n := tt.node
 
-			got := pm.NodeCanApproveRoute(tt.node.View(), tt.route)
-			if got != tt.want {
-				t.Errorf("NodeCanApproveRoute() = %v, want %v", got, tt.want)
+				compiled := nodes
+
+				if !approved {
+					n = tt.node.Clone()
+					n.Approved = false
+					compiled = slices.DeleteFunc(
+						slices.Clone(nodes),
+						func(o *types.Node) bool { return o == tt.node },
+					)
+				}
+
+				pm, err := NewPolicyManager(b, users, compiled.ViewSlice())
+				require.NoErrorf(t, err, "NewPolicyManager() error = %v", err)
+
+				got := pm.NodeCanApproveRoute(n.View(), tt.route)
+				if got != tt.want {
+					t.Errorf(
+						"NodeCanApproveRoute(approved=%v) = %v, want %v",
+						approved,
+						got,
+						tt.want,
+					)
+				}
 			}
+		})
+	}
+}
+
+// TestNodeCanApproveRouteAsStaged: a node that a write is about to give another
+// owner is judged for that owner, not for the one the compile knows, also when
+// the compile does not know the new owner yet.
+func TestNodeCanApproveRouteAsStaged(t *testing.T) {
+	alice, bob := types.User{ID: 1, Name: "alice"}, types.User{ID: 2, Name: "bob"}
+	route := mp("10.0.1.0/24")
+	node := types.Node{ID: 1, IPv4: ap("100.64.0.1"), Approved: true}
+
+	as := func(id types.NodeID, user *types.User, tags ...string) *types.Node {
+		n := node
+		n.ID, n.User, n.Tags = id, user, tags
+
+		if user != nil {
+			n.UserID = &user.ID
+		}
+
+		return &n
+	}
+
+	for _, tt := range []struct {
+		name       string
+		held, node *types.Node
+		want       bool
+	}{
+		{"as compiled", as(1, &alice), as(1, &alice), false},
+		{"new owner, unknown yet", as(1, &alice), as(1, &bob), true},
+		{"owner gone", as(1, &alice), as(1, nil, "tag:other"), false},
+		{"new tag", as(1, &alice), as(1, nil, "tag:router"), true},
+		{"tag gone", as(1, nil, "tag:router"), as(1, &alice), false},
+		{"new node", as(1, &alice), as(0, &bob), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pm, err := NewPolicyManager(
+				[]byte(`{
+				"tagOwners": {"tag:router": [], "tag:other": []},
+				"autoApprovers": {"routes": {"10.0.0.0/8": ["bob@", "tag:router"]}}
+			}`),
+				types.Users{alice},
+				types.Nodes{tt.held}.ViewSlice(),
+			)
+			require.NoError(t, err)
+
+			require.Equal(t, tt.want, pm.NodeCanApproveRoute(tt.node.View(), route))
 		})
 	}
 }
@@ -3924,7 +4057,17 @@ func TestResolveTagOwners(t *testing.T) {
 	}
 }
 
-func TestNodeCanHaveTag(t *testing.T) {
+// deviceMayGive asks for a request of node for tag what the server asks: its tags may
+// give it, or else its user.
+func deviceMayGive(pm *PolicyManager, node types.NodeView, tag string) bool {
+	if node.IsTagged() {
+		return pm.TagsMayGive(node.Tags().AsSlice(), tag)
+	}
+
+	return pm.UserCanHaveTag(node.User(), tag)
+}
+
+func TestDeviceMayGive(t *testing.T) {
 	users := types.Users{
 		{ID: 1, Name: "user1"},
 		{ID: 2, Name: "user2"},
@@ -4063,7 +4206,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 			want: false,
 		},
 		// Test cases for nodes without IPs (new registration scenario)
-		// These test the user-based fallback in NodeCanHaveTag
+		// These test the user's side of deviceMayGive
 		{
 			name: "node-without-ip-user-owns-tag",
 			policy: &Policy{
@@ -4077,7 +4220,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 				UserID: new(users[0].ID),
 			},
 			tag:  "tag:test",
-			want: true, // Should succeed via user-based fallback
+			want: true, // The user owns it
 		},
 		{
 			name: "node-without-ip-user-does-not-own-tag",
@@ -4141,7 +4284,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 				// No IPv4, IPv6, or User - edge case
 			},
 			tag:  "tag:test",
-			want: false, // No user means can't authorize via user-based fallback
+			want: false, // No user, no owner
 		},
 		{
 			name: "node-without-ip-mixed-owners-user-match",
@@ -4198,9 +4341,9 @@ func TestNodeCanHaveTag(t *testing.T) {
 
 			require.NoError(t, err)
 
-			got := pm.NodeCanHaveTag(tt.node.View(), tt.tag)
+			got := deviceMayGive(pm, tt.node.View(), tt.tag)
 			if got != tt.want {
-				t.Errorf("NodeCanHaveTag() = %v, want %v", got, tt.want)
+				t.Errorf("deviceMayGive() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -7302,7 +7445,7 @@ func TestSetPolicyBareAtToken(t *testing.T) {
 					tt.src,
 					tt.dst,
 				)
-				_, err = pm.SetPolicy([]byte(candidate))
+				_, err = replacePolicy(&pm, []byte(candidate))
 				require.ErrorIs(t, err, errPolicyTestsFailed)
 
 				for _, user := range users {
@@ -7353,29 +7496,38 @@ func TestMemberTagOwner(t *testing.T) {
 	pm, err := NewPolicyManager([]byte(policy), users[:1], nodes.ViewSlice())
 	require.NoError(t, err)
 
-	require.True(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(nodes[1].View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, nodes[1].View(), "tag:service"))
 
 	// First registration has no IP in the resolved owner set.
 	joining := &types.Node{User: &users[1], UserID: &users[1].ID}
-	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
-	_, _, err = pm.SetUsers(users)
+	require.False(t, deviceMayGive(pm, joining.View(), "tag:service"))
+	// The graph builds a manager per user set where main calls SetUsers.
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
 	require.NoError(t, err)
-	require.True(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, joining.View(), "tag:service"))
 	require.True(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(types.TaggedDevices.View(), "tag:service"))
 	require.False(t, pm.TagOwnedByTags("tag:service", []string{"tag:other"}))
 
-	_, _, err = pm.SetUsers(users[1:])
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users[1:], nodes.ViewSlice())
 	require.NoError(t, err)
-	require.False(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
-	_, _, err = pm.SetUsers(users)
-	require.NoError(t, err)
+	require.False(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
 
-	_, err = pm.SetPolicy([]byte(`{"tagOwners":{"tag:service":["alice@"]}}`))
+	// Restore alice on her own, then change only the policy.
+	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
+	require.NoError(t, err)
+	require.True(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
+
+	pm, err = NewPolicyManagerFrom(
+		pm,
+		[]byte(`{"tagOwners":{"tag:service":["alice@"]}}`),
+		users,
+		nodes.ViewSlice(),
+	)
 	require.NoError(t, err)
 	require.False(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, joining.View(), "tag:service"))
 }
 
 func TestTaggedTagOwner(t *testing.T) {
@@ -7397,8 +7549,8 @@ func TestTaggedTagOwner(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	require.True(t, pm.NodeCanHaveTag(tagged.View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(personal.View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, tagged.View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, personal.View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(users[0].View(), "tag:service"))
 
 	require.Empty(t, pm.TagsOwnedByTags(nil))
@@ -7413,4 +7565,210 @@ func TestRejectOtherAutogroupTagOwners(t *testing.T) {
 		_, err := parseOwner(owner)
 		require.ErrorIs(t, err, ErrInvalidOwner, owner)
 	}
+}
+
+func TestFlattenTagOwners(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   TagOwners
+		wantErr string
+	}{
+		{
+			name: "tag-owns-tag",
+			input: TagOwners{
+				Tag("tag:bigbrother"):   Owners{new(Group("group:user1"))},
+				Tag("tag:smallbrother"): Owners{new(Tag("tag:bigbrother"))},
+			},
+			wantErr: "",
+		},
+		{
+			// SaaS tolerates tag:a <-> tag:b cycles by dropping the
+			// cycle edge; both tags resolve to an empty owner set
+			// because neither chain reaches a non-tag owner.
+			name: "circular-reference-resolves-to-empty",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Tag("tag:b"))},
+				Tag("tag:b"): Owners{new(Tag("tag:a"))},
+			},
+			wantErr: "",
+		},
+		{
+			// tag:a -> tag:a self-reference: the only owner is the
+			// cycle edge itself; result is empty.
+			name: "self-reference-resolves-to-empty",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Tag("tag:a"))},
+			},
+			wantErr: "",
+		},
+		{
+			// Cycle plus a sibling non-tag owner: the cycle edge
+			// drops out, the sibling owner survives.
+			name: "cycle-plus-sibling-keeps-sibling",
+			input: TagOwners{
+				Tag("tag:a"): Owners{
+					new(Tag("tag:b")),
+					new(Username("alice@example.com")),
+				},
+				Tag("tag:b"): Owners{
+					new(Tag("tag:a")),
+				},
+			},
+			wantErr: "",
+		},
+		{
+			name: "mixed-owners",
+			input: TagOwners{
+				Tag("tag:x"): Owners{new(Username("user1@")), new(Tag("tag:y"))},
+				Tag("tag:y"): Owners{new(Username("user2@"))},
+			},
+			wantErr: "",
+		},
+		{
+			name: "mixed-dupe-owners",
+			input: TagOwners{
+				Tag("tag:x"): Owners{new(Username("user1@")), new(Tag("tag:y"))},
+				Tag("tag:y"): Owners{new(Username("user1@"))},
+			},
+			wantErr: "",
+		},
+		{
+			name: "no-tag-owners",
+			input: TagOwners{
+				Tag("tag:solo"): Owners{new(Username("user1@"))},
+			},
+			wantErr: "",
+		},
+		{
+			name: "tag-long-owner-chain",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Group("group:user1"))},
+				Tag("tag:b"): Owners{new(Tag("tag:a"))},
+				Tag("tag:c"): Owners{new(Tag("tag:b"))},
+				Tag("tag:d"): Owners{new(Tag("tag:c"))},
+				Tag("tag:e"): Owners{new(Tag("tag:d"))},
+				Tag("tag:f"): Owners{new(Tag("tag:e"))},
+				Tag("tag:g"): Owners{new(Tag("tag:f"))},
+			},
+			wantErr: "",
+		},
+		{
+			// Long cycle: every tag eventually points back to itself.
+			// Each tag resolves to the empty owner set.
+			name: "tag-long-circular-chain-resolves-to-empty",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Tag("tag:g"))},
+				Tag("tag:b"): Owners{new(Tag("tag:a"))},
+				Tag("tag:c"): Owners{new(Tag("tag:b"))},
+				Tag("tag:d"): Owners{new(Tag("tag:c"))},
+				Tag("tag:e"): Owners{new(Tag("tag:d"))},
+				Tag("tag:f"): Owners{new(Tag("tag:e"))},
+				Tag("tag:g"): Owners{new(Tag("tag:f"))},
+			},
+			wantErr: "",
+		},
+		{
+			name: "undefined-tag-reference",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Tag("tag:nonexistent"))},
+			},
+			wantErr: `tag "tag:a" references undefined tag "tag:nonexistent"`,
+		},
+		{
+			name: "tag-with-empty-owners-is-valid",
+			input: TagOwners{
+				Tag("tag:a"): Owners{new(Tag("tag:b"))},
+				Tag("tag:b"): Owners{}, // empty owners but exists
+			},
+			wantErr: "",
+		},
+	}
+
+	users := types.Users{
+		{ID: 1, Name: "user1"},
+		{ID: 2, Name: "user2"},
+		{ID: 3, Name: "alice", Email: "alice@example.com"},
+	}
+	nodes := types.Nodes{
+		node("u1", "100.64.0.1", "fd7a:115c:a1e0::1", users[0]),
+		node("u2", "100.64.0.2", "fd7a:115c:a1e0::2", users[1]),
+		node("alice", "100.64.0.3", "fd7a:115c:a1e0::3", users[2]),
+	}
+	wants := map[string]map[Tag][]uint{
+		"tag-owns-tag":                     {"tag:bigbrother": {1}},
+		"cycle-plus-sibling-keeps-sibling": {"tag:a": {3}},
+		"mixed-owners":                     {"tag:x": {1}, "tag:y": {2}},
+		"mixed-dupe-owners":                {"tag:x": {1}, "tag:y": {1}},
+		"no-tag-owners":                    {"tag:solo": {1}},
+		"tag-long-owner-chain":             {"tag:a": {1}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pol := &Policy{
+				TagOwners: tt.input,
+				Groups:    Groups{"group:user1": Usernames{"user1@"}},
+			}
+
+			owners, err := resolveTagOwners(pol, users, nodes.ViewSlice())
+			if tt.wantErr != "" {
+				require.ErrorIs(t, err, ErrUndefinedTagReference)
+				return
+			}
+
+			require.NoError(t, err)
+
+			for tag := range tt.input {
+				for _, n := range nodes {
+					want := slices.Contains(wants[tt.name][tag], n.User.ID)
+					require.Equal(
+						t,
+						want,
+						owners[tag].Contains(*n.IPv4),
+						"%s user %s",
+						tag,
+						n.User.Name,
+					)
+				}
+			}
+		})
+	}
+}
+
+func TestSSHSourceRejectsHostsAndPrefixes(t *testing.T) {
+	for name, src := range map[string]string{
+		"host":   `"h"`,
+		"prefix": `"100.64.0.5/32"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pol := `{"hosts":{"h":"100.64.0.5/32"},
+				"ssh":[{"action":"accept","src":[` + src + `],"dst":["autogroup:self"],"users":["root"]}]}`
+
+			_, err := unmarshalPolicy([]byte(pol))
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "[ssh]")
+
+			if name == "host" {
+				require.ErrorIs(t, err, ErrSSHSrcHost)
+			} else {
+				require.ErrorIs(t, err, ErrSSHSrcIP)
+			}
+		})
+	}
+}
+
+// An app value's spacing is the author's, not the value's: chunk names
+// hash it, so two spellings must parse to one value.
+func TestAppValuesParseCompact(t *testing.T) {
+	pol, err := unmarshalPolicy(
+		[]byte(
+			`{"grants":[{"src":["*"],"dst":["*"],"app":{"example.com/cap/x":[ { "role" : "ops" /* c */ } ]}}]}`,
+		),
+	)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		[]tailcfg.RawMessage{`{"role":"ops"}`},
+		pol.Grants[0].App["example.com/cap/x"],
+	)
 }

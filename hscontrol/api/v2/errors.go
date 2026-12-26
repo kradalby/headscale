@@ -249,6 +249,12 @@ func mapError(msg string, err error) error {
 			http.Header{"Retry-After": {"10"}},
 		)
 
+	case state.Unsure(err) != nil:
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(state.Unsure(err).Error()),
+			http.Header{"Retry-After": {"10"}},
+		)
+
 	// A refused policy is answered with its own reason as the message.
 	case errors.Is(err, state.ErrInvalidPolicy):
 		message, data := policyRefusal(err)

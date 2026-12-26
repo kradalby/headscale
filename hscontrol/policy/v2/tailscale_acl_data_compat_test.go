@@ -103,7 +103,18 @@ func cmpOptions() []cmp.Option {
 				panic(fmt.Sprintf("golden RawMessage B unparseable: %v", err))
 			}
 
-			return cmp.Equal(va, vb)
+			// Compared re-marshalled, not decoded: float equality takes -0 for 0.
+			ja, err := json.Marshal(va)
+			if err != nil {
+				panic(fmt.Sprintf("golden RawMessage A remarshal: %v", err))
+			}
+
+			jb, err := json.Marshal(vb)
+			if err != nil {
+				panic(fmt.Sprintf("golden RawMessage B remarshal: %v", err))
+			}
+
+			return string(ja) == string(jb)
 		}),
 	}
 }

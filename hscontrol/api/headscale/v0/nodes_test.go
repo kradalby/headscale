@@ -2,6 +2,7 @@ package apiv0
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,14 +17,34 @@ import (
 
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
+
+// A write of a device in doubt is no fault, and the answer says whether it is made.
+func TestMapErrorDeviceUnsure(t *testing.T) {
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		err := mapError(
+			t.Context(),
+			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
+			[]Code{CodeUnhealthy},
+			nil,
+		)
+
+		p, ok := errors.AsType[*Problem](err)
+		require.True(t, ok)
+		require.Equal(t, http.StatusServiceUnavailable, p.Status)
+		//nolint:forcetypeassert
+		reason := p.Details["reasons"].([]HealthMessage)[0]
+		require.Equal(t, ReasonDeviceUnsure, reason.Code)
+		require.Equal(t, told.Error(), reason.Message)
+	}
+}
 
 const nodesPolicy = `{
 	"tagOwners": {"tag:ci": [], "tag:build": [], "tag:web": ["tag:ci"], "tag:unused": []},
@@ -74,7 +95,7 @@ func ifMatch(rev string) string { return `If-Match: "` + rev + `"` }
 func TestListNodes(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 
-	_, _, err := b.State.SetNodeTags(nodes[2].ID(), []string{"tag:ci"})
+	_, err := b.State.SetNodeTags(nodes[2].ID(), []string{"tag:ci"})
 	require.NoError(t, err)
 
 	page := func(t *testing.T, query string) (NodeList, *Problem) {
@@ -321,7 +342,7 @@ func TestNodeLastSeenFromRegistration(t *testing.T) {
 	require.NoError(t, err)
 
 	before := time.Now().UTC().Truncate(time.Microsecond)
-	nv, _, err := b.State.HandleNodeFromPreAuthKey(
+	nv, err := b.State.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
 			NodeKey:  key.NewNode().Public(),
@@ -359,7 +380,7 @@ func TestNodesAreOneMoment(t *testing.T) {
 		b.State.PutNodeInStoreForTest(*loaded)
 
 		// Its creator is read from the database.
-		tagged, _, err := b.State.SetNodeTags(nodes[2].ID(), []string{"tag:ci"})
+		tagged, err := b.State.SetNodeTags(nodes[2].ID(), []string{"tag:ci"})
 		require.NoError(t, err)
 
 		return b, api, auth, nodes[0], tagged
@@ -370,7 +391,7 @@ func TestNodesAreOneMoment(t *testing.T) {
 
 		onQuery(t, b, "users", false, "", func() {
 			whileBlocked(t, func() {
-				_, _, err := b.State.RenameUser(owned.TypedUserID(), "alicia")
+				_, err := b.State.RenameUser(owned.TypedUserID(), "alicia")
 				if err != nil {
 					t.Error(err)
 				}
@@ -397,12 +418,12 @@ func TestNodesAreOneMoment(t *testing.T) {
 
 		onQuery(t, b, "users", false, "", func() {
 			whileBlocked(t, func() {
-				_, _, err := b.State.RenameNode(tagged.ID(), "node-after")
+				_, err := b.State.RenameNode(tagged.ID(), "node-after")
 				if err != nil {
 					t.Error(err)
 				}
 
-				_, _, err = b.State.RenameUser(owned.TypedUserID(), "alicia")
+				_, err = b.State.RenameUser(owned.TypedUserID(), "alicia")
 				if err != nil {
 					t.Error(err)
 				}
@@ -436,7 +457,7 @@ func TestNodeServingRoutes(t *testing.T) {
 	n.ActiveSessions = 1
 	b.State.PutNodeInStoreForTest(n)
 
-	_, _, err := b.State.SetApprovedRoutes(
+	_, err := b.State.SetApprovedRoutes(
 		n.ID,
 		[]netip.Prefix{
 			subnet,
@@ -469,7 +490,7 @@ func TestNodeServingRoutes(t *testing.T) {
 
 	// An expired node that holds its connection is connected, as on
 	// Tailscale; it is not online to its peers.
-	_, _, err = b.State.ExpireNodeIf(n.ID, "")
+	_, err = b.State.ExpireNodeIf(n.ID, "")
 	require.NoError(t, err)
 
 	got = decodeNode(t, api.Get(nodePath(nodes[0]), auth))
@@ -689,9 +710,9 @@ func TestExpireNode(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 
 	// A tagged node with key expiry off is logged out too.
-	_, _, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci"})
+	_, err := b.State.SetNodeTags(nodes[0].ID(), []string{"tag:ci"})
 	require.NoError(t, err)
-	_, _, err = b.State.SetNodeKeyExpiryDisabled(nodes[0].ID(), true)
+	_, err = b.State.SetNodeKeyExpiryDisabled(nodes[0].ID(), true)
 	require.NoError(t, err)
 
 	nv, _ := b.State.GetNodeByID(nodes[0].ID())
@@ -717,7 +738,7 @@ func TestDeleteNode(t *testing.T) {
 	b, api, auth, nodes := nodesAPI(t)
 
 	old := nodes[0].Revision()
-	_, _, err := b.State.PatchNode(
+	_, err := b.State.PatchNode(
 		nodes[0].ID(),
 		"",
 		state.NodePatch{Name: new("moved")},
@@ -1237,16 +1258,6 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 				func(t *testing.T) {
 					b := newBackend(t)
 
-					var sent atomic.Int32
-
-					b.Change = func(cs ...change.Change) {
-						for _, c := range cs {
-							if !c.IsEmpty() {
-								sent.Add(1)
-							}
-						}
-					}
-
 					key, _, err := b.State.CreateAPIKey(nil)
 					require.NoError(t, err)
 
@@ -1269,6 +1280,9 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 						)
 					}
 
+					sub := b.State.Subscribe()
+					t.Cleanup(sub.Close)
+
 					rec := w.send(api, "Authorization: Bearer "+key, nodePath(nv))
 
 					after, _ := b.State.GetNodeByID(nv.ID())
@@ -1284,11 +1298,12 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 						inRow,
 						"the row holds the write only when it committed",
 					)
-					require.NotZero(
-						t,
-						sent.Load(),
-						"peers hear what the NodeStore holds",
-					)
+
+					select {
+					case <-sub.C:
+					default:
+						t.Fatal("map subscribers missed the write")
+					}
 
 					if broken {
 						decodeProblem(t, rec, CodeInternal)
@@ -1302,7 +1317,15 @@ func TestNodeWriteFailureTellsPeers(t *testing.T) {
 }
 
 func TestUpdateNodeClient(t *testing.T) {
-	_, api, auth, nodes := nodesAPI(t)
+	b, api, auth, nodes := nodesAPI(t)
+	n := nodes[0]
+	require.NoError(
+		t,
+		b.State.UpdateNodeFromMapRequest(t.Context(), n.ID(), tailcfg.MapRequest{
+			NodeKey:  n.NodeKey(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: n.Hostname(), AllowsUpdate: true},
+		}),
+	)
 
 	p := decodeProblem(
 		t,
@@ -1324,29 +1347,25 @@ func TestUpdateNodeClient(t *testing.T) {
 
 		// The node answers the c2n request of the ping: started.
 		b.Connected = func(types.NodeID) bool { return true }
-		b.Change = func(cs ...change.Change) {
-			for _, c := range cs {
-				if c.PingRequest == nil {
-					continue
-				}
+		b.Ping = func(_ types.NodeID, ping *tailcfg.PingRequest) bool {
+			asked.Add(1)
 
-				asked.Add(1)
+			// Not require: this runs on the handler's goroutine.
+			u, err := url.Parse(ping.URL)
+			if err != nil {
+				t.Error(err)
 
-				// Not require: this runs on the handler's goroutine.
-				u, err := url.Parse(c.PingRequest.URL)
-				if err != nil {
-					t.Error(err)
-
-					return
-				}
-
-				go b.State.CompleteC2N(
-					u.Query().Get("id"),
-					[]byte(
-						"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"Started\":true}",
-					),
-				)
+				return false
 			}
+
+			go b.State.CompleteC2N(
+				u.Query().Get("id"),
+				[]byte(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"Started\":true}",
+				),
+			)
+
+			return true
 		}
 
 		key, _, err := b.State.CreateAPIKey(nil)

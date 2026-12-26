@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 )
@@ -272,7 +273,7 @@ var codes = map[Code]codeInfo{
 	CodeUnhealthy: {
 		http.StatusServiceUnavailable,
 		"The server is not healthy",
-		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, and a policy write or dry run while another policy check runs.",
+		"A check of the server fails: `GET /health`, and any call whose credential cannot be checked because the database does not answer; also `POST /debug/nodes` when the server holds as many auth requests as it may, a policy write or dry run while another policy check runs, and a write of a node while the server does not know what the database holds of its device.",
 		[]string{
 			"`reasons`: one entry for each failed check, `{code, message, details}`; the codes are under [Reasons of unhealthy](#reasons)",
 		},
@@ -445,6 +446,16 @@ func mapError(ctx context.Context, err error, declared []Code, own []answer) err
 		// The credential was revoked while its request ran; the write it
 		// asked for was refused.
 		p, ok = unauthorized(), true
+	}
+
+	told := state.Unsure(err)
+	if !ok && told != nil {
+		detail := "Nothing was changed; try again."
+		if errors.Is(told, state.ErrStoredLater) {
+			detail = "The change is made; there is no need to send it again."
+		}
+
+		p, ok = unhealthyFor(detail, ReasonDeviceUnsure, told.Error()), true
 	}
 
 	if !ok {
@@ -730,6 +741,7 @@ const (
 	//nolint:gosec // a code, not a secret
 	ReasonCredentialCheckBusy HealthCode = "credential_check_busy"
 	ReasonAuthRequestsFull    HealthCode = "auth_requests_full"
+	ReasonDeviceUnsure        HealthCode = "device_unsure"
 	ReasonPolicyCheckBusy     HealthCode = "policy_check_busy"
 )
 
@@ -738,6 +750,7 @@ var healthReasons = map[HealthCode]string{ //nolint:gosec // messages, not secre
 	ReasonDatabaseUnreachable: "The database does not answer.",
 	ReasonCredentialCheckBusy: "Every slot for checking an old-format credential hash stayed busy, so the credential was not checked.",
 	ReasonAuthRequestsFull:    "The server holds as many waiting auth requests as it may.",
+	ReasonDeviceUnsure:        "The database may hold an earlier write of the device, or of a user, that the server has not read yet. The message says whether the change was made.",
 	ReasonPolicyCheckBusy:     "Another policy check ran for as long as this one could wait, so the policy was not checked.",
 }
 
@@ -758,6 +771,7 @@ var healthCodes = []HealthCode{
 	ReasonAuthRequestsFull,
 	ReasonCredentialCheckBusy,
 	ReasonDatabaseUnreachable,
+	ReasonDeviceUnsure,
 	ReasonPolicyCheckBusy,
 	"node_expiry_invalid",
 	"node_name_invalid",

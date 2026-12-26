@@ -286,9 +286,9 @@ func TestConfigSource(t *testing.T) {
 		},
 		{
 			name: "mapping under a plain setting",
-			file: "tuning:\n  batcher_workers:\n    bogus: 1\nserver_url:\n  bogus: x\n",
+			file: "tuning:\n  node_store_batch_size:\n    bogus: 1\nserver_url:\n  bogus: x\n",
 			errs: []string{
-				"unknown configuration key tuning.batcher_workers.bogus",
+				"unknown configuration key tuning.node_store_batch_size.bogus",
 				"unknown configuration key server_url.bogus",
 			},
 		},
@@ -1157,12 +1157,16 @@ func TestDecodeErrors(t *testing.T) {
 		"derp url unparsable":   {env: []string{"HEADSCALE_DERP_URLS=https://alice:marker-secret?@h"}, key: "derp.urls"},
 		"oidc issuer":           {file: "oidc:\n  issuer: https://alice:marker-secret?@idp.example.com\n", key: "oidc.issuer"},
 		"acme url":              {file: "tls:\n  acme:\n    url: https://alice:marker-secret@acme.example.com:port\n", key: "tls.acme.url"},
-		"server url list":       {file: "server_url: [\"https://alice:marker-secret@h\"]\n", key: "server_url"},                                                         //nolint:gosec // a test marker, not a credential
-		"cli address list":      {file: "cli:\n  address: [\"https://alice:marker-secret@h\"]\n", key: "cli.address"},                                                   //nolint:gosec // a test marker, not a credential
-		"nameserver element":    {file: "dns:\n  nameservers:\n    global: [{url: \"https://alice:marker-secret@h\"}]\n", key: "dns.nameservers.global"},                //nolint:gosec // a test marker, not a credential
-		"split element":         {file: "dns:\n  nameservers:\n    split:\n      a.example.com: [[\"https://alice:marker-secret@h\"]]\n", key: "dns.nameservers.split"}, //nolint:gosec // a test marker, not a credential
-		"provider json":         {env: []string{`HEADSCALE_DNS_CHALLENGE_PROVIDER={"api_token":"marker-secret"`}, key: "dns.challenge.provider is not a JSON object (env HEADSCALE_DNS_CHALLENGE_PROVIDER)"},
-		"provider scalar":       {file: "dns:\n  challenge:\n    provider: marker-secret\n", key: "dns.challenge.provider"},
+		//nolint:gosec // a test marker, not a credential
+		"server url list": {file: "server_url: [\"https://alice:marker-secret@h\"]\n", key: "server_url"},
+		//nolint:gosec // a test marker, not a credential
+		"cli address list": {file: "cli:\n  address: [\"https://alice:marker-secret@h\"]\n", key: "cli.address"},
+		//nolint:gosec // a test marker, not a credential
+		"nameserver element": {file: "dns:\n  nameservers:\n    global: [{url: \"https://alice:marker-secret@h\"}]\n", key: "dns.nameservers.global"},
+		//nolint:gosec // a test marker, not a credential
+		"split element":   {file: "dns:\n  nameservers:\n    split:\n      a.example.com: [[\"https://alice:marker-secret@h\"]]\n", key: "dns.nameservers.split"},
+		"provider json":   {env: []string{`HEADSCALE_DNS_CHALLENGE_PROVIDER={"api_token":"marker-secret"`}, key: "dns.challenge.provider is not a JSON object (env HEADSCALE_DNS_CHALLENGE_PROVIDER)"},
+		"provider scalar": {file: "dns:\n  challenge:\n    provider: marker-secret\n", key: "dns.challenge.provider"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := decodeInput(t, "config.yaml", tt.file, tt.env...)
@@ -4413,10 +4417,12 @@ func TestLoadRejectsNonBoolean(t *testing.T) {
 
 // compatRecord is the golden for one config input: what the loader produced.
 type compatRecord struct {
-	Config   json.RawMessage   `json:"config,omitempty"`
-	Secrets  map[string]string `json:"secrets,omitempty"` // secret strings the JSON form hides
+	Config json.RawMessage `json:"config,omitempty"`
+	// secret strings the JSON form hides
+	Secrets  map[string]string `json:"secrets,omitempty"`
 	Warnings []string          `json:"warnings,omitempty"`
-	Error    string            `json:"error,omitempty"` // an error-only golden pins today's rejection
+	// an error-only golden pins today's rejection
+	Error string `json:"error,omitempty"`
 }
 
 type compatRow struct{ name, file, envFile string }
@@ -4733,13 +4739,11 @@ type compatPolicyConfig struct {
 }
 
 type compatTuning struct {
-	BatchChangeDelay               time.Duration
-	NodeMapSessionBufferedChanSize int
-	BatcherWorkers                 int
-	RegisterCacheExpiration        time.Duration
-	RegisterCacheMaxEntries        int
-	NodeStoreBatchSize             int
-	NodeStoreBatchTimeout          time.Duration
+	BatchChangeDelay        time.Duration
+	RegisterCacheExpiration time.Duration
+	RegisterCacheMaxEntries int
+	NodeStoreBatchSize      int
+	NodeStoreBatchTimeout   time.Duration
 }
 
 // compatView renders cfg in the golden shape, deriving the values the
@@ -4765,7 +4769,6 @@ func compatView(cfg *types.Config) compatConfig {
 	}
 
 	tuning := compatTuning(cfg.Tuning)
-	tuning.BatcherWorkers = cfg.Tuning.BatcherWorkerCount()
 
 	// Today's loader read an empty list as nil and an unset map as empty.
 	trusted := cfg.TrustedProxies
@@ -4954,10 +4957,6 @@ func loadCompat(t *testing.T, file, envFile string, cli bool) compatRecord {
 				UnixSocket:         view.UnixSocket,
 				CLI:                view.CLI,
 			}
-		}
-
-		if view.Tuning.BatcherWorkers == types.DefaultBatcherWorkers() {
-			view.Tuning.BatcherWorkers = 0 // depends on runtime.NumCPU
 		}
 
 		raw, err := json.Marshal(view)
@@ -5661,6 +5660,7 @@ func TestEnvNames(t *testing.T) {
 
 			l, err := Load(path, true, []string{configEnvName(k.Path) + "=" + val})
 			require.NoError(t, err)
+
 			assert.Empty(t, l.Warnings)
 
 			for j, f := range types.ConfigFields(l.Config) {
@@ -5932,4 +5932,70 @@ func TestTextFieldTakesOneValue(t *testing.T) {
 		Default().Prefixes.V4,
 		l.Config.Prefixes.V4,
 	)
+}
+
+// TestRemovedTuningKeys rejects obsolete file settings and preserves the
+// shared-prefix environment contract: warn about removed variables and ignore them.
+func TestRemovedTuningKeys(t *testing.T) {
+	base := writeConfig(t, "server_url: https://example.com\n")
+	loaded, err := Load(base, true, nil)
+	require.NoError(t, err)
+	require.NoError(t, Validate(loaded.Config))
+	assert.Empty(t, loaded.Warnings)
+
+	for _, key := range []string{"tuning.batcher_workers", "tuning.node_mapsession_buffered_chan_size", "tuning.notifier_send_timeout"} {
+		t.Run(key, func(t *testing.T) {
+			for _, value := range []string{"4", "{bogus: marker-unused-value}"} {
+				path := writeConfig(
+					t,
+					"server_url: https://example.com\n"+key+": "+value+"\n",
+				)
+				loaded, err := Load(path, true, nil)
+				require.ErrorContains(t, err, key+" was removed in 0.30")
+				require.ErrorContains(t, err, "remove it")
+				require.ErrorContains(t, err, path)
+				requireHidden(t, err, "marker-unused-value")
+				assert.Nil(t, loaded.Config)
+			}
+
+			// Null means unset before strict key checks, as for all removed keys.
+			unset := writeConfig(t, "server_url: https://example.com\n"+key+": null\n")
+			loaded, err := Load(unset, true, nil)
+			require.NoError(t, err)
+			assert.Empty(t, loaded.Warnings)
+			assert.Equal(t, Default().Tuning, loaded.Config.Tuning)
+
+			envName := configEnvName(key)
+			env := []string{envName + "=marker-unused-value"}
+			loaded, err = Load(base, true, env)
+			require.NoError(t, err)
+			require.NoError(t, Validate(loaded.Config))
+			assert.Equal(
+				t,
+				Default().Tuning,
+				loaded.Config.Tuning,
+				"a removed variable must not affect supported tuning",
+			)
+			require.Len(t, loaded.Warnings, 1)
+			assert.Contains(t, loaded.Warnings[0], envName+" was removed in 0.30")
+			assert.Contains(t, loaded.Warnings[0], "remove it")
+			assert.NotContains(t, loaded.Warnings[0], "marker-unused-value")
+
+			path := writeConfig(t, "server_url: https://example.com\n"+key+": 4\n")
+			loaded, err = Load(path, true, env)
+			require.ErrorContains(t, err, key+" was removed")
+			assert.Nil(
+				t,
+				loaded.Config,
+				"an environment variable cannot rescue a removed file key",
+			)
+			require.Len(
+				t,
+				loaded.Warnings,
+				1,
+				"removed-variable guidance survives the file error",
+			)
+			assert.Contains(t, loaded.Warnings[0], envName)
+		})
+	}
 }

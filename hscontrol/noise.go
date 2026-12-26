@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/metrics"
 	"github.com/juanfont/headscale/hscontrol/capver"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -573,11 +575,7 @@ func (ns *noiseServer) sshAction(
 	// trusting URL parameters, which the client could tamper with.
 	// local_user only narrows which rule applies, and it comes from dst,
 	// the node enforcing the login.
-	checkPeriod, checkFound := ns.headscale.state.SSHCheckParams(
-		srcNodeID,
-		dstNodeID,
-		localUser,
-	)
+	check, checkFound := ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
 
 	// Clients only call back for check rules they were sent. Without one in
 	// the current policy the client's copy is stale.
@@ -599,13 +597,14 @@ func (ns *noiseServer) sshAction(
 	}
 
 	// Initial request — check if auto-approval applies.
-	if checkPeriod > 0 {
-		if lastAuth, ok := ns.headscale.state.GetLastSSHAuth(
+	if check.Period > 0 {
+		if lastAuth, ok := ns.headscale.state.LastSSHAuth(
+			check,
 			srcNodeID,
 			dstNodeID,
-		); ok && time.Since(lastAuth) < checkPeriod {
+		); ok && time.Since(lastAuth) < check.Period {
 			reqLog.Trace().Caller().
-				Dur("check_period", checkPeriod).
+				Dur("check_period", check.Period).
 				Time("last_auth", lastAuth).
 				Msg("auto-approved within check period")
 
@@ -616,7 +615,7 @@ func (ns *noiseServer) sshAction(
 	}
 
 	// No auto-approval — create an auth session and hold.
-	return ns.sshActionHoldAndDelegate(reqLog, &action, srcNodeID, dstNodeID, localUser)
+	return ns.sshActionHoldAndDelegate(reqLog, &action, check, localUser)
 }
 
 // sshActionDeny rejects a check the current policy does not require. It is a
@@ -630,13 +629,12 @@ func sshActionDeny(reqLog zerolog.Logger, action *tailcfg.SSHAction) *tailcfg.SS
 	return action
 }
 
-// sshActionHoldAndDelegate creates a new auth session bound to the
-// (src, dst) pair and returns a [tailcfg.SSHAction.HoldAndDelegate] action that directs the
-// client to authenticate.
+// sshActionHoldAndDelegate creates a new auth session bound to check and returns a
+// [tailcfg.SSHAction.HoldAndDelegate] action that directs the client to authenticate.
 func (ns *noiseServer) sshActionHoldAndDelegate(
 	reqLog zerolog.Logger,
 	action *tailcfg.SSHAction,
-	srcNodeID, dstNodeID types.NodeID,
+	check state.SSHCheck,
 	localUser string,
 ) (*tailcfg.SSHAction, error) {
 	holdURL, err := url.Parse(
@@ -660,10 +658,7 @@ func (ns *noiseServer) sshActionHoldAndDelegate(
 		)
 	}
 
-	err = ns.headscale.state.SetAuthCacheEntry(
-		authID,
-		types.NewSSHCheckAuthRequest(srcNodeID, dstNodeID),
-	)
+	err = ns.headscale.state.SetAuthCacheEntry(authID, check.AuthRequest())
 	if err != nil {
 		return nil, authAdmissionError(err)
 	}
@@ -719,18 +714,17 @@ func (ns *noiseServer) sshActionFollowUp(
 	reqLog = reqLog.With().Str("auth_id", authID.Hidden()).Logger()
 
 	// A missing session or consumed verdict must never approve access.
-	// The caller checked that the policy still requires authentication;
-	// re-delegate so the client can complete a fresh check.
+	// Re-delegate so the client can complete a fresh check, of the policy as it
+	// is after the wait.
 	sessionGone := func(logMsg string) (*tailcfg.SSHAction, error) {
 		reqLog.Info().Caller().Msg(logMsg)
 
-		return ns.sshActionHoldAndDelegate(
-			reqLog,
-			action,
-			srcNodeID,
-			dstNodeID,
-			localUser,
-		)
+		check, ok := ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
+		if !ok {
+			return sshActionDeny(reqLog, action), nil
+		}
+
+		return ns.sshActionHoldAndDelegate(reqLog, action, check, localUser)
 	}
 
 	auth, ok := ns.headscale.state.GetAuthCacheEntryForFollowup(authID)
@@ -809,14 +803,16 @@ func (ns *noiseServer) sshActionFollowUp(
 
 	// The policy may have changed while the user authenticated, and the
 	// client won't drop a connection still waiting on its check.
-	if _, ok := ns.headscale.state.SSHCheckParams(srcNodeID, dstNodeID, localUser); !ok {
+	_, ok = ns.headscale.state.SSHCheck(srcNodeID, dstNodeID, localUser)
+	if !ok {
 		return sshActionDeny(reqLog, action), nil
 	}
 
-	action.Accept = true
+	if !ns.headscale.state.AcceptSSHCheck(binding) {
+		return sessionGone("SSH check source changed since it was asked; re-delegating")
+	}
 
-	// Record the successful auth for future auto-approval.
-	ns.headscale.state.SetLastSSHAuth(srcNodeID, dstNodeID)
+	action.Accept = true
 
 	reqLog.Trace().Caller().
 		Msg("auth recorded for auto-approval")
@@ -829,8 +825,8 @@ func (ns *noiseServer) sshActionFollowUp(
 // This is the busiest endpoint, as it keeps the HTTP long poll that updates
 // the clients when something in the network changes.
 //
-// The clients POST stuff like [tailcfg.Hostinfo] and their Endpoints here, but
-// only after their first request (marked with the [tailcfg.MapRequest.ReadOnly] field).
+// The clients POST stuff like [tailcfg.Hostinfo] and their Endpoints here in
+// non-streaming updates; streaming requests are read-only (capability 68).
 //
 // At this moment the updates are sent in a quite horrendous way, but they kinda work.
 func (ns *noiseServer) PollNetMapHandler(
@@ -844,6 +840,8 @@ func (ns *noiseServer) PollNetMapHandler(
 		httpError(writer, err)
 		return
 	}
+
+	dropNUL(mapRequest.Hostinfo)
 
 	// Reject unsupported versions
 	if rejectUnsupported(writer, mapRequest.Version, ns.machineKey, mapRequest.NodeKey) {
@@ -917,6 +915,10 @@ func (ns *noiseServer) PollNetMapHandler(
 
 	ns.recordLastControlAddress(nv, req.RemoteAddr)
 
+	if hook := ns.headscale.beforeMapRequest.Load(); hook != nil {
+		(*hook)(nv.ID(), mapRequest)
+	}
+
 	sess := ns.headscale.newMapSession(req.Context(), mapRequest, writer, nv)
 	sess.log.Trace().Caller().Msg("a node sending a MapRequest with Noise protocol")
 
@@ -964,7 +966,9 @@ func (ns *noiseServer) SetDNSHandler(writer http.ResponseWriter, req *http.Reque
 		return
 	}
 
-	nv, ok := ns.headscale.state.GetNodeByNodeKey(setDNS.NodeKey)
+	snap := ns.headscale.state.Snapshot()
+
+	nv, ok := snap.GetNodeByNodeKey(setDNS.NodeKey)
 	if !ok {
 		httpError(writer, NewHTTPError(http.StatusNotFound, "node not found", nil))
 
@@ -978,7 +982,7 @@ func (ns *noiseServer) SetDNSHandler(writer http.ResponseWriter, req *http.Reque
 		return
 	}
 
-	name, err := validateSetDNS(setDNS, nv, ns.headscale.cfg)
+	name, err := validateSetDNS(setDNS, nv, snap.DNS())
 	if err != nil {
 		httpError(writer, err)
 
@@ -1041,13 +1045,13 @@ func (ns *noiseServer) SetDNSHandler(writer http.ResponseWriter, req *http.Reque
 func validateSetDNS(
 	req tailcfg.SetDNSRequest,
 	nv types.NodeView,
-	cfg *types.Config,
+	dns types.DNSView,
 ) (string, error) {
 	if nv.IsExpired() {
 		return "", NewHTTPError(http.StatusForbidden, "node is expired", nil)
 	}
 
-	domain, ok := nv.CertDomain(cfg)
+	domain, ok := nv.CertDomain(dns)
 	if !ok {
 		return "", NewHTTPError(http.StatusForbidden, "node has no certificate name", nil)
 	}
@@ -1086,6 +1090,13 @@ func regErr(err error) *tailcfg.RegisterResponse {
 	return &tailcfg.RegisterResponse{Error: err.Error()}
 }
 
+// PostgreSQL refuses NUL in text, and a refused row stops every later write of the node.
+func dropNUL(hi *tailcfg.Hostinfo) {
+	if hi != nil {
+		hi.Hostname = strings.ReplaceAll(hi.Hostname, "\x00", "")
+	}
+}
+
 // RegistrationHandler handles the actual registration process of a node.
 func (ns *noiseServer) RegistrationHandler(
 	writer http.ResponseWriter,
@@ -1101,6 +1112,8 @@ func (ns *noiseServer) RegistrationHandler(
 
 	decodeErr := json.NewDecoder(req.Body).Decode(&registerRequest)
 	if decodeErr == nil {
+		dropNUL(registerRequest.Hostinfo)
+
 		if registerRequest.Followup != "" {
 			// Keep only fields used by logout checks or a refreshed registration.
 			var auth *tailcfg.RegisterResponseAuth
@@ -1168,21 +1181,37 @@ func (ns *noiseServer) RegistrationHandler(
 		)
 		if err != nil {
 			// The client only retries, so this is the operator's one sign of a refused node.
-			e := log.Warn().Err(err).
-				Str(zf.MachineKey, ns.machineKey.ShortString()).
-				Str(zf.NodeKey, registerRequest.NodeKey.ShortString())
-			if registerRequest.Hostinfo != nil {
-				e = e.Str(zf.Hostname, registerRequest.Hostinfo.Hostname)
-			}
+			defer func() {
+				level := zerolog.WarnLevel
+				// 503 has the client come again; any other fault needs the operator.
+				if statusCode >= http.StatusInternalServerError &&
+					statusCode != http.StatusServiceUnavailable {
+					level = zerolog.ErrorLevel
+				}
 
-			e.Msg("registration refused")
+				e := log.WithLevel(level).Err(err).
+					Str(zf.MachineKey, ns.machineKey.ShortString()).
+					Str(zf.NodeKey, registerRequest.NodeKey.ShortString())
+				if registerRequest.Hostinfo != nil {
+					e = e.Str(zf.Hostname, registerRequest.Hostinfo.Hostname)
+				}
+
+				e.Msg("registration refused")
+			}()
 
 			if httpErr, ok := errors.AsType[HTTPError](err); ok {
-				// Keep permanent errors in HTTP 200 so controlclient surfaces RegisterResponse.Error.
-				if httpErr.Code == http.StatusServiceUnavailable {
-					statusCode = http.StatusServiceUnavailable
+				// Keep permanent errors in HTTP 200 so controlclient surfaces
+				// RegisterResponse.Error; a fault of the server is retried.
+				if httpErr.Code >= http.StatusInternalServerError {
+					statusCode = httpErr.Code
+				}
 
+				if httpErr.Code == http.StatusServiceUnavailable {
 					writer.Header().Set("Retry-After", "10")
+				}
+
+				if errors.Is(err, state.ErrExpiryExtension) {
+					statusCode = http.StatusForbidden
 				}
 
 				return &tailcfg.RegisterResponse{
@@ -1190,11 +1219,29 @@ func (ns *noiseServer) RegistrationHandler(
 				}
 			}
 
-			return regErr(err)
+			// The user or the admin can end these; a retry cannot.
+			if errors.Is(err, state.ErrNodeKeyInUse) ||
+				errors.Is(err, types.ErrHostinfoTooLarge) ||
+				errors.Is(err, db.ErrCouldNotAllocateIP) {
+				return regErr(err)
+			}
+
+			var text string
+
+			statusCode, text = serverFault(err)
+
+			return &tailcfg.RegisterResponse{Error: text}
 		}
 
 		return resp
 	}()
+
+	// As on Tailscale SaaS: this is no login that ends, and the client shows the
+	// body to whoever asked for the expiry.
+	if statusCode == http.StatusForbidden {
+		http.Error(writer, registerResponse.Error, statusCode)
+		return
+	}
 
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(statusCode)
@@ -1213,6 +1260,19 @@ func (ns *noiseServer) RegistrationHandler(
 	if flusher, ok := writer.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// serverFault is the answer to a request that a fault of the server ended,
+// whose text can name the database. After HTTP 200 a client shows a login its error and
+// ends it; now it tries again. It does so after 503 as after 500, but with
+// a Retry-After it would tell its user of a rate limit.
+func serverFault(err error) (int, string) {
+	told := state.Unsure(err)
+	if told != nil {
+		return http.StatusServiceUnavailable, told.Error()
+	}
+
+	return http.StatusInternalServerError, "internal server error"
 }
 
 // getAndValidateNode retrieves the node from the in-memory NodeStore using the

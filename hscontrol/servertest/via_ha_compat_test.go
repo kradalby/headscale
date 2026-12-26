@@ -13,6 +13,7 @@ package servertest_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,10 +25,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/mapper"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -107,9 +111,18 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 	require.NoError(t, err, "failed to set policy")
 
 	if changed {
-		changes, err := srv.State().ReloadPolicy()
+		_, err := srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		srv.App.Change(changes...)
+	}
+
+	var delayed *delayedInitialPoll
+	if c.TestID == "via-grant-v38" {
+		delayed = &delayedInitialPoll{
+			TB:       t,
+			captured: make(chan struct{}),
+			release:  make(chan struct{}),
+		}
+		defer delayed.unblock()
 	}
 
 	// Create nodes in SaaS node ID order so headscale assigns
@@ -127,13 +140,32 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 			continue
 		}
 
-		clients[name] = servertest.NewClient(
-			t,
-			srv,
-			name,
+		var clientTB testing.TB = t
+		if delayed != nil && name == "ha-b2" {
+			clientTB = delayed
+		}
+
+		options := []servertest.ClientOption{
 			servertest.WithUser(tagUser),
 			servertest.WithTags(topoNode.Tags...),
-		)
+		}
+		if clientTB == delayed {
+			options = append(options, servertest.WithoutInitialMapWait())
+		}
+
+		clients[name] = servertest.NewClient(clientTB, srv, name, options...)
+		if clientTB == delayed {
+			select {
+			case <-delayed.captured:
+				require.Nil(
+					t,
+					clients[name].Netmap(),
+					"the deliberately gated first map has not arrived",
+				)
+			case <-time.After(5 * time.Second):
+				t.Fatal("initial poll did not capture Hostinfo")
+			}
+		}
 	}
 
 	require.NotEmpty(t, clients, "no relevant nodes created")
@@ -179,9 +211,14 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 
 		nodeID := findNodeID(t, srv, name)
 
-		_, routeChange, err := srv.State().SetApprovedRoutes(nodeID, approved)
+		_, err := srv.State().SetApprovedRoutes(nodeID, approved)
 		require.NoError(t, err)
-		srv.App.Change(routeChange)
+	}
+
+	if delayed != nil {
+		// Deliver the old streaming request only after the explicit route
+		// updates completed, as concurrent Auto map/update routines can do.
+		delayed.unblock()
 	}
 
 	// Wait for peers.
@@ -214,6 +251,36 @@ func runViaHACompat(t *testing.T, c *testcapture.Capture) {
 	}
 
 	saasAddrs := saasAddrsByNode(c, clients)
+
+	if delayed != nil {
+		snap := srv.State().Snapshot()
+		node, ok := snap.GetNode(findNodeID(t, srv, "ha-b2"))
+		require.True(t, ok)
+
+		route := netip.MustParsePrefix("10.55.0.0/16")
+		require.Equal(t, []netip.Prefix{route}, node.AnnouncedRoutes().AsSlice())
+		require.Equal(t, []netip.Prefix{route}, node.ApprovedRoutes().AsSlice())
+
+		// A fresh hub rules out cached renders hiding an overwritten input.
+		fresh, err := mapper.NewStream(srv.State().DebugConfig(), mapper.NewHub(), node.ID(), tailcfg.CurrentCapabilityVersion).
+			Initial(snap)
+		require.NoError(t, err)
+		require.Len(t, fresh, 1)
+		require.Len(t, policyv2.FilterChunks{}.ApplyResponse(fresh[0]).Rules(), 2)
+		primary := findNodeID(t, srv, "ha-b1").NodeID()
+		found := false
+
+		for _, peer := range fresh[0].Peers {
+			if peer.ID == primary {
+				found = true
+
+				require.Contains(t, peer.AllowedIPs, route)
+				require.Equal(t, []netip.Prefix{route}, peer.PrimaryRoutes)
+			}
+		}
+
+		require.True(t, found, "HA primary must remain visible")
+	}
 
 	// Compare each viewer's [tailcfg.MapResponse] against golden [netmap.NetworkMap].
 	// Route approvals reach clients asynchronously, so the peer-count wait
@@ -568,6 +635,33 @@ type capturePeerSummary struct {
 	PrimaryRoutes []string
 }
 
+// delayedInitialPoll gates Direct.sendMapRequest after it captures Hostinfo
+// and releases its mutex, so a newer non-streaming update can finish first.
+type delayedInitialPoll struct {
+	testing.TB
+
+	captured    chan struct{}
+	release     chan struct{}
+	captureOnce sync.Once
+	releaseOnce sync.Once
+}
+
+func (d *delayedInitialPoll) Logf(format string, args ...any) {
+	// The client renders its lines before logging them.
+	if strings.HasPrefix(fmt.Sprintf(format, args...), "[v1] PollNetMap: stream=true") {
+		d.captureOnce.Do(func() {
+			close(d.captured)
+			<-d.release
+		})
+	}
+
+	d.TB.Logf(format, args...)
+}
+
+func (d *delayedInitialPoll) unblock() {
+	d.releaseOnce.Do(func() { close(d.release) })
+}
+
 // captureNodeOrder returns node names from a [testcapture.Capture]
 // sorted by SaaS node creation time, for deterministic DB ID assignment.
 // SaaS elects HA primaries by registration order (first registered wins),
@@ -727,9 +821,13 @@ type stepReplay struct {
 	// expired it; see [stepReplay.expireDueKeys].
 	keyExpires map[string]time.Time
 
-	// lastIDs holds each machine's last single node, so a deleted device can
-	// still be addressed.
-	lastIDs map[string]string
+	// made holds each machine's nodes in the order they were made, also those
+	// deleted since: a client may still list one, and an admin may name it.
+	made map[string][]types.NodeID
+
+	// twins maps a client on a copy of another's state to that other one: they are
+	// one device, which SaaS labels with the first one's name.
+	twins map[string]string
 
 	// memState lists the nodes whose tailscaled ran with --state=mem:.
 	memState map[string]bool
@@ -785,7 +883,8 @@ func newStepReplay(
 		profiles: map[string]persist.Persist{},
 
 		keyExpires: map[string]time.Time{},
-		lastIDs:    map[string]string{},
+		made:       map[string][]types.NodeID{},
+		twins:      map[string]string{},
 		memState:   memStateNodes[c.TestID],
 	}
 }
@@ -852,8 +951,24 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				refused[a.Node] = err
 			}
 
+		case "twin":
+			r.twin(t, step, a)
+
 		case "relogin", "restart":
 			if a.Kind == "restart" && a.Key == "" {
+				after := step.Captures[a.Node].BackendState
+				if after == "NeedsLogin" && r.expired(a.Node) {
+					require.ErrorContains(
+						t,
+						r.clients[a.Node].Restart(ctx, r.hostinfo[a.Node].Clone()),
+						"unexpected auth URL",
+						"%s: a client whose key expired waits for a login",
+						step.Name,
+					)
+
+					continue
+				}
+
 				r.daemon(ctx, t, step.Name, a)
 
 				continue
@@ -864,7 +979,8 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				refused[a.Node] = err
 			}
 
-			r.remember(a.Node)
+			r.remember(r.device(a.Node))
+			r.pollAgain(ctx, t, a.Node)
 
 		case "switch_profile":
 			cl := r.clients[a.Node]
@@ -929,7 +1045,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			}
 
 		case "start", "kill", "shutdown", "logout", "advertise", "set_hostname",
-			"break_tcp_conns", "rotate_disco_key", "cli", "disconnect_control", "down", "up":
+			"break_tcp_conns", "rotate_disco_key", "cli", "disconnect_control", "down", "up", "set_tags":
 			r.daemon(ctx, t, step.Name, a)
 
 		case "retire":
@@ -937,9 +1053,13 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			r.clients[a.Node].Disconnect(t)
 
 			for _, nv := range r.machineNodes(a.Node) {
-				changes, err := r.srv.State().DeleteNode(nv)
-				require.NoError(t, err, "%s: retire %s", step.Name, a.Node)
-				r.srv.App.Change(changes...)
+				require.NoError(
+					t,
+					r.srv.State().DeleteNode(nv),
+					"%s: retire %s",
+					step.Name,
+					a.Node,
+				)
 			}
 
 		case "token":
@@ -1028,6 +1148,54 @@ func (r *stepReplay) join(
 	return nil
 }
 
+// twin starts a client on a copy of another's state.
+func (r *stepReplay) twin(t *testing.T, step testcapture.Step, a testcapture.Action) {
+	t.Helper()
+
+	require.Len(t, a.Args, 1, "%s: whose state is copied", step.Name)
+
+	of := r.device(a.Args[0])
+	r.twins[a.Node] = of
+	r.hostinfo[a.Node] = r.hostinfo[of].Clone()
+
+	cl, err := servertest.TryNewClient(
+		t,
+		r.srv,
+		a.Node,
+		servertest.WithUser(r.admin),
+		servertest.WithHostinfo(r.hostinfo[a.Node].Clone()),
+		servertest.WithCopyOf(r.clients[a.Args[0]]),
+	)
+	r.clients[a.Node] = cl
+
+	if step.Captures[a.Node].BackendState == "NeedsLogin" {
+		require.ErrorContains(t, err, "unexpected auth URL", "%s: twin", step.Name)
+	} else {
+		require.NoError(t, err, "%s: twin", step.Name)
+	}
+}
+
+// device is the alias whose device the client alias runs.
+func (r *stepReplay) device(alias string) string {
+	return cmp.Or(r.twins[alias], alias)
+}
+
+// pollAgain has the other clients on alias's state poll again if the server ended their
+// stream: tailscaled does so by itself, over and over.
+func (r *stepReplay) pollAgain(ctx context.Context, t *testing.T, alias string) {
+	t.Helper()
+
+	if r.twins[alias] == "" {
+		return
+	}
+
+	for other, cl := range r.clients {
+		if other != alias && r.device(other) == r.device(alias) && !cl.Polling() {
+			require.NoError(t, cl.RestartPoll(ctx), "%s: poll again", other)
+		}
+	}
+}
+
 // relogin replays a login on a node's current login: `tailscale up`, or a
 // restart of a tsnet program, which hands TS_AUTHKEY to its backend on
 // every start.
@@ -1043,6 +1211,8 @@ func (r *stepReplay) relogin(
 
 	if a.Kind == "restart" {
 		require.Contains(t, r.keys, a.Key, "%s: restart with unknown key", step.Name)
+
+		r.hostinfo[a.Node].RequestTags = requestTags(a, r.hostinfo[a.Node].RequestTags)
 
 		return cl.RestartWithKey(ctx, r.keys[a.Key], r.hostinfo[a.Node].Clone())
 	}
@@ -1120,6 +1290,14 @@ func (r *stepReplay) daemon(
 		r.hostinfo[a.Node].Hostname = a.Hostname
 		r.sendHostinfo(ctx, t, a.Node)
 
+	case a.Kind == "set_tags":
+		r.hostinfo[a.Node].RequestTags = requestTags(a, nil)
+		r.sendHostinfo(ctx, t, a.Node)
+
+	case args == "set --ssh":
+		r.hostinfo[a.Node].SSH_HostKeys = []string{"ssh-ed25519 replay"}
+		r.sendHostinfo(ctx, t, a.Node)
+
 	case a.Kind == "break_tcp_conns":
 		// The client polls again under the same key.
 		require.NoError(t, cl.RestartPoll(ctx), "%s: reconnect", stepName)
@@ -1180,11 +1358,24 @@ func (r *stepReplay) expireDueKeys(t *testing.T, at time.Time) {
 	}
 }
 
-// remember records alias's node while its machine holds exactly one.
+// remember records the nodes alias's machine holds now.
 func (r *stepReplay) remember(alias string) {
-	if nodes := r.machineNodes(alias); len(nodes) == 1 {
-		r.lastIDs[alias] = nodes[0].StringID()
+	for _, v := range r.hsViews(alias) {
+		//nolint:gosec // from a NodeID
+		if id := types.NodeID(v.nodeID); !slices.Contains(r.made[alias], id) {
+			r.made[alias] = append(r.made[alias], id)
+		}
 	}
+}
+
+// nthDevice names the i-th node made on alias's machine as SaaS labels devices:
+// with "#2" onward for the later ones.
+func nthDevice(alias string, i int) string {
+	if i == 0 {
+		return alias
+	}
+
+	return fmt.Sprintf("%s#%d", alias, i+1)
 }
 
 // v2Path maps a SaaS API path onto headscale's v2 API, and its device and
@@ -1199,9 +1390,13 @@ func (r *stepReplay) v2Path(path string) (string, bool) {
 		}
 
 		r.remember(alias)
-		id, ok := r.lastIDs[alias]
 
-		return "/api/v2/device/" + id + tail, ok
+		made := r.made[alias]
+		if len(made) == 0 {
+			return "", false
+		}
+
+		return "/api/v2/device/" + made[len(made)-1].String() + tail, true
 	}
 
 	if rest, ok := strings.CutPrefix(path, "/tailnet/-/keys/{key:"); ok {
@@ -1244,13 +1439,18 @@ func (r *stepReplay) approver(
 func (r *stepReplay) setPolicy(t *testing.T, stepName, policy string) {
 	t.Helper()
 
+	if slices.Contains(askCompatTests, r.c.TestID) {
+		// No device here asks for a tag that only admins give.
+		policy = r.withReplayAddrs(adminPolicy(r.c.Tailnet, policy))
+		policy = strings.ReplaceAll(policy, memberApprover, ownApprover)
+	}
+
 	changed, err := r.srv.State().SetPolicy(convertPolicyEmails(t, r.c.TestID, policy))
 	require.NoError(t, err, "%s: policy", stepName)
 
 	if changed {
-		changes, err := r.srv.State().ReloadPolicy()
+		_, err = r.srv.State().ReloadPolicy()
 		require.NoError(t, err)
-		r.srv.App.Change(changes...)
 	}
 }
 
@@ -1372,6 +1572,12 @@ func (r *stepReplay) api(t *testing.T, stepName string, i int, a testcapture.Act
 	case a.Method == http.MethodPost && strings.HasSuffix(a.Path, "/role"):
 		// Headscale has no user roles; a role decides only what the user's
 		// own API key may call, and the replay mints for him directly.
+	case a.Method == http.MethodPost && strings.HasSuffix(a.Path, "/expire"):
+		now := time.Now()
+
+		_, err := r.srv.State().
+			SetNodeExpiry(r.node(t, deviceAlias(t, a.Path)).ID(), &now)
+		require.NoError(t, err, "%s: expire", stepName)
 
 	case strings.HasPrefix(a.Path, "/device/"):
 		path, ok := r.v2Path(a.Path)
@@ -1437,9 +1643,16 @@ func (r *stepReplay) machineNodes(alias string) []types.NodeView {
 		return nil
 	}
 
-	nodes := r.srv.State().GetNodesByMachineKeyAllUsers(cl.MachineKey())
+	return r.srv.State().GetNodesByMachineKey(cl.MachineKey())
+}
 
-	return slices.Collect(maps.Values(nodes))
+// expired reports whether the key that alias's client holds expired.
+func (r *stepReplay) expired(alias string) bool {
+	login := r.clients[alias].Persist()
+
+	return slices.ContainsFunc(r.machineNodes(alias), func(nv types.NodeView) bool {
+		return nv.NodeKey() == login.PublicNodeKey() && nv.IsExpired()
+	})
 }
 
 // node is the one node alias's machine holds now.
@@ -1494,20 +1707,19 @@ func (r *stepReplay) saasAlias(id tailcfg.NodeID) (string, bool) {
 	return "", false
 }
 
-// hsAlias is the alias whose machine holds node id, or last held it: a
-// deleted node a client still lists must count, as saasAlias counts it.
+// hsAlias is [nthDevice] of node id, also if it is deleted: a client that
+// still lists it must count, as saasAlias counts it.
 func (r *stepReplay) hsAlias(id tailcfg.NodeID) (string, bool) {
 	for alias := range r.clients {
-		for _, nv := range r.machineNodes(alias) {
-			if nv.ID().NodeID() == id {
-				return alias, true
-			}
+		if r.twins[alias] != "" {
+			continue
 		}
-	}
 
-	for alias, last := range r.lastIDs {
-		if last == strconv.FormatInt(int64(id), 10) {
-			return alias, true
+		r.remember(alias)
+
+		//nolint:gosec // from a NodeID
+		if i := slices.Index(r.made[alias], types.NodeID(id)); i >= 0 {
+			return nthDevice(alias, i), true
 		}
 	}
 

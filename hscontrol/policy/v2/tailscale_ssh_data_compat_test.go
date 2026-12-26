@@ -324,7 +324,7 @@ func testSSHRefusal(
 
 	pm, err := NewPolicyManager(policyJSON, users, nodes.ViewSlice())
 	if err == nil {
-		_, err = pm.SetPolicy(policyJSON)
+		_, err = replacePolicy(&pm, policyJSON)
 	}
 
 	key := tf.TestID + "/"

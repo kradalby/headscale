@@ -254,10 +254,8 @@ func TestReferenceKeys(t *testing.T) {
 			hide: []string{"required"},
 		},
 		{
-			path: "tuning.batcher_workers",
-			want: []string{
-				"- **Default:** `0` (three quarters of the CPU cores, at least one)\n",
-			},
+			path: "tuning.node_store_batch_size",
+			want: []string{"- **Default:** `100`\n"},
 		},
 		{
 			path: "unix_socket_permission",
@@ -363,6 +361,15 @@ func TestReferenceKeys(t *testing.T) {
 			"- **Default:** `tailnet.internal`; required when [`dns.magic_dns`](#dns.magic_dns) is true\n",
 		)
 	})
+}
+
+func TestReferenceDefaultText(t *testing.T) {
+	k := schemaByPath(t)["tuning.node_store_batch_size"]
+	k.DefaultText = "chosen at start"
+
+	var page reference
+	require.NoError(t, page.facts(k))
+	assert.Contains(t, page.String(), "- **Default:** `100` (chosen at start)\n")
 }
 
 // TestOpenMapDocs: the page prints an open map's key case only through its

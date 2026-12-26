@@ -118,6 +118,11 @@ linters:
       - path: hscontrol/(types/config|config/(keys|validate))\.go
         linters:
           - goconst
+      # A committed migration is never edited, so its column types repeat.
+      - path: hscontrol/db/
+        source: '"(numeric|boolean)"$'
+        linters:
+          - goconst
       # The hook runs --fix, and dupword --fix rewrites a string literal: in a
       # test that is an input or a golden, and the test then checks
       # something else.

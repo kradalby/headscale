@@ -4,16 +4,105 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"pgregory.net/rapid"
 )
+
+// userPolicyInputs classifies every User field, those of embedded structs
+// included: true when user aliases resolve on it, so PolicyEqual must
+// compare it. Each comes with a change to it.
+var userPolicyInputs = map[string]struct {
+	read   bool
+	change func(*User)
+}{
+	"ID": {
+		true,
+		func(u *User) { u.ID = 2 },
+	},
+	"Name": {
+		true,
+		func(u *User) { u.Name = "b" },
+	},
+	"Email": {
+		true,
+		func(u *User) { u.Email = "b@example.com" },
+	},
+	"ProviderIdentifier": {
+		true,
+		func(u *User) { u.ProviderIdentifier = sql.NullString{String: "oidc|b", Valid: true} },
+	},
+	"CreatedAt": {
+		false,
+		func(u *User) { u.CreatedAt = time.Unix(1, 0) },
+	},
+	"UpdatedAt": {
+		false,
+		func(u *User) { u.UpdatedAt = time.Unix(1, 0) },
+	},
+	"DeletedAt": {
+		false,
+		func(u *User) { u.DeletedAt = gorm.DeletedAt{Time: time.Unix(1, 0), Valid: true} },
+	},
+	"DisplayName": {
+		false,
+		func(u *User) { u.DisplayName = "B" },
+	},
+	"Provider": {
+		false,
+		func(u *User) { u.Provider = "oidc" },
+	},
+	"ProfilePicURL": {
+		false,
+		func(u *User) { u.ProfilePicURL = "https://example.com/b.png" },
+	},
+}
+
+// TestPolicyEqualCoversEveryUserField fails on a User field nobody
+// classified, and on one PolicyEqual compares or ignores against its
+// classification: one the policy resolves on that PolicyEqual misses is a
+// policy never recompiled when it changes.
+func TestPolicyEqualCoversEveryUserField(t *testing.T) {
+	var walk func(reflect.Type)
+
+	walk = func(typ reflect.Type) {
+		for f := range typ.Fields() {
+			if f.Anonymous && f.Type.Kind() == reflect.Struct {
+				walk(f.Type)
+
+				continue
+			}
+
+			if _, ok := userPolicyInputs[f.Name]; f.IsExported() && !ok {
+				t.Errorf(
+					"User.%s is not in userPolicyInputs; if the policy reads it, teach PolicyEqual",
+					f.Name,
+				)
+			}
+		}
+	}
+
+	walk(reflect.TypeFor[User]())
+
+	base := User{ID: 1, Name: "a", Email: "a@example.com"}
+
+	for name, field := range userPolicyInputs {
+		changed := base
+		field.change(&changed)
+		assert.Equal(t, !field.read, base.PolicyEqual(&changed), name)
+	}
+}
 
 func TestUnmarshallOIDCClaims(t *testing.T) {
 	tests := []struct {
@@ -745,6 +834,55 @@ func TestRapidUsernameDigits(t *testing.T) {
 
 		if err != nil {
 			rt.Fatal("digits after a letter are refused")
+		}
+	})
+}
+
+// TestRapidUsernameFollowsDocs: a name of any characters is accepted exactly
+// when docs/ref/oidc.md allows it: two characters at least, only letters,
+// digits, '-', '.', '_' and up to a single '@', and a letter or a digit 0-9
+// first.
+func TestRapidUsernameFollowsDocs(t *testing.T) {
+	// Each class the docs name is drawn alike, '@' too, so a name holds
+	// several of one class as often as one; half the names keep to them.
+	allowedChar := rapid.OneOf(
+		letter(),
+		rapid.RuneFrom([]rune("0٠"), unicode.Nd),
+		rapid.SampledFrom([]rune("-._")),
+		rapid.Just('@'),
+	)
+	anyChar := rapid.OneOf(
+		allowedChar,
+		rapid.SampledFrom([]rune(" +/\\!#")),
+	)
+
+	allowed := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) ||
+			strings.ContainsRune("-._@", r)
+	}
+
+	// A check judges several names: each is cheap, and a rule's edge needs
+	// many draws to meet.
+	rapid.Check(t, func(rt *rapid.T) {
+		for range 10 {
+			char := anyChar
+			if rapid.Bool().Draw(rt, "allowed characters only") {
+				char = allowedChar
+			}
+
+			n := rapid.IntRange(0, 8).Draw(rt, "length")
+			rs := rapid.SliceOfN(char, n, n).Draw(rt, "name")
+			name := string(rs)
+
+			want := len(rs) >= 2 &&
+				(unicode.IsLetter(rs[0]) || rs[0] >= '0' && rs[0] <= '9') &&
+				!slices.ContainsFunc(rs, func(r rune) bool { return !allowed(r) }) &&
+				strings.Count(name, "@") <= 1
+
+			err := ValidateUsername(name)
+			if want != (err == nil) {
+				rt.Fatalf("name %q: %v, want accepted=%v", name, err, want)
+			}
 		}
 	})
 }

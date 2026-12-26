@@ -1,11 +1,17 @@
 package servertest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +32,7 @@ import (
 	"tailscale.com/types/persist"
 	"tailscale.com/types/views"
 	"tailscale.com/util/eventbus"
+	"tailscale.com/version"
 	"tailscale.com/wgengine/filter"
 )
 
@@ -53,12 +60,17 @@ type TestClient struct {
 
 	// loginFlags and endpoints: see [WithLoginFlags] and [WithEndpoints].
 	loginFlags controlclient.LoginFlags
-	endpoints  []tailcfg.Endpoint
+	// asks, unless zero, is the expiry a login asks for.
+	asks      time.Time
+	endpoints []tailcfg.Endpoint
 
 	// stopFollowup ends the follow-up [TestClient.RotateDisco] left waiting.
 	stopFollowup context.CancelFunc
 	// c2nHandler answers c2n requests; see [WithC2NHandler].
 	c2nHandler http.Handler
+
+	// cleanupOnce releases the test cleanup's client capture after early teardown.
+	cleanupOnce func()
 
 	// Connection lifecycle.
 	//nolint:containedctx // test-only; context stored for cancel control
@@ -76,6 +88,32 @@ type TestClient struct {
 	// streams and streamMaps: see [TestClient.Stream].
 	streams, streamMaps int
 
+	// pollErr is why the last map session ended; see [TestClient.PollErr].
+	pollErr error
+
+	// told is what the last login's answer said, before a map said more; nil
+	// when it did not log the client in.
+	told *persist.Persist
+
+	// silent makes the client gone once its login was answered: it reports
+	// nothing of itself, as a daemon killed right then.
+	silent bool
+	// reported is whether the client reported of itself since its last login.
+	reported bool
+	// onTold, if set, runs between a login's answer and the report after it.
+	onTold func()
+	// onFollowup, if set, runs each time the server answered how a login ended.
+	onFollowup func()
+	// triedLogin is when its last login began.
+	triedLogin time.Time
+	// woke is when the last login began that the server answered with the node of
+	// node key wokeAs. One that asks for an expiry is that request alone.
+	woke   time.Time
+	wokeAs key.NodePublic
+
+	// unknownClient: see [WithUnknownClient].
+	unknownClient bool
+
 	// deltaUpdates, deltaRemoved and deltaSeen: see [WithDeltaUpdates].
 	deltaUpdates bool
 	deltaRemoved []tailcfg.NodeID
@@ -83,6 +121,11 @@ type TestClient struct {
 
 	// registers: see [TestClient.RegisterAttempts].
 	registers []testcapture.RegisterAttempt
+
+	// filterHeld is set while the last netmap in history is one a
+	// [WithDeltaUpdates] client's in-place filter update made for the
+	// response in hand, which a full rebuild of the same response replaces.
+	filterHeld bool
 
 	// frames: see [TestClient.Frames]. stamped is set while the response
 	// in hand carried a ControlTime, so its rebuild is already counted.
@@ -105,18 +148,36 @@ type TestClient struct {
 type ClientOption func(*clientConfig)
 
 type clientConfig struct {
-	ephemeral    bool
-	hostname     string
-	tags         []string
-	user         *types.User
-	authKey      string
-	deltaUpdates bool
-	noHistory    bool
-	hostinfo     *tailcfg.Hostinfo
-	approve      func(authID string) error
-	loginFlags   controlclient.LoginFlags
-	endpoints    []tailcfg.Endpoint
-	c2nHandler   http.Handler
+	deferFirstMap bool
+	noPoll        bool
+	ephemeral     bool
+	hostname      string
+	tags          []string
+	user          *types.User
+	authKey       string
+	deltaUpdates  bool
+	noHistory     bool
+	hostinfo      *tailcfg.Hostinfo
+	unknownClient bool
+	approve       func(authID string) error
+	loginFlags    controlclient.LoginFlags
+	endpoints     []tailcfg.Endpoint
+	c2nHandler    http.Handler
+	machineOf     *TestClient
+	copyOf        *TestClient
+	silent        bool
+}
+
+// WithMachineOf runs the client on the machine of share: another profile
+// of one device, which shares its machine key.
+func WithMachineOf(share *TestClient) ClientOption {
+	return func(c *clientConfig) { c.machineOf = share }
+}
+
+// WithCopyOf starts the client on a copy of the state of share, as a daemon does whose
+// state directory was copied: one machine key, one node key, one device.
+func WithCopyOf(share *TestClient) ClientOption {
+	return func(c *clientConfig) { c.machineOf, c.copyOf = share, share }
 }
 
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
@@ -161,6 +222,14 @@ func WithHostinfo(hi *tailcfg.Hostinfo) ClientOption {
 	return func(c *clientConfig) { c.hostinfo = hi }
 }
 
+// WithUnknownClient makes the client report no Go client and no Tailscale
+// version, as tailscale-rs does: the server cannot tell it applies
+// capability sources. Without it, every Hostinfo the client sends carries
+// the Go and Tailscale versions the official client reports.
+func WithUnknownClient() ClientOption {
+	return func(c *clientConfig) { c.unknownClient = true }
+}
+
 // WithInteractiveLogin registers without an auth key, as `tailscale up`
 // does: the server answers with an auth URL and approve, given its auth ID,
 // completes the login, as `headscale auth register` would.
@@ -190,6 +259,32 @@ func WithC2NHandler(handler http.Handler) ClientOption {
 // creates a default user.
 func WithUser(user *types.User) ClientOption {
 	return func(c *clientConfig) { c.user = user }
+}
+
+// WithoutInitialMapWait returns once polling starts, for tests holding the first map.
+// The caller must release its gate and wait for a map before checking client state.
+func WithoutInitialMapWait() ClientOption {
+	return func(c *clientConfig) { c.deferFirstMap = true }
+}
+
+// WithoutPoll returns once the client is registered, without opening a map
+// session, as a node that registered and went down before it connected;
+// [TestClient.RestartPoll] connects it.
+func WithoutPoll() ClientOption {
+	return func(c *clientConfig) { c.noPoll = true }
+}
+
+// withoutReport has the client, once its login was answered, say nothing of
+// itself until [TestClient.report].
+func withoutReport() ClientOption {
+	return func(c *clientConfig) { c.silent = true }
+}
+
+// report sends what a login sends once it was answered: what the client is.
+func (c *TestClient) report(ctx context.Context) error {
+	c.silent, c.reported = false, true
+
+	return c.direct.SendUpdate(ctx)
 }
 
 // NewClient creates a [TestClient], registers it with the [TestServer]
@@ -243,8 +338,8 @@ func TryNewClient(
 	var authKey string
 
 	switch {
-	case cc.approve != nil:
-		// Interactive: no key.
+	case cc.approve != nil, cc.copyOf != nil:
+		// Interactive, or logged in already: no key.
 	case cc.authKey != "":
 		authKey = cc.authKey
 	case cc.ephemeral:
@@ -257,7 +352,7 @@ func TryNewClient(
 
 	// Set up Tailscale client infrastructure.
 	bus := eventbus.New()
-	tracker := health.NewTracker(bus)
+	tracker := newTracker(bus)
 	dialer := tsdial.NewDialer(netmon.NewStatic())
 	dialer.SetBus(bus)
 
@@ -289,8 +384,14 @@ func TryNewClient(
 		dialer:     dialer,
 		tracker:    tracker,
 
-		deltaUpdates: cc.deltaUpdates,
-		noHistory:    cc.noHistory,
+		deltaUpdates:  cc.deltaUpdates,
+		noHistory:     cc.noHistory,
+		unknownClient: cc.unknownClient,
+		silent:        cc.silent,
+	}
+
+	if cc.machineOf != nil {
+		tc.machineKey = cc.machineOf.machineKey
 	}
 
 	tc.logf = func(format string, args ...any) {
@@ -304,6 +405,7 @@ func TryNewClient(
 		if strings.Contains(line, `{"controltime":`) {
 			tc.frames++
 			tc.stamped = true
+			tc.filterHeld = false
 		}
 		tc.mu.Unlock()
 	}
@@ -316,16 +418,20 @@ func TryNewClient(
 		}
 	}
 
-	direct, err := tc.newDirect(persist.Persist{}, authKey, hi)
+	var login persist.Persist
+	if cc.copyOf != nil {
+		login = cc.copyOf.Persist()
+	}
+
+	direct, err := tc.newDirect(login, authKey, hi)
 	if err != nil {
 		tb.Fatalf("servertest: NewDirect(%s): %v", name, err)
 	}
 
 	tc.direct = direct
 
-	tb.Cleanup(func() {
-		tc.cleanup()
-	})
+	tc.cleanupOnce = sync.OnceFunc(tc.cleanup)
+	tb.Cleanup(tc.cleanupOnce)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -335,20 +441,201 @@ func TryNewClient(
 		return tc, err
 	}
 
+	if cc.noPoll {
+		return tc, nil
+	}
+
 	// Start long-polling in the background.
 	tc.startPoll(tb)
 
+	if cc.deferFirstMap {
+		return tc, nil
+	}
+
 	// The first map follows [state.State.Connect], so clients created in
 	// turn open their control sessions in that order: the HA election
-	// ranks routers by session age.
+	// ranks routers by session age. No timer: under load a wall clock
+	// fails a sound run, and a map that never comes hangs until the test
+	// timeout, whose goroutine dump names the call it waits in.
 	select {
 	case <-tc.firstMap:
 	case <-tc.pollDone:
-	case <-time.After(10 * time.Second):
-		tb.Fatalf("servertest: NewClient(%s): no map after 10s", name)
+		return tc, fmt.Errorf(
+			"servertest: NewClient(%s): its stream ended before a map: %w",
+			name,
+			tc.PollErr(),
+		)
 	}
 
 	return tc, nil
+}
+
+// SecondSessionClient is a second map session of share's node: the same
+// machine, node and disco keys, as a tailscaled whose previous stream is
+// still draining has when it reconnects. It registers through the same
+// Noise and registration path as any client — the node is not
+// duplicated — waits for its first map, and is cleaned up with tb.
+func SecondSessionClient(
+	tb testing.TB,
+	server *TestServer,
+	name string,
+	share *TestClient,
+	hi *tailcfg.Hostinfo,
+) *TestClient {
+	tb.Helper()
+
+	tc, err := idleClient(tb, server, name, share, share.Persist(), hi)
+	if err != nil {
+		tb.Fatalf("servertest: SecondSessionClient(%s): NewDirect: %v", name, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err = tc.tryLogin(ctx, controlclient.LoginDefault, nil)
+	if err != nil {
+		tb.Fatalf("servertest: SecondSessionClient(%s): %v", name, err)
+	}
+
+	tc.startPoll(tb)
+
+	select {
+	case <-tc.firstMap:
+	case <-tc.pollDone:
+		tb.Fatalf(
+			"servertest: SecondSessionClient(%s): its stream ended before a map",
+			name,
+		)
+	}
+
+	return tc
+}
+
+// newTracker is [health.NewTracker] with its lock taken once: it stores its timer
+// without it, and the timer reads that under it a minute later, which the race
+// detector reports of a tracker nobody used in between.
+func newTracker(bus *eventbus.Bus) *health.Tracker {
+	tracker := health.NewTracker(bus)
+	tracker.GetInPollNetMap()
+
+	return tracker
+}
+
+// idleClient is a client of share's device that holds the login p and has done
+// nothing yet; it is cleaned up with tb.
+func idleClient(
+	tb testing.TB,
+	server *TestServer,
+	name string,
+	share *TestClient,
+	p persist.Persist,
+	hi *tailcfg.Hostinfo,
+) (*TestClient, error) {
+	tb.Helper()
+
+	bus := eventbus.New()
+	tracker := newTracker(bus)
+	dialer := tsdial.NewDialer(netmon.NewStatic())
+	dialer.SetBus(bus)
+
+	if _, tcp := server.ln.(*net.TCPListener); !tcp {
+		dialer.SetSystemDialer(server.MemNet().Dial)
+	}
+
+	tc := &TestClient{
+		Name:       name,
+		server:     server,
+		machineKey: share.machineKey,
+		discoKey:   share.discoKey,
+		updates:    make(chan *netmap.NetworkMap, 64),
+		firstMap:   make(chan struct{}),
+		bus:        bus,
+		dialer:     dialer,
+		tracker:    tracker,
+
+		// The caller's hostinfo is sent as given, the caller's model of
+		// it being what the server must store.
+		unknownClient: true,
+	}
+
+	tc.logf = func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		tb.Logf("%s", line)
+
+		tc.mu.Lock()
+		tc.registers, _ = testcapture.AppendRegisterLine(tc.registers, line)
+
+		// The poll logs a response's ControlTime before it applies it.
+		if strings.Contains(line, `{"controltime":`) {
+			tc.frames++
+			tc.stamped = true
+			tc.filterHeld = false
+		}
+		tc.mu.Unlock()
+	}
+
+	direct, err := tc.newDirect(p, "", hi)
+	if err != nil {
+		return nil, err
+	}
+
+	tc.direct = direct
+
+	tc.cleanupOnce = sync.OnceFunc(tc.cleanup)
+	tb.Cleanup(tc.cleanupOnce)
+
+	return tc, nil
+}
+
+// NewAutoClient starts the control client tailscaled runs, a
+// [controlclient.Auto], logged in with a pre-auth key for user on the
+// server's in-memory network. Unlike a [TestClient], it decides itself when
+// to send lite updates and when to restart its stream. observer, which may
+// be nil, sees its status as tailscaled's backend does. It is shut down
+// when tb ends.
+func NewAutoClient(
+	tb testing.TB,
+	server *TestServer,
+	user *types.User,
+	hi *tailcfg.Hostinfo,
+	observer controlclient.Observer,
+) *controlclient.Auto {
+	tb.Helper()
+
+	bus := eventbus.New()
+	dialer := tsdial.NewDialer(netmon.NewStatic())
+	dialer.SetBus(bus)
+
+	if _, tcp := server.ln.(*net.TCPListener); !tcp {
+		dialer.SetSystemDialer(server.MemNet().Dial)
+	}
+
+	machineKey := key.NewMachine()
+
+	auto, err := controlclient.New(controlclient.Options{
+		GetMachinePrivateKey: func() (key.MachinePrivate, error) { return machineKey, nil },
+		ServerURL:            server.URL,
+		AuthKey:              server.CreatePreAuthKey(tb, types.UserID(user.ID)),
+		Hostinfo:             officialHostinfo(hi),
+		DiscoPublicKey:       key.NewDisco().Public(),
+		Logf:                 tb.Logf,
+		HealthTracker:        newTracker(bus),
+		Dialer:               dialer,
+		Bus:                  bus,
+		Observer:             observer,
+	})
+	if err != nil {
+		tb.Fatalf("servertest: controlclient.New: %v", err)
+	}
+
+	tb.Cleanup(func() {
+		auto.Shutdown()
+		bus.Close()
+	})
+
+	auto.Login(controlclient.LoginDefault)
+
+	return auto
 }
 
 // newDirect builds a [controlclient.Direct] for the client's machine.
@@ -362,7 +649,7 @@ func (c *TestClient) newDirect(
 		GetMachinePrivateKey: func() (key.MachinePrivate, error) { return c.machineKey, nil },
 		ServerURL:            c.server.URL,
 		AuthKey:              authKey,
-		Hostinfo:             hi,
+		Hostinfo:             c.clientHostinfo(hi),
 		DiscoPublicKey:       c.discoKey,
 		Logf:                 c.logf,
 		HealthTracker:        c.tracker,
@@ -375,6 +662,35 @@ func (c *TestClient) newDirect(
 	}
 
 	return direct, err
+}
+
+// clientHostinfo is hi as the client sends it: with the Go and Tailscale
+// versions [hostinfo.New] fills in, unless the client is unknown.
+func (c *TestClient) clientHostinfo(hi *tailcfg.Hostinfo) *tailcfg.Hostinfo {
+	if c.unknownClient {
+		return hi
+	}
+
+	return officialHostinfo(hi)
+}
+
+// officialHostinfo is hi with the Go and Tailscale versions [hostinfo.New]
+// fills in, where it has none; a copy.
+func officialHostinfo(hi *tailcfg.Hostinfo) *tailcfg.Hostinfo {
+	if hi == nil || hi.GoVersion != "" && hi.IPNVersion != "" {
+		return hi
+	}
+
+	out := hi.Clone()
+	if out.GoVersion == "" {
+		out.GoVersion = runtime.Version()
+	}
+
+	if out.IPNVersion == "" {
+		out.IPNVersion = version.Long()
+	}
+
+	return out
 }
 
 // register performs the initial [controlclient.Direct.TryLogin] to register the client.
@@ -398,7 +714,18 @@ func (c *TestClient) tryLogin(
 	flags controlclient.LoginFlags,
 	approve func(string) error,
 ) error {
-	url, err := c.direct.TryLogin(ctx, flags|c.loginFlags)
+	c.told, c.reported, c.triedLogin = nil, false, time.Now()
+
+	var (
+		url string
+		err error
+	)
+
+	if c.asks.IsZero() {
+		url, err = c.direct.TryLogin(ctx, flags|c.loginFlags)
+	} else {
+		err = c.direct.SetExpirySooner(ctx, c.asks)
+	}
 
 	switch {
 	case err != nil:
@@ -412,14 +739,79 @@ func (c *TestClient) tryLogin(
 		)
 	}
 
+	return c.loginEnds(ctx, err)
+}
+
+// openLogin asks for a login in a browser, as hi, and leaves it open: a person
+// has the URL it returns. A client that has a node key asks under that one.
+func (c *TestClient) openLogin(
+	ctx context.Context,
+	hi *tailcfg.Hostinfo,
+) (string, error) {
+	direct, err := c.newDirect(c.Persist(), "", hi)
+	if err != nil {
+		return "", err
+	}
+
+	c.direct.Close()
+	c.direct = direct
+
+	flags := controlclient.LoginInteractive
+	if !c.Persist().PrivateNodeKey.IsZero() {
+		flags = controlclient.LoginDefault
+	}
+
+	return direct.TryLogin(ctx, flags|c.loginFlags)
+}
+
+// resumeLogin waits for the login that openLogin left at url, once approve has
+// a person answer it.
+func (c *TestClient) resumeLogin(
+	ctx context.Context,
+	url string,
+	approve func(authID string) error,
+) error {
+	c.told, c.reported, c.triedLogin = nil, false, time.Now()
+
+	return c.loginEnds(ctx, c.waitLogin(ctx, url, approve))
+}
+
+// loginEnds takes the end of a login, err or the client's new state, which it
+// then reports.
+func (c *TestClient) loginEnds(ctx context.Context, err error) error {
 	if err != nil {
 		c.mu.Lock()
 		c.registers = append(c.registers, testcapture.RegisterAttempt{Err: err.Error()})
 		c.mu.Unlock()
+
+		return err
 	}
 
-	return err
+	told := c.Persist()
+	c.told = &told
+
+	if c.asks.IsZero() {
+		c.woke, c.wokeAs = c.triedLogin, told.PrivateNodeKey.Public()
+	}
+
+	if c.onTold != nil {
+		c.onTold()
+	}
+
+	if c.silent {
+		return nil
+	}
+
+	// Direct lacks Auto's post-login update loop; streams are read-only.
+	return c.report(ctx)
 }
+
+// errLoginStartedOver is a login the server answered with a new auth URL
+// once approve had completed it.
+var errLoginStartedOver = errors.New("the login was answered with a new auth URL")
+
+// errNotApproved is with it if the approval failed as well.
+var errNotApproved = errors.New("the approval failed")
 
 // waitLogin waits on the auth URL while approve completes the login it names.
 func (c *TestClient) waitLogin(
@@ -433,17 +825,50 @@ func (c *TestClient) waitLogin(
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := c.direct.WaitLoginURL(ctx, url)
-		done <- err
+		done <- c.waitLoginURL(ctx, url)
 	}()
 
 	// The URL ends in the auth ID: /register/<id>.
 	err := approve(path.Base(url))
 	if err != nil {
+		// A follow-up the server already told to start over is why the
+		// approval found no login.
+		cancel()
+
+		ferr := <-done
+		if errors.Is(ferr, errLoginStartedOver) {
+			return fmt.Errorf("%w, and %w: %w", ferr, errNotApproved, err)
+		}
+
 		return err
 	}
 
-	return <-done
+	err = <-done
+	if err != nil && strings.Contains(err.Error(), errOtherMachine) {
+		// It asked while another device had its node key. As after every error,
+		// tailscaled asks again, and the approval has given it the key.
+		err = c.waitLoginURL(ctx, url)
+	}
+
+	return err
+}
+
+// errOtherMachine is how the server refuses a node key of another device's node.
+const errOtherMachine = "node exists with a different machine key"
+
+// waitLoginURL asks once how the login at url ended.
+func (c *TestClient) waitLoginURL(ctx context.Context, url string) error {
+	next, err := c.direct.WaitLoginURL(ctx, url)
+	if c.onFollowup != nil {
+		c.onFollowup()
+	}
+
+	if err == nil && next != "" {
+		// The server told the client to start over: it is not logged in.
+		err = fmt.Errorf("%w: %q", errLoginStartedOver, next)
+	}
+
+	return err
 }
 
 // RegisterAttempts returns the client's /machine/register exchanges as
@@ -473,6 +898,7 @@ func (c *TestClient) startPollLoop() {
 	c.mu.Lock()
 	c.streams++
 	c.streamMaps = 0
+	c.pollErr = nil
 	c.stamped = false
 	c.mu.Unlock()
 
@@ -484,7 +910,11 @@ func (c *TestClient) startPollLoop() {
 			updater = deltaRecorder{c}
 		}
 
-		_ = c.direct.PollNetMap(c.pollCtx, updater)
+		err := c.direct.PollNetMap(c.pollCtx, updater)
+
+		c.mu.Lock()
+		c.pollErr = err
+		c.mu.Unlock()
 	}()
 }
 
@@ -510,16 +940,31 @@ func (c *TestClient) resetNetmapState() {
 func (c *TestClient) UpdateFullNetmap(nm *netmap.NetworkMap) {
 	c.mu.Lock()
 	c.netmap = nm
-	c.updatesReceived++
-	c.streamMaps++
+
+	// A rebuild of a response whose filter was installed in place stands
+	// for it: one netmap per response.
+	if c.filterHeld {
+		c.filterHeld = false
+
+		if !c.noHistory && len(c.history) > 0 {
+			c.history[len(c.history)-1] = nm
+		}
+	} else {
+		c.updatesReceived++
+		c.streamMaps++
+
+		if !c.noHistory {
+			c.history = append(c.history, nm)
+		}
+	}
 
 	// A client built without TryNewClient has no firstMap.
 	if c.updatesReceived == 1 && c.firstMap != nil {
-		close(c.firstMap)
-	}
-
-	if !c.noHistory {
-		c.history = append(c.history, nm)
+		select {
+		case <-c.firstMap:
+		default:
+			close(c.firstMap)
+		}
 	}
 
 	// Removals sent ahead of their batch carry no ControlTime, so a rebuild
@@ -547,10 +992,40 @@ func (c *TestClient) UpdateFullNetmap(nm *netmap.NetworkMap) {
 // full netmap is still delivered and the client's peer state stays exact.
 type deltaRecorder struct{ *TestClient }
 
+// UpdatePacketFilter installs the filter in the netmap the client holds,
+// as tailscaled's backend does: a response carrying only a filter builds
+// no full netmap. The netmap it makes counts as one, in
+// [TestClient.UpdateCount] and [TestClient.History], unless the response
+// goes on to a full rebuild, which takes its place.
 func (d deltaRecorder) UpdatePacketFilter(
-	views.Slice[tailcfg.FilterRule],
-	[]filter.Match,
+	rules views.Slice[tailcfg.FilterRule],
+	matches []filter.Match,
 ) bool {
+	d.mu.Lock()
+
+	nm := d.netmap
+	if nm != nil {
+		held := *nm
+		held.PacketFilterRules, held.PacketFilter = rules, matches
+		nm = &held
+		d.netmap = nm
+		d.updatesReceived++
+		d.streamMaps++
+		d.filterHeld = true
+
+		if !d.noHistory {
+			d.history = append(d.history, nm)
+		}
+	}
+	d.mu.Unlock()
+
+	if nm != nil {
+		select {
+		case d.updates <- nm:
+		default:
+		}
+	}
+
 	return true
 }
 
@@ -638,6 +1113,29 @@ func (c *TestClient) Disconnect(tb testing.TB) {
 	}
 }
 
+// PollErr is why the last map session ended, nil while it runs.
+func (c *TestClient) PollErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.pollErr
+}
+
+// Polling reports whether the client's long-poll session is running: a
+// client that disconnected, or went down, holds the netmap it last got.
+func (c *TestClient) Polling() bool {
+	if c.pollDone == nil {
+		return false
+	}
+
+	select {
+	case <-c.pollDone:
+		return false
+	default:
+		return true
+	}
+}
+
 // Reconnect registers and starts a new long-poll session.
 // Call [TestClient.Disconnect] first, or this will disconnect automatically.
 func (c *TestClient) Reconnect(tb testing.TB) {
@@ -676,10 +1174,8 @@ func (c *TestClient) Reconnect(tb testing.TB) {
 // fataled, so many clients can log out concurrently.
 func (c *TestClient) LogoutAndDisconnect(ctx context.Context) error {
 	err := c.direct.TryLogout(ctx)
-	if err != nil {
-		return fmt.Errorf("servertest: TryLogout(%s): %w", c.Name, err)
-	}
 
+	// Refused or not, a client has forgotten its key by now and ends its stream.
 	if c.pollCancel != nil {
 		c.pollCancel()
 
@@ -692,6 +1188,10 @@ func (c *TestClient) LogoutAndDisconnect(ctx context.Context) error {
 				ctx.Err(),
 			)
 		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("servertest: TryLogout(%s): %w", c.Name, err)
 	}
 
 	return nil
@@ -717,6 +1217,11 @@ func (c *TestClient) ReloginAndPoll(ctx context.Context) error {
 			c.Name,
 			url,
 		)
+	}
+
+	err = c.direct.SendUpdate(ctx)
+	if err != nil {
+		return fmt.Errorf("servertest: SendUpdate(%s): %w", c.Name, err)
 	}
 
 	c.resetNetmapState()
@@ -763,6 +1268,20 @@ func (c *TestClient) Login(
 	hi *tailcfg.Hostinfo,
 	approve func(authID string) error,
 ) error {
+	return c.login(ctx, p, authKey, flags, hi, approve, true)
+}
+
+// login is [TestClient.Login]; without poll the client is gone once it
+// registered, as a daemon stopped before its first map request.
+func (c *TestClient) login(
+	ctx context.Context,
+	p persist.Persist,
+	authKey string,
+	flags controlclient.LoginFlags,
+	hi *tailcfg.Hostinfo,
+	approve func(authID string) error,
+	poll bool,
+) error {
 	if c.stopFollowup != nil {
 		c.stopFollowup()
 	}
@@ -796,7 +1315,10 @@ func (c *TestClient) Login(
 	}
 
 	c.resetNetmapState()
-	c.startPollLoop()
+
+	if poll {
+		c.startPollLoop()
+	}
 
 	return nil
 }
@@ -912,6 +1434,25 @@ func (c *TestClient) RestartPoll(ctx context.Context) error {
 	c.startPollLoop()
 
 	return nil
+}
+
+// AwaitStream returns once the map session that began last got its first map, or ended.
+//
+// Safe to call from non-test goroutines.
+func (c *TestClient) AwaitStream(ctx context.Context) error {
+	for {
+		if _, got := c.Stream(); got > 0 {
+			return nil
+		}
+
+		select {
+		case <-c.updates:
+		case <-c.pollDone:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("servertest: AwaitStream(%s): %w", c.Name, ctx.Err())
+		}
+	}
 }
 
 // ReconnectAfter disconnects, waits for d, then reconnects.
@@ -1057,7 +1598,8 @@ func (c *TestClient) PeerNames() []string {
 	return names
 }
 
-// UpdateCount returns the total number of full netmap updates received.
+// UpdateCount returns the total number of netmaps received: full netmap
+// updates, and the filters a [WithDeltaUpdates] client installs in place.
 func (c *TestClient) UpdateCount() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1163,6 +1705,65 @@ func (c *TestClient) MachineKey() key.MachinePublic {
 // advanced operations like [controlclient.Direct.SetHostinfo] or SendUpdate.
 func (c *TestClient) Direct() *controlclient.Direct {
 	return c.direct
+}
+
+// SSHAction is the SSH check action the node's tailscaled is given for a
+// connection src→dst as localUser, polled over the client's real Noise
+// connection, as tailssh does. An empty authID is the initial poll the
+// client makes; a non-empty one is the follow-up it parks on. The poll
+// blocks until the verdict is in, as the client's does.
+func (c *TestClient) SSHAction(
+	ctx context.Context,
+	srcID, dstID types.NodeID,
+	localUser, authID string,
+) (*tailcfg.SSHAction, error) {
+	u := fmt.Sprintf(
+		"%s/machine/ssh/action/%d/to/%d?local_user=%s",
+		c.server.URL,
+		srcID,
+		dstID,
+		url.QueryEscape(localUser),
+	)
+	if authID != "" {
+		u += "&auth_id=" + authID
+	}
+
+	// Noise requests are addressed with the https scheme; the control
+	// client routes them over the established Noise connection.
+	u = strings.Replace(u, "http://", "https://", 1)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.direct.DoNoiseRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(resp.Body)
+
+		//nolint:err113
+		return nil, fmt.Errorf(
+			"servertest: SSHAction(%s): %d: %s",
+			c.Name,
+			resp.StatusCode,
+			bytes.TrimSpace(msg),
+		)
+	}
+
+	var action tailcfg.SSHAction
+
+	err = json.NewDecoder(resp.Body).Decode(&action)
+	if err != nil {
+		return nil, fmt.Errorf("servertest: SSHAction(%s): %w", c.Name, err)
+	}
+
+	return &action, nil
 }
 
 // String implements [fmt.Stringer] for debug output.

@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 )
@@ -24,20 +23,22 @@ func TestRequestClientUpdate(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	setHostinfo := func(hi *tailcfg.Hostinfo) {
-		s.nodeStore.UpdateNode(id, func(n *types.Node) { n.Hostinfo = hi })
+		s.world.UpdateNode(id, func(n *types.Node) { n.Hostinfo = hi })
 	}
 
 	// answer completes the c2n request of the ping with raw.
-	answer := func(raw string) func(...change.Change) {
-		return func(cs ...change.Change) {
-			u, err := url.Parse(cs[0].PingRequest.URL)
+	answer := func(raw string) func(types.NodeID, *tailcfg.PingRequest) bool {
+		return func(_ types.NodeID, ping *tailcfg.PingRequest) bool {
+			u, err := url.Parse(ping.URL)
 			require.NoError(t, err)
 
 			go s.CompleteC2N(u.Query().Get("id"), []byte(raw))
+
+			return true
 		}
 	}
 
-	never := func(...change.Change) {}
+	never := func(types.NodeID, *tailcfg.PingRequest) bool { return false }
 
 	reason := func(t *testing.T, err error) *ClientUpdateRefusedError {
 		t.Helper()
@@ -68,6 +69,12 @@ func TestRequestClientUpdate(t *testing.T) {
 		t,
 		UpdateNotConnected,
 		reason(t, s.RequestClientUpdate(t.Context(), id, false, never)).Reason,
+	)
+	require.Equal(
+		t,
+		UpdateNotConnected,
+		reason(t, s.RequestClientUpdate(t.Context(), id, true, never)).Reason,
+		"stream left before delivery",
 	)
 
 	refused := reason(t, s.RequestClientUpdate(
@@ -147,7 +154,7 @@ func TestRequestClientUpdateOneAtATime(t *testing.T) {
 	_, s, id := persistTestSetup(t)
 	t.Cleanup(func() { _ = s.Close() })
 
-	s.nodeStore.UpdateNode(id, func(n *types.Node) {
+	s.world.UpdateNode(id, func(n *types.Node) {
 		n.Hostinfo = &tailcfg.Hostinfo{IPNVersion: "1.80.0", AllowsUpdate: true}
 	})
 
@@ -156,10 +163,10 @@ func TestRequestClientUpdateOneAtATime(t *testing.T) {
 	var pings atomic.Int32
 
 	release := make(chan struct{})
-	send := func(cs ...change.Change) {
+	send := func(_ types.NodeID, ping *tailcfg.PingRequest) bool {
 		pings.Add(1)
 
-		u, err := url.Parse(cs[0].PingRequest.URL)
+		u, err := url.Parse(ping.URL)
 		require.NoError(t, err)
 
 		go func() {
@@ -169,6 +176,8 @@ func TestRequestClientUpdateOneAtATime(t *testing.T) {
 				[]byte("HTTP/1.1 200 OK\r\n\r\n{\"Started\":true}"),
 			)
 		}()
+
+		return true
 	}
 
 	errs := make(chan error, callers)

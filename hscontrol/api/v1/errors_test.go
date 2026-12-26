@@ -3,11 +3,13 @@
 package apiv1
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,4 +31,26 @@ func TestMapErrorPolicyCheckBusy(t *testing.T) {
 	var headersErr huma.HeadersError
 	require.ErrorAs(t, err, &headersErr)
 	assert.Equal(t, "10", headersErr.GetHeaders().Get("Retry-After"))
+}
+
+// A write that was not done as an earlier one is unknown is to be sent again,
+// and does not say what the database said.
+func TestMapErrorDeviceUnsure(t *testing.T) {
+	t.Parallel()
+
+	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+		err := mapError(
+			"deleting node",
+			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
+		)
+
+		var statusErr huma.StatusError
+		require.ErrorAs(t, err, &statusErr)
+		assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+
+		body, marshalErr := json.Marshal(statusErr)
+		require.NoError(t, marshalErr)
+		assert.Contains(t, string(body), told.Error())
+		assert.NotContains(t, string(body), db.ErrCommitUnknown.Error())
+	}
 }

@@ -410,6 +410,9 @@ func (s *Scenario) ShutdownAssertNoPanics(t *testing.T) {
 			stderr, err := os.ReadFile(stderrPath)
 			require.NoError(t, err)
 			assert.NotContains(t, string(stderr), "panic")
+			// An incremental policy compile that differed from one from
+			// scratch; see HEADSCALE_DEBUG_POLICY_AUDIT.
+			assert.NotContains(t, string(stderr), "policy audit")
 		}
 
 		return true
@@ -1114,7 +1117,8 @@ func (s *Scenario) RunTailscaleUpWithURL(userStr, loginServer string) error {
 type debugJar struct {
 	inner *cookiejar.Jar
 	mu    sync.RWMutex
-	store map[string]map[string]map[string]*http.Cookie // domain -> path -> name -> cookie
+	// domain -> path -> name -> cookie
+	store map[string]map[string]map[string]*http.Cookie
 }
 
 func newDebugJar() (*debugJar, error) {

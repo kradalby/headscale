@@ -16,6 +16,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/capver"
+	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -129,19 +131,19 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 
 	owned := putTestNodeInStore(t, app, user, "owned")
 
-	tagged := app.state.CreateNodeForTest(user, "tagged")
-	tagged.Tags = []string{"tag:derp"}
+	tagged := app.state.CreateRegisteredNodeForTest(user, "tagged")
+	tagged.Tags, tagged.UserID = []string{"tag:derp"}, nil
 	app.state.PutNodeInStoreForTest(*tagged)
 
-	ephemeral := app.state.CreateNodeForTest(user, "ephemeral")
+	ephemeral := app.state.CreateRegisteredNodeForTest(user, "ephemeral")
 	ephemeral.Ephemeral = true
 	app.state.PutNodeInStoreForTest(*ephemeral)
 
-	expired := app.state.CreateNodeForTest(user, "expired")
+	expired := app.state.CreateRegisteredNodeForTest(user, "expired")
 	expired.Expiry = new(time.Now().Add(-time.Hour))
 	app.state.PutNodeInStoreForTest(*expired)
 
-	waiting := app.state.CreateNodeForTest(user, "waiting")
+	waiting := app.state.CreateRegisteredNodeForTest(user, "waiting")
 	waiting.Approved = false
 	app.state.PutNodeInStoreForTest(*waiting)
 
@@ -154,7 +156,7 @@ func TestHandleVerifyRequest_AdmitsByNodeKey(t *testing.T) {
 	deletedView, ok := app.state.GetNodeByID(deleted.ID)
 	require.True(t, ok)
 
-	_, err := app.state.DeleteNode(deletedView)
+	err := app.state.DeleteNode(deletedView)
 	require.NoError(t, err)
 
 	nv, ok := app.state.GetNodeByID(tagged.ID)
@@ -358,6 +360,44 @@ func TestHttpUserError(t *testing.T) {
 			err:          errTestUnexpected,
 			wantCode:     http.StatusInternalServerError,
 			wantContains: "Something went wrong. Please try again later.",
+		},
+		{
+			name: "another machine has the node key",
+			err: fmt.Errorf(
+				"registering node: %w",
+				state.ErrNodeKeyInUse,
+			),
+			wantCode:     http.StatusConflict,
+			wantContains: "Log out on this device and log in again",
+		},
+		{
+			name: "the device changed meanwhile",
+			err: fmt.Errorf(
+				"registering node: %w",
+				state.ErrLoginNodeChanged,
+			),
+			wantCode:     http.StatusConflict,
+			wantContains: "Go back and try again.",
+		},
+		{
+			name: "the user was deleted meanwhile",
+			err: fmt.Errorf(
+				"looking up user: %w",
+				db.ErrUserNotFound,
+			),
+			wantCode:     http.StatusGone,
+			wantContains: "Start the login again on your device.",
+		},
+		{
+			name: "a change stored later is made",
+			err: fmt.Errorf(
+				"%w: %w",
+				state.ErrStoredLater,
+				db.ErrCommitUnknown,
+			),
+			wantCode:       http.StatusServiceUnavailable,
+			wantContains:   "The change is made.",
+			wantNotContain: "database",
 		},
 		{
 			name:         "html_structure_present",

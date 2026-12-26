@@ -25,13 +25,13 @@ import (
 
 // registerAPIV2 builds a humatest API with the v2 operations registered over the
 // app's state, with no auth middleware (the contract tests exercise wire shapes;
-// auth is covered by TestAPIv2). The full Backend (Change + Cfg) is wired so the
+// auth is covered by TestAPIv2). The full Backend (State + Cfg) is wired so the
 // device/acl write handlers work.
 func registerAPIV2(t *testing.T, app *Headscale) humatest.TestAPI {
 	t.Helper()
 
 	_, api := humatest.New(t, apiv2.Config())
-	apiv2.Register(api, apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg})
+	apiv2.Register(api, apiv2.Backend{State: app.state, Cfg: app.cfg})
 
 	return api
 }
@@ -53,6 +53,8 @@ func newDeviceTestEnv(t *testing.T) deviceTestEnv {
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("dut-user")
 
+	require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+
 	_, err := app.state.SetPolicy([]byte(
 		`{"tagOwners":{"tag:ci":["` + user.Name + `@"],"tag:prod":["` + user.Name + `@"]},` +
 			`"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}`,
@@ -65,7 +67,7 @@ func newDeviceTestEnv(t *testing.T) deviceTestEnv {
 	pak, err := app.state.GetPreAuthKeyByID(*node.AuthKeyID)
 	require.NoError(t, err)
 
-	node.AuthKey = pak.AsCredential()
+	node.AuthKey = pak.JoinKey()
 	view := app.state.PutNodeInStoreForTest(*node)
 
 	return deviceTestEnv{
@@ -92,7 +94,7 @@ func (e deviceTestEnv) srvNode(t *testing.T) types.NodeView {
 func (e deviceTestEnv) seedExpiry(t *testing.T, at time.Time) {
 	t.Helper()
 
-	_, _, err := e.app.state.SetNodeExpiry(e.nodeID, &at)
+	_, err := e.app.state.SetNodeExpiry(e.nodeID, &at)
 	require.NoError(t, err)
 }
 
@@ -475,6 +477,30 @@ func TestAPIv2Device_SetRoutes(t *testing.T) {
 	assert.Empty(t, dr.Enabled)
 	assert.Empty(t, approvedRouteStrings(e.srvNode(t)))
 
+	// As Tailscale answers: a missing, null or misspelt list, an empty body
+	// or a bare null clears the routes, and unknown fields are ignored.
+	for body, want := range map[string][]string{
+		`{"routes":null}`:                       {},
+		`{}`:                                    {},
+		`{"route":["10.24.2.0/24"]}`:            {},
+		``:                                      {},
+		`null`:                                  {},
+		`{"routes":null,"extra":1}`:             {},
+		`{"routes":["10.24.2.0/24"],"extra":1}`: {"10.24.2.0/24"},
+	} {
+		setRoutes([]string{"10.0.0.0/24"})
+
+		resp := e.api.Post(
+			"/api/v2/device/"+e.deviceID+"/routes",
+			"Content-Type: application/json",
+			strings.NewReader(body),
+		)
+		require.Equalf(t, http.StatusOK, resp.Code, "%q: %s", body, resp.Body)
+		assert.Equal(t, want, approvedRouteStrings(e.srvNode(t)), body)
+	}
+
+	setRoutes([]string{})
+
 	// Malformed prefix is rejected; routes unchanged.
 	bad := e.api.Post(
 		"/api/v2/device/"+e.deviceID+"/routes",
@@ -636,6 +662,12 @@ func seedCaptureRouters(
 		node := app.state.CreateRegisteredNodeForTest(user, alias)
 		node.User = user
 		node.Tags = topo.Tags
+
+		// Tags own a tagged node: it has no user.
+		if len(node.Tags) > 0 {
+			node.UserID = nil
+		}
+
 		node.Hostinfo = &tailcfg.Hostinfo{Hostname: alias, RoutableIPs: announced}
 
 		// Who may set a router's routes can hang on its owner.

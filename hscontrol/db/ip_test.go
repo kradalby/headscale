@@ -12,6 +12,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/net/tsaddr"
 )
 
@@ -280,7 +281,7 @@ func TestIPAllocatorSequential(t *testing.T) {
 			db := tt.dbFunc()
 
 			alloc, _ := NewIPAllocator(
-				db,
+				nodesIn(t, db),
 				tt.prefix4,
 				tt.prefix6,
 				types.IPAllocationStrategySequential,
@@ -390,7 +391,7 @@ func TestIPAllocatorRandom(t *testing.T) {
 			db := tt.dbFunc()
 
 			alloc, _ := NewIPAllocator(
-				db,
+				nodesIn(t, db),
 				tt.prefix4,
 				tt.prefix6,
 				types.IPAllocationStrategyRandom,
@@ -591,7 +592,7 @@ func TestBackfillIPAddresses(t *testing.T) {
 			db := tt.dbFunc()
 
 			alloc, err := NewIPAllocator(
-				db,
+				nodesIn(t, db),
 				tt.prefix4,
 				tt.prefix6,
 				types.IPAllocationStrategySequential,
@@ -626,7 +627,7 @@ func TestIPAllocatorNextNoReservedIPs(t *testing.T) {
 	defer db.Close()
 
 	alloc, err := NewIPAllocator(
-		db,
+		nodesIn(t, db),
 		new(tsaddr.CGNATRange()),
 		new(tsaddr.TailscaleULARange()),
 		types.IPAllocationStrategySequential,
@@ -724,5 +725,68 @@ func TestIPAllocatorNextReleasesIPv4WhenIPv6Fails(t *testing.T) {
 
 			assert.ElementsMatch(t, []netip.Addr{na("100.64.0.1"), na("100.64.0.2")}, got)
 		})
+	}
+}
+
+// nodesIn returns the nodes of db, none without one.
+func nodesIn(t *testing.T, db *HSDatabase) types.Nodes {
+	t.Helper()
+
+	if db == nil {
+		return nil
+	}
+
+	nodes, err := db.NodesAtStart(t.Context())
+	require.NoError(t, err)
+
+	return nodes
+}
+
+// TestBackfillOfADeletedNode: a node that is deleted while a backfill runs takes no
+// address, and is not reported.
+func TestBackfillOfADeletedNode(t *testing.T) {
+	db := dbForTest(t)
+	user := db.CreateUserForTest("user")
+	gone := db.CreateRegisteredNodeForTest(user, "gone")
+	stays := db.CreateRegisteredNodeForTest(user, "stays")
+	require.NoError(t, db.DB.Exec("UPDATE nodes SET ipv4 = NULL, ipv6 = NULL").Error)
+
+	alloc, err := NewIPAllocator(
+		nodesIn(t, db),
+		mpp("100.64.0.0/29"),
+		nil,
+		types.IPAllocationStrategySequential,
+	)
+	require.NoError(t, err)
+
+	deleted := false
+
+	require.NoError(t, db.DB.Callback().Update().Before("gorm:update").
+		Register("deletes", func(tx *gorm.DB) {
+			if n, ok := tx.Statement.Model.(*types.Node); ok && n.ID == gone.ID &&
+				!deleted {
+				deleted = true
+
+				require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).
+					Exec("DELETE FROM nodes WHERE id = ?", gone.ID).Error)
+			}
+		}))
+
+	changes, err := db.BackfillNodeIPs(alloc)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.Len(t, changes, 1)
+	require.Contains(t, changes[0], stays.Hostname)
+
+	left, err := db.ListNodes()
+	require.NoError(t, err)
+	require.Len(t, left, 1)
+
+	set, err := alloc.usedIPs.IPSet()
+	require.NoError(t, err)
+
+	for _, last := range []byte{1, 2, 3, 4, 5, 6} {
+		ip := netip.AddrFrom4([4]byte{100, 64, 0, last})
+		require.Equal(t, ip == *left[0].IPv4, set.Contains(ip), "%s", ip)
 	}
 }

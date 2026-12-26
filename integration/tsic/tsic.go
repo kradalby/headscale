@@ -718,7 +718,11 @@ func (t *TailscaleInContainer) Execute(
 		// log.Printf("command issued: %s", strings.Join(command, " "))
 		// log.Printf("command stderr: %s\n", stderr)
 		if stdout != "" {
-			log.Printf("command stdout: %s\n", dockertestutil.Redact(stdout))
+			log.Printf(
+				"command failed: %v, stdout: %s\n",
+				err,
+				dockertestutil.Redact(stdout),
+			)
 		}
 
 		if strings.Contains(stderr, "NeedsLogin") {
@@ -1159,7 +1163,7 @@ func (t *TailscaleInContainer) execJSON[T any](
 }
 
 // Status returns the [ipnstate.Status] of the Tailscale instance.
-func (t *TailscaleInContainer) Status(save ...bool) (*ipnstate.Status, error) {
+func (t *TailscaleInContainer) Status() (*ipnstate.Status, error) {
 	command := []string{
 		tailscaleBin,
 		"status",

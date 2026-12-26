@@ -125,6 +125,11 @@ func secretAt(s string) (int, string) {
 // secretFronts is [SecretFronts], read once: every request is logged.
 var secretFronts = SecretFronts()
 
+// MakerGone is the CreatedByUserID of a pre-auth key whose maker was deleted: no
+// user has it. Such a key acts for nobody, where one that no user made acts for
+// the operator.
+const MakerGone uint = 0
+
 // Credential is the unified storage model for every authenticatable secret:
 // API keys, pre-auth keys, OAuth clients, and OAuth access tokens. Each row is
 // discriminated by [Credential.Kind]. Only a hash of the secret is stored:
@@ -169,8 +174,9 @@ type Credential struct {
 	CreatedByToken bool `gorm:"default:false"`
 
 	// CreatedByUserID is the user who made the credential, apart from UserID,
-	// which is the owner of a user's key. Nil when unknown: the credential is
-	// older than the column, or that user was deleted.
+	// which is the owner of a user's key. Nil when no user is known to have made
+	// it: it is older than the column, or was made over the socket. [MakerGone]
+	// for a pre-auth key whose maker was deleted.
 	CreatedByUserID *uint `gorm:"column:created_by_user_id"`
 
 	// FirstUsed is when a node first joined with a pre-auth key. Nil for a
@@ -188,32 +194,35 @@ func (c *Credential) IsTagged() bool {
 	return len(c.Tags) > 0
 }
 
-// AsCredential projects a pre-auth key back onto a [Credential] (kind
-// authkey), used to set a node's AuthKey association during registration from a
-// pre-auth key projection.
-func (pak *PreAuthKey) AsCredential() *Credential {
+// JoinKey is what a node keeps of the pre-auth key it joined with, and the only
+// part of it that a node may hold: facts no write to the key changes, but for a
+// deletion of its owner or maker, which reaches the nodes too.
+type JoinKey struct {
+	ID uint64 `gorm:"primary_key"`
+
+	UserID *uint
+	Tags   Strings `gorm:"serializer:json"`
+
+	CreatedByToken bool `gorm:"default:false"`
+
+	// CreatedByUserID can be [MakerGone]; see [Credential.CreatedByUserID].
+	CreatedByUserID *uint `gorm:"column:created_by_user_id"`
+}
+
+// TableName makes a JoinKey a narrow read of its credentials row.
+func (*JoinKey) TableName() string { return "credentials" }
+
+// JoinKey is what a node that joins with pak keeps of it.
+func (pak *PreAuthKey) JoinKey() *JoinKey {
 	if pak == nil {
 		return nil
 	}
 
-	return &Credential{
+	return &JoinKey{
 		ID:              pak.ID,
-		Kind:            CredentialPreAuthKey,
-		Identifier:      pak.Prefix,
-		Hash:            pak.Hash,
 		UserID:          pak.UserID,
-		User:            pak.User,
-		Description:     pak.Description,
-		Reusable:        pak.Reusable,
-		Ephemeral:       pak.Ephemeral,
-		Preapproved:     pak.Preapproved,
-		Used:            pak.Used,
 		Tags:            pak.Tags,
 		CreatedByToken:  pak.CreatedByToken,
 		CreatedByUserID: pak.CreatedByUserID,
-		FirstUsed:       pak.FirstUsed,
-		CreatedAt:       pak.CreatedAt,
-		Expiration:      pak.Expiration,
-		Revoked:         pak.Revoked,
 	}
 }

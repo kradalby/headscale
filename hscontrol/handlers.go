@@ -2,6 +2,7 @@ package hscontrol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/assets"
+	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/templates"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
@@ -54,10 +57,11 @@ func httpError(w http.ResponseWriter, err error) {
 		log.Error().Err(errForLog(herr.Err)).Int(zf.Code, herr.Code).
 			Msgf("user msg: %s", herr.Msg)
 	} else {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		code, text := serverFault(err)
+		http.Error(w, text, code)
 		log.Error().Err(errForLog(err)).
-			Int(zf.Code, http.StatusInternalServerError).
-			Msg("http internal server error")
+			Int(zf.Code, code).
+			Msg("http " + text)
 	}
 }
 
@@ -70,15 +74,23 @@ func httpUserError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	userMsg := ""
 
-	if herr, ok := errors.AsType[HTTPError](err); ok {
-		if herr.Code != 0 {
-			code = herr.Code
-		}
+	// Wherever err passed through, it is told as what it is.
+	told := state.Unsure(err)
+	if told != nil {
+		code, userMsg = http.StatusServiceUnavailable, unsureUserMsg(told)
+	}
 
-		userMsg = herr.UserMsg
+	if herr, ok := errors.AsType[HTTPError](err); ok {
+		if told == nil {
+			code, userMsg = cmp.Or(herr.Code, code), herr.UserMsg
+		}
 
 		log.Error().Err(errForLog(herr.Err)).Int(zf.Code, code).
 			Msgf("user msg: %s", herr.Msg)
+	} else if refused, msg := loginRefusal(err); told == nil && msg != "" {
+		code, userMsg = refused, msg
+
+		log.Info().Err(errForLog(err)).Int(zf.Code, code).Msg("login refused")
 	} else {
 		log.Error().Err(errForLog(err)).Int(zf.Code, code).
 			Msg("http internal server error")
@@ -100,6 +112,38 @@ func httpUserError(w http.ResponseWriter, err error) {
 	_, werr := w.Write([]byte(page.Render()))
 	if werr != nil {
 		log.Error().Err(werr).Msg("failed to write HTML error response")
+	}
+}
+
+// unsureUserMsg is what a person at a login page can do about told, of
+// [state.Unsure].
+func unsureUserMsg(told error) string {
+	switch {
+	case errors.Is(told, state.ErrStoredLater):
+		return "The change is made. You can close this window."
+	case errors.Is(told, state.ErrUserUnsure):
+		// The provider's answer that brought the user is spent.
+		return "Nothing was changed. Start the login again on your device in a moment."
+	default:
+		return "Nothing was changed. Go back and try again in a moment."
+	}
+}
+
+// loginRefusal is the status and the words for an err that refuses a login and is no
+// fault of the server; no words for any other.
+func loginRefusal(err error) (int, string) {
+	switch {
+	case errors.Is(err, state.ErrNodeKeyInUse):
+		return http.StatusConflict,
+			"Nothing was changed. Another device has the key of this one. Log out on this device and log in again: it then makes a new key."
+	case errors.Is(err, state.ErrLoginNodeChanged):
+		return http.StatusConflict,
+			"Nothing was changed. The device was changed at the same time. Go back and try again."
+	case errors.Is(err, db.ErrUserNotFound):
+		return http.StatusGone,
+			"Your user was removed during the login. Start the login again on your device."
+	default:
+		return 0, ""
 	}
 }
 

@@ -1,11 +1,11 @@
 package db
 
 import (
-	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -16,8 +16,11 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
+	"tailscale.com/util/set"
+	"tailscale.com/version"
 )
 
 const (
@@ -28,15 +31,81 @@ const (
 	defaultTestNodePrefix = "testnode"
 )
 
-// preloadNode returns a session that eager-loads a node's AuthKey, the
-// AuthKey's User, and the node's User. The AuthKey is filtered to pre-auth
-// keys: auth_key_id references the shared credentials table, and only that
-// kind may back a node.
+// preloadNode returns a session that eager-loads a node's AuthKey and its User.
+// The AuthKey is filtered to pre-auth keys: auth_key_id references the shared
+// credentials table, and only that kind may back a node.
 func preloadNode(tx *gorm.DB) *gorm.DB {
 	return tx.
 		Preload("AuthKey", "kind = ?", types.CredentialPreAuthKey).
-		Preload("AuthKey.User").
 		Preload("User")
+}
+
+// listNodes returns the nodes tx selects as [preloadNode] loads them, in ID
+// order. A preload binds an ID for each node, and a database refuses a
+// statement that binds too many. Here the keys come by a subquery, and only the
+// users that the nodes name, or all if those are too many to bind.
+func listNodes(tx *gorm.DB) (types.Nodes, error) {
+	fresh := tx.Session(&gorm.Session{NewDB: true})
+	tx = tx.Model(&types.Node{}).Session(&gorm.Session{})
+
+	var (
+		nodes = types.Nodes{}
+		keys  []*types.JoinKey
+		users []*types.User
+	)
+
+	err := tx.Order("id").Find(&nodes).Error
+	if err != nil || len(nodes) == 0 {
+		return nodes, err
+	}
+
+	err = fresh.
+		Where("kind = ?", types.CredentialPreAuthKey).
+		Where("id IN (?)", tx.Select("auth_key_id")).
+		Find(&keys).Error
+	if err != nil {
+		return nil, err
+	}
+
+	named := set.Set[uint]{}
+
+	for _, n := range nodes {
+		if n.UserID != nil {
+			named.Add(*n.UserID)
+		}
+	}
+
+	of := fresh
+	if len(named) <= idsPerStatement {
+		of = fresh.Where("id IN ?", named.Slice())
+	}
+
+	err = of.Find(&users).Error
+	if err != nil {
+		return nil, err
+	}
+
+	userByID := make(map[uint]*types.User, len(users))
+	for _, u := range users {
+		userByID[u.ID] = u
+	}
+
+	keyByID := make(map[uint64]*types.JoinKey, len(keys))
+	for _, k := range keys {
+		keyByID[k.ID] = k
+	}
+
+	for _, n := range nodes {
+		if n.UserID != nil {
+			n.User = userByID[*n.UserID]
+		}
+
+		if n.AuthKeyID != nil {
+			n.AuthKey = keyByID[*n.AuthKeyID]
+		}
+	}
+
+	return nodes, nil
 }
 
 var (
@@ -66,18 +135,7 @@ func ListPeers(
 	nodeID types.NodeID,
 	peerIDs ...types.NodeID,
 ) (types.Nodes, error) {
-	nodes := types.Nodes{}
-
-	err := preloadNode(tx).
-		Where("id <> ?", nodeID).
-		Where(peerIDs).Find(&nodes).Error
-	if err != nil {
-		return types.Nodes{}, err
-	}
-
-	slices.SortFunc(nodes, func(a, b *types.Node) int { return cmp.Compare(a.ID, b.ID) })
-
-	return nodes, nil
+	return listNodes(tx.Where("id <> ?", nodeID).Where(peerIDs))
 }
 
 // ListNodes queries the database for either all nodes if no parameters are given
@@ -89,22 +147,53 @@ func (hsdb *HSDatabase) ListNodes(nodeIDs ...types.NodeID) (types.Nodes, error) 
 // ListNodes queries the database for either all nodes if no parameters are given
 // or for the given nodes if at least one node ID is given as parameter.
 func ListNodes(tx *gorm.DB, nodeIDs ...types.NodeID) (types.Nodes, error) {
-	nodes := types.Nodes{}
+	return listNodes(tx.Where(nodeIDs))
+}
 
-	err := preloadNode(tx).
-		Where(nodeIDs).Find(&nodes).Error
-	if err != nil {
-		return nil, err
-	}
+// maxWriterWait bounds how long a start waits for the writes of the server before it.
+const maxWriterWait = 30 * time.Second
 
-	return nodes, nil
+// NodesAtStart returns the nodes, once no write of what a start reads is still on its
+// way: a server that stopped can leave one whose COMMIT PostgreSQL has yet to do. An
+// address in it would be handed out again, or the policy before it be served. It also
+// forgets who made a node when that user is gone.
+func (hsdb *HSDatabase) NodesAtStart(ctx context.Context) (types.Nodes, error) {
+	return Write(hsdb.DB.WithContext(ctx), func(tx *gorm.DB) (types.Nodes, error) {
+		if tx.Name() == "postgres" {
+			err := BoundLockWait(tx, maxWriterWait)
+			if err != nil {
+				return nil, err
+			}
+
+			err = tx.Exec(
+				"LOCK TABLE users, nodes, policies IN SHARE ROW EXCLUSIVE MODE",
+			).Error
+			if err != nil {
+				return nil, fmt.Errorf(
+					"waiting for the writes of another connection to end: %w",
+					err,
+				)
+			}
+		}
+
+		err := tx.Exec(
+			"UPDATE nodes SET created_by_user_id = NULL " +
+				"WHERE created_by_user_id IS NOT NULL AND NOT EXISTS " +
+				"(SELECT 1 FROM users WHERE users.id = nodes.created_by_user_id)",
+		).Error
+		if err != nil {
+			return nil, fmt.Errorf("forgetting the deleted users who made nodes: %w", err)
+		}
+
+		return ListNodes(tx)
+	})
 }
 
 func (hsdb *HSDatabase) ListEphemeralNodes() (types.Nodes, error) {
 	return Read(hsdb.DB, func(rx *gorm.DB) (types.Nodes, error) {
 		nodes := types.Nodes{}
 
-		err := rx.Joins("AuthKey").Where("nodes.ephemeral = true").Find(&nodes).Error
+		err := rx.Where("nodes.ephemeral = true").Find(&nodes).Error
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +287,42 @@ func (hsdb *HSDatabase) NodeSetExpiry(nodeID types.NodeID, expiry *time.Time) er
 // NodeSetExpiry sets a new expiry time for a node.
 // If expiry is nil, the node's expiry is disabled (node will never expire).
 func NodeSetExpiry(tx *gorm.DB, nodeID types.NodeID, expiry *time.Time) error {
-	return tx.Model(&types.Node{}).Where("id = ?", nodeID).Update("expiry", expiry).Error
+	result := tx.Model(&types.Node{}).Where("id = ?", nodeID).Update("expiry", expiry)
+	if result.Error != nil {
+		return result.Error
+	}
+
+	// The lifetime deletes drop the row before the world node; a zero here
+	// means the row is gone, not that the value happened to match (SQLite
+	// and Postgres both count matched rows).
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+
+	return nil
+}
+
+// NodeSetKeyExpiry sets a node's expiry and whether key expiry is disabled,
+// which keeps the expiry for when it is enabled again.
+func (hsdb *HSDatabase) NodeSetKeyExpiry(
+	nodeID types.NodeID,
+	expiry *time.Time,
+	disabled bool,
+) error {
+	return hsdb.Write(func(tx *gorm.DB) error {
+		result := tx.Model(&types.Node{}).Where("id = ?", nodeID).
+			Updates(map[string]any{"expiry": expiry, "key_expiry_disabled": disabled})
+		if result.Error != nil {
+			return result.Error
+		}
+
+		// As in [NodeSetExpiry]: no row matched means the row is gone.
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+
+		return nil
+	})
 }
 
 func (hsdb *HSDatabase) DeleteNode(node *types.Node) error {
@@ -576,6 +700,12 @@ func (hsdb *HSDatabase) CreateNodeForTest(
 		UserID:         &user.ID,
 		RegisterMethod: util.RegisterMethodAuthKey,
 		AuthKeyID:      &pakID,
+		// What the official client reports of itself: test nodes are
+		// Tailscale's clients, so capability mode sends them capabilities.
+		Hostinfo: &tailcfg.Hostinfo{
+			GoVersion:  runtime.Version(),
+			IPNVersion: version.Long(),
+		},
 	}
 
 	err = hsdb.DB.Save(node).Error

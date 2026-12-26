@@ -20,7 +20,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/templates"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/oauth2"
@@ -75,11 +74,15 @@ type AuthProviderOIDC struct {
 	serverURL string
 	cfg       *types.OIDCConfig
 
+	// authCache holds auth information between the auth and the callback
+	// steps, keyed by OIDC state. Admission refuses new state at capacity
+	// instead of evicting; reads use Peek to preserve insertion order, so the
+	// oldest entry expires first.
+	authCache *expirable.LRU[string, AuthInfo]
+
 	// authCacheMu serializes non-evicting admission and single-use consumption.
-	// Reads use Peek to preserve insertion order, so the oldest entry expires first.
 	authCacheMu            sync.Mutex
 	authCacheRegistrations atomic.Int64
-	authCache              *expirable.LRU[string, AuthInfo]
 
 	// userMu makes the lookup and create in [AuthProviderOIDC.createOrUpdateUserFromClaim]
 	// atomic, so concurrent first logins of one identity share a single user.
@@ -278,6 +281,8 @@ func (a *AuthProviderOIDC) authHandler(
 
 	extras = append(extras, oidc.Nonce(nonce))
 
+	// Cache the registration info; a full cache refuses rather than
+	// evicting a live session to admit another.
 	if !a.addAuthInfoToState(state, registrationInfo) {
 		writer.Header().Set("Retry-After", "10")
 		httpUserError(
@@ -334,7 +339,8 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 	}
 
 	// A cookie-bound callback spends its state even if authentication fails;
-	// retrying then requires a fresh login flow rather than reusing the callback.
+	// retrying then requires a fresh login flow rather than reusing the
+	// callback, and a failed exchange must release the pending-state slot.
 	authInfo := a.getAuthInfoFromState(state)
 	if authInfo == nil {
 		httpUserError(
@@ -345,6 +351,8 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 		return
 	}
 
+	// A provider-reported failure spends the callback's state too; the
+	// provider's own description is not echoed to the browser.
 	if req.URL.Query().Get("error") != "" {
 		httpUserError(
 			writer,
@@ -460,7 +468,7 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 		return
 	}
 
-	user, userChange, err := a.createOrUpdateUserFromClaim(&claims)
+	user, err := a.createOrUpdateUserFromClaim(&claims)
 	if err != nil {
 		httpUserError(writer, NewHTTPError(
 			http.StatusInternalServerError,
@@ -470,8 +478,6 @@ func (a *AuthProviderOIDC) OIDCCallbackHandler(
 
 		return
 	}
-
-	a.h.Change(userChange)
 
 	a.beginConfirmation(
 		writer,
@@ -495,7 +501,10 @@ func userInfoForSubject(
 	return claims, claims.Sub == subject
 }
 
-// mergeEmailClaims keeps each verification flag with the address it describes.
+// mergeEmailClaims keeps each verification flag with the address it
+// describes: the id-token flag only certifies the id-token address, and the
+// userinfo flag only certifies the userinfo address. A different address
+// takes its own flag; the same address takes either.
 func mergeEmailClaims(
 	claims *types.OIDCClaims,
 	userinfo *types.OIDCUserInfo,
@@ -606,7 +615,9 @@ func validateOIDCAllowedDomains(
 ) error {
 	if len(allowedDomains) > 0 {
 		if _, domain, found := strings.CutLast(claims.Email, "@"); !found ||
-			!slices.Contains(allowedDomains, domain) {
+			!slices.ContainsFunc(allowedDomains, func(d string) bool {
+				return domainEqual(d, domain)
+			}) {
 			return NewHTTPError(
 				http.StatusUnauthorized,
 				"unauthorised domain",
@@ -616,6 +627,31 @@ func validateOIDCAllowedDomains(
 	}
 
 	return nil
+}
+
+// domainEqual folds ASCII letters only, as DNS does (RFC 4343).
+// strings.EqualFold would also fold Unicode lookalikes such as
+// U+017F onto "s" and widen the allowlist.
+func domainEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range len(a) {
+		if asciiLower(a[i]) != asciiLower(b[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func asciiLower(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+
+	return c
 }
 
 // validateOIDCAllowedGroups checks if AllowedGroups is provided,
@@ -709,6 +745,23 @@ func doOIDCAuthorization(
 	return nil
 }
 
+// getAuthInfoFromState retrieves and consumes the auth info for a state. The
+// entry is removed on read so a state is single-use: a replayed callback cannot
+// resolve the same auth session twice, even within the cache TTL.
+func (a *AuthProviderOIDC) getAuthInfoFromState(state string) *AuthInfo {
+	a.authCacheMu.Lock()
+	defer a.authCacheMu.Unlock()
+
+	authInfo, ok := a.authCache.Peek(state)
+	a.authCache.Remove(state)
+
+	if !ok {
+		return nil
+	}
+
+	return &authInfo
+}
+
 func (a *AuthProviderOIDC) addAuthInfoToState(state string, info AuthInfo) bool {
 	a.authCacheMu.Lock()
 	defer a.authCacheMu.Unlock()
@@ -746,70 +799,45 @@ func (a *AuthProviderOIDC) addAuthInfoToState(state string, info AuthInfo) bool 
 	return true
 }
 
-// getAuthInfoFromState retrieves and consumes the auth info for a state. The
-// entry is removed on read so a state is single-use: a replayed callback cannot
-// resolve the same auth session twice, even within the cache TTL.
-func (a *AuthProviderOIDC) getAuthInfoFromState(state string) *AuthInfo {
-	a.authCacheMu.Lock()
-	defer a.authCacheMu.Unlock()
-
-	authInfo, ok := a.authCache.Peek(state)
-	a.authCache.Remove(state)
-
-	if !ok {
-		return nil
-	}
-
-	return &authInfo
-}
-
 func (a *AuthProviderOIDC) createOrUpdateUserFromClaim(
 	claims *types.OIDCClaims,
-) (*types.User, change.Change, error) {
-	var (
-		user    *types.User
-		err     error
-		newUser bool
-		c       change.Change
-	)
-
+) (*types.User, error) {
 	a.userMu.Lock()
 	defer a.userMu.Unlock()
 
-	user, err = a.h.state.GetUserByOIDCIdentifier(claims.Identifier())
+	user, err := a.h.state.GetUserByOIDCIdentifier(claims.Identifier())
 	if err != nil && !errors.Is(err, db.ErrUserNotFound) {
-		return nil, change.Change{}, fmt.Errorf("creating or updating user: %w", err)
+		return nil, fmt.Errorf("creating or updating user: %w", err)
 	}
 
 	// if the user is still not found, create a new empty user.
 	// TODO(kradalby): This context is not inherited from the request, which is probably not ideal.
 	// However, we need a context to use the OIDC provider.
-	if user == nil {
-		newUser = true
+	newUser := user == nil
+	if newUser {
 		user = &types.User{}
 	}
 
 	user.FromClaim(claims, a.cfg.RequireVerifiedEmail)
 
 	if newUser {
-		user, c, err = a.h.state.CreateUser(*user)
+		user, err = a.h.state.CreateUser(*user)
 		if err != nil {
-			return nil, change.Change{}, fmt.Errorf("creating user: %w", err)
+			return nil, fmt.Errorf("creating user: %w", err)
 		}
-	} else {
-		_, c, err = a.h.state.UpdateUser(
-			types.UserID(user.ID),
-			func(u *types.User) error {
-				*u = *user
-				return nil
-			},
-		)
-		if err != nil {
-			return nil, change.Change{}, fmt.Errorf("updating user: %w", err)
-		}
+
+		return user, nil
 	}
 
-	return user, c, nil
+	_, err = a.h.state.UpdateUser(types.UserID(user.ID), func(u *types.User) error {
+		*u = *user
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("updating user: %w", err)
+	}
+
+	return user, nil
 }
 
 // registerConfirmCSRFCookie is the cookie name used to bind the
@@ -1132,7 +1160,7 @@ func (a *AuthProviderOIDC) RegisterConfirmGetHandler(
 		info.Hostname = regData.Hostname
 		info.MachineKey = regData.MachineKey.ShortString()
 
-		if node, ok := a.h.state.LoginNode(regData, types.UserID(user.ID)); ok {
+		if node, ok := a.h.state.LoginNode(regData.MachineKey, user.View()); ok {
 			info.ExistingNode = node.GivenName()
 		}
 
@@ -1278,8 +1306,8 @@ func (a *AuthProviderOIDC) RegisterConfirmHandler(
 		content = renderAuthSuccessTemplate(user)
 	} else {
 		_, reauth := a.h.state.LoginNode(
-			authReq.RegistrationData(),
-			types.UserID(user.ID),
+			authReq.RegistrationData().MachineKey,
+			user.View(),
 		)
 
 		node, err := a.handleRegistration(
@@ -1342,7 +1370,7 @@ func (a *AuthProviderOIDC) handleRegistration(
 	authReq *types.AuthRequest,
 	expiry *time.Time,
 ) (types.NodeView, error) {
-	node, _, nodeChange, err := a.h.state.HandleNodeFromAuthPathBy(
+	node, _, err := a.h.state.HandleNodeFromAuthPathBy(
 		ctx,
 		registrationID,
 		authReq,
@@ -1350,8 +1378,6 @@ func (a *AuthProviderOIDC) handleRegistration(
 		expiry,
 		util.RegisterMethodOIDC,
 	)
-	a.h.Change(nodeChange)
-
 	if err != nil {
 		if errors.Is(err, types.ErrHostinfoTooLarge) {
 			return types.NodeView{}, newHTTPUserError(

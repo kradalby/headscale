@@ -154,7 +154,7 @@ func apiv2DevicesGoClient(
 
 	// SetKey — seed a real expiry first so disabling it is a state transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err = srv.State().SetNodeExpiry(id, &future)
+	_, err = srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 	require.True(t, srvNodeView(t, srv, id).Expiry().Valid())
 
@@ -372,7 +372,7 @@ func apiv2DevicesTSCLI(
 
 	// Key — seed a real expiry first so disabling it is a transition.
 	future := time.Now().Add(24 * time.Hour)
-	_, _, err := srv.State().SetNodeExpiry(id, &future)
+	_, err := srv.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 
 	run("set", "device", "key", "--device", deviceID, "--disable-expiry")
@@ -629,7 +629,7 @@ func TestNoChangePolicyWrite(t *testing.T) {
 	src := types.NodeID(desk.Netmap().SelfNode.ID())
 	//nolint:gosec // test node IDs are small
 	dst := types.NodeID(server.Netmap().SelfNode.ID())
-	srv.State().SetLastSSHAuth(src, dst)
+	srv.State().SetLastSSHAuthForTest(src, dst)
 
 	// Late frames from the joins settle first.
 	var frames, steady int

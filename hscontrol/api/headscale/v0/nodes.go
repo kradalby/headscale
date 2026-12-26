@@ -386,7 +386,8 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			{code: CodeNameTaken},
 			{code: CodeExpiryInPast},
 		},
-		nodeNotFound...), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
+		nodeNotFound...,
+	), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
 		var patch state.NodePatch
 
 		body := in.Body
@@ -422,8 +423,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.PatchNode(id, rev, patch)
-		b.Change(c)
+		nv, err := b.State.PatchNode(id, rev, patch)
 
 		switch {
 		case errors.Is(err, state.ErrNodeNameNotUnique):
@@ -461,9 +461,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 
 		obj := nodeObject(id, b.State)
 
-		cs, err := b.State.DeleteNodeIf(id, rev)
-		b.Change(cs...)
-
+		err = b.State.DeleteNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, obj)
 		}
@@ -484,9 +482,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.ExpireNodeIf(id, rev)
-		b.Change(c)
-
+		nv, err := b.State.ExpireNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -511,9 +507,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
-		b.Change(c)
-
+		nv, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -534,7 +528,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Change)
+		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Ping)
 		if refused, ok := errors.AsType[*state.ClientUpdateRefusedError](err); ok {
 			p := newProblem(
 				CodeUpdateRefused,
@@ -567,7 +561,8 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			{code: CodeTagsRequired},
 			{code: CodeTagsNotPermitted},
 		},
-		nodeNotFound...), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
+		nodeNotFound...,
+	), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
 		want := in.Body.Tags
 
 		// Answered in the check, after the tags.
@@ -618,7 +613,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		// The check's errors are answered as it made them.
 		var refused error
 
-		nv, c, err := b.State.SetNodeTagsIf(
+		nv, err := b.State.SetNodeTagsIf(
 			id,
 			want,
 			func(pol state.TagPolicy) (string, error) {
@@ -628,7 +623,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return rev, err
 			},
 		)
-		b.Change(c)
 
 		switch {
 		case refused != nil:
@@ -678,9 +672,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetApprovedRoutesIf(id, routes, rev)
-		b.Change(c)
-
+		nv, err := b.State.SetApprovedRoutesIf(id, routes, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -864,7 +856,7 @@ func ifMatchTags(h string) ([]string, bool) {
 	}
 }
 
-// nameTaken is name_taken naming the node that has name.
+// nameTaken is name_taken naming the node that has name, if one has it already.
 func (b Backend) nameTaken(name string) error {
 	p := newProblem(CodeNameTaken, "Another node has this name; object names it.")
 	p.Details["name"] = name
@@ -877,9 +869,12 @@ func (b Backend) nameTaken(name string) error {
 				Name: nv.GivenName(),
 			}
 
-			break
+			return p
 		}
 	}
+
+	p.Detail = "Another node had this name or is getting it, and that is not stored yet; " +
+		"try again."
 
 	return p
 }

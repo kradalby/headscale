@@ -140,23 +140,24 @@ func TestAdminTagReplacement(t *testing.T) {
 	requireDeviceTags(t, srv, cl, id, "tag:one")
 
 	for _, tags := range [][]string{nil, {"missing-prefix"}, {"tag:missing"}} {
-		_, _, err := srv.State().SetNodeTags(id, tags)
+		_, err := srv.State().SetNodeTags(id, tags)
 		require.Error(t, err)
 		requireDeviceTags(t, srv, cl, id, "tag:one")
 	}
 
 	// Administrators may assign a tag the registering user cannot request.
 	for _, tag := range []string{"tag:two", "tag:other"} {
-		_, change, err := srv.State().SetNodeTags(id, []string{tag})
+		_, err := srv.State().SetNodeTags(id, []string{tag})
 		require.NoError(t, err)
-		srv.App.Change(change)
 		requireDeviceTags(t, srv, cl, id, tag)
 	}
 
 	hi := srvNodeView(t, srv, id).Hostinfo().AsStruct()
 	require.NoError(t, cl.Relogin(t.Context(), key, true, hi))
 	cl.WaitForUpdate(t, 10*time.Second)
-	requireDeviceTags(t, srv, cl, id, "tag:other")
+
+	// A login gives the tags of its key again.
+	requireDeviceTags(t, srv, cl, id, "tag:one")
 }
 
 func TestTaggedKeyRelogin(t *testing.T) {
@@ -285,13 +286,14 @@ func TestInteractiveTagChanges(t *testing.T) {
 
 			node := srvNodeView(t, srv, id)
 			assert.Equal(t, owner.ID, node.UserID().Get())
-			assert.False(t, node.IsEphemeral())
+			assert.Equal(t, ephemeral, node.IsEphemeral(), "as it joined")
 			assert.False(t, node.AuthKeyID().Valid())
 		})
 	}
 }
 
-// A map request can update Hostinfo but cannot authorize a tag change.
+// A client that asks for other tags without a login gets them from its user. A tagged
+// device has none who could give them, and its key expires.
 func TestTagRequestsWithoutReauth(t *testing.T) {
 	t.Parallel()
 
@@ -318,7 +320,7 @@ func TestTagRequestsWithoutReauth(t *testing.T) {
 
 			cl := servertest.NewClient(t, srv, "agent", opts...)
 			id := findNodeID(t, srv, cl.Name)
-			request := func(hostname string, requested, want []string) {
+			request := func(hostname string, requested, want []string, expires bool) {
 				t.Helper()
 				hi := srvNodeView(t, srv, id).Hostinfo().AsStruct()
 				hi.Hostname = hostname
@@ -330,16 +332,24 @@ func TestTagRequestsWithoutReauth(t *testing.T) {
 					return ok && node.Hostinfo().Hostname() == hostname
 				}, 10*time.Second, 100*time.Millisecond)
 				requireDeviceTags(t, srv, cl, id, want...)
+				require.Equal(t, expires, srvNodeView(t, srv, id).IsExpired())
 			}
-			request("add", []string{"tag:two"}, initial)
+
+			asked := []string{"tag:two"}
+			if login == "tagged" {
+				request("add", asked, initial, true)
+
+				return
+			}
+
+			request("add", asked, asked, false)
 
 			admin := []string{"tag:one", "tag:two"}
-			_, change, err := srv.State().SetNodeTags(id, admin)
+			_, err := srv.State().SetNodeTags(id, admin)
 			require.NoError(t, err)
-			srv.App.Change(change)
 			requireDeviceTags(t, srv, cl, id, admin...)
-			request("reduce", []string{"tag:one"}, admin)
-			request("clear", nil, admin)
+			request("same", asked, admin, false)
+			request("clear", nil, admin, true)
 		})
 	}
 }

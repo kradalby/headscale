@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
 )
 
@@ -200,9 +199,12 @@ func (pol *Policy) countDestinations(
 
 		seen[dst.String()] = true
 
-		count += int64(len(ips.Prefixes()))
+		// The graph writes an app grant to * as 0.0.0.0/0 and ::/0
+		// (DECISIONS.md, unreduced app grants to *).
 		if dst == Wildcard {
-			count += int64(len(approvedSubnetRoutes(nodes)))
+			count += 2
+		} else {
+			count += int64(len(ips.Prefixes()))
 		}
 	}
 
@@ -262,37 +264,6 @@ func viaDstPorts(cg *compiledGrant, nodes views.Slice[types.NodeView]) int64 {
 		}
 
 		n += dsts * ports
-	}
-
-	return n
-}
-
-// compiledDstPorts counts the destination entries of compiled grants on
-// nodes, as [Policy.checkResolvedDstPorts] estimates them.
-func compiledDstPorts(grants []compiledGrant, nodes views.Slice[types.NodeView]) int64 {
-	var n int64
-
-	count := func(rules []tailcfg.FilterRule) {
-		for _, r := range rules {
-			n += int64(len(r.DstPorts))
-			for _, c := range r.CapGrant {
-				n += int64(len(c.Dsts))
-			}
-		}
-	}
-
-	for _, g := range grants {
-		count(g.rules)
-
-		if g.via != nil {
-			n += viaDstPorts(&g, nodes)
-		}
-
-		if g.self != nil {
-			for _, kr := range g.self.byUser {
-				count(kr.rules)
-			}
-		}
 	}
 
 	return n

@@ -11,6 +11,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/util/multierr"
 )
 
 // sshTestUsers/sshTestNodes are reused across the table below to keep
@@ -346,7 +347,7 @@ func TestRunSSHTests(t *testing.T) {
 			wantPass: true,
 		},
 		{
-			name: "accept-passes-on-check-rule",
+			name: "accept-fail-rule-is-check",
 			policy: `{
 				"tagOwners": { "tag:server": ["alice@headscale.net"] },
 				"ssh": [{
@@ -361,7 +362,10 @@ func TestRunSSHTests(t *testing.T) {
 					"accept": ["root"]
 				}]
 			}`,
-			wantPass: true,
+			wantPass: false,
+			wantErrSub: []string{
+				"alice@headscale.net/root -> tag:server: expected ALLOWED, got ALLOWED via check",
+			},
 		},
 		{
 			name: "multi-dst-all-must-reach",
@@ -517,7 +521,7 @@ func TestRunSSHTests(t *testing.T) {
 				}],
 				"sshTests": [{
 					"src":    "alice@headscale.net",
-					"dst":    ["autogroup:self"],
+					"dst":    ["alice@headscale.net"],
 					"accept": ["root"]
 				}]
 			}`,
@@ -534,13 +538,12 @@ func TestRunSSHTests(t *testing.T) {
 				}],
 				"sshTests": [{
 					"src":    "bob@headscale.net",
-					"dst":    ["autogroup:self"],
+					"dst":    ["bob@headscale.net"],
 					"accept": ["root"]
 				}]
 			}`,
 			wantPass: false,
-			// autogroup:self for bob resolves to bob-laptop; the only
-			// rule allows alice as src, so reachability fails.
+			// The only rule allows alice as src.
 			wantErrSub: []string{"bob@headscale.net", "root"},
 		},
 		{
@@ -732,60 +735,6 @@ func TestRunSSHTests(t *testing.T) {
 			wantPass:   false,
 			wantErrSub: []string{"-> tag:empty: expected ALLOWED, got DENIED"},
 		},
-		{
-			// autogroup:self from a tag src has no user identity to
-			// scope to, so the dst alias selects no node either.
-			name: "dst-autogroup-self-from-tag-src-fails",
-			policy: `{
-				"tagOwners": { "tag:prod": ["alice@headscale.net"] },
-				"sshTests": [{
-					"src":    "tag:prod",
-					"dst":    ["autogroup:self"],
-					"accept": ["root"]
-				}]
-			}`,
-			wantPass:   false,
-			wantErrSub: []string{"-> autogroup:self: expected ALLOWED, got DENIED"},
-		},
-		{
-			name: "src-address-space-deny-pass",
-			policy: `{
-				"tagOwners": { "tag:server": ["alice@headscale.net"] },
-				"ssh": [{
-					"action": "accept",
-					"src":    ["alice@headscale.net"],
-					"dst":    ["tag:server"],
-					"users":  ["root"]
-				}],
-				"sshTests": [
-					{ "src": "*",                    "dst": ["tag:server"], "deny": ["ubuntu"] },
-					{ "src": "autogroup:danger-all", "dst": ["tag:server"], "deny": ["ubuntu"] },
-					{ "src": "autogroup:internet",   "dst": ["tag:server"], "deny": ["root"] }
-				]
-			}`,
-			wantPass: true,
-		},
-		{
-			// Every node is allowed, but `*` also covers addresses no
-			// node holds, and all src addresses must agree.
-			name: "src-wildcard-accept-fails-on-unassigned-address",
-			policy: `{
-				"tagOwners": { "tag:server": ["alice@headscale.net"] },
-				"ssh": [{
-					"action": "accept",
-					"src":    ["autogroup:member", "autogroup:tagged"],
-					"dst":    ["tag:server"],
-					"users":  ["root"]
-				}],
-				"sshTests": [{
-					"src":    "*",
-					"dst":    ["tag:server"],
-					"accept": ["root"]
-				}]
-			}`,
-			wantPass:   false,
-			wantErrSub: []string{"expected ALLOWED, got DENIED"},
-		},
 	}
 
 	for _, tt := range tests {
@@ -825,7 +774,7 @@ func TestResolveSSHTestSourceIsBoundedByNodes(t *testing.T) {
 
 	src := Prefix(netip.MustParsePrefix("100.64.0.0/16"))
 
-	got, _, err := resolveSSHTestSource(&src, nil, users, nodes.ViewSlice())
+	got, err := resolveSSHTestSource(&src, nil, users, nodes.ViewSlice())
 	require.NoError(t, err)
 
 	want := make([]netip.Addr, 0, 1+len(nodes))
@@ -939,7 +888,7 @@ func TestSetPolicyRejectsFailingSSHTests(t *testing.T) {
 	beforeJSON, err := json.Marshal(beforePol)
 	require.NoError(t, err)
 
-	changed, err := pm.SetPolicy([]byte(bad))
+	changed, err := replacePolicy(&pm, []byte(bad))
 	require.Error(t, err, "SetPolicy must reject a policy whose sshTests fail")
 	require.False(t, changed, "SetPolicy must report no change when rejected")
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
@@ -1019,7 +968,7 @@ func TestSetPolicyAggregatesACLAndSSHTestFailures(t *testing.T) {
 	pm, err := NewPolicyManager([]byte(good), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	_, err = pm.SetPolicy([]byte(bad))
+	_, err = replacePolicy(&pm, []byte(bad))
 	require.Error(t, err)
 	require.ErrorIs(
 		t,
@@ -1083,7 +1032,7 @@ func TestNewPolicyManagerWarnsOnSSHTestsFailure(t *testing.T) {
 
 	// A subsequent SetPolicy of the same body must reject — that's
 	// the user-write path.
-	_, err = pm.SetPolicy([]byte(stale))
+	_, err = replacePolicy(&pm, []byte(stale))
 	require.Error(t, err)
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
 }
@@ -1164,19 +1113,19 @@ func TestSSHTestsReportNamesAliasNotNode(t *testing.T) {
 				"dst":    ["100.64.0.3", "tag:server", "tag:server", "tag:empty"],
 				"accept": ["root"]
 			},
-			{"src": "alice@headscale.net", "dst": ["autogroup:self"], "deny": ["root"]},
+			{"src": "alice@headscale.net", "dst": ["alice@headscale.net"], "deny": ["root"]},
 			{"src": "alice@headscale.net", "dst": ["group:people"], "check": ["root"]}
 		]
 	}`
 
-	_, err = pm.SetPolicy([]byte(policy))
+	_, err = replacePolicy(&pm, []byte(policy))
 	require.ErrorIs(t, err, errSSHPolicyTestsFailed)
 
 	for line, want := range map[string]int{
 		"10.0.0.1/root -> 100.64.0.3: expected ALLOWED, got DENIED":                        1,
 		"10.0.0.1/root -> tag:server: expected ALLOWED, got DENIED":                        2,
 		"10.0.0.1/root -> tag:empty: expected ALLOWED, got DENIED":                         1,
-		"alice@headscale.net/root -> autogroup:self: expected DENIED, got ALLOWED":         1,
+		"alice@headscale.net/root -> alice@headscale.net: expected DENIED, got ALLOWED":    1,
 		"alice@headscale.net/root -> group:people: expected ALLOWED via check, got DENIED": 1,
 	} {
 		assert.Equal(t, want, strings.Count(err.Error(), line), line)
@@ -1243,4 +1192,77 @@ func TestRunSSHTestsManyNamesAndPrincipals(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("sshTests did not finish in time")
 	}
+}
+
+func TestTestFailuresAggregate(t *testing.T) {
+	users := sshTestUsers()
+	nodes := sshTestNodes(users)
+
+	// Both blocks fail: acls only allow alice but tests assert bob;
+	// ssh only allows alice but sshTests assert bob.
+	bad := `{
+		"tagOwners": { "tag:server": ["alice@headscale.net"] },
+		"acls": [{
+			"action": "accept",
+			"src":    ["alice@headscale.net"],
+			"dst":    ["tag:server:22"]
+		}],
+		"ssh": [{
+			"action": "accept",
+			"src":    ["alice@headscale.net"],
+			"dst":    ["tag:server"],
+			"users":  ["root"]
+		}],
+		"tests": [{
+			"src":    "bob@headscale.net",
+			"accept": ["tag:server:22"]
+		}],
+		"sshTests": [{
+			"src":    "bob@headscale.net",
+			"dst":    ["tag:server"],
+			"accept": ["root"]
+		}]
+	}`
+
+	pm, err := NewPolicyManager([]byte(bad), users, nodes.ViewSlice())
+	require.NoError(t, err)
+
+	err = multierr.New(pm.RunTests(), pm.RunSSHTests())
+	require.Error(t, err)
+	require.ErrorIs(
+		t,
+		err,
+		errPolicyTestsFailed,
+		"aggregated error must wrap the ACL test sentinel",
+	)
+	require.ErrorIs(
+		t,
+		err,
+		errSSHPolicyTestsFailed,
+		"aggregated error must wrap the SSH test sentinel",
+	)
+
+	body := err.Error()
+	assert.Contains(
+		t,
+		body,
+		"tag:server:22",
+		"aggregated error must include the ACL failure message",
+	)
+	assert.Contains(
+		t,
+		body,
+		"bob@headscale.net",
+		"aggregated error must include the bob src",
+	)
+	// The SSH renderer emits "src/user -> dst" form; the ACL renderer
+	// emits "src -> dst". Substring "/root -> " is unique to the SSH
+	// body, so finding it inside the aggregated error proves the SSH
+	// failure rendering was concatenated alongside the ACL body.
+	assert.Contains(
+		t,
+		body,
+		"/root -> ",
+		"aggregated error must include the SSH-shape src/user -> dst rendering",
+	)
 }

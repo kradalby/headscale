@@ -1,19 +1,19 @@
-//go:generate go tool viewer --type=User,Node,PreAuthKey,Credential
+//go:generate go tool viewer --type=User,Node,PreAuthKey,Credential,JoinKey
 package types
 
-//go:generate go run tailscale.com/cmd/viewer --type=User,Node,PreAuthKey,Credential
+//go:generate go run tailscale.com/cmd/viewer --type=User,Node,PreAuthKey,Credential,JoinKey
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"tailscale.com/util/rands"
 )
 
@@ -121,6 +121,16 @@ func (r AuthID) Validate() error {
 type SSHCheckBinding struct {
 	SrcNodeID NodeID
 	DstNodeID NodeID
+
+	// Src is the source node as the check was asked: the check is for the owner
+	// and login it had then.
+	Src NodeView
+	// SrcExpired is whether its node key had expired by then. Src cannot say:
+	// it answers for the time it is read.
+	SrcExpired bool
+	// Policy is the revision of the policy whose rule asked for the check: who
+	// approves it has seen no later one.
+	Policy uint64
 }
 
 // PendingRegistrationConfirmation captures the server-side state needed
@@ -234,6 +244,14 @@ func (rn *AuthRequest) PrepareForCache() error {
 	}
 
 	if len(data) > MaxRegistrationPayloadBytes {
+		// The rejection reaches the client as an error only; without this
+		// it looks like a server bug to operators, and the size says
+		// whether a real client is hitting the limit.
+		log.Warn().
+			Int("payload_bytes", len(data)).
+			Int("payload_limit", MaxRegistrationPayloadBytes).
+			Msg("registration payload too large, rejecting")
+
 		return fmt.Errorf(
 			"%w: limit %d bytes",
 			ErrRegistrationPayloadTooLarge,
@@ -470,6 +488,9 @@ func (rn *AuthRequest) SetWaitHookForTesting(fn func()) {
 	rn.waiting = fn
 }
 
+// SetReleasedHookForTesting runs fn after Release unlocks its claim.
+func (rn *AuthRequest) SetReleasedHookForTesting(fn func()) { rn.released = fn }
+
 // WaitForAuth returns a channel that is closed once the request is decided.
 func (rn *AuthRequest) WaitForAuth() <-chan struct{} {
 	return rn.done
@@ -511,23 +532,4 @@ type AuthVerdict struct {
 
 func (v AuthVerdict) Accept() bool {
 	return v.Err == nil
-}
-
-// DefaultBatcherWorkers returns the default number of batcher workers.
-// Default to 3/4 of CPU cores, minimum 1, no maximum.
-func DefaultBatcherWorkers() int {
-	return DefaultBatcherWorkersFor(runtime.NumCPU())
-}
-
-// DefaultBatcherWorkersFor returns the default number of batcher workers for a given CPU count.
-// Default to 3/4 of CPU cores, minimum 1, no maximum.
-func DefaultBatcherWorkersFor(cpuCount int) int {
-	const (
-		workerNumerator   = 3
-		workerDenominator = 4
-	)
-
-	defaultWorkers := max((cpuCount*workerNumerator)/workerDenominator, 1)
-
-	return defaultWorkers
 }

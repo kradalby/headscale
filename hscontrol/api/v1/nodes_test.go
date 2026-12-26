@@ -14,7 +14,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 )
@@ -37,15 +36,17 @@ func TestListNodesOnePrimaryPerPrefix(t *testing.T) {
 	require.NoError(t, err)
 
 	router := chi.NewMux()
-	NewAPI(router, Backend{State: st, Change: func(...change.Change) {}, Cfg: &cfg})
+	NewAPI(router, Backend{State: st, Cfg: &cfg})
 
 	user := st.CreateUserForTest("alice")
 	prefix := netip.MustParsePrefix("10.0.0.0/24")
 
 	for _, id := range []types.NodeID{1, 2} {
 		st.PutNodeInStoreForTest(types.Node{
-			ID:             id,
-			Hostname:       "router" + id.String(),
+			ID:       id,
+			Hostname: "router" + id.String(),
+			// The graph admits only nodes with an address.
+			IPv4:           new(netip.MustParseAddr("100.64.0." + id.String())),
 			UserID:         new(user.ID),
 			User:           user,
 			IsOnline:       new(true),

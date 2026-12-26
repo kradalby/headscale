@@ -114,7 +114,7 @@ func getKey(t *testing.T, api humatest.TestAPI, auth, id string) AuthKey {
 func join(t *testing.T, b Backend, secret string) error {
 	t.Helper()
 
-	_, _, err := b.State.HandleNodeFromPreAuthKey(
+	_, err := b.State.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
 			NodeKey:  key.NewNode().Public(),
@@ -145,6 +145,24 @@ func TestAuthKeyExpiredAtTheCheck(t *testing.T) {
 			state,
 		)
 	}
+}
+
+// TestAuthKeyOlderSchemaRows: rows an older schema wrote, which no claim
+// writes today, still read as what they are.
+func TestAuthKeyOlderSchemaRows(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	// Older schemas set used on a reusable key; it stays valid.
+	reusable := types.PreAuthKey{Reusable: true, Used: true}
+	a := authKeyFromView(reusable.View(), false, now, 0)
+	require.True(t, a.Used)
+	require.Equal(t, AuthKeyValid, a.State)
+
+	// A key a node refers to reads used without firstUsed or used.
+	var bare types.PreAuthKey
+	require.True(t, authKeyFromView(bare.View(), true, now, 0).Used)
 }
 
 func TestCreateAuthKey(t *testing.T) {
@@ -612,7 +630,7 @@ func TestListAuthKeys(t *testing.T) {
 			for _, nv := range b.State.ListNodes().All() {
 				if nv.AuthKeyID().Valid() &&
 					strconv.FormatUint(nv.AuthKeyID().Get(), 10) == reusedReusable.ID {
-					_, err := b.State.DeleteNode(nv)
+					err := b.State.DeleteNode(nv)
 					require.NoError(t, err)
 				}
 			}
@@ -655,6 +673,25 @@ func TestListAuthKeys(t *testing.T) {
 			t,
 			AuthKeyUsed,
 			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+		)
+
+		// CHANGELOG, v1 to v0: a revoked key reads revoked, expired or not,
+		// used or not. These rows hold the serializer, not a round trip.
+		stored.Revoked = new(time.Now())
+
+		require.Equal(
+			t,
+			AuthKeyRevoked,
+			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+		)
+
+		stored.Used = false
+
+		require.Equal(
+			t,
+			AuthKeyRevoked,
+			authKeyFromView(stored.View(), false, time.Now(), 0).State,
+			"revoked, expired and never used",
 		)
 	})
 
@@ -789,7 +826,7 @@ func TestAuthKeyOwnerAndCreatorAreOneMoment(t *testing.T) {
 			// creators: the first users query after the references.
 			onQuery(t, b, "users", false, "nodes", func() {
 				whileBlocked(t, func() {
-					_, _, err := b.State.RenameUser(types.UserID(bob.ID), "robert")
+					_, err := b.State.RenameUser(types.UserID(bob.ID), "robert")
 					if err != nil {
 						t.Error(err)
 					}
@@ -835,7 +872,7 @@ func TestGetAuthKey(t *testing.T) {
 			),
 		)
 
-		_, err := b.State.DeleteUser(types.UserID(carol.ID))
+		err := b.State.DeleteUser(types.UserID(carol.ID))
 		require.NoError(t, err)
 
 		p := decodeProblem(t, api.Get(Prefix+"/auth-keys/"+k.ID, auth), CodeNotFound)
@@ -859,7 +896,7 @@ func TestGetAuthKey(t *testing.T) {
 		)
 		require.Equal(t, "dave", k.CreatedBy.LoginName)
 
-		_, err = b.State.DeleteUser(types.UserID(dave.ID))
+		err = b.State.DeleteUser(types.UserID(dave.ID))
 		require.NoError(t, err)
 
 		got := getKey(t, api, auth, k.ID)

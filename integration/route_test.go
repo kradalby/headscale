@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -27,7 +28,9 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/ipproto"
+	"tailscale.com/types/key"
 	"tailscale.com/types/views"
 	"tailscale.com/util/must"
 	"tailscale.com/util/slicesx"
@@ -106,8 +109,10 @@ func TestEnablingRoutes(t *testing.T) {
 	// they are not yet enabled.
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -143,8 +148,10 @@ func TestEnablingRoutes(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		// Verify that the clients can see the new routes
 		for _, client := range allClients {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -207,8 +214,10 @@ func TestEnablingRoutes(t *testing.T) {
 	// Verify that the clients can see the new routes
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -389,8 +398,10 @@ func TestHASubnetRouterFailover(t *testing.T) {
 	// they are not yet enabled.
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -1896,8 +1907,11 @@ func TestSubnetRouteACL(t *testing.T) {
 		var status *ipnstate.Status
 
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			s, err := client.Status()
-			assert.NoError(c, err)
+			s := assertClientStatus(c, client)
+			if s == nil {
+				return
+			}
+
 			assert.NotNil(c, s)
 
 			if s != nil {
@@ -1960,8 +1974,10 @@ func TestSubnetRouteACL(t *testing.T) {
 	// they are not yet enabled.
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -1990,11 +2006,15 @@ func TestSubnetRouteACL(t *testing.T) {
 
 	// Verify that the client has routes from the primary machine
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		srs1, err := subRouter1.Status()
-		assert.NoError(c, err)
+		srs1 := assertClientStatus(c, subRouter1)
+		if srs1 == nil {
+			return
+		}
 
-		clientStatus, err := client.Status()
-		assert.NoError(c, err)
+		clientStatus := assertClientStatus(c, client)
+		if clientStatus == nil {
+			return
+		}
 
 		srs1PeerStatus := clientStatus.Peer[srs1.Self.PublicKey]
 
@@ -2037,6 +2057,23 @@ func TestSubnetRouteACL(t *testing.T) {
 		},
 	}
 
+	// The client announces no route and runs Tailscale's client, so with
+	// capability sources on, group:admins goes as the capability its
+	// members carry; both nodes are user4's, so the client admits exactly
+	// the addresses the address form lists.
+	admins := nodecap.Cap("https://headscale.net/cap/src/group:admins")
+	capSources := requireCapabilitySources(t, headscale)
+
+	// Unswitched, the run must reach headscale's default.
+	if os.Getenv("HEADSCALE_INTEGRATION_CAPABILITY_SOURCES") == "" {
+		require.True(t, capSources, "headscale names sources by capability by default")
+	}
+
+	if capSources {
+		wantClientFilter[0].Srcs = []netip.Prefix{}
+		wantClientFilter[0].SrcCaps = []nodecap.Cap{admins}
+	}
+
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		clientNm, err := client.Netmap()
 		assert.NoError(c, err)
@@ -2056,11 +2093,26 @@ func TestSubnetRouteACL(t *testing.T) {
 				),
 			)
 		}
+
+		if !capSources {
+			return
+		}
+
+		assert.True(
+			c,
+			clientNm.SelfNode.HasCap(admins),
+			"the client carries group:admins",
+		)
+
+		for _, p := range clientNm.Peers {
+			assert.True(c, p.HasCap(admins), "peer %s carries group:admins", p.Name())
+		}
 	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.FastPoll, "Waiting for client packet filter to update")
 
 	// Wait for packet filter updates to propagate to subnet router netmap
 	// The two ACL rules (group:admins -> group:admins:* and group:admins -> 10.33.0.0/16:*)
 	// are merged into one filter rule since they share the same SrcIPs and IPProto.
+	// A node announcing routes is sent addresses in either mode.
 	wantSubnetFilter := []filter.Match{
 		{
 			IPProto: views.SliceOf([]ipproto.Proto{
@@ -2168,8 +2220,10 @@ func TestEnablingExitRoutes(t *testing.T) {
 	// they are not yet enabled.
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -2206,8 +2260,10 @@ func TestEnablingExitRoutes(t *testing.T) {
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
 		// Verify that the clients can see the new routes
 		for _, client := range allClients {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			for _, peerKey := range status.Peers() {
 				peerStatus := status.Peer[peerKey]
@@ -2334,8 +2390,10 @@ func TestExitRoutesWithAutogroupInternetACL(t *testing.T) {
 	// reads (see tailscale.com/ipn/ipnlocal/local.go).
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			peerCount := 0
 
@@ -2473,8 +2531,10 @@ func TestSubnetRouterMultiNetwork(t *testing.T) {
 	// Verify that no routes has been sent to the client,
 	// they are not yet enabled.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user1c.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user1c)
+		if status == nil {
+			return
+		}
 
 		for _, peerKey := range status.Peers() {
 			peerStatus := status.Peer[peerKey]
@@ -2503,8 +2563,10 @@ func TestSubnetRouterMultiNetwork(t *testing.T) {
 
 	// Verify that the routes have been sent to the client
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user2c.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user2c)
+		if status == nil {
+			return
+		}
 
 		for _, peerKey := range status.Peers() {
 			peerStatus := status.Peer[peerKey]
@@ -2635,8 +2697,10 @@ func TestSubnetRouterMultiNetworkExitNode(t *testing.T) {
 	// Verify that no routes has been sent to the client,
 	// they are not yet enabled.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user1c.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user1c)
+		if status == nil {
+			return
+		}
 
 		for _, peerKey := range status.Peers() {
 			peerStatus := status.Peer[peerKey]
@@ -2663,8 +2727,10 @@ func TestSubnetRouterMultiNetworkExitNode(t *testing.T) {
 
 	// Wait for exit routes to be visible to the client.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user2c.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user2c)
+		if status == nil {
+			return
+		}
 
 		for _, peerKey := range status.Peers() {
 			peerStatus := status.Peer[peerKey]
@@ -2688,8 +2754,11 @@ func TestSubnetRouterMultiNetworkExitNode(t *testing.T) {
 
 	// Wait for exit node to become active.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user2c.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user2c)
+		if status == nil {
+			return
+		}
+
 		assert.NotNil(c, status.ExitNodeStatus, "exit node should be active")
 	}, 30*time.Second, 500*time.Millisecond, "exit node activation")
 
@@ -3317,8 +3386,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						// Debug output to understand peer visibility
 						t.Logf(
@@ -3440,8 +3511,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -3520,8 +3593,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -3604,8 +3679,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -3694,8 +3771,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -3764,8 +3843,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -3830,8 +3911,10 @@ func TestAutoApproveMultiNetwork(t *testing.T) {
 
 					// Verify that the routes have been sent to the client.
 					assert.EventuallyWithT(t, func(c *assert.CollectT) {
-						status, err := client.Status()
-						assert.NoError(c, err)
+						status := assertClientStatus(c, client)
+						if status == nil {
+							return
+						}
 
 						for _, peerKey := range status.Peers() {
 							peerStatus := status.Peer[peerKey]
@@ -4174,11 +4257,15 @@ func TestSubnetRouteACLFiltering(t *testing.T) {
 
 	// Now check the client node status
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		nodeStatus, err := nodeClient.Status()
-		assert.NoError(c, err)
+		nodeStatus := assertClientStatus(c, nodeClient)
+		if nodeStatus == nil {
+			return
+		}
 
-		routerStatus, err := routerClient.Status()
-		assert.NoError(c, err)
+		routerStatus := assertClientStatus(c, routerClient)
+		if routerStatus == nil {
+			return
+		}
 
 		// Check that the node can see the subnet routes from the router
 		routerPeerStatus := nodeStatus.Peer[routerStatus.Self.PublicKey]
@@ -4476,8 +4563,10 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 
 	// Verify Client A sees only Router A's subnet route (via steering).
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := clientA.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, clientA)
+		if status == nil {
+			return
+		}
 
 		routerAID := routerA.MustID()
 		routerBID := routerB.MustID()
@@ -4508,8 +4597,10 @@ func TestGrantViaSubnetSteering(t *testing.T) {
 
 	// Verify Client B sees only Router B's subnet route (via steering).
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := clientB.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, clientB)
+		if status == nil {
+			return
+		}
 
 		routerAID := routerA.MustID()
 		routerBID := routerB.MustID()
@@ -5051,8 +5142,10 @@ func TestHASubnetRouterFailoverBothOffline(t *testing.T) {
 
 	// R2 — client view.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		clientStatus, err := client.Status()
-		assert.NoError(c, err)
+		clientStatus := assertClientStatus(c, client)
+		if clientStatus == nil {
+			return
+		}
 
 		srs2 := subRouter2.MustStatus()
 
@@ -5305,8 +5398,10 @@ func TestHASubnetRouterFailoverBothOfflineCablePull(t *testing.T) {
 
 	// R2 — client should observe r2 online with the route.
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		clientStatus, err := client.Status()
-		assert.NoError(c, err)
+		clientStatus := assertClientStatus(c, client)
+		if clientStatus == nil {
+			return
+		}
 
 		srs2 := subRouter2.MustStatus()
 
@@ -5608,12 +5703,40 @@ func TestHASubnetRouterFailoverDockerDisconnect(t *testing.T) {
 	// ============================================================
 	t.Log("=== Phase 4a: cable-pull r1, expect failover to r2. ===")
 
+	var r1Key key.NodePublic
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		st, err := subRouter1.Status()
+		if !assert.NoError(c, err) {
+			return
+		}
+
+		r1Key = st.Self.PublicKey
+	}, propagationTime, 200*time.Millisecond, "phase 4a: read r1's node key")
+
 	require.NoError(
 		t,
 		subRouter1.DisconnectFromNetwork(usernet1),
 		"phase 4a: docker disconnect r1",
 	)
 	requirePrimary(nodeID2, "phase 4a: r2 promoted after r1 down")
+
+	// The server can elect r2 before its map arrives. Wait for r2 to stop
+	// routing through r1 before pulling its cable, or table52 can strand the
+	// route and prevent Docker from restoring r2's gateway on reconnect.
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		st, err := subRouter2.Status()
+		if !assert.NoError(c, err) {
+			return
+		}
+
+		peer, ok := st.Peer[r1Key]
+		assert.True(c, ok, "r2 should list r1 as a peer")
+
+		if ok && peer.PrimaryRoutes != nil {
+			assert.NotContains(c, peer.PrimaryRoutes.AsSlice(), pref)
+		}
+	}, propagationTime, 200*time.Millisecond, "phase 4a: r2 no longer routes pref via r1")
 
 	t.Log("=== Phase 4b: cable-pull r2, primary must NOT flap to offline r1. ===")
 	require.NoError(

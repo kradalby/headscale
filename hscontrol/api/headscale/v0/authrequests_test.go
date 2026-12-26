@@ -10,12 +10,12 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -25,7 +25,6 @@ import (
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -71,7 +70,7 @@ func pendingSSHCheck(
 		)
 		require.NoError(t, err)
 
-		nodes[i], _, err = b.State.HandleNodeFromPreAuthKey(
+		nodes[i], err = b.State.HandleNodeFromPreAuthKey(
 			tailcfg.RegisterRequest{
 				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
 				NodeKey:  key.NewNode().Public(),
@@ -83,7 +82,8 @@ func pendingSSHCheck(
 	}
 
 	id := types.MustAuthID()
-	req := types.NewSSHCheckAuthRequest(nodes[0].ID(), nodes[1].ID())
+	check, _ := b.State.SSHCheck(nodes[0].ID(), nodes[1].ID(), "root")
+	req := check.AuthRequest()
 	require.NoError(t, b.State.SetAuthCacheEntry(id, req))
 
 	return id, req, nodes
@@ -148,7 +148,10 @@ func userIDOf(u *types.User) string { return strconv.FormatUint(uint64(u.ID), 10
 // its ID alone, with no name made up for it.
 func TestAuthRequestNodeGone(t *testing.T) {
 	b := newBackend(t)
-	b.State.PutNodeInStoreForTest(types.Node{ID: 5, GivenName: "web"})
+	b.State.PutNodeInStoreForTest(types.Node{
+		ID: 5, GivenName: "web",
+		IPv4: new(netip.MustParseAddr("100.64.0.5")), Tags: []string{"tag:web"},
+	})
 
 	require.Equal(t, &SSHCheckNodeReference{ID: "5", Name: "web"}, b.authRequestNode(5))
 	require.Equal(t, &SSHCheckNodeReference{ID: "999"}, b.authRequestNode(999))
@@ -877,17 +880,25 @@ func TestRegistrationErrorsAnswered(t *testing.T) {
 		"ErrAuthRequestKind":                    CodeAuthRequestKind,
 		"ErrRequestedTagsInvalidOrNotPermitted": CodeTagsNotPermitted,
 		"ErrNodeKeyInUse":                       CodeRegistrationRefused,
-		"ErrHostinfoTooLarge":                   CodeRegistrationRefused, // types.ValidateHostinfo
-		"ErrUserNotFound":                       CodeInvalidField,        // the read of the user
+		"ErrDeviceUnsure":                       CodeUnhealthy,
+		"ErrStoredLater":                        CodeUnhealthy,
+		// types.ValidateHostinfo
+		"ErrHostinfoTooLarge": CodeRegistrationRefused,
+		// the read of the user
+		"ErrUserNotFound": CodeInvalidField,
 	}
 	faults := map[string]string{
 		"ErrNodeHasNeitherUserNorTags":    "the ownership the server built is wrong",
 		"ErrNodeMarkedTaggedButHasNoTags": "the ownership the server built is wrong",
 		"ErrTaggedNodeHasUser":            "the ownership the server built is wrong",
+		"ErrCommitUnknown":                "the database went away at COMMIT, and the server does not know what it stored",
 		"ErrInvalidNodeView":              "the server lost the node it was writing",
 		"ErrNodeNotFound":                 "the server lost the node it was writing",
-		"ErrNodeNotInNodeStore":           "a node of the machine went away beside the registration, which the server does not retry",
+		"ErrNodeNotInNodeStore":           "the server lost the node it was writing",
+		"ErrLoginNodeChanged":             "a node of the machine was retagged beside each attempt of the registration",
+		"ErrRecordNotFound":               "never returned: State.DeleteNode's, followed for the graph's of the same name",
 		"ErrNodeStoreStopped":             "the server is shutting down",
+		"ErrPreAuthKeyNotFound":           "never returned: only a login with an auth key stores one",
 		"ErrRegistrationExpired":          "never returned: the machine's verdict when its request timed out under an answer that failed",
 	}
 
@@ -1023,7 +1034,6 @@ func TestCreateDebugNodeFull(t *testing.T) {
 
 	b := Backend{
 		State:     st,
-		Change:    func(...change.Change) {},
 		Cfg:       &cfg,
 		Connected: func(types.NodeID) bool { return false },
 	}
@@ -1058,20 +1068,6 @@ func TestCreateDebugNodeFull(t *testing.T) {
 // never the request's state.
 func TestRegisterFailureMeetsAnotherAnswer(t *testing.T) {
 	b := newBackend(t)
-
-	// The register's handler sends its change before it classifies its
-	// error; a test holds it there with hold, until the other answer ended.
-	var hold atomic.Pointer[chan struct{}]
-
-	b.Change = func(...change.Change) {
-		if h := hold.Load(); h != nil {
-			select {
-			case <-*h:
-			case <-time.After(10 * time.Second):
-				t.Error("the other answer never ended")
-			}
-		}
-	}
 
 	_, _, err := b.State.UpdatePolicy([]byte(authKeysPolicy))
 	require.NoError(t, err)
@@ -1173,8 +1169,13 @@ func TestRegisterFailureMeetsAnotherAnswer(t *testing.T) {
 
 		rejected := make(chan struct{})
 
-		hold.Store(&rejected)
-		t.Cleanup(func() { hold.Store(nil) })
+		req.SetReleasedHookForTesting(func() {
+			select {
+			case <-rejected:
+			case <-time.After(10 * time.Second):
+				t.Error("the competing answer never finished")
+			}
+		})
 
 		reject := inside(t, req, func() *httptest.ResponseRecorder {
 			rec := api.Post(authRequestPath(id, "reject"), auth)

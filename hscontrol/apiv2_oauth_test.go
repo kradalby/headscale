@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	clientv2 "github.com/juanfont/headscale/gen/client/v2"
 	apiv2 "github.com/juanfont/headscale/hscontrol/api/v2"
@@ -23,6 +25,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	tskey "tailscale.com/types/key"
 )
@@ -48,9 +51,7 @@ func newOAuthTestServer(t *testing.T) (*Headscale, string, string) {
 	_, err = app.state.ReloadPolicy()
 	require.NoError(t, err)
 
-	mux, _ := apiv2.Handler(
-		apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg},
-	)
+	mux, _ := apiv2.Handler(apiv2.Backend{State: app.state, Cfg: app.cfg})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -414,7 +415,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, string(body), `"userId":"`+owner.StringID()+`"`)
 
-	node, _, err := app.state.HandleNodeFromPreAuthKey(
+	node, err := app.state.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
 			NodeKey:  tskey.NewNode().Public(),
@@ -430,7 +431,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	assert.Empty(t, create(tok).UserID)
 
 	// The key and the node's copy of it outlive the creator.
-	_, err = app.state.DeleteUser(*owner.TypedID())
+	err = app.state.DeleteUser(*owner.TypedID())
 	require.NoError(t, err)
 
 	status, body = apiReq(
@@ -446,7 +447,7 @@ func TestAPIv2OAuth_TaggedKeyCreator(t *testing.T) {
 	nv, ok := app.state.GetNodeByID(node.ID())
 	require.True(t, ok)
 	require.True(t, nv.AuthKey().Valid())
-	assert.False(t, nv.AuthKey().User().Valid())
+	assert.False(t, nv.AuthKey().UserID().Valid())
 }
 
 // TestAPIv2OAuth_TaggedDeviceUser: a tagged device shows the login that made
@@ -478,7 +479,7 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		var key apiv2.Key
 		require.NoError(t, json.Unmarshal(body, &key))
 
-		node, _, err := app.state.HandleNodeFromPreAuthKey(
+		node, err := app.state.HandleNodeFromPreAuthKey(
 			tailcfg.RegisterRequest{
 				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: key.Key},
 				NodeKey:  tskey.NewNode().Public(),
@@ -515,7 +516,7 @@ func TestAPIv2OAuth_TaggedDeviceUser(t *testing.T) {
 		}
 
 		// The creator's rename reaches the devices its keys made.
-		renamed, _, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
+		renamed, err := app.state.RenameUser(types.UserID(owner.ID), "thor")
 		require.NoError(t, err)
 
 		status, body = apiReq(
@@ -1168,9 +1169,11 @@ func TestAPIv2OAuth_DenialBranches(t *testing.T) {
 
 	// Bearer dispatch: every malformed/unknown bearer is unauthorized.
 	for _, bearer := range []string{
-		"hskey-oauthtok-deadbeefdead-" + stringOf("0", 64), // well-formed prefix, unknown token
-		"hskey-oauthtok-garbage",                           // malformed OAuth token
-		"hskey-client-deadbeefdead-" + stringOf("0", 64),   // client secret presented as API bearer
+		// well-formed prefix, unknown token
+		"hskey-oauthtok-deadbeefdead-" + stringOf("0", 64),
+		"hskey-oauthtok-garbage", // malformed OAuth token
+		// client secret presented as API bearer
+		"hskey-client-deadbeefdead-" + stringOf("0", 64),
 		"totally-bogus",
 	} {
 		assert.Equalf(
@@ -1583,6 +1586,58 @@ func TestAPIv2SetDeviceTagsGuarded(t *testing.T) {
 			got, ok := app.state.GetNodeByID(view.ID())
 			require.True(t, ok)
 			assert.Equal(t, []string{"tag:c"}, got.Tags().AsSlice())
+		})
+	}
+}
+
+// TestAPIv2OAuthClientEndsDuringMint ends a client between its check and the
+// mint: it is told that it is invalid, not that the server failed.
+func TestAPIv2OAuthClientEndsDuringMint(t *testing.T) {
+	const hook = "test:end-client"
+
+	for name, end := range map[string]func(*gorm.DB, string) error{
+		"revoked": func(tx *gorm.DB, id string) error {
+			return tx.Model(&types.Credential{}).
+				Where("identifier = ?", id).
+				Update("revoked", time.Now()).Error
+		},
+		"deleted": func(tx *gorm.DB, id string) error {
+			return tx.Where("identifier = ?", id).Delete(&types.Credential{}).Error
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, baseURL, adminKey := newOAuthTestServer(t)
+			id, secret := createClient(
+				t,
+				baseURL,
+				adminKey,
+				[]string{"auth_keys"},
+				[]string{"tag:ci"},
+			)
+
+			gdb := app.state.DB().DB
+
+			var ended atomic.Bool
+
+			require.NoError(t, gdb.Callback().Query().After("gorm:after_query").
+				Register(hook, func(*gorm.DB) {
+					if ended.CompareAndSwap(false, true) {
+						assert.NoError(t, end(gdb, id))
+					}
+				}))
+
+			status, body := mintToken(t, baseURL, "", secret, "", false)
+
+			require.NoError(t, gdb.Callback().Query().Remove(hook))
+			require.True(t, ended.Load())
+			assert.Equal(t, http.StatusUnauthorized, status)
+			assert.Equal(t, "invalid_client", body["error"])
+
+			var tokens int64
+			require.NoError(t, gdb.Model(&types.Credential{}).
+				Where("kind = ?", types.CredentialOAuthToken).
+				Count(&tokens).Error)
+			assert.Zero(t, tokens)
 		})
 	}
 }

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -11,16 +12,19 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/juanfont/headscale/hscontrol/db/sqliteconfig"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"github.com/tailscale/squibble"
+	"golang.org/x/sync/semaphore"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -48,8 +52,10 @@ type HSDatabase struct {
 	// othersOpen is a database of OpenAsIs that another process has open.
 	othersOpen bool
 
-	// lock keeps a second server off the database until Close.
-	lock io.Closer
+	// lock keeps a second server off the database until Close. locking guards it: who
+	// waits for it can give up.
+	lock    io.Closer
+	locking *semaphore.Weighted
 }
 
 // NewHeadscaleDatabase creates a new database connection and runs migrations.
@@ -101,6 +107,11 @@ func newHeadscaleDatabase(
 		}
 	}()
 
+	err = witnessIO(dbConn)
+	if err != nil {
+		return nil, err
+	}
+
 	// PostgreSQL: before the migrations.
 	if exclusive && cfg.Database.Type == types.DatabasePostgres {
 		lock, err = lockPostgresDB(ctx, dbConn, cfg.Database.Postgres.MaxOpenConnections)
@@ -131,6 +142,11 @@ func newHeadscaleDatabase(
 		}
 
 		err = ensureCredentialsTable(tx)
+		if err != nil {
+			return err
+		}
+
+		err = addCredentialFirstUsed(tx)
 		if err != nil {
 			return err
 		}
@@ -238,10 +254,16 @@ func newHeadscaleDatabase(
 		}
 	}
 
+	err = boundTransactions(dbConn)
+	if err != nil {
+		return nil, err
+	}
+
 	db := HSDatabase{
-		lock: lock,
-		DB:   dbConn,
-		cfg:  cfg,
+		lock:    lock,
+		locking: semaphore.NewWeighted(1),
+		DB:      dbConn,
+		cfg:     cfg,
 	}
 
 	return &db, err
@@ -366,7 +388,12 @@ func OpenAsIs(cfg *types.Config, readOnly bool) (*HSDatabase, error) {
 			u += "&mode=rw"
 		}
 
-		db, err = gorm.Open(sqlite.Open(u), silent)
+		dialector, err := openSQLite(u)
+		if err != nil {
+			return nil, err
+		}
+
+		db, err = gorm.Open(dialector, silent)
 		if err != nil {
 			return nil, sqliteAsIs(err, readOnly)
 		}
@@ -412,7 +439,7 @@ func OpenAsIs(cfg *types.Config, readOnly bool) (*HSDatabase, error) {
 		)
 	}
 
-	hsdb := &HSDatabase{DB: db, cfg: cfg, asIs: true}
+	hsdb := &HSDatabase{DB: db, cfg: cfg, asIs: true, locking: semaphore.NewWeighted(1)}
 
 	// The first read takes the locks and finds what a crash left; a check
 	// of a table that hides its error must not come first.
@@ -1022,6 +1049,11 @@ WHERE tags IS NOT NULL AND tags != '[]' AND tags != '' AND tags != 'null'
 			Migrate:  addDeviceApproval,
 			Rollback: func(db *gorm.DB) error { return nil },
 		},
+		{
+			ID:       "202612251200-node-ask-refused",
+			Migrate:  addNodeAskRefused,
+			Rollback: func(db *gorm.DB) error { return nil },
+		},
 	}
 }
 
@@ -1040,6 +1072,30 @@ func addCredentialFirstUsed(tx *gorm.DB) error {
 		err := tx.Exec(`ALTER TABLE credentials ADD COLUMN first_used ` + colType).Error
 		if err != nil {
 			return fmt.Errorf("adding first_used to credentials: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// addNodeAskRefused adds nodes.ask_refused. No stored node is marked: what its
+// client asks for is judged when it changes.
+func addNodeAskRefused(tx *gorm.DB) error {
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&types.Node{}, "ask_refused") {
+			return nil
+		}
+
+		colType := "numeric"
+		if tx.Name() != sqlite.DriverName {
+			colType = "boolean"
+		}
+
+		err := tx.Exec(
+			`ALTER TABLE nodes ADD COLUMN ask_refused ` + colType + ` DEFAULT false`,
+		).Error
+		if err != nil {
+			return fmt.Errorf("adding ask_refused to nodes: %w", err)
 		}
 
 		return nil
@@ -1093,13 +1149,18 @@ func openDB(cfg types.DatabaseConfig, sqlitePath string) (*gorm.DB, error) {
 			return nil, fmt.Errorf("building sqlite connection URL: %w", err)
 		}
 
+		dialector, err := openSQLite(connectionURL)
+		if err != nil {
+			return nil, err
+		}
+
 		// No PrepareStmt: its cache can wait on the one connection a transaction holds.
 		// An outside query can publish a pending cached statement while waiting
 		// for that connection. If the transaction requests the same statement,
 		// it waits for preparation, deadlocking both callers. The regression
 		// test TestSQLiteSameQueryInAndOutsideTransaction covers this ordering.
 		db, err := gorm.Open(
-			sqlite.Open(connectionURL),
+			dialector,
 			&gorm.Config{
 				Logger: dbLogger,
 				// Callers match gorm.ErrDuplicatedKey, not driver text.
@@ -1144,10 +1205,19 @@ func openDB(cfg types.DatabaseConfig, sqlitePath string) (*gorm.DB, error) {
 
 		pg.Pass = types.Secret(pass)
 
-		db, err := gorm.Open(postgres.Open(pg.DSN()), &gorm.Config{
-			Logger:         dbLogger,
-			TranslateError: true,
-		})
+		conns, err := newPGConns(pg.DSN())
+		if err != nil {
+			return nil, err
+		}
+
+		db, err := gorm.Open(
+			postgres.New(postgres.Config{Conn: sql.OpenDB(conns)}),
+			&gorm.Config{
+				Logger:         dbLogger,
+				TranslateError: true,
+				Plugins:        map[string]gorm.Plugin{conns.Name(): conns},
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -1162,6 +1232,13 @@ func openDB(cfg types.DatabaseConfig, sqlitePath string) (*gorm.DB, error) {
 		sqlDB.SetConnMaxIdleTime(
 			time.Duration(cfg.Postgres.ConnMaxIdleTimeSecs) * time.Second,
 		)
+
+		err = useCommitStatus(db)
+		if err != nil {
+			_ = sqlDB.Close()
+
+			return nil, err
+		}
 
 		return db, nil
 	}
@@ -1265,6 +1342,9 @@ func (hsdb *HSDatabase) Vacuum(ctx context.Context) error {
 	return hsdb.DB.WithContext(ctx).Exec("VACUUM").Error
 }
 
+// Close closes the database, then lets another server have it.
+//
+//nolint:contextcheck // for all that call it: a close has no context
 func (hsdb *HSDatabase) Close() error {
 	db, err := hsdb.DB.DB()
 	if err != nil {
@@ -1273,7 +1353,13 @@ func (hsdb *HSDatabase) Close() error {
 
 	// The lock goes last: a second server may open the database only after
 	// this one is done with it.
-	defer closeLock(hsdb.lock)
+	defer func() {
+		// Without an end, it does not fail.
+		_ = hsdb.locking.Acquire(context.Background(), 1)
+		defer hsdb.locking.Release(1)
+
+		closeLock(hsdb.lock)
+	}()
 
 	return db.Close()
 }
@@ -1299,17 +1385,15 @@ func Read[T any](db *gorm.DB, fn func(rx *gorm.DB) (T, error)) (T, error) {
 }
 
 func (hsdb *HSDatabase) Write(fn func(tx *gorm.DB) error) error {
-	tx := hsdb.DB.Begin()
-	defer tx.Rollback()
+	_, err := Write(hsdb.DB, func(tx *gorm.DB) (struct{}, error) {
+		return struct{}{}, fn(tx)
+	})
 
-	err := fn(tx)
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit().Error
+	return err
 }
 
+// Write runs fn in a transaction and commits it. An error means that nothing
+// is stored, except for [ErrCommitUnknown].
 func Write[T any](db *gorm.DB, fn func(tx *gorm.DB) (T, error)) (T, error) {
 	tx := db.Begin()
 	defer tx.Rollback()
@@ -1320,7 +1404,7 @@ func Write[T any](db *gorm.DB, fn func(tx *gorm.DB) (T, error)) (T, error) {
 		return no, err
 	}
 
-	return ret, tx.Commit().Error
+	return ret, commit(db, tx)
 }
 
 // lockPostgresDB takes the advisory lock on a connection of the pool, which
@@ -1356,4 +1440,24 @@ func closeGorm(db *gorm.DB) {
 	if err == nil {
 		_ = sqlDB.Close()
 	}
+}
+
+// witnessIO reports every statement to the lock witness, which, in a test
+// binary, refuses one run under the graph lock.
+func witnessIO(db *gorm.DB) error {
+	if !testing.Testing() {
+		return nil
+	}
+
+	io := func(*gorm.DB) { lockorder.IO("a database statement") }
+	cb := db.Callback()
+
+	return errors.Join(
+		cb.Create().Before("*").Register("lockorder:create", io),
+		cb.Query().Before("*").Register("lockorder:query", io),
+		cb.Update().Before("*").Register("lockorder:update", io),
+		cb.Delete().Before("*").Register("lockorder:delete", io),
+		cb.Row().Before("*").Register("lockorder:row", io),
+		cb.Raw().Before("*").Register("lockorder:raw", io),
+	)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/stretchr/testify/assert"
@@ -40,6 +40,7 @@ func TestDeviceApproval(t *testing.T) {
 		{"router", approvalRouter},
 		{"unapprove waits for a registration", approvalWaitsForRegistration},
 		{"registration rolls back", approvalRollsBack},
+		{"auto-approved router", approvalAutoApprovedRouter},
 	}
 
 	eachDatabaseWith(
@@ -183,7 +184,7 @@ func approvalKnownDevice(t *testing.T, s *State) {
 
 			first := approvalLoginAs(t, s, user, tt.first, machine, nodeKey)
 			if tt.unapprove {
-				_, _, err := s.SetNodeApproval(first.ID(), "", false)
+				_, err := s.SetNodeApproval(first.ID(), "", false)
 				require.NoError(t, err)
 			}
 
@@ -208,7 +209,7 @@ func approvalKnownDevice(t *testing.T, s *State) {
 		node := approvalEnroll(t, s, secret, machine, nodeKey)
 		requireApproval(t, s, true, node.ID())
 
-		_, _, err := s.SetNodeApproval(node.ID(), "", false)
+		_, err := s.SetNodeApproval(node.ID(), "", false)
 		require.NoError(t, err)
 
 		again := approvalEnroll(t, s, secret, machine, nodeKey)
@@ -255,10 +256,10 @@ func approvalProfiles(t *testing.T, s *State) {
 	requireApproval(t, s, false, a.ID(), b.ID(), other.ID())
 
 	// Approving through either profile approves the device.
-	got, c, err := s.SetNodeApproval(b.ID(), b.Revision(), true)
+	got, err := s.SetNodeApproval(b.ID(), b.Revision(), true)
 	require.NoError(t, err)
 	require.True(t, got.Approved())
-	require.True(t, c.IsFull())
+	require.True(t, approvalVisible(s, a.ID(), b.ID()))
 	requireApproval(t, s, true, a.ID(), b.ID())
 	requireApproval(t, s, false, other.ID())
 
@@ -273,12 +274,13 @@ func approvalProfiles(t *testing.T, s *State) {
 	)
 	requireApproval(t, s, true, third.ID())
 
-	_, _, err = s.SetNodeApproval(other.ID(), "", true)
+	_, err = s.SetNodeApproval(other.ID(), "", true)
 	require.NoError(t, err)
 
-	_, c, err = s.SetNodeApproval(a.ID(), "", false)
+	_, err = s.SetNodeApproval(a.ID(), "", false)
 	require.NoError(t, err)
-	require.True(t, c.IsFull())
+	require.False(t, approvalVisible(s, a.ID()))
+	require.False(t, approvalVisible(s, b.ID()))
 	requireApproval(t, s, false, a.ID(), b.ID(), third.ID())
 	requireApproval(t, s, true, other.ID())
 
@@ -299,7 +301,7 @@ func approvalProfiles(t *testing.T, s *State) {
 	// profile it makes.
 	s.SetDeviceApprovalForTesting(true)
 
-	fifth, c, err := s.HandleNodeFromPreAuthKey(
+	fifth, err := s.HandleNodeFromPreAuthKey(
 		approvalRegisterRequest(
 			approvalKey(t, s, hsdb.NewPreAuthKey{
 				User: new(types.UserID(approvalUser(t, s).ID)), Preapproved: true,
@@ -309,70 +311,84 @@ func approvalProfiles(t *testing.T, s *State) {
 		machine,
 	)
 	require.NoError(t, err)
-	require.True(t, c.IsFull(), "peers learn of the profiles approved with it")
+	require.True(
+		t,
+		approvalVisible(s, a.ID(), b.ID(), fifth.ID()),
+		"peers learn of the profiles approved with it",
+	)
 	requireApproval(t, s, true, a.ID(), b.ID(), third.ID(), fourth.ID(), fifth.ID())
 	requireApproval(t, s, true, other.ID())
 }
 
-// approvalRegistrationChange holds what a login tells the peers. A device
-// that stops waiting needs a full update: its profiles become visible to
-// every peer they have. A device approved as it joins is an ordinary new
-// node, and a login that changes no approval is an ordinary login.
+// approvalRegistrationChange holds what a login shows the peers: a device
+// that stops waiting becomes visible to every peer it has, and one that
+// keeps waiting stays out of sight. Main asserts the change each login
+// sends; the graph derives who learns of what, so this asserts what the
+// peers are served.
 func approvalRegistrationChange(t *testing.T, s *State) {
 	t.Helper()
 
 	user := approvalUser(t, s)
-	login := func(preapproved bool, machine key.MachinePublic) (types.NodeView, change.Change) {
+	login := func(preapproved bool, machine key.MachinePublic) types.NodeView {
 		t.Helper()
 
 		secret := approvalKey(t, s, hsdb.NewPreAuthKey{
 			User: new(types.UserID(user.ID)), Reusable: true, Preapproved: preapproved,
 		})
 
-		nv, c, err := s.HandleNodeFromPreAuthKey(
+		nv, err := s.HandleNodeFromPreAuthKey(
 			approvalRegisterRequest(secret, key.NewNode().Public()),
 			machine,
 		)
 		require.NoError(t, err)
 
-		return nv, c
+		return nv
 	}
 
 	joined := key.NewMachine().Public()
-	nv, c := login(true, joined)
+	nv := login(true, joined)
 	requireApproval(t, s, true, nv.ID())
-	require.False(t, c.IsFull(), "a device approved as it joins is a new node")
-	require.False(t, c.IsEmpty(), "the peers still learn of the new node")
+	require.True(t, approvalVisible(s, nv.ID()), "the peers learn of the new node")
 
-	_, c = login(true, joined)
-	require.False(
+	login(true, joined)
+	require.True(
 		t,
-		c.IsFull(),
-		"an approved device that logs in again changes no approval",
+		approvalVisible(s, nv.ID()),
+		"an approved device that logs in again stays visible",
 	)
 
 	waiting := key.NewMachine().Public()
-	nv, c = login(false, waiting)
+	nv = login(false, waiting)
 	requireApproval(t, s, false, nv.ID())
-	require.False(t, c.IsFull(), "a device that starts to wait is a new node")
+	require.False(
+		t,
+		approvalVisible(s, nv.ID()),
+		"a device that starts to wait is no one's peer",
+	)
 
-	_, c = login(false, waiting)
-
+	login(false, waiting)
 	requireApproval(t, s, false, nv.ID())
-	require.False(t, c.IsFull(), "a device that keeps waiting changes no approval")
+	require.False(
+		t,
+		approvalVisible(s, nv.ID()),
+		"a device that keeps waiting stays out of sight",
+	)
 
-	_, c = login(true, waiting)
-
+	login(true, waiting)
 	requireApproval(t, s, true, nv.ID())
-	require.True(t, c.IsFull(), "a device that stops waiting becomes visible")
+	require.True(
+		t,
+		approvalVisible(s, nv.ID()),
+		"a device that stops waiting becomes visible",
+	)
 
-	// With the setting off no device waits, so no login is a full update.
+	// With the setting off no device waits.
 	s.SetDeviceApprovalForTesting(false)
 
 	for _, preapproved := range []bool{false, true} {
-		nv, c = login(preapproved, key.NewMachine().Public())
+		nv = login(preapproved, key.NewMachine().Public())
 		requireApproval(t, s, true, nv.ID())
-		require.False(t, c.IsFull())
+		require.True(t, approvalVisible(s, nv.ID()))
 	}
 }
 
@@ -380,7 +396,7 @@ func approvalRegistrationChange(t *testing.T, s *State) {
 // writers of a node: sessions that come and go, renames, route approvals
 // and expiry all persist the node while approval flips, and none of them
 // may write a stale decision back. The profiles of the device agree, in
-// the database and in the NodeStore, with the last decision written.
+// the database and in memory, with the last decision written.
 func approvalConcurrentWrites(t *testing.T, s *State) {
 	t.Helper()
 
@@ -416,11 +432,11 @@ func approvalConcurrentWrites(t *testing.T, s *State) {
 	}
 
 	writer(func(_ int, id types.NodeID) {
-		_, epoch := s.Connect(id)
-		_, _ = s.Disconnect(id, epoch)
+		epoch := s.Connect(id)
+		_ = s.Disconnect(id, epoch)
 	})
 	writer(func(round int, id types.NodeID) {
-		_, _, _ = s.RenameNode(id, fmt.Sprintf("device-%d-%d", id, round))
+		_, _ = s.RenameNode(id, fmt.Sprintf("device-%d-%d", id, round))
 	})
 	writer(func(round int, id types.NodeID) {
 		var routes []netip.Prefix
@@ -428,10 +444,10 @@ func approvalConcurrentWrites(t *testing.T, s *State) {
 			routes = []netip.Prefix{netip.MustParsePrefix("10.99.0.0/24")}
 		}
 
-		_, _, _ = s.SetApprovedRoutes(id, routes)
+		_, _ = s.SetApprovedRoutes(id, routes)
 	})
 	writer(func(round int, id types.NodeID) {
-		_, _, _ = s.SetNodeExpiry(
+		_, _ = s.SetNodeExpiry(
 			id,
 			new(time.Now().Add(time.Duration(round+1)*time.Hour)),
 		)
@@ -444,7 +460,7 @@ func approvalConcurrentWrites(t *testing.T, s *State) {
 		for round := range rounds {
 			last = round%2 == 0
 
-			_, _, err := s.SetNodeApproval(ids[round%len(ids)], "", last)
+			_, err := s.SetNodeApproval(ids[round%len(ids)], "", last)
 			assert.NoError(t, err)
 		}
 	})
@@ -468,27 +484,28 @@ func approvalGuardedWrite(t *testing.T, s *State) {
 		key.NewNode().Public(),
 	)
 
-	_, _, err := s.SetNodeApproval(node.ID(), "stale", true)
+	_, err := s.SetNodeApproval(node.ID(), "stale", true)
 	require.ErrorIs(t, err, ErrNodeRevisionChanged)
 	requireApproval(t, s, false, node.ID())
 
-	_, _, err = s.SetNodeApproval(node.ID()+1000, "", true)
+	_, err = s.SetNodeApproval(node.ID()+1000, "", true)
 	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
 
 	// Writing the decision the device has is not a change, nor a new
 	// revision for a client holding the old one.
-	got, c, err := s.SetNodeApproval(node.ID(), node.Revision(), false)
+	rev := s.Snapshot().Rev()
+	got, err := s.SetNodeApproval(node.ID(), node.Revision(), false)
 	require.NoError(t, err)
-	require.True(t, c.IsEmpty())
+	require.Equal(t, rev, s.Snapshot().Rev(), "nothing is published")
 	require.Equal(t, node.Revision(), got.Revision())
 
-	got, c, err = s.SetNodeApproval(node.ID(), node.Revision(), true)
+	got, err = s.SetNodeApproval(node.ID(), node.Revision(), true)
 	require.NoError(t, err)
-	require.True(t, c.IsFull())
+	require.True(t, approvalVisible(s, node.ID()))
 	require.True(t, got.Approved())
 	require.NotEqual(t, node.Revision(), got.Revision())
 
-	_, _, err = s.SetNodeApproval(node.ID(), node.Revision(), false)
+	_, err = s.SetNodeApproval(node.ID(), node.Revision(), false)
 	require.ErrorIs(t, err, ErrNodeRevisionChanged, "the approval is a new revision")
 	requireApproval(t, s, true, node.ID())
 }
@@ -507,12 +524,12 @@ func approvalExpiredNode(t *testing.T, s *State) {
 		key.NewNode().Public(),
 	)
 
-	expired, _, err := s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
+	expired, err := s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
 	require.NoError(t, err)
 	require.True(t, expired.IsExpired())
 	requireApproval(t, s, false, node.ID())
 
-	approved, _, err := s.SetNodeApproval(node.ID(), "", true)
+	approved, err := s.SetNodeApproval(node.ID(), "", true)
 	require.NoError(t, err)
 	require.True(t, approved.Approved())
 	require.True(t, approved.IsExpired(), "approval does not renew the key")
@@ -538,13 +555,13 @@ func approvalRouter(t *testing.T, s *State) {
 	)
 	req.Hostinfo.RoutableIPs = []netip.Prefix{route}
 
-	node, _, err := s.HandleNodeFromPreAuthKey(req, key.NewMachine().Public())
+	node, err := s.HandleNodeFromPreAuthKey(req, key.NewMachine().Public())
 	require.NoError(t, err)
 
-	_, _, err = s.SetApprovedRoutes(node.ID(), []netip.Prefix{route})
+	_, err = s.SetApprovedRoutes(node.ID(), []netip.Prefix{route})
 	require.NoError(t, err)
 
-	_, epoch := s.Connect(node.ID())
+	epoch := s.Connect(node.ID())
 	require.NotZero(t, epoch)
 	require.Empty(
 		t,
@@ -552,11 +569,11 @@ func approvalRouter(t *testing.T, s *State) {
 		"a pending router is not elected",
 	)
 
-	_, _, err = s.SetNodeApproval(node.ID(), "", true)
+	_, err = s.SetNodeApproval(node.ID(), "", true)
 	require.NoError(t, err)
 	require.Equal(t, []netip.Prefix{route}, s.GetNodePrimaryRoutes(node.ID()))
 
-	_, _, err = s.SetNodeApproval(node.ID(), "", false)
+	_, err = s.SetNodeApproval(node.ID(), "", false)
 	require.NoError(t, err)
 	require.Empty(
 		t,
@@ -565,8 +582,77 @@ func approvalRouter(t *testing.T, s *State) {
 	)
 }
 
+// approvalAutoApprovedRouter holds that the auto-approvers meet what a
+// waiting device announces when it announces it, as Tailscale's do (KB
+// 1337): approval then serves the route at once, and the client sends no
+// new report on approval. While the device waits the approval is a record
+// only; nothing is elected.
+func approvalAutoApprovedRouter(t *testing.T, s *State) {
+	t.Helper()
+
+	route := netip.MustParsePrefix("198.51.100.0/24")
+	user := approvalUser(t, s)
+	uid := types.UserID(user.ID)
+
+	_, err := s.SetPolicy(fmt.Appendf(
+		nil,
+		`{
+		"autoApprovers": {"routes": {%q: [%q]}},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+	}`,
+		route,
+		user.Name+"@",
+	))
+	require.NoError(t, err)
+
+	node := approvalEnroll(
+		t,
+		s,
+		approvalKey(t, s, hsdb.NewPreAuthKey{User: &uid}),
+		key.NewMachine().Public(),
+		key.NewNode().Public(),
+	)
+	require.False(t, node.Approved())
+
+	require.NoError(
+		t,
+		s.UpdateNodeFromMapRequest(t.Context(), node.ID(), tailcfg.MapRequest{
+			NodeKey: node.NodeKey(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname:    "device",
+				RoutableIPs: []netip.Prefix{route},
+			},
+		}),
+	)
+
+	waiting, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.Equal(
+		t,
+		[]netip.Prefix{route},
+		waiting.ApprovedRoutes().AsSlice(),
+		"announced while waiting, approved by the auto-approvers",
+	)
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	require.Equal(t, []netip.Prefix{route}, []netip.Prefix(row.ApprovedRoutes))
+
+	require.NotZero(t, s.Connect(node.ID()))
+	require.Empty(t, s.GetNodePrimaryRoutes(node.ID()), "a waiting router is not elected")
+
+	_, err = s.SetNodeApproval(node.ID(), "", true)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]netip.Prefix{route},
+		s.GetNodePrimaryRoutes(node.ID()),
+		"approval serves the route with no new report",
+	)
+}
+
 // approvalWaitsForRegistration holds a new profile between its row and its
-// place in the NodeStore, where an unapproval that did not wait would reach
+// place in memory, where an unapproval that did not wait would reach
 // the row and miss the NodeStore, leaving the profile approved in memory.
 func approvalWaitsForRegistration(t *testing.T, s *State) {
 	t.Helper()
@@ -595,14 +681,14 @@ func approvalWaitsForRegistration(t *testing.T, s *State) {
 	)
 
 	wg.Go(func() {
-		b, _, enrollErr = s.HandleNodeFromPreAuthKey(
+		b, enrollErr = s.HandleNodeFromPreAuthKey(
 			approvalRegisterRequest(secret, key.NewNode().Public()),
 			machine,
 		)
 	})
 	<-inserted
 
-	wg.Go(func() { _, _, unappErr = s.SetNodeApproval(a.ID(), "", false) })
+	wg.Go(func() { _, unappErr = s.SetNodeApproval(a.ID(), "", false) })
 
 	// The registration holds the device; the unapproval queues behind it.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -610,7 +696,7 @@ func approvalWaitsForRegistration(t *testing.T, s *State) {
 
 		s.registerLocks.Compute(
 			machine,
-			func(l *registerLock, loaded bool) (*registerLock, xsync.ComputeOp) {
+			func(l *registrationLock, loaded bool) (*registrationLock, xsync.ComputeOp) {
 				if loaded {
 					refs = l.refs
 				}
@@ -665,7 +751,7 @@ func approvalRollsBack(t *testing.T, s *State) {
 		}))
 
 	req := approvalRegisterRequest(secret.Key, key.NewNode().Public())
-	_, _, err = s.HandleNodeFromPreAuthKey(req, machine)
+	_, err = s.HandleNodeFromPreAuthKey(req, machine)
 
 	require.NoError(t, s.db.DB.Callback().Create().Remove(failInsert))
 	require.ErrorIs(t, err, errApprovalInsert)
@@ -675,7 +761,7 @@ func approvalRollsBack(t *testing.T, s *State) {
 	require.NoError(t, err)
 	require.False(t, pak.Used)
 
-	b, _, err := s.HandleNodeFromPreAuthKey(req, machine)
+	b, err := s.HandleNodeFromPreAuthKey(req, machine)
 	require.NoError(t, err)
 	requireApproval(t, s, true, a.ID(), b.ID())
 }
@@ -774,7 +860,7 @@ func approvalEnroll(
 ) types.NodeView {
 	tb.Helper()
 
-	n, _, err := s.HandleNodeFromPreAuthKey(
+	n, err := s.HandleNodeFromPreAuthKey(
 		approvalRegisterRequest(secret, node),
 		machine,
 	)
@@ -820,13 +906,37 @@ func approvalLoginAs(
 		},
 	)))
 
-	n, _, err := s.HandleNodeFromAuthPath(id, uid, nil, method)
+	n, err := s.HandleNodeFromAuthPath(id, uid, nil, method)
 	require.NoError(tb, err)
 
 	return n
 }
 
-// requireApproval holds the decision of each node to want, in the NodeStore
+// approvalVisible reports whether every one of ids is some other node's
+// peer in the snapshot served now.
+func approvalVisible(s *State, ids ...types.NodeID) bool {
+	snap := s.Snapshot()
+
+	for _, id := range ids {
+		seen := false
+
+		for _, n := range snap.ListNodes().All() {
+			if n.ID() != id && slices.Contains(snap.ListPeerIDs(n.ID()), id) {
+				seen = true
+
+				break
+			}
+		}
+
+		if !seen {
+			return false
+		}
+	}
+
+	return true
+}
+
+// requireApproval holds the decision of each node to want, in memory
 // and in its row.
 func requireApproval(tb testing.TB, s *State, want bool, ids ...types.NodeID) {
 	tb.Helper()
@@ -834,10 +944,387 @@ func requireApproval(tb testing.TB, s *State, want bool, ids ...types.NodeID) {
 	for _, id := range ids {
 		n, ok := s.GetNodeByID(id)
 		require.True(tb, ok, "node %d", id)
-		require.Equal(tb, want, n.Approved(), "node %d in the NodeStore", id)
+		require.Equal(tb, want, n.Approved(), "node %d in memory", id)
 
 		row, err := s.db.GetNodeByID(id)
 		require.NoError(tb, err)
 		require.Equal(tb, want, row.Approved, "node %d in the database", id)
 	}
+}
+
+// TestDeviceApprovalAnswersForADeletedNode: a decision holds for every profile
+// of a device, so it is answered as made though the node it named is deleted
+// before it is published.
+func TestDeviceApprovalAnswersForADeletedNode(t *testing.T) {
+	s, alice, bob := loginState(t)
+	mk := key.NewMachine().Public()
+
+	named, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+	other, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+	require.NotEqual(t, named.ID(), other.ID())
+
+	require.NoError(t, s.db.DB.Callback().Update().After("gorm:update").Register(
+		"delete",
+		func(*gorm.DB) { s.world.DeleteNode(named.ID()) },
+	))
+
+	got, err := s.SetNodeApproval(named.ID(), "", false)
+	require.NoError(t, err)
+	require.True(t, got.Valid())
+	assert.Equal(t, named.ID(), got.ID())
+	assert.False(t, got.Approved())
+
+	left, ok := s.GetNodeByID(other.ID())
+	require.True(t, ok)
+	assert.False(t, left.Approved(), "the decision holds for the other profile")
+}
+
+// TestApprovalOfADeviceThatIsGone: a decision on a device whose last node is
+// deleted before it is stored holds for nothing, so it does not succeed.
+func TestApprovalOfADeviceThatIsGone(t *testing.T) {
+	s, alice, _ := loginState(t)
+
+	node, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+	require.NoError(t, s.db.DB.Unscoped().Delete(&types.Node{}, node.ID()).Error)
+
+	_, err = s.SetNodeApproval(node.ID(), "", false)
+	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
+}
+
+// TestLoginWhoseNameIsNotStored: another node takes the name of a login while that is
+// stored, so the graph gives it a second one. A failure to store that does not undo the
+// login, nor the approval it gave the other profiles of the device.
+func TestLoginWhoseNameIsNotStored(t *testing.T) {
+	s, alice, bob := loginState(t)
+	s.SetDeviceApprovalForTesting(true)
+
+	mk := key.NewMachine().Public()
+	mine, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+	theirs, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+	require.False(t, theirs.Approved())
+
+	_, made, err := s.CreateAuthKeyIf(
+		hsdb.NewPreAuthKey{User: alice.TypedID(), Preapproved: true},
+		func(TagPolicy) error { return nil },
+	)
+	require.NoError(t, err)
+
+	// The login writes the row, then the second name.
+	var writes atomic.Int32
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").Register(
+		"fail",
+		func(tx *gorm.DB) {
+			if tx.Statement.Table != "nodes" ||
+				!slices.Contains(tx.Statement.Selects, "GivenName") {
+				return
+			}
+
+			switch writes.Add(1) {
+			case 1:
+				reserveName(s, "taken")
+			case 2:
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		},
+	))
+
+	nodeKey := key.NewNode().Public()
+	got, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  nodeKey,
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "taken"},
+		},
+		mk,
+	)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, writes.Load(), "precondition: the name was written again")
+	assert.Equal(t, mine.ID(), got.ID())
+	assert.True(t, got.Approved())
+
+	other, ok := s.GetNodeByID(theirs.ID())
+	require.True(t, ok)
+	assert.True(t, other.Approved(), "the approval is for the device")
+}
+
+// TestApprovalAndRenameWithOneRevision: of a decision on a device and a rename
+// that both name the revision they read, only one holds.
+func TestApprovalAndRenameWithOneRevision(t *testing.T) {
+	s, alice, _ := loginState(t)
+
+	node, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+
+	renamed := make(chan error, 1)
+
+	var once sync.Once
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").Register(
+		"rename",
+		func(*gorm.DB) {
+			once.Do(func() {
+				go func() {
+					_, err := s.PatchNode(
+						node.ID(),
+						node.Revision(),
+						NodePatch{Name: new("other")},
+					)
+					renamed <- err
+				}()
+
+				waitParked(t, "(*State).PatchNode(", "PatchNode")
+			})
+		},
+	))
+
+	_, err = s.SetNodeApproval(node.ID(), node.Revision(), false)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-renamed, ErrNodeRevisionChanged)
+
+	after, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.False(t, after.Approved())
+	assert.Equal(t, node.GivenName(), after.GivenName())
+}
+
+// TestJoinBesideTheDeleteOfTheLastNode: a node that joins a device as its only
+// other node is deleted comes before the delete or after it, by its approval and
+// by its name alike.
+func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
+	for _, rowGone := range []string{"before the join", "during the join"} {
+		t.Run(rowGone, func(t *testing.T) {
+			s, alice, bob := loginState(t)
+			mk := key.NewMachine().Public()
+
+			last, err := s.loginForTest(mk, alice)
+			require.NoError(t, err)
+			require.True(t, last.Approved())
+			s.SetDeviceApprovalForTesting(true)
+
+			drop := func() {
+				done := make(chan error, 1)
+
+				go func() {
+					err := s.deleteNodeRow(last)
+					done <- err
+				}()
+
+				assert.NoError(t, <-done)
+			}
+
+			if rowGone == "before the join" {
+				drop()
+			}
+
+			s.nodeInserted = func() {
+				if rowGone == "during the join" {
+					drop()
+				}
+
+				s.world.DeleteNode(last.ID())
+			}
+
+			joined, err := s.loginForTest(mk, bob)
+			require.NoError(t, err)
+
+			row, err := s.db.GetNodeByID(joined.ID())
+			require.NoError(t, err)
+
+			// The delete ends after the join began, so it can come second.
+			assert.True(t, joined.Approved())
+			assert.True(t, row.Approved)
+			assert.Equal(t, last.GivenName()+"-1", joined.GivenName())
+			assert.Equal(t, joined.GivenName(), row.GivenName)
+		})
+	}
+}
+
+// TestJoinThatGetsAnotherName: a node that joins a device loses the name it chose
+// to a DNS record, after the device's only other node was deleted. The name it gets
+// is of a moment after the delete, so its approval is too.
+func TestJoinThatGetsAnotherName(t *testing.T) {
+	for _, sibling := range []string{"deleted", "kept"} {
+		for _, preapproved := range []bool{false, true} {
+			name := fmt.Sprintf("%s/preapproved=%t", sibling, preapproved)
+			t.Run(name, func(t *testing.T) {
+				s, alice, bob := loginState(t)
+				mk := key.NewMachine().Public()
+
+				last, err := s.loginForTest(mk, alice)
+				require.NoError(t, err)
+
+				s.SetDeviceApprovalForTesting(true)
+
+				taken := last.GivenName() + "-1"
+				s.nodeInserted = func() {
+					done := make(chan struct{})
+
+					// Requests of others, which hold no lock of the join.
+					go func() {
+						defer close(done)
+
+						if sibling == "deleted" {
+							assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
+						}
+
+						reserveName(s, taken)
+					}()
+
+					<-done
+				}
+
+				_, pak, err := s.CreateAuthKeyIf(
+					hsdb.NewPreAuthKey{User: bob.TypedID(), Preapproved: preapproved},
+					func(TagPolicy) error { return nil },
+				)
+				require.NoError(t, err)
+
+				joined, err := s.keyLoginForTest(mk, pak.Key)
+				require.NoError(t, err)
+
+				row, err := s.db.GetNodeByID(joined.ID())
+				require.NoError(t, err)
+
+				assert.NotEqual(t, taken, joined.GivenName())
+				assert.Equal(t, sibling == "kept" || preapproved, joined.Approved())
+				assert.Equal(t, joined.Approved(), row.Approved)
+				assert.Equal(t, joined.GivenName(), row.GivenName)
+			})
+		}
+	}
+}
+
+// TestJoinWhoseSecondApprovalIsNotStored: a new node is decided on again as it
+// gets another name. If that is not stored at once, the device waits all the same
+// though its row was approved, and the row has that in the end.
+func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
+	s, alice, bob := loginState(t)
+	mk := key.NewMachine().Public()
+
+	last, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+
+	s.SetDeviceApprovalForTesting(true)
+
+	s.nodeInserted = func() {
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
+			reserveName(s, last.GivenName()+"-1")
+		}()
+
+		<-done
+
+		var failed atomic.Bool
+
+		assert.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+			Register("fail_second_approval", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" && !failed.Swap(true) {
+					_ = tx.AddError(errInjectedNodeUpdate)
+				}
+			}))
+	}
+
+	_, err = s.loginForTest(mk, bob)
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+
+	profiles := s.Snapshot().profiles(mk)
+	require.Len(t, profiles, 1)
+
+	require.NoError(t, onceSettled(t, func() error {
+		_, err := s.RenameNode(profiles[0], "renamed")
+
+		return err
+	}))
+
+	held, ok := s.GetNodeByID(profiles[0])
+	require.True(t, ok)
+
+	row, err := s.db.GetNodeByID(profiles[0])
+	require.NoError(t, err)
+	assert.False(t, held.Approved())
+	assert.False(t, row.Approved)
+	assert.Equal(t, "renamed", row.GivenName)
+}
+
+// TestLoginApprovesADeviceAtOnce: a login that approves its device gives every
+// profile of it the decision in one step, so no reader sees half a device
+// approved.
+func TestLoginApprovesADeviceAtOnce(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		for _, login := range []approvalLogin{loginPreapprovedKey, loginManual} {
+			t.Run(fmt.Sprintf("%v/known=%t", login, known), func(t *testing.T) {
+				s, alice, bob := loginState(t)
+				s.SetDeviceApprovalForTesting(true)
+
+				// The reader may miss the moment, so it gets several.
+				for range 20 {
+					requireOneDecision(t, s, alice, bob, login, known)
+				}
+			})
+		}
+	}
+}
+
+// requireOneDecision logs alice in on a waiting device of bob's, and of hers if
+// it is known, beside a reader that compares its profiles.
+func requireOneDecision(
+	t *testing.T,
+	s *State,
+	alice, bob *types.User,
+	login approvalLogin,
+	known bool,
+) {
+	t.Helper()
+
+	mk := key.NewMachine().Public()
+	other, err := s.loginForTest(mk, bob)
+	require.NoError(t, err)
+
+	if known {
+		_, err := s.loginForTest(mk, alice)
+		require.NoError(t, err)
+	}
+
+	requireApproval(t, s, false, other.ID())
+
+	stop, half := make(chan struct{}), make(chan bool, 1)
+
+	go func() {
+		for {
+			approved := map[bool]bool{}
+			for _, n := range s.Snapshot().GetNodesByMachineKey(mk) {
+				approved[n.Approved()] = true
+			}
+
+			if len(approved) > 1 {
+				half <- true
+
+				return
+			}
+
+			select {
+			case <-stop:
+				half <- false
+
+				return
+			default:
+			}
+		}
+	}()
+
+	node := approvalLoginAs(t, s, alice, login, mk, key.NewNode().Public())
+
+	close(stop)
+	require.False(t, <-half, "half a device is approved")
+	requireApproval(t, s, true, node.ID(), other.ID())
 }

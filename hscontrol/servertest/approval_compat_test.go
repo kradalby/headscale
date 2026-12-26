@@ -727,7 +727,7 @@ func (r *approvalReplay) peerProbe(t *testing.T, a testcapture.Action) {
 		node, ok := r.srv.State().GetNodeByNodeKey(self.Key())
 		require.True(t, ok)
 
-		filter, err := r.srv.State().FilterForNode(node)
+		filter, err := r.srv.State().Snapshot().FilterForNode(node.ID())
 		require.NoError(t, err)
 		require.Empty(t, filter)
 	}

@@ -197,6 +197,7 @@ const (
 	HealthMessageCodeAuthRequestsFull    HealthMessageCode = "auth_requests_full"
 	HealthMessageCodeCredentialCheckBusy HealthMessageCode = "credential_check_busy"
 	HealthMessageCodeDatabaseUnreachable HealthMessageCode = "database_unreachable"
+	HealthMessageCodeDeviceUnsure        HealthMessageCode = "device_unsure"
 	HealthMessageCodeNodeExpiryInvalid   HealthMessageCode = "node_expiry_invalid"
 	HealthMessageCodeNodeNameInvalid     HealthMessageCode = "node_name_invalid"
 	HealthMessageCodePolicyCheckBusy     HealthMessageCode = "policy_check_busy"
@@ -214,6 +215,8 @@ func (e HealthMessageCode) Valid() bool {
 	case HealthMessageCodeCredentialCheckBusy:
 		return true
 	case HealthMessageCodeDatabaseUnreachable:
+		return true
+	case HealthMessageCodeDeviceUnsure:
 		return true
 	case HealthMessageCodeNodeExpiryInvalid:
 		return true

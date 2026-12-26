@@ -340,8 +340,10 @@ func TestACLHostsInNetMapTable(t *testing.T) {
 
 			for _, client := range allClients {
 				assert.EventuallyWithT(t, func(c *assert.CollectT) {
-					status, err := client.Status()
-					assert.NoError(c, err)
+					status := assertClientStatus(c, client)
+					if status == nil {
+						return
+					}
 
 					user := status.User[status.Self.UserID].LoginName
 
@@ -1243,8 +1245,10 @@ func TestACLAutogroupMember(t *testing.T) {
 		var clientIsUntagged bool
 
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			clientIsUntagged = status.Self.Tags == nil || status.Self.Tags.Len() == 0
 			assert.True(
@@ -1267,8 +1271,10 @@ func TestACLAutogroupMember(t *testing.T) {
 			var peerIsUntagged bool
 
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := peer.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, peer)
+				if status == nil {
+					return
+				}
 
 				peerIsUntagged = status.Self.Tags == nil || status.Self.Tags.Len() == 0
 				assert.True(
@@ -1443,8 +1449,10 @@ func TestACLAutogroupTagged(t *testing.T) {
 		hostname := client.Hostname()
 
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(ct, err)
+			status := assertClientStatus(ct, client)
+			if status == nil {
+				return
+			}
 
 			if status.Self.Tags != nil && status.Self.Tags.Len() > 0 {
 				// This is a tagged node
@@ -1502,8 +1510,11 @@ func TestACLAutogroupTagged(t *testing.T) {
 	// Explicitly verify tags on tagged nodes
 	for _, client := range taggedClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
+
 			assert.NotNil(
 				c,
 				status.Self.Tags,
@@ -1522,8 +1533,10 @@ func TestACLAutogroupTagged(t *testing.T) {
 	// Verify untagged nodes have no tags
 	for _, client := range untaggedClients {
 		assert.EventuallyWithT(t, func(c *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(c, err)
+			status := assertClientStatus(c, client)
+			if status == nil {
+				return
+			}
 
 			if status.Self.Tags != nil {
 				assert.Equal(
@@ -2842,9 +2855,11 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Node, user1Node, mustParseID(tagged.Id)
 			},
-			initialAccess: true,                  // user2 can access user1 (has tag:shared)
+			// user2 can access user1 (has tag:shared)
+			initialAccess: true,
 			tagChange:     []string{"tag:other"}, // replace with tag:other
-			finalAccess:   false,                 // user2 cannot access (no ACL for tag:other)
+			// user2 cannot access (no ACL for tag:other)
+			finalAccess: false,
 		},
 		{
 			name: "change-tag-changes-access",
@@ -2947,9 +2962,11 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Node, user1Node, mustParseID(tagged.Id)
 			},
-			initialAccess: false,                  // user2 cannot access (tag:team-a not in ACL)
+			// user2 cannot access (tag:team-a not in ACL)
+			initialAccess: false,
 			tagChange:     []string{"tag:team-b"}, // change to tag:team-b
-			finalAccess:   true,                   // user2 can now access (tag:team-b in ACL)
+			// user2 can now access (tag:team-b in ACL)
+			finalAccess: true,
 		},
 		{
 			name: "multiple-tags-partial-removal",
@@ -3054,7 +3071,8 @@ func TestACLTagPropagation(t *testing.T) {
 			},
 			initialAccess: true,                     // user2 can access (has tag:web)
 			tagChange:     []string{"tag:internal"}, // remove tag:web, keep tag:internal
-			finalAccess:   false,                    // user2 cannot access (no ACL for tag:internal)
+			// user2 cannot access (no ACL for tag:internal)
+			finalAccess: false,
 		},
 		{
 			name: "tag-change-updates-peer-identity",
@@ -3103,7 +3121,8 @@ func TestACLTagPropagation(t *testing.T) {
 
 				return user2Clients[0], user1Clients[0], mustParseID(nodes[0].Id)
 			},
-			initialAccess: false,                  // user2 cannot access user1 (no tag yet)
+			// user2 cannot access user1 (no tag yet)
+			initialAccess: false,
 			tagChange:     []string{"tag:server"}, // assign tag:server
 			finalAccess:   true,                   // user2 can now access via tag:server
 		},
@@ -3168,8 +3187,10 @@ func TestACLTagPropagation(t *testing.T) {
 				tt.initialAccess,
 			)
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := sourceClient.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, sourceClient)
+				if status == nil {
+					return
+				}
 
 				targetHostname := targetClient.Hostname()
 				found := false
@@ -3229,8 +3250,10 @@ func TestACLTagPropagation(t *testing.T) {
 				tt.finalAccess,
 			)
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				status, err := sourceClient.Status()
-				assert.NoError(c, err)
+				status := assertClientStatus(c, sourceClient)
+				if status == nil {
+					return
+				}
 
 				targetHostname := targetClient.Hostname()
 				found := false
@@ -3486,8 +3509,10 @@ func TestACLTagPropagationPortSpecific(t *testing.T) {
 	// Step 3: Verify peer is still visible in NetMap (partial access, not full removal)
 	t.Log("Step 3: Verifying peer remains visible in NetMap after tag change")
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := user2Node.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, user2Node)
+		if status == nil {
+			return
+		}
 
 		targetHostname := user1Node.Hostname()
 		found := false

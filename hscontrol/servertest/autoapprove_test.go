@@ -59,9 +59,8 @@ func testAutoApprove(t *testing.T, login, approver string, atLogin bool) {
 			routes,
 			approver,
 		)
-		_, changes, err := st.UpdatePolicy([]byte(pol))
+		_, _, err := st.UpdatePolicy([]byte(pol))
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 	policy(true)
 
@@ -133,9 +132,8 @@ func testAutoApprove(t *testing.T, login, approver string, atLogin bool) {
 	policy(false)
 	check(parent)
 
-	_, change, err := st.SetApprovedRoutes(id, nil)
+	_, err := st.SetApprovedRoutes(id, nil)
 	require.NoError(t, err)
-	srv.App.Change(change)
 	check(nil)
 	// Restoring policy alone should not override an explicit revocation.
 	policy(true)

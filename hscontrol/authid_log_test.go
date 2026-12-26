@@ -77,7 +77,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 				),
 			)
 
-			_, _, err := app.state.HandleNodeFromAuthPath(
+			_, err := app.state.HandleNodeFromAuthPath(
 				authID,
 				types.UserID(user.ID),
 				nil,
@@ -152,13 +152,13 @@ func TestAuthIDNotLogged(t *testing.T) {
 		)
 
 		tagged := nodes[0].Clone()
-		tagged.Tags = []string{"tag:changed"}
+		tagged.Tags, tagged.UserID = []string{"tag:changed"}, nil
 		b.app.state.PutNodeInStoreForTest(*tagged)
 
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)
 
-		_, err = b.app.state.DeleteNode(nodes[0].View())
+		err = b.app.state.DeleteNode(nodes[0].View())
 		require.NoError(t, err)
 		_, err = provider.sshCheckSource(sshID, sshReq, owner)
 		require.Error(t, err)
@@ -168,7 +168,7 @@ func TestAuthIDNotLogged(t *testing.T) {
 
 	// Each line that named an auth request is reached.
 	for _, line := range []string{
-		"starting node registration", "new followup node registration", "Creating new node for different user",
+		"starting node registration", "new followup node registration", "Creating new node: the login may take over no node",
 		"SSH check pending", "SSH check auth session missing", "auth session is not for SSH check",
 		"OIDC user is not the owner", "non-registration path", "registration path with auth request that is not",
 		"auth session expired before authorization", "src node has no user owner", "src node no longer exists",

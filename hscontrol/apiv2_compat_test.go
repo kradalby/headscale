@@ -278,13 +278,19 @@ func newAPIReplay(t *testing.T, c *testcapture.Capture, useV1 bool) *apiReplay {
 	r.admin = admin
 
 	r.v2, _ = apiv2.Handler(
-		apiv2.Backend{State: app.state, Change: app.Change, Cfg: app.cfg},
+		apiv2.Backend{
+			State:     app.state,
+			Cfg:       app.cfg,
+			Connected: app.mapHub.IsConnected,
+			Ping:      app.mapHub.Ping,
+		},
 	)
 
 	// SaaS held this policy before the first step, so its tags exist for
 	// the keys a setup step makes before it writes a policy.
 	if c.Input.FullPolicy != "" {
-		_, _, err := app.state.UpdatePolicy(
+		_, _, err := app.state.UpdatePolicyContext(
+			t.Context(),
 			r.policyBody(t, json.RawMessage(c.Input.FullPolicy)),
 		)
 		require.NoError(t, err)
@@ -398,7 +404,7 @@ func (r *apiReplay) join(
 		hi.RoutableIPs = append(hi.RoutableIPs, netip.MustParsePrefix(route))
 	}
 
-	node, change, err := r.app.state.HandleNodeFromPreAuthKey(
+	node, err := r.app.state.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
 			NodeKey:  key.NewNode().Public(),
@@ -407,7 +413,6 @@ func (r *apiReplay) join(
 		},
 		key.NewMachine().Public(),
 	)
-	r.app.Change(change)
 
 	got := "accepted"
 	if err != nil {
@@ -1346,6 +1351,7 @@ func (r *apiReplay) enforcedNow(t *testing.T) string {
 
 	var b strings.Builder
 
+	snap := r.app.state.Snapshot()
 	for _, label := range slices.Sorted(maps.Keys(r.ids)) {
 		if !strings.HasPrefix(label, "{device:") {
 			continue
@@ -1354,13 +1360,13 @@ func (r *apiReplay) enforcedNow(t *testing.T) string {
 		id, err := strconv.ParseUint(r.ids[label], 10, 64)
 		require.NoError(t, err)
 
-		nv, ok := r.app.state.GetNodeByID(types.NodeID(id))
+		nv, ok := snap.GetNode(types.NodeID(id))
 		require.True(t, ok, label)
 
-		rules, err := r.app.state.FilterForNode(nv)
+		rules, err := snap.FilterForNode(nv.ID())
 		require.NoError(t, err)
 
-		ssh, err := r.app.state.SSHPolicy(nv)
+		ssh, err := snap.SSHPolicy(r.app.cfg.ServerURL, nv)
 		require.NoError(t, err)
 
 		out, err := json.Marshal([]any{rules, ssh})

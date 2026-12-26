@@ -2,6 +2,8 @@ package state
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -22,7 +25,7 @@ func newTestStateForSSHCheck(t *testing.T) *State {
 	for i := range 10 {
 		node := s.CreateRegisteredNodeForTest(user, fmt.Sprintf("ssh-node-%d", i))
 		node.User = user
-		s.nodeStore.PutNode(*node)
+		s.world.PutNode(*node)
 	}
 
 	return s
@@ -41,7 +44,7 @@ func TestSSHCheckAuth(t *testing.T) {
 	require.False(t, ok)
 
 	// Record auth for (src, dst)
-	s.SetLastSSHAuth(src, dst)
+	s.SetLastSSHAuthForTest(src, dst)
 
 	// Same src+dst: found
 	authTime, ok := s.GetLastSSHAuth(src, dst)
@@ -57,11 +60,13 @@ func TestSSHCheckAuth(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestSSHCheckAuthClear(t *testing.T) {
+// TestSSHCheckAuthDroppedWithItsPolicy: a policy that means something else ends
+// the approvals given before it, and does not leave them in memory.
+func TestSSHCheckAuthDroppedWithItsPolicy(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 
-	s.SetLastSSHAuth(types.NodeID(1), types.NodeID(2))
-	s.SetLastSSHAuth(types.NodeID(1), types.NodeID(3))
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(2))
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(3))
 
 	_, ok := s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
 	require.True(t, ok)
@@ -69,14 +74,38 @@ func TestSSHCheckAuthClear(t *testing.T) {
 	_, ok = s.GetLastSSHAuth(types.NodeID(1), types.NodeID(3))
 	require.True(t, ok)
 
-	// Clear
-	s.ClearSSHCheckAuth()
+	changed, err := s.SetPolicy([]byte(`{"acls": []}`))
+	require.NoError(t, err)
+	require.True(t, changed)
+	assert.Empty(t, s.sshCheckAuth)
 
 	_, ok = s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
 	require.False(t, ok)
 
 	_, ok = s.GetLastSSHAuth(types.NodeID(1), types.NodeID(3))
 	require.False(t, ok)
+}
+
+// TestSSHCheckAuthKeptUnderItsPolicy records an approval under the policy in
+// force before the write that published it tidies the approvals: it stays.
+// The write tidies after it publishes, so a check can come in between.
+func TestSSHCheckAuthKeptUnderItsPolicy(t *testing.T) {
+	s := newTestStateForSSHCheck(t)
+
+	s.SetLastSSHAuthForTest(types.NodeID(1), types.NodeID(2))
+	s.dropStaleSSHCheckAuth()
+
+	_, ok := s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
+	require.True(t, ok)
+
+	// A newer policy came since the write that tidies read which is in force.
+	pair := sshCheckPair{Src: types.NodeID(1), Dst: types.NodeID(2)}
+	later := s.sshCheckAuth[pair]
+	later.policy++
+	s.sshCheckAuth[pair] = later
+
+	s.dropStaleSSHCheckAuth()
+	assert.Contains(t, s.sshCheckAuth, pair)
 }
 
 func TestSSHCheckAuthConcurrent(t *testing.T) {
@@ -86,20 +115,18 @@ func TestSSHCheckAuthConcurrent(t *testing.T) {
 
 	for i := range 100 {
 		wg.Go(func() {
-			src := types.NodeID(uint64(i%10 + 1)) //nolint:gosec
+			src := types.NodeID(uint64(i % 10))   //nolint:gosec
 			dst := types.NodeID(uint64(i%5 + 10)) //nolint:gosec
 
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			s.GetLastSSHAuth(src, dst)
 		})
 	}
 
 	wg.Wait()
 
-	// Clear concurrently with reads
-	wg.Go(func() {
-		s.ClearSSHCheckAuth()
-	})
+	// Dropped concurrently with reads
+	wg.Go(s.dropStaleSSHCheckAuth)
 
 	wg.Go(func() {
 		s.GetLastSSHAuth(types.NodeID(1), types.NodeID(2))
@@ -131,11 +158,11 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 
 			src, dst := types.NodeID(1), types.NodeID(2)
 			if tt.tagged {
-				_, _, err = s.SetNodeTags(src, []string{"tag:ci", "tag:ops"})
+				_, err = s.SetNodeTags(src, []string{"tag:ci", "tag:ops"})
 				require.NoError(t, err)
 			}
 
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			at, ok := s.GetLastSSHAuth(src, dst)
 			require.True(t, ok)
 
@@ -146,14 +173,14 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 					id = dst
 				}
 
-				_, _, err = s.SetNodeTags(id, []string{"tag:ci"})
+				_, err = s.SetNodeTags(id, []string{"tag:ci"})
 				require.NoError(t, err)
 			case "retag":
-				_, _, err = s.SetNodeTags(src, []string{"tag:ops"})
+				_, err = s.SetNodeTags(src, []string{"tag:ops"})
 				require.NoError(t, err)
 			case "user_change":
 				other := s.CreateUserForTest("other-user")
-				_, ok = s.nodeStore.UpdateNode(src, func(n *types.Node) {
+				_, ok = s.world.UpdateNode(src, func(n *types.Node) {
 					n.UserID = &other.ID
 					n.User = other
 				})
@@ -162,16 +189,16 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 				node, ok := s.GetNodeByID(src)
 				require.True(t, ok)
 
-				_, err = s.DeleteNode(node)
+				err = s.DeleteNode(node)
 				require.NoError(t, err)
 			case "rekey":
-				_, ok = s.nodeStore.UpdateNode(
+				_, ok = s.world.UpdateNode(
 					src,
 					func(n *types.Node) { n.NodeKey = key.NewNode().Public() },
 				)
 				require.True(t, ok)
 			case "same_tags":
-				_, ok = s.nodeStore.UpdateNode(src, func(n *types.Node) {
+				_, ok = s.world.UpdateNode(src, func(n *types.Node) {
 					n.Tags = []string{"tag:ops", "tag:ci"}
 				})
 				require.True(t, ok)
@@ -192,15 +219,15 @@ func TestSSHCheckAuthFollowsSourceOwner(t *testing.T) {
 func TestSSHCheckAuthExpiresWithSource(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 	src, dst, other := types.NodeID(1), types.NodeID(2), types.NodeID(3)
-	s.SetLastSSHAuth(src, dst)
-	s.SetLastSSHAuth(src, other)
-	s.SetLastSSHAuth(dst, src)
-	s.SetLastSSHAuth(dst, other)
+	s.SetLastSSHAuthForTest(src, dst)
+	s.SetLastSSHAuthForTest(src, other)
+	s.SetLastSSHAuthForTest(dst, src)
+	s.SetLastSSHAuthForTest(dst, other)
 	node, ok := s.GetNodeByID(src)
 	require.True(t, ok)
 
 	expiry := time.Now()
-	_, _, err := s.SetNodeExpiry(src, &expiry)
+	_, err := s.SetNodeExpiry(src, &expiry)
 	require.NoError(t, err)
 
 	for _, destination := range []types.NodeID{dst, other} {
@@ -216,7 +243,7 @@ func TestSSHCheckAuthExpiresWithSource(t *testing.T) {
 	userID := types.UserID(node.UserID().Get())
 	pak, err := s.CreatePreAuthKey(&userID, true, false, nil, nil)
 	require.NoError(t, err)
-	reauthenticated, _, err := s.HandleNodeFromPreAuthKey(
+	reauthenticated, err := s.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
 			NodeKey:  key.NewNode().Public(),
@@ -245,11 +272,11 @@ func TestSSHCheckAuthKeepsApprovalOnExpiryExtension(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStateForSSHCheck(t)
 			src, dst := types.NodeID(1), types.NodeID(2)
-			s.SetLastSSHAuth(src, dst)
+			s.SetLastSSHAuthForTest(src, dst)
 			before, ok := s.GetLastSSHAuth(src, dst)
 			require.True(t, ok)
 
-			_, _, err := s.SetNodeExpiry(src, expiry)
+			_, err := s.SetNodeExpiry(src, expiry)
 			require.NoError(t, err)
 
 			after, ok := s.GetLastSSHAuth(src, dst)
@@ -259,31 +286,28 @@ func TestSSHCheckAuthKeepsApprovalOnExpiryExtension(t *testing.T) {
 	}
 }
 
-// renewInStore renews the node's key expiry in the NodeStore, as a login did.
-func renewInStore(s *State, id types.NodeID) {
-	s.nodeStore.UpdateNode(id, func(n *types.Node) {
-		n.Expiry = new(time.Now().Add(24 * time.Hour))
-	})
-}
-
-// TestSSHCheckAuthExpiresWithinBatch: a write that shares the expiry's
-// NodeStore batch renews the node before SetNodeExpiry sees it, so the expiry
-// must forget approvals from what its own write saw. A login no longer does
-// that (it publishes a committed write and keeps later fields), so the
-// renewal here is a NodeStore write of its own.
 func TestSSHCheckAuthExpiresWithinBatch(t *testing.T) {
 	s := newTestStateForSSHCheck(t)
 	src, dst := types.NodeID(1), types.NodeID(2)
-	s.SetLastSSHAuth(src, dst)
+	s.SetLastSSHAuthForTest(src, dst)
+	_, approved := s.GetLastSSHAuth(src, dst)
+	require.True(t, approved)
 
-	// Hold the writer so the expiry and the renewal land in one batch, in
-	// this order.
+	node, ok := s.GetNodeByID(src)
+	require.True(t, ok)
+
+	userID := types.UserID(node.UserID().Get())
+	pak, err := s.CreatePreAuthKey(&userID, true, false, nil, nil)
+	require.NoError(t, err)
+
+	// Hold graph publication while expiry takes the row lock. Reauth must
+	// wait for expiry's memory+SQL write, rather than publish a provisional identity.
 	entered, release := make(chan struct{}), make(chan struct{})
 
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	defer releaseOnce()
 
-	go s.nodeStore.UpdateNode(dst, func(*types.Node) {
+	go s.world.UpdateNode(dst, func(*types.Node) {
 		close(entered)
 		<-release
 	})
@@ -294,25 +318,85 @@ func TestSSHCheckAuthExpiresWithinBatch(t *testing.T) {
 	expiryDone := make(chan error, 1)
 
 	go func() {
-		_, _, err := s.SetNodeExpiry(src, &expiry)
+		_, err := s.SetNodeExpiry(src, &expiry)
 		expiryDone <- err
 	}()
 
 	waitParkedOnWriteQueue(t, "SetNodeExpiry")
 
-	renewDone := make(chan struct{})
+	regDone := make(chan error, 1)
+
+	var approvalAtReauth, expiredAtReauth bool
+
+	renewalKey := key.NewNode().Public()
+
+	require.NoError(
+		t,
+		s.db.DB.Callback().
+			Update().
+			Before("gorm:update").
+			Register("observe_ssh_renewal", func(tx *gorm.DB) {
+				candidate, ok := tx.Statement.Dest.(*types.Node)
+				if tx.Statement.Table != "nodes" || !ok || candidate.ID != src ||
+					candidate.NodeKey != renewalKey {
+					return
+				}
+
+				current, ok := s.GetNodeByID(src)
+				expiredAtReauth = ok && current.IsExpired()
+				_, approvalAtReauth = s.GetLastSSHAuth(src, dst)
+			}),
+	)
+	t.Cleanup(func() { _ = s.db.DB.Callback().Update().Remove("observe_ssh_renewal") })
 
 	go func() {
-		defer close(renewDone)
-
-		renewInStore(s, src)
+		_, err := s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  renewalKey,
+				Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
+				Expiry:   time.Now().Add(24 * time.Hour),
+			},
+			node.MachineKey(),
+		)
+		regDone <- err
 	}()
 
-	waitParkedOnWriteQueue(t, "renewInStore")
+	buf := make([]byte, 1<<20)
+
+	require.Eventually(t, func() bool {
+		n := runtime.Stack(buf, true)
+		for n == len(buf) {
+			buf = make([]byte, len(buf)*2)
+			n = runtime.Stack(buf, true)
+		}
+
+		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, ".reregisterNodeWithPAK(") &&
+				strings.Contains(g, "(*rowLocks[...]).lock(") {
+				return true
+			}
+		}
+
+		return false
+	}, 5*time.Second, time.Millisecond)
+
+	select {
+	case err := <-regDone:
+		require.NoError(t, err)
+		t.Fatal("reauth completed before the pending expiry released its row")
+	default:
+	}
 
 	releaseOnce()
 	require.NoError(t, <-expiryDone)
-	<-renewDone
+	require.NoError(t, <-regDone)
+	assert.True(t, expiredAtReauth, "reauth sees the committed expiry before renewing it")
+	assert.False(
+		t,
+		approvalAtReauth,
+		"expiry already revoked the human approval before renewal",
+	)
 
 	renewed, ok := s.GetNodeByID(src)
 	require.True(t, ok)

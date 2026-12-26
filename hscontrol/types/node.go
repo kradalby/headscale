@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	hsdns "github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
@@ -186,12 +186,10 @@ type Node struct {
 	// Tags cannot be removed once set (one-way transition).
 	Tags Strings `gorm:"column:tags;serializer:json"`
 
-	// When a node has been created with a pre-auth key, we keep the key
-	// credential around: it can define the node's tags and must not be deleted
-	// before the node. The association is to the unified [Credential] (kind
-	// authkey), which is what auth_key_id references.
+	// The pre-auth key the node joined with, and what a login asks of it. Whatever
+	// else a key has can change without the node: read its row.
 	AuthKeyID *uint64 `sql:"DEFAULT:NULL"`
-	AuthKey   *Credential
+	AuthKey   *JoinKey
 
 	// Ephemeral is taken from the key the node was created with. Logging in
 	// again with another key keeps it, as Tailscale does; a user claiming a
@@ -207,6 +205,11 @@ type Node struct {
 	// apart the same way.
 	KeyExpiryDisabled bool `gorm:"default:false"`
 
+	// AskRefused says that the client of a user's device last asked for tags the
+	// device may not have. As on Tailscale SaaS it is then nobody's to the policy,
+	// until its client asks for others or logs in; see [Node.PolicyUser].
+	AskRefused bool `gorm:"default:false"`
+
 	// LastSeen is when the node was last in contact with
 	// headscale. It is best effort and not persisted.
 	LastSeen *time.Time `gorm:"column:last_seen"`
@@ -218,12 +221,15 @@ type Node struct {
 	ApprovedRoutes Prefixes `gorm:"column:approved_routes;serializer:json"`
 
 	// AutoApprovedRoutes are the approved routes only auto-approval granted.
-	// The node loses one when it stops announcing it; a route an admin
-	// approved stays.
+	// A new node key, another announced set and another owner each have them judged
+	// again: the node loses those that the policy does not approve then. A route an
+	// admin approved stays.
 	AutoApprovedRoutes Prefixes `gorm:"column:auto_approved_routes;serializer:json"`
 
 	CreatedAt time.Time
-	UpdatedAt time.Time
+	// UpdatedAt is the time of the last login, by which the State knows whether
+	// one is stored. gorm would have every other write change it.
+	UpdatedAt time.Time `gorm:"autoUpdateTime:false"`
 	DeletedAt *time.Time
 
 	// IsOnline caches [Node.ShouldBeOnline]; read it through [Node.Online].
@@ -250,11 +256,34 @@ type Node struct {
 	// and Disconnect logs it. Runtime-only.
 	SessionEpoch uint64 `gorm:"-"`
 
+	// KeyLosses counts the logins that took the node's key for another node of
+	// its device. A session tells by it that its client is that node now, whoever
+	// has the key since; after a login of the node itself the client ends its old
+	// session. Runtime-only.
+	KeyLosses uint64 `gorm:"-"`
+
 	// SessionStart is when the node's current run of control sessions
 	// began: [State.Connect] sets it as the first of them opens, and an
 	// overlapping reconnect keeps it. Primary election prefers the
 	// oldest. Runtime-only.
 	SessionStart time.Time `gorm:"-"`
+
+	// OfflineSince is the LastSeen peers render while the node is offline:
+	// its LastSeen as it went offline, or as its last session ended after
+	// its key expired; zero for none. Contact while offline, a re-register
+	// or a map request before the stream reopens, moves LastSeen alone, so
+	// peers learn it only with the next of those. Main patches peers the
+	// same way but renders the current LastSeen in full maps; see
+	// DECISIONS.md. Nil until the world writes the node offline: a node
+	// loaded offline renders LastSeen. Runtime-only.
+	OfflineSince *time.Time `gorm:"-"`
+
+	// ExpiryApplied is the key's expiry as the node's last write or the
+	// expiry sweep found it, which maps render: renders never read the
+	// clock, so a snapshot renders the same whenever it is read, and a key
+	// that expires with nothing written reaches viewers with the sweep's
+	// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+	ExpiryApplied bool `gorm:"-"`
 
 	// CapVer is the capability version from the node's latest MapRequest,
 	// sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
@@ -263,6 +292,11 @@ type Node struct {
 	// MapRequest, which clients read as "nothing new supported".
 	// Runtime-only.
 	CapVer tailcfg.CapabilityVersion `gorm:"-"`
+
+	// ReportGen orders the map reports applied to the node: each report
+	// worth persisting takes a new, increasing value, published with it, so
+	// a row write can say which reports it made durable. Memory only.
+	ReportGen uint64 `gorm:"-"`
 }
 
 type Nodes []*Node
@@ -313,10 +347,24 @@ func (node *Node) Online() bool {
 	return node.IsOnline != nil && *node.IsOnline
 }
 
+// PeerLastSeen is the LastSeen peers render while the node is offline; see
+// [Node.OfflineSince].
+func (node *Node) PeerLastSeen() (time.Time, bool) {
+	if node.OfflineSince != nil {
+		return *node.OfflineSince, !node.OfflineSince.IsZero()
+	}
+
+	if node.LastSeen == nil {
+		return time.Time{}, false
+	}
+
+	return *node.LastSeen, true
+}
+
 // ShouldBeOnline derives what [Node.IsOnline] must hold from its two inputs:
 // a live control session and an unexpired node key. An expired client keeps
 // polling control to receive auth updates, so a session alone is not enough.
-// Call it only from a NodeStore write closure, where ActiveSessions is
+// Call it only from a node write closure, where ActiveSessions is
 // stable; elsewhere read [Node.Online].
 func (node *Node) ShouldBeOnline() bool {
 	return node.ActiveSessions > 0 && !node.IsExpired()
@@ -332,17 +380,16 @@ func (node *Node) IsEphemeral() bool {
 // deterministic: IPv4 (if allocated) first, IPv6 second. At most one
 // of each family.
 func (node *Node) IPs() []netip.Addr {
-	var ret []netip.Addr
-
-	if node.IPv4 != nil {
-		ret = append(ret, *node.IPv4)
+	switch {
+	case node.IPv4 != nil && node.IPv6 != nil:
+		return []netip.Addr{*node.IPv4, *node.IPv6}
+	case node.IPv4 != nil:
+		return []netip.Addr{*node.IPv4}
+	case node.IPv6 != nil:
+		return []netip.Addr{*node.IPv6}
+	default:
+		return nil
 	}
-
-	if node.IPv6 != nil {
-		ret = append(ret, *node.IPv6)
-	}
-
-	return ret
 }
 
 // HasIP reports if a node has a given IP address.
@@ -355,6 +402,37 @@ func (node *Node) HasIP(i netip.Addr) bool {
 // When a node has tags, the tags define its identity (not the user).
 func (node *Node) IsTagged() bool {
 	return len(node.Tags) > 0
+}
+
+// PolicyUser is the user the policy finds the node by, or nil.
+func (node *Node) PolicyUser() *User {
+	if !node.IsMember() {
+		return nil
+	}
+
+	return node.User
+}
+
+// IsMember reports whether the policy takes the node for one of a member.
+func (node *Node) IsMember() bool { return !node.IsTagged() && !node.AskRefused }
+
+// PolicyUser is [Node.PolicyUser].
+func (nv NodeView) PolicyUser() UserView { return nv.ж.PolicyUser().View() }
+
+// IsMember is [Node.IsMember].
+func (nv NodeView) IsMember() bool { return nv.ж.IsMember() }
+
+// WithoutRefusal is the node as it is to its own user: for the routes it serves,
+// the tags it may ask for and the peers it lists.
+func (nv NodeView) WithoutRefusal() NodeView {
+	if !nv.Valid() || !nv.AskRefused() {
+		return nv
+	}
+
+	n := *nv.ж
+	n.AskRefused = false
+
+	return n.View()
 }
 
 // IsUserOwned returns true if node is owned by a user (not tagged).
@@ -408,6 +486,14 @@ func (node *Node) Prefixes() []netip.Prefix {
 // rules reach the internet.
 func (node *Node) ExitRoutes() []netip.Prefix {
 	return node.approvedRoutes(true)
+}
+
+// SameRouteFacts reports whether node and other announce and approve the
+// same routes in the same order, so every route derived from them agrees
+// without being computed.
+func (node *Node) SameRouteFacts(other *Node) bool {
+	return sameSlice(node.AnnouncedRoutes(), other.AnnouncedRoutes()) &&
+		sameSlice(node.ApprovedRoutes, other.ApprovedRoutes)
 }
 
 // OfferedExitRoutes returns the exit routes peers are given: both or none.
@@ -567,8 +653,8 @@ func (node *Node) CanAccessRoutes(
 		// If the node's approved subnet routes overlap the source set
 		// and the route overlaps the destination set, the router needs
 		// this route to forward traffic from its local subnet.
-		sides[i].isSrc = m.SrcsContainsIPs(ips...) ||
-			m.SrcsOverlapsPrefixes(subnetRoutes...)
+		sides[i].isSrc = !m.IsViaRouter() && (m.SrcsContainsIPs(ips...) ||
+			m.SrcsOverlapsPrefixes(subnetRoutes...))
 
 		// Reverse: traffic from the route's subnet is destined for
 		// this node's subnets; the router needs the route for return
@@ -691,6 +777,17 @@ func ValidateExpiry(expiry time.Time) (time.Time, error) {
 	}
 
 	return utc, nil
+}
+
+// StoredDataFixHint returns the command that repairs the column of node id
+// that err, from [ValidateGivenName] or [ValidateExpiry], names. The boot
+// scan and the map renderer both log it, so one place maps error to command.
+func StoredDataFixHint(id NodeID, err error) string {
+	if errors.Is(err, ErrExpiryOutOfRange) {
+		return ExpireNodeCommand(id)
+	}
+
+	return RenameNodeCommand(id)
 }
 
 // AnnouncedRoutes returns the list of routes the node announces, as
@@ -867,6 +964,10 @@ func (node *Node) PeerChangeFromMapRequest(req tailcfg.MapRequest) tailcfg.PeerC
 	}
 
 	// Compare endpoints using order-independent comparison
+	// An empty req.Endpoints clears nothing: slices.Clone of an empty
+	// slice is nil, and ApplyPeerChange skips a nil. Kept: the field is
+	// omitted from the wire when empty, so a request without endpoints is
+	// one that says nothing of them.
 	if EndpointsChanged(node.Endpoints, req.Endpoints) {
 		ret.Endpoints = slices.Clone(req.Endpoints)
 	}
@@ -901,7 +1002,7 @@ func (node *Node) ApplyPeerChange(change *tailcfg.PeerChange) {
 	// This might technically not be useful as we replace
 	// the whole hostinfo blob when it has changed.
 	if change.DERPRegion != 0 {
-		// [NodeStore] publishes snapshots that share the *Hostinfo /
+		// Published snapshots share the *Hostinfo /
 		// *NetInfo pointers, so writing PreferredDERP in place would race
 		// readers of an already-published snapshot. Clone to fresh pointers
 		// and assign, leaving the previous snapshot untouched.
@@ -1005,14 +1106,14 @@ func (nv NodeView) MarshalZerologObject(e *zerolog.Event) {
 // CertDomain returns the name the node may get a TLS certificate for with
 // `tailscale cert`: its MagicDNS name without the trailing dot, exactly as
 // the client matches it against its own name.
-func (nv NodeView) CertDomain(cfg *Config) (string, bool) {
+func (nv NodeView) CertDomain(dns DNSView) (string, bool) {
 	// A device that waits for approval is not part of the tailnet, and a
 	// certificate would outlive the wait.
-	if !nv.Valid() || !nv.Approved() || !cfg.DNSConfig.Certificates.Enabled {
+	if !nv.Valid() || !nv.Approved() || !dns.CertificatesEnabled() {
 		return "", false
 	}
 
-	fqdn, err := nv.GetFQDN(cfg.DNSConfig.BaseDomain)
+	fqdn, err := nv.GetFQDN(dns.BaseDomain())
 	if err != nil {
 		return "", false
 	}
@@ -1029,14 +1130,14 @@ func (nv NodeView) CertDomain(cfg *Config) (string, bool) {
 	// certificate for a name the operator gave to a service. A wildcard
 	// order shares its challenge record with the bare name, so names
 	// below the node's are covered too.
-	if cfg.extraRecordAt(domain, true) {
+	if dns.extraRecordAtOrBelow(domain) {
 		return "", false
 	}
 
 	// A node may publish only its own name's challenge, which keeps it from
 	// other names' certificates only where the provider answers each name's
 	// challenge apart.
-	if iso, ok := cfg.DNSProvider().(hsdns.Isolator); ok && !iso.Isolates(domain) {
+	if isolates := dns.settings.isolates; isolates != nil && !isolates(domain) {
 		return "", false
 	}
 
@@ -1196,33 +1297,46 @@ func (nv NodeView) IsTagged() bool {
 	return nv.ж.IsTagged()
 }
 
-// ClaimableBy reports whether a login by userID takes this tagged node back
-// as that user's device, rather than adding a device beside it: userID owns
-// the key it joined with, or made it when tags owned the key from the start.
-// Tagging clears a node's user, so a node that joined by login records no
-// former owner and nobody claims it.
-func (nv NodeView) ClaimableBy(userID UserID) bool {
-	if !nv.IsTagged() || nv.RegisterMethod() != util.RegisterMethodAuthKey {
-		return false
+// LoginUser is the user who last logged the node in, as Tailscale keeps a
+// device's user: the owner of a user-owned node, and of a tagged node the user
+// its key or login was for, whom an admin's tag change keeps. It does not own
+// a tagged node, but may log it in again. False for a node an OAuth client's
+// or the operator's key made, one whose user was deleted, and an older tagged
+// node that joined by login.
+func (nv NodeView) LoginUser() (UserID, bool) {
+	if !nv.Valid() {
+		return 0, false
 	}
 
+	if !nv.IsTagged() {
+		id, ok := nv.UserID().GetOk()
+
+		return UserID(id), ok
+	}
+
+	if id, ok := nv.CreatedByUserID().GetOk(); ok {
+		return UserID(id), true
+	}
+
+	// A node older than that record has the key it joined with. The key of a
+	// node a login took since says nothing of who that was.
 	k := nv.AuthKey()
-	if !k.Valid() {
-		return false
+	if nv.RegisterMethod() != util.RegisterMethodAuthKey || !k.Valid() {
+		return 0, false
 	}
 
-	// A key with an owner speaks for its owner only, whoever made it: the
-	// legacy APIs name the maker of a tagged key here, and a user's key made
-	// by another user's API key must not let that user take the owner's node.
-	if k.UserID().Valid() {
-		return UserID(k.UserID().Get()) == userID
+	// A key with an owner speaks for its owner only, whoever made it.
+	if id, ok := k.UserID().GetOk(); ok {
+		return UserID(id), true
 	}
 
-	// A key that tags owned from the start, as /api/headscale/v0 makes it,
-	// records its maker apart. A user's key whose owner was deleted has no
-	// tags, and nobody claims its node.
-	return k.Tags().Len() > 0 && k.CreatedByUserID().Valid() &&
-		UserID(k.CreatedByUserID().Get()) == userID
+	// A user's key whose owner was deleted has no tags, and is nobody's.
+	id, ok := k.CreatedByUserID().GetOk()
+	if !ok || id == MakerGone || k.Tags().Len() == 0 || k.CreatedByToken() {
+		return 0, false
+	}
+
+	return UserID(id), true
 }
 
 // IsExpired returns whether the node registration has expired.
@@ -1363,6 +1477,7 @@ func (nv NodeView) ExitRoutes() []netip.Prefix {
 	return nv.ж.ExitRoutes()
 }
 
+// OfferedExitRoutes is [Node.OfferedExitRoutes].
 func (nv NodeView) OfferedExitRoutes() []netip.Prefix {
 	if !nv.Valid() {
 		return nil
@@ -1455,6 +1570,40 @@ func (nv NodeView) IPsAsString() []string {
 	return nv.ж.IPsAsString()
 }
 
+// HasNetworkChanges checks if the node has network-related changes.
+// Returns true if IPs, announced routes, or approved routes changed.
+// This is primarily used for policy cache invalidation. Route slices
+// are compared order-insensitively since clients may re-advertise the
+// same routes in a different order.
+func (nv NodeView) HasNetworkChanges(other NodeView) bool {
+	if !slices.Equal(nv.IPs(), other.IPs()) {
+		return true
+	}
+
+	if !equalPrefixesUnordered(
+		nv.AnnouncedRoutes().AsSlice(),
+		other.AnnouncedRoutes().AsSlice(),
+	) {
+		return true
+	}
+
+	// An endpoint update leaves the route facts alone; skipping the
+	// derived routes keeps it linear in a router's route count.
+	if nv.Valid() && other.Valid() && nv.ж.SameRouteFacts(other.ж) {
+		return false
+	}
+
+	if !equalPrefixesUnordered(nv.SubnetRoutes(), other.SubnetRoutes()) {
+		return true
+	}
+
+	if !equalPrefixesUnordered(nv.ExitRoutes(), other.ExitRoutes()) {
+		return true
+	}
+
+	return false
+}
+
 // equalPrefixesUnordered reports whether a and b contain the same
 // prefixes, order-independent. Inputs are cloned before sorting so
 // callers' slices are not mutated.
@@ -1492,7 +1641,8 @@ func sameSlice[E comparable](a, b []E) bool {
 // and enabled exit routes because autogroup:internet and exit-node
 // reduction depend on which exit nodes are advertised-and-approved.
 func (nv NodeView) HasPolicyChange(other NodeView) bool {
-	if nv.Approved() != other.Approved() || nv.TypedUserID() != other.TypedUserID() {
+	if nv.Approved() != other.Approved() || nv.TypedUserID() != other.TypedUserID() ||
+		nv.AskRefused() != other.AskRefused() {
 		return true
 	}
 
@@ -1514,6 +1664,14 @@ func (nv NodeView) HasPolicyChange(other NodeView) bool {
 	if sameSlice(nv.ж.AnnouncedRoutes(), other.ж.AnnouncedRoutes()) &&
 		sameSlice(nv.ж.ApprovedRoutes, other.ж.ApprovedRoutes) {
 		return false
+	}
+
+	// Wildcard sources include manual approvals even after withdrawal.
+	a := slices.DeleteFunc(slices.Clone(nv.ж.ApprovedRoutes), tsaddr.IsExitRoute)
+
+	b := slices.DeleteFunc(slices.Clone(other.ж.ApprovedRoutes), tsaddr.IsExitRoute)
+	if !equalPrefixesUnordered(a, b) {
+		return true
 	}
 
 	if !equalPrefixesUnordered(nv.SubnetRoutes(), other.SubnetRoutes()) {
@@ -1538,13 +1696,14 @@ func (nv NodeView) TailNode(
 	capVer tailcfg.CapabilityVersion,
 	primaryRouteFunc RouteFunc,
 	cfg *Config,
+	dns DNSView,
 	selfPolicyCaps tailcfg.NodeCapMap,
 ) (*tailcfg.Node, error) {
 	if !nv.Valid() {
 		return nil, ErrInvalidNodeView
 	}
 
-	hostname, err := nv.GetFQDN(cfg.DNSConfig.BaseDomain)
+	hostname, err := nv.GetFQDN(dns.BaseDomain())
 	if err != nil {
 		return nil, err
 	}
@@ -1574,6 +1733,11 @@ func (nv NodeView) TailNode(
 	addresses := nv.Prefixes()
 	if ipv4Disabled {
 		addresses = filterIPv4(addresses)
+		if len(addresses) == 0 {
+			// One form with a node that holds no address: a session
+			// compares what it sent with slices.Equal.
+			addresses = nil
+		}
 	}
 
 	// routeFunc returns ALL routes (subnet + exit) for this node.
@@ -1598,7 +1762,7 @@ func (nv NodeView) TailNode(
 	// Baseline caps every node receives, regardless of policy. Mirrors
 	// what Tailscale SaaS emits for a default tailnet.
 	// cfg.Taildrop.Enabled gates CapabilityFileSharing.
-	// cfg.DNSConfig.Certificates.Enabled gates HTTPS, without which
+	// The snapshot's certificate settings gate HTTPS, without which
 	// `tailscale serve` refuses to serve HTTPS.
 	capMap := tailcfg.NodeCapMap{
 		nodecap.SSH:                     []tailcfg.RawMessage{},
@@ -1615,7 +1779,7 @@ func (nv NodeView) TailNode(
 		capMap[nodecap.FileSharing] = []tailcfg.RawMessage{}
 	}
 
-	if _, ok := nv.CertDomain(cfg); ok {
+	if _, ok := nv.CertDomain(dns); ok {
 		capMap[nodecap.HTTPS] = []tailcfg.RawMessage{}
 	}
 
@@ -1661,14 +1825,15 @@ func (nv NodeView) TailNode(
 
 		Tags: nv.Tags().AsSlice(),
 
-		Expired: nv.IsExpired(),
+		Expired: nv.ExpiryApplied(),
 	}
 
 	// Only an offline entry has LastSeen, as on Tailscale SaaS. An online peer
 	// can still show one on a client, which keeps it through an online patch.
-	if nv.LastSeen().Valid() && nv.IsOnline().Valid() && !nv.IsOnline().Get() {
-		lastSeen := nv.LastSeen().Get()
-		tNode.LastSeen = &lastSeen
+	if nv.IsOnline().Valid() && !nv.IsOnline().Get() {
+		if lastSeen, ok := nv.ж.PeerLastSeen(); ok {
+			tNode.LastSeen = &lastSeen
+		}
 	}
 
 	return &tNode, nil
@@ -1718,4 +1883,112 @@ func PeerHostinfo(hi tailcfg.HostinfoView) tailcfg.HostinfoView {
 	}
 
 	return out.View()
+}
+
+// renderedHostinfoEqual compares the union of SelfHostinfo, PeerHostinfo,
+// TailNode's HomeDERP and NextDNS metadata (OS), without copying reports.
+//
+// TODO(kradalby): overwake/announce-readers: the union makes a field only
+// SelfHostinfo carries (the announced routes) a change to every peer's
+// render too, so mapper.Route wakes the node's viewers for nothing. No
+// upstream reference: the self and peer Hostinfo split is headscale's.
+func renderedHostinfoEqual(a, b *tailcfg.Hostinfo) bool {
+	if a == b {
+		return true
+	}
+
+	if a == nil || b == nil {
+		return false
+	}
+
+	derp := func(hi *tailcfg.Hostinfo) tailcfg.DERPRegionID {
+		if hi.NetInfo == nil {
+			return 0
+		}
+
+		return hi.NetInfo.PreferredDERP
+	}
+
+	return a.Hostname == b.Hostname && a.OS == b.OS &&
+		slices.Equal(a.RequestTags, b.RequestTags) &&
+		slices.Equal(a.RoutableIPs, b.RoutableIPs) &&
+		slices.EqualFunc(a.Services, b.Services, func(x, y tailcfg.Service) bool {
+			return x.Proto == y.Proto && x.Port == y.Port &&
+				x.Description == y.Description
+		}) &&
+		slices.Equal(a.SSH_HostKeys, b.SSH_HostKeys) &&
+		a.AppConnector.EqualBool(true) == b.AppConnector.EqualBool(true) &&
+		derp(a) == derp(b)
+}
+
+// SameRender reports whether nv and o differ only in fields no map
+// renders (Unhealthy, read by the election; ActiveSessions, SessionEpoch,
+// ReportGen, SessionStart and UpdatedAt, kept for sessions and the database,
+// and control-address, lifetime and approval-provenance metadata),
+// and in LastSeen but as [NodeView.TailNode] renders it, for an offline
+// node alone and as of its offline transition, so no map, the node's own or
+// a peer's, can differ between them. A map request stamping LastSeen then
+// wakes nobody.
+//
+// Expiry renders as applied ([Node.ExpiryApplied]), so the sweep's commit
+// differs and a write leaving an expired node's render alone does not;
+// whether it polls renders too.
+func (nv NodeView) SameRender(o NodeView) bool {
+	if !nv.Valid() || !o.Valid() {
+		return nv.Valid() == o.Valid()
+	}
+
+	if nv.ExpiryApplied() != o.ExpiryApplied() {
+		return false
+	}
+
+	// Peers see an expired node online while it polls (see the mapper's
+	// peer render), which no other field says.
+	if nv.ExpiryApplied() && (nv.ActiveSessions() > 0) != (o.ActiveSessions() > 0) {
+		return false
+	}
+
+	expiry, _ := nv.KeyExpiry()
+
+	otherExpiry, _ := o.KeyExpiry()
+	if !expiry.Equal(otherExpiry) {
+		return false
+	}
+
+	owner, otherOwner := nv.Owner(), o.Owner()
+	if owner.Valid() != otherOwner.Valid() || owner.Valid() &&
+		!reflect.DeepEqual(
+			owner.TailscaleUserProfile(),
+			otherOwner.TailscaleUserProfile(),
+		) {
+		return false
+	}
+
+	a, b := *nv.ж, *o.ж
+	if !renderedHostinfoEqual(a.Hostinfo, b.Hostinfo) {
+		return false
+	}
+
+	seen, ok := a.PeerLastSeen()
+	otherSeen, otherOK := b.PeerLastSeen()
+	ok, otherOK = ok && !a.Online(), otherOK && !b.Online()
+
+	if ok != otherOK || ok && !seen.Equal(otherSeen) {
+		return false
+	}
+
+	for _, n := range []*Node{&a, &b} {
+		n.LastSeen, n.OfflineSince = nil, nil
+		// Maps read the owner's profile above, never credential/admin metadata.
+		n.User, n.AuthKey, n.AuthKeyID, n.CreatedByUserID = nil, nil, nil, nil
+		n.Expiry, n.KeyExpiryDisabled, n.AskRefused = nil, false, false
+		n.Hostinfo = nil
+		n.Unhealthy, n.ActiveSessions, n.SessionEpoch, n.ReportGen, n.UpdatedAt = false, 0, 0, 0, time.Time{}
+
+		n.KeyLosses = 0
+
+		n.SessionStart, n.LastControlAddress, n.Ephemeral, n.AutoApprovedRoutes = time.Time{}, nil, false, nil
+	}
+
+	return reflect.DeepEqual(a, b)
 }

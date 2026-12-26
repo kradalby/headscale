@@ -32,7 +32,8 @@ type Change struct {
 	IncludeDERPMap bool
 	IncludeDNS     bool
 	IncludeDomain  bool
-	IncludePolicy  bool // [tailcfg.MapResponse.PacketFilters] and [tailcfg.MapResponse.SSHPolicy] - always sent together
+	// [tailcfg.MapResponse.PacketFilters] and [tailcfg.MapResponse.SSHPolicy] - always sent together
+	IncludePolicy bool
 
 	// Peer changes.
 	PeersChanged []types.NodeID
@@ -643,7 +644,7 @@ func NodeKeyRotated(node types.NodeView) Change {
 
 	// Peers get an expired node without its endpoints.
 	var endpoints []netip.AddrPort
-	if !node.IsExpired() {
+	if !node.ExpiryApplied() {
 		endpoints = node.Endpoints().AsSlice()
 	}
 

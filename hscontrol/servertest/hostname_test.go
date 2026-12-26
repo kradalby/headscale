@@ -52,9 +52,8 @@ func TestUpdateHostnameFromClient(t *testing.T) {
 		check(dnsname.SanitizeHostname(host))
 	}
 
-	_, change, err := h.Server.State().RenameNode(id, "chosen")
+	_, err := h.Server.State().RenameNode(id, "chosen")
 	require.NoError(t, err)
-	h.Server.App.Change(change)
 	check("chosen")
 	send("mail.serverNEW")
 	check("chosen")
