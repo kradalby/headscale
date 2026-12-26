@@ -6870,7 +6870,8 @@ func (fd *frontDoor) profileStep(at string) {
 	if n.Pending == fd.approval && rapid.Bool().Draw(fd.t, "profile after a turn") {
 		fd.restart(at, true)
 
-		if n, ok = fd.w.Topology.Node(n.ID); !ok {
+		// A key that ended by then can leave the device no user who is new to it.
+		if n, ok = fd.w.Topology.Node(n.ID); !ok || len(others(n)) == 0 {
 			return
 		}
 	}
