@@ -22,8 +22,12 @@
 //   - B7: a node whose key expiry is off gets no expiry at a login, and key
 //     expiry stays off. A login that gives tags turns it off.
 //   - T1: a client that asks for other tags under its node key gets them if its
-//     user, or a tag it has, may give each; else its key expires, and a user's
-//     device is refused until it asks again, a login takes it or an admin tags it.
+//     user may give each, or its tags may give them (T2); else its key expires, and a
+//     user's device is refused until it asks again, a login takes it or an admin tags
+//     it.
+//   - T2: who holds tags, a key or a device, gives all of them, in any order, or tags
+//     that each are owned by one of them, one step and no further. A part of what it
+//     holds is refused, and so is one of these beside a tag it owns.
 //
 // Headscale's own: a key without a user acts for the operator ([Operator]).
 //
@@ -294,13 +298,17 @@ func (w *World) Owns(user Who, tag string) bool {
 	})
 }
 
-// tagOwnsTag reports whether one of held is, or directly owns, tag. Any tag
-// owns what autogroup:tagged owns.
-func (w *World) tagOwnsTag(held []string, tag string) bool {
-	return slices.Contains(held, tag) || w.namesTag(held, tag)
+// gives is rule T2: whether who holds held may give tags.
+func (w *World) gives(held, tags []string) bool {
+	return slices.Equal(sorted(held), sorted(tags)) ||
+		!slices.ContainsFunc(
+			tags,
+			func(tag string) bool { return !w.namesTag(held, tag) },
+		)
 }
 
-// namesTag is tagOwnsTag without that a tag is its own.
+// namesTag reports whether one of held directly owns tag. Any tag owns what
+// autogroup:tagged owns; none owns itself unless the policy says so.
 func (w *World) namesTag(held []string, tag string) bool {
 	return slices.ContainsFunc(w.Owners[tag], func(owner string) bool {
 		return slices.Contains(held, owner) || owner == taggedOwners && len(held) > 0
@@ -315,15 +323,7 @@ func (w *World) askTags(n *Node, tags []string) {
 		return
 	}
 
-	mayNot := func(tag string) bool {
-		if n.Tagged() {
-			return !w.namesTag(n.Tags, tag)
-		}
-
-		return !w.Owns(n.User, tag)
-	}
-
-	if len(tags) == 0 || slices.ContainsFunc(tags, mayNot) {
+	if len(tags) == 0 || !w.givesFor(n.User, n.Tags, tags) {
 		n.Refused = !n.Tagged()
 		n.NoExpiry = false
 		n.Expires = Stamp{Kind: AskStamp, Step: w.step}
@@ -332,6 +332,16 @@ func (w *World) askTags(n *Node, tags []string) {
 	}
 
 	n.Tags = tags
+}
+
+// givesFor reports whether tags may be given to what held owns, or who when held is
+// none.
+func (w *World) givesFor(who Who, held, tags []string) bool {
+	if len(held) > 0 {
+		return w.gives(held, tags)
+	}
+
+	return !slices.ContainsFunc(tags, func(tag string) bool { return !w.Owns(who, tag) })
 }
 
 // MayTake is rule R3: who may log node in.
@@ -459,35 +469,26 @@ func (w *World) keyLogin(l Login, k *Key) Answer {
 		return Answer{}
 	}
 
-	// Tags beside the key's replace them, when the key's tags or its user
-	// own each; tags of the key's own ask for nothing.
-	var asked []string
+	// The tags it asks for replace the key's.
+	tags := k.Tags
 
-	for _, tag := range l.Tags {
-		if !slices.Contains(k.Tags, tag) {
-			asked = sorted(l.Tags)
-		}
-
-		if !w.tagOwnsTag(k.Tags, tag) &&
-			(len(k.Tags) > 0 || !w.Owns(k.Maker, tag)) {
+	if len(l.Tags) > 0 {
+		if !w.givesFor(k.Maker, k.Tags, l.Tags) {
 			return Answer{}
 		}
+
+		tags = sorted(l.Tags)
 	}
 
 	n := w.Choose(l.Machine, k.Maker)
 	if n == nil {
 		n = w.add(l)
 		n.Ephemeral = k.Ephemeral
-		n.Tags = k.Tags
-
-		if asked != nil {
-			n.Tags = asked
-		}
-
+		n.Tags = tags
 		n.NoExpiry = n.Tagged()
 		n.Expires = w.renewed()
 	} else {
-		w.takeWithKey(n, k, asked)
+		w.take(n, tags) // R5
 	}
 
 	if k.Preapproved {
@@ -505,16 +506,6 @@ func (w *World) keyLogin(l Login, k *Key) Answer {
 	w.contact(n, l)
 
 	return answer(n)
-}
-
-// takeWithKey is rule R5.
-func (w *World) takeWithKey(n *Node, k *Key, asked []string) {
-	tags := k.Tags
-	if asked != nil {
-		tags = asked
-	}
-
-	w.take(n, tags)
 }
 
 // take gives n its new tags and expiry. With key expiry off it loses its
@@ -535,10 +526,8 @@ func (w *World) take(n *Node, tags []string) {
 func (w *World) browserLogin(l Login) Answer {
 	n := w.Choose(l.Machine, l.User)
 
-	for _, tag := range l.Tags {
-		if !w.Owns(l.User, tag) {
-			return Answer{}
-		}
+	if !w.givesFor(l.User, nil, l.Tags) {
+		return Answer{}
 	}
 
 	if n == nil {

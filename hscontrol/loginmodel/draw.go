@@ -54,6 +54,48 @@ func drawTags(t *rapid.T) []string {
 	return sorted(rapid.SliceOfN(rapid.SampledFrom(Tags), 1, 3).Draw(t, "tags"))
 }
 
+// drawAsk are tags that a client asks for whose key or device holds held: all of these,
+// some that they own, both, or any.
+func drawAsk(t *rapid.T, w *World, held []string) []string {
+	var owned []string
+
+	for _, tag := range Tags {
+		if w.namesTag(held, tag) {
+			owned = append(owned, tag)
+		}
+	}
+
+	some := func(tags []string, label string) []string {
+		return slices.DeleteFunc(
+			slices.Clone(tags),
+			func(string) bool { return rapid.Bool().Draw(t, label) },
+		)
+	}
+
+	kind := rapid.IntRange(0, 4).Draw(t, "asks for")
+
+	asked := held
+
+	switch kind {
+	case 0, 1:
+	case 2:
+		asked = some(owned, "without this owned one")
+	case 3:
+		asked = slices.Concat(
+			some(held, "without this held one"),
+			some(owned, "without this owned one"),
+		)
+	default:
+		asked = nil
+	}
+
+	if len(asked) == 0 {
+		return drawTags(t)
+	}
+
+	return sorted(asked)
+}
+
 // drawNodeKey is a node key some client had, one a node of any machine still
 // has among them; 0 when there was none.
 func drawNodeKey(t *rapid.T, w *World) int {
@@ -85,8 +127,18 @@ func drawOneLogin(t *rapid.T, w *World) Login {
 		l.OldNodeKey = drawNodeKey(t, w)
 	}
 
-	if rapid.IntRange(0, 3).Draw(t, "advertises") == 0 {
-		l.Tags = drawTags(t)
+	var held []string
+	if k := w.Keys[l.Key]; k != nil {
+		held = k.Tags
+	}
+
+	often := 3
+	if len(held) > 1 {
+		often = 1 // these may ask for what is not theirs to give
+	}
+
+	if rapid.IntRange(0, often).Draw(t, "advertises") == 0 {
+		l.Tags = drawAsk(t, w, held)
 	}
 
 	return l
@@ -123,7 +175,7 @@ func drawTogether(t *rapid.T, w *World) Op {
 	draws = append(
 		draws,
 		func(t *rapid.T, _ *World) Op { return Retag{Node: id, Tags: drawTags(t)} },
-		func(t *rapid.T, w *World) Op { return drawAskTagsOf(t, w.Nodes[id]) },
+		func(t *rapid.T, w *World) Op { return drawAskTagsOf(t, w, w.Nodes[id]) },
 		func(*rapid.T, *World) Op { return Delete{Node: id} },
 		func(*rapid.T, *World) Op { return Expire{Node: id, Enforce: true} },
 		func(_ *rapid.T, w *World) Op {
@@ -202,11 +254,11 @@ func drawAskTags(
 	t *rapid.T,
 	w *World,
 ) Op {
-	return drawAskTagsOf(t, w.Nodes[drawNode(t, w)])
+	return drawAskTagsOf(t, w, w.Nodes[drawNode(t, w)])
 }
 
-func drawAskTagsOf(t *rapid.T, n *Node) Op {
-	o := AskTags{NodeKey: n.NodeKey, Tags: drawTags(t)}
+func drawAskTagsOf(t *rapid.T, w *World, n *Node) Op {
+	o := AskTags{NodeKey: n.NodeKey, Tags: drawAsk(t, w, n.Tags)}
 	if slices.Equal(o.Tags, n.Asked) {
 		o.Tags = nil
 	}
@@ -243,12 +295,16 @@ func drawLogout(t *rapid.T, w *World) Op {
 }
 
 func drawSetOwners(t *rapid.T, _ *World) Op {
-	// TagAlice owns another tag, so it stays, owned by no tag itself.
+	// Tags that own another stay, and in an order, so that no tag owns itself.
 	tag := rapid.SampledFrom(Tags).Draw(t, "tag")
 	owners := []string{string(Alice), string(Bob), GroupAlice, memberOwners, taggedOwners}
 
 	if tag != TagAlice {
 		owners = append(owners, TagAlice)
+	}
+
+	if tag != TagAlice && tag != TagBoth {
+		owners = append(owners, TagBoth)
 
 		if rapid.IntRange(0, 4).Draw(t, "undefine") == 0 {
 			return SetOwners{Tag: tag, Undefine: true}

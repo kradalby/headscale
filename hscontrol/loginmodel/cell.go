@@ -107,8 +107,23 @@ const (
 	AskNothing Ask = iota
 	AskOwned
 	AskNotOwned
+	// AskWhole and the next are for a login with a tagged key alone (T2): all tags of
+	// the key, a part of them, and one of them beside one that they own.
+	AskWhole
+	AskPart
+	AskBeside
 	numAsks
 )
+
+// asks are the ones there are for a login.
+func (b By) asks() []Ask {
+	asks := []Ask{AskNothing, AskOwned, AskNotOwned}
+	if b != ByUserKey && b != ByBrowser {
+		asks = append(asks, AskWhole, AskPart, AskBeside)
+	}
+
+	return asks
+}
 
 // Device is what the approval of devices says of the machine.
 type Device int
@@ -167,7 +182,7 @@ func (c Cell) String() string {
 		[...]string{"single-use", "reusable", "used", "expired", "revoked"}[c.Key],
 		c.EphemeralKey,
 		c.PreapprovedKey,
-		[...]string{"nothing", "owned", "not-owned"}[c.Ask],
+		[...]string{"nothing", "owned", "not-owned", "whole", "part", "beside"}[c.Ask],
 		c.NodeKey,
 		c.OldNodeKey,
 	)
@@ -236,7 +251,7 @@ func AskOnExpiring() iter.Seq[Cell] {
 			}
 
 			for by := range numBys {
-				for ask := AskOwned; ask < numAsks; ask++ {
+				for _, ask := range by.asks()[1:] {
 					if !yield(Cell{
 						Nodes:      []NodeCell{{Kind: k, Life: Live}},
 						By:         by,
@@ -330,7 +345,7 @@ func (e enumerator) login(c Cell, budget int) bool {
 
 		for old := NoNode; old <= n; old++ {
 			for key := range validities {
-				for ask := range numAsks {
+				for _, ask := range c.By.asks() {
 					for _, ephemeral := range flags {
 						for _, preapproved := range flags {
 							with := c
@@ -431,7 +446,7 @@ func CellOf(w *World, l Login) Cell {
 	return c
 }
 
-// ask is what l advertises beyond its key.
+// ask is what l advertises.
 func (w *World) ask(l Login, by By) Ask {
 	var held []string
 
@@ -442,19 +457,33 @@ func (w *World) ask(l Login, by By) Ask {
 		who, held = k.Maker, k.Tags
 	}
 
-	ask := AskNothing
+	if len(l.Tags) == 0 {
+		return AskNothing
+	}
+
+	owned, kept := 0, 0
 
 	for _, tag := range l.Tags {
 		switch {
+		case w.givesFor(who, held, []string{tag}) && !slices.Contains(held, tag):
+			owned++
 		case slices.Contains(held, tag):
-		case w.tagOwnsTag(held, tag), len(held) == 0 && w.Owns(who, tag):
-			ask = max(ask, AskOwned)
-		default:
-			ask = AskNotOwned
+			kept++
 		}
 	}
 
-	return ask
+	switch {
+	case owned+kept < len(l.Tags):
+		return AskNotOwned
+	case kept == 0:
+		return AskOwned
+	case owned > 0:
+		return AskBeside
+	case kept == len(held):
+		return AskWhole
+	default:
+		return AskPart
+	}
 }
 
 func (n *Node) life() Life {
@@ -750,6 +779,12 @@ func (c Cell) Login(w *World, machine int, ids []int) []Op {
 
 	owned := TagAlice
 
+	// Only a holder of two has a part to ask for.
+	held := []string{TagAlice}
+	if c.Ask >= AskWhole {
+		held = []string{TagAlice, TagBoth}
+	}
+
 	if c.By == ByBrowser {
 		l.User = Alice
 	} else {
@@ -762,11 +797,11 @@ func (c Cell) Login(w *World, machine int, ids []int) []Op {
 		case ByUserKey, ByBrowser, numBys:
 			k.Maker = Alice
 		case ByTaggedKey:
-			k.Maker, k.Tags = Alice, []string{TagAlice}
+			k.Maker, k.Tags = Alice, held
 		case ByOAuthKey:
-			k.Maker, k.Tags, k.Legacy = OAuth, []string{TagAlice}, false
+			k.Maker, k.Tags, k.Legacy = OAuth, held, false
 		case ByOperatorKey:
-			k.Maker, k.Tags = Operator, []string{TagAlice}
+			k.Maker, k.Tags = Operator, held
 		}
 
 		if len(k.Tags) > 0 {
@@ -792,6 +827,12 @@ func (c Cell) Login(w *World, machine int, ids []int) []Op {
 		l.Tags = []string{owned}
 	case AskNotOwned:
 		l.Tags = []string{TagBob}
+	case AskWhole:
+		l.Tags = []string{TagBoth, TagAlice}
+	case AskPart:
+		l.Tags = []string{TagAlice}
+	case AskBeside:
+		l.Tags = []string{TagAlice, TagTag}
 	case AskNothing, numAsks:
 	}
 
