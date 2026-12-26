@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
+	"pgregory.net/rapid"
 	"tailscale.com/net/tsaddr"
 )
 
@@ -660,9 +662,9 @@ func (fd *frontDoor) sees(what string, blind []string) {
 
 // list reads all of a v0 list, an unknown member an error.
 func (fd *frontDoor) list(at, path string, out any) {
-	var raw json.RawMessage
-
-	fd.mustAPI(at, http.MethodGet, "/api/headscale/v0/"+path+"?pageSize=1000", nil, &raw)
+	raw := fd.pages(at, path, func(path string, out any) {
+		fd.mustAPI(at, http.MethodGet, path, nil, out)
+	})
 
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -671,6 +673,81 @@ func (fd *frontDoor) list(at, path string, out any) {
 	if err != nil {
 		fd.t.Fatalf("%s: v0 %s: %v: %s", at, path, err, raw)
 	}
+}
+
+// pages is a v0 list of all its pages, as get reads each. They are of the largest size, or
+// now and then of a few rows.
+func (fd *frontDoor) pages(at, list string, get func(path string, out any)) []byte {
+	size := 1000
+	if uniform(fd.t, 8, "small pages") == 0 {
+		size = rapid.IntRange(1, 5).Draw(fd.t, "page size")
+	}
+
+	const next = "nextPageToken"
+
+	var (
+		field string
+		rows  = []json.RawMessage{}
+		seen  = map[string]bool{}
+		query = url.Values{"pageSize": {strconv.Itoa(size)}}
+	)
+
+	for {
+		var (
+			page  map[string]json.RawMessage
+			token string
+			here  []json.RawMessage
+		)
+
+		get("/api/headscale/v0/"+list+"?"+query.Encode(), &page)
+
+		for f, raw := range page {
+			into := any(&here)
+			if f == next {
+				into = &token
+			} else {
+				field = f
+			}
+
+			err := json.Unmarshal(raw, into)
+			if err != nil {
+				fd.t.Fatalf("%s: a page of %s: %s: %v: %s", at, list, f, err, raw)
+			}
+		}
+
+		rows = append(rows, here...)
+
+		if len(here) > size || seen[token] {
+			fd.t.Fatalf(
+				"%s: a page of %d %s has %d rows, and the token %q again %t",
+				at,
+				size,
+				list,
+				len(here),
+				token,
+				seen[token],
+			)
+		}
+
+		if token == "" {
+			break
+		}
+
+		seen[token] = true
+
+		query.Set("pageToken", token)
+	}
+
+	if size < len(rows) {
+		fd.run.tally.step("a list of v0 read in pages")
+	}
+
+	all, err := json.Marshal(map[string][]json.RawMessage{field: rows})
+	if err != nil {
+		fd.t.Fatal(err)
+	}
+
+	return all
 }
 
 // judgeAPI holds every node, user and auth key v0 lists to the model.
