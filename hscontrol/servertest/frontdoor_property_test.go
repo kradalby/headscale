@@ -443,6 +443,8 @@ type frontDoor struct {
 	// policyDoc the policy document the server last took.
 	approvals map[fdSSHPair]fdApproval
 	policyDoc string
+	// policyWrites counts the changes of it.
+	policyWrites int
 	// policyRace is when a policy write that changed the document ran in
 	// the order being played; zero outside one.
 	policyRace statemodel.Window

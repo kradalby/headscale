@@ -93,6 +93,9 @@ type op struct {
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
 
+	// tells: it is a report, with the tags that its client asks for.
+	tells bool
+
 	// approves: it is an SSH check that a person approves.
 	approves bool
 
@@ -1047,6 +1050,14 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		m.settleClock()
 		m.sessions()
 
+		for _, o := range ops {
+			if o.tells && o.lost {
+				if d := m.lastAsked(o.node); d != "" {
+					return d
+				}
+			}
+		}
+
 		return m.fits(judges)
 	}
 
@@ -1985,6 +1996,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		settled:      fd.settled,
 		restarted:    fd.restarted,
 		policyDoc:    fd.policyDoc,
+		policyWrites: fd.policyWrites,
 		elections:    fd.elections,
 		oidcUsers:    maps.Clone(fd.oidcUsers),
 		nodes:        map[types.NodeID]*fdNode{},
@@ -2083,6 +2095,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		fd.policyDoc, fd.derp = m.policyDoc, false
 	}
 
+	fd.policyWrites = m.policyWrites
 	m.w.Topology.NextID = before.nextNodeID(len(m.joined) - m.untoldJoins)
 	fd.setWorld(m.w)
 }
@@ -2912,7 +2925,7 @@ func (fd *frontDoor) saysOp(
 	itself := &loginOp{near: near}
 	host := fd.nodes[id].host
 
-	o := &op{name: name, client: tc, run: func() {
+	o := &op{name: name, client: tc, tells: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -3207,6 +3220,27 @@ func (fd *frontDoor) asksOp(
 			m.asks(id, tags, at)
 		},
 	)
+}
+
+// lastAsked is how the tags that the server last heard node id ask for differ from the
+// model's, or "": whether a report without an answer was heard, nothing else may show.
+func (fd *frontDoor) lastAsked(id types.NodeID) string {
+	nv, ok := fd.srv.State().GetNodeByID(id)
+
+	nd := fd.nodes[id]
+	if !ok || nd == nil || !nv.Hostinfo().Valid() {
+		return ""
+	}
+
+	heard, want := nv.Hostinfo().RequestTags().AsSlice(), tagNames(nd.asked)
+	slices.Sort(heard)
+	slices.Sort(want)
+
+	if slices.Equal(heard, want) {
+		return ""
+	}
+
+	return fmt.Sprintf("n%d asked last for %v, the model %v", id, heard, want)
 }
 
 // asks has node id be what its client's request for tags makes it.
@@ -5693,6 +5727,7 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	)
 
 	w := &fdWait{opened: time.Now(), nodes: []types.NodeID{p.src.ID, dst.ID}, client: tc}
+	writes := fd.policyWrites
 
 	// The destination asks and waits before the approval comes, or asks after it.
 	waits := rapid.Bool().Draw(fd.t, "the destination waits for the approval")
@@ -5776,7 +5811,8 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		// stand: then either answer is right, and what stands is in doubt.
 		atOnce := there && m.expired(src) && m.endsAt(p.src.ID, o.at.From)
 
-		if want == "accept" && !m.expired(src) || itsOwn && atOnce {
+		if m.approvesUnder(writes, o.at) &&
+			(want == "accept" && !m.expired(src) || itsOwn && atOnce) {
 			if m.approvals == nil {
 				m.approvals = map[fdSSHPair]fdApproval{}
 			}
@@ -9200,4 +9236,52 @@ func TestAFailedReportIsNotSentAgainAtOnce(t *testing.T) {
 		)
 		assert.Equal(t, lost, strings.Contains(differs, "endpoints"), differs)
 	}
+}
+
+// TestAReportWithoutAnAnswerIsHeardOrNot: the tags that the server last heard asked for
+// tell whether it was, where the tags of the node are the same.
+func TestAReportWithoutAnAnswerIsHeardOrNot(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "one", WithUser(srv.CreateUser(t, "alice")))
+	nv, ok := srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	require.True(t, ok)
+
+	id := nv.ID()
+	asks := func(asked []int) *frontDoor {
+		return &frontDoor{srv: srv, nodes: map[types.NodeID]*fdNode{id: {asked: asked}}}
+	}
+	assert.Empty(t, asks(nil).lastAsked(id))
+	assert.NotEmpty(t, asks([]int{0}).lastAsked(id))
+
+	hi := nv.Hostinfo().AsStruct()
+	hi.RequestTags = tagNames([]int{0})
+	tc.Direct().SetHostinfo(hi)
+	require.NoError(t, tc.Direct().SendUpdate(t.Context()))
+
+	assert.NotEmpty(t, asks(nil).lastAsked(id))
+	assert.Empty(t, asks([]int{0}).lastAsked(id))
+}
+
+// TestAnApprovalHoldsForThePolicyItWasAskedUnder: one that comes after a change of the
+// policy is not noted, and one beside it may be.
+func TestAnApprovalHoldsForThePolicyItWasAskedUnder(t *testing.T) {
+	now := time.Now()
+	window := func(from, to time.Duration) statemodel.Window {
+		return statemodel.Window{From: now.Add(from), To: now.Add(to)}
+	}
+
+	m := &frontDoor{policyDoc: "{}"}
+	writes := m.policyWrites
+
+	m.policyRaced("{}", window(0, time.Second))
+	assert.True(t, m.approvesUnder(writes, window(time.Minute, time.Minute)), "the same")
+
+	m.policyRaced(`{"acls": []}`, window(0, time.Second))
+	assert.True(t, m.approvesUnder(writes, window(0, time.Minute)), "beside it")
+	assert.False(t, m.approvesUnder(writes, window(time.Minute, time.Minute)), "after it")
+	assert.True(
+		t,
+		m.approvesUnder(m.policyWrites, window(time.Minute, time.Minute)),
+		"asked after it",
+	)
 }

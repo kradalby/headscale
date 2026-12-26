@@ -147,6 +147,8 @@ func (fd *frontDoor) sshEither(approvals map[fdSSHPair]fdApproval) {
 func (fd *frontDoor) policyWritten(doc string) {
 	if doc != fd.policyDoc {
 		clear(fd.approvals)
+
+		fd.policyWrites++
 	}
 
 	fd.policyDoc = doc
@@ -170,9 +172,17 @@ func (fd *frontDoor) policyRaced(doc string, during statemodel.Window) {
 		}
 
 		fd.policyRace = during
+		fd.policyWrites++
 	}
 
 	fd.policyDoc = doc
+}
+
+// approvesUnder reports whether the server may note an approval given in at of a check
+// that was asked when fd had writes: it is one under the policy of then, and holds for no
+// other.
+func (fd *frontDoor) approvesUnder(writes int, at statemodel.Window) bool {
+	return fd.policyWrites == writes || fd.policyRaces(at)
 }
 
 // policyRaces reports whether a policy write that changed the document ran
