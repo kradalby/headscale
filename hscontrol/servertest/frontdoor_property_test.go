@@ -433,9 +433,9 @@ type frontDoor struct {
 	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored.
 	stopped, meanwhile bool
+	had                map[types.NodeID]string
 	// usersDid are the writes of users in races, and how each ended.
 	usersDid []string
-	had                       map[types.NodeID]string
 	// sat are the nodes that had a session open since the last settle, noted
 	// when the server started again before the next.
 	sat map[types.NodeID]bool
