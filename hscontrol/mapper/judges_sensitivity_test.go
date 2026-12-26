@@ -129,6 +129,10 @@ func TestJudgesSeeEveryField(t *testing.T) {
 		return ""
 	}
 
+	// The present time is another start for a session only once some has passed, which a
+	// clock that computing does not move needs to be told.
+	<-time.After(10 * time.Millisecond)
+
 	for _, n := range world.Topology.Nodes {
 		assert.Equal(
 			t,
