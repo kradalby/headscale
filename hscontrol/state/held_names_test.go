@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -33,11 +34,11 @@ type namedDevice struct {
 	machine key.MachinePublic
 }
 
-func namedDevices(t *testing.T, s *State, user *types.User) func() namedDevice {
-	t.Helper()
+func namedDevices(tb testing.TB, s *State, user *types.User) func() namedDevice {
+	tb.Helper()
 
 	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return func() namedDevice {
 		return namedDevice{s: s, secret: pak.Key, machine: key.NewMachine().Public()}
@@ -56,8 +57,8 @@ func (d namedDevice) login(hostname string) (types.NodeView, error) {
 }
 
 // onNodeWrite runs fn before each write of a node's row.
-func onNodeWrite(t *testing.T, s *State, fn func(tx *gorm.DB)) {
-	t.Helper()
+func onNodeWrite(tb testing.TB, s *State, fn func(tx *gorm.DB)) {
+	tb.Helper()
 
 	hook := func(tx *gorm.DB) {
 		if tx.Statement.Table == "nodes" {
@@ -67,18 +68,18 @@ func onNodeWrite(t *testing.T, s *State, fn func(tx *gorm.DB)) {
 	callbacks := s.db.DB.Callback()
 
 	require.NoError(
-		t,
+		tb,
 		callbacks.Create().Before("gorm:create").Register("node_write", hook),
 	)
 	require.NoError(
-		t,
+		tb,
 		callbacks.Update().Before("gorm:update").Register("node_write", hook),
 	)
 }
 
 // requireOwnNames holds that rows and memory name each node alike, no two the same,
 // and that no name is held.
-func requireOwnNames(t *testing.T, s *State) {
+func requireOwnNames(t rapid.TB, s *State) {
 	t.Helper()
 
 	rows, err := s.db.ListNodes()
@@ -403,10 +404,10 @@ func failRenames(t *testing.T, s *State, broken *atomic.Bool) {
 	})
 }
 
-func report(t *testing.T, s *State, node types.NodeView, hostname string) error {
-	t.Helper()
+func report(tb testing.TB, s *State, node types.NodeView, hostname string) error {
+	tb.Helper()
 
-	return s.UpdateNodeFromMapRequest(t.Context(), node.ID(), tailcfg.MapRequest{
+	return s.UpdateNodeFromMapRequest(tb.Context(), node.ID(), tailcfg.MapRequest{
 		NodeKey:  node.NodeKey(),
 		Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
 	})
