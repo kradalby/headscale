@@ -330,9 +330,40 @@ func (f *fdFaults) takesBack(o *op, order []*op) bool {
 
 // storedBy reports whether p, sent once o was over, was to write the row of o's node.
 func (o *op) storedBy(p *op) bool {
-	return o.node != 0 && p.node == o.node && o.ended < p.sent && !p.lost &&
+	return o.ended < p.sent && o.rowWrittenBy(p)
+}
+
+// rowWrittenBy reports whether p was to write the row of o's node, and was answered well.
+func (o *op) rowWrittenBy(p *op) bool {
+	return o.node != 0 && p.node == o.node && !p.lost &&
 		p.err() == nil && (p.retry != nil || p.kind() == "a decision on the device" ||
 		p.login != nil && p.login.told != nil)
+}
+
+// leavesExpiry has m keep of o, which the start took back, the expiry: a write that came
+// after o in order was answered well, and of a row that the database refuses the server
+// stores the expiry alone, as memory has it.
+func (o *op) leavesExpiry(m *frontDoor, order []*op) {
+	if !slices.ContainsFunc(order[slices.Index(order, o)+1:], o.rowWrittenBy) {
+		return
+	}
+
+	was := m.fork()
+	o.apply(was)
+
+	n, there := was.w.Topology.Node(o.node)
+	if !there || m.nodes[o.node] == nil {
+		return
+	}
+
+	m.editModel(policymodel.SetExpired{ID: n.ID, Expired: n.Expired})
+
+	if !n.Deadline.IsZero() {
+		m.editModel(policymodel.SetDeadline{ID: n.ID, At: n.Deadline})
+	}
+
+	life, had := &m.nodes[n.ID].life, was.nodes[n.ID].life
+	life.Expiry, life.NoExpiry = had.Expiry, had.NoExpiry
 }
 
 // inDoubt reports whether err says that the server does not know what is stored of
@@ -1948,7 +1979,7 @@ func (o *op) done(order []*op, not map[*op]bool) []bool {
 		// Its first write was not done, so the rest was not.
 		return []bool{false}
 	// Before the other, which goes by the status that both have.
-	case o.failed != nil && storedLater(o.failed()):
+	case o.failed != nil && (storedLater(o.failed()) || heardAndFailed(o.failed())):
 		return []bool{true}
 	case o.refused, o.failed != nil && notDecided(o.failed()):
 		return []bool{false}
@@ -1965,6 +1996,12 @@ func storedLater(err error) bool {
 	return err != nil && slices.ContainsFunc([]string{
 		"the change is in force", pageMade,
 	}, func(text string) bool { return strings.Contains(err.Error(), text) })
+}
+
+// heardAndFailed reports whether err is what a client is told whose map request the
+// server took: memory has it before the row, and only the row can fail with this status.
+func heardAndFailed(err error) bool {
+	return strings.Contains(fmt.Sprint(err), "initial fetch failed 500")
 }
 
 // notDecided reports whether err says that a decision on a device was not taken,
@@ -1995,6 +2032,9 @@ func (fd *frontDoor) explain(
 	// not are the operations of the order under way whose answer was lost and
 	// that were never done.
 	not := map[*op]bool{}
+
+	// taken are those of them that were done, and that the start took back.
+	taken := map[*op]bool{}
 
 	// split has the first write of an operation and the rest be two.
 	split := false
@@ -2041,6 +2081,10 @@ func (fd *frontDoor) explain(
 
 				if o.undone != nil {
 					o.undone(m)
+				}
+
+				if taken[o] {
+					o.leavesExpiry(m, order)
 				}
 
 				continue
@@ -2115,6 +2159,8 @@ func (fd *frontDoor) explain(
 			for _, o := range back {
 				not[o] = false
 			}
+
+			clear(taken)
 		}()
 
 		tried := []string{d}
@@ -2122,6 +2168,7 @@ func (fd *frontDoor) explain(
 		for lost := 1; lost < 1<<len(back); lost++ {
 			for i, o := range back {
 				not[o] = lost&(1<<i) != 0
+				taken[o] = not[o]
 			}
 
 			was, _, _ := play(order)
@@ -8817,6 +8864,20 @@ func TestAChangeInForceWasMade(t *testing.T) {
 	}
 }
 
+// TestAReportThatIsNotStoredWasHeard: memory has what a map request says before its row
+// is written, so one that got a 500 for the row was heard, and one that broke off may
+// have been.
+func TestAReportThatIsNotStoredWasHeard(t *testing.T) {
+	for text, want := range map[string][]bool{
+		"initial fetch failed 500: internal server error": {true},
+		"unexpected EOF": {true, false},
+	} {
+		//nolint:err113
+		o := &op{lost: true, failed: func() error { return errors.New(text) }}
+		assert.Equal(t, want, o.done(nil, nil), text)
+	}
+}
+
 // TestAnUnknownNodeKeyIsAnAnswer: so it is also while a COMMIT is in doubt.
 func TestAnUnknownNodeKeyIsAnAnswer(t *testing.T) {
 	o := &op{unsure: new(atomic.Bool)}
@@ -9638,6 +9699,111 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			assert.Equal(t, tt.fits, m != nil, "%v", diffs)
 		})
 	}
+}
+
+// TestARefusedChangeLeavesItsExpiry: of a change that the database refused, and an expiry
+// that was answered well while it refused the row again, a crash leaves the expiries.
+func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
+	var refusals atomic.Int64
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		err := statemodel.Points(s, func(point string) error {
+			if point == "update nodes" && refusals.Add(-1) >= 0 {
+				return errWriteFails
+			}
+
+			return nil
+		}, nil)
+		if err != nil {
+			tb.Fatalf("points: %v", err)
+		}
+	}))
+	user := srv.CreateUser(t, "alice")
+	secret := srv.CreatePreAuthKey(t, types.UserID(user.ID))
+	nv, err := srv.State().HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  key.NewNode().Public(),
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "web"},
+		},
+		key.NewMachine().Public(),
+	)
+	require.NoError(t, err)
+
+	id := nv.ID()
+	past := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+
+	refusals.Store(2)
+
+	_, err = srv.State().PatchNode(
+		id,
+		"",
+		state.NodePatch{Name: new("db"), Expiry: &past},
+	)
+	require.Error(t, err)
+
+	_, err = srv.State().SetNodeKeyExpiryDisabled(id, true)
+	require.NoError(t, err)
+
+	srv.State().CrashForTest()
+	srv.RestartWith(t, func(*types.Config) {})
+
+	nv = srv.State().ListNodes().At(0)
+	require.Equal(t, "web", nv.GivenName())
+	require.True(t, nv.Expiry().Valid())
+
+	before := &frontDoor{
+		srv: srv, run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{id: {name: "web", host: "web"}},
+		faults: &fdFaults{struck: []fdStrike{
+			{turn: 2, api: true, request: true, refused: true, served: true},
+			{turn: 5, api: true, request: true, refused: true, served: true},
+		}},
+		stopped: true, loses: true,
+	}
+	before.w.Topology.Nodes = []policymodel.Node{{ID: id, User: user.ID}}
+
+	judge := func(*frontDoor) string { return "" }
+	refused := &op{
+		name: "a v0 write of a node", node: id, sent: 1, answered: 3, began: 1, ended: 3,
+		lost: true, failed: func() error { return errWriteFails },
+		apply: func(m *frontDoor) func(*frontDoor) string {
+			m.nodes[id].name = "db"
+			m.nodes[id].life.Expired(statemodel.Window{From: past, To: past})
+
+			return judge
+		},
+		happened: func() bool { return true },
+	}
+	never := &op{
+		name: "no expiry", node: id, sent: 4, answered: 6, began: 4, ended: 6,
+		retry: func() error { return nil },
+		apply: func(m *frontDoor) func(*frontDoor) string {
+			m.nodes[id].life.NeverExpires()
+
+			return judge
+		},
+	}
+
+	end := func(m *frontDoor, _ []func(*frontDoor) string) string {
+		nd := m.nodes[id]
+		if nd.name != nv.GivenName() || nd.life.NoExpiry != nv.KeyExpiryDisabled() {
+			return "another name, or another switch"
+		}
+
+		return nd.life.Expiry.Diff(nv.Expiry().Clone())
+	}
+
+	m, _, diffs := before.explain([]*op{refused, never}, nil, end)
+	assert.NotNil(t, m, "%v", diffs)
+
+	// The expiry of the write is no guess: a row without it is not explained.
+	nv = (&types.Node{GivenName: "web", KeyExpiryDisabled: true}).View()
+
+	m, _, _ = before.explain([]*op{refused, never}, nil, end)
+	assert.Nil(t, m)
 }
 
 var (
