@@ -1159,6 +1159,17 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	for _, o := range order {
 		fd.t.Logf("%s: in order: %s of u%d on n%d %s", at, o.name, o.user, o.node, o.saw)
 
+		if o.writesUser() {
+			fd.usersDid = append(fd.usersDid, fmt.Sprintf(
+				"%s: %s of u%d, not done %t, answered %v",
+				at,
+				o.name,
+				o.user,
+				o.skipped,
+				o.err(),
+			))
+		}
+
 		if o.approves {
 			fd.run.tally.steps["race: "+o.name+": "+o.saw]++
 		}
@@ -1857,16 +1868,7 @@ func (fd *frontDoor) servesStored(at string) {
 			)
 		}
 
-		users, err := s.DB().ListUsers(nil)
-		if err != nil {
-			return fmt.Sprintf("the users cannot be read: %v", err)
-		}
-
-		if d := usersDiffer(users, s.Snapshot().Users()); d != "" {
-			return d
-		}
-
-		return statemodel.Persisted(s)
+		return fd.notStored()
 	}
 
 	d := differs()
@@ -1885,31 +1887,49 @@ func (fd *frontDoor) servesStored(at string) {
 	}
 }
 
-// usersDiffer is how the users that are served differ from the stored ones, or "".
-func usersDiffer(stored, served []types.User) string {
-	named := func(us []types.User) []string {
-		out := make([]string, 0, len(us))
-		for _, u := range us {
-			out = append(out, fmt.Sprintf(
-				"%d %s %q %s %s",
-				u.ID,
-				u.Name,
-				u.DisplayName,
-				u.Email,
-				u.ProviderIdentifier.String,
-			))
-		}
+// notStored is how the rows differ from what memory has, or "": the users, and all that
+// [statemodel.Persisted] holds.
+func (fd *frontDoor) notStored() string {
+	s := fd.srv.State()
 
-		slices.Sort(out)
-
-		return out
+	users, err := s.ListAllUsers()
+	if err != nil {
+		return fmt.Sprintf("the users cannot be read: %v", err)
 	}
 
-	if was, is := named(stored), named(served); !slices.Equal(was, is) {
+	if d := usersDiffer(users, s.Snapshot().Users()); d != "" {
+		return d
+	}
+
+	return statemodel.Persisted(s)
+}
+
+// usersDiffer is how the users that are served differ from the stored ones, or "".
+func usersDiffer(stored, served []types.User) string {
+	if was, is := usersNamed(stored), usersNamed(served); !slices.Equal(was, is) {
 		return fmt.Sprintf("the users served are %v, the stored ones %v", is, was)
 	}
 
 	return ""
+}
+
+// usersNamed is each of us with all that a policy can name it by.
+func usersNamed(us []types.User) []string {
+	out := make([]string, 0, len(us))
+	for _, u := range us {
+		out = append(out, fmt.Sprintf(
+			"%d %s %q %s %s",
+			u.ID,
+			u.Name,
+			u.DisplayName,
+			u.Email,
+			u.ProviderIdentifier.String,
+		))
+	}
+
+	slices.Sort(out)
+
+	return out
 }
 
 // fdAsksAgain bounds how long after the database answers again the server may first
@@ -1958,11 +1978,11 @@ func (fd *frontDoor) stopsUnsure() {
 
 // recovers waits until the server has asked after a write that got no answer, and
 // done one that failed again, by itself and in its own time: then the rows hold what
-// memory has.
+// memory has, and the policy reads the users that are stored.
 func (fd *frontDoor) recovers(at string) {
 	<-time.After(2 * time.Second)
 
-	if d := statemodel.Persisted(fd.srv.State()); d != "" {
+	if d := fd.notStored(); d != "" {
 		wait := 10 * time.Second
 
 		// It asked in vain for so long that it now asks as seldom as it ever does, and
@@ -1973,7 +1993,7 @@ func (fd *frontDoor) recovers(at string) {
 
 		<-time.After(wait)
 
-		if d = statemodel.Persisted(fd.srv.State()); d != "" {
+		if d = fd.notStored(); d != "" {
 			fd.t.Fatalf("%s: after the database failed: %s", at, d)
 		}
 	}
@@ -2350,6 +2370,7 @@ func (fd *frontDoor) explain(
 		for _, other := range others {
 			won.sshEither(other.approvals)
 			won.firstEither(other.authKeys)
+			won.contactEither(other.nodes)
 			won.undecided = cmp.Or(won.undecided, won.differs(other))
 		}
 	}
@@ -2462,6 +2483,16 @@ func (fd *frontDoor) firstEither(others map[string]*fdKey) {
 	}
 }
 
+// contactEither has the last contact of a node be the later one of those that the orders
+// which explain a race have: the server is held to no contact after it.
+func (fd *frontDoor) contactEither(others map[types.NodeID]*fdNode) {
+	for id, nd := range fd.nodes {
+		if o := others[id]; o != nil && o.contact.After(nd.contact) {
+			nd.contact = o.contact
+		}
+	}
+}
+
 // differs is how other, which an order left that explains a race as well as the one
 // of this model does, differs in what later steps go by, or "". An approval of an
 // SSH check may ([frontDoor.sshEither]), and which of the test's clients and keys a
@@ -2523,6 +2554,8 @@ func (fd *frontDoor) differs(other *frontDoor) string {
 			but := []string{
 				"Joined",
 				"called",
+				// The later one counts ([frontDoor.contactEither]).
+				"contact",
 				"tc",
 				"reusable",
 				"keyID",
@@ -7320,6 +7353,15 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 // fdUserEnds starts the name of a user's deletion.
 const fdUserEnds = "a user's end"
 
+// fdUserRename is the name of a user's rename.
+const fdUserRename = "a user's rename"
+
+// writesUser reports whether o changes or ends a user, or makes one.
+func (o *op) writesUser() bool {
+	return strings.HasPrefix(o.name, fdUserEnds) || o.name == fdUserRename ||
+		o.login != nil && o.login.claims != nil
+}
+
 // userRename renames u, who is no OIDC user.
 func (fd *frontDoor) userRename(u policymodel.User) *op {
 	name := fmt.Sprintf("raced%d", rapid.IntRange(0, 2).Draw(fd.t, "raced name"))
@@ -7329,7 +7371,7 @@ func (fd *frontDoor) userRename(u policymodel.User) *op {
 		return there
 	}
 
-	o := fd.admin("a user's rename", func() error {
+	o := fd.admin(fdUserRename, func() error {
 		return fd.send(
 			http.MethodPost,
 			fmt.Sprintf("/api/v1/user/%d/rename/%s", u.ID, name),
@@ -11784,6 +11826,27 @@ func TestAReportSpendsTheLoginsHostinfo(t *testing.T) {
 
 	assert.Empty(t, model(bare, true).differs(model(nil, true)))
 	assert.Contains(t, model(bare, false).differs(model(nil, false)), "bare")
+}
+
+// TestTheLaterContactCounts: two orders of a race that differ only in when a client was
+// last there leave the same, with the later time.
+func TestTheLaterContactCounts(t *testing.T) {
+	now := time.Now()
+	model := func(at time.Time) *frontDoor {
+		m := &frontDoor{nodes: map[types.NodeID]*fdNode{7: {contact: at}}}
+		m.w.Topology.Nodes = []policymodel.Node{{ID: 7}}
+
+		return m
+	}
+
+	for _, other := range []time.Time{now.Add(-time.Second), now.Add(time.Second)} {
+		won, o := model(now), model(other)
+		won.contactEither(o.nodes)
+
+		assert.Empty(t, won.differs(o))
+		assert.False(t, won.nodes[7].contact.Before(now))
+		assert.False(t, won.nodes[7].contact.Before(other))
+	}
 }
 
 // TestAKeyThatIsOverIsNotDue: two orders of a race that differ only in whether a key that

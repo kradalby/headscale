@@ -433,6 +433,8 @@ type frontDoor struct {
 	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored.
 	stopped, meanwhile bool
+	// usersDid are the writes of users in races, and how each ended.
+	usersDid []string
 	had                       map[types.NodeID]string
 	// sat are the nodes that had a session open since the last settle, noted
 	// when the server started again before the next.
@@ -2033,15 +2035,35 @@ func (fd *frontDoor) updateUser(at string, id uint, set func(*types.User)) {
 
 // setPolicy writes p through the API.
 func (fd *frontDoor) setPolicy(p policymodel.Policy) {
-	fd.mustAPI(
-		"the policy",
+	err := fd.api(
 		http.MethodPut,
 		"/api/v1/policy",
 		map[string]any{"policy": string(p.HuJSON())},
 		nil,
 	)
+	if err != nil {
+		fd.t.Fatalf("the policy: %v; %s", err, fd.usersNow())
+	}
+
 	fd.w.Policy = p
 	fd.derp = false
+}
+
+// usersNow is who the policy reads as the users, who is stored, and who the model has,
+// with what the races did to users: a refused policy says two of these differ.
+func (fd *frontDoor) usersNow() string {
+	model, _ := fd.w.Topology.Build()
+
+	stored, err := fd.srv.State().ListAllUsers()
+
+	return fmt.Sprintf(
+		"served %q, stored %q (%v), the model %q; in races: %s",
+		usersNamed(fd.srv.State().Snapshot().Users()),
+		usersNamed(stored),
+		err,
+		usersNamed(model),
+		strings.Join(fd.usersDid, "; "),
+	)
 }
 
 // tagNames are the policy tags of indices.
