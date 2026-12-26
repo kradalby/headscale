@@ -2,12 +2,14 @@ package state
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -430,6 +432,82 @@ func TestLostLoginTakesTheNodeKeyIfStored(t *testing.T) {
 					)
 				}
 			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+// TestAskForTagsUnderATakenNodeKey: a login of another user takes the node key that a
+// client uses, and the client asks for other tags while the login writes its row. The
+// node that loses the key keeps its user, and the client is told to ask again.
+func TestAskForTagsUnderATakenNodeKey(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the user has a node there %t", known), func(t *testing.T) {
+			cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+			s, err := NewState(t.Context(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Close() })
+
+			alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			_, err = s.SetPolicy([]byte(`{"tagOwners":{"tag:a":["alice@","bob@"]}}`))
+			require.NoError(t, err)
+
+			machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+			loser, err := browserLogin(t, s, alice, machine, nodeKey)
+			require.NoError(t, err)
+
+			if known {
+				_, err = browserLogin(t, s, bob, machine, key.NewNode().Public())
+				require.NoError(t, err)
+			}
+
+			var once sync.Once
+
+			asked := make(chan error, 1)
+
+			onNodeWrite(t, s, func(*gorm.DB) {
+				once.Do(func() {
+					go func() {
+						asked <- s.UpdateNodeFromMapRequest(
+							t.Context(),
+							loser.ID(),
+							tailcfg.MapRequest{
+								NodeKey: nodeKey,
+								Hostinfo: &tailcfg.Hostinfo{
+									Hostname:    "laptop",
+									RequestTags: []string{"tag:a"},
+								},
+							},
+						)
+					}()
+
+					waitParked(t, "[sync.Mutex.Lock", "UpdateNodeFromMapRequest")
+				})
+			})
+
+			winner, err := browserLogin(t, s, bob, machine, nodeKey)
+			require.NoError(t, err)
+			require.ErrorIs(t, <-asked, ErrNodeKeyChanged)
+			require.NotEqual(t, loser.ID(), winner.ID())
+
+			for range 2 {
+				for id, user := range map[types.NodeID]uint{
+					loser.ID(): alice.ID, winner.ID(): bob.ID,
+				} {
+					node, ok := s.GetNodeByID(id)
+					require.True(t, ok)
+					assert.False(t, node.IsTagged())
+					assert.Equal(t, user, node.UserID().Get())
+					assert.Equal(t, id == winner.ID(), node.NodeKey() == nodeKey)
+				}
+
+				require.NoError(t, s.Close())
+
+				s, err = NewState(t.Context(), cfg)
+				require.NoError(t, err)
+			}
 		})
 	}
 }

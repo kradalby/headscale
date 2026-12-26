@@ -5052,6 +5052,10 @@ func (s *State) UpdateNodeFromMapRequest(
 	tagsHeld := false
 
 	if node, ok := s.GetNodeByID(id); ok && asksOtherTags(node, req.Hostinfo) {
+		// A login of the device can have chosen its node, and take the node key of
+		// this request from that one.
+		defer s.lockRegistration(node.MachineKey())()
+
 		s.policyMu.RLock()
 		defer s.policyMu.RUnlock()
 
