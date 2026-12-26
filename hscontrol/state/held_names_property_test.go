@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -93,4 +94,56 @@ func TestRapidNamesStayApart(t *testing.T) {
 		require.NoError(rt, s.tryStoreRows())
 		requireOwnNames(rt, s)
 	})
+}
+
+// TestRapidNamesFollowHosts holds the names that change with the host name to the
+// reference: the host name, or that and a number, where a long one is cut. A person can
+// give a node a name that only starts like it.
+func TestRapidNamesFollowHosts(t *testing.T) {
+	label := func(rt *rapid.T, longest int, what string) string {
+		// Few letters, so that parts meet.
+		l := rapid.StringMatching(`[ab0-3-]{0,70}`).Draw(rt, what)
+
+		return strings.Trim(l[:min(len(l), longest)], "-")
+	}
+	follow, stay := 0, 0
+
+	rapid.Check(t, func(rt *rapid.T) {
+		host := label(rt, 63, "host")
+		if rapid.Bool().Draw(rt, "a long host") {
+			host = strings.Trim((host + strings.Repeat("ab-", 21))[:63], "-")
+		}
+
+		if host == "" {
+			host = "a"
+		}
+
+		number := rapid.SampledFrom([]string{
+			"0", "1", "3", "10", "01", "3-2", "-1", "b", "+1", "99999999999999999999",
+		}).Draw(rt, "number")
+		room := max(0, 63-1-len(number)-rapid.IntRange(0, 2).Draw(rt, "cut more"))
+		name := host[:min(len(host), room)] + "-" + number
+
+		switch rapid.IntRange(0, 3).Draw(rt, "name") {
+		case 0:
+			name = host
+		case 1:
+			name = label(rt, 63, "another name")
+		case 2:
+			name = strings.TrimRight(host[:min(len(host), room)], "-") + "-" + number
+		}
+
+		want := policymodel.NameFollows(name, host)
+		if want {
+			follow++
+		} else {
+			stay++
+		}
+
+		if got := isAutoDerivedGivenName(name, host); got != want {
+			rt.Fatalf("%q follows %q: %t, want %t", name, host, got, want)
+		}
+	})
+
+	t.Logf("%d follow, %d stay", follow, stay)
 }

@@ -6653,9 +6653,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 }
 
 // derived reports whether nd's name follows its host name.
-func (nd *fdNode) derived() bool {
-	return nd.name == nd.host || strings.HasPrefix(nd.name, nd.host+"-")
-}
+func (nd *fdNode) derived() bool { return policymodel.NameFollows(nd.name, nd.host) }
 
 // rehosted has node id's client call itself host, which a derived name follows, in
 // login o of a race.
