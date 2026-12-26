@@ -118,8 +118,11 @@ type op struct {
 	failed func() error
 	lost   bool
 	// refused is that the write it was lost by is one that the database refused and
-	// that leaves nothing: it was not done ([fdFaults.refuses]).
+	// that leaves nothing: it was not done ([fdFaults.judges]).
 	refused bool
+	// inForce is that every write that it can have been lost by is one that memory has
+	// first: it was done, whatever its answer ([fdFaults.judges]).
+	inForce bool
 	// happened tells which of the two, where the nodes, the users and the policy
 	// do not show it. undone is what it leaves of its client when it was not.
 	happened func() bool
@@ -299,20 +302,28 @@ func (s fdStrike) met(o *op) bool {
 	return s.api || s.request && o.client != nil
 }
 
-// refuses reports whether o, whose answer was lost, was refused by the database and
-// left nothing. A COMMIT without an answer that it may have met instead, a connection
-// that broke and a change served first leave open whether it was done.
-func (f *fdFaults) refuses(o *op) bool {
+// judges says of o, whose answer was lost, what the writes that the database refused it
+// leave: nothing, or, if each is one that memory has first, all that o asked for. A COMMIT
+// without an answer that it may have met instead, a connection that broke and writes of
+// both kinds leave open whether it was done.
+func (f *fdFaults) judges(o *op) {
+	o.refused, o.inForce = false, false
 	if f == nil || !o.lost || lostAnswer(o.err()) {
-		return false
+		return
 	}
 
 	met := slices.DeleteFunc(
 		slices.Clone(f.struck), func(s fdStrike) bool { return !s.met(o) },
 	)
+	if len(met) == 0 ||
+		slices.ContainsFunc(met, func(s fdStrike) bool { return !s.refused }) {
+		return
+	}
 
-	return len(met) > 0 &&
-		!slices.ContainsFunc(met, func(s fdStrike) bool { return !s.refused || s.served })
+	served := slices.DeleteFunc(
+		slices.Clone(met), func(s fdStrike) bool { return !s.served },
+	)
+	o.refused, o.inForce = len(served) == 0, len(served) == len(met)
 }
 
 // takesBack reports whether a start may take back what o did: the database refused the
@@ -1183,7 +1194,8 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	fd.excuses(at+": "+shape, sent)
 
 	for _, o := range sent {
-		o.refused = fd.faults.refuses(o)
+		fd.faults.judges(o)
+
 		if o.refused {
 			fd.run.tally.step("a refused write leaves nothing: " + o.kind())
 		}
@@ -1207,6 +1219,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	lost, reloaded := fd.reloads(at, ops, atOnce)
 	before.loses, before.stopHow = fd.loses, fd.stopHow
+	before.losesDoubted, before.doubtedAtStop = fd.losesDoubted, fd.doubtedAtStop
 
 	fd.answersInTime(at+": "+shape, ops)
 
@@ -1843,8 +1856,8 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 	}
 
 	for _, o := range ops {
-		// No device is in doubt for the end of a key.
-		if o.lost && (o.key == "" || o.client != nil) {
+		// No device is in doubt for the end of a key, nor for what the database refused.
+		if o.lost && !o.refused && !o.inForce && (o.key == "" || o.client != nil) {
 			fd.doubts[o.machine] = time.Now().Add(fdAsksAgain)
 		}
 	}
@@ -1904,14 +1917,14 @@ var fdStops = []string{
 func (fd *frontDoor) stops() {
 	f := fd.faults
 	if f != nil && f.late != nil && f.late.waitsForStart(f) {
-		fd.loses, fd.stopHow = true, "with a COMMIT on its way"
+		fd.loses, fd.losesDoubted, fd.stopHow = true, true, "with a COMMIT on its way"
 
 		return
 	}
 
 	// In order as often as not: it is the one that must keep all.
 	how := max(uniform(fd.t, len(fdStops)+1, "how it stops")-1, 0)
-	fd.loses, fd.stopHow = how > 0, fdStops[how]
+	fd.loses, fd.losesDoubted, fd.stopHow = how > 0, false, fdStops[how]
 	fd.killed.Store(fd.loses)
 
 	if how == len(fdStops)-1 {
@@ -1919,6 +1932,12 @@ func (fd *frontDoor) stops() {
 	}
 
 	fd.run.tally.step(fdStopsHow + fdStops[how])
+}
+
+// mayLose reports whether the server that stopped may lose what only memory had of the
+// device that machine names.
+func (fd *frontDoor) mayLose(machine types.NodeID) bool {
+	return fd.loses && (!fd.losesDoubted || fd.doubtedAtStop[machine])
 }
 
 // startsAgain stops the server and starts it from its database.
@@ -2073,7 +2092,13 @@ type fdUntold struct {
 // loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those of a
 // device that stays in doubt, and all if the server stores nothing more.
 func (fd *frontDoor) stopsUnsure() {
-	defer clear(fd.doubts)
+	fd.doubtedAtStop = map[types.NodeID]bool{}
+
+	for id, until := range fd.doubts {
+		fd.doubtedAtStop[id] = time.Now().Before(until)
+	}
+
+	clear(fd.doubts)
 
 	if !fd.loses {
 		return
@@ -2093,10 +2118,9 @@ func (fd *frontDoor) stopsUnsure() {
 		}
 
 		n, known := fd.w.Topology.Node(row.ID)
-		doubted := known && time.Now().Before(fd.doubts[n.Machine()])
-
-		if (doubted || fd.killed.Load()) && (nv.ActiveSessions() > 0 ||
-			row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
+		if (known && fd.doubtedAtStop[n.Machine()] || fd.killed.Load()) &&
+			(nv.ActiveSessions() > 0 ||
+				row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
 			fd.untold[row.ID] = fdUntold{at: *row.LastSeen, stop: fd.stopHow}
 		}
 	}
@@ -2157,6 +2181,8 @@ func (o *op) done(order []*op, not map[*op]bool) []bool {
 		return []bool{true}
 	case o.refused, o.failed != nil && notDecided(o.failed()):
 		return []bool{false}
+	case o.inForce:
+		return []bool{true}
 	case o.happened != nil:
 		return []bool{o.happened()}
 	}
@@ -2199,6 +2225,10 @@ func (fd *frontDoor) explain(
 	collected map[types.NodeID]bool,
 	end func(m *frontDoor, judges []func(*frontDoor) string) string,
 ) (*frontDoor, []*op, []string) {
+	for _, o := range ops {
+		fd.faults.judges(o)
+	}
+
 	// against are the reasons against the orders, each with the longest that it is
 	// against: many orders fail for the same.
 	against := map[string]string{}
@@ -2330,7 +2360,8 @@ func (fd *frontDoor) explain(
 		var back []*op
 
 		for _, o := range order {
-			if fd.stopped && fd.loses && !not[o] && fd.faults.takesBack(o, order) {
+			if fd.stopped && fd.mayLose(o.machine) && !not[o] &&
+				fd.faults.takesBack(o, order) {
 				back = append(back, o)
 			}
 		}
@@ -2842,60 +2873,62 @@ func orderName(order []*op) string {
 // to it leaves fd be.
 func (fd *frontDoor) fork() *frontDoor {
 	m := &frontDoor{
-		t:            fd.t,
-		tb:           fd.tb,
-		run:          fd.run,
-		srv:          fd.srv,
-		sched:        fd.sched,
-		capSources:   fd.capSources,
-		chunks:       fd.chunks,
-		patient:      fd.patient,
-		clock:        fd.clock,
-		approval:     fd.approval,
-		magicDNS:     fd.magicDNS,
-		v2:           fd.v2,
-		tokenExpiry:  fd.tokenExpiry,
-		expires:      fd.expires,
-		verifiedOnly: fd.verifiedOnly,
-		admission:    fd.admission,
-		w:            fd.w,
-		at:           fd.at,
-		settled:      fd.settled,
-		restarted:    fd.restarted,
-		policyDoc:    fd.policyDoc,
-		policyWrites: fd.policyWrites,
-		policyRelays: fd.policyRelays,
-		given:        fd.given,
-		configured:   fd.configured,
-		elections:    fd.elections,
-		oidcUsers:    maps.Clone(fd.oidcUsers),
-		nodes:        map[types.NodeID]*fdNode{},
-		authKeys:     map[string]*fdKey{},
-		keys:         maps.Clone(fd.keys),
-		whose:        maps.Clone(fd.whose),
-		approvals:    maps.Clone(fd.approvals),
-		idle:         maps.Clone(fd.idle),
-		gone:         maps.Clone(fd.gone),
-		armed:        maps.Clone(fd.armed),
-		ended:        maps.Clone(fd.ended),
-		live:         maps.Clone(fd.live),
-		held:         maps.Clone(fd.held),
-		spoke:        map[types.NodeID]bool{},
-		new:          slices.Clone(fd.new),
-		births:       fd.births,
-		firstRows:    fd.firstRows,
-		keyless:      fd.keyless,
-		streamed:     fd.streamed,
-		onward:       maps.Clone(fd.onward),
-		usersFrom:    fd.nextUserID(),
-		racers:       fd.racers,
-		order:        true,
-		crowded:      fd.crowded,
-		faults:       fd.faults,
-		stopped:      fd.stopped,
-		loses:        fd.loses,
-		stopHow:      fd.stopHow,
-		had:          fd.had,
+		t:             fd.t,
+		tb:            fd.tb,
+		run:           fd.run,
+		srv:           fd.srv,
+		sched:         fd.sched,
+		capSources:    fd.capSources,
+		chunks:        fd.chunks,
+		patient:       fd.patient,
+		clock:         fd.clock,
+		approval:      fd.approval,
+		magicDNS:      fd.magicDNS,
+		v2:            fd.v2,
+		tokenExpiry:   fd.tokenExpiry,
+		expires:       fd.expires,
+		verifiedOnly:  fd.verifiedOnly,
+		admission:     fd.admission,
+		w:             fd.w,
+		at:            fd.at,
+		settled:       fd.settled,
+		restarted:     fd.restarted,
+		policyDoc:     fd.policyDoc,
+		policyWrites:  fd.policyWrites,
+		policyRelays:  fd.policyRelays,
+		given:         fd.given,
+		configured:    fd.configured,
+		elections:     fd.elections,
+		oidcUsers:     maps.Clone(fd.oidcUsers),
+		nodes:         map[types.NodeID]*fdNode{},
+		authKeys:      map[string]*fdKey{},
+		keys:          maps.Clone(fd.keys),
+		whose:         maps.Clone(fd.whose),
+		approvals:     maps.Clone(fd.approvals),
+		idle:          maps.Clone(fd.idle),
+		gone:          maps.Clone(fd.gone),
+		armed:         maps.Clone(fd.armed),
+		ended:         maps.Clone(fd.ended),
+		live:          maps.Clone(fd.live),
+		held:          maps.Clone(fd.held),
+		spoke:         map[types.NodeID]bool{},
+		new:           slices.Clone(fd.new),
+		births:        fd.births,
+		firstRows:     fd.firstRows,
+		keyless:       fd.keyless,
+		streamed:      fd.streamed,
+		onward:        maps.Clone(fd.onward),
+		usersFrom:     fd.nextUserID(),
+		racers:        fd.racers,
+		order:         true,
+		crowded:       fd.crowded,
+		faults:        fd.faults,
+		stopped:       fd.stopped,
+		loses:         fd.loses,
+		losesDoubted:  fd.losesDoubted,
+		doubtedAtStop: fd.doubtedAtStop,
+		stopHow:       fd.stopHow,
+		had:           fd.had,
 	}
 
 	for id, nd := range fd.nodes {
@@ -6188,11 +6221,23 @@ func (fd *frontDoor) names() func(at string) {
 		fd.t.Fatalf("the rows of a server about to stop: %v", err)
 	}
 
+	// What got no answer may be stored since, or not.
+	doubted := map[key.MachinePublic]bool{}
+
+	for _, nv := range fd.srv.State().ListNodes().All() {
+		if n, known := fd.w.Topology.Node(
+			nv.ID(),
+		); known &&
+			fd.doubtedAtStop[n.Machine()] {
+			doubted[nv.MachineKey()] = true
+		}
+	}
+
 	// The name of the row may come back only if the server may lose something.
 	had := map[types.NodeID][]string{}
 
 	for _, row := range rows {
-		if fd.loses {
+		if fd.loses && !fd.losesDoubted {
 			had[row.ID] = append(had[row.ID], row.GivenName)
 		}
 	}
@@ -6202,14 +6247,10 @@ func (fd *frontDoor) names() func(at string) {
 	}
 
 	return func(at string) {
-		// What got no answer may be stored since.
-		if fd.faults != nil && fd.faults.noAnswer.Load() {
-			return
-		}
-
 		for _, nv := range fd.srv.State().ListNodes().All() {
 			was := had[nv.ID()]
-			if len(was) > 0 && !slices.Contains(was, nv.GivenName()) {
+			if len(was) > 0 && !doubted[nv.MachineKey()] &&
+				!slices.Contains(was, nv.GivenName()) {
 				fd.t.Fatalf(
 					"%s: the start names n%d %s, which had %v",
 					at,
@@ -9054,7 +9095,7 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 }
 
 // TestARefusedWriteWasNotMade: a write that the database refused was not made, unless it
-// was of a change served first. One whose COMMIT got no answer may have been.
+// was of a change served first: that one was. One whose COMMIT got no answer may have been.
 func TestARefusedWriteWasNotMade(t *testing.T) {
 	refused := fdStrike{turn: 5, request: true, refused: true}
 	served := refused
@@ -9064,7 +9105,7 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 	//nolint:err113
 	internal, cut := errors.New("http 500"), errors.New("unexpected EOF")
 	both := []fdStrike{refused, unanswered}
-	not, either := []bool{false}, []bool{true, false}
+	not, done, either := []bool{false}, []bool{true}, []bool{true, false}
 
 	for _, tt := range []struct {
 		name   string
@@ -9077,7 +9118,9 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 		{"unanswered", []fdStrike{unanswered}, internal, either},
 		{"unanswered, and says so", both, errCommitAnswer, either},
 		{"one or the other", both, internal, either},
-		{"served first", []fdStrike{served}, internal, either},
+		{"served first", []fdStrike{served}, internal, done},
+		{"served first, or refused", []fdStrike{served, refused}, internal, either},
+		{"served first, or unanswered", []fdStrike{served, unanswered}, internal, either},
 		{"cut off", []fdStrike{refused}, cut, either},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -9085,7 +9128,7 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 				client: &TestClient{}, began: 1, ended: 9, lost: true,
 				failed: func() error { return tt.err },
 			}
-			o.refused = (&fdFaults{struck: tt.struck}).refuses(o)
+			(&fdFaults{struck: tt.struck}).judges(o)
 
 			assert.Equal(t, tt.want, o.done(nil, nil))
 		})
@@ -9724,6 +9767,9 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 		// answered well after the change; kept that the server did so.
 		// again is that the database refused the row again then.
 		inOrder, later, kept, again bool
+		// onItsWay is that it stopped with a COMMIT on its way, of the device or, with
+		// others, of another.
+		onItsWay, others bool
 	}{
 		"refused": {
 			refuses: true,
@@ -9750,10 +9796,12 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			refuses: true,
 			inOrder: true,
 		},
-		"another's row refused, and gone": {
+		"another's row refused": {
 			refuses: true,
 			answers: errNotDone,
 			other:   true,
+			// Nobody knows then whether it was done.
+			fits: true,
 		},
 		"put off by a doubt": {
 			refuses: true,
@@ -9791,6 +9839,18 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			later:   true,
 			again:   true,
 			fits:    true,
+		},
+		"refused, a COMMIT of the device on its way": {
+			refuses:  true,
+			answers:  errWriteFails,
+			onItsWay: true,
+			fits:     true,
+		},
+		"refused, a COMMIT of another device on its way, and gone": {
+			refuses:  true,
+			answers:  errWriteFails,
+			onItsWay: true,
+			others:   true,
 		},
 		"refused, the start keeps it": {
 			answers: errWriteFails,
@@ -9841,6 +9901,9 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 				faults:  &fdFaults{},
 				stopped: true,
 				loses:   !tt.inOrder,
+
+				losesDoubted:  tt.onItsWay,
+				doubtedAtStop: map[types.NodeID]bool{id: !tt.others},
 			}
 			before.w.Topology.Nodes = []policymodel.Node{
 				{ID: id, User: user.ID, Approved: []int{route}},
@@ -9890,9 +9953,15 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			}
 
 			o := &op{
-				name: "routes", node: id, sent: 1, answered: 3, began: 1, ended: 3,
-				lost:   tt.answers != nil,
-				failed: func() error { return tt.answers },
+				name:     "routes",
+				node:     id,
+				machine:  id,
+				sent:     1,
+				answered: 3,
+				began:    1,
+				ended:    3,
+				lost:     tt.answers != nil,
+				failed:   func() error { return tt.answers },
 				apply: func(m *frontDoor) func(*frontDoor) string {
 					if tt.logout {
 						m.editModel(policymodel.SetExpired{ID: id, Expired: true})
@@ -9904,8 +9973,6 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 
 					return func(*frontDoor) string { return "" }
 				},
-				// It was done, as a read showed.
-				happened: func() bool { return true },
 			}
 
 			if tt.logout {
@@ -10045,7 +10112,6 @@ func refusedChange(t *testing.T, decides bool) {
 
 			return judge
 		},
-		happened: func() bool { return true },
 	}
 	never := &op{
 		name: "no expiry", node: id, sent: 4, answered: 6, began: 4, ended: 6,
@@ -10150,7 +10216,6 @@ func TestAReportTakenBackWasSeen(t *testing.T) {
 		report := &op{
 			name: "a report", node: id, sent: 1, answered: 3, began: 1, ended: 3,
 			lost: true, failed: func() error { return errWriteFails },
-			happened: func() bool { return true },
 			apply: func(m *frontDoor) func(*frontDoor) string {
 				m.nodes[id].host, m.keys[id] = "db", fdKeys{disco: is}
 
@@ -10327,7 +10392,6 @@ func TestAChangeTakenBackWasSeen(t *testing.T) {
 	rename := &op{
 		name: "a rename", node: renamed, sent: 1, answered: 3, began: 1, ended: 3,
 		lost: true, failed: func() error { return errWriteFails },
-		happened: func() bool { return true },
 	}
 	rename.apply = func(m *frontDoor) func(*frontDoor) string {
 		m.renames(rename, renamed, "db")
@@ -10463,7 +10527,6 @@ func TestALoginSettlesOnANameThatIsRefused(t *testing.T) {
 		rename := &op{
 			name: "a rename", node: renamed, sent: 1, answered: 3, began: 1, ended: 3,
 			lost: true, failed: func() error { return errWriteFails },
-			happened: func() bool { return true },
 		}
 		rename.apply = func(m *frontDoor) func(*frontDoor) string {
 			m.renames(rename, renamed, "db")

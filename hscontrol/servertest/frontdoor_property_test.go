@@ -459,10 +459,13 @@ type frontDoor struct {
 	injected atomic.Pointer[fdFaults]
 	// killed: the server is stopping and the database takes no write any more. loses: what
 	// memory alone had was lost at the last stop, or could be ([frontDoor.stops]).
-	// stopHow is the kind of that stop.
-	killed  atomic.Bool
-	loses   bool
-	stopHow string
+	// losesDoubted is that it was of no more than doubtedAtStop, the devices of which the server
+	// did not know what is stored as it stopped. stopHow is the kind of that stop.
+	killed        atomic.Bool
+	loses         bool
+	losesDoubted  bool
+	doubtedAtStop map[types.NodeID]bool
+	stopHow       string
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -1716,7 +1719,8 @@ func (fd *frontDoor) refusesPolicy(at string, p policymodel.Policy) {
 	)
 
 	r, refused := errors.AsType[*fdRefusalError](err)
-	if !refused || r.status != http.StatusBadRequest {
+	if !refused || r.status != http.StatusBadRequest ||
+		!strings.Contains(string(r.msg), "multiple users found") {
 		fd.t.Fatalf("%s: a policy with a token of several users: %v", at, err)
 	}
 
@@ -8036,11 +8040,12 @@ func (fd *frontDoor) ledger() {
 		if n.Offline && fd.live[n.ID] && (fd.held[n.ID] || fd.opened(n.ID)) {
 			ended := statemodel.Window{From: fd.settled, To: now}
 
-			// The end of the session was not stored: the row says what it said before.
+			// The end of the session was not stored: the row says what it said before,
+			// and the start shows that.
 			seen, untold := fd.untold[n.ID]
 			if nv, ok := fd.srv.State().GetNodeByID(n.ID); untold && ok &&
-				!leftAt(nv).IsZero() && !leftAt(nv).After(seen.at) {
-				ended = statemodel.Window{From: leftAt(nv), To: leftAt(nv)}
+				leftAt(nv).Equal(seen.at) {
+				ended = statemodel.Window{From: seen.at, To: seen.at}
 
 				if fd.run != nil {
 					fd.run.tally.step(
