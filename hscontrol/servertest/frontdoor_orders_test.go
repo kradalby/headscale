@@ -337,10 +337,13 @@ func (o *op) storedBy(p *op) bool {
 	return o.node != 0 && o.ended < p.sent && p.writesRowOf(o.node)
 }
 
+// fdDecision is the name of a decision on a device.
+const fdDecision = "a decision on the device"
+
 // writesRowOf reports whether o was to write the row of node id, and was answered well.
 func (o *op) writesRowOf(id types.NodeID) bool {
 	return o.node == id && !o.lost &&
-		o.err() == nil && (o.retry != nil || o.kind() == "a decision on the device" ||
+		o.err() == nil && (o.retry != nil || o.kind() == fdDecision ||
 		o.login != nil && o.login.told != nil)
 }
 
@@ -383,7 +386,7 @@ func (fd *frontDoor) changes(o *op, was *frontDoor) []fdRow {
 // takeBack has the start find what the node was before r.by, in all that no later
 // operation changed too. Of a row that the database refuses again the server stores the
 // expiry alone, as memory has it, so a later write of the node that was answered well
-// leaves that.
+// leaves that. A decision on the device does not: its own is no part of the row.
 func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 	id := r.node.ID
 
@@ -423,7 +426,7 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 	}
 
 	if slices.ContainsFunc(order[slices.Index(order, r.by)+1:], func(p *op) bool {
-		return p.writesRowOf(id)
+		return p.writesRowOf(id) && p.kind() != fdDecision
 	}) {
 		n.Expired, n.Deadline = expired, deadline
 		nd.life.Expiry, nd.life.NoExpiry = life.Expiry, life.NoExpiry
@@ -1069,7 +1072,7 @@ var raceKinds = []string{
 	"a deadline",
 	"a deletion",
 	newDeletion,
-	"a decision on the device",
+	fdDecision,
 	"a key's end",
 	"a user's end",
 	"a user's end with the nodes",
@@ -3362,7 +3365,7 @@ func (fd *frontDoor) newDeletionOp() *op {
 // decisionOp turns the decision on n's device.
 func (fd *frontDoor) decisionOp(n policymodel.Node) *op {
 	return fd.admin(
-		"a decision on the device",
+		fdDecision,
 		func() error { return fd.writePending(n.ID, !n.Pending) },
 		func(m *frontDoor) bool { return m.nodes[n.ID] != nil },
 		func(m *frontDoor, _ statemodel.Window) {
@@ -9879,16 +9882,33 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 }
 
 // TestARefusedChangeLeavesItsExpiry: of a change that the database refused, and an expiry
-// that was answered well while it refused the row again, a crash leaves the expiries.
+// that was answered well while it refused the row again, a crash leaves the expiries. A
+// decision on the device in the place of that expiry leaves nothing.
 func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
-	var refusals atomic.Int64
+	t.Run("then no expiry", func(t *testing.T) { refusedChange(t, false) })
+	t.Run("then a decision", func(t *testing.T) { refusedChange(t, true) })
+}
+
+func refusedChange(t *testing.T, decides bool) {
+	t.Helper()
+
+	// The first write of the node is refused, and the one that brings the row what it
+	// lacks: a decision stores itself before that.
+	again := int64(2)
+	if decides {
+		again++
+	}
+
+	var writes atomic.Int64
 
 	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
 		tb.Helper()
 
 		err := statemodel.Points(s, func(point string) error {
-			if point == "update nodes" && refusals.Add(-1) >= 0 {
-				return errWriteFails
+			if point == "update nodes" {
+				if n := writes.Add(1); n == 1 || n == again {
+					return errWriteFails
+				}
 			}
 
 			return nil
@@ -9898,6 +9918,9 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 		}
 	}))
 	user := srv.CreateUser(t, "alice")
+	// What makes the node is not counted.
+	writes.Store(again)
+
 	secret := srv.CreatePreAuthKey(t, types.UserID(user.ID))
 	nv, err := srv.State().HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
@@ -9912,7 +9935,7 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 	id := nv.ID()
 	past := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 
-	refusals.Store(2)
+	writes.Store(0)
 
 	_, err = srv.State().PatchNode(
 		id,
@@ -9921,7 +9944,12 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 	)
 	require.Error(t, err)
 
-	_, err = srv.State().SetNodeKeyExpiryDisabled(id, true)
+	if decides {
+		_, err = srv.State().SetNodeApproval(id, "", false)
+	} else {
+		_, err = srv.State().SetNodeKeyExpiryDisabled(id, true)
+	}
+
 	require.NoError(t, err)
 
 	srv.State().CrashForTest()
@@ -9929,7 +9957,7 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 
 	nv = srv.State().ListNodes().At(0)
 	require.Equal(t, "web", nv.GivenName())
-	require.True(t, nv.Expiry().Valid())
+	require.Equal(t, decides, !nv.Expiry().Valid())
 
 	before := &frontDoor{
 		srv: srv, run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
@@ -9964,6 +9992,11 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 		},
 	}
 
+	if decides {
+		never.name, never.retry = fdDecision, nil
+		never.apply = func(*frontDoor) func(*frontDoor) string { return judge }
+	}
+
 	end := func(m *frontDoor, _ []func(*frontDoor) string) string {
 		nd := m.nodes[id]
 		if nd.name != nv.GivenName() || nd.life.NoExpiry != nv.KeyExpiryDisabled() {
@@ -9977,10 +10010,131 @@ func TestARefusedChangeLeavesItsExpiry(t *testing.T) {
 	assert.NotNil(t, m, "%v", diffs)
 
 	// The expiry of the write is no guess: a row without it is not explained.
-	nv = (&types.Node{GivenName: "web", KeyExpiryDisabled: true}).View()
+	other := &types.Node{GivenName: "web", KeyExpiryDisabled: !decides}
+	if decides {
+		other.Expiry = &past
+	}
+
+	nv = other.View()
 
 	m, _, _ = before.explain([]*op{refused, never}, nil, end)
 	assert.Nil(t, m)
+}
+
+// TestAReportTakenBackWasSeen: a report whose row is refused is in memory, and so a write
+// that names the revision before it is refused. Then a crash takes the report back.
+func TestAReportTakenBackWasSeen(t *testing.T) {
+	var refuses atomic.Bool
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		err := statemodel.Points(s, func(point string) error {
+			if point == "update nodes" && refuses.Load() {
+				return errWriteFails
+			}
+
+			return nil
+		}, nil)
+		if err != nil {
+			tb.Fatalf("points: %v", err)
+		}
+	}))
+	user := srv.CreateUser(t, "alice")
+	tc := NewClient(t, srv, "web", WithUser(user), WithoutPoll())
+	st := srv.State()
+
+	nv, ok := st.GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	require.True(t, ok)
+
+	id, revision, was := nv.ID(), nv.Revision(), nv.DiscoKey()
+	is := key.NewDisco().Public()
+
+	refuses.Store(true)
+
+	err := st.UpdateNodeFromMapRequest(t.Context(), id, tailcfg.MapRequest{
+		Version:  tailcfg.CurrentCapabilityVersion,
+		NodeKey:  nv.NodeKey(),
+		DiscoKey: is,
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "db"},
+	})
+	require.Error(t, err)
+
+	_, err = st.PatchNode(id, revision, state.NodePatch{Name: new("app")})
+	require.ErrorIs(t, err, state.ErrNodeRevisionChanged)
+
+	st.CrashForTest()
+	refuses.Store(false)
+	srv.RestartWith(t, func(*types.Config) {})
+
+	nv, ok = srv.State().GetNodeByID(id)
+	require.True(t, ok)
+	require.Equal(t, "web", nv.Hostname())
+	require.Equal(t, was, nv.DiscoKey())
+
+	explains := func(host string, disco key.DiscoPublic, strikes ...fdStrike) bool {
+		before := &frontDoor{
+			srv: srv, run: &fdRun{tally: newFDTally()},
+			keys:    map[types.NodeID]fdKeys{id: {disco: was}},
+			nodes:   map[types.NodeID]*fdNode{id: {name: "web", host: "web"}},
+			faults:  &fdFaults{struck: strikes},
+			stopped: true, loses: true,
+		}
+		before.w.Topology.Nodes = []policymodel.Node{{ID: id, User: user.ID}}
+
+		report := &op{
+			name: "a report", node: id, sent: 1, answered: 3, began: 1, ended: 3,
+			lost: true, failed: func() error { return errWriteFails },
+			happened: func() bool { return true },
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				m.nodes[id].host, m.keys[id] = "db", fdKeys{disco: is}
+
+				return func(*frontDoor) string { return "" }
+			},
+		}
+		write := &op{
+			name:     "a v0 write of a node",
+			node:     id,
+			sent:     4,
+			answered: 6,
+			began:    4,
+			ended:    6,
+			apply: func(m *frontDoor) func(*frontDoor) string {
+				seen := m.nodes[id].host
+
+				return func(*frontDoor) string {
+					if seen != "db" {
+						return "refused for a revision that the node has"
+					}
+
+					return ""
+				}
+			},
+		}
+
+		m, _, _ := before.explain([]*op{report, write}, nil, func(
+			m *frontDoor, judges []func(*frontDoor) string,
+		) string {
+			if m.nodes[id].host != host || m.keys[id].disco != disco {
+				return "another report"
+			}
+
+			for _, judge := range judges {
+				if d := judge(m); d != "" {
+					return d
+				}
+			}
+
+			return ""
+		})
+
+		return m != nil
+	}
+
+	refused := fdStrike{turn: 2, request: true, refused: true, served: true}
+	assert.True(t, explains(nv.Hostname(), nv.DiscoKey(), refused))
+	assert.False(t, explains("web", was), "no row was refused")
+	assert.False(t, explains("web", is, refused), "half of the report")
 }
 
 var (
