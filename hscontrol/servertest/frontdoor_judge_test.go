@@ -126,6 +126,12 @@ func (fd *frontDoor) quiet(at string) {
 	// reads.
 	const every = 100 * time.Millisecond
 
+	// Whether a commit made while a session starts wakes it too is the machine's
+	// matter, and an update just sent holds the next one back. Once for an update
+	// held back to be sent, once more for the next to be free.
+	//nolint:forbidigo // synctest fake clock
+	time.Sleep(2 * fd.srv.cfg.Tuning.BatchChangeDelay)
+
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 
@@ -284,6 +290,9 @@ func pending(gs []goroutine, loopLine int) []string {
 		var why string
 
 		switch {
+		case strings.Contains(g.stack, "\nruntime.runCleanups("),
+			strings.Contains(g.stack, "\nruntime.runFinalizers("):
+			// The collector's goroutines run when it likes, for no request.
 		case strings.Contains(g.stack, pollFunc+".func"):
 			why = "a map session ending"
 		case strings.Contains(g.stack, pollFunc+"("):
