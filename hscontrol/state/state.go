@@ -5156,13 +5156,19 @@ func (s *State) UpdateNodeFromMapRequest(
 		delta.hostinfoChanged = newHostinfo != nil &&
 			!hostinfoEqual(currentNode.Hostinfo, newHostinfo)
 
+		// Not a part of hostinfoChanged: older versions stored the Hostinfo as
+		// reported, with a hostname they had rewritten.
+		renamed := newHostinfo != nil && newHostinfo.Hostname != "" &&
+			newHostinfo.Hostname != currentNode.Hostname
+
 		// A change carrying only an updated LastSeen is not worth a
 		// full-row database UPDATE: LastSeen is best-effort and rides
 		// along the next substantive write. DERP is called out because
 		// peerChangePersistWorthy cannot see a clear-to-zero.
 		delta.persistWorthy = peerChangePersistWorthy(delta.peerChange) ||
 			delta.hostinfoChanged ||
-			delta.derpChanged
+			delta.derpChanged ||
+			renamed
 		if delta.persistWorthy {
 			currentNode.ReportGen = s.reportSeq.Add(1)
 		}
@@ -5180,8 +5186,7 @@ func (s *State) UpdateNodeFromMapRequest(
 			currentNode.Hostinfo = newHostinfo.Clone()
 		}
 
-		if newHostinfo != nil && newHostinfo.Hostname != "" &&
-			newHostinfo.Hostname != currentNode.Hostname {
+		if renamed {
 			nodes.setHostname(currentNode, newHostinfo.Hostname)
 		}
 

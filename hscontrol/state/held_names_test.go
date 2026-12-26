@@ -354,6 +354,45 @@ func onRename(t *testing.T, s *State, fn func(tx *gorm.DB)) {
 		}))
 }
 
+// TestReportStoresTheNameItGives: versions before 0.29 stored a hostname they had
+// rewritten beside the Hostinfo as reported, so a report equal to the stored Hostinfo can
+// rename the node. The new name is in the row, and later reports write nothing.
+func TestReportStoresTheNameItGives(t *testing.T) {
+	path := t.TempDir() + "/headscale.db"
+	s := persistTestReopen(t, path)
+	node, err := namedDevices(t, s, s.CreateUserForTest("alice"))().login("Joe's PC")
+	require.NoError(t, err)
+	require.NoError(t, s.db.DB.Exec(
+		"UPDATE nodes SET hostname = 'invalid-abc', given_name = 'invalid-abc'",
+	).Error)
+	require.NoError(t, s.Close())
+
+	s = persistTestReopen(t, path)
+
+	var writes atomic.Int32
+
+	onNodeWrite(t, s, func(*gorm.DB) { writes.Add(1) })
+
+	old, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.Equal(t, "invalid-abc", old.GivenName())
+	require.Equal(t, "Joe's PC", old.Hostinfo().Hostname())
+
+	for range 3 {
+		require.NoError(t, report(t, s, node, "Joe's PC"))
+	}
+
+	assert.EqualValues(t, 1, writes.Load(), "only the first report renames")
+	requireOwnNames(t, s)
+	require.NoError(t, s.Close())
+
+	s = persistTestReopen(t, path)
+	now, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.Equal(t, "Joe's PC", now.Hostname())
+	assert.Equal(t, "joes-pc", now.GivenName())
+}
+
 func failRenames(t *testing.T, s *State, broken *atomic.Bool) {
 	t.Helper()
 
