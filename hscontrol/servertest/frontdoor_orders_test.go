@@ -1088,6 +1088,8 @@ var raceKinds = []string{
 	"a user's rename",
 	"a policy",
 	"the expiry sweep",
+	"extra records",
+	"a DERP refresh",
 	"the collector",
 	"an approved ssh check",
 	"the connections break",
@@ -2862,6 +2864,9 @@ func (fd *frontDoor) fork() *frontDoor {
 		restarted:    fd.restarted,
 		policyDoc:    fd.policyDoc,
 		policyWrites: fd.policyWrites,
+		policyRelays: fd.policyRelays,
+		given:        fd.given,
+		configured:   fd.configured,
 		elections:    fd.elections,
 		oidcUsers:    maps.Clone(fd.oidcUsers),
 		nodes:        map[types.NodeID]*fdNode{},
@@ -2968,7 +2973,12 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 	}
 
 	if m.policyDoc != fd.policyDoc {
-		fd.policyDoc, fd.derp = m.policyDoc, false
+		fd.policyDoc, fd.policyRelays = m.policyDoc, nil
+	}
+
+	// A server that stopped in the race has forgotten what it was given.
+	if fd.restarted.Equal(before.restarted) {
+		fd.given = m.given
 	}
 
 	fd.policyWrites = m.policyWrites
@@ -8829,6 +8839,14 @@ func (fd *frontDoor) opDraw(at string, n policymodel.Node) *op {
 
 	if uniform(fd.t, 12, "the sweep") == 0 {
 		return fd.sweepOp()
+	}
+
+	if uniform(fd.t, 12, "what it serves beside nodes") == 0 {
+		if rapid.Bool().Draw(fd.t, "the DERP map") {
+			return fd.refreshOp()
+		}
+
+		return fd.recordsOp()
 	}
 
 	if us := fd.w.Topology.Users; len(us) > 0 && uniform(fd.t, 6, "a user") == 0 {

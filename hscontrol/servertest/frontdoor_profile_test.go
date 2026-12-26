@@ -110,8 +110,12 @@ func (fd *frontDoor) judgeFirstMap(id types.NodeID, wire []byte, nm *netmap.Netw
 
 	n, _ := fd.w.Topology.Node(id)
 	want := statemodel.MapWant{
-		Cfg: fd.srv.cfg, World: fd.w, Node: n, Records: fd.records, DERP: fd.derpMap(),
-		Name: func(id types.NodeID) string { return fd.nodes[id].name },
+		Cfg:     fd.srv.cfg,
+		World:   fd.w,
+		Node:    n,
+		Records: fd.given.records,
+		DERP:    fd.derpMap(),
+		Name:    func(id types.NodeID) string { return fd.nodes[id].name },
 	}
 
 	for _, p := range nm.Peers {
@@ -121,28 +125,6 @@ func (fd *frontDoor) judgeFirstMap(id types.NodeID, wire []byte, nm *netmap.Netw
 	if d := statemodel.FirstMap(&m, want); d != "" {
 		fd.t.Fatalf("n%d: a fresh first map: %s", id, d)
 	}
-}
-
-// derpMap is the DERP map in force: the configured one, and the region the
-// policy adds while it names one.
-func (fd *frontDoor) derpMap() *tailcfg.DERPMap {
-	dm := fd.relays.Clone()
-	if !fd.derp {
-		return dm
-	}
-
-	var doc struct {
-		DERPMap tailcfg.DERPMap `json:"derpMap"`
-	}
-
-	err := json.Unmarshal([]byte("{"+fdDERPDoc+"}"), &doc)
-	if err != nil {
-		fd.t.Fatalf("test sanity: %v", err)
-	}
-
-	dm.Regions[fdDERPRegion] = doc.DERPMap.Regions[fdDERPRegion]
-
-	return dm
 }
 
 // wantProfile is u as a client shows it.

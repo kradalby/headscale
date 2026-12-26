@@ -489,13 +489,12 @@ type frontDoor struct {
 	settled    time.Time
 	// settling is set while a settled step is judged: the ledger is whole.
 	settling bool
-	// derp is whether the policy the server holds names a DERP region the
-	// model's document does not ([recordsStep] added it); the next policy
-	// write, which PUTs the model's document, drops it again.
-	derp bool
-	// records is what the records step published last; a restart serves
-	// the configured ones alone, which is none here.
-	records []tailcfg.DNSRecord
+	// policyRelays is the derpMap of the policy the server holds, which the
+	// model's document has not ([frontDoor.recordsStep] added it): the next
+	// policy write, which PUTs the model's document, drops it again.
+	policyRelays *tailcfg.DERPMap
+	// given is what the server was last given beside its nodes.
+	given serves
 	// v2 is whether this case's admin writes go through the v2 API: an
 	// OAuth client minted in process ([frontDoor.v2Token]), its writes
 	// the property's v1 paths translated to ([frontDoor.translate2]).
@@ -556,8 +555,8 @@ type frontDoor struct {
 	// profiles are what the identity provider says of each subject that
 	// logged in, beside its name and e-mail.
 	profiles map[string]fdProfile
-	// relays is the DERP map the server was configured with.
-	relays *tailcfg.DERPMap
+	// configured is the DERP map the server starts with.
+	configured *tailcfg.DERPMap
 	// keys are the tunnel keys each node's client registered with, as
 	// its entry must carry them on the wire ([policymodel.WireKeys]):
 	// the level's own inputs, recorded at each registration and never
@@ -897,7 +896,8 @@ func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOpt
 	}
 
 	fd.apiKey = key
-	fd.relays = fd.srv.State().DERPMap().AsStruct()
+	fd.configured = fd.srv.State().DERPMap().AsStruct()
+	fd.given = serves{relays: fd.configured}
 }
 
 // fdStepWeights is how often a case draws each step as usual. A step
@@ -2043,7 +2043,7 @@ func (fd *frontDoor) setPolicy(p policymodel.Policy) {
 	}
 
 	fd.w.Policy = p
-	fd.derp = false
+	fd.policyRelays = nil
 }
 
 // usersNow is who the policy reads as the users, who is stored, and who the model has,
@@ -3643,106 +3643,6 @@ func (fd *frontDoor) passStep() {
 	for range n {
 		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
 		fd.model()
-	}
-}
-
-// fdRecords are the extra DNS records the records manager republishes
-// through [state.State.SetExtraRecords]: names no node can hold, both
-// families.
-var fdRecords = []tailcfg.DNSRecord{
-	{Name: "alpha.service.example", Type: "A", Value: "192.0.2.10"},
-	{Name: "beta.service.example", Type: "A", Value: "192.0.2.11"},
-	{Name: "gamma.service.example", Type: "AAAA", Value: "2001:db8::10"},
-}
-
-// fdDERPRegion is the region a policy's derpMap key adds: 900 is the
-// configured map's own, so the two never collide.
-const fdDERPRegion = 901
-
-// fdDERPDoc is the derpMap key the records step writes beside the
-// model's policy: one region, one node, ids matching, as the rules the
-// loader applies demand.
-const fdDERPDoc = `"derpMap": {"Regions": {"901": {"RegionID": 901, "RegionCode": "frontdoor", "RegionName": "Front Door", "Nodes": [
-	{"Name": "901a", "RegionID": 901, "HostName": "127.0.0.1", "DERPPort": -1}]}}}`
-
-// recordsStep changes what the running server serves behind its streams'
-// maps — never a node itself: the extra DNS records the records manager
-// republishes through [state.State.SetExtraRecords], and the DERP region
-// a policy's derpMap key adds to the served document, which the next
-// policy write — here or in any other step — drops again. The model
-// holds neither; what must hold is that every client converges on what a
-// fresh session is given, and that the region reaches every client's
-// DERP map while the document names it ([judgeClients] checks that).
-func (fd *frontDoor) recordsStep(at string) {
-	fd.run.tally.steps[stepNames[stepRecords]]++
-
-	kind := rapid.IntRange(0, 2).Draw(fd.t, "records")
-
-	if kind < 2 {
-		// Extra records: a drawn subset, empty included — a republish
-		// that drops what was there does.
-		var records []tailcfg.DNSRecord
-
-		if kind == 0 {
-			for _, r := range fdRecords {
-				if rapid.Bool().Draw(fd.t, "record") {
-					records = append(records, r)
-				}
-			}
-		}
-
-		fd.srv.State().SetExtraRecords(records)
-		fd.records = slices.Clone(records)
-
-		if len(records) > 0 {
-			fd.run.tally.steps[stepNames[stepRecords]+": extra records published"]++
-		} else {
-			fd.run.tally.steps[stepNames[stepRecords]+": extra records cleared"]++
-		}
-
-		return
-	}
-
-	if !fd.derp {
-		body := strings.TrimSpace(string(fd.w.Policy.HuJSON()))
-
-		switch body {
-		case "{}":
-			body = "{" + fdDERPDoc + "}"
-		default:
-			body = strings.TrimSuffix(body, "}") + ",\n" + fdDERPDoc + "}"
-		}
-
-		// The document carries the model's tokens, so the write is
-		// refused while they name several users, as the identity step's
-		// rewrite is; the served document is unchanged then.
-		amb := len(policymodel.NewView(fd.w).AmbiguousRefs()) > 0
-
-		switch err := fd.api(http.MethodPut, "/api/v1/policy", map[string]any{"policy": body}, nil); {
-		case err == nil:
-			fd.derp = true
-			fd.run.tally.steps[stepNames[stepRecords]+": the policy's DERP region added"]++
-		case amb:
-			fd.run.tally.steps[stepNames[stepRecords]+": the policy's DERP region (refused: a token names several users)"]++
-		default:
-			fd.t.Fatalf("%s: the policy's DERP region is not written: %v", at, err)
-		}
-
-		return
-	}
-
-	// The region leaves through the write every policy step makes: the
-	// model's document, without the derpMap key.
-	amb := len(policymodel.NewView(fd.w).AmbiguousRefs()) > 0
-
-	switch err := fd.api(http.MethodPut, "/api/v1/policy", map[string]any{"policy": string(fd.w.Policy.HuJSON())}, nil); {
-	case err == nil:
-		fd.derp = false
-		fd.run.tally.steps[stepNames[stepRecords]+": the policy's DERP region dropped"]++
-	case amb:
-		fd.run.tally.steps[stepNames[stepRecords]+": the policy's DERP region kept (refused: a token names several users)"]++
-	default:
-		fd.t.Fatalf("%s: the model's policy is not written back: %v", at, err)
 	}
 }
 
@@ -6499,7 +6399,7 @@ func (fd *frontDoor) identityRewrite(at string) string {
 
 	// The write put the model's document: a DERP region the records step
 	// added to the served one is gone with it.
-	fd.derp = false
+	fd.policyRelays = nil
 
 	return ""
 }
@@ -6897,10 +6797,10 @@ func (fd *frontDoor) unreadHost(cfg *types.Config) func(at string) {
 }
 
 // startsAnew has the model forget what a server that starts again does: who held a
-// route, the SSH approvals and all that waits for a person. The published extra
-// records were its own state too, and none are configured here.
+// route, the SSH approvals, all that waits for a person, and what it was given to serve.
 func (fd *frontDoor) startsAnew() {
-	fd.restarted, fd.records, fd.goesOn = time.Now(), nil, false
+	fd.restarted, fd.goesOn = time.Now(), false
+	fd.given = serves{relays: fd.configured}
 	fd.elections = policymodel.NewElections()
 	clear(fd.approvals)
 	clear(fd.unheld)

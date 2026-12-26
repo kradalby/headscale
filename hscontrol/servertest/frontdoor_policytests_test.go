@@ -136,7 +136,7 @@ func (fd *frontDoor) writeWithTests(
 	default:
 		fd.policyWritten(string(doc))
 		fd.w.Policy = w.Policy
-		fd.derp = false
+		fd.policyRelays = nil
 	}
 
 	fd.run.tally.steps[stepNames[stepPolicyTests]+outcome]++

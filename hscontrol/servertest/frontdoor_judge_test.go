@@ -388,21 +388,9 @@ func (fd *frontDoor) judgeClients(at string) {
 				)
 			}
 
-			// The DERP region the records step wrote beside the model's
-			// policy reaches every client's map while the served document
-			// names it, and leaves it when a write drops it.
-			if nm.DERPMap == nil {
-				fd.t.Fatalf("%s: n%d holds no DERP map", at, n.ID)
-			}
-
-			if _, ok := nm.DERPMap.Regions[fdDERPRegion]; ok != fd.derp {
-				fd.t.Fatalf(
-					"%s: n%d's map %s the policy's DERP region %d",
-					at,
-					n.ID,
-					map[bool]string{true: "holds", false: "does not hold"}[ok],
-					fdDERPRegion,
-				)
+			// Of a held map only: a fresh one can be wrong with it.
+			if d := sameJSON("DERP map", nm.DERPMap, fd.derpMap()); d != "" {
+				fd.t.Fatalf("%s: n%d's client: %s", at, n.ID, d)
 			}
 
 			// The extra records the records step published are part of
@@ -410,7 +398,7 @@ func (fd *frontDoor) judgeClients(at string) {
 			// could lose them together, so they are checked against what
 			// the server was given, not against a fresh session.
 			// A waiting device is given no DNS config at all.
-			want := recordKeys(fd.records)
+			want := recordKeys(fd.given.records)
 			if n.Pending {
 				want = nil
 			}
