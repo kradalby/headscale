@@ -3293,9 +3293,10 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 // deadlineOp has an administrator give node id's key another end, one that is over too.
 func (fd *frontDoor) deadlineOp(id types.NodeID) *op {
-	at := time.Now().Add(rapid.SampledFrom([]time.Duration{
+	// The microsecond is all that a read shows, of this one or v0's beside it.
+	at := fdMicro(time.Now().Add(rapid.SampledFrom([]time.Duration{
 		time.Hour, -time.Minute,
-	}).Draw(fd.t, "raced deadline"))
+	}).Draw(fd.t, "raced deadline")))
 
 	return fd.admin("a deadline", func() error {
 		return fd.send(
