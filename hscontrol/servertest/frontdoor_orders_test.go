@@ -6436,19 +6436,15 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 		}
 
 		m.keys[other] = fdKeys{disco: m.keys[other].disco}
-		// One that the server has under the key still lost nothing: this order is
-		// wrong, unless a later login gives it the key back. Of one that is gone since,
-		// a read may show the key that the server made.
+		// Until a login gives it a key, a read may show the one that the server made,
+		// of a node that is gone since too. One that the server has under the key
+		// still got it back: this order is wrong without a later login that did.
+		o.madeKey = true
+
+		// One that a client sent is of a login after this one, which gives it.
 		nv, ok := l.fd.srv.State().GetNodeByID(other)
-
-		o.madeKey = o.madeKey || !ok
-		if ok && nv.NodeKey() != l.holding() {
-			o.madeKey = true
-
-			// One that a client sent is of a login after this one, which gives it.
-			if !m.sentByAny(nv.NodeKey()) {
-				m.keys[other] = fdKeys{node: nv.NodeKey(), disco: m.keys[other].disco}
-			}
+		if ok && nv.NodeKey() != l.holding() && !m.sentByAny(nv.NodeKey()) {
+			m.keys[other] = fdKeys{node: nv.NodeKey(), disco: m.keys[other].disco}
 		}
 
 		// So do the streams that other clients of the node left open under that key.
@@ -12531,6 +12527,67 @@ func TestALoginTurnedAwayReportsNothing(t *testing.T) {
 		assert.Equal(t, away, m.keys[id].disco == was)
 		assert.Equal(t, away, m.nodes[id].life.CapVer == 0)
 		assert.Equal(t, away, !m.nodes[id].mapped)
+	}
+}
+
+// TestAKeyTakenIsGivenBack: a read may show the key that the server made a node whose
+// key a login took, though its own login gave it the old one back since. After that
+// login no read may, and an order without it is wrong.
+func TestAKeyTakenIsGivenBack(t *testing.T) {
+	srv := NewServer(t)
+	first := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	held := first.Persist().PrivateNodeKey
+	nv, ok := srv.State().GetNodeByNodeKey(held.Public())
+	require.True(t, ok)
+
+	id := nv.ID()
+
+	for _, back := range []bool{true, false} {
+		t.Run(fmt.Sprintf("given back %t", back), func(t *testing.T) {
+			m := &frontDoor{
+				tb:     &caseTB{T: t, ctx: t.Context()},
+				srv:    srv,
+				keys:   map[types.NodeID]fdKeys{id: {node: held.Public()}},
+				nodes:  map[types.NodeID]*fdNode{id: {tc: first}},
+				spoke:  map[types.NodeID]bool{},
+				racers: map[*TestClient]int{first: 0},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+			shows := func(k key.NodePublic) string {
+				r := &fdRead{
+					id:    id,
+					nodes: map[types.NodeID]fdShown{id: {"node key": k.String()}},
+				}
+				r.kind.one = true
+
+				return m.readDiffers(r, nil)
+			}
+			made := key.NewNode().Public()
+
+			(&loginOp{fd: m, shares: true, held: held.Public(), op: &op{}}).
+				takesKey(m, id+1)
+
+			assert.Empty(t, shows(made))
+			assert.NotEmpty(t, shows(held.Public()))
+
+			if !back {
+				assert.Contains(t, m.fits(nil), "no login gave it that")
+
+				return
+			}
+
+			(&loginOp{
+				fd:     m,
+				client: first,
+				told:   &persist.Persist{PrivateNodeKey: held},
+				op:     &op{},
+			}).holds(m, id)
+
+			assert.NotContains(t, m.fits(nil), "no login gave it that")
+			assert.NotEmpty(t, shows(made))
+			assert.Empty(t, shows(held.Public()))
+		})
 	}
 }
 
