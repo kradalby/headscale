@@ -2305,22 +2305,16 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 	// persist writes the old ones back from memory in between.
 	defer s.rows.lockAll()()
 
-	changes, err := s.db.BackfillNodeIPs(s.ipAlloc)
+	changes, nodes, err := s.db.BackfillNodeIPs(s.ipAlloc)
 	if err != nil {
 		return nil, err
-	}
-
-	// Also if no row changed: they can have had it from a backfill whose end the
-	// database could not tell.
-	nodes, err := s.db.ListNodes()
-	if err != nil {
-		return changes, fmt.Errorf("refreshing nodes after IP backfill: %w", err)
 	}
 
 	snap := s.Snapshot()
 
 	// Copy only the IPs: the database rows lack runtime-only state such as
-	// sessions and online status.
+	// sessions and online status. Also those of a row that did not change: it can
+	// have them from a backfill whose end the database could not tell.
 	updates := make(map[types.NodeID]UpdateNodeFunc)
 
 	for _, node := range nodes {

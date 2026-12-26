@@ -318,19 +318,21 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 // If a prefix type has been removed (IPv4 or IPv6), it
 // will remove the IPs in that family from the node.
 //
+// It returns what it changed, and every node with the addresses that its row has
+// now: the write is stored, so that its caller must not depend on another read.
+//
 // TODO(0.33): remove with /api/v1, the only caller of State.BackfillNodeIPs.
-func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
+func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, error) {
 	var (
-		err   error
 		ret   []string
 		given []netip.Addr
 		// last is the node that changed last, as its row is to be.
 		last *types.Node
 	)
 
-	err = db.Write(func(tx *gorm.DB) error {
+	stored, err := Write(db.DB, func(tx *gorm.DB) (types.Nodes, error) {
 		if i == nil {
-			return fmt.Errorf("backfilling IPs: %w", errIPAllocatorNil)
+			return nil, fmt.Errorf("backfilling IPs: %w", errIPAllocatorNil)
 		}
 
 		log.Trace().Caller().Msgf("starting to backfill IPs")
@@ -338,8 +340,10 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 		// In ID order, as every write of several nodes locks them.
 		nodes, err := ListNodes(tx.Order("id"))
 		if err != nil {
-			return fmt.Errorf("listing nodes to backfill IPs: %w", err)
+			return nil, fmt.Errorf("listing nodes to backfill IPs: %w", err)
 		}
+
+		rows := make(types.Nodes, 0, len(nodes))
 
 		for _, node := range nodes {
 			log.Trace().
@@ -357,7 +361,11 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 			if i.prefix4 != nil && node.IPv4 == nil {
 				ret4, err := i.allocateNext(&i.prev4, i.prefix4)
 				if err != nil {
-					return fmt.Errorf("allocating IPv4 for node(%d): %w", node.ID, err)
+					return nil, fmt.Errorf(
+						"allocating IPv4 for node(%d): %w",
+						node.ID,
+						err,
+					)
 				}
 
 				node.IPv4 = ret4
@@ -381,7 +389,11 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				if err != nil {
 					i.FreeIPs(taken)
 
-					return fmt.Errorf("allocating IPv6 for node(%d): %w", node.ID, err)
+					return nil, fmt.Errorf(
+						"allocating IPv6 for node(%d): %w",
+						node.ID,
+						err,
+					)
 				}
 
 				node.IPv6 = ret6
@@ -437,7 +449,7 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				if result.Error != nil {
 					i.FreeIPs(taken)
 
-					return fmt.Errorf(
+					return nil, fmt.Errorf(
 						"saving node(%d) after adding IPs: %w",
 						node.ID,
 						result.Error,
@@ -456,17 +468,19 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				given = append(given, taken...)
 				ret = append(ret, done...)
 			}
+
+			rows = append(rows, node)
 		}
 
-		return nil
+		return rows, nil
 	})
 	if errors.Is(err, ErrCommitUnknown) && last != nil {
-		stored, askErr := db.hasAddressesOf(last)
+		has, askErr := db.hasAddressesOf(last)
 
 		switch {
 		case askErr != nil:
 			err = errors.Join(err, askErr)
-		case stored:
+		case has:
 			err = nil
 		default:
 			i.FreeIPs(given)
@@ -478,7 +492,7 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 		i.FreeIPs(given)
 	}
 
-	return ret, err
+	return ret, stored, err
 }
 
 // hasAddressesOf reports whether the row of node has its addresses, after a write

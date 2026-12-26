@@ -144,7 +144,7 @@ func TestWritesOfNodesLockInIDOrder(t *testing.T) {
 				return err
 			}
 
-			_, err = db.BackfillNodeIPs(alloc)
+			_, _, err = db.BackfillNodeIPs(alloc)
 
 			return err
 		},

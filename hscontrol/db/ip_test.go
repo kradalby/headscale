@@ -601,7 +601,7 @@ func TestBackfillIPAddresses(t *testing.T) {
 				t.Fatalf("failed to set up ip alloc: %s", err)
 			}
 
-			logs, err := db.BackfillNodeIPs(alloc)
+			logs, _, err := db.BackfillNodeIPs(alloc)
 			if err != nil {
 				t.Fatalf("failed to backfill: %s", err)
 			}
@@ -772,7 +772,7 @@ func TestBackfillOfADeletedNode(t *testing.T) {
 			}
 		}))
 
-	changes, err := db.BackfillNodeIPs(alloc)
+	changes, rows, err := db.BackfillNodeIPs(alloc)
 	require.NoError(t, err)
 	require.True(t, deleted)
 	require.Len(t, changes, 1)
@@ -781,6 +781,9 @@ func TestBackfillOfADeletedNode(t *testing.T) {
 	left, err := db.ListNodes()
 	require.NoError(t, err)
 	require.Len(t, left, 1)
+	require.Len(t, rows, 1, "a node that is gone has no row")
+	require.Equal(t, left[0].ID, rows[0].ID)
+	require.Equal(t, left[0].IPs(), rows[0].IPs())
 
 	set, err := alloc.usedIPs.IPSet()
 	require.NoError(t, err)
