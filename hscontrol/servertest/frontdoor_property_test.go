@@ -6395,13 +6395,17 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.step(fmt.Sprintf("prefixes.v6 turned: set %t", !fd.onlyIPv4))
 	}
 
-	var double func(string)
+	var double, unread func(string)
 
 	fd.stopsUnsure()
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) {
 			double = fd.doubledKey(cfg)
+			if double == nil {
+				unread = fd.unreadHost(cfg)
+			}
+
 			cfg.Node.DeviceApproval = fd.approval
 
 			cfg.Prefixes.V6 = nil
@@ -6420,6 +6424,10 @@ func (fd *frontDoor) restart(at string, turn bool) {
 
 	if double != nil {
 		double(at)
+	}
+
+	if unread != nil {
+		unread(at)
 	}
 
 	fd.requireLoaded(at, stale)
@@ -6503,8 +6511,9 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.heard(id)
 	}
 
-	// The peers of a node with another node key are told that.
-	judge := fd.run.slice.Judges("restart") && double == nil &&
+	// The peers of a node with another node key are told that, and those of one whose
+	// client asks for tags when its key ends.
+	judge := fd.run.slice.Judges("restart") && double == nil && unread == nil &&
 		fd.w.Topology.GoString() == model
 	if !judge {
 		fd.run.tally.steps[stepNames[stepServerRestart]+" (model moved)"]++
@@ -6628,6 +6637,68 @@ func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
 		old.cleanupOnce()
 
 		fd.keys[loser.ID] = fdKeys{node: nv.NodeKey(), disco: fd.keys[loser.ID].disco}
+	}
+}
+
+// unreadHost has the database of cfg hold no word of what a client says of its host, as
+// where a start cannot use what is stored; nil for not. What it returns has the client
+// speak first after the start: nothing says what it asked for last, so all the tags it
+// asks for now are news.
+func (fd *frontDoor) unreadHost(cfg *types.Config) func(at string) {
+	n, some := fd.pick("whose host is not read", func(
+		_ policymodel.Node, nd *fdNode,
+	) bool {
+		return !nd.tc.Polling() && len(nd.extras) == 0 && nd.mapped &&
+			!nd.loggedOut && !nd.unknownKey && !nd.Ephemeral
+	})
+	if !some || uniform(fd.t, 3, "a host is not read") > 0 {
+		return nil
+	}
+
+	db, err := hsdb.NewHeadscaleDatabaseShared(context.Background(), cfg)
+	if err != nil {
+		fd.t.Fatalf("a second handle on the database: %v", err)
+	}
+	defer db.Close()
+
+	err = db.DB.Exec("UPDATE nodes SET host_info = NULL WHERE id = ?", n.ID).Error
+	if err != nil {
+		fd.t.Fatalf("n%d without what it says of its host: %v", n.ID, err)
+	}
+
+	return func(at string) {
+		// Other nodes take its routes until it speaks.
+		fd.elect()
+
+		nd := fd.nodes[n.ID]
+		nd.asked = nil
+
+		tags := fd.tagsToAsk(n)
+		o := fd.asksOp(n.ID, nd.tc, fd.keys[n.ID].node, tags)
+
+		fd.editModel(policymodel.Withdraw{ID: n.ID, Routes: n.Announced})
+
+		o.at.From = time.Now()
+		o.run()
+		o.at.To = time.Now()
+
+		was, _ := fd.w.Topology.Node(n.ID)
+
+		d := o.apply(fd)(fd)
+		if d != "" {
+			fd.t.Fatalf("%s: n%d speaks first after the start: %s", at, n.ID, d)
+		}
+
+		fd.editModel(policymodel.Announce{ID: n.ID, Routes: n.Announced})
+		fd.heard(n.ID)
+
+		is, _ := fd.w.Topology.Node(n.ID)
+		fd.run.tally.step(fmt.Sprintf(
+			"a host is not read: asks %t, tags changed %t, refused %t",
+			len(tags) > 0,
+			!slices.Equal(was.Tags, is.Tags),
+			is.Refused,
+		))
 	}
 }
 
