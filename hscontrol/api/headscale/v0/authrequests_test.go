@@ -898,6 +898,7 @@ func TestRegistrationErrorsAnswered(t *testing.T) {
 		"ErrLoginNodeChanged":             "a node of the machine was retagged beside each attempt of the registration",
 		"ErrRecordNotFound":               "never returned: State.DeleteNode's, followed for the graph's of the same name",
 		"ErrNodeStoreStopped":             "the server is shutting down",
+		"ErrPreAuthKeyNotFound":           "never returned: only a login with an auth key stores one",
 		"ErrRegistrationExpired":          "never returned: the machine's verdict when its request timed out under an answer that failed",
 	}
 
