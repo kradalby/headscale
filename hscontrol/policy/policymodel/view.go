@@ -183,22 +183,26 @@ func (v *View) UserOwnsTag(u uint, t int) bool {
 // tag where autogroup:tagged is an owner (docs/ref/policy.md; tag-owner-chain
 // and tag-tagged captures).
 func (v *View) TagsOwnTag(held []int, t int) bool {
-	return slices.Contains(held, t) ||
-		slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
-			return o.Kind == SelTagged && len(held) > 0 ||
-				o.Kind == SelTag && slices.Contains(held, o.I)
-		})
+	return slices.Contains(held, t) || v.tagsMayGive(held, t)
 }
 
-// DeviceOwnsTag reports whether device n may take tag t on its own account:
-// a user's as its user, a tagged one only where autogroup:tagged owns t. A
-// tag among t's owners speaks for credentials alone.
+// tagsMayGive reports whether the policy names one of held, or autogroup:tagged, as
+// an owner of t: one of held does not own itself unless the policy says so.
+func (v *View) tagsMayGive(held []int, t int) bool {
+	return slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
+		return o.Kind == SelTagged && len(held) > 0 ||
+			o.Kind == SelTag && slices.Contains(held, o.I)
+	})
+}
+
+// DeviceOwnsTag reports whether device n may take tag t on its own account: a
+// user's as its user, a tagged one by the tags it has.
 func (v *View) DeviceOwnsTag(n Node, t int) bool {
 	if !n.Tagged() {
 		return v.UserOwnsTag(n.User, t)
 	}
 
-	return slices.Contains(v.World.Policy.TagOwners[t], Sel{Kind: SelTagged})
+	return v.tagsMayGive(n.Tags, t)
 }
 
 // Asked is what a map request of n does that asks for the tags now, where its
@@ -231,20 +235,10 @@ func (v *View) Asks(n Node, was, now []int) Asked {
 		return Asked{}
 	}
 
-	owned := func(t int) bool {
-		if !n.Tagged() {
-			return v.UserOwnsTag(n.User, t)
-		}
-
-		return slices.ContainsFunc(v.World.Policy.TagOwners[t], func(o Sel) bool {
-			return o.Kind == SelTagged || o.Kind == SelTag && slices.Contains(n.Tags, o.I)
-		})
-	}
-
 	switch {
 	case len(now) == 0:
 		return Asked{Expires: n.Tagged()}
-	case !slices.ContainsFunc(now, func(t int) bool { return !owned(t) }):
+	case !slices.ContainsFunc(now, func(t int) bool { return !v.DeviceOwnsTag(n, t) }):
 		return Asked{Tags: now}
 	}
 

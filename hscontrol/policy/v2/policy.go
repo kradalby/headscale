@@ -1633,65 +1633,9 @@ func nodeIDViewMap(s views.Slice[types.NodeView]) map[types.NodeID]types.NodeVie
 	return m
 }
 
-// NodeCanHaveTag checks if a node can have the specified tag during client-initiated
-// registration or reauth flows (e.g., tailscale up --advertise-tags).
-//
-// This function is NOT used by the admin API's [state.State.SetNodeTags] - admins can
-// set any existing tag on any node by calling [state.State.SetNodeTags] directly,
-// which bypasses this authorization check.
-func (pm *PolicyManager) NodeCanHaveTag(node types.NodeView, tag string) bool {
-	if pm == nil {
-		return false
-	}
-
-	if pm.pol == nil {
-		return false
-	}
-
-	// Refused tags do not keep the user from giving others.
-	node = node.WithoutRefusal()
-
-	// Check if tag exists in policy
-	owners, exists := pm.pol.TagOwners[Tag(tag)]
-	if !exists {
-		return false
-	}
-
-	// Check if node's owner can assign this tag via the pre-resolved tagOwnerMap.
-	// The tagOwnerMap contains IP sets built from resolving TagOwners entries
-	// (usernames/groups) to their nodes' IPs, so checking if the node's IP
-	// is in the set answers "does this node's owner own this tag?"
-	if ips, ok := pm.tagOwnerMap[Tag(tag)]; ok {
-		if slices.ContainsFunc(node.IPs(), ips.Contains) {
-			return true
-		}
-	}
-
-	// For new nodes being registered, their IP may not yet be in the tagOwnerMap.
-	// Fall back to checking the node's user directly against the TagOwners.
-	// This handles the case where a user registers a new node with --advertise-tags.
-	for _, owner := range owners {
-		// A tagged node can retain a user reference without being a member device.
-		if ag, ok := owner.(*AutoGroup); ok && node.IsTagged() {
-			if ag.Is(AutoGroupTagged) {
-				return true
-			}
-
-			continue
-		}
-
-		if u := node.PolicyUser(); u.Valid() && pm.userMatchesOwner(u, owner) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // UserCanHaveTag reports whether the given user is one of the tag's owners
-// (directly, via a group or as a member). It is the user half of [PolicyManager.NodeCanHaveTag]:
-// re-authentication authorises requested tags against the authenticating user,
-// who may own a tag independently of the existing device.
+// (directly, via a group or as a member). A login authorises requested tags against
+// the user who logs in, who may own a tag independently of the existing device.
 func (pm *PolicyManager) UserCanHaveTag(user types.UserView, tag string) bool {
 	if pm == nil || !user.Valid() {
 		return false

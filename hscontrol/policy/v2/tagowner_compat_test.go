@@ -34,9 +34,9 @@ const clientTagSubset = "CLIENT_TAG_SUBSET: headscale lets an OAuth client mint 
 // TestTagOwnerChainCompat compares each SaaS verdict on a tag request with
 // the policy function headscale asks for that request:
 //   - a join with a user's untagged key and requested tags: UserCanHaveTag,
-//     and NodeCanHaveTag for a node the policy does not know yet;
+//     and deviceMayGive for a node the policy does not know yet;
 //   - a relogin of the user's existing node with requested tags:
-//     NodeCanHaveTag for that node;
+//     deviceMayGive for that node;
 //   - an OAuth client's key mint: TagOwnedByTags with the client's tags.
 //
 // A forced login with a key checks the presented credential even when
@@ -202,10 +202,10 @@ func runTagOwnerCompat(t *testing.T, id string) {
 					}
 				}
 
-				rows = append(rows, row{step.Name, "NodeCanHaveTag", want, func() bool {
+				rows = append(rows, row{step.Name, "deviceMayGive", want, func() bool {
 					return allTags(
 						tags,
-						func(tag string) bool { return pm.NodeCanHaveTag(node.View(), tag) },
+						func(tag string) bool { return deviceMayGive(pm, node.View(), tag) },
 					)
 				}})
 			}

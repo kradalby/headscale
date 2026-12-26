@@ -55,7 +55,7 @@ func TestRapidTagOwnersFollowReference(t *testing.T) {
 				hold(
 					fmt.Sprintf("n%d", n.ID),
 					tag,
-					pm.NodeCanHaveTag(n.View(), name),
+					deviceMayGive(pm, n.View(), name),
 					v.DeviceOwnsTag(m, tag),
 				)
 			}

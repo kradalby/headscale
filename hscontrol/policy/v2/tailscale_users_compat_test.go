@@ -586,7 +586,7 @@ func userTokenOverlayMismatch(
 		}
 	case "tag-owner":
 		for tag := range pol.TagOwners {
-			if pm.NodeCanHaveTag(node.View(), string(tag)) {
+			if deviceMayGive(pm, node.View(), string(tag)) {
 				got = append(got, string(tag))
 			}
 		}

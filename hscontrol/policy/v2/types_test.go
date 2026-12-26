@@ -4057,7 +4057,17 @@ func TestResolveTagOwners(t *testing.T) {
 	}
 }
 
-func TestNodeCanHaveTag(t *testing.T) {
+// deviceMayGive asks for a request of node for tag what the server asks: its tags may
+// give it, or else its user.
+func deviceMayGive(pm *PolicyManager, node types.NodeView, tag string) bool {
+	if node.IsTagged() {
+		return pm.TagsMayGive(node.Tags().AsSlice(), tag)
+	}
+
+	return pm.UserCanHaveTag(node.User(), tag)
+}
+
+func TestDeviceMayGive(t *testing.T) {
 	users := types.Users{
 		{ID: 1, Name: "user1"},
 		{ID: 2, Name: "user2"},
@@ -4196,7 +4206,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 			want: false,
 		},
 		// Test cases for nodes without IPs (new registration scenario)
-		// These test the user-based fallback in NodeCanHaveTag
+		// These test the user's side of deviceMayGive
 		{
 			name: "node-without-ip-user-owns-tag",
 			policy: &Policy{
@@ -4210,7 +4220,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 				UserID: new(users[0].ID),
 			},
 			tag:  "tag:test",
-			want: true, // Should succeed via user-based fallback
+			want: true, // The user owns it
 		},
 		{
 			name: "node-without-ip-user-does-not-own-tag",
@@ -4274,7 +4284,7 @@ func TestNodeCanHaveTag(t *testing.T) {
 				// No IPv4, IPv6, or User - edge case
 			},
 			tag:  "tag:test",
-			want: false, // No user means can't authorize via user-based fallback
+			want: false, // No user, no owner
 		},
 		{
 			name: "node-without-ip-mixed-owners-user-match",
@@ -4331,9 +4341,9 @@ func TestNodeCanHaveTag(t *testing.T) {
 
 			require.NoError(t, err)
 
-			got := pm.NodeCanHaveTag(tt.node.View(), tt.tag)
+			got := deviceMayGive(pm, tt.node.View(), tt.tag)
 			if got != tt.want {
-				t.Errorf("NodeCanHaveTag() = %v, want %v", got, tt.want)
+				t.Errorf("deviceMayGive() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -7486,28 +7496,28 @@ func TestMemberTagOwner(t *testing.T) {
 	pm, err := NewPolicyManager([]byte(policy), users[:1], nodes.ViewSlice())
 	require.NoError(t, err)
 
-	require.True(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(nodes[1].View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, nodes[1].View(), "tag:service"))
 
 	// First registration has no IP in the resolved owner set.
 	joining := &types.Node{User: &users[1], UserID: &users[1].ID}
-	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, joining.View(), "tag:service"))
 	// The graph builds a manager per user set where main calls SetUsers.
 	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
 	require.NoError(t, err)
-	require.True(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, joining.View(), "tag:service"))
 	require.True(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(types.TaggedDevices.View(), "tag:service"))
 	require.False(t, pm.TagOwnedByTags("tag:service", []string{"tag:other"}))
 
 	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users[1:], nodes.ViewSlice())
 	require.NoError(t, err)
-	require.False(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
 
 	// Restore alice on her own, then change only the policy.
 	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users, nodes.ViewSlice())
 	require.NoError(t, err)
-	require.True(t, pm.NodeCanHaveTag(nodes[0].View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, nodes[0].View(), "tag:service"))
 
 	pm, err = NewPolicyManagerFrom(
 		pm,
@@ -7517,7 +7527,7 @@ func TestMemberTagOwner(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.False(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(joining.View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, joining.View(), "tag:service"))
 }
 
 func TestTaggedTagOwner(t *testing.T) {
@@ -7539,8 +7549,8 @@ func TestTaggedTagOwner(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	require.True(t, pm.NodeCanHaveTag(tagged.View(), "tag:service"))
-	require.False(t, pm.NodeCanHaveTag(personal.View(), "tag:service"))
+	require.True(t, deviceMayGive(pm, tagged.View(), "tag:service"))
+	require.False(t, deviceMayGive(pm, personal.View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(users[0].View(), "tag:service"))
 
 	require.Empty(t, pm.TagsOwnedByTags(nil))

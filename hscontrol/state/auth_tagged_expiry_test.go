@@ -884,8 +884,7 @@ func TestTaggedReauthReplaceTagSetAsOwner(t *testing.T) {
 // TestTaggedReauthAuthUserOwnsNotCreatedBy is the purest statement of the bug:
 // the node retains a created-by User who does NOT own the tag, while the
 // authenticating user DOES. Authorisation must key off the authenticating user,
-// so this must be permitted. (Before the fix, NodeCanHaveTag consults the
-// created-by user and rejects.)
+// so this must be permitted.
 func TestTaggedReauthAuthUserOwnsNotCreatedBy(t *testing.T) {
 	n := seedTagOwnedNode(t, []string{"tag:foo"}, "creator")
 
@@ -1116,7 +1115,7 @@ func TestTaggedReauthChecksTagsWhenStaging(t *testing.T) {
 	assert.ElementsMatch(t, []string{"tag:foo"}, after.Tags().AsSlice())
 }
 
-// TestTaggedReauthUndefinedTagRejected covers the distinct NodeCanHaveTag branch
+// TestTaggedReauthUndefinedTagRejected covers the distinct branch
 // where a requested tag is not defined in the policy at all (vs. defined but
 // owned by another user). The owned tag alone would pass; the undefined tag must
 // force rejection of the whole set.

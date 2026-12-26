@@ -3423,7 +3423,7 @@ func TestUnregisteredUsersAreNoOp(t *testing.T) {
 			got[n.Hostname+" ssh"] = ssh
 			got[n.Hostname+" caps"] = pm.NodeCapMap(n.ID)
 			got[n.Hostname+" peers"] = ids
-			got[n.Hostname+" tag:dev"] = pm.NodeCanHaveTag(nv, "tag:dev")
+			got[n.Hostname+" tag:dev"] = deviceMayGive(pm, nv, "tag:dev")
 
 			for _, r := range n.Hostinfo.RoutableIPs {
 				got[n.Hostname+" approves "+r.String()] = pm.NodeCanApproveRoute(nv, r)

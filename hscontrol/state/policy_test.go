@@ -428,12 +428,6 @@ type heldPM struct {
 	check func()
 }
 
-func (p heldPM) NodeCanHaveTag(node types.NodeView, tag string) bool {
-	p.check()
-
-	return p.PolicyManager.NodeCanHaveTag(node, tag)
-}
-
 func (p heldPM) UserCanHaveTag(user types.UserView, tag string) bool {
 	p.check()
 

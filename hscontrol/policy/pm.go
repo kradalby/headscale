@@ -28,13 +28,10 @@ type PolicyManager interface {
 		srcNodeID, dstNodeID types.NodeID,
 		localUser string,
 	) (time.Duration, bool)
-	// NodeCanHaveTag reports whether the given node can have the given tag.
-	NodeCanHaveTag(node types.NodeView, tag string) bool
 
 	// UserCanHaveTag reports whether the given user owns the given tag, i.e.
-	// is listed directly, via a group or via autogroup:member. This is the
-	// user half of NodeCanHaveTag, used to authorise re-auth tag changes
-	// against the authenticating user rather than the node's stale ownership.
+	// is listed directly, via a group or via autogroup:member. The tags a login
+	// asks for are authorised against the user who logs in, not the node's owner.
 	UserCanHaveTag(user types.UserView, tag string) bool
 
 	// TagExists reports whether the given tag is defined in the policy.
