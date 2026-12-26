@@ -140,6 +140,10 @@ func (fd *frontDoor) derpMap() *tailcfg.DERPMap {
 func (fd *frontDoor) recordsOp() *op {
 	records, good := recordsDraw(fd.t)
 
+	if len(fd.given.records) > 0 && rapid.Bool().Draw(fd.t, "no more records") {
+		records, good = nil, true
+	}
+
 	o := &op{name: "extra records", all: true, run: func() {
 		if good {
 			fd.srv.State().SetExtraRecords(records)
@@ -183,7 +187,11 @@ func (fd *frontDoor) recordsStep(at string) {
 
 	for i, change := range []func(){
 		func() { fd.policyRelaysStep(at) },
-		func() { fd.alone(fd.recordsOp()) },
+		func() {
+			fd.alone(fd.recordsOp())
+			fd.quiet(at)
+			fd.alone(fd.recordsOp())
+		},
 		func() { fd.alone(fd.refreshOp()) },
 	} {
 		if rapid.Bool().Draw(fd.t, "changed: "+recordsKinds[i]) {
