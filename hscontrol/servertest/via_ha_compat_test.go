@@ -13,6 +13,7 @@ package servertest_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -820,9 +821,13 @@ type stepReplay struct {
 	// expired it; see [stepReplay.expireDueKeys].
 	keyExpires map[string]time.Time
 
-	// lastIDs holds each machine's last single node, so a deleted device can
-	// still be addressed.
-	lastIDs map[string]string
+	// made holds each machine's nodes in the order they were made, also those
+	// deleted since: a client may still list one, and an admin may name it.
+	made map[string][]types.NodeID
+
+	// twins maps a client on a copy of another's state to that other one: they are
+	// one device, which SaaS labels with the first one's name.
+	twins map[string]string
 
 	// memState lists the nodes whose tailscaled ran with --state=mem:.
 	memState map[string]bool
@@ -878,7 +883,8 @@ func newStepReplay(
 		profiles: map[string]persist.Persist{},
 
 		keyExpires: map[string]time.Time{},
-		lastIDs:    map[string]string{},
+		made:       map[string][]types.NodeID{},
+		twins:      map[string]string{},
 		memState:   memStateNodes[c.TestID],
 	}
 }
@@ -945,6 +951,9 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				refused[a.Node] = err
 			}
 
+		case "twin":
+			r.twin(t, step, a)
+
 		case "relogin", "restart":
 			if a.Kind == "restart" && a.Key == "" {
 				after := step.Captures[a.Node].BackendState
@@ -970,7 +979,8 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				refused[a.Node] = err
 			}
 
-			r.remember(a.Node)
+			r.remember(r.device(a.Node))
+			r.pollAgain(ctx, t, a.Node)
 
 		case "switch_profile":
 			cl := r.clients[a.Node]
@@ -1138,6 +1148,54 @@ func (r *stepReplay) join(
 	return nil
 }
 
+// twin starts a client on a copy of another's state.
+func (r *stepReplay) twin(t *testing.T, step testcapture.Step, a testcapture.Action) {
+	t.Helper()
+
+	require.Len(t, a.Args, 1, "%s: whose state is copied", step.Name)
+
+	of := r.device(a.Args[0])
+	r.twins[a.Node] = of
+	r.hostinfo[a.Node] = r.hostinfo[of].Clone()
+
+	cl, err := servertest.TryNewClient(
+		t,
+		r.srv,
+		a.Node,
+		servertest.WithUser(r.admin),
+		servertest.WithHostinfo(r.hostinfo[a.Node].Clone()),
+		servertest.WithCopyOf(r.clients[a.Args[0]]),
+	)
+	r.clients[a.Node] = cl
+
+	if step.Captures[a.Node].BackendState == "NeedsLogin" {
+		require.ErrorContains(t, err, "unexpected auth URL", "%s: twin", step.Name)
+	} else {
+		require.NoError(t, err, "%s: twin", step.Name)
+	}
+}
+
+// device is the alias whose device the client alias runs.
+func (r *stepReplay) device(alias string) string {
+	return cmp.Or(r.twins[alias], alias)
+}
+
+// pollAgain has the other clients on alias's state poll again if the server ended their
+// stream: tailscaled does so by itself, over and over.
+func (r *stepReplay) pollAgain(ctx context.Context, t *testing.T, alias string) {
+	t.Helper()
+
+	if r.twins[alias] == "" {
+		return
+	}
+
+	for other, cl := range r.clients {
+		if other != alias && r.device(other) == r.device(alias) && !cl.Polling() {
+			require.NoError(t, cl.RestartPoll(ctx), "%s: poll again", other)
+		}
+	}
+}
+
 // relogin replays a login on a node's current login: `tailscale up`, or a
 // restart of a tsnet program, which hands TS_AUTHKEY to its backend on
 // every start.
@@ -1300,11 +1358,24 @@ func (r *stepReplay) expireDueKeys(t *testing.T, at time.Time) {
 	}
 }
 
-// remember records alias's node while its machine holds exactly one.
+// remember records the nodes alias's machine holds now.
 func (r *stepReplay) remember(alias string) {
-	if nodes := r.machineNodes(alias); len(nodes) == 1 {
-		r.lastIDs[alias] = nodes[0].StringID()
+	for _, v := range r.hsViews(alias) {
+		//nolint:gosec // from a NodeID
+		if id := types.NodeID(v.nodeID); !slices.Contains(r.made[alias], id) {
+			r.made[alias] = append(r.made[alias], id)
+		}
 	}
+}
+
+// nthDevice names the i-th node made on alias's machine as SaaS labels devices:
+// with "#2" onward for the later ones.
+func nthDevice(alias string, i int) string {
+	if i == 0 {
+		return alias
+	}
+
+	return fmt.Sprintf("%s#%d", alias, i+1)
 }
 
 // v2Path maps a SaaS API path onto headscale's v2 API, and its device and
@@ -1319,9 +1390,13 @@ func (r *stepReplay) v2Path(path string) (string, bool) {
 		}
 
 		r.remember(alias)
-		id, ok := r.lastIDs[alias]
 
-		return "/api/v2/device/" + id + tail, ok
+		made := r.made[alias]
+		if len(made) == 0 {
+			return "", false
+		}
+
+		return "/api/v2/device/" + made[len(made)-1].String() + tail, true
 	}
 
 	if rest, ok := strings.CutPrefix(path, "/tailnet/-/keys/{key:"); ok {
@@ -1571,11 +1646,13 @@ func (r *stepReplay) machineNodes(alias string) []types.NodeView {
 	return r.srv.State().GetNodesByMachineKey(cl.MachineKey())
 }
 
-// expired reports whether the key of alias's newest device expired.
+// expired reports whether the key that alias's client holds expired.
 func (r *stepReplay) expired(alias string) bool {
-	nodes := r.machineNodes(alias)
+	login := r.clients[alias].Persist()
 
-	return len(nodes) > 0 && nodes[len(nodes)-1].IsExpired()
+	return slices.ContainsFunc(r.machineNodes(alias), func(nv types.NodeView) bool {
+		return nv.NodeKey() == login.PublicNodeKey() && nv.IsExpired()
+	})
 }
 
 // node is the one node alias's machine holds now.
@@ -1630,20 +1707,19 @@ func (r *stepReplay) saasAlias(id tailcfg.NodeID) (string, bool) {
 	return "", false
 }
 
-// hsAlias is the alias whose machine holds node id, or last held it: a
-// deleted node a client still lists must count, as saasAlias counts it.
+// hsAlias is [nthDevice] of node id, also if it is deleted: a client that
+// still lists it must count, as saasAlias counts it.
 func (r *stepReplay) hsAlias(id tailcfg.NodeID) (string, bool) {
 	for alias := range r.clients {
-		for _, nv := range r.machineNodes(alias) {
-			if nv.ID().NodeID() == id {
-				return alias, true
-			}
+		if r.twins[alias] != "" {
+			continue
 		}
-	}
 
-	for alias, last := range r.lastIDs {
-		if last == strconv.FormatInt(int64(id), 10) {
-			return alias, true
+		r.remember(alias)
+
+		//nolint:gosec // from a NodeID
+		if i := slices.Index(r.made[alias], types.NodeID(id)); i >= 0 {
+			return nthDevice(alias, i), true
 		}
 	}
 

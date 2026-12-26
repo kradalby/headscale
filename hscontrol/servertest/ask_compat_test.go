@@ -1,9 +1,14 @@
 // This file holds what Tailscale SaaS serves of a user's device while the
-// tags its client asks for are refused. The captures are replayed by
-// [runReauthCompat] in reauth_compat_test.go; the checks here are added there.
+// tags its client asks for are refused, of a device whose tags, routes or
+// name a login or a request for tags changes, and of two clients on copies
+// of one state. The captures are replayed by [runReauthCompat] in
+// reauth_compat_test.go; the checks here are added there.
 //
 // Test data source: testdata/steps/{node-filter-ask,node-policy-ask,
-// node-policy-ask-login,node-peers-ask,node-tags-ask-back-member}.hujson
+// node-policy-ask-login,node-policy-ask-same-key,node-peers-ask,node-tags-ask,
+// node-tags-ask-back-member,node-tags-ask-changed,node-tags-ask-kept,
+// node-tags-ask-tagged,node-routes-same-tags,node-name-held,node-name-login,
+// node-name-owner,node-two-clients,node-two-clients-taken}.hujson
 // Source format:    github.com/juanfont/headscale/hscontrol/types/testcapture
 
 package servertest_test
@@ -23,13 +28,24 @@ import (
 	"tailscale.com/types/netmap"
 )
 
-// askCompatTests are the captures of devices whose client asks for refused tags.
+// askCompatTests are the captures whose devices are held to [stepReplay.askChecks].
 var askCompatTests = []string{
 	"node-filter-ask",
 	"node-policy-ask",
 	"node-policy-ask-login",
 	"node-peers-ask",
 	"node-tags-ask-back-member",
+	"node-policy-ask-same-key",
+	"node-tags-ask",
+	"node-tags-ask-changed",
+	"node-tags-ask-kept",
+	"node-tags-ask-tagged",
+	"node-routes-same-tags",
+	"node-name-held",
+	"node-name-login",
+	"node-name-owner",
+	"node-two-clients",
+	"node-two-clients-taken",
 }
 
 // headscale has no autogroup:member as an auto-approver, which one route of the

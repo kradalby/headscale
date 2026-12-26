@@ -67,6 +67,20 @@ var reauthNotCompared = []string{
 	"reauth-user/a10-used-tagged-key-force/u-loser-force/expiry",
 	"reauth-user/a10-used-tagged-key-force/obs/filter",
 	"reauth-user/a10-used-tagged-key-force/t-server/filter",
+
+	// SaaS gave eight equal logins with a new host name its name six times, and left
+	// two devices the name they had.
+	"node-name-owner/no-0-change/no-0/name",
+	"node-name-owner/no-6-change/no-6/name",
+
+	// SaaS keeps a deleted device's addresses in filters until something else changes.
+	"node-name-owner/no-renamed-delete/no-renamed/served-filter",
+	"node-name-owner/no-moved-delete/obs/filter",
+	"node-name-owner/no-moved-delete/obs/served-filter",
+	"node-name-owner/no-moved-delete/no-held/served-filter",
+	"node-name-owner/no-moved-delete/no-moved/served-filter",
+	"node-two-clients-taken/tt-deleted-1-delete/tt-deleted-1/served-filter",
+	"node-two-clients-taken/tt-deleted-2-delete/tt-deleted-2/served-filter",
 }
 
 // reauthCompatTests are the captures [runReauthCompat] replays.
@@ -165,6 +179,13 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 			break
 		}
 
+		// Headscale has no call to change a device's address.
+		if slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
+			return strings.HasSuffix(a.Path, "}/ip")
+		}) {
+			break
+		}
+
 		if step.Result == "setup-failed" {
 			require.False(
 				t,
@@ -178,9 +199,10 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 			continue
 		}
 
+		// "timeout": the probe waited in vain for an observer to see the step.
 		require.Contains(
 			t,
-			[]string{"observed", "expected-refusal"},
+			[]string{"observed", "expected-refusal", "timeout"},
 			step.Result,
 			"%s: the replay follows every step",
 			step.Name,
@@ -292,7 +314,7 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 			run.cellChecks(
 				step,
 				cell,
-				saasDeviceViews(run.c, devices, cell, readAt),
+				saasDeviceViews(run.c, devices, r.device(cell), readAt),
 				prev,
 				login,
 				isLogin,
@@ -326,7 +348,8 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 	}
 
 	for _, cell := range cells {
-		if want := saasDeviceViews(run.c, devices, cell, readAt); len(want) > 0 {
+		want := saasDeviceViews(run.c, devices, r.device(cell), readAt)
+		if len(want) > 0 {
 			if _, ok := run.saasFirst[cell]; !ok {
 				run.saasFirst[cell] = want[0]
 			}
@@ -441,6 +464,10 @@ func (run *reauthRun) cellChecks(
 		func() string { return renderEphemeral(got()) },
 	)
 
+	if slices.Contains(askCompatTests, run.c.TestID) {
+		check("name", renderNames(want), func() string { return renderNames(got()) })
+	}
+
 	self := step.Captures[cell]
 	restarted := slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
 		return a.Kind == "restart" && a.Node == cell
@@ -474,12 +501,17 @@ func (run *reauthRun) cellChecks(
 			)
 
 			check("disco-"+obs, saas, func() string {
+				nm := r.clients[cell].Netmap()
 				views := got()
-				if len(views) == 0 {
+
+				i := slices.IndexFunc(views, func(v deviceView) bool {
+					return nm != nil && v.nodeID == nm.SelfNode.ID()
+				})
+				if i < 0 {
 					return "no device"
 				}
 
-				v := views[len(views)-1]
+				v := views[i]
 
 				return discoChange(
 					prev.disco[obs+"/"+v.id],
@@ -658,6 +690,7 @@ type deviceView struct {
 	nodeKey   string
 	addrs     string
 	ips       []netip.Addr
+	name      string // the MagicDNS label
 }
 
 // saasDeviceViews returns the devices on cell's machine in join order: the
@@ -713,6 +746,7 @@ func saasDeviceView(c *testcapture.Capture, d saasDevice, at time.Time) deviceVi
 		ephemeral: d.IsEphemeral,
 		nodeKey:   d.NodeKey,
 		addrs:     sortedStrings(d.Addresses),
+		name:      strings.SplitN(d.Name, ".", 2)[0],
 	}
 }
 
@@ -757,6 +791,7 @@ func (r *stepReplay) hsViews(alias string) []deviceView {
 			nodeKey:   nv.NodeKey().String(),
 			addrs:     sortedStrings(nv.IPsAsString()),
 			ips:       nv.IPs(),
+			name:      nv.GivenName(),
 		}
 
 		v.user = "none"
@@ -861,6 +896,10 @@ func renderSwitches(views []deviceView) string {
 
 		return "on"
 	})
+}
+
+func renderNames(views []deviceView) string {
+	return renderEach(views, func(v deviceView) string { return v.name })
 }
 
 func renderEphemeral(views []deviceView) string {
@@ -1141,17 +1180,13 @@ func filterLines(lines []string) string {
 	return strings.Join(slices.Compact(lines), "\n")
 }
 
-// addrNames names each headscale node by its machine's alias, with "#2"
-// onward for later nodes on one machine, as SaaS labels devices.
+// addrNames gives the [nthDevice] of each address a headscale node has.
 func (r *stepReplay) addrNames() map[netip.Addr]string {
 	out := map[netip.Addr]string{}
 
 	for alias := range r.clients {
-		for i, v := range r.hsViews(alias) {
-			name := alias
-			if i > 0 {
-				name = fmt.Sprintf("%s#%d", alias, i+1)
-			}
+		for _, v := range r.hsViews(alias) {
+			name, _ := r.hsAlias(v.nodeID)
 
 			for _, addr := range v.ips {
 				out[addr] = name

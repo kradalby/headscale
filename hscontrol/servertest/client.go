@@ -164,6 +164,7 @@ type clientConfig struct {
 	endpoints     []tailcfg.Endpoint
 	c2nHandler    http.Handler
 	machineOf     *TestClient
+	copyOf        *TestClient
 	silent        bool
 }
 
@@ -171,6 +172,12 @@ type clientConfig struct {
 // of one device, which shares its machine key.
 func WithMachineOf(share *TestClient) ClientOption {
 	return func(c *clientConfig) { c.machineOf = share }
+}
+
+// WithCopyOf starts the client on a copy of the state of share, as a daemon does whose
+// state directory was copied: one machine key, one node key, one device.
+func WithCopyOf(share *TestClient) ClientOption {
+	return func(c *clientConfig) { c.machineOf, c.copyOf = share, share }
 }
 
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
@@ -331,8 +338,8 @@ func TryNewClient(
 	var authKey string
 
 	switch {
-	case cc.approve != nil:
-		// Interactive: no key.
+	case cc.approve != nil, cc.copyOf != nil:
+		// Interactive, or logged in already: no key.
 	case cc.authKey != "":
 		authKey = cc.authKey
 	case cc.ephemeral:
@@ -411,7 +418,12 @@ func TryNewClient(
 		}
 	}
 
-	direct, err := tc.newDirect(persist.Persist{}, authKey, hi)
+	var login persist.Persist
+	if cc.copyOf != nil {
+		login = cc.copyOf.Persist()
+	}
+
+	direct, err := tc.newDirect(login, authKey, hi)
 	if err != nil {
 		tb.Fatalf("servertest: NewDirect(%s): %v", name, err)
 	}
