@@ -3,9 +3,11 @@ package policymodel
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +74,65 @@ func TestScheduleReachesInterleavings(t *testing.T) {
 
 		s.Run("ab", nil, op("a"), op("b"))
 	}, "a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2")
+}
+
+// The draws alone decide which goroutine goes on, whichever of those that one
+// release woke comes to its point first.
+func TestScheduleReplays(t *testing.T) {
+	order := rapid.Custom(func(rt *rapid.T) string {
+		var got []string
+
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+			woken := make(chan struct{})
+
+			var (
+				mu      sync.Mutex
+				workers sync.WaitGroup
+			)
+
+			for _, name := range []string{"a", "b", "c", "d", "e"} {
+				workers.Go(func() {
+					labelGoroutine(name)
+					<-woken
+
+					for range rand.IntN(200) { //nolint:gosec // the machine's luck
+						runtime.Gosched()
+					}
+
+					s.Yield("p")
+					mu.Lock()
+					defer mu.Unlock()
+
+					got = append(got, name)
+				})
+			}
+
+			s.Run("race", nil, func() {
+				close(woken)
+				workers.Wait()
+			})
+		})
+
+		return strings.Join(got, " ")
+	})
+
+	orders := map[string]bool{}
+
+	for seed := range 200 {
+		want := order.Example(seed)
+		orders[want] = true
+
+		for range 3 {
+			if got := order.Example(seed); got != want {
+				t.Fatalf("seed %d gives %q, then %q", seed, want, got)
+			}
+		}
+	}
+
+	if len(orders) < 60 {
+		t.Errorf("the draws reach %d orders", len(orders))
+	}
 }
 
 // Past the step cap a Run lets goroutines still held at a point go, so

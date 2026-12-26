@@ -1,9 +1,11 @@
 package policymodel
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -12,8 +14,9 @@ import (
 	"pgregory.net/rapid"
 )
 
-// scheduleSteps bounds the choices one Run draws; past it the points pass,
-// so a goroutine that keeps returning to a point cannot spin the draws out.
+// scheduleSteps bounds the choices one Run draws; past it the longest
+// held goes on, so a goroutine that keeps returning to a point cannot spin the
+// draws out.
 const scheduleSteps = 192
 
 // rankedSteps is the bound of a ranked Run, whose choices are not drawn.
@@ -56,6 +59,11 @@ type Schedule struct {
 	// the last.
 	stacks []byte
 	dump   string
+	// ordered is how many of held are in the order that a draw counts in
+	// ([Schedule.order]).
+	ordered int
+	// runs counts the Runs, so the ops of two have other names.
+	runs int
 	// network are the goroutines of the last idle read that wait for the network,
 	// and waiting those found to wait there for one that is held: each with its
 	// stack, so another call of the same goroutine is another wait.
@@ -146,7 +154,7 @@ type opDone struct {
 // Run runs ops, each on a goroutine of its own, and returns once all
 // ended and no goroutine is held. The schedule's on-switch is drawn
 // first, so shrinking can turn it off: then the ops start in order, each
-// once the bubble is idle, and points pass. On, at every idle moment it
+// once nobody is held, and the longest held goes on. On, at every idle moment it
 // draws whether to start the next op or which held goroutine to release
 // to its next point; or, ranked, it draws a rank for each goroutine and op
 // once, and the lowest rank goes on whenever it can. Choices drawn one by one
@@ -165,13 +173,20 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	on := rapid.IntRange(0, 7).Draw(s.t, label+": scheduled") > 0
 
 	done := make(chan opDone, len(ops))
-	running := 0
+	running, next := 0, 0
+
+	s.runs++
 
 	start := func(op func()) {
 		running++
 
+		// What an op starts, on whatever goroutine, is told apart by the op.
+		name := fmt.Sprintf("run %d op %d", s.runs, next)
+
 		go func() {
 			ended := false
+
+			labelGoroutine(name)
 
 			defer func() {
 				if !ended {
@@ -195,8 +210,13 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 	}
 
+	// What is still at work, as on a timer that the caller waited for too, is past its
+	// points or held at one by the machine's luck.
+	s.settle()
+	s.Freed()
+
 	s.mu.Lock()
-	s.on = on
+	s.on = true
 	s.mu.Unlock()
 
 	// A failure leaves no op running: one would outlive its case and act
@@ -209,7 +229,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		}
 	}()
 
-	next, steps, limit, stuck := 0, 0, scheduleSteps, 0
+	steps, limit, stuck := 0, scheduleSteps, 0
 
 	// ranks are the drawn ranks by goroutine; nil when choices are drawn.
 	var ranks map[string]int
@@ -256,25 +276,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 			s.observe(idle)
 		}
 
-		s.mu.Lock()
-		held := s.held
-		s.mu.Unlock()
-
-		if !on || steps >= limit {
-			s.off()
-
-			// What was held runs on, so who waits is another matter now.
-			if len(held) > 0 {
-				continue
-			}
-
-			if next < len(ops) {
-				start(ops[next])
-				next++
-
-				continue
-			}
-		}
+		held := s.order()
 
 		choices := len(held)
 		if next < len(ops) {
@@ -332,6 +334,11 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		i := 0
 
 		switch {
+		case !on || steps > limit:
+			// The longest held first, and the next op once nobody is.
+			if next < len(ops) && len(held) > 0 {
+				i = 1
+			}
 		case parkAt >= 0:
 			if parked == nil && len(held) > 0 && steps > parkAt {
 				parked = held[0].release
@@ -381,11 +388,67 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.mu.Lock()
 		h := s.held[i]
 		s.held = append(s.held[:i:i], s.held[i+1:]...)
+		s.ordered = len(s.held)
 		s.mu.Unlock()
 
 		s.t.Logf("%s: release %s", label, h.point)
 		close(h.release)
 	}
+}
+
+// order is who is held, the longest held first. One release can wake many, and
+// which of them comes to its point first is the machine's matter: those held
+// since the last draw stand in the order of what they do and for whom, so that
+// a draw picks the same one in every run of its seed.
+func (s *Schedule) order() []hold {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if late := s.held[s.ordered:]; len(late) > 1 {
+		doing := map[string]string{}
+
+		for g := range strings.SplitSeq(s.dump, "\n\n") {
+			name, _, _ := strings.Cut(g, " [")
+			doing[name] = whatItDoes(g)
+		}
+
+		slices.SortStableFunc(late, func(a, b hold) int {
+			return strings.Compare(doing[a.by], doing[b.by])
+		})
+	}
+
+	s.ordered = len(s.held)
+
+	return s.held
+}
+
+// whatItDoes is a goroutine's stack without what differs from run to run: its
+// pprof labels, then each call by its line.
+func whatItDoes(stack string) string {
+	header, calls, _ := strings.Cut(stack, "\n")
+	_, label, _ := strings.Cut(header, "]")
+
+	var b strings.Builder
+
+	b.WriteString(label)
+
+	for line := range strings.Lines(calls) {
+		if at, ok := strings.CutPrefix(line, "\t"); ok {
+			at, _, _ = strings.Cut(at, " +0x")
+			b.WriteString(at)
+			b.WriteByte('\n')
+		}
+	}
+
+	return b.String()
+}
+
+// labelGoroutine names whom the calling goroutine works for, and all that it
+// starts from here on.
+func labelGoroutine(of string) {
+	pprof.SetGoroutineLabels(
+		pprof.WithLabels(context.Background(), pprof.Labels("of", of)),
+	)
 }
 
 // crash ends the process with text. An op that waits on a lock for ever cannot be
@@ -543,14 +606,16 @@ func bubbleOf(stack string) string {
 		return ""
 	}
 
-	return strings.TrimSuffix(b, "]:")
+	id, _, _ := strings.Cut(b, "]")
+
+	return id
 }
 
 // off lets points pass and releases every held goroutine.
 func (s *Schedule) off() {
 	s.mu.Lock()
 	held := s.held
-	s.on, s.held = false, nil
+	s.on, s.held, s.ordered = false, nil, 0
 	s.mu.Unlock()
 
 	for _, h := range held {
