@@ -407,6 +407,12 @@ type frontDoor struct {
 	untold map[types.NodeID]time.Time
 	// keyless are the clients whose node lost its node key to a login of the race.
 	keyless []*TestClient
+	// streamed are the clients that streamed before the race and did nothing in it, by
+	// the node key of their stream.
+	streamed map[*TestClient]key.NodePublic
+	// onward are those of them whose node a login of its own gave to another client: the
+	// stream goes on as that node, whoever has its key later (node-two-clients capture).
+	onward map[*TestClient]types.NodeID
 	// sure is when the server has read every device again whose COMMIT failed last.
 	sure time.Time
 	// lag is, of a model an order is played on, what memory may not show yet.

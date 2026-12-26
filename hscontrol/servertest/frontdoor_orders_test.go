@@ -894,6 +894,15 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
+	before.streamed = map[*TestClient]key.NodePublic{}
+
+	for id, nd := range before.nodes {
+		if nd.tc.Polling() && !fd.breaks &&
+			!slices.ContainsFunc(ops, func(o *op) bool { return o.client == nd.tc }) {
+			before.streamed[nd.tc] = before.keys[id].node
+		}
+	}
+
 	if fd.faults != nil {
 		fd.faults.turn = &turn
 	}
@@ -1023,6 +1032,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	end := func(m *frontDoor, judges []func(*frontDoor) string) string {
 		if reloaded {
 			m.elections = fd.elections
+			m.onward = nil
 			clear(m.approvals)
 		}
 
@@ -1057,7 +1067,21 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		return m.fits(judges)
 	}
 
-	won, order, diffs := before.explain(all, collected, end)
+	won, order, diffs := before.explain(
+		all, collected, func(m *frontDoor, judges []func(*frontDoor) string) string {
+			d := end(m, judges)
+			if d == "" && !reloaded {
+				d = m.streamsEnd()
+			}
+
+			return d
+		},
+	)
+
+	// One that only the streams are against is judged by them after the race.
+	if won == nil {
+		won, order, _ = before.explain(all, collected, end)
+	}
 
 	if won == nil {
 		fd.noOrder(at, shape, all, before, diffs)
@@ -2015,6 +2039,8 @@ func (fd *frontDoor) fork() *frontDoor {
 		spoke:        map[types.NodeID]bool{},
 		new:          slices.Clone(fd.new),
 		keyless:      fd.keyless,
+		streamed:     fd.streamed,
+		onward:       maps.Clone(fd.onward),
 		usersFrom:    fd.nextUserID(),
 		racers:       fd.racers,
 		order:        true,
@@ -2078,7 +2104,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		}
 	}
 
-	fd.keyless = m.keyless
+	fd.keyless, fd.onward = m.keyless, m.onward
 	fd.oidcUsers = m.oidcUsers
 	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
 		_, there := m.w.Topology.User(id)
@@ -4833,6 +4859,14 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	// nobody holds.
 	if nd.tc != l.client {
 		nd.extras = append(nd.extras, nd.tc)
+
+		if _, streams := m.streamed[nd.tc]; streams {
+			if m.onward == nil {
+				m.onward = map[*TestClient]types.NodeID{}
+			}
+
+			m.onward[nd.tc] = id
+		}
 	}
 
 	nd.tc, nd.asked = l.client, l.tags
@@ -4862,6 +4896,20 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 			}
 		}
 
+		// So do the streams that other clients of the node left open under that key.
+		// Those under a key before it may end with them.
+		for tc, id := range m.onward {
+			if id != other {
+				continue
+			}
+
+			delete(m.onward, tc)
+
+			if m.streamed[tc] == l.holding() {
+				m.keyless = append(slices.Clone(m.keyless), tc)
+			}
+		}
+
 		if l.left == nil {
 			l.left = l.fd.sibling(o.tc, persist.Persist{})
 		}
@@ -4880,6 +4928,75 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 
 		m.notes(l.op, fmt.Sprintf("takes the node key of n%d", other))
 	}
+}
+
+// streamsEnd is the stream that goes on or ends other than this model has it, or "".
+// Another node's login that takes a live node key ends the stream of the node that had
+// it: that is ours, and not recorded.
+func (fd *frontDoor) streamsEnd() string {
+	for _, tc := range fd.keyless {
+		if tc.Polling() {
+			k := tc.Persist().PrivateNodeKey.Public()
+
+			// Zero for none.
+			var has types.NodeID
+			if nv, ok := fd.srv.State().GetNodeByNodeKey(k); ok {
+				has = nv.ID()
+			}
+
+			return fmt.Sprintf(
+				"the stream of a node goes on under a node key it lost: %s, which n%d has",
+				k.ShortString(),
+				has,
+			)
+		}
+	}
+
+	for tc, id := range fd.onward {
+		if fd.nodes[id] != nil && !tc.Polling() {
+			return fmt.Sprintf(
+				"the stream of n%d ends, whose own login alone gave it another node key: %v",
+				id,
+				tc.PollErr(),
+			)
+		}
+	}
+
+	return ""
+}
+
+// goOn holds the streams that go on under a node key that their node left to all that a
+// new one of the node is given.
+func (fd *frontDoor) goOn(at string) {
+	snap := fd.srv.State().Snapshot()
+
+	for tc, id := range fd.onward {
+		if fd.nodes[id] == nil {
+			continue
+		}
+
+		fd.run.tally.step(fmt.Sprintf(
+			"a stream goes on after its node's own login: the key is another's %t",
+			fd.taken(fd.streamed[tc], id),
+		))
+
+		d := policymodel.NetmapDiff(tc.Netmap(), freshNetmap(fd, snap, id, tc.Persist()))
+		if d != "" {
+			fd.t.Fatalf(
+				"%s: n%d has a new node key by its own login, and its old stream holds other than a new one is given: %s",
+				at,
+				id,
+				d,
+			)
+		}
+	}
+}
+
+// taken reports whether another node than id has node key k.
+func (fd *frontDoor) taken(k key.NodePublic, id types.NodeID) bool {
+	nv, ok := fd.srv.State().GetNodeByNodeKey(k)
+
+	return ok && nv.ID() != id
 }
 
 // registered reports whether tc sent node key k in a login of the race.
@@ -7049,30 +7166,18 @@ func (fd *frontDoor) afterRace(
 		}
 	}
 
-	if len(fd.keyless) > 0 {
+	if len(fd.keyless)+len(fd.onward) > 0 {
 		fd.quiet(at)
 	}
 
-	for _, tc := range fd.keyless {
-		if tc.Polling() {
-			k := tc.Persist().PrivateNodeKey.Public()
-
-			// Zero for none.
-			var has types.NodeID
-			if nv, ok := fd.srv.State().GetNodeByNodeKey(k); ok {
-				has = nv.ID()
-			}
-
-			fd.t.Fatalf(
-				"%s: the stream of a node goes on under a node key it lost: %s, which n%d has",
-				at,
-				k.ShortString(),
-				has,
-			)
-		}
+	d := fd.streamsEnd()
+	if d != "" {
+		fd.t.Fatalf("%s: %s", at, d)
 	}
 
-	fd.keyless = nil
+	fd.goOn(at)
+
+	fd.keyless, fd.onward = nil, nil
 
 	for id, nd := range fd.nodes {
 		for _, tc := range nd.extras {
@@ -7522,6 +7627,54 @@ func TestALoginThatTookNoKeyIsNoOrder(t *testing.T) {
 
 			assert.Equal(t, tt.want, m.keys[id].node)
 			assert.Equal(t, []*TestClient{c}, m.keyless)
+		})
+	}
+}
+
+// TestWhoseStreamGoesOn: a stream under a node key that its node left by its own login goes
+// on when another takes that key, and ends when another takes the one that is live.
+func TestWhoseStreamGoesOn(t *testing.T) {
+	const id types.NodeID = 1
+
+	ended := make(chan struct{})
+	close(ended)
+
+	srv, live, left := NewServer(t), key.NewNode().Public(), key.NewNode().Public()
+	streams := func() *TestClient { return &TestClient{pollDone: make(chan struct{})} }
+
+	for name, tt := range map[string]struct {
+		takes, under  key.NodePublic
+		onward, taken bool
+	}{
+		"the key it left":                {takes: left, under: left, onward: true},
+		"the live key":                   {takes: live, under: left},
+		"the live key, under it as well": {takes: live, under: live, taken: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc, old := streams(), streams()
+			m := &frontDoor{
+				srv:      srv,
+				nodes:    map[types.NodeID]*fdNode{id: {tc: tc}},
+				keys:     map[types.NodeID]fdKeys{id: {node: live}},
+				streamed: map[*TestClient]key.NodePublic{old: tt.under},
+				onward:   map[*TestClient]types.NodeID{old: id},
+			}
+			l := &loginOp{
+				fd: m, op: &op{}, shares: true, held: tt.takes, left: &TestClient{},
+			}
+
+			l.takesKey(m, id+1)
+
+			assert.Equal(t, tt.onward, m.onward[old] == id)
+			assert.Equal(t, tt.taken, slices.Contains(m.keyless, old))
+
+			if tt.onward {
+				assert.Empty(t, m.streamsEnd())
+
+				old.pollDone = ended
+
+				assert.Contains(t, m.streamsEnd(), "whose own login alone")
+			}
 		})
 	}
 }
