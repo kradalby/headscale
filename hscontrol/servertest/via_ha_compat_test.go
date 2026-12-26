@@ -879,36 +879,6 @@ type stepReplay struct {
 // answers otherwise than SaaS, and its answer: a status, or whether it accepted
 // an asked expiry.
 var answerDiffers = map[string]map[string]string{
-	tokenOwned: {
-		"tag-part-again/tq-narrow-owned token TQ-narrow":           "400",
-		"tag-part-again/tq-token token TQ-owned":                   "400",
-		"tag-part-again/tq-token-part POST /tailnet/-/keys":        "401",
-		"tag-part-again/tq-token-turned POST /tailnet/-/keys":      "401",
-		"tag-part-again/tq-token-client-held POST /tailnet/-/keys": "401",
-		"tag-part-again/tq-token-client-all POST /tailnet/-/keys":  "401",
-		"tag-part-again/tq-token-with-held POST /tailnet/-/keys":   "401",
-	},
-	sameTags: {
-		"tag-current/tc-foreign-same POST /device/{device:tc-dev}/tags": "400",
-	},
-	clientSubset: {
-		"tag-current/tc-held-owned-all POST /device/{device:tc-dev}/tags":    "200",
-		"tag-current/tc-part-more POST /device/{device:tc-dev}/tags":         "200",
-		"tag-current/tc-part-owned POST /device/{device:tc-dev}/tags":        "200",
-		"tag-part-again/tq-client-held POST /tailnet/-/keys":                 "200",
-		"tag-part-again/tq-client-held-owned POST /tailnet/-/keys":           "200",
-		"tag-part-again/tq-narrow-held token TQ-narrow":                      "200",
-		"tag-part-again/tq-set-held POST /device/{device:tq-set}/tags":       "200",
-		"tag-part-again/tq-set-held-owned POST /device/{device:tq-set}/tags": "200",
-		"tag-part/tp-one-held-owned POST /tailnet/-/keys":                    "200",
-		"tag-part/tp-one-twice POST /tailnet/-/keys":                         "200",
-		"tag-part/tp-owns-owner POST /tailnet/-/keys":                        "200",
-		"tag-part/tp-two-all-owned POST /tailnet/-/keys":                     "200",
-		"tag-part/tp-two-first POST /tailnet/-/keys":                         "200",
-		"tag-part/tp-two-held-owned POST /tailnet/-/keys":                    "200",
-		"tag-part/tp-two-second POST /tailnet/-/keys":                        "200",
-		"tag-owner-chain/C-two-mint-subset POST /tailnet/-/keys":             "200",
-	},
 	noRoles: {
 		"node-filter-ask/fa-member POST /users/{user:thor}/role":            "404",
 		"node-peers-ask/fd-member POST /users/{user:thor}/role":             "404",
@@ -948,12 +918,6 @@ var answerDiffers = map[string]map[string]string{
 }
 
 const (
-	tokenOwned = "TOKEN_OWNED: SaaS lets a token be narrowed to tags its client's tags own; headscale refuses it, " +
-		"so there is no token to make keys with"
-	sameTags = "SAME_TAGS: SaaS lets a token set the tags a device has already, whoever's they are; headscale " +
-		"refuses tags the token may not use"
-	clientSubset = "CLIENT_SUBSET: SaaS lets an OAuth client with several tags mint a key with all of them, " +
-		"not with a part; headscale takes a part"
 	noRoles = "NO_ROLES: headscale's users have no roles, so its API has no call to " +
 		"set one"
 	memberMints = "MEMBER_MINTS: SaaS lets a member's API key mint no tagged key; " +

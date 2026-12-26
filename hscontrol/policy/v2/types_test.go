@@ -7508,7 +7508,11 @@ func TestMemberTagOwner(t *testing.T) {
 	require.True(t, deviceMayGive(pm, joining.View(), "tag:service"))
 	require.True(t, pm.UserCanHaveTag(users[1].View(), "tag:service"))
 	require.False(t, pm.UserCanHaveTag(types.TaggedDevices.View(), "tag:service"))
-	require.False(t, pm.TagOwnedByTags("tag:service", []string{"tag:other"}))
+	require.Equal(
+		t,
+		[]string{"tag:service"},
+		pm.TagsRefused([]string{"tag:other"}, []string{"tag:service"}),
+	)
 
 	pm, err = NewPolicyManagerFrom(pm, []byte(policy), users[1:], nodes.ViewSlice())
 	require.NoError(t, err)
@@ -7555,7 +7559,12 @@ func TestTaggedTagOwner(t *testing.T) {
 
 	require.Empty(t, pm.TagsOwnedByTags(nil))
 	require.Equal(t, []string{"tag:base", "tag:service"}, pm.TagsOwnedByTags(tagged.Tags))
-	require.False(t, pm.TagOwnedByTags("tag:child", tagged.Tags))
+	require.Empty(t, pm.TagsRefused(tagged.Tags, []string{"tag:service"}))
+	require.Equal(
+		t,
+		[]string{"tag:child"},
+		pm.TagsRefused(tagged.Tags, []string{"tag:child"}),
+	)
 }
 
 func TestRejectOtherAutogroupTagOwners(t *testing.T) {

@@ -7354,7 +7354,7 @@ func TestCreateAuthKeyIfHoldsThePolicy(t *testing.T) {
 
 	go func() {
 		_, _, err := s.CreateAuthKeyIf(k, func(pol TagPolicy) error {
-			if !pol.TagOwnedByTags("tag:prod", []string{"tag:ci"}) {
+			if len(pol.TagsRefused([]string{"tag:ci"}, []string{"tag:prod"})) > 0 {
 				return errRefused
 			}
 
@@ -7388,7 +7388,7 @@ func TestCreateAuthKeyIfHoldsThePolicy(t *testing.T) {
 	require.NoError(t, <-policyDone)
 
 	_, _, err = s.CreateAuthKeyIf(k, func(pol TagPolicy) error {
-		if !pol.TagOwnedByTags("tag:prod", []string{"tag:ci"}) {
+		if len(pol.TagsRefused([]string{"tag:ci"}, []string{"tag:prod"})) > 0 {
 			return errRefused
 		}
 

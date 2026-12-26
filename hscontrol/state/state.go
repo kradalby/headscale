@@ -3038,11 +3038,11 @@ func (s *State) AuthenticateAccessToken(token string) (*types.OAuthAccessToken, 
 	return s.db.AuthenticateAccessToken(token)
 }
 
-// TagOwnedByTags reports whether a credential holding ownerTags may apply tag,
-// per the policy's tag-to-tag ownership. Used to authorise the tags an OAuth
-// access token sets on the auth keys it mints.
-func (s *State) TagOwnedByTags(tag string, ownerTags []string) bool {
-	return s.policyManager().TagOwnedByTags(tag, ownerTags)
+// TagsRefused returns which of asked a holder of held may not give, nil when it may give
+// them all, for an answer that stores nothing for long. A check before a write reads it
+// from the [TagPolicy] its …If call hands it.
+func (s *State) TagsRefused(held, asked []string) []string {
+	return s.policyManager().TagsRefused(held, asked)
 }
 
 // TagExists reports whether tag is defined in the policy's tagOwners. Used to
@@ -5266,9 +5266,9 @@ const askedTagsPast = 24 * time.Hour
 // judgeAskedTags answers, as Tailscale SaaS does, a client that asks for other tags
 // under its live node key: the node takes them if its owner may give each of them, else
 // its key expires and the policy finds a user's device as nobody's. The owner is its
-// user, or the tags it has now: a tagged node may keep a tag only if one of them owns
-// it. Key expiry stays as it is with the tags. The caller holds the row of n, ownersMu
-// and policyMu.
+// user, or the tags it has now, for which [policy.PolicyManager.TagsRefused] says what
+// they may give. Key expiry stays as it is with the tags. The caller holds the row of n,
+// ownersMu and policyMu.
 func (s *State) judgeAskedTags(n *types.Node, asked []string) {
 	n.AskRefused = false
 
@@ -5278,20 +5278,17 @@ func (s *State) judgeAskedTags(n *types.Node, asked []string) {
 
 	pm := s.policyManager()
 
-	mayGive := func(tag string) bool {
-		if n.IsTagged() {
-			return pm.TagsMayGive(n.Tags, tag)
-		}
-
-		return pm.UserCanHaveTag(n.User.View(), tag)
+	var refused []string
+	if n.IsTagged() {
+		refused = pm.TagsRefused(n.Tags, asked)
+	} else {
+		refused = refusedTags(pm, n.User.View(), asked)
 	}
 
 	logger := log.With().EmbedObject(n).Strs(zf.RequestTags, asked).Logger()
 
-	refused := func(tag string) bool { return !mayGive(tag) }
-
 	// Without tags to ask for, a tagged node has no owner to go back to.
-	if len(asked) == 0 || slices.ContainsFunc(asked, refused) {
+	if len(asked) == 0 || len(refused) > 0 {
 		n.KeyExpiryDisabled = false
 		n.AskRefused = !n.IsTagged()
 		n.Expiry = new(time.Now().Add(-askedTagsPast).UTC())
@@ -5492,20 +5489,21 @@ func (e *nodeEdit) setHostname(node *types.Node, hostname string) {
 	}
 }
 
+// requestedTagsForPreAuthKey is the tags that a client asks for beside pak, nil if none,
+// or the error for those that the key, or the user of a key without tags, may not give.
 func (s *State) requestedTagsForPreAuthKey(
 	hostinfo *tailcfg.Hostinfo,
 	pak *types.PreAuthKey,
 ) ([]string, error) {
-	if !requestsTagsOutsideKey(hostinfo, pak.Tags) {
+	if hostinfo == nil || len(hostinfo.RequestTags) == 0 {
 		return nil, nil
 	}
 
 	var refused []string
-
-	for _, tag := range hostinfo.RequestTags {
-		if !s.preAuthKeyCanOwnTag(pak, tag) {
-			refused = append(refused, tag)
-		}
+	if pak.IsTagged() {
+		refused = s.policyManager().TagsRefused(pak.Tags, hostinfo.RequestTags)
+	} else {
+		refused = refusedTags(s.policyManager(), pak.User.View(), hostinfo.RequestTags)
 	}
 
 	if len(refused) > 0 {
@@ -5518,18 +5516,6 @@ func (s *State) requestedTagsForPreAuthKey(
 
 	// Sort a copy: RequestTags is the node's reported Hostinfo.
 	return slices.Compact(slices.Sorted(slices.Values(hostinfo.RequestTags))), nil
-}
-
-func requestsTagsOutsideKey(hostinfo *tailcfg.Hostinfo, keyTags []string) bool {
-	return hostinfo != nil &&
-		slices.ContainsFunc(hostinfo.RequestTags, func(tag string) bool {
-			return !slices.Contains(keyTags, tag)
-		})
-}
-
-func (s *State) preAuthKeyCanOwnTag(pak *types.PreAuthKey, tag string) bool {
-	return s.policyManager().TagOwnedByTags(tag, pak.Tags) ||
-		(!pak.IsTagged() && pak.User != nil && s.policyManager().UserCanHaveTag(pak.User.View(), tag))
 }
 
 func requestedTagsErrorTakesPrecedence(tagsErr, keyErr error, reauth bool) bool {
@@ -5951,10 +5937,10 @@ func (s *State) ListNodesByUsers(
 	return out
 }
 
-// TagOwnedByTags reports whether a credential holding ownerTags may apply
-// tag, per the policy's tag-to-tag ownership.
-func (p TagPolicy) TagOwnedByTags(tag string, ownerTags []string) bool {
-	return p.pm.TagOwnedByTags(tag, ownerTags)
+// TagsRefused returns which of asked a holder of held may not give, nil when it may give
+// them all.
+func (p TagPolicy) TagsRefused(held, asked []string) []string {
+	return p.pm.TagsRefused(held, asked)
 }
 
 // destroyUser is the transaction of [State.DeleteUserIf], under
@@ -6299,12 +6285,6 @@ func (s *State) UsersMoment() func() {
 	}
 }
 
-// TagsOwnedByTags is every tag a credential holding ownerTags may apply,
-// sorted.
-func (p TagPolicy) TagsOwnedByTags(ownerTags []string) []string {
-	return p.pm.TagsOwnedByTags(ownerTags)
-}
-
 // DestroyRevokedCredentialsBefore removes the auth keys, API keys and OAuth
 // clients revoked before cutoff, but an auth key a node refers to, and
 // returns how many.
@@ -6435,9 +6415,8 @@ func (s *State) PolicyTags() []string {
 	return s.Snapshot().Policy().PolicyTags()
 }
 
-// TagsOwnedByTags returns every tag a credential holding ownerTags may apply,
-// sorted, for an answer that shows them. A check before a write reads them
-// from the [TagPolicy] its …If call hands it.
+// TagsOwnedByTags returns ownerTags and every tag they directly own, sorted, for an
+// answer that shows them.
 func (s *State) TagsOwnedByTags(ownerTags []string) []string {
 	return s.policyManager().TagsOwnedByTags(ownerTags)
 }

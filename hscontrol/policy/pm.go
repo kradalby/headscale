@@ -37,15 +37,11 @@ type PolicyManager interface {
 	// TagExists reports whether the given tag is defined in the policy.
 	TagExists(tag string) bool
 
-	// TagOwnedByTags reports whether a credential holding ownerTags may apply
-	// tag: a held tag, or one owned by a held tag or autogroup:tagged
-	// (one hop). Authorises the tags an OAuth access token may set on the
-	// auth keys it mints.
-	TagOwnedByTags(tag string, ownerTags []string) bool
-
-	// TagsMayGive reports whether one of ownerTags, or autogroup:tagged, is an
-	// owner of tag. Holding a tag is not owning it.
-	TagsMayGive(ownerTags []string, tag string) bool
+	// TagsRefused returns which of asked a holder of held may not give, nil when it
+	// may give them all: exactly what it holds, or tags each directly owned by one of
+	// held. An OAuth access token or client, a tagged auth key and a tagged node are
+	// such holders.
+	TagsRefused(held, asked []string) []string
 
 	// NodeCanApproveRoute reports whether the given node can approve the given route.
 	NodeCanApproveRoute(node types.NodeView, route netip.Prefix) bool
