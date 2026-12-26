@@ -456,8 +456,10 @@ type frontDoor struct {
 	// while it runs, for the goroutines of the server.
 	faults   *fdFaults
 	injected atomic.Pointer[fdFaults]
-	// killed: the server is stopping and stores nothing more, as one that is killed.
+	// killed: the server is stopping and the database takes no write any more. loses: what
+	// memory alone had was lost at the last stop, or could be ([frontDoor.stops]).
 	killed atomic.Bool
+	loses  bool
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
@@ -1091,6 +1093,8 @@ func (fd *frontDoor) drawLate() *fdLate {
 type fdFaults struct {
 	fails, loses, failsNodes bool
 	servedFirst, doubt       bool
+	// stops: the server stops at once after the race.
+	stops bool
 	// in is the call in which the COMMIT is that gets no answer, "" for any.
 	in    string
 	meets []string
@@ -6534,6 +6538,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 
 	var double, unread func(string)
 
+	fd.loses = false
 	fd.stopsUnsure()
 
 	keepsNames := fd.names()
@@ -8262,6 +8267,12 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 	for _, what := range fdRefusedMeets {
 		if t.steps[fdRefused+"seen in "+what] == 0 {
 			tb.Errorf("no case had %sseen in %s", fdRefused, what)
+		}
+	}
+
+	for _, how := range fdStops {
+		if t.steps[fdStopsHow+how] == 0 {
+			tb.Errorf("no case had %s%s", fdStopsHow, how)
 		}
 	}
 

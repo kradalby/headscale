@@ -293,6 +293,53 @@ func TestLedgerNeedsASession(t *testing.T) {
 	require.Equal(t, ended, fd.ended[id])
 }
 
+// TestARowBehindMemoryIsForgiven: a server that stops while a device is in doubt, or that
+// stores nothing more, may lose the last seen that memory alone has, and no other.
+func TestARowBehindMemoryIsForgiven(t *testing.T) {
+	srv := NewServer(t)
+	st := srv.State()
+
+	nv, ok := st.GetNodeByNodeKey(
+		NewClient(t, srv, "n", WithoutPoll()).Persist().PrivateNodeKey.Public(),
+	)
+	require.True(t, ok)
+
+	id := nv.ID()
+	was := nv.LastSeen().Get().Add(-time.Hour).UTC().Truncate(time.Second)
+	require.NoError(t, st.DB().DB.Exec(
+		"UPDATE nodes SET last_seen = ? WHERE id = ?",
+		was,
+		id.Uint64(),
+	).Error)
+
+	for _, tt := range []struct {
+		name                string
+		doubted             time.Duration
+		loses, killed, want bool
+	}{
+		{"in order", time.Minute, false, false, false},
+		{"in doubt", time.Minute, true, false, true},
+		{"another in doubt", -time.Minute, true, false, false},
+		{"stores nothing", -time.Minute, true, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{
+				srv: srv, loses: tt.loses,
+				doubts: map[types.NodeID]time.Time{id: time.Now().Add(tt.doubted)},
+				untold: map[types.NodeID]time.Time{},
+			}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+			fd.killed.Store(tt.killed)
+
+			fd.stopsUnsure()
+
+			seen, untold := fd.untold[id]
+			require.Equal(t, tt.want, untold)
+			require.True(t, !untold || seen.Equal(was))
+		})
+	}
+}
+
 // TestNewUserIDs holds what the front door takes for the ID of a new user, on
 // each database, in turn and in a race.
 func TestNewUserIDs(t *testing.T) {

@@ -309,15 +309,30 @@ func (f *fdFaults) refuses(o *op) bool {
 // takesBack reports whether a start may take back what o did: the database refused the
 // row, memory had it, and o was told that it failed. Or the row waited for what is
 // stored of its device, as o was told.
-func (f *fdFaults) takesBack(o *op) bool {
-	if o.lost && o.failed != nil && storedLater(o.failed()) {
-		return true
+//
+// A write of the node that was answered well since stored that too, unless the database
+// refused the row again: then it stored its own change alone.
+func (f *fdFaults) takesBack(o *op, order []*op) bool {
+	if f == nil || !o.lost || slices.ContainsFunc(order, func(p *op) bool {
+		return o.storedBy(p) && !slices.ContainsFunc(
+			f.struck,
+			func(s fdStrike) bool { return s.refused && s.met(p) },
+		)
+	}) {
+		return false
 	}
 
-	return f != nil && o.lost && !o.refused &&
-		slices.ContainsFunc(f.struck, func(s fdStrike) bool {
+	return o.failed != nil && storedLater(o.failed()) ||
+		!o.refused && slices.ContainsFunc(f.struck, func(s fdStrike) bool {
 			return s.refused && s.served && s.met(o)
 		})
+}
+
+// storedBy reports whether p, sent once o was over, was to write the row of o's node.
+func (o *op) storedBy(p *op) bool {
+	return o.node != 0 && p.node == o.node && o.ended < p.sent && !p.lost &&
+		p.err() == nil && (p.retry != nil || p.kind() == "a decision on the device" ||
+		p.login != nil && p.login.told != nil)
 }
 
 // inDoubt reports whether err says that the server does not know what is stored of
@@ -1033,6 +1048,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	lost, reloaded := fd.reloads(at, ops, atOnce)
+	before.loses = fd.loses
 
 	fd.answersInTime(at+": "+shape, ops)
 
@@ -1219,7 +1235,7 @@ func (fd *frontDoor) stopsAtOnce(ops []*op) bool {
 		often = 2
 
 		// Later the rows that failed are stored.
-		if fd.faults.more.Load() > 0 {
+		if fd.faults.stops || fd.faults.more.Load() > 0 {
 			often = 1
 		}
 	}
@@ -1616,8 +1632,6 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 		if atOnce {
 			fd.run.tally.step(fdStopsAtOnce + ": a write failed")
 
-			// The end of a stream stores the row that failed, unless the server is killed.
-			fd.killed.Store(uniform(fd.t, 3, "it is killed") > 0)
 			fd.startsAgain(at)
 		}
 
@@ -1680,8 +1694,41 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 // fdStopsAtOnce is the stop that comes before the server did what it put off.
 const fdStopsAtOnce = "the server stops at once"
 
+const fdStopsHow = "the server stops "
+
+// fdStops are the ways a server stops. In order it stores what only memory has, if the
+// database takes it; a crash stores nothing.
+var fdStops = []string{
+	"in order", "in order, the database refuses all", "by a crash",
+}
+
+// stops draws how the server stops, and has the database take no write if it is to lose
+// what only memory has. With a COMMIT on its way it stops in order, and cannot know what
+// is stored of that device.
+func (fd *frontDoor) stops() {
+	f := fd.faults
+	if f != nil && f.late != nil && f.late.waitsForStart(f) {
+		fd.loses = true
+
+		return
+	}
+
+	// In order as often as not: it is the one that must keep all.
+	how := max(uniform(fd.t, len(fdStops)+1, "how it stops")-1, 0)
+	fd.loses = how > 0
+	fd.killed.Store(fd.loses)
+
+	if how == len(fdStops)-1 {
+		fd.srv.State().CrashForTest()
+	}
+
+	fd.run.tally.step(fdStopsHow + fdStops[how])
+}
+
 // startsAgain stops the server and starts it from its database.
 func (fd *frontDoor) startsAgain(at string) {
+	fd.stops()
+
 	// A server that starts again knows no session before.
 	fd.sat = map[types.NodeID]bool{}
 	for id := range fd.nodes {
@@ -1810,42 +1857,37 @@ func usersDiffer(stored, served []types.User) string {
 // ask it: its longest wait, and half of that at random.
 const fdAsksAgain = 15 * time.Second
 
-// stopsUnsure notes, of a server about to stop, the nodes with a session whose
-// device may be in doubt still: the end of the session is in memory alone, and a
-// restart loses it (DECISIONS.md, "What is durable is served"). So is one that the
-// database refused, until the server writes it again, and any of a server that is killed.
+// stopsUnsure notes, of a server about to stop, the nodes whose last seen a restart
+// loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those of a
+// device that stays in doubt, and all if the server stores nothing more.
 func (fd *frontDoor) stopsUnsure() {
-	if f := fd.faults; fd.killed.Load() || f != nil &&
-		slices.ContainsFunc(
-			f.struck,
-			func(s fdStrike) bool { return s.refused && s.served },
-		) {
-		rows, err := fd.srv.State().DB().ListNodes()
-		if err != nil {
-			fd.t.Fatalf("the rows of a server about to stop: %v", err)
-		}
+	defer clear(fd.doubts)
 
-		for _, row := range rows {
-			nv, ok := fd.srv.State().GetNodeByID(row.ID)
-			if ok && row.LastSeen != nil && nv.LastSeen().Valid() &&
-				(fd.killed.Load() && nv.ActiveSessions() > 0 ||
-					row.LastSeen.Before(
-						nv.LastSeen().Get().Truncate(time.Microsecond),
-					)) {
-				fd.untold[row.ID] = *row.LastSeen
-			}
-		}
+	if !fd.loses {
+		return
 	}
 
-	for _, n := range fd.w.Topology.Nodes {
-		nv, ok := fd.srv.State().GetNodeByID(n.ID)
-		if ok && nv.ActiveSessions() > 0 && nv.LastSeen().Valid() &&
-			time.Now().Before(fd.doubts[n.Machine()]) {
-			fd.untold[n.ID] = nv.LastSeen().Get()
-		}
+	st := fd.srv.State()
+
+	rows, err := st.DB().ListNodes()
+	if err != nil {
+		fd.t.Fatalf("the rows of a server about to stop: %v", err)
 	}
 
-	clear(fd.doubts)
+	for _, row := range rows {
+		nv, ok := st.GetNodeByID(row.ID)
+		if !ok || row.LastSeen == nil || !nv.LastSeen().Valid() {
+			continue
+		}
+
+		n, known := fd.w.Topology.Node(row.ID)
+		doubted := known && time.Now().Before(fd.doubts[n.Machine()])
+
+		if (doubted || fd.killed.Load()) && (nv.ActiveSessions() > 0 ||
+			row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
+			fd.untold[row.ID] = *row.LastSeen
+		}
+	}
 }
 
 // recovers waits until the server has asked after a write that got no answer, and
@@ -2053,7 +2095,7 @@ func (fd *frontDoor) explain(
 		var back []*op
 
 		for _, o := range order {
-			if fd.stopped && !not[o] && fd.faults.takesBack(o) {
+			if fd.stopped && fd.loses && !not[o] && fd.faults.takesBack(o, order) {
 				back = append(back, o)
 			}
 		}
@@ -2584,6 +2626,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		crowded:      fd.crowded,
 		faults:       fd.faults,
 		stopped:      fd.stopped,
+		loses:        fd.loses,
 		blind:        fd.blind,
 		had:          fd.had,
 	}
@@ -2905,27 +2948,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		func() *op { return fd.renameOp(id, fd.nodeName("raced node name")) },
 		func() *op { return fd.patchOp(id) },
 		func() *op { return fd.noExpiryOp(id) },
-		func() *op {
-			at := time.Now().Add(rapid.SampledFrom([]time.Duration{
-				time.Hour, -time.Minute,
-			}).Draw(fd.t, "raced deadline"))
-
-			return fd.admin("a deadline", func() error {
-				return fd.send(
-					http.MethodPost,
-					path+"/expire",
-					map[string]any{"expiry": at},
-					nil,
-				)
-			}, present, func(m *frontDoor, _ statemodel.Window) {
-				m.editModel(policymodel.SetDeadline{ID: id, At: at})
-				m.nodes[id].life.Expired(statemodel.Window{From: at, To: at})
-
-				if !at.After(time.Now()) {
-					m.sshDoubt(id)
-				}
-			}).stores(fd, id)
-		},
+		func() *op { return fd.deadlineOp(id) },
 	)
 
 	t, ok := fd.definedTag()
@@ -2988,6 +3011,33 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	})
 
 	return out
+}
+
+// deadlineOp has an administrator give node id's key another end, one that is over too.
+func (fd *frontDoor) deadlineOp(id types.NodeID) *op {
+	at := time.Now().Add(rapid.SampledFrom([]time.Duration{
+		time.Hour, -time.Minute,
+	}).Draw(fd.t, "raced deadline"))
+
+	return fd.admin("a deadline", func() error {
+		return fd.send(
+			http.MethodPost,
+			fmt.Sprintf("/api/v1/node/%d/expire", id),
+			map[string]any{"expiry": at},
+			nil,
+		)
+	}, func(m *frontDoor) bool {
+		_, ok := m.w.Topology.Node(id)
+
+		return ok
+	}, func(m *frontDoor, _ statemodel.Window) {
+		m.editModel(policymodel.SetDeadline{ID: id, At: at})
+		m.nodes[id].life.Expired(statemodel.Window{From: at, To: at})
+
+		if !at.After(time.Now()) {
+			m.sshDoubt(id)
+		}
+	}).stores(fd, id)
 }
 
 // mayJoin reports whether o is a login, which can make a node.
@@ -7634,6 +7684,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
+		if ops, n := fd.refusedThen(); len(ops) > 0 {
+			return ops, n
+		}
+
 		if o := fd.lostWrite(); o != nil {
 			return []*op{o}, focus
 		}
@@ -8018,6 +8072,59 @@ func (fd *frontDoor) unsureThen(
 	}
 
 	return ops
+}
+
+// refusedThen has the database refuse the row of a change that memory serves first, and
+// may have another write of the node come after it, whose row may be refused as well: what
+// a stop leaves of the change tells whether the one or the other stored it.
+func (fd *frontDoor) refusedThen() ([]*op, policymodel.Node) {
+	if !fd.patient || uniform(fd.t, 4, "a row fails, then another write") > 0 {
+		return nil, policymodel.Node{}
+	}
+
+	// The end of a session stores the row.
+	offline := uniform(fd.t, 4, "it has a session") > 0
+
+	n, some := fd.pick("whose row fails", func(n policymodel.Node, _ *fdNode) bool {
+		return n.Offline == offline
+	})
+	if !some {
+		return nil, n
+	}
+
+	draws := []func() *op{
+		func() *op { return fd.renameOp(n.ID, fd.nodeName("raced node name")) },
+		func() *op { return fd.patchOp(n.ID) },
+	}
+	ops := []*op{draws[uniform(fd.t, len(draws), "what is refused")]()}
+
+	if uniform(fd.t, 3, "nothing comes after it") > 0 {
+		draws = append(draws, func() *op { return fd.decisionOp(n) })
+
+		// An expiry has a write of its own.
+		if rapid.Bool().Draw(fd.t, "an expiry") {
+			draws = []func() *op{
+				func() *op { return fd.deadlineOp(n.ID) },
+				func() *op { return fd.noExpiryOp(n.ID) },
+			}
+		}
+
+		o := draws[uniform(fd.t, len(draws), "what comes after it")]()
+		ops[0].over, o.after = make(chan struct{}), ops[0]
+		ops = append(ops, o)
+	}
+
+	for _, o := range ops {
+		o.machine, o.node = n.Machine(), n.ID
+	}
+
+	fd.faults = &fdFaults{
+		fails: true, failsNodes: true, servedFirst: true, stops: true,
+	}
+	fd.faults.writes.Store(1)
+	fd.faults.more.Store(int64(uniform(fd.t, 2, "the next row fails too")))
+
+	return ops, n
 }
 
 // lostWrite has the write of a policy or of a user get no answer to its COMMIT, nil for
@@ -9185,8 +9292,9 @@ func TestOrdersLeaveApprovalInDoubt(t *testing.T) {
 	}
 }
 
-// TestStartTakesBackAFailedChange: a server that stops at once loses a change that memory
-// had and the database refused, if it said so. One that it said is done stays.
+// TestStartTakesBackAFailedChange: a server that crashes at once loses a change that memory
+// had and the database refused, if it said so. One that it said is done stays, and so does
+// one that a later write of the node stored, or the stop.
 func TestStartTakesBackAFailedChange(t *testing.T) {
 	const route = 0
 
@@ -9197,6 +9305,10 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 		// logout has a client end its key, not an administrator take a route. other is
 		// that the row was another request's.
 		logout, other, fits bool
+		// inOrder is how the model has the server stop, later that it has a deadline
+		// answered well after the change; kept that the server did so.
+		// again is that the database refused the row again then.
+		inOrder, later, kept, again bool
 	}{
 		"refused": {
 			refuses: true,
@@ -9228,6 +9340,37 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			refuses: true,
 			answers: state.ErrStoredLater,
 			other:   true,
+			fits:    true,
+		},
+		"refused, stopped in order": {
+			refuses: true,
+			answers: errWriteFails,
+			inOrder: true,
+			kept:    true,
+			fits:    true,
+		},
+		"refused, stopped in order, and gone": {
+			refuses: true,
+			answers: errWriteFails,
+			inOrder: true,
+		},
+		"refused, then another write": {
+			refuses: true,
+			answers: errWriteFails,
+			later:   true,
+			kept:    true,
+			fits:    true,
+		},
+		"refused, then another write, and gone": {
+			refuses: true,
+			answers: errWriteFails,
+			later:   true,
+		},
+		"refused, then another write, the row refused again": {
+			refuses: true,
+			answers: errWriteFails,
+			later:   true,
+			again:   true,
 			fits:    true,
 		},
 		"refused, the start keeps it": {
@@ -9278,6 +9421,7 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 				nodes:   map[types.NodeID]*fdNode{id: {name: "web", host: "web"}},
 				faults:  &fdFaults{},
 				stopped: true,
+				loses:   !tt.inOrder,
 			}
 			before.w.Topology.Nodes = []policymodel.Node{
 				{ID: id, User: user.ID, Approved: []int{route}},
@@ -9293,11 +9437,21 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 
 			assert.Equal(t, tt.refuses, err != nil)
 			fails.Store(false)
+
+			if tt.later && tt.kept {
+				_, err = srv.State().SetNodeExpiry(id, new(time.Now().Add(time.Hour)))
+				require.NoError(t, err)
+			}
+
+			if !tt.inOrder || !tt.kept {
+				srv.State().CrashForTest()
+			}
+
 			srv.RestartWith(t, func(*types.Config) {})
 
 			nv = srv.State().ListNodes().At(0)
 			has := nv.ApprovedRoutes().Len() == 1 && !nv.IsExpired()
-			require.Equal(t, tt.refuses, has, "what the row has")
+			require.Equal(t, tt.refuses && !tt.kept, has, "what the row has")
 
 			if tt.refuses {
 				struck := fdStrike{
@@ -9308,6 +9462,12 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 				}
 
 				before.faults.struck = []fdStrike{struck}
+			}
+
+			if tt.again {
+				struck := before.faults.struck[0]
+				struck.turn = 5
+				before.faults.struck = append(before.faults.struck, struck)
 			}
 
 			o := &op{
@@ -9333,7 +9493,23 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 				o.name, o.client = "a logout", &TestClient{}
 			}
 
-			m, _, diffs := before.explain([]*op{o}, nil, func(
+			ops := []*op{o}
+			if tt.later {
+				ops = append(ops, &op{
+					name:     "a deadline",
+					node:     id,
+					sent:     4,
+					answered: 6,
+					began:    4,
+					ended:    6,
+					retry:    func() error { return nil },
+					apply: func(*frontDoor) func(*frontDoor) string {
+						return func(*frontDoor) string { return "" }
+					},
+				})
+			}
+
+			m, _, diffs := before.explain(ops, nil, func(
 				m *frontDoor, _ []func(*frontDoor) string,
 			) string {
 				nv, _ := srv.State().GetNodeByID(id)
