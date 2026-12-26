@@ -66,7 +66,7 @@ func (fd *frontDoor) loginWorld(machine types.NodeID) *loginmodel.World {
 		}
 
 		for o := range policymodel.Tags {
-			if o != t && v.TagsOwnTag([]int{o}, t) {
+			if v.DeviceOwnsTag(policymodel.Node{Tags: []int{o}}, t) {
 				owners = append(owners, policymodel.Tags[o])
 			}
 		}

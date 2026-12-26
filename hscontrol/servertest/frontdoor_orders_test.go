@@ -4354,6 +4354,12 @@ func (fd *frontDoor) tagsToAsk(n policymodel.Node) []int {
 		return nil
 	}
 
+	if n.Tagged() {
+		return slices.Sorted(
+			slices.Values(policymodel.NewView(fd.w).DrawGive(fd.t, n.Tags)),
+		)
+	}
+
 	set := uniform(fd.t, 1<<len(policymodel.Tags), "tags asked for")
 
 	var tags []int
@@ -4415,23 +4421,12 @@ func (fd *frontDoor) asksOnce(at string, id types.NodeID) bool {
 	}
 
 	if uniform(fd.t, 3, "a policy that gives tags") > 0 {
-		by := policymodel.Sel{Kind: policymodel.SelMember}
-		if n.Tagged() {
-			by = policymodel.Sel{
-				Kind: policymodel.SelTag,
-				I:    n.Tags[uniform(fd.t, len(n.Tags), "the giving tag")],
-			}
+		gives := policymodel.NewView(fd.w).DrawGiver(fd.t, n.Tags)
+		if !n.Tagged() {
+			gives.Owners = []policymodel.Sel{{Kind: policymodel.SelMember}}
 		}
 
-		fd.edit(
-			at,
-			policymodel.SetTagOwners{
-				Tag:     uniform(fd.t, len(policymodel.Tags), "the given tag"),
-				Owners:  []policymodel.Sel{by},
-				Defined: true,
-			},
-			nil,
-		)
+		fd.edit(at, gives, nil)
 		fd.quiet(at)
 		fd.elect()
 	}
@@ -4900,6 +4895,7 @@ func (fd *frontDoor) loginOf(
 		name = "a login with a key"
 		if k.Tagged {
 			name = "a login with a tagged key"
+			l.tags = fd.tagsBeside(k)
 		}
 	case how == 0 && !restarts && fd.idp != nil &&
 		rapid.Bool().Draw(fd.t, "at the provider"):
@@ -4913,6 +4909,7 @@ func (fd *frontDoor) loginOf(
 	case how == 2 && defined:
 		l.key = fd.mint(at, l.user, fd.keyTagsDraw(t))
 		name = "a login with a tagged key"
+		l.tags = fd.tagsBeside(l.key)
 	default:
 		l.key = fd.mint(at, l.user, nil)
 		name = "a login with a key"
@@ -4990,6 +4987,17 @@ func (fd *frontDoor) tagsAsked(u policymodel.User) []int {
 	}
 
 	return []int{t}
+}
+
+// tagsBeside are the tags a login with the tagged key k asks for, or none.
+func (fd *frontDoor) tagsBeside(k *fdNode) []int {
+	if rapid.Bool().Draw(fd.t, "asks for no tags") {
+		return nil
+	}
+
+	return slices.Sorted(
+		slices.Values(policymodel.NewView(fd.w).DrawGive(fd.t, k.keyTags)),
+	)
 }
 
 // keyTagsDraw are the tags of a key: t, sometimes with another.

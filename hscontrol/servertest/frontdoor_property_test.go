@@ -503,8 +503,6 @@ type frontDoor struct {
 	// v2token is the case's v2 bearer, minted at the first translated
 	// write.
 	v2token fdToken
-	// v2tags are the indexes of the tags the case's v2 client holds.
-	v2tags []int
 	// stores is where the server keeps its rows, whatever start it is at.
 	stores types.DatabaseConfig
 	// certs is the DNS provider node certificates publish challenges
@@ -570,11 +568,11 @@ type frontDoor struct {
 	whose map[key.NodePublic]types.NodeID
 	// firstUsed is each key's first use as first read, by its secret.
 	firstUsed map[string]time.Time
-	// authKeys is every auth key the case made, by its ID; keyToken is
-	// the bearer of an OAuth client that makes keys, minted at its
-	// first key.
-	authKeys map[string]*fdKey
-	keyToken fdToken
+	// authKeys is every auth key the case made, by its ID; tagTokens are the
+	// bearers of the OAuth clients that give tags, by those they hold, each
+	// minted as it first does.
+	authKeys  map[string]*fdKey
+	tagTokens map[string]*fdToken
 
 	// stacks is reused by every quiet wait.
 	stacks []byte
@@ -869,6 +867,7 @@ func newFrontDoor(
 		reads:     map[types.NodeID]fdSeen{},
 		userMade:  map[uint]time.Time{},
 		numbered:  map[uint]uint{},
+		tagTokens: map[string]*fdToken{},
 		profiles:  map[string]fdProfile{},
 		stacks:    make([]byte, 1<<20),
 	}
@@ -876,21 +875,6 @@ func newFrontDoor(
 	// A short clock's case waits the grace out for free, and a session
 	// that ends for good is how a live ephemeral node reaches its collector.
 	fd.patient = fd.patient || fd.clock
-
-	// The v2 client's tags: the policy's own three, some of them, or none.
-	// A token missing a device's tag meets the grant check v1 has not.
-	fd.v2tags = []int{0, 1, 2}
-	if fd.v2 {
-		switch uniform(rt, 3, "v2-tags") {
-		case 1:
-			fd.v2tags = slices.DeleteFunc(
-				fd.v2tags,
-				func(int) bool { return rapid.Bool().Draw(rt, "v2-tag dropped") },
-			)
-		case 2:
-			fd.v2tags = nil
-		}
-	}
 
 	return fd
 }
@@ -1381,6 +1365,11 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 func (fd *frontDoor) begin(start policymodel.World) {
 	for _, u := range start.Topology.Users {
 		fd.addUser(u)
+	}
+
+	// Holders of a tag may give what it owns: few policies drawn have such a tag.
+	for range rapid.IntRange(0, 2).Draw(fd.t, "tags that own one") {
+		start = start.Apply(policymodel.NewView(start).DrawGiver(fd.t, []int{0, 1, 2}))
 	}
 
 	fd.setPolicy(start.Policy)
@@ -5088,7 +5077,12 @@ func (fd *frontDoor) minted(nd *fdNode) {
 func (fd *frontDoor) v2Keys(at string) {
 	if t, ok := fd.definedTag(); ok &&
 		rapid.IntRange(0, 2).Draw(fd.t, "v2-key-by-token") == 0 {
-		fd.tokenKey(at, []int{t}, rapid.Bool().Draw(fd.t, "token-key-reusable"), false)
+		fd.tokenKey(
+			at,
+			fd.keyTagsDraw(t),
+			rapid.Bool().Draw(fd.t, "token-key-reusable"),
+			false,
+		)
 	}
 
 	for _, all := range []bool{false, true} {
@@ -5173,13 +5167,27 @@ func (fd *frontDoor) definedTag() (int, bool) {
 }
 
 // tokenKey makes a key of tags with the token of an OAuth client that may
-// make keys and holds the policy's tags; it returns its ID and secret.
+// make keys and holds those tags, or one that owns them; it returns its ID and secret.
 func (fd *frontDoor) tokenKey(
 	at string,
 	tags []int,
 	reusable, ephemeral bool,
 ) (string, string) {
-	token := fd.bearer(&fd.keyToken, []string{"auth_keys"}, tagNames([]int{0, 1, 2}))
+	held, v := tags, policymodel.NewView(fd.w)
+
+	if o := uniform(fd.t, len(policymodel.Tags), "a tag that gives them"); len(
+		v.MayNotGive([]int{o}, tags),
+	) == 0 {
+		held = []int{o}
+	}
+
+	fd.run.tally.step(fmt.Sprintf(
+		"a key made by a token: tags %d, its client's own %t",
+		len(tags),
+		slices.Equal(held, tags),
+	))
+
+	token := fd.tagToken(held)
 
 	body := map[string]any{
 		"capabilities": map[string]any{"devices": map[string]any{"create": map[string]any{
@@ -7458,27 +7466,67 @@ var fdV2Scopes = []string{
 	"auth_keys:read",
 }
 
-// v2Owns reports whether the case's v2 client may put tag t on a device
-// or take it off: it holds t, or holds a tag t's owners name, one step and
-// no further (docs/ref/api.md; probe-V Y3f).
-func (fd *frontDoor) v2Owns(t int) bool {
-	return policymodel.NewView(fd.w).TagsOwnTag(fd.v2tags, t)
+// tagToken is a bearer for keys and devices, of an OAuth client that holds tags.
+func (fd *frontDoor) tagToken(tags []int) string {
+	by := strings.Join(tagNames(tags), " ")
+	if fd.tagTokens[by] == nil {
+		fd.tagTokens[by] = &fdToken{}
+	}
+
+	return fd.bearer(
+		fd.tagTokens[by],
+		[]string{"auth_keys", "devices:core"},
+		tagNames(tags),
+	)
 }
 
-// v2TagsRefused is the refusal a v2 tag write of tags onto id meets from
-// the case's client, "" when it is let through: it must own every tag the
-// device holds, then every tag asked (probe-V Y3a-Y3e).
-func (fd *frontDoor) v2TagsRefused(id types.NodeID, tags []int) string {
+// tagHolder draws the tags of who sets those of device id: the ones it has, one, or any.
+func (fd *frontDoor) tagHolder(id types.NodeID) []int {
 	n, _ := fd.w.Topology.Node(id)
 
-	switch {
-	case slices.ContainsFunc(n.Tags, func(t int) bool { return !fd.v2Owns(t) }):
-		return "cannot remove current tags: "
-	case slices.ContainsFunc(tags, func(t int) bool { return !fd.v2Owns(t) }):
-		return "requested tags "
+	switch uniform(fd.t, 3, "who sets the tags holds") {
+	case 0:
+		return slices.Sorted(slices.Values(n.Tags))
+	case 1:
+		return []int{uniform(fd.t, len(policymodel.Tags), "the tag it holds")}
+	}
+
+	return slices.DeleteFunc(
+		[]int{0, 1, 2},
+		func(int) bool { return rapid.Bool().Draw(fd.t, "a tag it does not hold") },
+	)
+}
+
+// v2TagsRefused is the refusal a v2 tag write of tags onto id meets from a client that
+// holds held, "" when it is let through: a write that changes nothing is; else the client
+// must be one that may give the tags the device has, then those asked (tag-current
+// captures).
+func (fd *frontDoor) v2TagsRefused(id types.NodeID, held, tags []int) string {
+	n, _ := fd.w.Topology.Node(id)
+	v := policymodel.NewView(fd.w)
+	has := slices.Sorted(slices.Values(n.Tags))
+
+	if slices.Equal(slices.Compact(slices.Sorted(slices.Values(tags))), has) {
+		return ""
+	}
+
+	if not := v.MayNotGive(held, has); len(not) > 0 {
+		return "cannot remove current tags: " + tagsNotPermitted(not)
+	}
+
+	if not := v.MayNotGive(held, tags); len(not) > 0 {
+		return tagsNotPermitted(not)
 	}
 
 	return ""
+}
+
+// tagsNotPermitted is what v2 says of tags that a token may not give.
+func tagsNotPermitted(tags []int) string {
+	return fmt.Sprintf(
+		"requested tags %v are invalid or not permitted",
+		tagNames(tags),
+	)
 }
 
 // translate2 is the v2 form of one of the property's admin writes, with
@@ -7577,9 +7625,19 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 		tags = append(tags, slices.Index(policymodel.Tags, name))
 	}
 
-	want := fd.v2TagsRefused(types.NodeID(id), tags)
+	held := fd.tagHolder(types.NodeID(id))
+	want := fd.v2TagsRefused(types.NodeID(id), held, tags)
 
-	err := fd.api2("tags", http.MethodPost, p2, b2, "", false, out)
+	err := fd.apiBearer(
+		fd.tagToken(held),
+		"tags",
+		http.MethodPost,
+		p2,
+		b2,
+		"",
+		false,
+		out,
+	)
 
 	switch {
 	case want == "":
@@ -7589,16 +7647,16 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 			"v2 tags %v onto n%d by a client holding %v: let through, want the refusal %q",
 			tagNames(tags),
 			id,
-			tagNames(fd.v2tags),
+			tagNames(held),
 			want,
 		)
 	//nolint:errorlint,forcetypeassert // refused checked it
-	case !refused(err) || err.(*fdRefusalError).status != http.StatusBadRequest || !strings.Contains(string(err.(*fdRefusalError).msg), `"message":"`+want):
+	case !refused(err) || err.(*fdRefusalError).status != http.StatusBadRequest || !strings.Contains(string(err.(*fdRefusalError).msg), `"message":"`+want+`"`):
 		fd.t.Fatalf(
 			"v2 tags %v onto n%d by a client holding %v: %v, want a 400 %q",
 			tagNames(tags),
 			id,
-			tagNames(fd.v2tags),
+			tagNames(held),
 			err,
 			want,
 		)
@@ -7699,7 +7757,7 @@ func (fd *frontDoor) apiBearer(
 func (fd *frontDoor) v2Token() string {
 	fd.tb.Helper()
 
-	return fd.bearer(&fd.v2token, fdV2Scopes, tagNames(fd.v2tags))
+	return fd.bearer(&fd.v2token, fdV2Scopes, tagNames([]int{0, 1, 2}))
 }
 
 // fdToken is an OAuth access token, the client it is of, and when it was given.
