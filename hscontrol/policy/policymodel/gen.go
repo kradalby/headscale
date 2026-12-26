@@ -1527,7 +1527,7 @@ func drawAnnounceUnapproved(t *rapid.T, w World, n Node) []Edit {
 	out := []Edit{SetAutoApprovers{NotApproving(w.Policy.AutoApprovers, r)}}
 
 	if n.Tagged() && rapid.Bool().Draw(t, "same-tags") {
-		return append(out, Retag{ID: n.ID, Tags: slices.Clone(n.Tags)})
+		return stopApproving(w, r, Retag{ID: n.ID, Tags: slices.Clone(n.Tags)})
 	}
 
 	var more []int
@@ -1581,10 +1581,27 @@ func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
 	case lost && chance(t, 2, "approvers-only"):
 		return []Edit{SetAutoApprovers{NotApproving(by, r)}}
 	case lost:
-		return []Edit{SetAutoApprovers{NotApproving(by, r)}, move}
+		return stopApproving(w, r, move)
 	}
 
 	return []Edit{move}
+}
+
+// stopApproving has the auto-approvers stop approving route r before retag. A tag that
+// only they named would go with them, so the policy defines it first.
+func stopApproving(w World, r int, retag Retag) []Edit {
+	stop := SetAutoApprovers{NotApproving(w.Policy.AutoApprovers, r)}
+	after := w.Apply(stop).Policy
+
+	var out []Edit
+
+	for _, tag := range retag.Tags {
+		if !after.DefinesTag(tag) {
+			out = append(out, SetTagOwners{Tag: tag, Defined: true})
+		}
+	}
+
+	return append(out, stop, retag)
 }
 
 // drawReuse deletes a node and registers another taking the freed
