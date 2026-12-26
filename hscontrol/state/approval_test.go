@@ -994,16 +994,14 @@ func TestApprovalOfADeviceThatIsGone(t *testing.T) {
 	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
 }
 
-// TestLoginWhoseNameIsNotStored: a login is stored before the graph gives it a
-// name of its own. A failure to store that name does not undo the login, nor
-// the approval it gave the other profiles of the device.
+// TestLoginWhoseNameIsNotStored: another node takes the name of a login while that is
+// stored, so the graph gives it a second one. A failure to store that does not undo the
+// login, nor the approval it gave the other profiles of the device.
 func TestLoginWhoseNameIsNotStored(t *testing.T) {
 	s, alice, bob := loginState(t)
 	s.SetDeviceApprovalForTesting(true)
 
 	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
-	_, err = s.RenameNode(holder.ID(), "taken")
 	require.NoError(t, err)
 
 	mk := key.NewMachine().Public()
@@ -1019,15 +1017,22 @@ func TestLoginWhoseNameIsNotStored(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// The login writes the row, then the name.
+	// The login writes the row, then the second name.
 	var writes atomic.Int32
 
 	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").Register(
 		"fail",
 		func(tx *gorm.DB) {
-			if tx.Statement.Table == "nodes" &&
-				slices.Contains(tx.Statement.Selects, "GivenName") &&
-				writes.Add(1) == 2 {
+			if tx.Statement.Table != "nodes" ||
+				!slices.Contains(tx.Statement.Selects, "GivenName") {
+				return
+			}
+
+			switch writes.Add(1) {
+			case 1:
+				_, err := s.world.SetGivenName(holder.ID(), "taken")
+				_ = tx.AddError(err)
+			case 2:
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
 		},

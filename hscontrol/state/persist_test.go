@@ -5462,6 +5462,97 @@ func TestLoadedDuplicateNamesAreResolvedInMemory(t *testing.T) {
 	}
 }
 
+// TestLoginStoresANameOfItsOwn: a node that logs in with the hostname of another gets a
+// name of its own with that login's write, also when no later write is stored. A start
+// has the lowest ID keep a name that two rows have, which gave the other node's away.
+func TestLoginStoresANameOfItsOwn(t *testing.T) {
+	for _, withKey := range []bool{false, true} {
+		for _, refused := range []bool{false, true} {
+			t.Run(
+				fmt.Sprintf("auth key %t, later write refused %t", withKey, refused),
+				func(t *testing.T) { loginStoresANameOfItsOwn(t, withKey, refused) },
+			)
+		}
+	}
+}
+
+func loginStoresANameOfItsOwn(t *testing.T, withKey, refused bool) {
+	t.Helper()
+
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	pak, err := s.CreatePreAuthKey(bob.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	bobs := key.NewMachine().Public()
+	login := func(hostname string) types.NodeView {
+		t.Helper()
+
+		nv, err := s.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
+			},
+			bobs,
+		)
+		require.NoError(t, err)
+
+		return nv
+	}
+	older := login("other")
+
+	newer, err := browserLogin(
+		t,
+		s,
+		alice,
+		key.NewMachine().Public(),
+		key.NewNode().Public(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, "laptop", newer.GivenName())
+
+	if refused {
+		require.NoError(t, s.db.DB.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON nodes
+			WHEN OLD.given_name = 'laptop'
+			BEGIN SELECT RAISE(ABORT, 'refused'); END`).Error)
+	}
+
+	if withKey {
+		login("laptop")
+	} else {
+		_, err = browserLogin(t, s, bob, bobs, key.NewNode().Public())
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, s.db.DB.Exec("DROP TRIGGER IF EXISTS refuse").Error)
+
+	for range 2 {
+		for id, want := range map[types.NodeID]string{
+			older.ID(): "laptop-1", newer.ID(): "laptop",
+		} {
+			node, ok := s.GetNodeByID(id)
+			require.True(t, ok)
+			assert.Equal(t, want, node.GivenName())
+
+			row, err := s.db.GetNodeByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, want, row.GivenName)
+		}
+
+		require.NoError(t, s.Close())
+
+		s, err = NewState(t.Context(), cfg)
+		require.NoError(t, err)
+	}
+}
+
 func TestRegistrationPersistsResolvedGivenName(t *testing.T) {
 	dbPath := t.TempDir() + "/headscale.db"
 	s, err := NewState(t.Context(), persistTestConfig(dbPath))

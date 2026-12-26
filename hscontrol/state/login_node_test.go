@@ -1703,14 +1703,13 @@ func TestKeyOfADeletedMakerActsForNobody(t *testing.T) {
 	}
 }
 
-// TestReportWritesTheNameThatALoginGot: a second name that a login could not
-// store is stored by the node's next report, though it says nothing new.
+// TestReportWritesTheNameThatALoginGot: another node takes the name of a login while
+// that is stored. The second name, which the login could not store, is stored by the
+// node's next report, though it says nothing new.
 func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 	s, _, bob := loginState(t)
 
 	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
-	_, err = s.RenameNode(holder.ID(), "taken")
 	require.NoError(t, err)
 
 	machine := key.NewMachine().Public()
@@ -1732,7 +1731,11 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 				return
 			}
 
-			if writes.Add(1) == 2 {
+			switch writes.Add(1) {
+			case 1:
+				_, err := s.world.SetGivenName(holder.ID(), "taken")
+				_ = tx.AddError(err)
+			case 2:
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
 		}))

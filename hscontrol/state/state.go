@@ -3453,7 +3453,7 @@ func (s *State) applyAuthNodeUpdate(
 			node.DiscoKey = regData.DiscoKey
 		}
 
-		setHostname(node, params.Hostname)
+		nodes.setHostname(node, params.Hostname)
 
 		// A re-auth keeps the node's stored operational metadata and takes
 		// only the auth-relevant fields from the registration: the client
@@ -3680,8 +3680,10 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 		if n.Hostname == prior.Hostname &&
 			(n.Hostinfo == nil || candidate.Hostinfo == nil || n.Hostinfo.Hostname == candidate.Hostinfo.Hostname) {
 			n.Hostname = candidate.Hostname
-			if n.GivenName == prior.GivenName {
-				n.GivenName = candidate.GivenName
+			// Another node can have it since: made unique again, from its start.
+			if n.GivenName == prior.GivenName &&
+				candidate.GivenName != prior.GivenName {
+				n.GivenName = dnsname.SanitizeHostname(candidate.Hostname)
 			}
 		}
 
@@ -4753,7 +4755,7 @@ func (s *State) reregisterNodeWithPAK(
 			}
 		}
 
-		setHostname(node, hostname)
+		nodes.setHostname(node, hostname)
 
 		// TODO(kradalby): We should ensure we use the same hostinfo and node merge semantics
 		// when a node re-registers as we do when it sends a map request (UpdateNodeFromMapRequest).
@@ -5153,7 +5155,7 @@ func (s *State) UpdateNodeFromMapRequest(
 
 		if newHostinfo != nil && newHostinfo.Hostname != "" &&
 			newHostinfo.Hostname != currentNode.Hostname {
-			setHostname(currentNode, newHostinfo.Hostname)
+			nodes.setHostname(currentNode, newHostinfo.Hostname)
 		}
 
 		if otherTags {
@@ -5163,10 +5165,6 @@ func (s *State) UpdateNodeFromMapRequest(
 		// Every report comes here.
 		if delta.routesChanged || otherTags {
 			routeChange = s.judgeRoutes(stored.View(), currentNode)
-		}
-
-		if currentNode.GivenName != stored.GivenName {
-			currentNode.GivenName = uniqueGivenName(nodes, id, currentNode.GivenName)
 		}
 
 		nodes.Set(id, currentNode)
@@ -5448,7 +5446,10 @@ func sameOwner(a, b types.NodeView) bool {
 		a.UserID().Get() == b.UserID().Get()
 }
 
-func setHostname(node *types.Node, hostname string) {
+// setHostname gives node a hostname, and the name made from it if it has no other. The
+// name is unique here already: a row that has the name of another node would give one of
+// them another at the next start.
+func (e *nodeEdit) setHostname(node *types.Node, hostname string) {
 	if hostname == node.Hostname {
 		return
 	}
@@ -5457,7 +5458,11 @@ func setHostname(node *types.Node, hostname string) {
 
 	node.Hostname = hostname
 	if autoDerived {
-		node.GivenName = dnsname.SanitizeHostname(hostname)
+		node.GivenName = uniqueGivenName(
+			e,
+			node.ID,
+			dnsname.SanitizeHostname(hostname),
+		)
 	}
 }
 
