@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -365,6 +366,8 @@ type frontDoor struct {
 	// new are the IDs of the nodes the server made that this model has not
 	// ([frontDoor.orders]).
 	new []types.NodeID
+	// wasNew are those of them that the race deleted again, as they were seen.
+	wasNew map[types.NodeID]types.NodeView
 	// joined are those a login of an order made, on [frontDoor.explain]'s fork.
 	joined []types.NodeID
 	// untoldJoins are how many of them no client was told of.
@@ -542,6 +545,9 @@ type frontDoor struct {
 	// the level's own inputs, recorded at each registration and never
 	// read back from the server.
 	keys map[types.NodeID]fdKeys
+	// whose has the node that the last answered login gave each node key to, also one that
+	// is gone since ([frontDoor.sameNodes]).
+	whose map[key.NodePublic]types.NodeID
 	// firstUsed is each key's first use as first read, by its secret.
 	firstUsed map[string]time.Time
 	// authKeys is every auth key the case made, by its ID; keyToken is
@@ -980,15 +986,37 @@ func uniform(t *rapid.T, n int, label string) int {
 // fdLate is a COMMIT that is on its way when its connection breaks, and arrives
 // after so many points of the race, or once it is over.
 type fdLate struct {
-	points  atomic.Int64
-	arrives chan struct{}
-	arrive  func()
+	points          atomic.Int64
+	arrives, landed chan struct{}
+	arrive          func()
+	arrived         atomic.Bool
+	// afterStart has it still be on its way when the server stops, and arrive only
+	// once another has started, or waits for it ([frontDoor.startsAgain]).
+	afterStart bool
 }
 
 func newFDLate(points int) *fdLate {
-	l := &fdLate{arrives: make(chan struct{})}
+	l := &fdLate{arrives: make(chan struct{}), landed: make(chan struct{})}
 	l.points.Store(int64(points))
-	l.arrive = sync.OnceFunc(func() { close(l.arrives) })
+	l.arrive = sync.OnceFunc(func() {
+		l.arrived.Store(true)
+		close(l.arrives)
+	})
+
+	return l
+}
+
+// drawLate has the COMMIT without an answer arrive late, or not.
+func (fd *frontDoor) drawLate() *fdLate {
+	if !rapid.Bool().Draw(fd.t, "it arrives late") {
+		return nil
+	}
+
+	l := newFDLate(1 + uniform(fd.t, 12, "after points"))
+	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
+		l.afterStart = true
+		l.points.Store(math.MaxInt64)
+	}
 
 	return l
 }
@@ -997,16 +1025,17 @@ func newFDLate(points int) *fdLate {
 // writes at any time, so what is drawn never changes, and the rest is atomic.
 //
 // fails has the writes-th write or COMMIT of the race fail, which the database says
-// and any may do; failsNodes counts only the updates of nodes. loses has the race
-// lose the answer to the answers-th COMMIT, after the write that failed if both are
-// drawn, and late, not nil, has that COMMIT arrive after its connection broke.
+// and any may do; failsNodes counts only the updates of nodes, and servedFirst those of
+// them that memory serves already ([fdServedFirst]). loses has the race lose the answer
+// to the answers-th COMMIT, after the write that failed if both are drawn, and late, not
+// nil, has that COMMIT arrive after its connection broke.
 //
 // doubt has it be a login's, and the server's own question what is stored get no
 // answer until the race is over: then its device stays in doubt while meets, what
 // the login depended on, change.
 type fdFaults struct {
 	fails, loses, failsNodes bool
-	doubt                    bool
+	servedFirst, doubt       bool
 	// in is the call in which the COMMIT is that gets no answer, "" for any.
 	in    string
 	meets []string
@@ -1097,6 +1126,7 @@ func (fd *frontDoor) fault(point string) error {
 		kind, _, _ := strings.Cut(point, " ")
 		if !slices.Contains([]string{"create", "update", "delete", "commit"}, kind) ||
 			f.failsNodes && point != "update nodes" ||
+			f.servedFirst && !inCall(fdServedFirst[0]) ||
 			f.writes.Add(-1) != 0 {
 			return nil
 		}
@@ -1130,7 +1160,9 @@ func (fd *frontDoor) fault(point string) error {
 	f.met.Store(true)
 
 	if f.late != nil {
-		return &statemodel.LateCommitError{Err: errCommitAnswer, Arrives: f.late.arrives}
+		return &statemodel.LateCommitError{
+			Err: errCommitAnswer, Arrives: f.late.arrives, Landed: f.late.landed,
+		}
 	}
 
 	return errCommitAnswer
@@ -6417,6 +6449,7 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		},
 	)
 	fd.startsAnew()
+	fd.sameNodes(at + ": the start")
 
 	for _, nd := range fd.nodes {
 		nd.life.Restarted()
@@ -6746,6 +6779,12 @@ func (fd *frontDoor) requireLoaded(at string, ended map[types.NodeID]chan struct
 	}
 
 	fd.requireStored(at + ": as the restarted server loaded it")
+
+	// What a start makes other than it is stored, such as two nodes with one name, it
+	// stores: the next start has it so.
+	if d := statemodel.Persisted(fd.srv.State()); d != "" {
+		fd.t.Fatalf("%s: as the restarted server loaded it: %s", at, d)
+	}
 }
 
 // profileStep logs another user in on a known node's machine: another

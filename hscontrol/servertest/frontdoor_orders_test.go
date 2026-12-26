@@ -96,6 +96,9 @@ type op struct {
 	// approves: it is an SSH check that a person approves.
 	approves bool
 
+	// newest is the new node that it deleted, as it was seen, if it did.
+	newest types.NodeView
+
 	// breaks: it breaks every connection.
 	breaks bool
 
@@ -779,6 +782,7 @@ var raceKinds = []string{
 	"no expiry",
 	"a deadline",
 	"a deletion",
+	newDeletion,
 	"a decision on the device",
 	"a key's end",
 	"a user's end",
@@ -814,6 +818,20 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.crowded = len(ops) > 1
 	defer func() { fd.crowded = false }()
+
+	// Such a stop is before the work that the server put off, as a repair.
+	often := 8
+	if slices.ContainsFunc(ops, func(o *op) bool { return o.name == newDeletion }) {
+		often = 2
+
+		// The rows show what such a write left only until the server repairs it.
+		if fd.faults != nil && fd.faults.servedFirst {
+			often = 1
+		}
+	}
+
+	atOnce := !fd.breaks && (fd.faults == nil || fd.faults.late == nil) &&
+		uniform(fd.t, often, "the server stops at once") == 0
 
 	var turn atomic.Int64
 
@@ -914,10 +932,16 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	// The server can wait for a row that such a COMMIT holds, and the clock stands
 	// still for as long.
 	if fd.faults != nil && fd.faults.late != nil {
-		fd.faults.late.arrive()
+		if fd.faults.late.waitsForStart(fd.faults) {
+			atOnce = true
+		} else {
+			fd.faults.late.arrive()
+		}
 	}
 
-	fd.quiet(at)
+	if !atOnce {
+		fd.quiet(at)
+	}
 
 	fd.racing = false
 	fd.injected.Store(nil)
@@ -967,7 +991,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
-	if fd.faultMet() && !fd.faults.noAnswer.Load() {
+	if fd.faultMet() && !fd.faults.noAnswer.Load() && !atOnce {
 		fd.recovers(at)
 		fd.retries(at, ops)
 	}
@@ -976,7 +1000,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		o.polls = o.streams && o.client.Polling()
 	}
 
-	lost, reloaded := fd.reloads(at, ops)
+	lost, reloaded := fd.reloads(at, ops, atOnce)
 
 	for _, o := range ops {
 		took := o.at.To.Sub(o.at.From)
@@ -1010,6 +1034,17 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		}
 	}
 
+	before.wasNew = map[types.NodeID]types.NodeView{}
+
+	for _, o := range ops {
+		if !o.newest.Valid() || slices.Contains(before.new, o.newest.ID()) {
+			continue
+		}
+
+		before.new = append(before.new, o.newest.ID())
+		before.wasNew[o.newest.ID()] = o.newest
+	}
+
 	slices.Sort(before.new)
 	before.newNodeIDs(at+": "+shape, before.new...)
 
@@ -1036,12 +1071,14 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 			clear(m.approvals)
 		}
 
+		for _, nd := range m.nodes {
+			if reloaded {
+				nd.life.Restarted()
+			}
+		}
+
 		if lost {
 			for id, nd := range m.nodes {
-				if reloaded {
-					nd.life.Restarted()
-				}
-
 				was := before.nodes[id]
 				nv, ok := fd.srv.State().GetNodeByID(id)
 				nd.unheard = (was == nil || !was.mapped && !was.called) &&
@@ -1120,6 +1157,21 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		before.w.Topology.GoString(),
 	)
 	fd.adopt(won, before)
+
+	for _, o := range ops {
+		if o.name == newDeletion && o.newest.Valid() {
+			_, taken := before.whose[o.newest.NodeKey()]
+			fd.run.tally.step(fmt.Sprintf(
+				"%s: it took another's node key %t, a write fails %t, reloaded %t",
+				newDeletion,
+				taken,
+				fd.faultMet() && fd.faults.fails,
+				reloaded,
+			))
+		}
+	}
+
+	fd.sameNodes(at + ": " + shape)
 
 	// A write that lands before another elects its node for a moment; it then
 	// holds routes the history never saw it take.
@@ -1305,10 +1357,16 @@ func (fd *frontDoor) faultMet() bool { return fd.faults != nil && fd.faults.met.
 // reloads reports whether the race lost the answer to a COMMIT, and has the server
 // find out what is stored. Then it starts the server again, or not, which it reports
 // too: a server that goes on must hold what the rows do, and one that starts again
-// loads it, whatever memory had wrong.
-func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
+// loads it, whatever memory had wrong. atOnce has it stop first, before it found out
+// or did what it put off, also with no fault: what it answered holds then.
+func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 	if !fd.faultMet() {
-		return false, false
+		if atOnce {
+			fd.run.tally.step(fdStopsAtOnce + ": no fault")
+			fd.startsAgain(at)
+		}
+
+		return false, atOnce
 	}
 
 	fd.run.tally.step(
@@ -1326,7 +1384,12 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 
 	// The server knows that a write failed, and what it holds stands.
 	if !fd.faults.noAnswer.Load() {
-		return false, false
+		if atOnce {
+			fd.run.tally.step(fdStopsAtOnce + ": a write failed")
+			fd.startsAgain(at)
+		}
+
+		return atOnce, atOnce
 	}
 
 	for _, what := range fd.faults.meets {
@@ -1342,6 +1405,22 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		if o.lost && (o.key == "" || o.client != nil) {
 			fd.doubts[o.machine] = time.Now().Add(fdAsksAgain)
 		}
+	}
+
+	if atOnce {
+		fd.run.tally.step(fdStopsAtOnce + ": a COMMIT unanswered")
+
+		if l := fd.faults.late; l != nil && l.waitsForStart(fd.faults) {
+			for _, o := range ops {
+				if o.lost {
+					fd.run.tally.step("a COMMIT arrives after the stop, of " + o.kind())
+				}
+			}
+		}
+
+		fd.startsAgain(at)
+
+		return true, true
 	}
 
 	fd.recovers(at)
@@ -1361,6 +1440,16 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 		return true, false
 	}
 
+	fd.startsAgain(at)
+
+	return true, true
+}
+
+// fdStopsAtOnce is the stop that comes before the server did what it put off.
+const fdStopsAtOnce = "the server stops at once"
+
+// startsAgain stops the server and starts it from its database.
+func (fd *frontDoor) startsAgain(at string) {
 	// A server that starts again knows no session before.
 	fd.sat = map[types.NodeID]bool{}
 	for id := range fd.nodes {
@@ -1368,14 +1457,119 @@ func (fd *frontDoor) reloads(at string, ops []*op) (bool, bool) {
 	}
 
 	fd.stopsUnsure()
-	fd.srv.RestartWith(
-		fd.tb,
-		func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
-	)
-	fd.startsAnew()
-	fd.quiet(at)
 
-	return true, true
+	start := func() {
+		fd.srv.RestartWith(
+			fd.tb,
+			func(cfg *types.Config) { cfg.Node.DeviceApproval = fd.approval },
+		)
+	}
+
+	f := fd.faults
+	if f == nil || f.late == nil || !f.late.waitsForStart(f) {
+		start()
+		fd.startsAnew()
+		fd.quiet(at)
+
+		return
+	}
+
+	// A start that waits for the COMMIT has it arrive ([policymodel.Schedule.Stuck]).
+	fd.concurrently(at+": the start", nil, start)
+	fd.startsAnew()
+	fd.run.tally.step(fmt.Sprintf(
+		"a COMMIT arrives after the stop: the start waits for it %t",
+		f.late.arrived.Load(),
+	))
+	f.late.arrive()
+	<-f.late.landed
+
+	fd.servesStored(at)
+	fd.quiet(at)
+}
+
+// waitsForStart reports whether the COMMIT that got no answer is still on its way, and
+// stays so until the next start.
+func (l *fdLate) waitsForStart(f *fdFaults) bool {
+	return l.afterStart && f.noAnswer.Load() && !l.arrived.Load()
+}
+
+// servesStored holds the server to the rows: a COMMIT that arrived after its start is
+// served within the time it takes to ask again.
+func (fd *frontDoor) servesStored(at string) {
+	differs := func() string {
+		s := fd.srv.State()
+
+		stored := ""
+
+		p, err := s.DB().GetPolicy()
+		if err == nil {
+			stored = p.Data
+		} else if !errors.Is(err, types.ErrPolicyNotFound) {
+			return fmt.Sprintf("the stored policy cannot be read: %v", err)
+		}
+
+		if served := s.Policy().Data; served != stored {
+			return fmt.Sprintf(
+				"the policy in force is %q, the stored one %q",
+				served,
+				stored,
+			)
+		}
+
+		users, err := s.DB().ListUsers(nil)
+		if err != nil {
+			return fmt.Sprintf("the users cannot be read: %v", err)
+		}
+
+		if d := usersDiffer(users, s.Snapshot().Users()); d != "" {
+			return d
+		}
+
+		return statemodel.Persisted(s)
+	}
+
+	d := differs()
+	for wait := time.Duration(0); d != "" && wait < 2*fdAsksAgain; wait += time.Second {
+		<-time.After(time.Second)
+
+		d = differs()
+	}
+
+	if d != "" {
+		fd.t.Fatalf(
+			"%s: a COMMIT arrived after the start, and the server does not serve it: %s",
+			at,
+			d,
+		)
+	}
+}
+
+// usersDiffer is how the users that are served differ from the stored ones, or "".
+func usersDiffer(stored, served []types.User) string {
+	named := func(us []types.User) []string {
+		out := make([]string, 0, len(us))
+		for _, u := range us {
+			out = append(out, fmt.Sprintf(
+				"%d %s %q %s %s",
+				u.ID,
+				u.Name,
+				u.DisplayName,
+				u.Email,
+				u.ProviderIdentifier.String,
+			))
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	if was, is := named(stored), named(served); !slices.Equal(was, is) {
+		return fmt.Sprintf("the users served are %v, the stored ones %v", is, was)
+	}
+
+	return ""
 }
 
 // fdAsksAgain bounds how long after the database answers again the server may first
@@ -1384,8 +1578,28 @@ const fdAsksAgain = 15 * time.Second
 
 // stopsUnsure notes, of a server about to stop, the nodes with a session whose
 // device may be in doubt still: the end of the session is in memory alone, and a
-// restart loses it (DECISIONS.md, "What is durable is served").
+// restart loses it (DECISIONS.md, "What is durable is served"). So is one that the
+// database refused, until the server writes it again.
 func (fd *frontDoor) stopsUnsure() {
+	if f := fd.faults; f != nil &&
+		slices.ContainsFunc(
+			f.struck,
+			func(s fdStrike) bool { return s.refused && s.served },
+		) {
+		rows, err := fd.srv.State().DB().ListNodes()
+		if err != nil {
+			fd.t.Fatalf("the rows of a server about to stop: %v", err)
+		}
+
+		for _, row := range rows {
+			nv, ok := fd.srv.State().GetNodeByID(row.ID)
+			if ok && row.LastSeen != nil && nv.LastSeen().Valid() &&
+				row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond)) {
+				fd.untold[row.ID] = *row.LastSeen
+			}
+		}
+	}
+
 	for _, n := range fd.w.Topology.Nodes {
 		nv, ok := fd.srv.State().GetNodeByID(n.ID)
 		if ok && nv.ActiveSessions() > 0 && nv.LastSeen().Valid() &&
@@ -2037,6 +2251,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		nodes:        map[types.NodeID]*fdNode{},
 		authKeys:     map[string]*fdKey{},
 		keys:         maps.Clone(fd.keys),
+		whose:        maps.Clone(fd.whose),
 		approvals:    maps.Clone(fd.approvals),
 		idle:         maps.Clone(fd.idle),
 		gone:         maps.Clone(fd.gone),
@@ -2046,6 +2261,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		held:         maps.Clone(fd.held),
 		spoke:        map[types.NodeID]bool{},
 		new:          slices.Clone(fd.new),
+		wasNew:       fd.wasNew,
 		keyless:      fd.keyless,
 		streamed:     fd.streamed,
 		onward:       maps.Clone(fd.onward),
@@ -2112,6 +2328,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		}
 	}
 
+	fd.whose = m.whose
 	fd.keyless, fd.onward, fd.outdated = m.keyless, m.onward, m.outdated
 	fd.oidcUsers = m.oidcUsers
 	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
@@ -2454,6 +2671,74 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	})
 
 	return out
+}
+
+// mayJoin reports whether o is a login, which can make a node.
+func (o *op) mayJoin() bool {
+	return o.client != nil && strings.HasPrefix(o.name, "a login")
+}
+
+// newDeletion names a deletion of a node that the race makes.
+const newDeletion = "a deletion of a new node"
+
+// newDeletionOp deletes the first node that a login of the race makes, once the server
+// shows it: that login may be under way still.
+func (fd *frontDoor) newDeletionOp() *op {
+	was := map[types.NodeID]bool{}
+	for id := range fd.nodes {
+		was[id] = true
+	}
+
+	var nv types.NodeView
+
+	id := func() types.NodeID {
+		if !nv.Valid() {
+			return 0
+		}
+
+		return nv.ID()
+	}
+
+	o := fd.admin(newDeletion, func() error {
+		wakes := fd.srv.State().Subscribe()
+		defer wakes.Close()
+
+		for {
+			for _, n := range fd.srv.State().Snapshot().ListNodes().All() {
+				if !was[n.ID()] {
+					nv = n
+
+					return fd.send(
+						http.MethodDelete,
+						fmt.Sprintf("/api/v1/node/%d", n.ID()),
+						nil,
+						nil,
+					)
+				}
+			}
+
+			select {
+			case <-wakes.C:
+			case <-time.After(time.Millisecond):
+				// The clock moves only once nobody goes on: no login made one.
+				return nil
+			}
+		}
+	}, func(m *frontDoor) bool { return !nv.Valid() || m.nodes[id()] != nil },
+		func(m *frontDoor, _ statemodel.Window) {
+			if nv.Valid() {
+				m.forget(id())
+			}
+		})
+
+	run := o.run
+	o.run = func() {
+		run()
+
+		o.node, o.newest = id(), nv
+	}
+
+	return o
 }
 
 // decisionOp turns the decision on n's device.
@@ -4142,15 +4427,26 @@ func (fd *frontDoor) comesFirst(at string, n policymodel.Node) {
 	}
 
 	w := fd.loginWait(at, n, true)
+	// The server may stop meanwhile, and forget it.
+	fd.waits = append(fd.waits, w)
 	ops := []*op{fd.sharing(at, n, persist.Persist{PrivateNodeKey: w.shared}, false)}
 	fd.faults = nil
 
 	fd.orders(at, ops, nil, n.ID)
 	fd.afterRace(at, ops, nil)
 
-	fd.waits = append(fd.waits, w)
+	// Nothing stores a node without a stream again, once a login took its key.
+	on, held := fd.holder(w.sharedKey())
+	if held && fd.patient && rapid.Bool().Draw(fd.t, "its client goes away") {
+		fd.setOnline(at, "end", policymodel.SetOnline{ID: on.ID, Online: false})
+		fd.quiet(at)
+		fd.model()
+	}
+
 	fd.run.tally.step(fmt.Sprintf(
-		"one node key: a login comes first, streams %t", fd.streamsUnder(w.shared),
+		"one node key: a login comes first, held %t, streams %t",
+		held,
+		fd.streamsUnder(w.shared),
 	))
 }
 
@@ -4801,6 +5097,8 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	}
 
 	if l.told != nil {
+		m.toldOf(l.told.PrivateNodeKey.Public(), id)
+
 		// Whoever held the node before holds nothing now.
 		was := m.keys[id].disco
 		m.keys[id] = fdKeys{
@@ -4897,6 +5195,47 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 	}
 
 	nd.tc, nd.asked = l.client, l.tags
+}
+
+// toldOf notes that an answered login gave node key k to node id.
+func (fd *frontDoor) toldOf(k key.NodePublic, id types.NodeID) {
+	if fd.whose == nil {
+		fd.whose = map[key.NodePublic]types.NodeID{}
+	}
+
+	fd.whose[k] = id
+}
+
+// sameNodes holds each node key to the node that the last answered login gave it, or to
+// none, once that node is deleted. No order of a race and no fault excuses another, nor
+// does a start: whoever polls under that key is then that other node, and its user.
+func (fd *frontDoor) sameNodes(at string) {
+	for id, k := range fd.keys {
+		if !k.node.IsZero() && !fd.nodes[id].unknownKey {
+			fd.toldOf(k.node, id)
+		}
+	}
+
+	for k, id := range fd.whose {
+		nv, ok := fd.srv.State().GetNodeByNodeKey(k)
+		if !ok || nv.ID() == id {
+			continue
+		}
+
+		// A login without an answer may have given it to that one.
+		if nd := fd.nodes[nv.ID()]; nd != nil && nd.unknownKey {
+			continue
+		}
+
+		fd.t.Fatalf(
+			"%s: node key %s is that of n%d by the last answer, and is n%d's of %s now",
+			at,
+			k.ShortString(),
+			id,
+			nv.ID(),
+			nv.Owner().Name(),
+		)
+	}
 }
 
 // takesKey has the node that had the node key of the login, which took or made node id,
@@ -5151,7 +5490,12 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	st := l.fd.srv.State()
 	made := func(is func(types.NodeView) bool) types.NodeID {
 		for _, id := range m.new {
-			if nv, ok := st.GetNodeByID(id); ok && is(nv) {
+			nv, ok := st.GetNodeByID(id)
+			if !ok {
+				nv, ok = m.wasNew[id]
+			}
+
+			if ok && is(nv) {
 				return id
 			}
 		}
@@ -5752,6 +6096,15 @@ type fdWait struct {
 	login *loginOp
 }
 
+// sharedKey is the node key of the login that w waits for, zero for none.
+func (w *fdWait) sharedKey() key.NodePublic {
+	if w == nil || w.lost || w.shared.IsZero() {
+		return key.NodePublic{}
+	}
+
+	return w.shared.Public()
+}
+
 // loginWait has a new client of n's device ask for a login in a browser, and
 // leaves it open. Who the person logs in as is drawn once they answer. keyed: it has a
 // node key already.
@@ -5846,10 +6199,10 @@ func (fd *frontDoor) answerable() *fdWait {
 			)
 	})
 
-	// First the login that takes the node key of an open stream.
+	// First the login that takes the node key of another client's node.
 	slices.SortStableFunc(fd.waits, func(a, b *fdWait) int {
 		takes := func(w *fdWait) int {
-			if fd.streamsUnder(w.shared) {
+			if _, held := fd.holder(w.sharedKey()); held {
 				return 0
 			}
 
@@ -6561,14 +6914,12 @@ func (fd *frontDoor) drawFault() {
 
 		if f.failsNodes {
 			f.writes.Store(int64(1 + uniform(fd.t, 4, "which write of a node")))
+			f.servedFirst = rapid.Bool().Draw(fd.t, "one that is served first")
 		}
 	}
 
 	if f.loses {
-		if rapid.Bool().Draw(fd.t, "it arrives late") {
-			f.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
-		}
-
+		f.late = fd.drawLate()
 		f.answers.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
 	}
 }
@@ -6632,6 +6983,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	if !fd.breaks {
 		if ops, n := fd.doubted(at); len(ops) > 0 {
 			return ops, n
+		}
+
+		if o := fd.lostWrite(); o != nil {
+			return []*op{o}, focus
 		}
 
 		if ops, n := fd.lostKey(at); len(ops) > 0 {
@@ -6718,6 +7073,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		ops = append(ops, o)
+	}
+
+	if len(ops) < orderLimit && slices.ContainsFunc(ops, (*op).mayJoin) &&
+		!slices.ContainsFunc(ops, func(o *op) bool { return o.name == newDeletion }) &&
+		uniform(fd.t, 3, "the new node is deleted") == 0 {
+		ops = append(ops, fd.newDeletionOp())
 	}
 
 	// The server reads all users again when one changes, also while it deletes
@@ -6960,9 +7321,7 @@ func (fd *frontDoor) unsureThen(
 	fd.faults = &fdFaults{loses: true, doubt: true, in: call}
 	fd.faults.answers.Store(1)
 
-	if rapid.Bool().Draw(fd.t, "it arrives late") {
-		fd.faults.late = newFDLate(1 + uniform(fd.t, 12, "after points"))
-	}
+	fd.faults.late = fd.drawLate()
 
 	ops, what := append(make([]*op, 0, orderLimit), first), meets.names
 
@@ -7004,6 +7363,27 @@ func (fd *frontDoor) unsureThen(
 	}
 
 	return ops
+}
+
+// lostWrite has the write of a policy or of a user get no answer to its COMMIT, nil for
+// none: what every start reads, and no device waits for.
+func (fd *frontDoor) lostWrite() *op {
+	if !fd.forgetful || uniform(fd.t, 6, "a write is lost") > 0 {
+		return nil
+	}
+
+	local := slices.DeleteFunc(slices.Clone(fd.w.Topology.Users), policymodel.User.OIDC)
+
+	o, call := fd.policyOp, "(*State).writePolicyLocked("
+	if len(local) > 0 && rapid.Bool().Draw(fd.t, "the write of a user") {
+		u := local[uniform(fd.t, len(local), "the user written")]
+		o, call = func() *op { return fd.userRename(u) }, "(*State).writeUser("
+	}
+
+	fd.faults = &fdFaults{loses: true, in: call, late: fd.drawLate()}
+	fd.faults.answers.Store(1)
+
+	return o()
 }
 
 // lostKeyMeets are what the removal of a key meets whose COMMIT got no answer
@@ -7086,8 +7466,10 @@ func (fd *frontDoor) raceWaits(
 		takes *fdWait
 	)
 
-	if w := fd.answerable(); w != nil &&
-		(fd.streamsUnder(w.shared) || rapid.Bool().Draw(fd.t, "a wait ends")) {
+	w := fd.answerable()
+	_, held := fd.holder(w.sharedKey())
+
+	if w != nil && (held || rapid.Bool().Draw(fd.t, "a wait ends")) {
 		// Of a check either end: what becomes of the destination decides too.
 		on := w.nodes[uniform(fd.t, len(w.nodes), "the end it is on")]
 		n, _ := fd.w.Topology.Node(on)
@@ -7167,6 +7549,44 @@ func (fd *frontDoor) raceWaits(
 		ops = append(ops, fd.loginOf(at, focus, k, true).op)
 
 		fd.run.tally.step("a wait ends: its user logs in once more")
+	}
+
+	// The user of the stream's node logs in too, with another client: the stream goes on
+	// if that is first, whoever has its key then.
+	first := false
+
+	if takes != nil && !takes.lost && len(ops) == 1 && fd.streamsUnder(takes.shared) {
+		n, _ := fd.holder(takes.shared.Public())
+		if u, ok := fd.w.Topology.User(n.User); ok && !n.Tagged() {
+			own := fd.loginOf(at, n, fd.mint(at, u, nil), true).op
+			ops = append(ops, own)
+
+			first = rapid.Bool().Draw(fd.t, "that is first")
+			if first {
+				own.over = make(chan struct{})
+				takes.op.after = own
+			}
+
+			fd.run.tally.step(fmt.Sprintf(
+				"a wait ends: the user of the stream logs in too, first %t, as another %t",
+				first,
+				takes.login != nil && takes.login.user.ID != u.ID,
+			))
+		}
+	}
+
+	// The node that takes the key of another is gone at once. A stream that goes on under
+	// that key meanwhile shows only while the node is there.
+	if held && !first && len(ops) < orderLimit &&
+		rapid.Bool().Draw(fd.t, "what it makes is deleted") {
+		ops = append(ops, fd.newDeletionOp())
+
+		// What the login changed of the other node may be stored after it.
+		if fd.patient && fd.faults == nil &&
+			rapid.Bool().Draw(fd.t, "the row of the other node fails") {
+			fd.faults = &fdFaults{fails: true, failsNodes: true, servedFirst: true}
+			fd.faults.writes.Store(int64(1 + uniform(fd.t, 2, "which row")))
+		}
 	}
 
 	return ops, focus
@@ -9736,4 +10156,31 @@ func TestAnApprovalHoldsForThePolicyItWasAskedUnder(t *testing.T) {
 		m.approvesUnder(m.policyWrites, window(time.Minute, time.Minute)),
 		"asked after it",
 	)
+}
+
+// TestUsersThatDiffer: a user of the rows that is not served is one, in any order.
+func TestUsersThatDiffer(t *testing.T) {
+	a, b := types.User{Name: "a"}, types.User{Name: "b"}
+	a.ID, b.ID = 1, 2
+
+	assert.Empty(t, usersDiffer([]types.User{a, b}, []types.User{b, a}))
+	assert.NotEmpty(t, usersDiffer([]types.User{a, b}, []types.User{a}))
+}
+
+// TestALateCommitOutlivesTheStop: only one that got no answer and is still on its way
+// does, and only where the case has it so.
+func TestALateCommitOutlivesTheStop(t *testing.T) {
+	for _, tt := range []struct{ after, unanswered, arrived, want bool }{
+		{after: true, unanswered: true, want: true},
+		{after: true},
+		{unanswered: true},
+		{after: true, unanswered: true, arrived: true},
+	} {
+		l, f := newFDLate(1), &fdFaults{}
+		l.afterStart = tt.after
+		f.noAnswer.Store(tt.unanswered)
+		l.arrived.Store(tt.arrived)
+
+		assert.Equal(t, tt.want, l.waitsForStart(f), "%+v", tt)
+	}
 }

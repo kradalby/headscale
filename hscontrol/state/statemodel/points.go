@@ -106,7 +106,9 @@ func (p *pointPool) BeginTx(
 	ctx context.Context,
 	opts *sql.TxOptions,
 ) (gorm.ConnPool, error) {
-	tx, err := p.db.BeginTx(ctx, opts)
+	// The end of ctx takes back what was not committed yet, which no request or server
+	// that ends does with a COMMIT on its way.
+	tx, err := p.db.BeginTx(context.WithoutCancel(ctx), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +134,8 @@ func (p *pointPool) BeginTx(
 type LateCommitError struct {
 	Err     error
 	Arrives <-chan struct{}
+	// Landed, if set, is closed once the database did it.
+	Landed chan<- struct{}
 }
 
 func (l *LateCommitError) Error() string { return l.Err.Error() }
@@ -168,6 +172,10 @@ func (t *pointTx) Commit() error {
 			_ = t.Tx.Commit()
 
 			t.freed()
+
+			if late.Landed != nil {
+				close(late.Landed)
+			}
 		}()
 
 		return late
