@@ -52,6 +52,16 @@ var v0Path = map[credKind]string{
 	credClient:  "/api/headscale/v0/oauth-clients/",
 }
 
+// credLists are the rows of a v0 list of each kind.
+var credLists = map[credKind]string{
+	credAuthKey: "authKeys", credAPIKey: "apiKeys", credClient: "oauthClients",
+}
+
+// credScope is what a credential needs to end one of a kind.
+var credScope = map[credKind]string{
+	credAuthKey: scopeAuthKeys, credAPIKey: scopeAll, credClient: scopeOAuthKeys,
+}
+
 // cred is one credential as the model has it.
 type cred struct {
 	kind               credKind
@@ -60,6 +70,8 @@ type cred struct {
 	user uint
 	// tags are what an auth key gives, and what a client or a token holds.
 	tags []int
+	// scopes are what an API key, a client or a token may do, sorted.
+	scopes []string
 	// expiry is when it stops working, zero for never.
 	expiry time.Time
 	// revoked is the time an end landed, between the two; gone that its record
@@ -68,8 +80,8 @@ type cred struct {
 	gone    bool
 
 	reusable, ephemeral, used bool
-	// preapproved and about are an auth key's; maker owns the API key that made
-	// it, 0 for none, and byToken is set on one that a token made.
+	// preapproved is an auth key's, about its or a client's; maker owns the API key
+	// that made it, 0 for none, and byToken is set on one that a token made.
 	preapproved bool
 	about       string
 	maker       uint
@@ -163,7 +175,7 @@ func (fd *frontDoor) credentialsStep() {
 
 		x := c.creds[uniform(fd.t, len(c.creds), "credential")]
 
-		switch uniform(fd.t, 5, "credential op") {
+		switch uniform(fd.t, 6, "credential op") {
 		case 0:
 			c.mint()
 		case 1:
@@ -174,6 +186,8 @@ func (fd *frontDoor) credentialsStep() {
 			c.race(x)
 		case 4:
 			c.gives()
+		case 5:
+			c.reaches()
 		}
 	}
 
@@ -271,6 +285,7 @@ func (c *credCase) step() {
 		"race",
 		"gives",
 		"gives",
+		"reaches",
 		"policy",
 		"node",
 		"user",
@@ -287,6 +302,8 @@ func (c *credCase) step() {
 		c.used(x, c.lets(x, nil), c.use(x))
 	case "gives":
 		c.gives()
+	case "reaches":
+		c.reaches()
 	case "policy":
 		c.owners()
 	case "end":
@@ -352,7 +369,7 @@ func (c *credCase) call(bearer, method, path string, body, out any) (int, []byte
 		c.t.Fatal(err)
 	}
 
-	if resp.StatusCode/100 == 5 {
+	if resp.StatusCode/100 == 5 && resp.StatusCode != http.StatusNotImplemented {
 		c.t.Fatalf("%s: %s %s: %d: %s", c.at, method, path, resp.StatusCode, msg)
 	}
 
@@ -458,7 +475,7 @@ func (c *credCase) mintOf(kind credKind) {
 			by.sees(now)
 		}
 	case credAPIKey:
-		x.expiry = now.Add(life)
+		x.expiry, x.scopes = now.Add(life), []string{scopeAll}
 		body := map[string]any{"expiry": x.expiry}
 
 		if us := c.w.Topology.Users; len(us) > 0 && rapid.Bool().Draw(c.t, "owned") {
@@ -468,16 +485,14 @@ func (c *credCase) mintOf(kind credKind) {
 
 		c.must(http.MethodPost, "/api/headscale/v0/api-keys", body, &made)
 	case credClient:
+		var tags []int
 		if defined && uniform(c.t, 4, "a client without tags") > 0 {
-			x.tags = c.keyTagsDraw(t)
+			tags = c.keyTagsDraw(t)
 		}
 
-		c.must(
-			http.MethodPost,
-			"/api/headscale/v0/oauth-clients",
-			map[string]any{"scopes": []string{"all"}, "tags": tagNames(x.tags)},
-			&made,
-		)
+		c.makesClient(c.caller(), tags, rapid.Bool().Draw(c.t, "in v2"))
+
+		return
 	case credToken:
 		if x := c.any(
 			"client",
@@ -519,8 +534,9 @@ type credUse struct {
 	node types.NodeID
 	// token is what a client's secret was traded for.
 	token string
-	// tags are what the token holds, or those of the node.
+	// tags are what the token holds, or those of the node; scopes the token's.
 	tags   []int
+	scopes []string
 	at     time.Time
 	client *TestClient
 	// from and to are when the use began and ended.
@@ -542,12 +558,13 @@ func (c *credCase) useOf(x *cred) credUse {
 	case credAuthKey:
 		return c.join(x, nil)
 	case credClient:
-		return c.trade(x, nil)
+		return c.trade(x, nil, nil)
 	case credAPIKey, credToken:
+		// Whatever the scopes.
 		status, msg := c.call(
 			x.secret,
 			http.MethodGet,
-			"/api/headscale/v0/users",
+			"/api/headscale/v0/me",
 			nil,
 			nil,
 		)
@@ -561,33 +578,51 @@ func (c *credCase) useOf(x *cred) credUse {
 	return credUse{}
 }
 
-// trade has client x ask for a token that holds the tags asked, or for no tags of its
-// own.
-func (c *credCase) trade(x *cred, asked []int) credUse {
+// trade has client x ask for a token that holds the tags asked and may do what the scopes
+// asked allow, or for none, which is all of its own.
+func (c *credCase) trade(x *cred, asked []int, narrow []string) credUse {
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
+		Scope       string `json:"scope"`
+		Tags        string `json:"tags"`
 	}
 
 	form := url.Values{
 		"grant_type": {"client_credentials"}, "client_secret": {x.secret},
 	}
-	holds := x.tags
+	holds, may := x.tags, x.scopes
 
 	if len(asked) > 0 {
 		form.Set("tags", strings.Join(tagNames(asked), " "))
 		holds = asked
 	}
 
+	if len(narrow) > 0 {
+		form.Set("scope", strings.Join(narrow, " "))
+		may = narrow
+	}
+
 	at := time.Now()
 	status, msg := c.call("", http.MethodPost, "/api/v2/oauth/token", form, &tok)
 
+	if d := tokenSays(
+		tok.Scope,
+		tok.Tags,
+		may,
+		holds,
+	); status == http.StatusOK &&
+		d != "" {
+		c.t.Fatalf("%s: %s gives a token that says %s", c.at, x, d)
+	}
+
 	return credUse{
-		in:    status == http.StatusOK,
-		why:   fmt.Sprintf("%d %s", status, msg),
-		token: tok.AccessToken,
-		tags:  holds,
-		at:    at.Add(time.Duration(tok.ExpiresIn) * time.Second),
+		in:     status == http.StatusOK,
+		why:    fmt.Sprintf("%d %s", status, msg),
+		token:  tok.AccessToken,
+		tags:   holds,
+		scopes: may,
+		at:     at.Add(time.Duration(tok.ExpiresIn) * time.Second),
 	}
 }
 
@@ -668,7 +703,7 @@ func (c *credCase) effect(x *cred, u credUse) {
 	case x.kind == credClient:
 		c.creds = append(c.creds, &cred{
 			kind: credToken, id: "of " + x.id, secret: u.token, client: x, expiry: u.at,
-			tags: u.tags,
+			tags: u.tags, scopes: u.scopes,
 		})
 		c.met["made: "+credKinds[credToken]]++
 	}
@@ -792,6 +827,8 @@ func (c *credCase) end(x *cred) {
 	switch {
 	case by != nil && by.state(from) != "valid":
 		want = http.StatusUnauthorized
+	case by != nil && !grants(by.scopes, credScope[x.kind]):
+		want = http.StatusForbidden
 	case x.gone:
 		want = http.StatusNotFound
 	}
@@ -1242,8 +1279,31 @@ type credWant struct {
 	*cred
 
 	owner *apiv0.Owner
+	// by is who made an OAuth client, nil for nobody who is still there.
+	by    *policymodel.User
 	asked time.Time
 	kept  time.Duration
+}
+
+func (w credWant) revokedIn() statemodel.Window {
+	return statemodel.Window{From: w.revoked[0], To: w.revoked[1]}
+}
+
+// ended is how have the times of the end and of the removal of the record differ, or "".
+func (w credWant) ended(revoked, removal *time.Time) string {
+	if !w.isRevoked() {
+		return join(
+			sameJSON("revoked", revoked, nil),
+			sameJSON("removal", removal, nil),
+		)
+	}
+
+	d := within("revoked", revoked, w.revokedIn())
+	if w.kept == 0 || revoked == nil {
+		return join(d, sameJSON("removal", removal, nil))
+	}
+
+	return join(d, sameJSON("removal", removal, fdMicro(revoked.Add(w.kept))))
 }
 
 // lastSeen is how have differs from the uses, or "".
@@ -1310,27 +1370,7 @@ var v0APIKeyFields = statemodel.Fields[*apiv0.APIKey, credWant]{
 		{
 			Fields: []string{"Revoked", "Removal"},
 			Diff: func(a *apiv0.APIKey, w credWant) string {
-				if !w.isRevoked() {
-					return join(
-						sameJSON("revoked", a.Revoked, nil),
-						sameJSON("removal", a.Removal, nil),
-					)
-				}
-
-				d := within(
-					"revoked",
-					a.Revoked,
-					statemodel.Window{From: w.revoked[0], To: w.revoked[1]},
-				)
-
-				if w.kept == 0 || a.Revoked == nil {
-					return join(d, sameJSON("removal", a.Removal, nil))
-				}
-
-				return join(
-					d,
-					sameJSON("removal", a.Removal, fdMicro(a.Revoked.Add(w.kept))),
-				)
+				return w.ended(a.Revoked, a.Removal)
 			},
 		},
 	},
@@ -1402,7 +1442,23 @@ func (c *credCase) judgeFields(x *cred, msg []byte, now time.Time) {
 		if asks {
 			blind = apiKeyFields.Blind(&a, want, now)
 		}
-	case credClient, credToken:
+	case credClient:
+		var a apiv0.OAuthClient
+
+		err := json.Unmarshal(msg, &a)
+		if err != nil {
+			c.t.Fatalf("%s: %s: %v: %s", c.at, x, err, msg)
+		}
+
+		want := c.clientWant(x, now)
+		d = v0ClientFields.Diff(&a, want)
+
+		if asks {
+			blind = v0ClientFields.Blind(&a, want, now)
+		}
+
+		c.judgeV2Client(x)
+	case credToken:
 		return
 	}
 
@@ -1469,31 +1525,30 @@ func (c *credCase) judgeV1APIKeys() {
 func (c *credCase) judgeLists() {
 	c.judgeV1APIKeys()
 
-	for kind, field := range map[credKind]string{
-		credAuthKey: "authKeys", credAPIKey: "apiKeys", credClient: "oauthClients",
-	} {
+	for _, kind := range []credKind{credAuthKey, credAPIKey, credClient} {
 		// The front door judges its auth keys, and makes clients of its own.
 		if c.beside && kind != credAPIKey {
 			continue
 		}
 
-		var page map[string]json.RawMessage
+		list := strings.Trim(strings.TrimPrefix(v0Path[kind], "/api/headscale/v0"), "/")
+		all := c.pages(c.at, list, func(path string, out any) {
+			c.must(http.MethodGet, path, nil, out)
+		})
 
-		c.must(
-			http.MethodGet,
-			strings.TrimSuffix(v0Path[kind], "/")+"?pageSize=1000",
-			nil,
-			&page,
-		)
+		var page map[string][]v0Cred
 
-		var rows []v0Cred
-
-		err := json.Unmarshal(page[field], &rows)
+		err := json.Unmarshal(all, &page)
 		if err != nil {
 			c.t.Fatalf("%s: v0 lists %ss: %v", c.at, credKinds[kind], err)
 		}
 
-		c.sameIDs("v0", kind, rows, func(x *cred) bool { return !x.gone })
+		c.sameIDs(
+			"v0",
+			kind,
+			page[credLists[kind]],
+			func(x *cred) bool { return !x.gone },
+		)
 	}
 
 	if c.beside {

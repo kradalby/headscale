@@ -125,7 +125,7 @@ func sameTags(a, b []int) bool {
 
 // gives has clients narrow tokens, and tokens give tags to what they make.
 func (c *credCase) gives() {
-	ways := []func(*cred, []int, bool){c.givesKey, c.givesClient}
+	ways := []func(*cred, []int, bool){c.givesKey, c.makesClient}
 	if !c.beside {
 		ways = append(ways, c.givesNode)
 	}
@@ -160,20 +160,48 @@ func (c *credCase) gives() {
 	}
 }
 
-// narrows has client x ask for a token of the tags asked. One that holds none and has
-// every scope may ask for any.
+// narrows has client x ask for a token of the tags asked, and of all its scopes or a few.
+// One that holds no tags and has every scope may ask for any.
 func (c *credCase) narrows(x *cred, asked []int) {
 	var not []int
-	if len(x.tags) > 0 {
+	if len(x.tags) > 0 || !slices.Contains(x.scopes, scopeAll) {
 		not = policymodel.NewView(c.w).MayNotGive(x.tags, asked)
 	}
 
+	var narrow []string
+	if rapid.Bool().Draw(c.t, "asks for scopes") {
+		narrow = scopesDraw(c.t)
+	}
+
+	more := slices.DeleteFunc(
+		slices.Clone(narrow),
+		func(s string) bool { return grants(x.scopes, s) },
+	)
 	state := x.state(time.Now())
-	if state == "valid" && len(not) > 0 {
+
+	switch {
+	case state != "valid":
+	case len(more) > 0:
+		state = "asked for more scopes"
+	case len(not) > 0:
 		state = "asked for others' tags"
 	}
 
-	u := c.trade(x, asked)
+	u := c.trade(x, asked, narrow)
+
+	if state == "asked for more scopes" &&
+		(!strings.Contains(u.why, `"invalid_scope"`) ||
+			!strings.Contains(u.why, "scope "+more[0]+" is not granted")) {
+		c.t.Fatalf(
+			"%s: %s of %v trades for a token of %v: %s, want %q",
+			c.at,
+			x,
+			x.scopes,
+			narrow,
+			u.why,
+			more[0],
+		)
+	}
 
 	if state == "asked for others' tags" &&
 		(!strings.Contains(u.why, `"invalid_target"`) ||
@@ -201,7 +229,8 @@ func (c *credCase) knows(x *cred) {
 
 	var me struct {
 		Authorization struct {
-			Tags []string `json:"tags"`
+			Scopes []string `json:"scopes"`
+			Tags   []string `json:"tags"`
 		} `json:"authorization"`
 	}
 
@@ -221,13 +250,17 @@ func (c *credCase) knows(x *cred) {
 		}
 	}
 
-	if status != http.StatusOK || !slices.Equal(me.Authorization.Tags, want) {
+	may := slices.Sorted(slices.Values(me.Authorization.Scopes))
+
+	if status != http.StatusOK || !slices.Equal(me.Authorization.Tags, want) ||
+		!slices.Equal(may, x.scopes) {
 		c.t.Fatalf(
-			"%s: token %s of %v may give %v: %d %s",
+			"%s: token %s of %v may give %v, and do %v: %d %s",
 			c.at,
 			x,
 			tagNames(x.tags),
 			want,
+			x.scopes,
 			status,
 			msg,
 		)
@@ -237,22 +270,27 @@ func (c *credCase) knows(x *cred) {
 // v0Nodes is where v0 has the nodes.
 const v0Nodes = "/api/headscale/v0/nodes/"
 
-// credRefusal is the answer to a token that gives tags: OK, or the status and a part of
-// the body.
+// credRefusal is the answer to a credential that asks for something: OK, or the status
+// and a part of the body.
 type credRefusal struct {
 	status int
 	says   string
 }
 
-// refuses is what v2, or v0, answers token x that gives the tags asked: v2 looks for tags
-// the policy does not have first, and v0 last.
-func (c *credCase) refuses(x *cred, asked []int, v2 bool) credRefusal {
+// refuses is what v2, or v0, answers x that gives the tags asked with the scopes for it
+// or not, as lacks says: v2 looks for tags the policy does not have first, and v0 last.
+// An API key gives any tag.
+func (c *credCase) refuses(x *cred, asked []int, v2 bool, lacks credRefusal) credRefusal {
 	gone := c.undefined(asked)
-	not := policymodel.NewView(c.w).MayNotGive(x.tags, asked)
+
+	var not []int
+	if x.kind != credAPIKey {
+		not = policymodel.NewView(c.w).MayNotGive(x.tags, asked)
+	}
 
 	switch {
-	case x.state(time.Now()) != "valid":
-		return credRefusal{http.StatusUnauthorized, ""}
+	case lacks.status != http.StatusOK:
+		return lacks
 	case v2 && len(gone) > 0:
 		return credRefusal{http.StatusBadRequest, tagsNotPermitted(gone)}
 	case v2 && len(not) > 0:
@@ -277,24 +315,6 @@ func (c *credCase) given(
 		method = http.MethodPut
 	}
 
-	status, msg := c.call(x.secret, method, path, body, out)
-
-	if status != want.status && (want.status != http.StatusOK || status/100 != 2) ||
-		!strings.Contains(string(msg), want.says) {
-		c.t.Fatalf(
-			"%s: token %s of %v gives %s the tags %v: %d %s, want %d %s",
-			c.at,
-			x,
-			tagNames(x.tags),
-			what,
-			tagNames(asked),
-			status,
-			msg,
-			want.status,
-			want.says,
-		)
-	}
-
 	c.met[fmt.Sprintf(
 		"given to %s in v2 %t: %d, tags held %d, asked %d",
 		what,
@@ -304,7 +324,15 @@ func (c *credCase) given(
 		len(asked),
 	)]++
 
-	return want.status == http.StatusOK
+	return c.calls(
+		x,
+		fmt.Sprintf("gives %s the tags %v", what, tagNames(asked)),
+		want,
+		method,
+		path,
+		body,
+		out,
+	)
 }
 
 // givesKey has token by make an auth key.
@@ -347,6 +375,11 @@ func (c *credCase) givesKey(by *cred, asked []int, v2 bool) {
 		}
 	}
 
+	lacks := by.lacks(scopeAuthKeys, false)
+	if v2 {
+		lacks = by.lacksToMake(scopeAuthKeys)
+	}
+
 	var made struct {
 		ID      string    `json:"id"`
 		Prefix  string    `json:"prefix"`
@@ -360,7 +393,7 @@ func (c *credCase) givesKey(by *cred, asked []int, v2 bool) {
 		"an auth key",
 		v2,
 		asked,
-		c.refuses(by, asked, v2),
+		c.refuses(by, asked, v2, lacks),
 		path,
 		body,
 		&made,
@@ -392,42 +425,6 @@ func (c *credCase) givesKey(by *cred, asked []int, v2 bool) {
 		token: true, reusable: x.reusable, ephemeral: x.ephemeral, secret: x.secret,
 		tags: x.tags, expiry: x.expiry, made: x.made,
 	}
-}
-
-// givesClient has token by make an OAuth client.
-func (c *credCase) givesClient(by *cred, asked []int, v2 bool) {
-	path := "/api/headscale/v0/oauth-clients"
-	body := map[string]any{"scopes": []string{"all"}, "tags": tagNames(asked)}
-
-	if v2 {
-		path, body["keyType"] = "/api/v2/tailnet/-/keys", "client"
-	}
-
-	from := time.Now()
-
-	var made struct {
-		ID  string `json:"id"`
-		Key string `json:"key"`
-	}
-
-	if !c.given(
-		by,
-		"a client",
-		v2,
-		asked,
-		c.refuses(by, asked, v2),
-		path,
-		body,
-		&made,
-	) {
-		return
-	}
-
-	c.creds = append(c.creds, &cred{
-		kind: credClient, id: made.ID, secret: made.Key, byToken: true,
-		tags: slices.Sorted(slices.Values(asked)),
-		made: statemodel.Window{From: from, To: time.Now()},
-	})
 }
 
 // givesNode has token by set the tags of a node that joined. v2 lets a set through that
@@ -468,10 +465,11 @@ func (c *credCase) givesNode(by *cred, asked []int, v2 bool) {
 	}
 
 	not := policymodel.NewView(c.w).MayNotGive(by.tags, has)
-	want := c.refuses(by, asked, v2)
+	lacks := by.lacks(scopeDevices, v2)
+	want := c.refuses(by, asked, v2, lacks)
 
 	switch {
-	case want.status == http.StatusUnauthorized:
+	case lacks.status != http.StatusOK:
 	case v2 && sameTags(asked, has):
 		want = credRefusal{http.StatusOK, ""}
 	case v2 && len(not) > 0:

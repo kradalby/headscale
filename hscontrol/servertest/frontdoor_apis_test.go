@@ -637,6 +637,14 @@ func (fd *frontDoor) judgeOldAPIs(at string, nodes map[string]apiNode) {
 
 	asked.To = time.Now()
 
+	var settings apiv2.TailnetSettings
+
+	fd.strict(at, settingsPath, &settings)
+
+	if settings != fd.settings() {
+		fd.t.Fatalf("%s: the settings are %+v, not %+v", at, settings, fd.settings())
+	}
+
 	owns := map[uint][]apiNode{}
 	wants := map[string]v1NodeWant{}
 
@@ -748,7 +756,8 @@ func TestEveryOldAPIFieldIsJudged(t *testing.T) {
 	}{
 		"v1 Node": &v1NodeFields, "v1 NodePreAuthKey": &v1NodeKeyFields, "v1 User": &v1UserFields,
 		"v1 PreAuthKey": &v1KeyFields, "v2 Device": &v2DeviceFields, "v2 User": &v2UserFields,
-		"v2 Key": &v2KeyFields,
+		"v2 Key":         &v2KeyFields,
+		"v0 OAuthClient": &v0ClientFields, "v2 Key of a client": &v2ClientFields,
 	} {
 		unjudged, stale := f.Unjudged()
 		assert.Empty(t, unjudged, "%s: fields nobody judges", name)
