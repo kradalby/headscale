@@ -59,8 +59,10 @@ it wrote. Memory may run ahead of the database only by a write whose own
 statement failed: node writes go to memory first, and a failed persist
 leaves the change served and unstored until another write of the node, or the
 server itself, stores it (`State.behind`). The server tries again within ten
-seconds until it can, so only a restart before that loses the change. A refused write stores nothing, so no
-reader and no restart sees it.
+seconds until it can, so only a restart before that loses the change: readers
+saw it, and its writer was told that it failed. Every other refused write,
+such as a login, a user, a key or a policy, changes nothing: no reader and no
+restart sees it.
 `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 
 The one exception is a PostgreSQL connection that breaks at COMMIT while the
