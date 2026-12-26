@@ -266,17 +266,33 @@ func TestRapidRefusedAskOrderOfNames(t *testing.T) {
 
 	rapid.Check(t, func(t *rapid.T) {
 		w := compiled(policymodel.Worlds().Draw(t, "world"))
-		if len(w.Topology.Nodes) == 0 {
-			t.Skip("no node")
+
+		// Only a user's device is refused.
+		var askers []int
+
+		for i, n := range w.Topology.Nodes {
+			if !n.Tagged() {
+				askers = append(askers, i)
+			}
 		}
 
-		i := rapid.IntRange(0, len(w.Topology.Nodes)-1).Draw(t, "asker")
-		w.Topology.Nodes[i].Refused = true
+		if len(askers) == 0 {
+			t.Skip("no user's device")
+		}
+
+		asker := &w.Topology.Nodes[rapid.SampledFrom(askers).Draw(t, "asker")]
+		asker.Refused = true
 
 		// A name that approves and is asked for elsewhere, which seldom is so by chance.
 		if rapid.Bool().Draw(t, "same-name") {
+			// The first names are the first users'.
+			owner := policymodel.Sel{Kind: policymodel.SelUser}
+			if i := int(asker.User) - 1; i < 4 {
+				owner.I = i
+			}
+
 			name := rapid.SampledFrom([]policymodel.Sel{
-				{Kind: policymodel.SelUser}, {Kind: policymodel.SelGroup},
+				owner, {Kind: policymodel.SelGroup},
 			}).Draw(t, "name")
 
 			w.Policy.AutoApprovers.Exit = append(
@@ -375,6 +391,10 @@ func TestRapidRefusedAskOrderOfNames(t *testing.T) {
 		}
 	})
 
-	require.Positive(t, judged, "no route of a refused device was approved")
+	// A short run can miss it.
+	if rapidChecks() >= 100 {
+		require.Positive(t, judged, "no route of a refused device was approved")
+	}
+
 	t.Logf("%d routes of refused devices approved", judged)
 }
