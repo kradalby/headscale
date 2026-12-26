@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
@@ -167,23 +166,7 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	nodeKey, machine := key.NewNode().Public(), key.NewMachine().Public()
 
 	login := func(user *types.User) types.NodeID {
-		id := types.MustAuthID()
-		require.NoError(t, s.SetAuthCacheEntry(
-			id,
-			types.NewRegisterAuthRequest(&types.RegistrationData{
-				MachineKey: machine,
-				NodeKey:    nodeKey,
-				Hostname:   "laptop",
-				Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
-			}),
-		))
-
-		nv, err := s.HandleNodeFromAuthPath(
-			id,
-			types.UserID(user.ID),
-			nil,
-			util.RegisterMethodCLI,
-		)
+		nv, err := browserLogin(t, s, user, machine, nodeKey)
 		require.NoError(t, err)
 
 		return nv.ID()
@@ -267,6 +250,138 @@ func TestLoginTakesTheNodeKey(t *testing.T) {
 	}
 }
 
+// browserLogin logs user in on machine under nodeKey, as a browser login does.
+func browserLogin(
+	t *testing.T,
+	s *State,
+	user *types.User,
+	machine key.MachinePublic,
+	nodeKey key.NodePublic,
+) (types.NodeView, error) {
+	t.Helper()
+
+	id := types.MustAuthID()
+	require.NoError(t, s.SetAuthCacheEntry(
+		id,
+		types.NewRegisterAuthRequest(&types.RegistrationData{
+			MachineKey: machine,
+			NodeKey:    nodeKey,
+			Hostname:   "laptop",
+			Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
+		}),
+	))
+
+	return s.HandleNodeFromAuthPath(id, types.UserID(user.ID), nil, "oidc")
+}
+
+// TestTakenNodeKeyIsStoredWithItsLogin: the login that takes a node key stores also that
+// the other node lost it, so that no moment is left at which a deletion of the node that
+// has it now, and a restart, give the client the other user's node. A write of the other
+// node as memory still has it does not give the key back.
+func TestTakenNodeKeyIsStoredWithItsLogin(t *testing.T) {
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+	alices, err := browserLogin(t, s, alice, machine, nodeKey)
+	require.NoError(t, err)
+
+	row := func() key.NodePublic {
+		stored, err := s.db.GetNodeByID(alices.ID())
+		require.NoError(t, err)
+
+		return stored.NodeKey
+	}
+
+	var stored key.NodePublic
+
+	// Bob's row is there and memory does not have him yet.
+	s.nodeInserted = func() {
+		held, ok := s.GetNodeByNodeKey(nodeKey)
+		require.True(t, ok)
+		require.Equal(t, alices.ID(), held.ID())
+
+		stored = row()
+		assert.NotEqual(t, nodeKey, stored)
+
+		require.NoError(
+			t,
+			s.db.DB.Select(nodeUpdateColumns).Updates(held.AsStruct()).Error,
+		)
+		assert.Equal(t, stored, row(), "after a write of alice's node as memory has it")
+	}
+
+	bobs, err := browserLogin(t, s, bob, machine, nodeKey)
+	require.NoError(t, err)
+
+	node, ok := s.GetNodeByID(alices.ID())
+	require.True(t, ok)
+	assert.Equal(t, stored, node.NodeKey(), "memory has the key of the row")
+
+	require.NoError(t, s.DeleteNode(bobs))
+	require.NoError(t, s.Close())
+
+	s, err = NewState(t.Context(), cfg)
+	require.NoError(t, err)
+
+	_, ok = s.GetNodeByNodeKey(nodeKey)
+	assert.False(t, ok, "alice's node does not speak for bob's client")
+}
+
+// TestLostLoginKeepsATakenNodeKey: as [TestTakenNodeKeyIsStoredWithItsLogin], where
+// nobody answered whether the login was stored. Once that is known, the node that took
+// the key can be deleted at once.
+func TestLostLoginKeepsATakenNodeKey(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	s.beforeLearn = func() { <-s.closing.Done() }
+
+	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bobby")
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+	alices, err := browserLogin(t, s, alice, machine, nodeKey)
+	require.NoError(t, err)
+
+	p.fault(commitFault{})
+
+	_, err = browserLogin(t, s, bob, machine, nodeKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	require.NoError(t, s.tryLearn(device{machine: machine}))
+
+	bobs, ok := s.GetNodeByNodeKey(nodeKey)
+	require.True(t, ok)
+	require.NotEqual(t, alices.ID(), bobs.ID())
+
+	lost, ok := s.GetNodeByID(alices.ID())
+	require.True(t, ok)
+
+	require.NoError(t, s.DeleteNode(bobs))
+	require.NoError(t, s.Close())
+
+	s, err = NewState(t.Context(), cfg)
+	require.NoError(t, err)
+
+	defer s.Close()
+
+	_, ok = s.GetNodeByNodeKey(nodeKey)
+	assert.False(t, ok, "alice's node does not speak for bob's client")
+
+	node, ok := s.GetNodeByID(alices.ID())
+	require.True(t, ok)
+	assert.Equal(t, lost.NodeKey(), node.NodeKey())
+}
+
 // TestLostLoginTakesTheNodeKeyIfStored: nobody answered whether bob's login on alice's
 // device was stored. Her node keeps its node key until that is known, and loses it only
 // if it was.
@@ -280,22 +395,7 @@ func TestLostLoginTakesTheNodeKeyIfStored(t *testing.T) {
 			s, p, alice, bob := doubtfulState(t)
 			machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
 
-			login := func(user *types.User) (types.NodeView, error) {
-				id := types.MustAuthID()
-				require.NoError(t, s.SetAuthCacheEntry(
-					id,
-					types.NewRegisterAuthRequest(&types.RegistrationData{
-						MachineKey: machine,
-						NodeKey:    nodeKey,
-						Hostname:   "laptop",
-						Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
-					}),
-				))
-
-				return s.HandleNodeFromAuthPath(id, types.UserID(user.ID), nil, "oidc")
-			}
-
-			alices, err := login(alice.user)
+			alices, err := browserLogin(t, s, alice.user, machine, nodeKey)
 			require.NoError(t, err)
 
 			holds := func() types.NodeID {
@@ -307,7 +407,7 @@ func TestLostLoginTakesTheNodeKeyIfStored(t *testing.T) {
 
 			p.fault(commitFault{drop: !stored})
 
-			_, err = login(bob.user)
+			_, err = browserLogin(t, s, bob.user, machine, nodeKey)
 			require.True(t, errorIsUnknown(err), "%v", err)
 			assert.Equal(t, alices.ID(), holds(), "not known yet")
 

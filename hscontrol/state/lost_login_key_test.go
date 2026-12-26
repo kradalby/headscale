@@ -265,9 +265,13 @@ func TestPostgresLoginNamesAMissingKey(t *testing.T) {
 	s := newPostgresStateForTest(t)
 
 	write := func(n types.Node) error {
-		_, err := s.writeLogin(nil, func(tx *gorm.DB) ([]types.NodeID, error) {
-			return nil, tx.Create(&n).Error
-		})
+		_, err := s.writeLogin(
+			nil,
+			&types.Node{},
+			func(tx *gorm.DB) ([]types.NodeID, error) {
+				return nil, tx.Create(&n).Error
+			},
+		)
 		require.ErrorIs(t, err, gorm.ErrForeignKeyViolated)
 
 		return err

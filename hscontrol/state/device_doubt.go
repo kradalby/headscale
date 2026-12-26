@@ -422,10 +422,14 @@ func (s *State) settleDevice(dev device) error {
 			// be gone since.
 			updates[row.ID] = takeKey(row, s.registered(login.prior, row))
 		default:
-			// A decision needs the registration lock.
+			// A decision and a change of the node key need the registration lock.
 			updates[row.ID] = takeKey(
 				row,
-				func(n *types.Node) { n.Approved = row.Approved },
+				func(n *types.Node) {
+					n.Approved = row.Approved
+					// The lost login can have taken its key.
+					loseNodeKey(n, row.NodeKey)
+				},
 			)
 		}
 	}
@@ -438,10 +442,8 @@ func (s *State) settleDevice(dev device) error {
 			continue
 		}
 
-		// Another node had its name or took its node key, or a report announced
-		// other routes.
-		if n.GivenName() != row.GivenName || n.NodeKey() != row.NodeKey ||
-			!sameApprovals(n, row) {
+		// Another node had its name, or a report announced other routes.
+		if n.GivenName() != row.GivenName || !sameApprovals(n, row) {
 			s.rowBehind(row.ID)
 		}
 	}

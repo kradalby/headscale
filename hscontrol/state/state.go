@@ -114,7 +114,8 @@ var ErrNodeAddressOutside = errors.New("node address is outside the Tailscale ra
 //     PreAuthKey references after a key has been deleted (#2862).
 //   - Approved: only a device approval write sets it, for every node of
 //     the device at once.
-//   - UpdatedAt: only a login writes it ([writeLoginRow]).
+//   - NodeKey, UpdatedAt: only a login writes them ([writeLoginRow]). Another
+//     write, of the node as it was, would give back a key that a login took.
 //   - User: GORM association, not a real column.
 //   - IsOnline: runtime-only field (gorm:"-").
 //
@@ -122,7 +123,6 @@ var ErrNodeAddressOutside = errors.New("node address is outside the Tailscale ra
 // not touch it (see persistNode).
 var nodeUpdateColumns = []string{
 	"MachineKey",
-	"NodeKey",
 	"DiscoKey",
 	"Endpoints",
 	"Hostinfo",
@@ -3521,18 +3521,22 @@ func (s *State) applyAuthNodeUpdate(
 		updateColumns = append(updateColumns, "AuthKeyID")
 	}
 
-	siblings, err := s.writeLogin(params.User, func(tx *gorm.DB) ([]types.NodeID, error) {
-		err := writeLoginRow(tx, updateColumns, prior, candidate)
-		if err != nil {
-			return nil, err
-		}
+	stored, err := s.writeLogin(
+		params.User,
+		candidate,
+		func(tx *gorm.DB) ([]types.NodeID, error) {
+			err := writeLoginRow(tx, updateColumns, prior, candidate)
+			if err != nil {
+				return nil, err
+			}
 
-		if !params.Approve {
-			return nil, nil
-		}
+			if !params.Approve {
+				return nil, nil
+			}
 
-		return s.admit(tx, candidate)
-	})
+			return s.admit(tx, candidate)
+		},
+	)
 	if err != nil {
 		s.deviceWriteEnded(
 			prior.MachineKey,
@@ -3544,7 +3548,7 @@ func (s *State) applyAuthNodeUpdate(
 		return types.NodeView{}, err
 	}
 
-	updatedNodeView, err := s.publishRegistration(prior, candidate, siblings)
+	updatedNodeView, err := s.publishRegistration(prior, candidate, stored)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -3582,16 +3586,16 @@ func mergeFields(cur, was, want reflect.Value, skip ...string) {
 	}
 }
 
-// publishRegistration merges a durable registration into the latest node, and
-// approves with it the other profiles of the device that the registration
-// approved: a device has one decision.
+// publishRegistration merges a durable registration into the latest node, and with
+// it what the registration stored of the other profiles of the device: a device has
+// one decision, and one profile has its node key.
 // The caller holds the node's row lock: expiry, ownership and row deletion cannot race,
 // but map updates, sessions and user refreshes remain live during the SQL write.
 func (s *State) publishRegistration(
 	prior, candidate *types.Node,
-	approved []types.NodeID,
+	stored loginStored,
 ) (types.NodeView, error) {
-	updates := s.approvalUpdates(approved, true)
+	updates := s.loginUpdates(stored)
 	updates[prior.ID] = s.registered(prior, candidate)
 
 	snap, _ := s.world.updateNodes(updates, nil, nil)
@@ -3884,8 +3888,9 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	// New node - database first to get ID, then memory
-	siblings, err := s.writeLogin(
+	stored, err := s.writeLogin(
 		params.LoginUser,
+		&nodeToRegister,
 		func(tx *gorm.DB) ([]types.NodeID, error) {
 			var siblings []types.NodeID
 
@@ -3944,7 +3949,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 
 	node := s.world.PutNewNode(
 		nodeToRegister,
-		s.approvalUpdates(siblings, true),
+		s.loginUpdates(stored),
 		s.decideAgain(name, profiles, params.approves()),
 	)
 
@@ -4225,7 +4230,7 @@ func (s *State) registerAuthRequest(
 
 	var finalNode types.NodeView
 
-	err = s.takeOver(machineKey, func() (types.NodeID, error) {
+	err = s.takeOver(func() (types.NodeID, error) {
 		var exists bool
 
 		updateParams.ExistingNode, exists = s.LoginNode(machineKey, user.View())
@@ -4302,33 +4307,41 @@ func (s *State) refreshUsersAfterRegistration(
 	}
 }
 
-// writeLogin is [hsdb.Write] for the write of a login, which then reads user, the
+// writeLogin is [hsdb.Write] for the write of a login to node, which then reads user, the
 // login's copy, again in the same transaction: a change that committed since the
 // login began is seen, though its writer may not have published it yet.
 func (s *State) writeLogin(
 	user *types.User,
+	node *types.Node,
 	write func(tx *gorm.DB) ([]types.NodeID, error),
-) ([]types.NodeID, error) {
-	return hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
+) (loginStored, error) {
+	return hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (loginStored, error) {
+		parted, err := s.partNodeKey(tx, node)
+		if err != nil {
+			return loginStored{}, err
+		}
+
 		siblings, err := write(tx)
+		stored := loginStored{approved: siblings, parted: parted}
+
 		if hsdb.IsAuthKeyMissing(err) {
 			// A deletion that ended without an answer committed since the key was read.
 			err = fmt.Errorf("%w: %w", hsdb.ErrPreAuthKeyNotFound, err)
 		}
 
 		if err != nil || user == nil {
-			return siblings, err
+			return stored, err
 		}
 
-		stored, err := hsdb.GetUserByID(tx, types.UserID(user.ID))
+		current, err := hsdb.GetUserByID(tx, types.UserID(user.ID))
 		if err != nil {
 			// PostgreSQL stores nothing of a transaction that had an error.
-			return siblings, fmt.Errorf("reading the user of the login: %w", err)
+			return stored, fmt.Errorf("reading the user of the login: %w", err)
 		}
 
-		*user = *stored
+		*user = *current
 
-		return siblings, nil
+		return stored, nil
 	})
 }
 
@@ -4339,7 +4352,7 @@ func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) 
 	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
 
 	result := tx.
-		Select(append(slices.Clip(columns), "UpdatedAt")).
+		Select(append(slices.Clip(columns), "NodeKey", "UpdatedAt")).
 		Updates(nodeRow(candidate, prior))
 	if result.Error != nil {
 		return fmt.Errorf("saving node: %w", result.Error)
@@ -4479,7 +4492,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// the others that it is used ([hsdb.ClaimPreAuthKey]).
 	var finalNode types.NodeView
 
-	err = s.takeOver(machineKey, func() (types.NodeID, error) {
+	err = s.takeOver(func() (types.NodeID, error) {
 		existing, exists := s.nodeForKey(machineKey, pak, regReq.NodeKey)
 
 		finalNode, err = s.registerNodeWithPAK(
@@ -4831,7 +4844,7 @@ func (s *State) reregisterNodeWithPAK(
 		return types.NodeView{}, authErr
 	}
 
-	siblings, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
+	stored, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
 		s.deviceWriteEnded(
 			prior.MachineKey,
@@ -4846,7 +4859,7 @@ func (s *State) reregisterNodeWithPAK(
 		)
 	}
 
-	updatedNodeView, err := s.publishRegistration(prior, candidate, siblings)
+	updatedNodeView, err := s.publishRegistration(prior, candidate, stored)
 	if err != nil {
 		return types.NodeView{}, err
 	}
@@ -4875,8 +4888,8 @@ func (s *State) persistPAKReregistration(
 	prior, candidate *types.Node,
 	pak *types.PreAuthKey,
 	reauth bool,
-) ([]types.NodeID, error) {
-	return s.writeLogin(pak.User, func(tx *gorm.DB) ([]types.NodeID, error) {
+) (loginStored, error) {
+	return s.writeLogin(pak.User, candidate, func(tx *gorm.DB) ([]types.NodeID, error) {
 		// Explicitly select all node columns so GORM includes nil/zero-value fields
 		// (see nodeUpdateColumns comment). AuthKeyID is excluded on MapRequest
 		// so a deleted key's stale reference is not persisted, but

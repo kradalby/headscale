@@ -9,6 +9,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"tailscale.com/types/key"
 )
 
@@ -31,39 +32,91 @@ func (e *nodeEdit) takeNodeKey(n *types.Node) {
 	for _, id := range ids {
 		if other, ok := e.Get(id); ok && id != n.ID && other.NodeKey == n.NodeKey {
 			loser := *other
-			loser.NodeKey = key.NewNode().Public()
-			loser.KeyLosses++
+			// The write of a login says which one it stored.
+			loseNodeKey(&loser, key.NewNode().Public())
 			e.Set(id, &loser)
 		}
 	}
 }
 
-// storeTakenNodeKeys stores the nodes of machine whose node key a login has taken
-// since before. The caller holds the registration lock of machine, under which alone
-// its nodes change their keys, and no lock of a row. Until the row is stored, a start
-// decides the same again ([partSharedNodeKeys]).
-func (s *State) storeTakenNodeKeys(before *Snapshot, machine key.MachinePublic) {
-	now := s.Snapshot()
+// loseNodeKey gives n nodeKey for the node key that a login took.
+func loseNodeKey(n *types.Node, nodeKey key.NodePublic) {
+	if n.NodeKey != nodeKey {
+		n.NodeKey = nodeKey
+		n.KeyLosses++
+	}
+}
 
-	for _, id := range before.profiles(machine) {
-		was, _ := before.GetNode(id)
+// loginStored is what the write of a login stored beside the login's own node.
+type loginStored struct {
+	// approved are the nodes that got the login's approval of their device.
+	approved []types.NodeID
+	// parted are the nodes that the login took its node key from, with their new
+	// one.
+	parted map[types.NodeID]key.NodePublic
+}
 
-		holder, taken := now.GetNodeByNodeKey(was.NodeKey())
-		if !taken || holder.ID() == id {
-			continue
-		}
+// loginUpdates are the edits that give memory what a login stored of other nodes.
+func (s *State) loginUpdates(stored loginStored) map[types.NodeID]UpdateNodeFunc {
+	updates := s.approvalUpdates(stored.approved, true)
 
-		node, ok := now.GetNode(id)
-		if !ok {
-			continue
-		}
+	for id, nodeKey := range stored.parted {
+		approve := updates[id]
+		updates[id] = func(n *types.Node) {
+			if approve != nil {
+				approve(n)
+			}
 
-		err := s.persistNode(node)
-		if err != nil {
-			log.Warn().Err(err).EmbedObject(node).
-				Msg("storing a node whose key a login has taken; it is tried again")
+			loseNodeKey(n, nodeKey)
 		}
 	}
+
+	return updates
+}
+
+// partNodeKey stores, in the transaction of the login that gives node its node key,
+// a new one for the other node of the device that has it. The row and not only memory
+// has to know: the node that takes the key can be deleted at any time, and a start
+// would then give the client the profile of another user. The caller holds the
+// registration lock of the device, under which alone its nodes change their keys.
+func (s *State) partNodeKey(
+	tx *gorm.DB,
+	node *types.Node,
+) (map[types.NodeID]key.NodePublic, error) {
+	loser, ok := s.Snapshot().GetNodeByNodeKey(node.NodeKey)
+	if !ok || node.NodeKey.IsZero() || loser.ID() == node.ID {
+		return nil, nil //nolint:nilnil // nobody loses a key
+	}
+
+	// Every write of several nodes locks them in ID order.
+	var ids []types.NodeID
+
+	err := tx.Model(&types.Node{}).
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		Where("machine_key = ?", node.MachineKey.String()).
+		Order("id").
+		Pluck("id", &ids).
+		Error
+	if err != nil {
+		return nil, fmt.Errorf("locking the nodes of a device: %w", err)
+	}
+
+	nodeKey := key.NewNode().Public()
+
+	// Without the time, which says when a node logged in last.
+	err = tx.Model(&types.Node{}).
+		Where("id = ?", loser.ID()).
+		UpdateColumn("node_key", nodeKey.String()).
+		Error
+	if err != nil {
+		return nil, fmt.Errorf(
+			"storing node %d, whose key a login takes: %w",
+			loser.ID(),
+			err,
+		)
+	}
+
+	return map[types.NodeID]key.NodePublic{loser.ID(): nodeKey}, nil
 }
 
 // partSharedNodeKeys gives each of nodes, as a start read them, a node key of its
