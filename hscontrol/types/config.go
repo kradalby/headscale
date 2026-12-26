@@ -141,12 +141,13 @@ type NodeConfig struct {
 	// with a pre-approved auth key are approved at once.
 	DeviceApproval bool `koanf:"device_approval"`
 
-	// Expiry is the key expiry given to a node that registers without one,
-	// whatever the method (auth key, CLI, web, OIDC). An expiry the client
-	// asks for, `oidc.use_expiry_from_token` and an admin's `headscale nodes
-	// expire` still apply. A tagged node registers with key expiry turned
-	// off and keeps this time for when it is turned on. Zero or negative
-	// disables the default.
+	// Expiry is the longest key expiry a login gives a node, whatever the
+	// method (auth key, CLI, web, OIDC). A client that asks for an earlier
+	// expiry gets that one, and a later one is cut to this.
+	// `oidc.use_expiry_from_token` replaces it for OIDC logins, and an admin
+	// can set any time with `headscale nodes set --expiry`. A tagged node
+	// registers with key expiry turned off and keeps this time for when it is
+	// turned on. Zero or negative sets no expiry and no limit.
 	Expiry time.Duration `example:"\"2160h\"" koanf:"expiry"`
 
 	// Ephemeral covers ephemeral nodes, which register with an ephemeral
