@@ -69,8 +69,10 @@ type op struct {
 	// a write of the policy.
 	key string
 	all bool
-	// user is whose login it is, or whom it renames or deletes.
-	user uint
+	// user is whose login it is, or whom it renames or deletes, and owned the nodes that
+	// one it deletes had before.
+	user  uint
+	owned []types.NodeID
 
 	// other accepts a second answer of an administrator's write, where
 	// otherWhen holds.
@@ -260,13 +262,16 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 		return false
 	}
 
-	// A user stays while the row of a device that is the user's no more is not stored.
+	// A user stays while the row of a node that is the user's no more, as it has tags, is
+	// not stored.
 	keepsUser := func(o *op) bool {
 		return strings.HasPrefix(o.name, fdUserEnds) && notDecided(o.failed()) &&
-			slices.ContainsFunc(
-				struck,
-				func(s fdStrike) bool { return s.served && s.turn < o.ended },
-			)
+			slices.ContainsFunc(ops, func(p *op) bool {
+				return p.name == fdTags && p.lost && o.hadNode(p, ops) &&
+					slices.ContainsFunc(struck, func(s fdStrike) bool {
+						return s.refused && s.served && s.turn < o.ended && s.met(p)
+					})
+			})
 	}
 
 	for _, o := range failed {
@@ -281,6 +286,14 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	}
 
 	return nil
+}
+
+// hadNode reports whether the node that p writes was of the user whom o deletes, before
+// the race or since one of ops logged in on it.
+func (o *op) hadNode(p *op, ops []*op) bool {
+	return slices.Contains(o.owned, p.node) || slices.ContainsFunc(ops, func(l *op) bool {
+		return l.login != nil && l.user == o.user && l.machine == p.machine
+	})
 }
 
 // names reports whether o failed with a text that has fault's.
@@ -3336,7 +3349,7 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	t, ok := fd.definedTag()
 	if ok {
 		out = append(out, func() *op {
-			return fd.admin("tags", func() error {
+			return fd.admin(fdTags, func() error {
 				return fd.send(
 					http.MethodPost,
 					path+"/tags",
@@ -7580,16 +7593,22 @@ func (fd *frontDoor) endsAt(id types.NodeID, at time.Time) bool {
 
 // userOp renames or deletes u: "delete" refuses a user who has nodes.
 func (fd *frontDoor) userOp(u policymodel.User) *op {
+	if !u.OIDC() && rapid.Bool().Draw(fd.t, "renamed") {
+		return fd.userRename(u)
+	}
+
+	return fd.userEndOp(u, rapid.Bool().Draw(fd.t, "with the nodes"))
+}
+
+// userEndOp deletes u, with the nodes or if u has none. One that the server did not do, as
+// it could not tell what the user has, is asked for once more after the race.
+func (fd *frontDoor) userEndOp(u policymodel.User, nodes bool) *op {
 	path := fmt.Sprintf("/api/v1/user/%d", u.ID)
 
 	exists := func(m *frontDoor) bool {
 		_, there := m.w.Topology.User(u.ID)
 
 		return there
-	}
-
-	if !u.OIDC() && rapid.Bool().Draw(fd.t, "renamed") {
-		return fd.userRename(u)
 	}
 
 	o := fd.admin(fdUserEnds, func() error {
@@ -7599,7 +7618,7 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 	}, func(m *frontDoor, _ statemodel.Window) { m.userEnds(u.ID) },
 		refusal{exists, http.StatusBadRequest})
 
-	if rapid.Bool().Draw(fd.t, "with the nodes") {
+	if nodes {
 		path = fmt.Sprintf("/api/headscale/v0/users/%d?withNodes=true", u.ID)
 		o = fd.admin(fdUserEnds+" with the nodes", func() error {
 			return fd.send(http.MethodDelete, path, nil, nil)
@@ -7613,10 +7632,31 @@ func (fd *frontDoor) userOp(u policymodel.User) *op {
 		o.all = true
 	}
 
-	o.user = u.ID
+	o.user, o.owned = u.ID, fd.ownedBy(u.ID)
+	o.again = func(at string) {
+		if !exists(fd) {
+			return
+		}
+
+		fd.run.tally.step("a user's end again: nodes left " +
+			strconv.FormatBool(len(fd.ownedBy(u.ID)) > 0))
+
+		o := fd.userEndOp(u, nodes)
+		o.run()
+
+		d := o.apply(fd)(fd)
+		if d != "" {
+			fd.t.Fatalf("%s: once more: %s", at, d)
+		}
+
+		fd.quiet(at)
+	}
 
 	return o
 }
+
+// fdTags is the name of an administrator's write of the tags of a node.
+const fdTags = "tags"
 
 // fdUserEnds starts the name of a user's deletion.
 const fdUserEnds = "a user's end"
@@ -9267,10 +9307,17 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 		status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
 	}
 	api := fdStrike{turn: 5, api: true, request: true}
-	tags := fdStrike{turn: 5, api: true, request: true, refused: true, served: true}
+	served := fdStrike{turn: 5, api: true, request: true, refused: true, served: true}
+	write := func(name string, node types.NodeID) *op {
+		o := failed(false, 3, 6, internal)
+		o.name, o.node, o.machine = name, node, node
+
+		return o
+	}
+	login := &op{name: "a login", user: 1, machine: 8, login: &loginOp{}}
 	userEnds := func(began, ended int64, err error) *op {
 		o := failed(false, began, ended, err)
-		o.name = fdUserEnds
+		o.name, o.user, o.owned = fdUserEnds, 1, []types.NodeID{7}
 
 		return o
 	}
@@ -9368,31 +9415,59 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 		},
 		{
 			"a user's end over tags not stored",
-			[]fdStrike{tags},
+			[]fdStrike{served},
 			false,
-			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, doubt)},
+			[]*op{write(fdTags, 7), userEnds(1, 9, doubt)},
 			-1,
 		},
 		{
 			"a user's end before the tags",
-			[]fdStrike{tags},
+			[]fdStrike{served},
 			false,
-			[]*op{failed(false, 3, 6, internal), userEnds(1, 4, doubt)},
+			[]*op{write(fdTags, 7), userEnds(1, 4, doubt)},
 			1,
 		},
 		{
 			"a user's end over tags that were refused",
 			[]fdStrike{{turn: 5, api: true, request: true, refused: true}},
 			false,
-			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, doubt)},
+			[]*op{write(fdTags, 7), userEnds(1, 9, doubt)},
 			1,
 		},
 		{
 			"a user's end that fails over tags not stored",
-			[]fdStrike{tags},
+			[]fdStrike{served},
 			false,
-			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, internal)},
+			[]*op{write(fdTags, 7), userEnds(1, 9, internal)},
 			1,
+		},
+		{
+			"a user's end over tags of another's node",
+			[]fdStrike{served},
+			false,
+			[]*op{write(fdTags, 8), userEnds(1, 9, doubt)},
+			1,
+		},
+		{
+			"a user's end over tags of a node that the user has since",
+			[]fdStrike{served},
+			false,
+			[]*op{login, write(fdTags, 8), userEnds(1, 9, doubt)},
+			-1,
+		},
+		{
+			"a user's end over a name not stored",
+			[]fdStrike{served},
+			false,
+			[]*op{write("a rename", 7), userEnds(1, 9, doubt)},
+			1,
+		},
+		{
+			"a user's end over nothing",
+			nil,
+			false,
+			[]*op{userEnds(1, 9, doubt)},
+			0,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -10740,6 +10815,65 @@ func TestAChangeTakenBackWasSeen(t *testing.T) {
 
 	assert.True(t, explains(name(renamed), name(made)))
 	assert.False(t, explains("web", "db"), "a name that a row may have")
+}
+
+// TestAUserEndsOnceTagsAreStored: a user stays while the row of a node that got tags is
+// the user's still, and goes after that without the node.
+func TestAUserEndsOnceTagsAreStored(t *testing.T) {
+	var refuses atomic.Bool
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		err := statemodel.Points(s, func(point string) error {
+			if point == "update nodes" && refuses.Load() {
+				return errWriteFails
+			}
+
+			return nil
+		}, nil)
+		if err != nil {
+			tb.Fatalf("points: %v", err)
+		}
+	}))
+	user := srv.CreateUser(t, "alice")
+	NewClient(
+		t,
+		srv,
+		"web",
+		WithAuthKey(srv.CreatePreAuthKey(t, types.UserID(user.ID))),
+	).Disconnect(t)
+
+	_, err := srv.State().SetPolicy([]byte(`{"tagOwners": {"tag:a": ["alice@"]}}`))
+	require.NoError(t, err)
+
+	id := srv.State().ListNodes().At(0).ID()
+
+	refuses.Store(true)
+
+	_, err = srv.State().SetNodeTags(id, []string{"tag:a"})
+	require.ErrorIs(t, err, errWriteFails)
+
+	ends := func() error {
+		_, err := srv.State().DeleteUserIf(types.UserID(user.ID), true, false, "")
+
+		return err
+	}
+	require.ErrorIs(t, ends(), state.ErrDeviceUnsure)
+
+	refuses.Store(false)
+
+	_, err = srv.State().RenameNode(id, "db")
+	require.NoError(t, err)
+	require.NoError(t, ends())
+
+	nv, ok := srv.State().GetNodeByID(id)
+	require.True(t, ok)
+	assert.Equal(t, []string{"tag:a"}, nv.Tags().AsSlice())
+
+	for _, u := range srv.State().Snapshot().Users() {
+		assert.NotEqual(t, user.ID, u.ID)
+	}
 }
 
 // TestALoginSettlesOnANameThatIsRefused: a login is stored under web-1, as the row of
