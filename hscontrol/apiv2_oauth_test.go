@@ -1079,25 +1079,55 @@ func TestAPIv2OAuth_SetDeviceTagsHeldNow(t *testing.T) {
 	)
 	tok := tokenFor(t, baseURL, secret)
 
+	_, oneSecret := createClient(
+		t,
+		baseURL,
+		admin,
+		[]string{"devices:core"},
+		[]string{"tag:base"},
+	)
+	callers := map[string]string{
+		"":      tok,
+		"one":   tokenFor(t, baseURL, oneSecret),
+		"admin": admin,
+	}
+
+	const current = "cannot remove current tags: "
+
+	// A tag named twice is not the set the device has, nor the set a token
+	// holds, as on Tailscale; the device stores it once.
 	for _, tt := range []struct {
 		now, asked []string
+		by         string
 		refused    string
 	}{
 		{now: []string{"tag:mid"}, asked: []string{"tag:other", "tag:base"}},
 		{now: []string{"tag:base", "tag:other"}, asked: []string{"tag:mid"}},
-		{now: []string{"tag:base"}, asked: []string{"tag:mid"}, refused: "[tag:base]"},
-		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:other"}, refused: "[tag:base]"},
-		{now: []string{"tag:base", "tag:mid"}, asked: []string{"tag:mid"}, refused: "[tag:base]"},
-		{now: []string{"tag:lone"}, asked: []string{"tag:lone", "tag:mid"}, refused: "[tag:lone]"},
+		{now: []string{"tag:base"}, asked: []string{"tag:mid"}, refused: current + "requested tags [tag:base]"},
+		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:other"}, refused: current + "requested tags [tag:base]"},
+		{now: []string{"tag:base", "tag:mid"}, asked: []string{"tag:mid"}, refused: current + "requested tags [tag:base]"},
+		{now: []string{"tag:lone"}, asked: []string{"tag:lone", "tag:mid"}, refused: current + "requested tags [tag:lone]"},
 		{now: []string{"tag:base"}, asked: []string{"tag:base"}},
 		{now: []string{"tag:lone"}, asked: []string{"tag:lone"}},
+		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:base"}, refused: current + "requested tags [tag:base]"},
+		{now: []string{"tag:base", "tag:other"}, asked: []string{"tag:base", "tag:other", "tag:base"}, refused: "requested tags [tag:base tag:other tag:base]"},
+		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:base"}, by: "one", refused: "requested tags [tag:base tag:base]"},
+		{now: []string{"tag:mid"}, asked: []string{"tag:mid", "tag:mid"}, by: "one"},
+		{now: []string{"tag:base"}, asked: []string{"tag:mid", "tag:mid"}, by: "one"},
+		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:base"}, by: "admin"},
+		{now: []string{"tag:base"}, asked: []string{"tag:base", "tag:other", "tag:base"}, by: "admin"},
 	} {
-		t.Run(fmt.Sprint(tt.now, "to", tt.asked), func(t *testing.T) {
+		t.Run(fmt.Sprint(tt.by, tt.now, "to", tt.asked), func(t *testing.T) {
 			st, body := apiPost(t, devURL, admin, map[string]any{"tags": tt.now})
 			require.Equalf(t, http.StatusOK, st, "%s", body)
 
-			st, body = apiPost(t, devURL, tok, map[string]any{"tags": tt.asked})
-			want := slices.Sorted(slices.Values(tt.asked))
+			st, body = apiPost(
+				t,
+				devURL,
+				callers[tt.by],
+				map[string]any{"tags": tt.asked},
+			)
+			want := slices.Compact(slices.Sorted(slices.Values(tt.asked)))
 
 			if tt.refused != "" {
 				want = tt.now
@@ -1106,7 +1136,7 @@ func TestAPIv2OAuth_SetDeviceTagsHeldNow(t *testing.T) {
 				require.Contains(
 					t,
 					string(body),
-					"cannot remove current tags: requested tags "+tt.refused+" are",
+					tt.refused+" are invalid or not permitted",
 				)
 			} else {
 				require.Equalf(t, http.StatusOK, st, "%s", body)
