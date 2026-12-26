@@ -5809,8 +5809,7 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		}
 
 		// The report brings it, if that counts apart, and one turned away brings none.
-		if l.op.then != nil ||
-			l.err != nil && strings.Contains(l.err.Error(), "initial fetch failed 404") {
+		if l.op.then != nil || l.turnedAway() {
 			m.keys[id] = fdKeys{node: m.keys[id].node, disco: was}
 		}
 	}
@@ -5859,7 +5858,13 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		nd.loggedOut = !ok || nv.NodeKey() != holds.Public()
 	}
 
-	if l.op.then == nil && !l.op.lost && !startsOver {
+	switch {
+	case l.op.then != nil || l.op.lost || startsOver:
+	case l.turnedAway():
+		// The login was a contact; the report left its address at most.
+		m.spoke[id] = true
+		m.called(id)
+	default:
 		m.heardOf(id)
 	}
 
@@ -6553,7 +6558,7 @@ func (l *loginOp) describes(m *frontDoor, id types.NodeID) {
 func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	// The server finds the node by its key and then hears it. Between the two another
 	// login took that key, so nobody was heard; the client asks again.
-	if l.err != nil && strings.Contains(l.err.Error(), "initial fetch failed 404") &&
+	if l.turnedAway() &&
 		slices.ContainsFunc(m.moved, func(o *loginOp) bool {
 			return o != l && o.holding() == l.holding() &&
 				!o.op.before(l.op.then) && !l.op.then.before(o.op)
@@ -6599,6 +6604,13 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 
 		return ""
 	}
+}
+
+// turnedAway reports whether the login was answered and its first report then found
+// its node gone or under another key, which stores nothing of what it says.
+func (l *loginOp) turnedAway() bool {
+	return l.told != nil && l.err != nil &&
+		strings.Contains(l.err.Error(), "initial fetch failed 404")
 }
 
 func (l *loginOp) heals() {
@@ -11169,9 +11181,9 @@ func TestALoginStartedOverBringsItsOwnKey(t *testing.T) {
 	}
 }
 
-// TestALoginTurnedAwayBringsNoDiscoKey: a login that is let in, and whose node another
-// took before its first map request, told the server no disco key.
-func TestALoginTurnedAwayBringsNoDiscoKey(t *testing.T) {
+// TestALoginTurnedAwayReportsNothing: a login that is let in, and whose node another
+// took before its first map request, told the server no disco key and no version.
+func TestALoginTurnedAwayReportsNothing(t *testing.T) {
 	const id types.NodeID = 7
 
 	srv := NewServer(t)
@@ -11197,6 +11209,8 @@ func TestALoginTurnedAwayBringsNoDiscoKey(t *testing.T) {
 
 		assert.Equal(t, k.Public(), m.keys[id].node)
 		assert.Equal(t, away, m.keys[id].disco == was)
+		assert.Equal(t, away, m.nodes[id].life.CapVer == 0)
+		assert.Equal(t, away, !m.nodes[id].mapped)
 	}
 }
 
