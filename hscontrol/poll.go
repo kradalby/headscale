@@ -202,7 +202,8 @@ func (m *mapSession) stop() {
 
 // renderFirst renders stream's initial map within the hub's bound on
 // concurrent first maps, releasing its slot even if the render panics. It
-// reports false when done closed before a slot was free.
+// reports false when done closed before a slot was free. A login can take the
+// node key until then, so the map is made of the snapshot that has it.
 func (m *mapSession) renderFirst(
 	done <-chan struct{},
 	stream *mapper.Stream,
@@ -213,7 +214,12 @@ func (m *mapSession) renderFirst(
 	}
 	defer release()
 
-	initial, err := stream.Initial(m.h.state.Snapshot())
+	snap := m.h.state.Snapshot()
+	if m.nodeKeyTaken(snap) {
+		return nil, true, errMapNodeChanged
+	}
+
+	initial, err := stream.Initial(snap)
 
 	return initial, true, err
 }
@@ -319,7 +325,8 @@ func (m *mapSession) serveLongPoll() {
 		// See: https://github.com/juanfont/headscale/issues/3410
 		node, nodeExists := m.h.state.GetNodeByID(m.node.ID())
 
-		if !stillConnected && nodeExists && !node.IsExpired() && !m.nodeKeyTaken() {
+		if !stillConnected && nodeExists && !node.IsExpired() &&
+			!m.nodeKeyTaken(m.h.state.Snapshot()) {
 			// Wait up to 15 seconds for the node to reconnect. SaaS tells peers
 			// a node left after about that long, so an outage this short moves
 			// no HA primary there either.
@@ -395,13 +402,6 @@ func (m *mapSession) serveLongPoll() {
 		return
 	}
 
-	// A login since Connect woke nothing.
-	if m.nodeKeyTaken() {
-		httpError(m.w, errMapNodeChanged)
-
-		return
-	}
-
 	// Cancel ephemeral GC only after Connect succeeds, or a departed node
 	// whose reconnect failed would have no deletion timer (issue #3382).
 	// Cancelling a node without a timer does nothing.
@@ -414,6 +414,12 @@ func (m *mapSession) serveLongPoll() {
 
 	initial, ok, err := m.renderFirst(ctx.Done(), stream)
 	if !ok {
+		return
+	}
+
+	if errors.Is(err, errMapNodeChanged) {
+		httpError(m.w, err)
+
 		return
 	}
 
@@ -468,7 +474,8 @@ func (m *mapSession) serveLongPoll() {
 				}
 			}
 
-			if m.nodeKeyTaken() {
+			snap := m.h.state.Snapshot()
+			if m.nodeKeyTaken(snap) {
 				m.log.Info().Caller().
 					Msg("a login gave the node key to another node, ending map session")
 
@@ -477,7 +484,7 @@ func (m *mapSession) serveLongPoll() {
 
 			lastUpdate = time.Now()
 
-			resps, err := stream.Update(m.h.state.Snapshot())
+			resps, err := stream.Update(snap)
 			if errors.Is(err, mapper.ErrNodeGone) {
 				m.log.Info().Caller().Msg("node removed, ending map session")
 
@@ -534,12 +541,13 @@ func (m *mapSession) serveLongPoll() {
 	}
 }
 
-// nodeKeyTaken reports whether a login gave the node key of the session to another node,
-// which may have lost it again or be gone: the client is not this node any more. After a
-// login of the same node the client ends the session itself, when it has its answer. Ended
-// before that, it would ask again under the old key and take its node for deleted.
-func (m *mapSession) nodeKeyTaken() bool {
-	node, ok := m.h.state.GetNodeByID(m.node.ID())
+// nodeKeyTaken reports whether in snap a login gave the node key of the session to
+// another node, which may have lost it again or be gone: the client is not this node any
+// more. After a login of the same node the client ends the session itself, when it has
+// its answer. Ended before that, it would ask again under the old key and take its node
+// for deleted.
+func (m *mapSession) nodeKeyTaken(snap *state.Snapshot) bool {
+	node, ok := snap.GetNode(m.node.ID())
 
 	return ok && node.NodeKey() != m.node.NodeKey() &&
 		node.KeyLosses() != m.node.KeyLosses()

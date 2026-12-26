@@ -3169,6 +3169,111 @@ func TestStoppedSessionGivesUpItsFirstMapWait(t *testing.T) {
 	)
 }
 
+// TestFirstMapIsOfTheNodeThatHasTheKey has bob log in on alice's device under its node
+// key while her stream waits for a first-map slot. The client is bob's node then: it gets
+// no map of hers, and the stream leaves no session and no slot behind.
+func TestFirstMapIsOfTheNodeThatHasTheKey(t *testing.T) {
+	app := createTestApp(t)
+	alice := app.state.CreateUserForTest("alice")
+	bob := app.state.CreateUserForTest("bob")
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+	login := func(user *types.User) types.NodeView {
+		t.Helper()
+
+		id := types.MustAuthID()
+		require.NoError(t, app.state.SetAuthCacheEntry(
+			id,
+			types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: machine,
+				NodeKey:    nodeKey,
+				Hostname:   "laptop",
+				Hostinfo:   &tailcfg.Hostinfo{Hostname: "laptop"},
+			}),
+		))
+
+		nv, err := app.state.HandleNodeFromAuthPath(
+			id,
+			types.UserID(user.ID),
+			nil,
+			"cli",
+		)
+		require.NoError(t, err)
+
+		return nv
+	}
+	alices := login(alice)
+
+	releases := make([]func(), runtime.GOMAXPROCS(0))
+	for i := range releases {
+		release, ok := app.mapHub.RenderFirst(t.Context().Done(), nil)
+		require.True(t, ok)
+
+		releases[i] = sync.OnceFunc(release)
+		t.Cleanup(releases[i])
+	}
+
+	writer := httptest.NewRecorder()
+	session := app.newMapSession(
+		t.Context(),
+		tailcfg.MapRequest{
+			Stream:  true,
+			Version: tailcfg.CurrentCapabilityVersion,
+			NodeKey: nodeKey,
+		},
+		writer,
+		alices,
+	)
+	done := make(chan struct{})
+
+	go func() {
+		session.serveLongPoll()
+		close(done)
+	}()
+
+	t.Cleanup(func() {
+		session.stop()
+		app.mapHub.Close()
+		<-done
+	})
+
+	require.Eventually(
+		t,
+		func() bool { return app.mapHub.IsConnected(alices.ID()) },
+		5*time.Second,
+		time.Millisecond,
+		"the stream waits for a first-map slot",
+	)
+	require.NotEqual(t, alices.ID(), login(bob).ID())
+
+	for _, release := range releases {
+		release()
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream goes on for a node that is not the client's")
+	}
+
+	assert.Equal(t, http.StatusServiceUnavailable, writer.Code)
+	assert.False(t, app.mapHub.IsConnected(alices.ID()))
+
+	node, ok := app.state.GetNodeByID(alices.ID())
+	require.True(t, ok)
+	assert.Zero(t, node.ActiveSessions())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	for range releases {
+		release, ok := app.mapHub.RenderFirst(ctx.Done(), nil)
+		if assert.True(t, ok, "the stream kept its first-map slot") {
+			t.Cleanup(release)
+		}
+	}
+}
+
 // TestMapFrameReportsHTTP2FlushFailure writes a small removal to an HTTP/2
 // stream the client has reset, through the middleware the noise router
 // wraps the writer in. The write is only buffered, so the failed flush is
