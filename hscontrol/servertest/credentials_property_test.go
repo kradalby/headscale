@@ -102,8 +102,8 @@ func (c *cred) state(now time.Time) string {
 	case c.used && !c.reusable:
 		return "used"
 	// "When the key stops working": a node's key works at its last instant,
-	// and so does a credential.
-	case !c.expiry.IsZero() && c.expiry.Before(now):
+	// and so does a credential. The server keeps that instant to the microsecond.
+	case !c.expiry.IsZero() && fdMicro(c.expiry).Before(now):
 		return "expired"
 	}
 
