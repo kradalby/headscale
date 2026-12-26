@@ -54,10 +54,22 @@ func TestNewUserAtProviderMeetsTaggedKey(t *testing.T) {
 
 				assert.Equal(t, first, newUserMeetsKey(t, before, asks, keyAtPage))
 
+				allowed := []string{first, second}
+				if !strings.Contains(second, "key of person") {
+					// The key's login may take the person's node before their first map.
+					allowed = append(allowed, strings.Replace(
+						second,
+						"person: <nil>",
+						"person: servertest: Login(person): node removed from tailnet: "+
+							"initial fetch failed 404: node not found",
+						1,
+					))
+				}
+
 				for range rounds {
 					assert.Contains(
 						t,
-						[]string{first, second},
+						allowed,
 						newUserMeetsKey(t, before, asks, atOnce),
 					)
 				}
