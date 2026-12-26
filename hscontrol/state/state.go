@@ -1767,7 +1767,6 @@ func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 			return
 		}
 
-		n.LeftKeys = nil
 		now := time.Now()
 		n.LastSeen = &now
 		n.IsOnline = new(n.ShouldBeOnline())

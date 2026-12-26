@@ -20,51 +20,21 @@ import (
 // profile of a device does on Tailscale; that the node which took the key is
 // deleted gives it back to nobody.
 
-// leaveNodeKey notes the node key that n, which has a session, leaves for another by a
-// login of its own.
-func leaveNodeKey(n *types.Node, left key.NodePublic) {
-	if n.ActiveSessions > 0 && !slices.Contains(n.LeftKeys, left) {
-		n.LeftKeys = append(slices.Clip(n.LeftKeys), left)
-	}
-}
-
 // takeNodeKey has the other nodes on the node key of n, which a login gave it, lose
-// that key, and those that left it before forget it.
+// that key.
 func (e *nodeEdit) takeNodeKey(n *types.Node) {
 	if n.NodeKey.IsZero() {
 		return
 	}
 
-	onKey, _ := e.nodeKeys.Groups.Get(n.NodeKey)
-	onDevice, _ := e.machines.Groups.Get(n.MachineKey)
-
-	for _, id := range slices.Concat(onKey, onDevice) {
-		other, ok := e.Get(id)
-		if !ok || id == n.ID {
-			continue
-		}
-
-		has, left := other.NodeKey == n.NodeKey, slices.Contains(
-			other.LeftKeys,
-			n.NodeKey,
-		)
-		if !has && !left {
-			continue
-		}
-
-		loser := *other
-		loser.LeftKeys = slices.DeleteFunc(
-			slices.Clone(other.LeftKeys),
-			func(k key.NodePublic) bool { return k == n.NodeKey },
-		)
-
-		if has {
+	ids, _ := e.nodeKeys.Groups.Get(n.NodeKey)
+	for _, id := range ids {
+		if other, ok := e.Get(id); ok && id != n.ID && other.NodeKey == n.NodeKey {
+			loser := *other
 			loser.NodeKey = key.NewNode().Public()
-			e.lost = n.NodeKey
+			loser.KeyLosses++
+			e.Set(id, &loser)
 		}
-
-		e.Set(id, &loser)
-		e.lost = key.NodePublic{}
 	}
 }
 

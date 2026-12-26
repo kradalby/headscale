@@ -84,7 +84,6 @@ func (src *Node) Clone() *Node {
 	if dst.IsOnline != nil {
 		dst.IsOnline = new(*src.IsOnline)
 	}
-	dst.LeftKeys = append(src.LeftKeys[:0:0], src.LeftKeys...)
 	if dst.OfflineSince != nil {
 		dst.OfflineSince = new(*src.OfflineSince)
 	}
@@ -126,7 +125,7 @@ var _NodeCloneNeedsRegeneration = Node(struct {
 	Unhealthy          bool
 	ActiveSessions     int
 	SessionEpoch       uint64
-	LeftKeys           []key.NodePublic
+	KeyLosses          uint64
 	SessionStart       time.Time
 	OfflineSince       *time.Time
 	ExpiryApplied      bool

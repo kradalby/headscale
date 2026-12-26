@@ -6205,7 +6205,7 @@ var nodeFieldImpact = map[string]string{
 	"DeletedAt":          "payload",
 	"ActiveSessions":     "payload",
 	"SessionEpoch":       "payload",
-	"LeftKeys":           "payload",
+	"KeyLosses":          "payload",
 	"SessionStart":       "election",
 	"OfflineSince":       "payload",
 	"ExpiryApplied":      "payload",

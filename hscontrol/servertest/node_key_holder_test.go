@@ -73,8 +73,9 @@ func TestStreamEndsWithItsNodeKey(t *testing.T) {
 }
 
 // TestStreamEndsWithATakenNodeKey: as above, and before alice's stream has its next
-// update no node has its key any more, or her node left that key first. A login of her
-// own node ends no stream: that is her client's to do.
+// update no node has its key any more. A login of her own node ends no stream, whoever
+// takes the old key then: on Tailscale the stream goes on for the device it was opened
+// for, and says that the device has a new key.
 func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 	type logins struct {
 		srv    *servertest.TestServer
@@ -118,7 +119,6 @@ func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 				time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
 				l.login("bob", l.alices.NodeKey())
 			},
-			ends: true,
 			held: true,
 		},
 		{
@@ -132,7 +132,6 @@ func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 				bobs := l.login("bob", l.alices.NodeKey())
 				require.NoError(t, l.srv.State().DeleteNode(bobs))
 			},
-			ends: true,
 		},
 		{
 			name: "own login",
@@ -214,6 +213,20 @@ func TestStreamEndsWithATakenNodeKey(t *testing.T) {
 					node, ok := srv.State().GetNodeByID(id)
 					require.True(t, ok)
 					assert.Equal(t, !tt.ends, node.IsOnline().Get())
+
+					if tt.ends {
+						return
+					}
+
+					servertest.NewClient(t, srv, "later", alice)
+					synctest.Wait()
+
+					self := client.Netmap().SelfNode
+					assert.Equal(t, id.NodeID(), self.ID())
+					assert.Equal(t, node.NodeKey(), self.Key())
+
+					_, ok = client.PeerByName("later")
+					assert.True(t, ok, "an update after it")
 				})
 			})
 		}

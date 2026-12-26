@@ -22,7 +22,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/views"
 	"tailscale.com/util/zstdframe"
 )
 
@@ -534,7 +533,7 @@ func (m *mapSession) nodeKeyTaken() bool {
 	node, ok := m.h.state.GetNodeByID(m.node.ID())
 
 	return ok && node.NodeKey() != m.node.NodeKey() &&
-		!views.SliceContains(node.LeftKeys(), m.node.NodeKey())
+		node.KeyLosses() != m.node.KeyLosses()
 }
 
 // writeAll writes resps in order and reports whether the stream is still
