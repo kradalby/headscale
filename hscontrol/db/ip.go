@@ -345,12 +345,14 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 // it will be added.
 // If a prefix type has been removed (IPv4 or IPv6), it
 // will remove the IPs in that family from the node.
+// It returns every node as committed, so no read after the COMMIT is needed.
 //
 // TODO(0.33): remove with /api/v1, the only caller of State.BackfillNodeIPs.
-func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
+func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, error) {
 	var (
-		err error
-		ret []string
+		err   error
+		ret   []string
+		nodes types.Nodes
 	)
 
 	err = db.Write(func(tx *gorm.DB) error {
@@ -360,7 +362,9 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 		log.Trace().Caller().Msgf("starting to backfill IPs")
 
-		nodes, err := ListNodes(tx)
+		ret = nil
+
+		nodes, err = ListNodes(tx)
 		if err != nil {
 			return fmt.Errorf("listing nodes to backfill IPs: %w", err)
 		}
@@ -461,8 +465,11 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return ret, err
+	return ret, nodes, nil
 }
 
 // InUseForTesting reports whether ip is handed out.

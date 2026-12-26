@@ -2809,7 +2809,7 @@ func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
-	changes, err := s.db.BackfillNodeIPs(s.ipAlloc)
+	changes, nodes, err := s.db.BackfillNodeIPs(s.ipAlloc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2817,29 +2817,23 @@ func (s *State) backfillNodeIPsLocked() ([]string, []types.NodeID, error) {
 	var readdressed []types.NodeID
 
 	// Copy only the IPs into [NodeStore]: the database rows lack
-	// runtime-only state such as sessions and online status.
-	if len(changes) > 0 {
-		nodes, err := s.db.ListNodes()
-		if err != nil {
-			return changes, nil, fmt.Errorf(
-				"refreshing NodeStore after IP backfill: %w",
-				err,
-			)
-		}
+	// runtime-only state such as sessions and online status. Every node is
+	// compared, not only the changed rows, so a call repairs a NodeStore that
+	// an earlier one left behind.
+	updates := make(map[types.NodeID]UpdateNodeFunc)
 
-		updates := make(map[types.NodeID]UpdateNodeFunc, len(nodes))
-		for _, node := range nodes {
-			existingNode, exists := s.nodeStore.GetNode(node.ID)
-			if exists && !slices.Equal(existingNode.IPs(), node.IPs()) {
-				readdressed = append(readdressed, node.ID)
-			}
-
+	for _, node := range nodes {
+		existingNode, exists := s.nodeStore.GetNode(node.ID)
+		if exists && !slices.Equal(existingNode.IPs(), node.IPs()) {
+			readdressed = append(readdressed, node.ID)
 			updates[node.ID] = func(n *types.Node) {
 				n.IPv4 = node.IPv4
 				n.IPv6 = node.IPv6
 			}
 		}
+	}
 
+	if len(updates) > 0 {
 		s.nodeStore.UpdateNodes(updates)
 	}
 
