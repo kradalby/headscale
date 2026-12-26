@@ -486,10 +486,21 @@ func (s *State) tryLearn(dev device) error {
 // askFirst is the read of [State.settleDevice] without its locks, for a caller
 // about to take them: writes of the policy and of users queue behind those, and
 // every login behind them, so a database that does not answer is found here.
+// So is one that another server has: a decision is stored as in [State.tryStoreRows].
 func (s *State) askFirst(dev device) error {
 	doubt, ok := s.doubts.Load(dev)
 	if !ok {
 		return nil
+	}
+
+	if doubt.decided {
+		ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+		defer cancel()
+
+		err := s.db.HoldLock(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
+		}
 	}
 
 	_, err := s.readDevice(dev, doubt)
@@ -629,7 +640,8 @@ func (s *State) settleDevice(dev device) error {
 	return nil
 }
 
-// storeDecision gives the rows of dev the decision that memory has.
+// storeDecision gives the rows of dev the decision that memory has. That the database is
+// ours, [State.askFirst] has asked: here, under its caller's locks, nobody may.
 func (s *State) storeDecision(dev device) error {
 	snap := s.Snapshot()
 
@@ -642,14 +654,8 @@ func (s *State) storeDecision(dev device) error {
 		db, cancel := s.answering(s.deviceDB())
 		defer cancel()
 
-		// As in [State.tryStoreRows].
-		err := s.db.HoldLock(db.Statement.Context)
-		if err != nil {
-			return fmt.Errorf("storing the decision on a device: %w", err)
-		}
-
 		// One profile speaks for all.
-		_, err = hsdb.Write(
+		_, err := hsdb.Write(
 			db,
 			func(tx *gorm.DB) ([]types.NodeID, error) {
 				err := boundRowWait(tx)

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -160,8 +161,12 @@ func TestStopStoresNothingUnderAnotherServer(t *testing.T) {
 // TestLearnerStoresNothingUnderAnotherServer: as above, for a server that goes on.
 func TestLearnerStoresNothingUnderAnotherServer(t *testing.T) {
 	for name, write := range map[string]func(s *State, dev device) error{
-		"rows":     func(s *State, _ device) error { return s.tryStoreRows() },
-		"decision": (*State).storeDecision,
+		"rows": func(s *State, _ device) error { return s.tryStoreRows() },
+		"decision": func(s *State, dev device) error {
+			s.doubts.Store(dev, &deviceDoubt{decided: true})
+
+			return s.tryLearn(dev)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newPostgresStateForTest(t)
@@ -201,6 +206,78 @@ func TestLearnerStoresNothingUnderAnotherServer(t *testing.T) {
 			// The lock is free again.
 			require.NoError(t, next.Close())
 			require.NoError(t, write(s, deviceOf(node.MachineKey(), node.ID())))
+		})
+	}
+}
+
+// TestHungLockSessionHoldsUpNobodyElse: the session with the database lock can hang while
+// all others work. Who asks it before a decision is stored holds up only that device.
+func TestHungLockSessionHoldsUpNobodyElse(t *testing.T) {
+	for name, ask := range map[string]func(s *State, d namedDevice) error{
+		"login": func(_ *State, d namedDevice) error {
+			_, err := d.login("laptop")
+
+			return err
+		},
+		"learner": func(s *State, d namedDevice) error {
+			return s.tryLearn(device{machine: d.machine})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPostgresStateForTest(t)
+			devices := namedDevices(t, s, s.CreateUserForTest("alice"))
+			one, other := devices(), devices()
+
+			for _, d := range []namedDevice{one, other} {
+				_, err := d.login("laptop")
+				require.NoError(t, err)
+			}
+
+			// No learner: only ask ends it.
+			s.doubts.Store(device{machine: one.machine}, &deviceDoubt{decided: true})
+
+			var pid int
+
+			require.NoError(t, s.db.DB.Raw(
+				"SELECT pid FROM pg_locks WHERE locktype = 'advisory'",
+			).Scan(&pid).Error)
+			require.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+
+			goOn := sync.OnceValue(
+				func() error { return syscall.Kill(pid, syscall.SIGCONT) },
+			)
+			defer func() { _ = goOn() }()
+
+			asked, others := make(chan error, 1), make(chan error, 2)
+
+			go func() { asked <- ask(s, one) }()
+
+			require.Eventually(t, func() bool {
+				return stackContains("(*HSDatabase).HoldLock(", "(*State).")
+			}, 5*time.Second, time.Millisecond)
+
+			go func() {
+				_, err := s.ReloadPolicy()
+				others <- err
+			}()
+			go func() {
+				_, err := other.login("laptop")
+				others <- err
+			}()
+
+			for range 2 {
+				select {
+				case err := <-others:
+					require.NoError(t, err)
+				case <-time.After(5 * time.Second):
+					require.Fail(t, "others wait for the session with the lock")
+				}
+			}
+
+			require.Empty(t, asked)
+			require.NoError(t, goOn())
+			require.NoError(t, <-asked)
+			assert.Zero(t, s.doubts.Size())
 		})
 	}
 }
