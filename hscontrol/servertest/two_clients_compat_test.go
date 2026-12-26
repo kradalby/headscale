@@ -78,7 +78,8 @@ func runTwoClientsCompat(t *testing.T, id string) {
 	t.Helper()
 
 	run := &twoClientsRun{
-		differs: twoClientsDiffers[id],
+		differs:   twoClientsDiffers[id],
+		evaluated: map[string]bool{},
 		r: newStepReplay(
 			t,
 			readStepCapture(t, id),
@@ -95,12 +96,21 @@ func runTwoClientsCompat(t *testing.T, id string) {
 		run.step(t, step)
 	}
 
+	for k := range run.differs {
+		if !run.evaluated[k] {
+			t.Errorf("entry %q names no check", k)
+		}
+	}
+
 	run.r.requireAnswered(t)
 }
 
 type twoClientsRun struct {
 	r       *stepReplay
 	differs map[string]string
+
+	// evaluated are the checks held.
+	evaluated map[string]bool
 
 	// saasKeys and hsKeys are the node keys the clients were told they have, in
 	// the order they saw them.
@@ -223,7 +233,7 @@ func (run *twoClientsRun) step(t *testing.T, step testcapture.Step) {
 		)
 	}
 
-	holdChecks(t, run.differs, step.Name+"/", checks, map[string]bool{})
+	holdChecks(t, run.differs, step.Name+"/", checks, run.evaluated)
 
 	for _, name := range names {
 		if nm := step.Captures[name].Netmap; nm != nil {
