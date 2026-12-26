@@ -1373,7 +1373,16 @@ func (fd *frontDoor) begin(start policymodel.World) {
 
 	// Holders of a tag may give what it owns: few policies drawn have such a tag.
 	for range rapid.IntRange(0, 2).Draw(fd.t, "tags that own one") {
-		start = start.Apply(policymodel.NewView(start).DrawGiver(fd.t, []int{0, 1, 2}))
+		next := start.Apply(policymodel.NewView(start).DrawGiver(fd.t, []int{0, 1, 2}))
+
+		// The tag of a node may have been one of the policy as the owner of another alone.
+		if !slices.ContainsFunc(next.Topology.Nodes, func(n policymodel.Node) bool {
+			return slices.ContainsFunc(n.Tags, func(t int) bool {
+				return !next.Policy.DefinesTag(t)
+			})
+		}) {
+			start = next
+		}
 	}
 
 	fd.setPolicy(start.Policy)
