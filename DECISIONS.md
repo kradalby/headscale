@@ -278,6 +278,13 @@ Main gives nodes with one name another in memory only. The name a device was ser
 must not depend on which other device is deleted before the next start
 (`TestStartPartsSharedNames`).
 
+### A name is taken as long as a row may have it
+
+A renamed node whose row is not written yet keeps its old name from others, and a login
+keeps the name it chose until its write has ended. Another node gets a suffix, or a
+rename is refused, though no node shows that name. Else two rows can have one name, and
+the next start renames a node (`TestNameIsHeldUntilTheRowHasTheNext`).
+
 ### Reserve the capability-source namespace
 
 Policy-authored capabilities under `https://headscale.net/cap/src/` are

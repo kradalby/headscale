@@ -1400,6 +1400,7 @@ func (s *State) writeRowLocked(
 
 	// The row now holds what fresh holds.
 	s.markDurable(fresh)
+	s.world.rowStored(fresh)
 
 	return fresh, nil
 }
@@ -3514,6 +3515,7 @@ func (s *State) applyAuthNodeUpdate(
 		s.judgeRoutes(prior.View(), node)
 
 		candidate = node
+		nodes.holdLoginName(prior, candidate)
 	})
 
 	if prior == nil {
@@ -3527,6 +3529,12 @@ func (s *State) applyAuthNodeUpdate(
 	if refused != nil {
 		return types.NodeView{}, refused
 	}
+
+	defer func() {
+		if !errors.Is(err, hsdb.ErrCommitUnknown) {
+			s.world.loginOver(candidate)
+		}
+	}()
 
 	// Persist to database.
 	// Explicitly select all node columns so GORM includes nil/zero-value fields
@@ -3620,7 +3628,13 @@ func (s *State) publishRegistration(
 	updates := s.loginUpdates(stored)
 	updates[prior.ID] = s.registered(prior, candidate)
 
-	snap, _ := s.world.updateNodes(updates, nil, nil)
+	snap := s.world.update(func(nodes *nodeEdit) {
+		for id, fn := range updates {
+			nodes.update(id, fn)
+		}
+
+		nodes.rowHas(prior.ID, candidate.GivenName)
+	})
 
 	node, ok := snap.GetNode(prior.ID)
 	if !ok {
@@ -3895,12 +3909,22 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 		nodeToRegister.GivenName = dnsname.SanitizeHostname(nodeToRegister.Hostname)
 	}
 
-	// What the other nodes decide of this one comes from one snapshot: a delete
-	// of the device's last other node is before both or after both.
-	snap, name := s.Snapshot(), nodeToRegister.GivenName
-	profiles := snap.profiles(params.MachineKey)
-	nodeToRegister.GivenName = snap.uniqueGivenName(name)
-	nodeToRegister.Approved = s.approvedAsNew(snap.nodes(), profiles)
+	name := nodeToRegister.GivenName
+	profiles := s.Snapshot().profiles(params.MachineKey)
+
+	// What the other nodes decide of this one is of one moment: a delete of the
+	// device's last other node is before both or after both.
+	s.world.update(func(nodes *nodeEdit) {
+		s.decideAgain(name, profiles, false)(nodes, &nodeToRegister)
+		nodes.holdName(nodeToRegister.GivenName, nameHolder{login: &nodeToRegister})
+	})
+
+	// Also if the write panics. A doubt keeps the name until it ends.
+	defer func() {
+		if !errors.Is(err, hsdb.ErrCommitUnknown) {
+			s.world.loginOver(&nodeToRegister)
+		}
+	}()
 
 	// Before the node is stored, for the owner this login gives it.
 	s.judgeRoutes(types.NodeView{}, &nodeToRegister)
@@ -3968,7 +3992,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	}
 
 	node := s.world.PutNewNode(
-		nodeToRegister,
+		&nodeToRegister,
 		s.loginUpdates(stored),
 		s.decideAgain(name, profiles, params.approves()),
 	)
@@ -4783,6 +4807,7 @@ func (s *State) reregisterNodeWithPAK(
 			s.judgeRoutes(prior.View(), node)
 
 			candidate = node
+			nodes.holdLoginName(prior, candidate)
 
 			return
 		}
@@ -4830,6 +4855,7 @@ func (s *State) reregisterNodeWithPAK(
 		s.judgeRoutes(prior.View(), node)
 
 		candidate = node
+		nodes.holdLoginName(prior, candidate)
 	})
 
 	// A nil prior means the writer never saw the node (deleted), so nothing
@@ -4857,6 +4883,12 @@ func (s *State) reregisterNodeWithPAK(
 
 		return types.NodeView{}, authErr
 	}
+
+	defer func() {
+		if !errors.Is(err, hsdb.ErrCommitUnknown) {
+			s.world.loginOver(candidate)
+		}
+	}()
 
 	stored, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
@@ -6622,6 +6654,8 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 	var (
 		made []types.NodeID
 		held set.Set[types.NodeID]
+		// joins are the unanswered logins that ended with their node.
+		joins []*types.Node
 	)
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -6680,6 +6714,8 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 					next.join = nil
 
 					held.Add(n.ID)
+
+					joins = append(joins, d.join)
 				}
 
 				return next, xsync.UpdateOp
@@ -6691,6 +6727,10 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 		if held.Contains(n.ID) {
 			s.finishNodeDeletion(n.View())
 		}
+	}
+
+	for _, login := range joins {
+		s.world.loginOver(login)
 	}
 }
 

@@ -758,22 +758,14 @@ func TestAuthRequestFailsAfterCommit(t *testing.T) {
 		holder, err := register(s, first, user)
 		require.NoError(t, err)
 
-		name := holder.GivenName()
-		_, err = s.world.SetGivenName(holder.ID(), "elsewhere")
-		require.NoError(t, err)
-
 		id, req := pendingRegistration(t, s)
 
-		// Another node takes the name once the row has it, so the node gets a
+		// A DNS record takes the name once the row has it, so the node gets a
 		// bumped one, which is written after the commit.
 		s.SetNodeInsertedHookForTesting(func() {
 			s.SetNodeInsertedHookForTesting(nil)
 
-			_, err := s.world.SetGivenName(holder.ID(), name)
-			require.NoError(
-				t,
-				err,
-			)
+			reserveName(s, holder.GivenName()+"-1")
 			require.NoError(
 				t,
 				s.db.DB.Exec("ALTER TABLE nodes RENAME TO nodes_away").Error,

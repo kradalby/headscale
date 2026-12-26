@@ -174,6 +174,9 @@ type nodeEdit struct {
 	nodeKeys graph.Grouped[types.NodeID, *types.Node, key.NodePublic]
 	// staged holds, per folded name, the nodes this edit gave it.
 	staged map[string][]types.NodeID
+	// held are the names that no other node may get, see [nameHolder].
+	held        map[string]nameHolder
+	heldChanged bool
 	// users is the committed users list.
 	users []types.User
 	dns   types.DNSView
@@ -215,6 +218,10 @@ func (e *nodeEdit) Set(id types.NodeID, n *types.Node) {
 	}
 
 	folded := strings.ToLower(n.GivenName)
+
+	if had && strings.ToLower(old.GivenName) != folded {
+		e.holdName(old.GivenName, nameHolder{node: id})
+	}
 
 	if e.staged == nil {
 		e.staged = map[string][]types.NodeID{}
@@ -280,9 +287,15 @@ func (e *nodeEdit) update(id types.NodeID, fn UpdateNodeFunc) {
 	e.Set(id, next)
 }
 
-// putNew stores n, a new node that was decided on at an earlier moment. If
-// another node has its name by now, again decides on it anew.
-func (e *nodeEdit) putNew(n types.Node, again func(nodes *nodeEdit, n *types.Node)) {
+// putNew stores login, a new node that was decided on at an earlier moment. If
+// it cannot have its name any more, again decides on it anew.
+func (e *nodeEdit) putNew(
+	login *types.Node,
+	again func(nodes *nodeEdit, n *types.Node),
+) {
+	e.releaseLogin(login)
+
+	n := *login
 	if n.GivenName == "" || e.nameTaken(n.ID, n.GivenName) {
 		again(e, &n)
 	}
@@ -307,8 +320,8 @@ func (e *nodeEdit) currentUser(u *types.User) *types.User {
 	return u
 }
 
-// nameTaken reports whether a node other than self holds name,
-// case-insensitively, with the staged writes applied.
+// nameTaken reports whether a node other than self has name, or it is held for
+// one, case-insensitively, with the staged writes applied.
 func (e *nodeEdit) nameTaken(self types.NodeID, name string) bool {
 	if reservedLabel(e.dns, name) {
 		return true
@@ -316,6 +329,10 @@ func (e *nodeEdit) nameTaken(self types.NodeID, name string) bool {
 
 	folded := strings.ToLower(name)
 	committed, _ := e.names.Groups.Get(folded)
+
+	if by, ok := e.held[folded]; ok && (self == 0 || by.node != self) {
+		return true
+	}
 
 	for _, ids := range [][]types.NodeID{committed, e.staged[folded]} {
 		for _, id := range ids {
@@ -379,6 +396,10 @@ type world struct {
 	batchTimeout time.Duration
 	full         chan struct{}
 	inOutage     atomic.Bool
+
+	// held are the names that only the rows know, see [nameHolder]. Commits of node
+	// writes alone replace it, one at a time.
+	held atomic.Pointer[map[string]nameHolder]
 
 	// domain is written by commits alone, which run one at a time.
 	domain *nodeDomain
@@ -2500,9 +2521,13 @@ func (w *world) commitWrites() {
 //
 //nolint:nonamedreturns // the deferred recover sets the panic result
 func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []byte) {
+	held := w.held.Load()
+
 	defer func() {
 		if p = recover(); p != nil {
 			stack = debug.Stack()
+
+			w.held.Store(held)
 		}
 	}()
 
@@ -2514,6 +2539,7 @@ func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []b
 			MapEdit: cur.Edit(),
 			users:   graph.Peek(tx, w.users),
 			dns:     graph.Peek(tx, w.dns),
+			held:    w.heldNames(),
 		}
 
 		if idx := graph.Peek(tx, w.index); idx != nil {
@@ -2522,6 +2548,12 @@ func (w *world) commitBatch(batch []*nodeWrite) (out *Snapshot, p any, stack []b
 
 		for _, nw := range batch {
 			nw.fn(e)
+		}
+
+		// Before the snapshot that has a new name: who stores that one gives back
+		// the old.
+		if e.heldChanged {
+			w.held.Store(&e.held)
 		}
 
 		next := e.Done()
@@ -2619,16 +2651,16 @@ type UpdateNodeFunc func(n *types.Node)
 // PutNode stores n, replacing any node with its ID. Its GivenName is made
 // unique first. It returns the stored node.
 func (w *world) PutNode(n types.Node) types.NodeView {
-	return w.PutNewNode(n, nil, func(nodes *nodeEdit, stored *types.Node) {
+	return w.PutNewNode(&n, nil, func(nodes *nodeEdit, stored *types.Node) {
 		stored.GivenName = uniqueGivenName(nodes, n.ID, n.GivenName)
 	})
 }
 
 // PutNewNode is [world.PutNode] of a node that was decided on at an earlier
-// moment. If another node has its name by now, again decides on it anew, among
+// moment. If it cannot have its name any more, again decides on it anew, among
 // the nodes of this commit. The updates of other nodes come in the same commit.
 func (w *world) PutNewNode(
-	n types.Node,
+	n *types.Node,
 	updates map[types.NodeID]UpdateNodeFunc,
 	again func(nodes *nodeEdit, n *types.Node),
 ) types.NodeView {
@@ -3212,13 +3244,6 @@ func (s *Snapshot) Rev() uint64 { return s.s.Rev() }
 func (s *Snapshot) Time() time.Time { return s.s.Time() }
 
 func (s *Snapshot) nodes() *nodeMap { return s.s.Get(s.w.nodes) }
-
-// uniqueGivenName is the name that a new node called base would get in s.
-func (s *Snapshot) uniqueGivenName(base string) string {
-	edit := &nodeEdit{MapEdit: s.nodes().Edit(), names: s.index().byName, dns: s.DNS()}
-
-	return uniqueGivenName(edit, 0, base)
-}
 
 // GetNode returns the node with id.
 func (s *Snapshot) GetNode(id types.NodeID) (types.NodeView, bool) {

@@ -1001,9 +1001,6 @@ func TestLoginWhoseNameIsNotStored(t *testing.T) {
 	s, alice, bob := loginState(t)
 	s.SetDeviceApprovalForTesting(true)
 
-	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
-
 	mk := key.NewMachine().Public()
 	mine, err := s.loginForTest(mk, alice)
 	require.NoError(t, err)
@@ -1030,8 +1027,7 @@ func TestLoginWhoseNameIsNotStored(t *testing.T) {
 
 			switch writes.Add(1) {
 			case 1:
-				_, err := s.world.SetGivenName(holder.ID(), "taken")
-				_ = tx.AddError(err)
+				reserveName(s, "taken")
 			case 2:
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}
@@ -1150,7 +1146,7 @@ func TestJoinBesideTheDeleteOfTheLastNode(t *testing.T) {
 }
 
 // TestJoinThatGetsAnotherName: a node that joins a device loses the name it chose
-// to a rename, after the device's only other node was deleted. The name it gets
+// to a DNS record, after the device's only other node was deleted. The name it gets
 // is of a moment after the delete, so its approval is too.
 func TestJoinThatGetsAnotherName(t *testing.T) {
 	for _, sibling := range []string{"deleted", "kept"} {
@@ -1161,11 +1157,6 @@ func TestJoinThatGetsAnotherName(t *testing.T) {
 				mk := key.NewMachine().Public()
 
 				last, err := s.loginForTest(mk, alice)
-				require.NoError(t, err)
-
-				other, err := s.loginForTest(key.NewMachine().Public(), alice)
-				require.NoError(t, err)
-				other, err = s.RenameNode(other.ID(), "other")
 				require.NoError(t, err)
 
 				s.SetDeviceApprovalForTesting(true)
@@ -1182,8 +1173,7 @@ func TestJoinThatGetsAnotherName(t *testing.T) {
 							assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
 						}
 
-						_, err := s.RenameNode(other.ID(), taken)
-						assert.NoError(t, err)
+						reserveName(s, taken)
 					}()
 
 					<-done
@@ -1220,11 +1210,6 @@ func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 	last, err := s.loginForTest(mk, alice)
 	require.NoError(t, err)
 
-	other, err := s.loginForTest(key.NewMachine().Public(), alice)
-	require.NoError(t, err)
-	other, err = s.RenameNode(other.ID(), "other")
-	require.NoError(t, err)
-
 	s.SetDeviceApprovalForTesting(true)
 
 	s.nodeInserted = func() {
@@ -1234,9 +1219,7 @@ func TestJoinWhoseSecondApprovalIsNotStored(t *testing.T) {
 			defer close(done)
 
 			assert.NoError(t, s.DeleteNodeIf(last.ID(), ""))
-
-			_, err := s.RenameNode(other.ID(), last.GivenName()+"-1")
-			assert.NoError(t, err)
+			reserveName(s, last.GivenName()+"-1")
 		}()
 
 		<-done

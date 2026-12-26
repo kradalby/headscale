@@ -434,7 +434,7 @@ func (s *State) settleDevice(dev device) error {
 		}
 	}
 
-	deleted := s.world.settle(joined, updates, gone, s.decideAgain)
+	deleted := s.world.settle(doubt.join, joined, updates, gone, s.decideAgain)
 
 	for _, row := range rows {
 		n, ok := s.GetNodeByID(row.ID)
@@ -442,8 +442,10 @@ func (s *State) settleDevice(dev device) error {
 			continue
 		}
 
-		// Another node had its name, or a report announced other routes.
-		if n.GivenName() != row.GivenName || !sameApprovals(n, row) {
+		// Another node had its name, or a report announced other routes. The write
+		// also gives back the names held for it.
+		if n.GivenName() != row.GivenName || !sameApprovals(n, row) ||
+			s.world.holdsNameOf(row.ID) {
 			s.rowBehind(row.ID)
 		}
 	}
@@ -529,10 +531,10 @@ func (s *State) storeDecision(dev device) error {
 }
 
 // settle gives the graph what [State.settleDevice] found, in one commit: a
-// joined node, if not nil, the updates of others, and the end of those gone. It
-// returns the nodes that it took out.
+// joined node, if not nil, as login was to make it, the updates of others, and the
+// end of those gone. It returns the nodes that it took out.
 func (w *world) settle(
-	joined *types.Node,
+	login, joined *types.Node,
 	updates map[types.NodeID]UpdateNodeFunc,
 	gone []types.NodeID,
 	again func(string, []types.NodeID, bool) func(*nodeEdit, *types.Node),
@@ -555,12 +557,16 @@ func (w *world) settle(
 			}
 		}
 
+		if login != nil {
+			nodes.releaseLogin(login)
+		}
+
 		if joined != nil {
 			node := *joined
 			node.IsOnline = new(false)
 			// The row has the decision on the device.
 			nodes.putNew(
-				node,
+				&node,
 				again(dnsname.SanitizeHostname(joined.Hostname), nil, true),
 			)
 		}

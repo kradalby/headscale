@@ -1139,14 +1139,11 @@ func TestSessionEndsDuringADoubt(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond)
 }
 
-// TestJoinStoresTheNameItGot: the name of a new node is taken while its row
-// commits, and the write of its second name fails. It is stored without anyone
+// TestJoinStoresTheNameItGot: a DNS record takes the name of a new node while its
+// row commits, and the write of its second name fails. It is stored without anyone
 // asking.
 func TestJoinStoresTheNameItGot(t *testing.T) {
 	s, _, bob := loginState(t)
-
-	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
 
 	_, made, err := s.CreateAuthKeyIf(
 		db.NewPreAuthKey{User: bob.TypedID()},
@@ -1161,16 +1158,7 @@ func TestJoinStoresTheNameItGot(t *testing.T) {
 			return
 		}
 
-		renamed := make(chan error)
-
-		// It does not run with the locks of the login.
-		go func() {
-			_, err := s.RenameNode(holder.ID(), "taken")
-
-			renamed <- err
-		}()
-
-		require.NoError(t, <-renamed)
+		reserveName(s, "taken")
 		armed.Store(true)
 	}
 

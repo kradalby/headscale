@@ -856,7 +856,7 @@ func ifMatchTags(h string) ([]string, bool) {
 	}
 }
 
-// nameTaken is name_taken naming the node that has name.
+// nameTaken is name_taken naming the node that has name, if one has it already.
 func (b Backend) nameTaken(name string) error {
 	p := newProblem(CodeNameTaken, "Another node has this name; object names it.")
 	p.Details["name"] = name
@@ -869,9 +869,12 @@ func (b Backend) nameTaken(name string) error {
 				Name: nv.GivenName(),
 			}
 
-			break
+			return p
 		}
 	}
+
+	p.Detail = "Another node had this name or is getting it, and that is not stored yet; " +
+		"try again."
 
 	return p
 }

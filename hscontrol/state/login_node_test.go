@@ -1709,11 +1709,8 @@ func TestKeyOfADeletedMakerActsForNobody(t *testing.T) {
 func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 	s, _, bob := loginState(t)
 
-	holder, err := s.loginForTest(key.NewMachine().Public(), bob)
-	require.NoError(t, err)
-
 	machine := key.NewMachine().Public()
-	_, err = s.loginForTest(machine, bob)
+	_, err := s.loginForTest(machine, bob)
 	require.NoError(t, err)
 
 	_, made, err := s.CreateAuthKeyIf(
@@ -1733,8 +1730,7 @@ func TestReportWritesTheNameThatALoginGot(t *testing.T) {
 
 			switch writes.Add(1) {
 			case 1:
-				_, err := s.world.SetGivenName(holder.ID(), "taken")
-				_ = tx.AddError(err)
+				reserveName(s, "taken")
 			case 2:
 				_ = tx.AddError(errInjectedNodeUpdate)
 			}

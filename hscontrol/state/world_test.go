@@ -1181,14 +1181,20 @@ func TestConcurrentPutNodeSameGivenNameAllUnique(t *testing.T) {
 }
 
 // TestRapidUniqueGivenNameMatchesScan drives generated batches of joins, renames
-// and deletes and checks every name chosen against scanning all nodes:
-// the name index must see the batch's own earlier writes.
+// and deletes, and row writes that end late or never, and checks every name chosen
+// against scanning all nodes and what their rows may have: the name index must see
+// the batch's own earlier writes.
 func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
 	RequireAuditClean(t)
 
 	pool := []string{"web", "WEB", "web-1", "Web-2", "db", "", "node", "node-1"}
 
-	scan := func(nodes *nodeEdit, self types.NodeID, base string) string {
+	scan := func(
+		nodes *nodeEdit,
+		rows map[types.NodeID]map[string]bool,
+		self types.NodeID,
+		base string,
+	) string {
 		if base == "" {
 			base = fallbackGivenName
 		}
@@ -1204,6 +1210,10 @@ func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
 				}
 			}
 
+			for id, names := range rows {
+				busy = busy || id != self && names[strings.ToLower(candidate)]
+			}
+
 			if !busy {
 				return candidate
 			}
@@ -1215,19 +1225,25 @@ func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		w := newTestWorld(t)
 
+		// The names that a row may have though its node has another.
+		rows := map[types.NodeID]map[string]bool{}
+
 		for step := range rapid.IntRange(1, 30).Draw(rt, "steps") {
+			before := w.snapshot()
+
 			w.update(func(nodes *nodeEdit) {
 				for range rapid.IntRange(1, 4).Draw(rt, "batch") {
 					id := types.NodeID(rapid.Uint64Range(1, 12).Draw(rt, "id"))
 
 					if rapid.IntRange(0, 4).Draw(rt, "op") == 0 {
 						nodes.Delete(id)
+						delete(rows, id)
 
 						continue
 					}
 
 					base := rapid.SampledFrom(pool).Draw(rt, "base")
-					want := scan(nodes, id, base)
+					want := scan(nodes, rows, id, base)
 
 					got := uniqueGivenName(nodes, id, base)
 					if got != want {
@@ -1241,11 +1257,44 @@ func TestRapidUniqueGivenNameMatchesScan(t *testing.T) {
 						)
 					}
 
+					if was, ok := nodes.Get(id); ok &&
+						!strings.EqualFold(was.GivenName, got) {
+						if rows[id] == nil {
+							rows[id] = map[string]bool{}
+						}
+
+						rows[id][strings.ToLower(was.GivenName)] = true
+					}
+
 					n := createTestNode(id, 1, "alice", got)
 					nodes.Set(id, &n)
 				}
 			})
+
+			// The write of a row takes the node as it was at its start.
+			id := types.NodeID(rapid.Uint64Range(1, 12).Draw(rt, "stored"))
+			now, there := w.snapshot().GetNode(id)
+
+			stored := now
+			if old, ok := before.GetNode(id); ok && rapid.Bool().Draw(rt, "late") {
+				stored = old
+			}
+
+			if there {
+				w.rowStored(stored)
+
+				maps.DeleteFunc(rows[id], func(name string, _ bool) bool {
+					return strings.EqualFold(stored.GivenName(), now.GivenName()) ||
+						!strings.EqualFold(stored.GivenName(), name)
+				})
+			}
 		}
+
+		for _, n := range w.snapshot().ListNodes().All() {
+			w.rowStored(n)
+		}
+
+		assert.Empty(rt, w.heldNames())
 	})
 }
 
