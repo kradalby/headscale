@@ -37,6 +37,15 @@ jobs:
           CGO_ENABLED: "0"
         run: go test -timeout=40m ./hscontrol/servertest/...
 
+      # -count=1, as the test cache does not see the switch.
+      - name: replay the recordings on PostgreSQL
+        env:
+          CGO_ENABLED: "0"
+          HEADSCALE_TEST_POSTGRES: "1"
+        run: >-
+          go test -count=1 -timeout=20m ./hscontrol/servertest
+          -run '^(TestDrawnHistories|TestReauthCompat|TestTwoClientsCompat|TestRouteApprovalCompat)$'
+
   # Both policy options off, the opt-out, which the default run above
   # leaves to the tests that pin it.
   servertest-address:
