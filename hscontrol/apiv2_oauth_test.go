@@ -1797,3 +1797,49 @@ func TestAPIv2OAuthClientEndsDuringMint(t *testing.T) {
 		})
 	}
 }
+
+// TestAPIv2OAuth_ClientNotRead: a client that the database could not read is not
+// answered as one that is not there: Terraform would drop it from its state.
+func TestAPIv2OAuth_ClientNotRead(t *testing.T) {
+	app, baseURL, admin := newOAuthTestServer(t)
+	id, _ := createClient(t, baseURL, admin, []string{"auth_keys"}, []string{"tag:ci"})
+	target := baseURL + "/api/v2/tailnet/-/keys/" + id
+
+	callers := map[string]string{
+		"an API key": admin,
+		"a token":    mintScopedToken(t, baseURL, admin, scope.OAuthKeys),
+	}
+
+	var fails atomic.Bool
+
+	require.NoError(t, app.state.DB().DB.Callback().Query().After("gorm:query").
+		Register("client-read-fault", func(tx *gorm.DB) {
+			if fails.Load() && slices.Contains(tx.Statement.Vars, any(id)) {
+				_ = tx.AddError(io.ErrUnexpectedEOF)
+			}
+		}))
+
+	for name, caller := range callers {
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			fails.Store(true)
+
+			status, body := apiReq(t, method, target, caller, nil)
+			assert.Equalf(
+				t,
+				http.StatusInternalServerError,
+				status,
+				"%s: %s: %s",
+				name,
+				method,
+				body,
+			)
+
+			fails.Store(false)
+
+			client, err := app.state.GetOAuthClientByClientID(id)
+			require.NoError(t, err)
+			assert.Nil(t, client.Revoked)
+			assert.Equal(t, http.StatusOK, apiGet(t, target, caller))
+		}
+	}
+}
