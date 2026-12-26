@@ -287,8 +287,8 @@ func (e *nodeEdit) update(id types.NodeID, fn UpdateNodeFunc) {
 	e.Set(id, next)
 }
 
-// putNew stores login, a new node that was decided on at an earlier moment. If
-// it cannot have its name any more, again decides on it anew.
+// putNew puts in login, a new node as its row was stored. If it cannot have its name
+// any more, again decides on it anew.
 func (e *nodeEdit) putNew(
 	login *types.Node,
 	again func(nodes *nodeEdit, n *types.Node),
@@ -301,6 +301,11 @@ func (e *nodeEdit) putNew(
 	}
 
 	e.Set(n.ID, &n)
+
+	// The row has it until it is written again.
+	if !strings.EqualFold(n.GivenName, login.GivenName) {
+		e.holdName(login.GivenName, nameHolder{node: n.ID})
+	}
 }
 
 // currentUser is the users list's copy of u, or u when the list has it as it is
@@ -2651,14 +2656,20 @@ type UpdateNodeFunc func(n *types.Node)
 // PutNode stores n, replacing any node with its ID. Its GivenName is made
 // unique first. It returns the stored node.
 func (w *world) PutNode(n types.Node) types.NodeView {
-	return w.PutNewNode(&n, nil, func(nodes *nodeEdit, stored *types.Node) {
+	snap := w.update(func(nodes *nodeEdit) {
+		stored := n
 		stored.GivenName = uniqueGivenName(nodes, n.ID, n.GivenName)
+		nodes.Set(n.ID, &stored)
 	})
+
+	nv, _ := snap.GetNode(n.ID)
+
+	return nv
 }
 
-// PutNewNode is [world.PutNode] of a node that was decided on at an earlier
-// moment. If it cannot have its name any more, again decides on it anew, among
-// the nodes of this commit. The updates of other nodes come in the same commit.
+// PutNewNode is [world.PutNode] of a node as its row was stored. If it cannot have its
+// name any more, again decides on it anew, among the nodes of
+// this commit. The updates of other nodes come in the same commit.
 func (w *world) PutNewNode(
 	n *types.Node,
 	updates map[types.NodeID]UpdateNodeFunc,

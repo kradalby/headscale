@@ -88,23 +88,26 @@ func (s *State) partNodeKey(
 		return nil, nil //nolint:nilnil // nobody loses a key
 	}
 
-	// Every write of several nodes locks them in ID order.
-	var ids []types.NodeID
+	// Every write of several nodes locks them in ID order. SQLite locks no rows: it has
+	// one writer.
+	if !s.cfg.Database.IsSQLite() {
+		var ids []types.NodeID
 
-	err := tx.Model(&types.Node{}).
-		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
-		Where("machine_key = ?", node.MachineKey.String()).
-		Order("id").
-		Pluck("id", &ids).
-		Error
-	if err != nil {
-		return nil, fmt.Errorf("locking the nodes of a device: %w", err)
+		err := tx.Model(&types.Node{}).
+			Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+			Where("machine_key = ?", node.MachineKey.String()).
+			Order("id").
+			Pluck("id", &ids).
+			Error
+		if err != nil {
+			return nil, fmt.Errorf("locking the nodes of a device: %w", err)
+		}
 	}
 
 	nodeKey := key.NewNode().Public()
 
 	// Without the time, which says when a node logged in last.
-	err = tx.Model(&types.Node{}).
+	err := tx.Model(&types.Node{}).
 		Where("id = ?", loser.ID()).
 		UpdateColumn("node_key", nodeKey.String()).
 		Error

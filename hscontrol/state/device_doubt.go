@@ -547,6 +547,7 @@ func (w *world) settle(
 
 		for id, fn := range updates {
 			nodes.update(id, fn)
+			nodes.loginSettled(id)
 		}
 
 		for _, id := range gone {

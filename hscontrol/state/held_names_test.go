@@ -227,6 +227,184 @@ func TestNameIsHeldUntilTheRowHasTheNext(t *testing.T) {
 	}
 }
 
+// TestNameOfAStoredLoginIsHeld: a login stored a name, but its node has another in memory
+// by then and that is not stored. Nobody gets the name of the row, and once the row has
+// the other, it is free.
+func TestNameOfAStoredLoginIsHeld(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("known device %t", known), func(t *testing.T) {
+			s, alice, _ := loginState(t)
+			device := namedDevices(t, s, alice)
+			d := device()
+
+			var (
+				broken atomic.Bool
+				node   types.NodeView
+				err    error
+			)
+
+			if known {
+				node, err = d.login("before")
+				require.NoError(t, err)
+
+				onRename(t, s, func(tx *gorm.DB) {
+					if broken.Swap(true) {
+						_ = tx.AddError(errInjectedNodeUpdate)
+
+						return
+					}
+
+					// A report during the write of the login.
+					go func() { _ = report(t, s, node, "reported") }()
+
+					assert.Eventually(t, func() bool {
+						nv, _ := s.GetNodeByID(node.ID())
+
+						return nv.GivenName() == "reported"
+					}, 5*time.Second, time.Millisecond)
+				})
+
+				_, err = d.login("laptop")
+				require.NoError(t, err)
+			} else {
+				failRenames(t, s, &broken)
+
+				s.nodeInserted = func() {
+					s.nodeInserted = nil
+
+					reserveName(s, "laptop")
+					broken.Store(true)
+				}
+
+				node, err = d.login("laptop")
+				require.ErrorIs(t, err, errInjectedNodeUpdate)
+				s.SetExtraRecords(nil)
+			}
+
+			requireRowKeepsLaptop(t, s, node, device)
+
+			// Back to a database that works.
+			require.NoError(t, s.db.DB.Callback().Update().Remove("rename"))
+			requireOwnNamesInTheEnd(t, s)
+		})
+	}
+}
+
+// TestNameOfASettledLoginIsHeld: the same for a login that nobody knew to be stored, also
+// after the device logs in for that name again, in vain.
+func TestNameOfASettledLoginIsHeld(t *testing.T) {
+	t.Parallel()
+
+	for _, known := range []bool{false, true} {
+		for _, again := range []bool{false, true} {
+			name := fmt.Sprintf("known device %t/again %t", known, again)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				s, p, alice, _ := doubtfulState(t)
+				device := namedDevices(t, s, alice.user)
+				d := device()
+
+				if known {
+					_, err := d.login("before")
+					require.NoError(t, err)
+				}
+
+				p.fault(commitFault{})
+
+				_, err := d.login("laptop")
+				require.True(t, errorIsUnknown(err), "%v", err)
+
+				var broken atomic.Bool
+
+				broken.Store(true)
+				failRenames(t, s, &broken)
+				reserveName(s, "laptop")
+				require.NoError(t, s.tryLearn(deviceOf(d.machine, 0)))
+				s.SetExtraRecords(nil)
+
+				node := s.Snapshot().GetNodesByMachineKey(d.machine)[0]
+				require.Equal(t, "laptop-1", node.GivenName())
+
+				if again {
+					require.Error(t, report(t, s, node, "reported"))
+
+					_, err = d.login("laptop")
+					require.ErrorIs(t, err, errInjectedNodeUpdate)
+				}
+
+				requireRowKeepsLaptop(t, s, node, device)
+				broken.Store(false)
+				requireOwnNamesInTheEnd(t, s)
+			})
+		}
+	}
+}
+
+// onRename runs fn before each write of a node's row that has its name, but for inserts.
+func onRename(t *testing.T, s *State, fn func(tx *gorm.DB)) {
+	t.Helper()
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("rename", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" &&
+				slices.Contains(tx.Statement.Selects, "GivenName") {
+				fn(tx)
+			}
+		}))
+}
+
+func failRenames(t *testing.T, s *State, broken *atomic.Bool) {
+	t.Helper()
+
+	onRename(t, s, func(tx *gorm.DB) {
+		if broken.Load() {
+			_ = tx.AddError(errInjectedNodeUpdate)
+		}
+	})
+}
+
+func report(t *testing.T, s *State, node types.NodeView, hostname string) error {
+	t.Helper()
+
+	return s.UpdateNodeFromMapRequest(t.Context(), node.ID(), tailcfg.MapRequest{
+		NodeKey:  node.NodeKey(),
+		Hostinfo: &tailcfg.Hostinfo{Hostname: hostname},
+	})
+}
+
+// requireRowKeepsLaptop holds that another device does not get the name "laptop" of node's
+// row, which memory does not show.
+func requireRowKeepsLaptop(
+	t *testing.T,
+	s *State,
+	node types.NodeView,
+	device func() namedDevice,
+) {
+	t.Helper()
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	require.Equal(t, "laptop", row.GivenName)
+
+	now, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	require.NotEqual(t, "laptop", now.GivenName())
+
+	other, err := device().login("laptop")
+	require.NoError(t, err)
+	assert.NotEqual(t, "laptop", other.GivenName())
+}
+
+func requireOwnNamesInTheEnd(t *testing.T, s *State) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		return len(s.HeldNamesForTest()) == 0
+	}, 15*time.Second, 10*time.Millisecond)
+	requireOwnNames(t, s)
+}
+
 // TestEndedLoginGivesItsNameBack: a login that stores nothing holds no name after it,
 // however it ends.
 func TestEndedLoginGivesItsNameBack(t *testing.T) {

@@ -101,13 +101,27 @@ func (e *nodeEdit) releaseLogin(login *types.Node) {
 }
 
 // rowHas gives back the names held for node id, whose row has name, but for that one if
-// the node has another by now.
+// the node has another by now: that is the node's then, and no more a login's.
 func (e *nodeEdit) rowHas(id types.NodeID, name string) {
 	n, ok := e.Get(id)
 	for folded, by := range e.held {
-		if by.node == id && (!ok || !strings.EqualFold(folded, name) ||
-			strings.EqualFold(n.GivenName, name)) {
+		switch {
+		case by.node != id:
+		case !ok || !strings.EqualFold(folded, name) ||
+			strings.EqualFold(n.GivenName, name):
 			delete(e.changeHeld(), folded)
+		case by.login != nil:
+			e.changeHeld()[folded] = nameHolder{node: id}
+		}
+	}
+}
+
+// loginSettled has the names held for logins of node id outlive them: its row can have
+// one until it is written again.
+func (e *nodeEdit) loginSettled(id types.NodeID) {
+	for folded, by := range e.held {
+		if by.node == id && by.login != nil {
+			e.changeHeld()[folded] = nameHolder{node: id}
 		}
 	}
 }
