@@ -415,6 +415,49 @@ func registerNodeReadOps(api huma.API, b Backend) {
 	})
 }
 
+// asked is what the query and the body ask for: disableExpiry turns key expiry off and
+// keeps the time, which v1 shows as none; explicit expiry honoured; neither given expires
+// now. Both set is a 400.
+func (in *expireNodeInput) asked() (bool, *time.Time, error) {
+	disableExpiry := in.queryDisable != nil && *in.queryDisable
+	customExpiry := in.queryExpiry
+
+	if in.Body != nil {
+		// A query and a body that disagree are no request to read either
+		// way.
+		if b := in.Body.DisableExpiry; b != nil {
+			if in.queryDisable != nil && *in.queryDisable != *b {
+				return false, nil, huma.Error400BadRequest(
+					"disableExpiry in the query and the body differ",
+				)
+			}
+
+			disableExpiry = disableExpiry || *b
+		}
+
+		// Two different times leave no safe guess; expiring now would lose
+		// the node.
+		if customExpiry != nil && in.Body.Expiry != nil &&
+			!customExpiry.Equal(*in.Body.Expiry) {
+			return false, nil, huma.Error400BadRequest(
+				"expiry in the query and the body differ",
+			)
+		}
+
+		if customExpiry == nil {
+			customExpiry = in.Body.Expiry
+		}
+	}
+
+	if disableExpiry && customExpiry != nil {
+		return false, nil, huma.Error400BadRequest(
+			"cannot set both disable_expiry and expiry",
+		)
+	}
+
+	return disableExpiry, customExpiry, nil
+}
+
 func registerNodeWriteOps(api huma.API, b Backend) {
 	huma.Register(api, huma.Operation{
 		OperationID: "deleteNode",
@@ -462,43 +505,9 @@ func registerNodeWriteOps(api huma.API, b Backend) {
 			return nil, err
 		}
 
-		// disableExpiry turns key expiry off and keeps the time, which v1
-		// shows as none; explicit expiry honoured; neither given expires now.
-		// Both set is a 400.
-		disableExpiry := in.queryDisable != nil && *in.queryDisable
-		customExpiry := in.queryExpiry
-
-		if in.Body != nil {
-			// A query and a body that disagree are no request to read either
-			// way.
-			if b := in.Body.DisableExpiry; b != nil {
-				if in.queryDisable != nil && *in.queryDisable != *b {
-					return nil, huma.Error400BadRequest(
-						"disableExpiry in the query and the body differ",
-					)
-				}
-
-				disableExpiry = disableExpiry || *b
-			}
-
-			// Two different times leave no safe guess; expiring now would lose
-			// the node.
-			if customExpiry != nil && in.Body.Expiry != nil &&
-				!customExpiry.Equal(*in.Body.Expiry) {
-				return nil, huma.Error400BadRequest(
-					"expiry in the query and the body differ",
-				)
-			}
-
-			if customExpiry == nil {
-				customExpiry = in.Body.Expiry
-			}
-		}
-
-		if disableExpiry && customExpiry != nil {
-			return nil, huma.Error400BadRequest(
-				"cannot set both disable_expiry and expiry",
-			)
+		disableExpiry, customExpiry, err := in.asked()
+		if err != nil {
+			return nil, err
 		}
 
 		joined, err := b.keyOf(nodeID)

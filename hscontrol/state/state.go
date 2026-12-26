@@ -1017,7 +1017,7 @@ func (s *State) refreshUsersLocked() error {
 	// have missed.
 	s.policyUsersStale.Store(false)
 
-	db, cancel := s.answeringDB()
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	users, err := hsdb.ListUsers(db, nil)
@@ -1040,12 +1040,15 @@ func (s *State) refreshUsersLocked() error {
 	return err
 }
 
-// answeringDB is the database for a read under a lock that logins wait for: the read
-// ends when the State closes, and does not wait for ever.
-func (s *State) answeringDB() (*gorm.DB, context.CancelFunc) {
+// answering is db for a statement that others wait for, under a lock or for its answer:
+// it ends when the State closes, does not wait for ever, and goes on for a caller that
+// is gone.
+//
+//nolint:contextcheck // for all that call it
+func (s *State) answering(db *gorm.DB) (*gorm.DB, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
 
-	return s.db.DB.WithContext(ctx), cancel
+	return db.WithContext(ctx), cancel
 }
 
 // ownersNotIn is each user that owns a node in memory and is not among stored. A
@@ -1112,7 +1115,7 @@ func (s *State) refreshUser(userID types.UserID) error {
 	s.usersMu.Lock()
 	defer s.usersMu.Unlock()
 
-	db, cancel := s.answeringDB()
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	user, err := hsdb.GetUserByID(db, userID)
@@ -2928,12 +2931,12 @@ func (s *State) DeletePreAuthKey(id uint64) error {
 // authKeyGone reads whether the database has no auth key id. It stays gone: no key
 // gets the ID again.
 func (s *State) authKeyGone(id uint64) (bool, error) {
-	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	var ids []uint64
 
-	err := s.db.DB.WithContext(ctx).Model(&types.Credential{}).
+	err := db.Model(&types.Credential{}).
 		Where("kind = ? AND id = ?", types.CredentialPreAuthKey, id).
 		Pluck("id", &ids).
 		Error
@@ -5114,61 +5117,8 @@ func (s *State) UpdateNodeFromMapRequest(
 		// unchanged immutable fields, including routes, stay shared.
 		current := *stored
 		currentNode := &current
-		// Capture the raw wire-level peer change; LastSeen is always
-		// stamped.
-		delta.peerChange = currentNode.PeerChangeFromMapRequest(req)
 
-		// Normalize before comparing. A nil req.Hostinfo means the client
-		// did not send one (e.g., endpoint-only/lite requests); we must NOT
-		// clobber the stored Hostinfo with a shell containing only NetInfo.
-		// When Hostinfo is present but NetInfo is omitted (Tailscale >= 1.66
-		// sends NetInfo only when it changed), the stored NetInfo is carried
-		// over. Every comparison below runs against this normalized value,
-		// otherwise an omitted NetInfo reads as a Hostinfo change.
-		var newHostinfo *tailcfg.Hostinfo
-
-		if req.Hostinfo != nil {
-			// Copy so the comparison never mutates the caller's request.
-			hi := *req.Hostinfo
-			hi.NetInfo = netInfoFromMapRequest(id, currentNode.Hostinfo, req.Hostinfo)
-			newHostinfo = &hi
-		}
-
-		// DERP comparison is independent of the rest of Hostinfo: DERP zero
-		// on the wire means "unchanged", so a clear-to-zero must be detected
-		// here. A request without Hostinfo says nothing about DERP, so it
-		// compares equal.
-		storedDERP := hostinfoDERP(currentNode.Hostinfo)
-		requestedDERP := storedDERP
-
-		if newHostinfo != nil {
-			requestedDERP = hostinfoDERP(newHostinfo)
-		}
-
-		delta.oldDERP = storedDERP
-		delta.newDERP = requestedDERP
-		delta.derpChanged = requestedDERP != storedDERP
-
-		// Routes are policy and election inputs, so they are compared on
-		// their own.
-		delta.routesChanged = newHostinfo != nil &&
-			routesChanged(currentNode.View(), newHostinfo)
-		delta.hostinfoChanged = newHostinfo != nil &&
-			!hostinfoEqual(currentNode.Hostinfo, newHostinfo)
-
-		// Not a part of hostinfoChanged: older versions stored the Hostinfo as
-		// reported, with a hostname they had rewritten.
-		renamed := newHostinfo != nil && newHostinfo.Hostname != "" &&
-			newHostinfo.Hostname != currentNode.Hostname
-
-		// A change carrying only an updated LastSeen is not worth a
-		// full-row database UPDATE: LastSeen is best-effort and rides
-		// along the next substantive write. DERP is called out because
-		// peerChangePersistWorthy cannot see a clear-to-zero.
-		delta.persistWorthy = peerChangePersistWorthy(delta.peerChange) ||
-			delta.hostinfoChanged ||
-			delta.derpChanged ||
-			renamed
+		delta = mapRequestDeltaOf(currentNode, req)
 		if delta.persistWorthy {
 			currentNode.ReportGen = s.reportSeq.Add(1)
 		}
@@ -5183,11 +5133,11 @@ func (s *State) UpdateNodeFromMapRequest(
 
 		if hostinfoToStore {
 			// The snapshot outlives the request; deep-copy so its slices and NetInfo are never shared.
-			currentNode.Hostinfo = newHostinfo.Clone()
+			currentNode.Hostinfo = delta.hostinfo.Clone()
 		}
 
-		if renamed {
-			nodes.setHostname(currentNode, newHostinfo.Hostname)
+		if delta.renamed {
+			nodes.setHostname(currentNode, delta.hostinfo.Hostname)
 		}
 
 		if otherTags {

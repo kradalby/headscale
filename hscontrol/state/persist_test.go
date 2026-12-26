@@ -9429,7 +9429,6 @@ func TestLoginTakesARenamedUser(t *testing.T) {
 			require.True(t, node.Valid())
 			require.False(t, node.IsTagged())
 			assert.Equal(t, "renamed", node.User().Name())
-
 		})
 	}
 }

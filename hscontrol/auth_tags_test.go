@@ -1055,7 +1055,11 @@ func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, nodeAfter.IsTagged(), "Node should be user-owned after conversion")
 
-	assert.True(t, nodeAfter.KeyExpiryDisabled(), "key expiry stays off")
+	assert.True(
+		t,
+		nodeAfter.KeyExpiryDisabled(),
+		"key expiry stays off",
+	)
 	assert.True(
 		t,
 		clientExpiry.Equal(nodeAfter.Expiry().Get()),

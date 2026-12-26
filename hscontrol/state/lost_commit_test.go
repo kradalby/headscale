@@ -1169,6 +1169,7 @@ func TestUnknownJoinEndsWithItsUser(t *testing.T) {
 
 	// So that nothing else settles it.
 	s.beforeLearn = func() { <-s.closing.Done() }
+
 	p.fault(commitFault{down: true})
 
 	_, err := l.join(machine, mine)
@@ -1202,6 +1203,7 @@ func TestUnknownJoinKeepsItsNodeKey(t *testing.T) {
 	authKey := l.key(true)
 
 	s.beforeLearn = func() { <-s.closing.Done() }
+
 	p.fault(commitFault{down: true})
 
 	_, err := l.join(machine, authKey)

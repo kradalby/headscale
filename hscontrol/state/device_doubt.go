@@ -505,12 +505,12 @@ func (s *State) storeDecision(dev device) error {
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+		db, cancel := s.answering(s.deviceDB())
 		defer cancel()
 
 		// One profile speaks for all.
 		_, err := hsdb.Write(
-			s.deviceDB().WithContext(ctx),
+			db,
 			func(tx *gorm.DB) ([]types.NodeID, error) {
 				err := boundRowWait(tx)
 				if err != nil {
@@ -603,13 +603,13 @@ func (s *State) learnUserDeletion(del *UserDeletion) {
 }
 
 func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
-	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	// A deletion on its way has the row locked. Once it has ended the answer
 	// stays: no user gets the ID again.
 	users, err := hsdb.Read(
-		s.db.DB.WithContext(ctx),
+		db,
 		func(tx *gorm.DB) ([]types.User, error) {
 			err := boundRowWait(tx)
 			if err != nil {
@@ -643,7 +643,7 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 	// had a new owner by then is still there.
 	var kept []types.NodeID
 
-	err = s.db.DB.WithContext(ctx).Model(&types.Node{}).Pluck("id", &kept).Error
+	err = db.Model(&types.Node{}).Pluck("id", &kept).Error
 	if err != nil {
 		return fmt.Errorf("reading which nodes a deleted user leaves: %w", err)
 	}
@@ -728,11 +728,11 @@ func (s *State) learnKeyDeletion(id uint64) {
 // awaitWrite waits, as long as [boundRowWait] lets it, for a write of row id of
 // table that is still on its way. inserts says that it may be the insert of the row.
 func (s *State) awaitWrite(table string, id uint64, inserts bool) error {
-	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	_, err := hsdb.Read(
-		s.db.DB.WithContext(ctx),
+		db,
 		func(tx *gorm.DB) (struct{}, error) {
 			err := boundRowWait(tx)
 			if err != nil {
@@ -766,11 +766,11 @@ func (s *State) awaitWrite(table string, id uint64, inserts bool) error {
 // write that is still on its way leaves them: it waits for those, and fails if
 // that takes too long.
 func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) {
-	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
 	return hsdb.Read(
-		s.db.DB.WithContext(ctx),
+		db,
 		func(tx *gorm.DB) (types.Nodes, error) {
 			err := boundRowWait(tx)
 			if err != nil {
