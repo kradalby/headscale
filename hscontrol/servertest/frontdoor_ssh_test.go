@@ -476,6 +476,13 @@ func (fd *frontDoor) repoll(at string, k fdSSHPair, login, what string) {
 	fd.sshClose(at, src.ID, k.dst, login, action)
 }
 
+// sshPairs are the pairs of m, in order.
+func sshPairs[V any](m map[fdSSHPair]V) []fdSSHPair {
+	return slices.SortedFunc(maps.Keys(m), func(a, b fdSSHPair) int {
+		return cmp.Or(cmp.Compare(a.src, b.src), cmp.Compare(a.dst, b.dst))
+	})
+}
+
 // repollApproved polls one approval's check again, a step or more after
 // it was made, reporting whether there was one.
 func (fd *frontDoor) repollApproved(at string) bool {
@@ -483,13 +490,7 @@ func (fd *frontDoor) repollApproved(at string) bool {
 		return false
 	}
 
-	keys := slices.SortedFunc(maps.Keys(fd.approvals), func(a, b fdSSHPair) int {
-		if a.src != b.src {
-			return int(a.src) - int(b.src) //nolint:gosec // small
-		}
-
-		return int(a.dst) - int(b.dst) //nolint:gosec // small
-	})
+	keys := sshPairs(fd.approvals)
 	k := keys[uniform(fd.t, len(keys), "approved")]
 	fd.repoll(at, k, fd.approvals[k].login, "later poll")
 

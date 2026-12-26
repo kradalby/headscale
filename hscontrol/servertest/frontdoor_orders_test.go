@@ -2104,7 +2104,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		}
 	}
 
-	fd.keyless, fd.onward = m.keyless, m.onward
+	fd.keyless, fd.onward, fd.outdated = m.keyless, m.onward, m.outdated
 	fd.oidcUsers = m.oidcUsers
 	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
 		_, there := m.w.Topology.User(id)
@@ -5964,6 +5964,15 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 		// stand: then either answer is right, and what stands is in doubt.
 		atOnce := there && m.expired(src) && m.endsAt(p.src.ID, o.at.From)
 
+		if !m.approvesUnder(writes, o.at) && want == "accept" {
+			m.outdated = maps.Clone(m.outdated)
+			if m.outdated == nil {
+				m.outdated = map[fdSSHPair]string{}
+			}
+
+			m.outdated[pair] = p.login
+		}
+
 		if m.approvesUnder(writes, o.at) &&
 			(want == "accept" && !m.expired(src) || itsOwn && atOnce) {
 			if m.approvals == nil {
@@ -7222,6 +7231,12 @@ func (fd *frontDoor) afterRace(
 			}
 		}
 	}
+
+	for _, pair := range sshPairs(fd.outdated) {
+		fd.repoll(at, pair, fd.outdated[pair], "poll after an outdated approval")
+	}
+
+	fd.outdated = nil
 }
 
 // opDraw draws an operation of any kind on n, its device or a key.

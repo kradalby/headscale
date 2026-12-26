@@ -407,6 +407,9 @@ type frontDoor struct {
 	untold map[types.NodeID]time.Time
 	// keyless are the clients whose node lost its node key to a login of the race.
 	keyless []*TestClient
+	// outdated are the logins of the pairs whose SSH check was approved in the race
+	// under another policy than it was asked under: the next connection asks again.
+	outdated map[fdSSHPair]string
 	// streamed are the clients that streamed before the race and did nothing in it, by
 	// the node key of their stream.
 	streamed map[*TestClient]key.NodePublic
