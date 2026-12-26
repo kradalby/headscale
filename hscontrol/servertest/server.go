@@ -17,6 +17,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +33,7 @@ import (
 	"tailscale.com/envknob"
 	"tailscale.com/net/memnet"
 	"tailscale.com/net/netns"
+	"tailscale.com/net/netx"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -537,6 +541,14 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 		tb.Fatalf("servertest: Listen: %v", err)
 	}
 
+	if l, ok := ln.(*memnet.Listener); ok {
+		l.NewConn = func(_, addr string, maxBuf int) (memnet.Conn, memnet.Conn) {
+			c, s := memnet.NewConn(addr, maxBuf)
+
+			return c, dialedConn{Conn: s, by: goroutineLabel()}
+		}
+	}
+
 	conns := &connListener{Listener: ln}
 	ln = conns
 
@@ -544,6 +556,14 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 		Handler:           app.HTTPHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(base) },
+		// net/http starts the goroutine of the connection next, from this one.
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if d, ok := c.(dialedConn); ok {
+				labelGoroutine(ctx, d.by)
+			}
+
+			return ctx
+		},
 	}
 
 	go httpServer.Serve(ln) //nolint:errcheck // will return on Close
@@ -610,6 +630,57 @@ func (s *TestServer) RestartWith(tb testing.TB, edit func(*types.Config)) {
 // failing network does: the requests under way go on at the server, and their
 // answers are lost. It listens on.
 func (s *TestServer) BreakConnections() { s.conns.closeAll() }
+
+// dialedConn is the server's end of a connection, with the label of the goroutine
+// that dialed it: what the server does for it goes by that name too.
+type dialedConn struct {
+	memnet.Conn
+
+	by string
+}
+
+// dialAs dials the server in the name of a client, made on this goroutine.
+func (s *TestServer) dialAs(name string) netx.DialFunc {
+	name = goroutineLabel() + " " + name
+
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		type dialed struct {
+			conn net.Conn
+			err  error
+		}
+
+		// On a goroutine of its own: the caller keeps its label.
+		done := make(chan dialed, 1)
+
+		go func() {
+			labelGoroutine(ctx, name)
+
+			c, err := s.memNet.Dial(ctx, network, addr)
+			done <- dialed{conn: c, err: err}
+		}()
+
+		d := <-done
+
+		return d.conn, d.err
+	}
+}
+
+// labelGoroutine names whom the calling goroutine works for, and all that it
+// starts from here on. A schedule tells by it two requests that do the same.
+func labelGoroutine(ctx context.Context, of string) {
+	pprof.SetGoroutineLabels(
+		pprof.WithLabels(ctx, pprof.Labels("of", of)),
+	)
+}
+
+// goroutineLabel is the label of the calling goroutine, "" for none.
+func goroutineLabel() string {
+	buf := make([]byte, 1<<10)
+	header, _, _ := strings.Cut(string(buf[:runtime.Stack(buf, false)]), "\n")
+	_, label, _ := strings.Cut(header, "]")
+
+	return strings.Trim(label, " :")
+}
 
 // connListener is a listener that remembers the connections it accepted.
 type connListener struct {

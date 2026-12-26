@@ -365,7 +365,7 @@ func TryNewClient(
 	// Route all connections through the server's in-memory network
 	// so that no real TCP sockets are used.
 	if _, tcp := server.ln.(*net.TCPListener); !tcp {
-		dialer.SetSystemDialer(server.MemNet().Dial)
+		dialer.SetSystemDialer(server.dialAs(name))
 	}
 
 	updateBuffer := 64
@@ -545,7 +545,7 @@ func idleClient(
 	dialer.SetBus(bus)
 
 	if _, tcp := server.ln.(*net.TCPListener); !tcp {
-		dialer.SetSystemDialer(server.MemNet().Dial)
+		dialer.SetSystemDialer(server.dialAs(name))
 	}
 
 	tc := &TestClient{
@@ -613,7 +613,7 @@ func NewAutoClient(
 	dialer.SetBus(bus)
 
 	if _, tcp := server.ln.(*net.TCPListener); !tcp {
-		dialer.SetSystemDialer(server.MemNet().Dial)
+		dialer.SetSystemDialer(server.dialAs("auto"))
 	}
 
 	machineKey := key.NewMachine()
