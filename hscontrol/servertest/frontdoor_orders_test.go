@@ -256,8 +256,17 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 		return false
 	}
 
+	// A user stays while the row of a device that is the user's no more is not stored.
+	keepsUser := func(o *op) bool {
+		return strings.HasPrefix(o.name, fdUserEnds) && notDecided(o.failed()) &&
+			slices.ContainsFunc(
+				struck,
+				func(s fdStrike) bool { return s.served && s.turn < o.ended },
+			)
+	}
+
 	for _, o := range failed {
-		if inDoubt(o.failed()) && f != nil && f.unsaid.Load() ||
+		if inDoubt(o.failed()) && f != nil && f.unsaid.Load() || keepsUser(o) ||
 			lostAnswer(o.failed()) && o.cutBy(ops) {
 			continue
 		}
@@ -8855,6 +8864,13 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 		status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
 	}
 	api := fdStrike{turn: 5, api: true, request: true}
+	tags := fdStrike{turn: 5, api: true, request: true, refused: true, served: true}
+	userEnds := func(began, ended int64, err error) *op {
+		o := failed(false, began, ended, err)
+		o.name = fdUserEnds
+
+		return o
+	}
 
 	for _, tt := range []struct {
 		name     string
@@ -8946,6 +8962,34 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			false,
 			[]*op{failed(false, 6, 9, doubt)},
 			0,
+		},
+		{
+			"a user's end over tags not stored",
+			[]fdStrike{tags},
+			false,
+			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, doubt)},
+			-1,
+		},
+		{
+			"a user's end before the tags",
+			[]fdStrike{tags},
+			false,
+			[]*op{failed(false, 3, 6, internal), userEnds(1, 4, doubt)},
+			1,
+		},
+		{
+			"a user's end over tags that were refused",
+			[]fdStrike{{turn: 5, api: true, request: true, refused: true}},
+			false,
+			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, doubt)},
+			1,
+		},
+		{
+			"a user's end that fails over tags not stored",
+			[]fdStrike{tags},
+			false,
+			[]*op{failed(false, 3, 6, internal), userEnds(1, 9, internal)},
+			1,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
