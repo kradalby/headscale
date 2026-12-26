@@ -7856,7 +7856,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
-		if ops, n := fd.refusedThen(); len(ops) > 0 {
+		if ops, n := fd.refusedThen(at); len(ops) > 0 {
 			return ops, n
 		}
 
@@ -8248,8 +8248,9 @@ func (fd *frontDoor) unsureThen(
 
 // refusedThen has the database refuse the row of a change that memory serves first, and
 // may have another write of the node come after it, whose row may be refused as well: what
-// a stop leaves of the change tells whether the one or the other stored it.
-func (fd *frontDoor) refusedThen() ([]*op, policymodel.Node) {
+// a stop leaves of the change tells whether the one or the other stored it. Or another
+// device wants the name that memory gave the node, and gets the next one, stop or not.
+func (fd *frontDoor) refusedThen(at string) ([]*op, policymodel.Node) {
 	if !fd.patient || uniform(fd.t, 4, "a row fails, then another write") > 0 {
 		return nil, policymodel.Node{}
 	}
@@ -8270,7 +8271,28 @@ func (fd *frontDoor) refusedThen() ([]*op, policymodel.Node) {
 	}
 	ops := []*op{draws[uniform(fd.t, len(draws), "what is refused")]()}
 
-	if uniform(fd.t, 3, "nothing comes after it") > 0 {
+	others := slices.DeleteFunc(
+		slices.Clone(fd.w.Topology.Nodes),
+		func(o policymodel.Node) bool { return o.Machine() == n.Machine() },
+	)
+	wanted := len(others) > 0 && len(fd.w.Topology.Users) > 0 &&
+		uniform(fd.t, 3, "another device wants its name") == 0
+
+	switch {
+	case wanted:
+		name := fmt.Sprintf("refused%d", time.Now().UnixMilli())
+		o := others[uniform(fd.t, len(others), "who wants it")]
+
+		l := fd.sureLogin(at, o, fd.loginUserDraw(o))
+		l.host = name
+		l.op.machine, l.op.node = o.Machine(), o.ID
+
+		ops[0] = fd.renameOp(n.ID, name)
+		ops[0].over, l.op.after = make(chan struct{}), ops[0]
+		ops = append(ops, l.op)
+
+		fd.run.tally.step("a row fails: another device wants the name")
+	case uniform(fd.t, 3, "nothing comes after it") > 0:
 		draws = append(draws, func() *op { return fd.decisionOp(n) })
 
 		// An expiry has a write of its own.
@@ -8287,7 +8309,9 @@ func (fd *frontDoor) refusedThen() ([]*op, policymodel.Node) {
 	}
 
 	for _, o := range ops {
-		o.machine, o.node = n.Machine(), n.ID
+		if o.node == 0 {
+			o.machine, o.node = n.Machine(), n.ID
+		}
 	}
 
 	fd.faults = &fdFaults{
@@ -9872,65 +9896,115 @@ func TestAChangeInMemoryLosesItsNode(t *testing.T) {
 	}
 }
 
-// TestAChangeTakenBackWasSeen: what ran beside a change that the start takes back chose
-// its name and was answered by it, and only the node of that change has its row of before.
+// TestAChangeTakenBackWasSeen: a node that is made beside a rename that is in memory alone
+// gets the next name, and keeps it when a crash takes the rename back.
 func TestAChangeTakenBackWasSeen(t *testing.T) {
-	const renamed, made types.NodeID = 2, 3
+	var refuses atomic.Bool
+
+	srv := NewServer(t, OnBoot(func(tb testing.TB, s *state.State) {
+		tb.Helper()
+
+		err := statemodel.Points(s, func(point string) error {
+			if point == "update nodes" && refuses.Load() {
+				return errWriteFails
+			}
+
+			return nil
+		}, nil)
+		if err != nil {
+			tb.Fatalf("points: %v", err)
+		}
+	}))
+	user := srv.CreateUser(t, "alice")
+	joins := func(host string) types.NodeID {
+		nv, err := srv.State().HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				NodeKey: key.NewNode().Public(),
+				Auth: &tailcfg.RegisterResponseAuth{
+					AuthKey: srv.CreatePreAuthKey(t, types.UserID(user.ID)),
+				},
+				Hostinfo: &tailcfg.Hostinfo{Hostname: host},
+			},
+			key.NewMachine().Public(),
+		)
+		require.NoError(t, err)
+
+		return nv.ID()
+	}
+	name := func(id types.NodeID) string {
+		nv, ok := srv.State().GetNodeByID(id)
+		require.True(t, ok)
+
+		return nv.GivenName()
+	}
+
+	renamed := joins("web")
+
+	refuses.Store(true)
+
+	_, err := srv.State().RenameNode(renamed, "db")
+	require.Error(t, err)
+
+	refuses.Store(false)
+
+	made := joins("db")
+	require.Equal(t, "db-1", name(made))
+
+	had := map[types.NodeID]string{renamed: name(renamed), made: name(made)}
+
+	srv.State().CrashForTest()
+	srv.RestartWith(t, func(*types.Config) {})
+	require.Equal(t, "web", name(renamed))
+	require.Equal(t, "db-1", name(made))
 
 	before := &frontDoor{
-		run:   &fdRun{tally: newFDTally()},
-		keys:  map[types.NodeID]fdKeys{},
-		nodes: map[types.NodeID]*fdNode{renamed: {name: "n2"}, made: {name: "other"}},
+		srv: srv, run: &fdRun{tally: newFDTally()}, keys: map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{renamed: {name: "web", host: "web"}},
 		faults: &fdFaults{struck: []fdStrike{
 			{turn: 2, api: true, request: true, refused: true, served: true},
 		}},
-		stopped: true, loses: true,
+		stopped: true, loses: true, had: had,
 	}
-	before.w.Topology.Nodes = []policymodel.Node{{ID: renamed}, {ID: made}}
+	before.w.Topology.Nodes = []policymodel.Node{{ID: renamed, User: user.ID}}
 
 	judge := func(*frontDoor) string { return "" }
 	rename := &op{
 		name: "a rename", node: renamed, sent: 1, answered: 3, began: 1, ended: 3,
 		lost: true, failed: func() error { return errWriteFails },
-		apply: func(m *frontDoor) func(*frontDoor) string {
-			m.nodes[renamed].name = "n2-1"
-
-			return judge
-		},
 		happened: func() bool { return true },
 	}
-	beside := &op{
-		name: "a login", node: made, sent: 4, answered: 6, began: 4, ended: 6,
-		apply: func(m *frontDoor) func(*frontDoor) string {
-			m.nodes[made].name = "n2-1"
-			if m.nodes[renamed].name == "n2-1" {
-				m.nodes[made].name = "n2-2"
-			}
+	rename.apply = func(m *frontDoor) func(*frontDoor) string {
+		m.renames(rename, renamed, "db")
 
-			return judge
-		},
+		return judge
+	}
+	joined := &op{name: "a join", node: made, sent: 4, answered: 6, began: 4, ended: 6}
+	joined.apply = func(m *frontDoor) func(*frontDoor) string {
+		m.w.Topology.Nodes = append(
+			slices.Clone(m.w.Topology.Nodes),
+			policymodel.Node{ID: made, User: user.ID},
+		)
+		m.nodes[made] = &fdNode{host: "db", name: m.nameFor(joined, made, "db")}
+
+		return judge
 	}
 
-	for _, tt := range []struct {
-		renamed, made string
-		want          bool
-	}{
-		{"n2", "n2-2", true},
-		{"n2-1", "n2-2", true},
-		{"n2", "n2-1", false},
-		{"n2", "other", false},
-	} {
-		m, _, diffs := before.explain([]*op{rename, beside}, nil, func(
+	explains := func(is, other string) bool {
+		m, _, _ := before.explain([]*op{rename, joined}, nil, func(
 			m *frontDoor, _ []func(*frontDoor) string,
 		) string {
-			if m.nodes[renamed].name != tt.renamed || m.nodes[made].name != tt.made {
+			if m.nodes[renamed].name != is || m.nodes[made].name != other {
 				return "other names"
 			}
 
 			return ""
 		})
-		assert.Equal(t, tt.want, m != nil, "%+v: %v", tt, diffs)
+
+		return m != nil
 	}
+
+	assert.True(t, explains(name(renamed), name(made)))
+	assert.False(t, explains("web", "db"), "a name that a row may have")
 }
 
 // TestReadsLagBehindAStoredLogin holds the gap that [fdStored] allows.
