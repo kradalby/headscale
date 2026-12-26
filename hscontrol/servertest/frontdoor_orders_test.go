@@ -5908,6 +5908,17 @@ func (l *loginOp) rekeyed() bool {
 	return l.lapsed && l.told != nil && l.told.PrivateNodeKey.Public() != l.held
 }
 
+// renews reports whether the client sent another node key than the one it held, as one
+// that is told that its key has ended does, whatever became of its login.
+func (l *loginOp) renews(m *frontDoor) bool {
+	return slices.ContainsFunc(
+		l.client.RegisterAttempts()[m.racers[l.client]:],
+		func(r testcapture.RegisterAttempt) bool {
+			return r.NodeKey != "" && r.NodeKey != l.held.ShortString()
+		},
+	)
+}
+
 // woke reports whether it started under its node key though life has the key
 // end, at that very moment: a key is good until its deadline has passed, and a
 // bubble's clock may stand still between the two.
@@ -5982,7 +5993,7 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		nv, ok := l.fd.srv.State().GetNodeByID(id)
 
 		switch {
-		case l.shares && !l.rekeyed():
+		case l.shares && !l.renews(m):
 			m.nodes[id].unknownKey = false
 			m.keys[id] = fdKeys{node: l.held, disco: m.keys[id].disco}
 		case ok && m.registered(l.client, nv.NodeKey()):
@@ -6021,7 +6032,7 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		nv, ok := l.fd.srv.State().GetNodeByID(id)
 
 		switch {
-		case l.shares:
+		case l.shares && !l.renews(m):
 			m.keys[id] = fdKeys{node: l.held, disco: disco}
 		case ok && nv.NodeKey() != was:
 			m.sentKey(nv)
@@ -11865,7 +11876,8 @@ func TestALoginWithoutAnAnswerGetsItsNameLate(t *testing.T) {
 }
 
 // TestALostLoginUnderASharedKey: another client has the node key of a login that got no
-// answer, so the model knows it, and that client's login is a start of the node.
+// answer, so the model knows it, and that client's login is a start of the node. One that
+// was told that this key has ended sent a new one, which only it knows.
 func TestALostLoginUnderASharedKey(t *testing.T) {
 	const id types.NodeID = 7
 
@@ -11873,7 +11885,9 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 	first := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
 	k := key.NewNode()
 
-	for _, shares := range []bool{true, false} {
+	for _, tt := range []struct{ shares, renews bool }{
+		{true, false}, {true, true}, {false, false},
+	} {
 		m := &frontDoor{
 			tb:   &caseTB{T: t, ctx: t.Context()},
 			srv:  srv,
@@ -11884,13 +11898,21 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 		m.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}}
 
 		l := &loginOp{
-			fd: m, client: tc, shares: shares, held: k.Public(), op: &op{lost: true},
+			fd: m, client: tc, shares: tt.shares, held: k.Public(), op: &op{lost: true},
 		}
+
+		tc.registers = []testcapture.RegisterAttempt{{NodeKey: l.held.ShortString()}}
+		if tt.renews {
+			tc.registers = append(tc.registers, testcapture.RegisterAttempt{
+				NodeKey: key.NewNode().Public().ShortString(),
+			})
+		}
+
 		l.holds(m, id)
 
 		_, known := m.holder(k.Public())
-		assert.Equal(t, shares, known)
-		assert.Equal(t, !shares, m.nodes[id].unknownKey)
+		assert.Equal(t, tt.shares && !tt.renews, known)
+		assert.Equal(t, !known, m.nodes[id].unknownKey)
 	}
 }
 
