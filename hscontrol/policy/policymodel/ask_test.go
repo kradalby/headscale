@@ -1,6 +1,7 @@
 package policymodel
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -256,4 +257,20 @@ func TestAsksRefused(t *testing.T) {
 			assert.Equal(t, tt.want, v.Asks(n, []int{a}, tt.now))
 		})
 	}
+}
+
+// The auto-approvers take a device whose tags are refused for its user's, the rest of
+// the policy for nobody's.
+func TestARefusedDeviceServesRoutes(t *testing.T) {
+	member := []Sel{{Kind: SelMember}}
+	n := Node{ID: 1, User: 1, Refused: true, V4: netip.MustParseAddr("100.64.0.1")}
+	v := NewView(World{
+		Topology: Topology{Users: []User{{ID: 1, Name: "alice"}}, Nodes: []Node{n}},
+		Policy: Policy{
+			AutoApprovers: AutoApprovers{Routes: []RouteApproval{{Route: 1, By: member}}},
+		},
+	})
+
+	assert.True(t, v.Approvable(n, 1))
+	assert.False(t, v.holds(member, n))
 }

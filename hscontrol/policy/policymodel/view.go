@@ -319,8 +319,15 @@ func (v *View) Eligible(n Node) bool {
 
 // Approvable reports whether the auto-approvers approve route r for n: an
 // exit route if an exit approver holds one of n's addresses, any other if
-// an approver of a prefix holding it does.
+// an approver of a prefix holding it does. A device whose tags are refused serves
+// the routes of its user still.
 func (v *View) Approvable(n Node, r int) bool {
+	if n.Refused {
+		n.Refused = false
+
+		return NewView(v.World.Apply(SetRefused{ID: n.ID})).Approvable(n, r)
+	}
+
 	aa := v.World.Policy.AutoApprovers
 	if r == exit4 || r == exit6 {
 		return v.holds(aa.Exit, n)
