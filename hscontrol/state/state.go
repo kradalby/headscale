@@ -4395,8 +4395,14 @@ func (s *State) writeLogin(
 // writeLoginRow gives the row of prior what a login made of it, and candidate
 // the time by which [lostLogin.stored] knows the row again.
 func writeLoginRow(tx *gorm.DB, columns []string, prior, candidate *types.Node) error {
-	// PostgreSQL keeps no more of it.
-	candidate.UpdatedAt = time.Now().Truncate(time.Microsecond)
+	// Later than what the row has, whatever the clock says, in the microseconds that
+	// PostgreSQL keeps.
+	now, next := time.Now(), prior.UpdatedAt.Add(time.Microsecond)
+	if now.Before(next) {
+		now = next
+	}
+
+	candidate.UpdatedAt = now.Truncate(time.Microsecond)
 
 	result := tx.
 		Select(append(slices.Clip(columns), "NodeKey", "UpdatedAt")).

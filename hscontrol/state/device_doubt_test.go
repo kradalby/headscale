@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
@@ -726,6 +727,66 @@ func TestStoredLoginIsKnownAfterOtherWrites(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, "renamed", held.Hostname())
 		})
+	}
+}
+
+// TestLostLoginWhileTheClockStands: a login under the old node key that was not stored
+// is told from one that was, also if the clock stands still or was set back since the
+// last login. What a report brought meanwhile stays.
+func TestLostLoginWhileTheClockStands(t *testing.T) {
+	for name, back := range map[string]time.Duration{
+		"stands":              0,
+		"set back by a bit":   700 * time.Nanosecond,
+		"set back by an hour": time.Hour,
+	} {
+		for _, stored := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stored %v", name, stored), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					d := newDoubtNode(t)
+					id, last := d.node.ID(), time.Now().Add(back)
+					setRow(t, d.State, id, "updated_at", last)
+
+					disco := key.NewDisco().Public()
+
+					d.world.update(func(nodes *nodeEdit) {
+						nodes.update(id, func(n *types.Node) {
+							n.UpdatedAt, n.DiscoKey = last, disco
+						})
+					})
+
+					held, _ := d.GetNodeByID(id)
+					prior, candidate := held.AsStruct(), held.AsStruct()
+					candidate.Hostname = "renamed"
+
+					_, err := db.Write(d.db.DB, func(tx *gorm.DB) (struct{}, error) {
+						err := writeLoginRow(tx, nodeUpdateColumns, prior, candidate)
+						if err == nil && !stored {
+							err = errRowRefused
+						}
+
+						return struct{}{}, err
+					})
+					require.Equal(t, stored, err == nil)
+					assert.Greater(
+						t,
+						candidate.UpdatedAt.UnixMicro(),
+						prior.UpdatedAt.UnixMicro(),
+					)
+
+					d.deviceWriteEnded(
+						prior.MachineKey,
+						id,
+						&lostLogin{prior: prior, candidate: candidate},
+						db.ErrCommitUnknown,
+					)
+					require.NoError(t, d.settleDevice(d.dev))
+
+					held, _ = d.GetNodeByID(id)
+					assert.Equal(t, stored, held.Hostname() == "renamed")
+					assert.Equal(t, disco, held.DiscoKey())
+				})
+			})
+		}
 	}
 }
 
