@@ -1964,8 +1964,11 @@ func (r *stepReplay) machineNodes(alias string) []types.NodeView {
 	// Not by the store's machine index, which has one node for each owner.
 	var nodes []types.NodeView
 
+	// Derived once: every check asks at every tick.
+	machine := cl.MachineKey()
+
 	for _, nv := range r.srv.State().ListNodes().All() {
-		if nv.MachineKey() == cl.MachineKey() {
+		if nv.MachineKey() == machine {
 			nodes = append(nodes, nv)
 		}
 	}
