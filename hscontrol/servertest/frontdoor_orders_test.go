@@ -5136,6 +5136,10 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 
 	n, some := m.holder(l.held)
 	switch {
+	case l.keyInDoubt(m):
+		m.notes(l.op, "refused, a login without an answer may have its node key")
+
+		return func(*frontDoor) string { return l.judgeRefused(true, false) }
 	case !some || l.rekeyed():
 	case n.Machine() != machine:
 		m.notes(
@@ -5437,6 +5441,23 @@ func (l *loginOp) begins(m *frontDoor) {
 		}
 
 		see()
+	})
+}
+
+// keyInDoubt reports whether l was refused as a login of another device may have its
+// node key: that one got no answer, and until the server knows what is stored of it
+// nobody else gets the key.
+func (l *loginOp) keyInDoubt(m *frontDoor) bool {
+	page, ok := errors.AsType[*pageRefusedError](l.err)
+	if l.told != nil || l.err == nil || (!ok || page.why != pageKeyInUse) &&
+		!strings.Contains(l.err.Error(), state.ErrNodeKeyInUse.Error()) {
+		return false
+	}
+
+	return slices.ContainsFunc(m.beside, func(p *op) bool {
+		return p.login != nil && p.lost && p.login.held == l.held &&
+			p.login.client.MachineKey() != l.client.MachineKey() &&
+			p.began < l.op.ended
 	})
 }
 
@@ -5989,8 +6010,10 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	})
 	if id == 0 && l.key != nil && l.told != nil {
 		// A login that shares its node key has that now, and its own node another. The
-		// auth key names it.
-		id = made(l.made)
+		// auth key names it, if no other login with that key was told that it is its own.
+		id = made(func(nv types.NodeView) bool {
+			return l.made(nv) && !l.nexts(m, nv)
+		})
 	}
 
 	if id == 0 {
@@ -6007,9 +6030,15 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 
 	if id == 0 {
 		// Another login of the device took it since, or made this one once it was gone.
-		id = made(func(nv types.NodeView) bool {
+		ours := func(nv types.NodeView) bool {
 			return nv.MachineKey() == l.client.MachineKey()
-		})
+		}
+
+		id = made(func(nv types.NodeView) bool { return ours(nv) && !l.nexts(m, nv) })
+		if id == 0 {
+			id = made(ours)
+		}
+
 		if id != 0 && m.unsure != nil {
 			*m.unsure = true
 		}
@@ -6040,6 +6069,15 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	}
 
 	return id
+}
+
+// nexts reports whether nv is by what another login with l's auth key was told its own.
+func (l *loginOp) nexts(m *frontDoor, nv types.NodeView) bool {
+	return slices.ContainsFunc(m.beside, func(p *op) bool {
+		return p.login != nil && p.login != l && p.login.told != nil &&
+			p.login.key != nil && l.key != nil && p.login.key.keyID == l.key.keyID &&
+			p.login.told.PrivateNodeKey.Public() == nv.NodeKey()
+	})
 }
 
 // made reports whether nv is a node of the login's device and of who logs in, as it
@@ -9475,6 +9513,85 @@ func TestAMakerUnderASharedKey(t *testing.T) {
 	}
 
 	assert.Equal(t, taken, l.newID(m))
+}
+
+// TestANodeTakenSinceIsNotTheNextOnes: of two logins of a device with one auth key, the
+// node of the first is the one that another user took since, not the one that the second
+// was told of.
+func TestANodeTakenSinceIsNotTheNextOnes(t *testing.T) {
+	srv := NewServer(t)
+	bob := srv.CreateUser(t, "bob")
+	secret := srv.CreatePreAuthKey(t, types.UserID(srv.CreateUser(t, "alice").ID))
+	c := NewClient(t, srv, "second", WithAuthKey(secret))
+	second := srv.State().ListNodes().At(0)
+
+	const taken types.NodeID = 100
+
+	srv.State().PutNodeInStoreForTest(types.Node{
+		ID: taken, MachineKey: c.MachineKey(), NodeKey: key.NewNode().Public(),
+		UserID: &bob.ID, User: bob, GivenName: "bobs", Hostname: "bobs",
+		IPv4: new(netip.MustParseAddr("100.64.0.100")),
+	})
+
+	auth := &fdNode{keyID: strconv.FormatUint(second.AuthKey().ID(), 10)}
+	told := c.Persist()
+	next := &loginOp{told: &told, key: auth}
+	first := &loginOp{
+		fd: &frontDoor{srv: srv}, client: c, key: auth,
+		told: &persist.Persist{PrivateNodeKey: key.NewNode()},
+	}
+	m := &frontDoor{
+		new:    []types.NodeID{second.ID(), taken},
+		racers: map[*TestClient]int{c: len(c.RegisterAttempts())},
+		beside: []*op{{login: first}, {login: next}},
+	}
+
+	assert.Equal(t, taken, first.newID(m))
+}
+
+// TestAKeyInDoubt: a login is refused for the node key of another device's that got no
+// answer, and for nothing else.
+func TestAKeyInDoubt(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	one, two := NewClient(
+		t,
+		srv,
+		"one",
+		WithUser(user),
+	), NewClient(
+		t,
+		srv,
+		"two",
+		WithUser(user),
+	)
+	shared := key.NewNode().Public()
+
+	for name, tt := range map[string]struct {
+		other *TestClient
+		lost  bool
+		began int64
+		err   error
+		want  bool
+	}{
+		"no answer":           {one, true, 1, state.ErrNodeKeyInUse, true},
+		"answered":            {one, false, 1, state.ErrNodeKeyInUse, false},
+		"later":               {one, true, 5, state.ErrNodeKeyInUse, false},
+		"of its own device":   {two, true, 1, state.ErrNodeKeyInUse, false},
+		"refused for another": {one, true, 1, errServerFailed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &loginOp{
+				client: two, held: shared, err: tt.err, op: &op{began: 2, ended: 3},
+			}
+			other := &op{
+				lost: tt.lost, began: tt.began, ended: tt.began + 1,
+				login: &loginOp{client: tt.other, held: shared},
+			}
+
+			assert.Equal(t, tt.want, l.keyInDoubt(&frontDoor{beside: []*op{other, l.op}}))
+		})
+	}
 }
 
 // TestBesidesSaysWhatLoginsDid: a node that no login of the model made comes with
