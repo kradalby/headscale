@@ -2612,6 +2612,27 @@ func (fd *frontDoor) contactEither(others map[types.NodeID]*fdNode) {
 	}
 }
 
+// timeText is a time in the text of a struct: the first is its nanoseconds or, of one
+// that prints itself, the part below a second.
+var timeText = regexp.MustCompile(
+	`wall:(\d+)( ext:\d+) loc:(?:0x[0-9a-f]+|<nil>)|(:\d\d\.\d{6})\d+`,
+)
+
+// asRead is text with its times to the microsecond, all that a read shows, and without
+// where they are.
+func asRead(text string) string {
+	return timeText.ReplaceAllStringFunc(text, func(t string) string {
+		part := timeText.FindStringSubmatch(t)
+
+		ns, err := strconv.ParseUint(part[1], 10, 64)
+		if err != nil {
+			return part[3]
+		}
+
+		return fmt.Sprintf("wall:%d%s", ns/1000, part[2])
+	})
+}
+
 // differs is how other, which an order left that explains a race as well as the one
 // of this model does, differs in what later steps go by, or "". An approval of an
 // SSH check may ([frontDoor.sshEither]), and which of the test's clients and keys a
@@ -2619,7 +2640,7 @@ func (fd *frontDoor) contactEither(others map[types.NodeID]*fdNode) {
 func (fd *frontDoor) differs(other *frontDoor) string {
 	diff := func(what string, x, y any) string {
 		is, or := fmt.Sprintf("%+v", x), fmt.Sprintf("%+v", y)
-		if is == or {
+		if asRead(is) == asRead(or) {
 			return ""
 		}
 
@@ -3293,10 +3314,9 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 
 // deadlineOp has an administrator give node id's key another end, one that is over too.
 func (fd *frontDoor) deadlineOp(id types.NodeID) *op {
-	// The microsecond is all that a read shows, of this one or v0's beside it.
-	at := fdMicro(time.Now().Add(rapid.SampledFrom([]time.Duration{
+	at := time.Now().Add(rapid.SampledFrom([]time.Duration{
 		time.Hour, -time.Minute,
-	}).Draw(fd.t, "raced deadline")))
+	}).Draw(fd.t, "raced deadline"))
 
 	return fd.admin("a deadline", func() error {
 		return fd.send(
@@ -12374,4 +12394,22 @@ func TestALateCommitOutlivesTheStop(t *testing.T) {
 
 		assert.Equal(t, tt.want, l.waitsForStart(f), "%+v", tt)
 	}
+}
+
+// TestTimesThatReadAlike: two orders that leave a node one end, but for what no read
+// shows of it, are as good as each other.
+func TestTimesThatReadAlike(t *testing.T) {
+	type held struct{ at, At time.Time }
+
+	text := func(at time.Time) string {
+		h := held{at, at}
+
+		return asRead(fmt.Sprintf("%+v %+v", h, reflect.ValueOf(h).Field(0)))
+	}
+	at := time.Date(2026, 1, 1, 1, 2, 3, 122059134, time.UTC)
+
+	assert.Equal(t, text(at), text(at.Truncate(time.Microsecond)))
+	assert.Equal(t, text(at), text(at.In(time.FixedZone("UTC", 0))))
+	assert.NotEqual(t, text(at), text(at.Add(time.Microsecond)))
+	assert.NotEqual(t, text(at), text(at.Add(time.Second)))
 }
