@@ -430,9 +430,9 @@ type frontDoor struct {
 	beside []*op
 	gave   []fdNamed
 	// stopped is, of the models of a race, that the server stopped at once after it, had
-	// what it called its nodes until then, blind that no read is judged, and meanwhile
+	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored.
-	stopped, blind, meanwhile bool
+	stopped, meanwhile bool
 	had                       map[types.NodeID]string
 	// sat are the nodes that had a session open since the last settle, noted
 	// when the server started again before the next.

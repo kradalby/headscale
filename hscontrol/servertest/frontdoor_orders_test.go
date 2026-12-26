@@ -330,40 +330,68 @@ func (f *fdFaults) takesBack(o *op, order []*op) bool {
 
 // storedBy reports whether p, sent once o was over, was to write the row of o's node.
 func (o *op) storedBy(p *op) bool {
-	return o.ended < p.sent && o.rowWrittenBy(p)
+	return o.node != 0 && o.ended < p.sent && p.writesRowOf(o.node)
 }
 
-// rowWrittenBy reports whether p was to write the row of o's node, and was answered well.
-func (o *op) rowWrittenBy(p *op) bool {
-	return o.node != 0 && p.node == o.node && !p.lost &&
-		p.err() == nil && (p.retry != nil || p.kind() == "a decision on the device" ||
-		p.login != nil && p.login.told != nil)
+// writesRowOf reports whether o was to write the row of node id, and was answered well.
+func (o *op) writesRowOf(id types.NodeID) bool {
+	return o.node == id && !o.lost &&
+		o.err() == nil && (o.retry != nil || o.kind() == "a decision on the device" ||
+		o.login != nil && o.login.told != nil)
 }
 
-// leavesExpiry has m keep of o, which the start took back, the expiry: a write that came
-// after o in order was answered well, and of a row that the database refuses the server
-// stores the expiry alone, as memory has it.
-func (o *op) leavesExpiry(m *frontDoor, order []*op) {
-	if !slices.ContainsFunc(order[slices.Index(order, o)+1:], o.rowWrittenBy) {
+// fdRow is what an operation of an order found of a node that it changed.
+type fdRow struct {
+	by   *op
+	node policymodel.Node
+	nd   fdNode
+	keys fdKeys
+}
+
+// changes returns the rows as they were in was of the nodes that o changed since.
+func (fd *frontDoor) changes(o *op, was *frontDoor) []fdRow {
+	var out []fdRow
+
+	for id, nd := range was.nodes {
+		n, had := was.w.Topology.Node(id)
+		is, has := fd.w.Topology.Node(id)
+
+		if had && has && (!reflect.DeepEqual(n, is) || was.keys[id] != fd.keys[id] ||
+			!reflect.DeepEqual(nd, fd.nodes[id])) {
+			out = append(out, fdRow{by: o, node: n, nd: *nd, keys: was.keys[id]})
+		}
+	}
+
+	return out
+}
+
+// takeBack has the start find the row r in place of what the node was in the end. Of a
+// row that the database refuses again the server stores the expiry alone, as memory has
+// it, so a later write of the node that was answered well leaves that.
+func (fd *frontDoor) takeBack(r fdRow, order []*op) {
+	id := r.node.ID
+
+	i := slices.IndexFunc(
+		fd.w.Topology.Nodes, func(n policymodel.Node) bool { return n.ID == id },
+	)
+	if i < 0 {
 		return
 	}
 
-	was := m.fork()
-	o.apply(was)
-
-	n, there := was.w.Topology.Node(o.node)
-	if !there || m.nodes[o.node] == nil {
-		return
+	is, nd := fd.w.Topology.Nodes[i], fd.nodes[id]
+	if slices.ContainsFunc(order[slices.Index(order, r.by)+1:], func(p *op) bool {
+		return p.writesRowOf(id)
+	}) {
+		r.node.Expired, r.node.Deadline = is.Expired, is.Deadline
+		r.nd.life.Expiry, r.nd.life.NoExpiry = nd.life.Expiry, nd.life.NoExpiry
 	}
 
-	m.editModel(policymodel.SetExpired{ID: n.ID, Expired: n.Expired})
+	// Its client was there all the same.
+	r.nd.contact = nd.contact
 
-	if !n.Deadline.IsZero() {
-		m.editModel(policymodel.SetDeadline{ID: n.ID, At: n.Deadline})
-	}
-
-	life, had := &m.nodes[n.ID].life, was.nodes[n.ID].life
-	life.Expiry, life.NoExpiry = had.Expiry, had.NoExpiry
+	fd.w.Topology.Nodes = slices.Clone(fd.w.Topology.Nodes)
+	fd.w.Topology.Nodes[i], fd.keys[id] = r.node, r.keys
+	*nd = r.nd
 }
 
 // inDoubt reports whether err says that the server does not know what is stored of
@@ -719,7 +747,7 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 // namedAs is the name that the server gives node id, if it has it. It is of the server
 // before a stop, but for what is played to see what the start has of it.
 func (fd *frontDoor) namedAs(id types.NodeID) (string, bool) {
-	if fd.stopped && !fd.blind {
+	if fd.stopped {
 		name, ok := fd.had[id]
 
 		return name, ok
@@ -2033,7 +2061,7 @@ func (fd *frontDoor) explain(
 	// that were never done.
 	not := map[*op]bool{}
 
-	// taken are those of them that were done, and that the start took back.
+	// taken are the operations that were done, and that the start took back.
 	taken := map[*op]bool{}
 
 	// split has the first write of an operation and the rest be two.
@@ -2041,9 +2069,6 @@ func (fd *frontDoor) explain(
 
 	// meanwhile has a login leave what a report said while it was stored.
 	meanwhile := false
-
-	// blind has the reads not judged: another play of the order did.
-	blind := false
 
 	// late has the reads miss what was stored and not shown yet.
 	late := false
@@ -2058,10 +2083,11 @@ func (fd *frontDoor) explain(
 		var (
 			judges []func(*frontDoor) string
 			lag    = fdLag{on: late}
+			rows   []fdRow
 		)
 
 		m.lag, m.goneSince, m.unsure = &lag, goneSince, &unsure
-		m.beside, m.blind, m.meanwhile = order, blind, meanwhile
+		m.beside, m.meanwhile = order, meanwhile
 
 		saw := func(o *op) {
 			for _, see := range m.watch {
@@ -2083,14 +2109,6 @@ func (fd *frontDoor) explain(
 					o.undone(m)
 				}
 
-				if taken[o] {
-					o.leavesExpiry(m, order)
-				}
-
-				continue
-			}
-
-			if o.read != nil && blind {
 				continue
 			}
 
@@ -2114,13 +2132,33 @@ func (fd *frontDoor) explain(
 					saw(o)
 				}
 
+				var was *frontDoor
+				if taken[o] {
+					was = m.fork()
+				}
+
 				judge := o.apply(m)
+				if was != nil {
+					rows = append(rows, m.changes(o, was)...)
+				}
+
 				if !o.lost {
 					judges = append(judges, judge)
 				}
 
 				saw(o)
 			})
+		}
+
+		// All that ran beside a change saw it, until the start.
+		for _, row := range slices.Backward(rows) {
+			m.takeBack(row, order)
+		}
+
+		for _, o := range order {
+			if taken[o] && o.undone != nil {
+				o.undone(m)
+			}
 		}
 
 		return m, judges, ""
@@ -2151,24 +2189,13 @@ func (fd *frontDoor) explain(
 			}
 		}
 
-		blind = true
-
-		defer func() {
-			blind = false
-
-			for _, o := range back {
-				not[o] = false
-			}
-
-			clear(taken)
-		}()
+		defer clear(taken)
 
 		tried := []string{d}
 
 		for lost := 1; lost < 1<<len(back); lost++ {
 			for i, o := range back {
-				not[o] = lost&(1<<i) != 0
-				taken[o] = not[o]
+				taken[o] = lost&(1<<i) != 0
 			}
 
 			was, _, _ := play(order)
@@ -2689,7 +2716,6 @@ func (fd *frontDoor) fork() *frontDoor {
 		stopped:      fd.stopped,
 		loses:        fd.loses,
 		stopHow:      fd.stopHow,
-		blind:        fd.blind,
 		had:          fd.had,
 	}
 
@@ -2934,12 +2960,7 @@ func (fd *frontDoor) admin(
 	apply func(m *frontDoor, during statemodel.Window),
 	refusals ...refusal,
 ) *op {
-	var (
-		err error
-		// What it answers, and whether it accepts another answer.
-		want  int
-		other bool
-	)
+	var err error
 
 	o := &op{
 		name:     name,
@@ -2948,23 +2969,19 @@ func (fd *frontDoor) admin(
 		confirms: true,
 	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		// A start that takes back another change does so after o was answered: the
-		// play before this one, of the same order, says how.
-		if !m.blind {
-			other = o.otherWhen != nil && o.otherWhen(m)
-			want = http.StatusOK
+		other := o.otherWhen != nil && o.otherWhen(m)
+		want := http.StatusOK
 
-			// 404 for an object that is gone, unless the operation says which other
-			// reason comes first.
-			if !present(m) {
-				want = http.StatusNotFound
+		// 404 for an object that is gone, unless the operation says which other
+		// reason comes first.
+		if !present(m) {
+			want = http.StatusNotFound
 
-				for _, r := range refusals {
-					if r.when(m) {
-						want = r.status
+			for _, r := range refusals {
+				if r.when(m) {
+					want = r.status
 
-						break
-					}
+					break
 				}
 			}
 		}
@@ -2973,7 +2990,6 @@ func (fd *frontDoor) admin(
 			apply(m, o.at)
 		}
 
-		want, other := want, other
 		gone := new(bool)
 
 		if o.retry != nil {
@@ -9856,30 +9872,64 @@ func TestAChangeInMemoryLosesItsNode(t *testing.T) {
 	}
 }
 
-// TestAWriteAnswersBeforeTheStop: a write that was refused for a change that the start took
-// back stays refused, and one that was done stays done.
-func TestAWriteAnswersBeforeTheStop(t *testing.T) {
-	for _, first := range []bool{false, true} {
-		changed, done := !first, 0
+// TestAChangeTakenBackWasSeen: what ran beside a change that the start takes back chose
+// its name and was answered by it, and only the node of that change has its row of before.
+func TestAChangeTakenBackWasSeen(t *testing.T) {
+	const renamed, made types.NodeID = 2, 3
 
-		o := (&frontDoor{}).admin(
-			"a write",
-			func() error { return nil },
-			func(*frontDoor) bool { return !changed },
-			func(*frontDoor, statemodel.Window) { done++ },
-			refusal{
-				func(*frontDoor) bool { return changed },
-				http.StatusPreconditionFailed,
-			},
-		)
+	before := &frontDoor{
+		run:   &fdRun{tally: newFDTally()},
+		keys:  map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{renamed: {name: "n2"}, made: {name: "other"}},
+		faults: &fdFaults{struck: []fdStrike{
+			{turn: 2, api: true, request: true, refused: true, served: true},
+		}},
+		stopped: true, loses: true,
+	}
+	before.w.Topology.Nodes = []policymodel.Node{{ID: renamed}, {ID: made}}
 
-		was := o.apply(&frontDoor{})(nil)
-		assert.Equal(t, first, was == "", was)
+	judge := func(*frontDoor) string { return "" }
+	rename := &op{
+		name: "a rename", node: renamed, sent: 1, answered: 3, began: 1, ended: 3,
+		lost: true, failed: func() error { return errWriteFails },
+		apply: func(m *frontDoor) func(*frontDoor) string {
+			m.nodes[renamed].name = "n2-1"
 
-		changed, done = !changed, 0
+			return judge
+		},
+		happened: func() bool { return true },
+	}
+	beside := &op{
+		name: "a login", node: made, sent: 4, answered: 6, began: 4, ended: 6,
+		apply: func(m *frontDoor) func(*frontDoor) string {
+			m.nodes[made].name = "n2-1"
+			if m.nodes[renamed].name == "n2-1" {
+				m.nodes[made].name = "n2-2"
+			}
 
-		assert.Equal(t, was, o.apply(&frontDoor{blind: true})(nil))
-		assert.Equal(t, first, done == 1)
+			return judge
+		},
+	}
+
+	for _, tt := range []struct {
+		renamed, made string
+		want          bool
+	}{
+		{"n2", "n2-2", true},
+		{"n2-1", "n2-2", true},
+		{"n2", "n2-1", false},
+		{"n2", "other", false},
+	} {
+		m, _, diffs := before.explain([]*op{rename, beside}, nil, func(
+			m *frontDoor, _ []func(*frontDoor) string,
+		) string {
+			if m.nodes[renamed].name != tt.renamed || m.nodes[made].name != tt.made {
+				return "other names"
+			}
+
+			return ""
+		})
+		assert.Equal(t, tt.want, m != nil, "%+v: %v", tt, diffs)
 	}
 }
 
