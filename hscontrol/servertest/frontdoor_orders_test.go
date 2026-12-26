@@ -2872,7 +2872,12 @@ func (fd *frontDoor) admin(
 	apply func(m *frontDoor, during statemodel.Window),
 	refusals ...refusal,
 ) *op {
-	var err error
+	var (
+		err error
+		// What it answers, and whether it accepts another answer.
+		want  int
+		other bool
+	)
 
 	o := &op{
 		name:     name,
@@ -2881,25 +2886,32 @@ func (fd *frontDoor) admin(
 		confirms: true,
 	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		// What it answers: 404 for an object that is gone, unless the operation
-		// says which other reason comes first.
-		want := http.StatusOK
+		// A start that takes back another change does so after o was answered: the
+		// play before this one, of the same order, says how.
+		if !m.blind {
+			other = o.otherWhen != nil && o.otherWhen(m)
+			want = http.StatusOK
 
-		other := o.otherWhen != nil && o.otherWhen(m)
+			// 404 for an object that is gone, unless the operation says which other
+			// reason comes first.
+			if !present(m) {
+				want = http.StatusNotFound
 
-		if present(m) {
-			apply(m, o.at)
-		} else {
-			want = http.StatusNotFound
+				for _, r := range refusals {
+					if r.when(m) {
+						want = r.status
 
-			for _, r := range refusals {
-				if r.when(m) {
-					want = r.status
-
-					break
+						break
+					}
 				}
 			}
 		}
+
+		if want == http.StatusOK {
+			apply(m, o.at)
+		}
+
+		want, other := want, other
 
 		return func(*frontDoor) string {
 			got := http.StatusOK
@@ -9531,6 +9543,33 @@ var (
 	errNotDone      = errors.New("not done")
 	errServerFailed = errors.New("register request: http 500")
 )
+
+// TestAWriteAnswersBeforeTheStop: a write that was refused for a change that the start took
+// back stays refused, and one that was done stays done.
+func TestAWriteAnswersBeforeTheStop(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		changed, done := !first, 0
+
+		o := (&frontDoor{}).admin(
+			"a write",
+			func() error { return nil },
+			func(*frontDoor) bool { return !changed },
+			func(*frontDoor, statemodel.Window) { done++ },
+			refusal{
+				func(*frontDoor) bool { return changed },
+				http.StatusPreconditionFailed,
+			},
+		)
+
+		was := o.apply(&frontDoor{})(nil)
+		assert.Equal(t, first, was == "", was)
+
+		changed, done = !changed, 0
+
+		assert.Equal(t, was, o.apply(&frontDoor{blind: true})(nil))
+		assert.Equal(t, first, done == 1)
+	}
+}
 
 // TestReadsLagBehindAStoredLogin holds the gap that [fdStored] allows.
 // Red means the server closed it: then delete both.
