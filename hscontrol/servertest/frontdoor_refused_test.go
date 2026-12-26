@@ -27,6 +27,8 @@ const (
 	refusedAllowed = "ends, allowed"
 	refusedLogin   = "ends, a login"
 	refusedTagged  = "ends, an administrator's tags"
+
+	refusedServes = "serves a route that its user may"
 )
 
 // fdRefusals are what becomes of a refused ask, each alone and in a race.
@@ -93,7 +95,55 @@ func (fd *frontDoor) leavesRefusal(at string, n policymodel.Node) {
 		fd.elect()
 	}
 
+	fd.servesRoute(at, n.ID)
 	fd.meetsRefusal(at, n.ID)
+}
+
+// servesRoute has the client of node id, a refused device whose key works, announce a
+// route that the auto-approvers let its user serve: they alone still take the device for
+// its user's.
+func (fd *frontDoor) servesRoute(at string, id types.NodeID) {
+	n, ok := fd.w.Topology.Node(id)
+	if !ok || !n.Refused || fd.expired(n) || fd.nodes[id].loggedOut ||
+		len(policymodel.NewView(fd.w).AmbiguousRefs()) > 0 ||
+		uniform(fd.t, 3, "it serves a route") == 0 {
+		return
+	}
+
+	var routes []int
+
+	for r := range policymodel.Prefixes {
+		if !slices.Contains(n.Announced, r) {
+			routes = append(routes, r)
+		}
+	}
+
+	if len(routes) == 0 {
+		return
+	}
+
+	r := routes[uniform(fd.t, len(routes), "the route it serves")]
+
+	var by []policymodel.SetAutoApprovers
+
+	for i := range policymodel.UserRefs {
+		e := policymodel.SetAutoApprovers{AutoApprovers: policymodel.Approving(
+			fd.w.Policy.AutoApprovers,
+			r,
+			policymodel.Sel{Kind: policymodel.SelUser, I: i},
+		)}
+		if policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
+			by = append(by, e)
+		}
+	}
+
+	if len(by) == 0 {
+		return
+	}
+
+	fd.edit(at, by[uniform(fd.t, len(by), "the name of its user")], nil)
+	fd.edit(at, policymodel.Announce{ID: id, Routes: []int{r}}, nil)
+	fd.counts(fdRefused + refusedServes)
 }
 
 // namesMembers draws a rule on every member's devices, added to the policy.

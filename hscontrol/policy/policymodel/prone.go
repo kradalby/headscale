@@ -329,7 +329,7 @@ func approverScript(w World, who, way int) []Step {
 			steps,
 			Step{
 				Edits: []Edit{
-					SetAutoApprovers{approving(w.Policy.AutoApprovers, route, by)},
+					SetAutoApprovers{Approving(w.Policy.AutoApprovers, route, by)},
 				},
 				Reads: all,
 			},
@@ -340,9 +340,9 @@ func approverScript(w World, who, way int) []Step {
 	return nil
 }
 
-// approving is aa with by approving route too, in route's entry: the
+// Approving is aa with by approving route too, in route's entry: the
 // document keys approvers by route.
-func approving(aa AutoApprovers, route int, by Sel) AutoApprovers {
+func Approving(aa AutoApprovers, route int, by Sel) AutoApprovers {
 	aa = aa.clone()
 	if route == exit4 || route == exit6 {
 		aa.Exit = append(aa.Exit, by)
@@ -413,7 +413,7 @@ func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
 	return []Step{
 		{
 			Edits: []Edit{
-				SetAutoApprovers{approving(v.World.Policy.AutoApprovers, route, by)},
+				SetAutoApprovers{Approving(v.World.Policy.AutoApprovers, route, by)},
 			},
 			Reads: all,
 		},

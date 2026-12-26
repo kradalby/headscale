@@ -8265,6 +8265,10 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 		}
 	}
 
+	if t.steps[fdRefused+refusedServes] == 0 {
+		tb.Errorf("no case had %s%s", fdRefused, refusedServes)
+	}
+
 	// Each operation of a race overlapped another on something both were on.
 	met := map[string]bool{}
 

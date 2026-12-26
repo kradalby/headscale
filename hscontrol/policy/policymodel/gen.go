@@ -1577,7 +1577,7 @@ func drawMoveAuto(t *rapid.T, w World, n Node) []Edit {
 	case chance(t, 3, "admin-too"):
 		return []Edit{Approve{n.ID, []int{r}}, move}
 	case both:
-		return []Edit{SetAutoApprovers{approving(by, r, Sel{Kind: SelTag, I: move.Tags[0]})}, move}
+		return []Edit{SetAutoApprovers{Approving(by, r, Sel{Kind: SelTag, I: move.Tags[0]})}, move}
 	case lost && chance(t, 2, "approvers-only"):
 		return []Edit{SetAutoApprovers{NotApproving(by, r)}}
 	case lost:
