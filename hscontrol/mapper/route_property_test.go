@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -827,7 +826,11 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				scripts:   map[string]int{},
 			}
 
+			ran := 0
+
 			rapid.Check(t, func(rt *rapid.T) {
+				ran++
+
 				policymodel.ClockCase(t, func() { playScenario(rt, reach) })
 			})
 
@@ -857,7 +860,7 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				all,
 			)
 
-			if floored() && rapidChecks() >= 1000 {
+			if floored(ran) && ran >= 1000 {
 				requireCarried(t, reach.writes)
 
 				if reach.writes["map request without NetInfo"] == 0 {
@@ -916,7 +919,7 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				idle,
 			)
 
-			if floored() && idle*100 > woken*37 {
+			if floored(ran) && idle*100 > woken*37 {
 				t.Errorf(
 					"%d of %d sessions woken between neighbouring commits had nothing to send",
 					idle,
@@ -924,14 +927,14 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 				)
 			}
 
-			if floored() && reach.staleBetween == 0 {
+			if floored(ran) && reach.staleBetween == 0 {
 				t.Errorf("no coalesced pair needed a wake")
 			}
 
 			// The race detector runs no scripts and half the steps, so
 			// the parts only scripts move alone are left to non-race runs.
 			if !util.RaceEnabled {
-				requireAlone(t, reach.wakes, capSources)
+				requireAlone(t, reach.wakes, capSources, ran)
 			}
 		})
 	}
@@ -944,14 +947,14 @@ func TestRapidSessionsFollowGeneratedScenarios(t *testing.T) {
 // those it reaches by many. In capability mode a viewer whose routes move
 // by its own membership is restamped too, so RouteViewers stands alone
 // in address mode only.
-func requireAlone(t *testing.T, w *wakeTally, capSources bool) {
+func requireAlone(t *testing.T, w *wakeTally, capSources bool, ran int) {
 	t.Helper()
 
-	if !floored() {
+	if !floored(ran) {
 		return
 	}
 
-	deep := rapidChecks() >= 1000
+	deep := ran >= 1000
 
 	for _, f := range wakeFields {
 		floor, ok := aloneFloors[f.name]
@@ -982,20 +985,10 @@ func requireAlone(t *testing.T, w *wakeTally, capSources bool) {
 	}
 }
 
-// rapidChecks is the cases a property draws in this run, rapid's default
-// 100 unless -rapid.checks or RAPID_CHECKS says otherwise.
-func rapidChecks() int {
-	n, err := strconv.Atoi(flag.Lookup("rapid.checks").Value.String())
-	if err != nil {
-		return 100
-	}
-
-	return n
-}
-
-// floored reports whether a run may be held to coverage floors: below
-// the default length a floor measures the seed, not the code.
-func floored() bool { return !testing.Short() && rapidChecks() >= 100 }
+// floored reports whether a run of so many cases may be held to coverage
+// floors: below the default length a floor measures the seed, not the code. The
+// cases are those that ran: rapid stops early near the time limit.
+func floored(ran int) bool { return !testing.Short() && ran >= 100 }
 
 // aloneFloors are the stale pairs a run of the default length wakes by
 // each part alone at least, far below what runs measure; zero asks it of

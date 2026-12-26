@@ -403,11 +403,17 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 				audits = watchAudits(t)
 			}
 
-			rapid.Check(t, func(t *rapid.T) { runHubMachine(t, &reach, audits) })
+			ran := 0
+
+			rapid.Check(t, func(t *rapid.T) {
+				ran++
+
+				runHubMachine(t, &reach, audits)
+			})
 
 			t.Log(reach)
 
-			if floored() && !mode.audit {
+			if floored(ran) && !mode.audit {
 				floors := map[string]int{
 					"coalesced":       reach.coalesced,
 					"endedPast":       reach.endedPast,
@@ -419,7 +425,7 @@ func TestRapidHubSessionsConvergeUnderDrawnSchedules(t *testing.T) {
 				// same-render cutoff kept come from few schedules, so a run
 				// of the default length can meet none; deep runs alone are
 				// asked for them.
-				if rapidChecks() >= 1000 {
+				if ran >= 1000 {
 					floors["render-log wakes"], floors["retried"] = reach.logWoke+reach.endWoke, reach.retried
 					floors["same-render kept"] = reach.sameRenderKept
 				}

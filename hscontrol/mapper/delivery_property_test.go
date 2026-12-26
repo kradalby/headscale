@@ -1917,7 +1917,13 @@ func TestRapidDeliveryConvergesThroughTheClient(t *testing.T) {
 
 	r.slice, r.judges = deliverySlice(t)
 
-	rapid.Check(t, func(t *rapid.T) { playDelivery(t, r) })
+	ran := 0
+
+	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
+		playDelivery(t, r)
+	})
 
 	reach := r.reach
 	t.Log(reach)
@@ -1926,13 +1932,13 @@ func TestRapidDeliveryConvergesThroughTheClient(t *testing.T) {
 	// What follows asks what the run reached, which takes scenarios of
 	// full length, the whole property: under the race detector they are
 	// one step.
-	if !floored() || util.RaceEnabled || !r.slice.Whole() {
+	if !floored(ran) || util.RaceEnabled || !r.slice.Whole() {
 		t.Logf("slice: %v; %d cases outside it", r.slice, r.outside)
 
 		return
 	}
 
-	deep := rapidChecks() >= 1000
+	deep := ran >= 1000
 
 	if r.judges[judgeReference] {
 		r.ref.require(t, deep)

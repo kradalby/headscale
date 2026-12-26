@@ -264,7 +264,11 @@ func TestRapidRefusedAskOrderOfNames(t *testing.T) {
 
 	judged := 0
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		w := compiled(policymodel.Worlds().Draw(t, "world"))
 
 		// Only a user's device is refused.
@@ -392,7 +396,7 @@ func TestRapidRefusedAskOrderOfNames(t *testing.T) {
 	})
 
 	// A short run can miss it.
-	if rapidChecks() >= 100 {
+	if ran >= 100 {
 		require.Positive(t, judged, "no route of a refused device was approved")
 	}
 

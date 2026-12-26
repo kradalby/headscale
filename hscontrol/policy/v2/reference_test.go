@@ -9,13 +9,11 @@
 package v2
 
 import (
-	"flag"
 	"fmt"
 	"maps"
 	"net/netip"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -953,7 +951,15 @@ var refSlice = sync.OnceValues(
 )
 
 // requireJudged fails a property that judged less than floor.
-func requireJudged(t *testing.T, what string, j judgedCounts, floor judgedFloor) {
+//
+// ran is how many cases ran: rapid stops early near the time limit.
+func requireJudged(
+	t *testing.T,
+	what string,
+	j judgedCounts,
+	floor judgedFloor,
+	ran int,
+) {
 	t.Helper()
 
 	if slice, _ := refSlice(); !slice.Whole() {
@@ -963,13 +969,12 @@ func requireJudged(t *testing.T, what string, j judgedCounts, floor judgedFloor)
 	}
 
 	atStake := float64(j.atStake) / float64(max(1, j.judged))
-	checks := rapidChecks()
-	cases := floor.cases * checks / 100
+	cases := floor.cases * ran / 100
 
 	t.Logf("%s: %v; at stake %.2f", what, &j, atStake)
 
 	switch {
-	case checks < 100:
+	case ran < 100:
 		// Twenty checks swing too widely for a floor to mean anything.
 	case atStake < floor.atStake:
 		t.Errorf(
@@ -1002,24 +1007,6 @@ var (
 	floorSSH         = judgedFloor{atStake: 0.03, cases: 25}
 )
 
-// rapidChecks is the checks a property makes in this run.
-func rapidChecks() int {
-	checks := 100
-
-	if f := flag.Lookup("rapid.checks"); f != nil {
-		n, err := strconv.Atoi(f.Value.String())
-		if err == nil {
-			checks = n
-		}
-	}
-
-	if testing.Short() {
-		checks /= 5
-	}
-
-	return checks
-}
-
 // TestRapidServedFiltersFollowReference holds each node's filter, as the
 // world serves it after each step to the sessions that read, to the
 // reference's rules for it, through the node's own client: in address
@@ -1037,7 +1024,11 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 		fromNobody int
 	)
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		capForm := policymodel.DrawOptions(t).CapabilitySources
 
 		drive(t, func(step int, sv *served, reads []types.NodeID) {
@@ -1108,7 +1099,7 @@ func TestRapidServedFiltersFollowReference(t *testing.T) {
 	})
 
 	t.Logf("%d probes; %d rules from nobody; %v", probes, fromNobody, &classes)
-	requireJudged(t, "served filters", counts, floorAddressForm)
+	requireJudged(t, "served filters", counts, floorAddressForm, ran)
 }
 
 // renderedView is what node n's client knows when it filters, with the
@@ -1157,7 +1148,11 @@ func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 		form                 policymodel.FormJudge
 	)
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		drive(t, func(step int, sv *served, reads []types.NodeID) {
 			for _, id := range reads {
 				got, err := sv.cap.ForNode(id, sv.recv.Of(id))
@@ -1222,8 +1217,8 @@ func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 	t.Logf("with the rendered netmap: %v", &rendered)
 	t.Logf("with the reference's netmap: %v", &referenced)
 	t.Logf("form: %v", &form)
-	requireJudged(t, "capability form", counts, floorCapForm)
-	requireForm(t, form)
+	requireJudged(t, "capability form", counts, floorCapForm, ran)
+	requireForm(t, form, ran)
 }
 
 // TestRapidPeersAndRoutesFollowReference holds headscale's peers, after every
@@ -1238,7 +1233,11 @@ func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 
 	contested := map[policymodel.Contested]int{}
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		drive(t, func(step int, sv *served, _ []types.NodeID) {
 			for _, n := range sv.w.Topology.Nodes {
 				got, want := sv.peersOf(n.ID), sv.ref.Peers(n.ID)
@@ -1347,8 +1346,8 @@ func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 	})
 
 	t.Logf("contested %v", policymodel.ContestedCounts(contested))
-	requireJudged(t, "peers", peerCounts, floorPeers)
-	requireJudged(t, "routes", routeCounts, floorRoutes)
+	requireJudged(t, "peers", peerCounts, floorPeers, ran)
+	requireJudged(t, "routes", routeCounts, floorRoutes, ran)
 }
 
 // TestRapidStampsFollowReference holds the source capabilities headscale
@@ -1362,7 +1361,11 @@ func TestRapidStampsFollowReference(t *testing.T) {
 
 	var counts judgedCounts
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		drive(t, func(step int, sv *served, _ []types.NodeID) {
 			for _, n := range sv.w.Topology.Nodes {
 				var want []string
@@ -1405,7 +1408,7 @@ func TestRapidStampsFollowReference(t *testing.T) {
 		})
 	})
 
-	requireJudged(t, "stamps", counts, floorStamps)
+	requireJudged(t, "stamps", counts, floorStamps, ran)
 }
 
 // TestRapidSSHFollowsReference holds what the policy serves for SSH, after
@@ -1424,7 +1427,11 @@ func TestRapidSSHFollowsReference(t *testing.T) {
 		j      policymodel.SSHJudged
 	)
 
+	ran := 0
+
 	rapid.Check(t, func(t *rapid.T) {
+		ran++
+
 		drive(t, func(step int, sv *served, _ []types.NodeID) {
 			served := policymodel.SSHServed{
 				BaseURL: baseURL,
@@ -1461,5 +1468,5 @@ func TestRapidSSHFollowsReference(t *testing.T) {
 	})
 
 	t.Logf("%+v", j)
-	requireJudged(t, "ssh", counts, floorSSH)
+	requireJudged(t, "ssh", counts, floorSSH, ran)
 }

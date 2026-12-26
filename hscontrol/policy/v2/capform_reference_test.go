@@ -25,15 +25,14 @@ const formShareFloor = 0.08
 
 // requireForm fails a capability-form run that judged less of the form
 // than formFloors.
-func requireForm(t *testing.T, form policymodel.FormJudge) {
+func requireForm(t *testing.T, form policymodel.FormJudge, ran int) {
 	t.Helper()
 
 	if slice, _ := refSlice(); !slice.Whole() {
 		return
 	}
 
-	checks := rapidChecks()
-	if checks < 100 {
+	if ran < 100 {
 		return
 	}
 
@@ -56,7 +55,7 @@ func requireForm(t *testing.T, form policymodel.FormJudge) {
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(formFloors)) {
-		if want := formFloors[k] * checks / 100; got[k] < want {
+		if want := formFloors[k] * ran / 100; got[k] < want {
 			t.Errorf("capability form: %d judged %s, want at least %d", got[k], k, want)
 		}
 	}

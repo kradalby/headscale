@@ -639,6 +639,12 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 		policymodel.ClockCase(t, func() { playFrontDoor(t, rt, run, oidc) })
 	})
 
+	// Rapid says OK too of a run that it ends early, near the time limit.
+	t.Logf(
+		"cases ran: %d of %s asked",
+		run.tally.cases+run.outside,
+		flag.Lookup("rapid.checks").Value,
+	)
 	t.Log(run.tally)
 	t.Log(&run.held)
 
@@ -648,13 +654,11 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 		return
 	}
 
-	if f := flag.Lookup("rapid.checks"); f != nil {
-		n, err := strconv.Atoi(f.Value.String())
-		// The race detector halves the steps, so the reach floors are
-		// left to runs without it.
-		if err == nil && n >= 1000 && !util.RaceEnabled {
-			run.tally.require(t, &run.held)
-		}
+	// The cases that ran, not those asked for: rapid stops early near the time
+	// limit. The race detector halves the steps, so the reach floors are left to
+	// runs without it.
+	if run.tally.cases >= 1000 && !util.RaceEnabled {
+		run.tally.require(t, &run.held)
 	}
 }
 
