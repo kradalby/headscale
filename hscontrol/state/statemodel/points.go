@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/juanfont/headscale/hscontrol/state"
+	"github.com/juanfont/headscale/hscontrol/types"
 	"gorm.io/gorm"
 )
 
@@ -64,6 +65,18 @@ func Points(s *state.State, at func(point string) error, freed func()) error {
 		cb.Row().Before("gorm:row").Register("points:row", before("row")),
 		cb.Raw().Before("gorm:raw").Register("points:raw", before("raw")),
 	)
+}
+
+// Births calls born with every node that s stores a first time, as its row was written
+// then, before the transaction commits.
+func Births(s *state.State, born func(n types.Node)) error {
+	return s.DB().DB.Callback().Create().
+		After("gorm:create").
+		Register("births:node", func(tx *gorm.DB) {
+			if n, ok := tx.Statement.Dest.(*types.Node); ok && tx.Error == nil {
+				born(*n)
+			}
+		})
 }
 
 // pointPool hands gorm transactions whose commit is a point.

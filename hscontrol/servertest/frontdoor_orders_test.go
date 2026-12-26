@@ -1135,6 +1135,8 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 		was[n.ID] = true
 	}
 
+	fd.births.forget()
+
 	// The quiet after them runs the sweep and the collector on the model.
 	before := fd.fork()
 
@@ -1556,16 +1558,44 @@ func (fd *frontDoor) answersInTime(at string, ops []*op) {
 	}
 }
 
+// fdBirths are the nodes that the server stored since the last race, as each row was at
+// first.
+type fdBirths struct {
+	mu   sync.Mutex
+	rows []types.Node
+}
+
+func (b *fdBirths) add(n types.Node) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.rows = append(b.rows, n)
+}
+
+func (b *fdBirths) forget() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.rows = nil
+}
+
+func (b *fdBirths) all() []types.Node {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return slices.Clone(b.rows)
+}
+
 // notesNew notes the nodes that ops made, all but those that were there before, by the
 // IDs the server gave them.
 func (fd *frontDoor) notesNew(ops []*op, was map[types.NodeID]bool) {
+	fd.firstRows = fd.births.all()
+
 	for _, nv := range fd.srv.State().Snapshot().ListNodes().All() {
 		if !was[nv.ID()] {
 			fd.new = append(fd.new, nv.ID())
 		}
 	}
-
-	fd.wasNew = map[types.NodeID]types.NodeView{}
 
 	for _, o := range ops {
 		if !o.newest.Valid() || slices.Contains(fd.new, o.newest.ID()) {
@@ -1573,7 +1603,6 @@ func (fd *frontDoor) notesNew(ops []*op, was map[types.NodeID]bool) {
 		}
 
 		fd.new = append(fd.new, o.newest.ID())
-		fd.wasNew[o.newest.ID()] = o.newest
 	}
 
 	slices.Sort(fd.new)
@@ -2179,9 +2208,6 @@ func (fd *frontDoor) explain(
 	// late has the reads miss what was stored and not shown yet.
 	late := false
 
-	// goneSince and unsure are of [loginOp.newID].
-	goneSince, unsure := false, false
-
 	// play does order to a fork, up to a read that shows something else.
 	play := func(order []*op) (*frontDoor, []func(*frontDoor) string, string) {
 		m := fd.fork()
@@ -2192,7 +2218,7 @@ func (fd *frontDoor) explain(
 			rows   []fdRow
 		)
 
-		m.lag, m.goneSince, m.unsure = &lag, goneSince, &unsure
+		m.lag = &lag
 		m.beside, m.meanwhile = order, meanwhile
 
 		saw := func(o *op) {
@@ -2404,19 +2430,7 @@ func (fd *frontDoor) explain(
 		return nil, nil
 	}
 
-	search := func(ops []*op) (*frontDoor, []*op) {
-		goneSince, unsure = false, false
-
-		m, won := walk(nil, ops)
-		if m == nil && unsure {
-			goneSince = true
-			m, won = walk(nil, ops)
-		}
-
-		return m, won
-	}
-
-	won, order := search(ops)
+	won, order := walk(nil, ops)
 
 	// Another operation may have come between an operation's two writes, and a
 	// read between the moments of one. What fits is many more then, so it is
@@ -2424,12 +2438,12 @@ func (fd *frontDoor) explain(
 	parts := firsts(ops)
 	if won == nil && len(parts) > 0 {
 		split = true
-		won, order = search(append(slices.Clone(parts), ops...))
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
 	}
 
 	if won == nil {
 		late = true
-		won, order = search(append(slices.Clone(parts), ops...))
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
 
 		if won != nil {
 			fd.run.tally.steps["race: a read misses what is stored"]++
@@ -2438,7 +2452,7 @@ func (fd *frontDoor) explain(
 
 	if won == nil && slices.ContainsFunc(ops, func(o *op) bool { return o.renames }) {
 		meanwhile = true
-		won, order = search(append(slices.Clone(parts), ops...))
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
 	}
 
 	if won != nil {
@@ -2833,7 +2847,8 @@ func (fd *frontDoor) fork() *frontDoor {
 		held:         maps.Clone(fd.held),
 		spoke:        map[types.NodeID]bool{},
 		new:          slices.Clone(fd.new),
-		wasNew:       fd.wasNew,
+		births:       fd.births,
+		firstRows:    fd.firstRows,
 		keyless:      fd.keyless,
 		streamed:     fd.streamed,
 		onward:       maps.Clone(fd.onward),
@@ -6437,64 +6452,24 @@ func (l *loginOp) refusedFor(k *fdKey, gone bool) string {
 	return "key " + l.key.keyID + " is good, but not for this"
 }
 
-// newID is the ID of the node the login makes in m: that of a node the server made
-// in the race, or one the server shows nowhere. An operation deleted that node since,
-// or the server made none, and then m is left with one node too many.
-//
-// The server makes the nodes of a device in turn, and numbers them so. Which is the
-// login's, its node key says while the node has it. Another login may have taken the node
-// since, whoever that was: then it is the first of the device that no login before has.
+// newID is the ID of the node the login makes in m: that of the node that the server
+// stored first for this login, whoever has it by now and whether it is still there. With
+// none, m is left with one node too many.
 func (l *loginOp) newID(m *frontDoor) types.NodeID {
-	st := l.fd.srv.State()
-	made := func(is func(types.NodeView) bool) types.NodeID {
-		// In the order of their IDs ([frontDoor.notesNew]).
-		for _, id := range m.new {
-			nv, ok := st.GetNodeByID(id)
-			if !ok {
-				nv, ok = m.wasNew[id]
-			}
+	var id types.NodeID
 
-			if ok && is(nv) {
-				return id
-			}
+	for i, n := range m.firstRows {
+		// A row that was not stored gives its number to the next one.
+		if m.nodes[n.ID] != nil || slices.Contains(m.joined, n.ID) || !l.bore(m, n) ||
+			slices.ContainsFunc(
+				m.firstRows[i+1:], func(o types.Node) bool { return o.ID == n.ID },
+			) {
+			continue
 		}
 
-		return 0
-	}
-
-	id := made(func(nv types.NodeView) bool {
-		// When another has the key too, whose login made the node says it.
-		if l.shares {
-			return l.made(nv)
-		}
-
-		return l.told != nil && nv.NodeKey() == l.told.PrivateNodeKey.Public() &&
-			(l.key == nil || l.made(nv))
-	})
-
-	if id == 0 {
-		// Who logs in took the one it made since, under another key.
-		id = made(func(nv types.NodeView) bool {
-			if l.shares {
-				return l.owns(nv)
-			}
-
-			return m.registered(l.client, nv.NodeKey())
-		})
-	}
-
-	if id == 0 {
-		id = made(func(nv types.NodeView) bool {
-			if m.goneSince {
-				// Its own may be gone, and this one another's.
-				return l.made(nv) && !m.toldAnother(l, nv)
-			}
-
-			return nv.MachineKey() == l.client.MachineKey()
-		})
-
-		if id != 0 && m.unsure != nil {
-			*m.unsure = true
+		id = n.ID
+		if slices.Contains(m.new, id) {
+			break
 		}
 	}
 
@@ -6521,30 +6496,20 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 	return id
 }
 
-// toldAnother reports whether another login than l was told the node key that nv has.
-func (fd *frontDoor) toldAnother(l *loginOp, nv types.NodeView) bool {
-	return slices.ContainsFunc(fd.beside, func(p *op) bool {
-		return p.login != nil && p.login != l && p.login.told != nil &&
-			p.login.told.PrivateNodeKey.Public() == nv.NodeKey()
-	})
-}
-
-// made reports whether nv is a node of the login's device and of who logs in, as it
-// logs in.
-func (l *loginOp) made(nv types.NodeView) bool {
-	if l.key != nil {
-		return nv.MachineKey() == l.client.MachineKey() && nv.AuthKey().Valid() &&
-			strconv.FormatUint(nv.AuthKey().ID(), 10) == l.key.keyID
+// bore reports whether the server stored n for the login: a node of its device, under a
+// node key that its client sent, with its auth key or else its user.
+func (l *loginOp) bore(m *frontDoor, n types.Node) bool {
+	if n.MachineKey != l.client.MachineKey() || !m.registered(l.client, n.NodeKey) {
+		return false
 	}
 
-	return l.owns(nv) && !nv.AuthKey().Valid()
-}
+	if l.key != nil {
+		return n.AuthKeyID != nil && strconv.FormatUint(*n.AuthKeyID, 10) == l.key.keyID
+	}
 
-// owns reports whether nv is a node of the login's device and of who logs in.
-func (l *loginOp) owns(nv types.NodeView) bool {
-	u, ok := nv.LoginUser()
+	user := cmp.Or(n.UserID, n.CreatedByUserID)
 
-	return ok && uint(u) == l.user.ID && nv.MachineKey() == l.client.MachineKey()
+	return n.AuthKeyID == nil && user != nil && *user == l.user.ID
 }
 
 // join adds to m the node the login makes on near's device.
@@ -10675,181 +10640,105 @@ func TestLoginAvoidsNameFreeSince(t *testing.T) {
 	assert.Equal(t, "given", nd.name)
 }
 
-// TestJoinerGoneSince: a login whose node is gone takes the ID of no node that is
-// there, but for one of its device, which it may have made.
-func TestJoinerGoneSince(t *testing.T) {
-	srv := NewServer(t)
-	user := srv.CreateUser(t, "alice")
-	auth := srv.CreatePreAuthKey(t, types.UserID(user.ID))
-	first := NewClient(t, srv, "first", WithAuthKey(auth))
-	stays := NewClient(t, srv, "stays", WithAuthKey(auth))
+// TestWhoseNodeIsWhose: each login has the node that the server stored for it, whoever
+// took that since, and one that made none has a number that no node had.
+func TestWhoseNodeIsWhose(t *testing.T) {
+	const next types.NodeID = 5
 
-	held := func(c *TestClient) *persist.Persist { p := c.Persist(); return &p }
-	id := func(c *TestClient) types.NodeID {
-		nv, ok := srv.State().GetNodeByNodeKey(held(c).PrivateNodeKey.Public())
-		require.True(t, ok)
+	device, nodeKey, other := key.NewMachine(), key.NewNode().
+		Public(),
+		key.NewNode().
+			Public()
+	alice, bob := uint(1), uint(2)
 
-		return nv.ID()
+	client := func(sent ...key.NodePublic) *TestClient {
+		c := &TestClient{machineKey: device}
+		for _, k := range sent {
+			c.registers = append(
+				c.registers,
+				testcapture.RegisterAttempt{NodeKey: k.ShortString()},
+			)
+		}
+
+		return c
 	}
-	gone, there := id(first), id(stays)
-	require.Less(t, gone, there)
 
-	fd := &frontDoor{srv: srv}
-	fd.w.Topology.NextID = gone
+	row := func(id types.NodeID, k key.NodePublic) types.Node {
+		return types.Node{ID: id, MachineKey: device.Public(), NodeKey: k}
+	}
+	ofUser := func(n types.Node, u uint) types.Node { n.UserID = &u; return n }
+	ofKey := func(n types.Node, k uint64) types.Node { n.AuthKeyID = &k; return n }
 
-	other := &persist.Persist{PrivateNodeKey: key.NewNode()}
+	aliceLogsIn := &loginOp{client: client(nodeKey), user: policymodel.User{ID: alice}}
+	bobLogsIn := &loginOp{client: client(nodeKey), user: policymodel.User{ID: bob}}
+	withKey := &loginOp{client: client(nodeKey), key: &fdNode{keyID: "37"}}
+	withKeyToo := &loginOp{client: client(other), key: &fdNode{keyID: "37"}}
 
 	for _, tt := range []struct {
-		name      string
-		client    *TestClient
-		told      *persist.Persist
-		sent      bool
-		goneSince bool
-		want      types.NodeID
-		unsure    bool
+		name   string
+		rows   []types.Node
+		there  []types.NodeID
+		logins []*loginOp
+		want   []types.NodeID
 	}{
-		{"of another device", first, other, false, false, gone, false},
-		{"of the key it was told", stays, held(stays), false, false, there, false},
-		{"of a key it sent", stays, nil, true, false, there, false},
-		{"of its device", stays, other, false, false, there, true},
-		{"of its device, gone", stays, other, false, true, gone, false},
+		{
+			"one auth key",
+			[]types.Node{ofKey(row(8, other), 37), ofKey(row(9, nodeKey), 37)},
+			[]types.NodeID{8, 9},
+			[]*loginOp{withKey, withKeyToo},
+			[]types.NodeID{9, 8},
+		},
+		{
+			"one node key, two users",
+			[]types.Node{ofUser(row(8, nodeKey), bob), ofUser(row(9, nodeKey), alice)},
+			[]types.NodeID{8, 9},
+			[]*loginOp{aliceLogsIn, bobLogsIn},
+			[]types.NodeID{9, 8},
+		},
+		{
+			"one node key, a user and an auth key",
+			[]types.Node{ofKey(row(8, nodeKey), 37), ofUser(row(9, nodeKey), alice)},
+			[]types.NodeID{8, 9},
+			[]*loginOp{aliceLogsIn, withKey},
+			[]types.NodeID{9, 8},
+		},
+		{
+			"gone since",
+			[]types.Node{ofUser(row(8, nodeKey), alice), ofKey(row(9, other), 37)},
+			[]types.NodeID{9},
+			[]*loginOp{aliceLogsIn, withKeyToo},
+			[]types.NodeID{8, 9},
+		},
+		{
+			"sent again after a row that was not stored",
+			[]types.Node{ofUser(row(8, nodeKey), alice), ofUser(row(9, nodeKey), alice)},
+			[]types.NodeID{9},
+			[]*loginOp{aliceLogsIn},
+			[]types.NodeID{9},
+		},
+		{
+			"the number of a row that was not stored",
+			[]types.Node{ofUser(row(8, nodeKey), alice), ofKey(row(8, other), 37)},
+			[]types.NodeID{8},
+			[]*loginOp{aliceLogsIn, withKeyToo},
+			[]types.NodeID{next, 8},
+		},
+		{
+			"none made",
+			[]types.Node{ofKey(row(next, other), 37)},
+			[]types.NodeID{next},
+			[]*loginOp{aliceLogsIn, withKey, withKeyToo},
+			[]types.NodeID{next + 1, next + 2, next},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			before := 0
-			if !tt.sent {
-				before = len(tt.client.RegisterAttempts())
-			}
+			fd := &frontDoor{}
+			fd.w.Topology.NextID = next
+			m := &frontDoor{new: tt.there, firstRows: tt.rows}
 
-			unsure := false
-			m := &frontDoor{
-				new: []types.NodeID{there}, goneSince: tt.goneSince, unsure: &unsure,
-				racers: map[*TestClient]int{tt.client: before},
-			}
-			l := &loginOp{fd: fd, client: tt.client, told: tt.told}
-
-			assert.Equal(t, tt.want, l.newID(m))
-			assert.Equal(t, tt.unsure, unsure)
-			assert.Equal(t, tt.want != there, slices.Contains(m.new, there))
-			assert.NotContains(t, []types.NodeID{gone, there}, (&loginOp{
-				fd: fd, client: first, told: other,
-			}).newID(&frontDoor{new: m.new, joined: []types.NodeID{gone, there}}))
-		})
-	}
-}
-
-// TestAMakerUnderASharedKey: of two logins of a device under one node key, the user
-// tells whose node is whose once another login took one of them under a new key.
-func TestAMakerUnderASharedKey(t *testing.T) {
-	srv := NewServer(t)
-	alice, bob := srv.CreateUser(t, "alice"), srv.CreateUser(t, "bob")
-	c := NewClient(t, srv, "bobs", WithUser(bob))
-	bobs := srv.State().ListNodes().At(0).ID()
-
-	const taken types.NodeID = 100
-
-	srv.State().PutNodeInStoreForTest(types.Node{
-		ID: taken, MachineKey: c.MachineKey(), NodeKey: key.NewNode().Public(),
-		UserID: &alice.ID, User: alice, GivenName: "alices", Hostname: "alices",
-		IPv4:      new(netip.MustParseAddr("100.64.0.100")),
-		AuthKeyID: new(uint64(9)), AuthKey: &types.JoinKey{ID: 9},
-	})
-
-	told := c.Persist()
-	l := &loginOp{
-		fd: &frontDoor{srv: srv}, client: c, told: &told, shares: true,
-		user: policymodel.User{ID: alice.ID},
-	}
-	m := &frontDoor{
-		new: []types.NodeID{bobs, taken}, racers: map[*TestClient]int{c: 0},
-	}
-
-	assert.Equal(t, taken, l.newID(m))
-}
-
-// TestWhoseNodeIsWhose: a device's logins one after the other, of which one takes over the
-// node that another made. Whoever takes it, each login that made one has the one it made.
-func TestWhoseNodeIsWhose(t *testing.T) {
-	type login struct {
-		by string
-		// makes is the place of the node it makes among the new ones, takes that of the
-		// one it takes over.
-		makes, takes int
-	}
-
-	for name, logins := range map[string][]login{
-		"another user takes the first": {
-			{by: "key", makes: 1},
-			{by: "carol", takes: 1},
-			{by: "key", makes: 2},
-		},
-		"the same key takes the first": {
-			{by: "key", makes: 1},
-			{by: "carol", makes: 2},
-			{by: "key", takes: 1},
-		},
-		"nobody takes one": {
-			{by: "carol", makes: 1},
-			{by: "key", makes: 2},
-		},
-		"the same user takes the second": {
-			{by: "key", makes: 1},
-			{by: "carol", makes: 2},
-			{by: "carol", takes: 2},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := NewServer(t)
-			carol := srv.CreateUser(t, "carol")
-			device := key.NewMachine()
-			m := &frontDoor{racers: map[*TestClient]int{}}
-			nodes := map[int]types.Node{}
-
-			for i, in := range logins {
-				told := &persist.Persist{PrivateNodeKey: key.NewNode()}
-				l := &loginOp{
-					fd: &frontDoor{srv: srv}, told: told,
-					client: &TestClient{machineKey: device},
-				}
-
-				place := max(in.makes, in.takes)
-				n := types.Node{
-					//nolint:gosec // small
-					ID: types.NodeID(100 + place), MachineKey: device.Public(),
-					NodeKey:   told.PrivateNodeKey.Public(),
-					GivenName: fmt.Sprintf("n%d", place), Hostname: "device",
-					//nolint:gosec // small
-					IPv4: new(netip.AddrFrom4([4]byte{100, 64, 0, byte(100 + place)})),
-				}
-
-				if in.by == "key" {
-					l.key = &fdNode{keyID: "37"}
-					n.Tags, n.AuthKeyID = []string{"tag:a"}, new(uint64(37))
-					n.AuthKey = &types.JoinKey{ID: 37}
-				} else {
-					l.user = policymodel.User{ID: carol.ID}
-					n.UserID, n.User = &carol.ID, carol
-				}
-
-				nodes[place] = n
-
-				m.beside = append(m.beside, &op{login: l, began: int64(i)})
-			}
-
-			for place := range len(nodes) {
-				srv.State().PutNodeInStoreForTest(nodes[place+1])
-				m.new = append(m.new, nodes[place+1].ID)
-			}
-
-			for i, in := range logins {
-				if in.makes > 0 {
-					assert.Equal(
-						t,
-						nodes[in.makes].ID,
-						m.beside[i].login.newID(m),
-						"login %d",
-						i+1,
-					)
-				}
+			for i, l := range tt.logins {
+				l.fd = fd
+				assert.Equal(t, tt.want[i], l.newID(m), "login %d", i+1)
 			}
 
 			assert.Empty(t, m.new)
@@ -11683,8 +11572,6 @@ func TestAWaitingLoginAmongHolders(t *testing.T) {
 			))
 			require.Equal(t, bob.ID, holder().UserID().Get())
 
-			others := holder()
-
 			if tt.late {
 				require.NoError(t, st.DeleteNode(holder()))
 			}
@@ -11732,22 +11619,6 @@ func TestAWaitingLoginAmongHolders(t *testing.T) {
 			assert.Equal(t, tailcfg.UserID(told), waits.told.UserProfile.ID)
 			assert.Equal(t, waits.machineKey.Public(), holder().MachineKey())
 			assert.Equal(t, alice.ID, holder().UserID().Get())
-
-			if tt.told {
-				// The first login made the node that has the shared key now, whoever was
-				// told that key.
-				fd := &frontDoor{srv: srv}
-				one := &loginOp{fd: fd, client: first, told: first.told}
-				l := &loginOp{
-					fd:     fd,
-					client: other,
-					key:    &fdNode{keyID: strconv.FormatUint(others.AuthKey().ID(), 10)},
-					told:   other.told,
-				}
-				m := &frontDoor{new: []types.NodeID{holder().ID(), others.ID()}}
-				assert.Equal(t, holder().ID(), one.newID(m))
-				assert.Equal(t, others.ID(), l.newID(m))
-			}
 
 			// Its next map says who it is.
 			waits.startPoll(t)

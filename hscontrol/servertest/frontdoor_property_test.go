@@ -367,8 +367,9 @@ type frontDoor struct {
 	// new are the IDs of the nodes the server made that this model has not
 	// ([frontDoor.orders]).
 	new []types.NodeID
-	// wasNew are those of them that the race deleted again, as they were seen.
-	wasNew map[types.NodeID]types.NodeView
+	// births are the nodes that the server stores, and firstRows those of the race.
+	births    *fdBirths
+	firstRows []types.Node
 	// joined are those a login of an order made, on [frontDoor.explain]'s fork.
 	joined []types.NodeID
 	// untoldJoins are how many of them no client was told of.
@@ -387,10 +388,6 @@ type frontDoor struct {
 	// asOf is when the operation at hand of an order was done: the server may take
 	// long after a race to find out what is stored, and a key end meanwhile.
 	asOf time.Time
-	// goneSince has a joiner with no node of its own be gone, and unsure notes that
-	// its device has one it could have made ([loginOp.newID]).
-	goneSince bool
-	unsure    *bool
 	// raceKeys are the auth keys made for the logins of a race.
 	raceKeys []*fdNode
 	// goodKey has the key that is drawn next be good for every login.
@@ -857,6 +854,7 @@ func newFrontDoor(
 		settled:   time.Now(),
 		nodes:     map[types.NodeID]*fdNode{},
 		elections: policymodel.NewElections(),
+		births:    &fdBirths{},
 		ended:     map[types.NodeID]statemodel.Window{},
 		doubts:    map[types.NodeID]time.Time{},
 		untold:    map[types.NodeID]fdUntold{},
@@ -1320,6 +1318,11 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 			}, fd.sched.Freed)
 			if err != nil {
 				tb.Fatalf("points: %v", err)
+			}
+
+			err = statemodel.Births(s, fd.births.add)
+			if err != nil {
+				tb.Fatalf("births: %v", err)
 			}
 		}),
 	}
