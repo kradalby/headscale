@@ -176,7 +176,7 @@ func NetmapDiff(have, want *netmap.NetworkMap) string {
 	}{
 		{"ssh", have.SSHPolicy, want.SSHPolicy},
 		{"dns", have.DNS, want.DNS},
-		{"derp", have.DERPMap, want.DERPMap},
+		{"derp", ScoredRelays(have.DERPMap), ScoredRelays(want.DERPMap)},
 		{"domain", have.Domain, want.Domain},
 		{"collect-services", have.CollectServices, want.CollectServices},
 		{"profiles", have.UserProfiles, want.UserProfiles},
@@ -194,6 +194,27 @@ func NetmapDiff(have, want *netmap.NetworkMap) string {
 	}
 
 	return ""
+}
+
+// ScoredRelays is dm without the scores that say nothing: a region with a score of 1 is
+// one without a score. The server takes a score from a client that has it with a 1, as
+// one that is left out means no change.
+func ScoredRelays(dm *tailcfg.DERPMap) *tailcfg.DERPMap {
+	if dm == nil || dm.HomeParams == nil {
+		return dm
+	}
+
+	dm = dm.Clone()
+	maps.DeleteFunc(
+		dm.HomeParams.RegionScore,
+		func(_ tailcfg.DERPRegionID, score float64) bool { return score == 1 },
+	)
+
+	if len(dm.HomeParams.RegionScore) == 0 {
+		dm.HomeParams = nil
+	}
+
+	return dm
 }
 
 // ModelView is what node n's client knows when it filters, by the model:

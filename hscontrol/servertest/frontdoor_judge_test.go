@@ -389,7 +389,11 @@ func (fd *frontDoor) judgeClients(at string) {
 			}
 
 			// Of a held map only: a fresh one can be wrong with it.
-			if d := sameJSON("DERP map", nm.DERPMap, fd.derpMap()); d != "" {
+			if d := sameJSON(
+				"DERP map",
+				policymodel.ScoredRelays(nm.DERPMap),
+				policymodel.ScoredRelays(fd.derpMap()),
+			); d != "" {
 				fd.t.Fatalf("%s: n%d's client: %s", at, n.ID, d)
 			}
 

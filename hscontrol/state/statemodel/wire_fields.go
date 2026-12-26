@@ -353,8 +353,8 @@ var mapFields = Fields[*tailcfg.MapResponse, MapWant]{
 			func(m *tailcfg.MapResponse, w MapWant) string {
 				return same(
 					"DERP map",
-					policymodel.JSON(m.DERPMap),
-					policymodel.JSON(w.DERP),
+					policymodel.JSON(policymodel.ScoredRelays(m.DERPMap)),
+					policymodel.JSON(policymodel.ScoredRelays(w.DERP)),
 				)
 			},
 		},
