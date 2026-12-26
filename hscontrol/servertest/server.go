@@ -469,7 +469,18 @@ func (s *TestServer) boot(tb testing.TB, cfg types.Config) {
 		envknob.Setenv("TS_DISABLE_PORTMAPPER", "true")
 	})
 
-	derpNode := startDERP(stb)
+	// In a synctest bubble no client is real, and an accept that waits on I/O keeps the
+	// clock from ever moving.
+	derpNode := &tailcfg.DERPNode{
+		Name:     "test0",
+		RegionID: 900,
+		HostName: loopback,
+		IPv4:     loopback,
+		DERPPort: -1, // not a real DERP, just needed for MapResponse
+	}
+	if !s.noSocket {
+		derpNode = startDERP(stb)
+	}
 
 	app.GetState().SetDERPMap(&tailcfg.DERPMap{
 		Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
@@ -863,6 +874,9 @@ func WithRevokedRetention(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.revokedRetention = &d }
 }
 
+// loopback is where the DERP and STUN servers listen.
+const loopback = "127.0.0.1"
+
 // clientNetOnce sets the process-wide switches of real clients once: the
 // clients of a test running in parallel read them.
 var clientNetOnce sync.Once
@@ -901,12 +915,12 @@ func startDERP(tb testing.TB) *tailcfg.DERPNode {
 	return &tailcfg.DERPNode{
 		Name:             "test0",
 		RegionID:         900,
-		HostName:         "127.0.0.1",
-		IPv4:             "127.0.0.1",
+		HostName:         loopback,
+		IPv4:             loopback,
 		IPv6:             "none",
 		DERPPort:         tcp.Port,
 		STUNPort:         stunAddr.Port,
-		STUNTestIP:       "127.0.0.1",
+		STUNTestIP:       loopback,
 		InsecureForTests: true,
 	}
 }
