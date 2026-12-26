@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,8 +52,9 @@ type HSDatabase struct {
 	// othersOpen is a database of OpenAsIs that another process has open.
 	othersOpen bool
 
-	// lock keeps a second server off the database until Close.
-	lock io.Closer
+	// lock keeps a second server off the database until Close. lockMu guards it.
+	lock   io.Closer
+	lockMu sync.Mutex
 }
 
 // NewHeadscaleDatabase creates a new database connection and runs migrations.
@@ -1346,7 +1348,12 @@ func (hsdb *HSDatabase) Close() error {
 
 	// The lock goes last: a second server may open the database only after
 	// this one is done with it.
-	defer closeLock(hsdb.lock)
+	defer func() {
+		hsdb.lockMu.Lock()
+		defer hsdb.lockMu.Unlock()
+
+		closeLock(hsdb.lock)
+	}()
 
 	return db.Close()
 }

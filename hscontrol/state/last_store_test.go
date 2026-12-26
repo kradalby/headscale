@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,6 +118,16 @@ func TestStopStoresWhatADoubtPutOff(t *testing.T) {
 	assert.Equal(t, "wanted", stored.Hostname())
 }
 
+// breakDatabaseLock has the connection break that holds the lock of s's database.
+func breakDatabaseLock(t *testing.T, s *State) {
+	t.Helper()
+
+	require.NoError(t, s.db.DB.Exec(
+		"SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "+
+			"WHERE locktype = 'advisory' AND pid <> pg_backend_pid()",
+	).Error)
+}
+
 // TestStopStoresNothingUnderAnotherServer: once another server has the database, what
 // this one still lacks there is the past.
 func TestStopStoresNothingUnderAnotherServer(t *testing.T) {
@@ -132,10 +143,7 @@ func TestStopStoresNothingUnderAnotherServer(t *testing.T) {
 	_, err = s.RenameNode(node.ID(), "wanted")
 	require.ErrorIs(t, err, errInjectedNodeUpdate)
 
-	require.NoError(t, s.db.DB.Exec(
-		"SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "+
-			"WHERE locktype = 'advisory' AND pid <> pg_backend_pid()",
-	).Error)
+	breakDatabaseLock(t, s)
 
 	next, err := NewState(t.Context(), s.cfg)
 	require.NoError(t, err)
@@ -147,6 +155,54 @@ func TestStopStoresNothingUnderAnotherServer(t *testing.T) {
 	row, err := next.db.GetNodeByID(node.ID())
 	require.NoError(t, err)
 	assert.Equal(t, "laptop", row.GivenName)
+}
+
+// TestLearnerStoresNothingUnderAnotherServer: as above, for a server that goes on.
+func TestLearnerStoresNothingUnderAnotherServer(t *testing.T) {
+	for name, write := range map[string]func(s *State, dev device) error{
+		"rows":     func(s *State, _ device) error { return s.tryStoreRows() },
+		"decision": (*State).storeDecision,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPostgresStateForTest(t)
+			node, err := namedDevices(
+				t,
+				s,
+				s.CreateUserForTest("alice"),
+			)().login("laptop")
+			require.NoError(t, err)
+
+			s.CrashForTest()
+			s.world.update(func(nodes *nodeEdit) {
+				nodes.update(node.ID(), func(n *types.Node) {
+					n.GivenName, n.Approved = "older", !n.Approved
+				})
+			})
+			s.rowBehind(node.ID())
+			// The learners' statements end with the State, which has to go on here.
+			s.closing = t.Context()
+
+			breakDatabaseLock(t, s)
+
+			next, err := NewState(t.Context(), s.cfg)
+			require.NoError(t, err)
+
+			require.ErrorIs(
+				t,
+				write(s, deviceOf(node.MachineKey(), node.ID())),
+				db.ErrDatabaseInUse,
+			)
+
+			row, err := next.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.Equal(t, node.GivenName(), row.GivenName)
+			assert.Equal(t, node.Approved(), row.Approved)
+
+			// The lock is free again.
+			require.NoError(t, next.Close())
+			require.NoError(t, write(s, deviceOf(node.MachineKey(), node.ID())))
+		})
+	}
 }
 
 // TestLaterWriteStoresWhatAFailedOneLeft: whichever write of a node comes after one that

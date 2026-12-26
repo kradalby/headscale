@@ -62,8 +62,10 @@ server itself, stores it (`State.behind`). The server tries again within ten
 seconds until it can, and once more in an orderly stop, for a few seconds at
 most. Only a crash, or a last try that fails too, loses the change: readers saw
 it, and its writer was told that it failed. After such a try the log names the
-nodes. A server that finds at its stop that another one has its database does
-not try. Every other refused write, such as a login, a user, a key or a policy,
+nodes. A server that lost the lock of its database to another one stores nothing
+of this. It cannot tell that another one came and went while the lock was lost,
+and can then store its older value over a newer one: two servers on one database
+are not supported. Every other refused write, such as a login, a user, a key or a policy,
 changes nothing: no reader and no restart sees it.
 `TestRapidDurableStateFollowsAcknowledgedHistory` holds this.
 

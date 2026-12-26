@@ -92,6 +92,20 @@ func TestPostgresLockGivenUpBeforeItsConnection(t *testing.T) {
 	_, err = lockPostgres(t.Context(), second)
 	require.ErrorIs(t, err, ErrDatabaseInUse)
 
+	held, ok := lock.(postgresLock)
+	require.True(t, ok)
+
+	// The network can be cut: PostgreSQL has to notice soon.
+	var idle, interval, count int
+
+	require.NoError(t, held.QueryRowContext(
+		t.Context(),
+		"SELECT current_setting('tcp_keepalives_idle')::int, "+
+			"current_setting('tcp_keepalives_interval')::int, "+
+			"current_setting('tcp_keepalives_count')::int",
+	).Scan(&idle, &interval, &count))
+	require.Equal(t, []int{5, 5, 2}, []int{idle, interval, count})
+
 	require.NoError(t, lock.Close())
 
 	lock, err = lockPostgres(t.Context(), second)

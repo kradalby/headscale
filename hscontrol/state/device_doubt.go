@@ -236,12 +236,6 @@ func (s *State) lastTry() error {
 	default:
 	}
 
-	// Another server can have the database since a connection broke.
-	err := s.db.HoldLock(s.closing)
-	if err != nil {
-		return err
-	}
-
 	s.stop()
 
 	select {
@@ -356,7 +350,7 @@ func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool
 				logged = time.Now()
 
 				log.Warn().Func(about).Err(err).
-					Msg("the database does not answer: trying again")
+					Msg("could not ask or write the database: trying again")
 			}
 		}),
 	)
@@ -393,6 +387,12 @@ func (s *State) tryStoreRows() error {
 	s.durableMu.Lock()
 	ids := s.behind.Slice()
 	s.durableMu.Unlock()
+
+	// Another server can have the database since a connection broke, and newer rows.
+	err := s.db.HoldLock(ctx)
+	if err != nil {
+		return fmt.Errorf("storing what rows lack: %w", err)
+	}
 
 	var failed error
 
@@ -642,8 +642,14 @@ func (s *State) storeDecision(dev device) error {
 		db, cancel := s.answering(s.deviceDB())
 		defer cancel()
 
+		// As in [State.tryStoreRows].
+		err := s.db.HoldLock(db.Statement.Context)
+		if err != nil {
+			return fmt.Errorf("storing the decision on a device: %w", err)
+		}
+
 		// One profile speaks for all.
-		_, err := hsdb.Write(
+		_, err = hsdb.Write(
 			db,
 			func(tx *gorm.DB) ([]types.NodeID, error) {
 				err := boundRowWait(tx)
