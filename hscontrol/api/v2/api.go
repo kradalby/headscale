@@ -24,9 +24,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog/log"
 	"tailscale.com/tailcfg"
 )
 
@@ -207,7 +209,7 @@ func authMiddleware(api huma.API, b Backend) func(huma.Context, func(huma.Contex
 		if strings.HasPrefix(token, types.AccessTokenPrefix) {
 			at, err := b.State.AuthenticateAccessToken(token)
 			if err != nil {
-				_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "unauthorized")
+				writeCredentialError(api, ctx, err)
 
 				return
 			}
@@ -235,7 +237,7 @@ func authMiddleware(api huma.API, b Backend) func(huma.Context, func(huma.Contex
 
 		key, err := b.State.AuthenticateAPIKey(token)
 		if err != nil {
-			_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "unauthorized")
+			writeCredentialError(api, ctx, err)
 
 			return
 		}
@@ -249,6 +251,26 @@ func authMiddleware(api huma.API, b Backend) func(huma.Context, func(huma.Contex
 
 		next(ctx)
 	}
+}
+
+// writeCredentialError answers a credential whose check failed with err: 401 if it is
+// bad, and a server fault if the check could not be made, so a client does not take
+// an outage for a wrong key. The answer names no detail of the database.
+func writeCredentialError(api huma.API, ctx huma.Context, err error) {
+	if !db.CredentialUnchecked(err) {
+		_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "unauthorized")
+
+		return
+	}
+
+	log.Error().Err(err).Msg("api v2: a credential could not be checked")
+
+	_ = huma.WriteErr(
+		api,
+		ctx,
+		http.StatusInternalServerError,
+		"the credential could not be checked",
+	)
 }
 
 // bearerOrBasicToken extracts the API key from an Authorization header. The
