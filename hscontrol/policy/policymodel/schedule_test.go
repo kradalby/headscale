@@ -340,6 +340,54 @@ func TestScheduleIsStuckAgain(t *testing.T) {
 	}
 }
 
+// A run that is said to wait for the test is found stuck at once: not once the machine
+// has done so many reads.
+func TestScheduleIsBlocked(t *testing.T) {
+	ran := rapid.Custom(func(rt *rapid.T) int {
+		asked := 0
+
+		ClockCase(t, func() {
+			a, b, err := socketpair()
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			defer a.Close()
+			defer b.Close()
+
+			s := NewSchedule(rt)
+			s.Blocked = func() bool {
+				asked++
+
+				return asked > 1
+			}
+			s.Stuck = func() {
+				_, err := b.Write([]byte{0})
+				if err != nil {
+					t.Error(err)
+				}
+			}
+
+			s.Run("blocked", nil, func() {
+				_, err := a.Read(make([]byte, 1))
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		})
+
+		return asked
+	})
+
+	for seed := range 5 {
+		if asked := ran.Example(seed); asked < 2 || asked >= stuckReads {
+			t.Errorf("asked %d times, not at once", asked)
+		}
+	}
+}
+
 // socketpair are two ends of a connection whose reads wait for the network.
 func socketpair() (*os.File, *os.File, error) {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)

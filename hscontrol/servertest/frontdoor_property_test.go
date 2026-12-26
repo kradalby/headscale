@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -499,6 +500,8 @@ type frontDoor struct {
 	v2token fdToken
 	// v2tags are the indexes of the tags the case's v2 client holds.
 	v2tags []int
+	// stores is where the server keeps its rows, whatever start it is at.
+	stores types.DatabaseConfig
 	// certs is the DNS provider node certificates publish challenges
 	// through, served with MagicDNS; published is, for each node, the
 	// names it published a challenge at.
@@ -889,6 +892,7 @@ func newFrontDoor(
 // boot starts the server of the case and makes its first API key.
 func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOption) {
 	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
+	fd.stores = fd.srv.cfg.Database
 	fd.listen()
 	fd.http = &http.Client{
 		Transport: &http.Transport{
@@ -1016,6 +1020,45 @@ func newFDLate(points int) *fdLate {
 	})
 
 	return l
+}
+
+// waitsForOpen reports whether a statement waits in cfg's database for a lock of a
+// transaction that does nothing: PostgreSQL says so, SQLite does not.
+func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
+	tb.Helper()
+
+	if cfg.Type != types.DatabasePostgres {
+		return false
+	}
+
+	pg := cfg.Postgres
+	at := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(pg.User, string(pg.Pass)),
+		Host:     net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port)),
+		Path:     pg.Name,
+		RawQuery: "sslmode=disable",
+	}
+
+	db, err := sql.Open("pgx", at.String())
+	if err != nil {
+		tb.Fatalf("asking who waits: %v", err)
+	}
+	defer db.Close()
+
+	var waits bool
+
+	const asks = `SELECT EXISTS (
+		SELECT 1 FROM pg_stat_activity w
+		JOIN pg_stat_activity h ON h.pid = ANY (pg_blocking_pids(w.pid))
+		WHERE w.datname = current_database() AND h.state = 'idle in transaction')`
+
+	err = db.QueryRowContext(context.Background(), asks).Scan(&waits)
+	if err != nil {
+		tb.Fatalf("asking who waits: %v", err)
+	}
+
+	return waits
 }
 
 // drawLate has the COMMIT without an answer arrive late, or not.
@@ -1233,6 +1276,13 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		if f := fd.faults; f != nil && f.late != nil && f.met.Load() {
 			f.late.arrive()
 		}
+	}
+	// A start waits for it no longer than its limit.
+	fd.sched.Blocked = func() bool {
+		f := fd.faults
+
+		return f != nil && f.late != nil && f.met.Load() && !f.late.arrived.Load() &&
+			waitsForOpen(fd.tb, fd.stores)
 	}
 	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
@@ -8282,6 +8332,41 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 			tb.Errorf("no case held %s to the reference", name)
 		}
 	}
+}
+
+// TestWaitsForOpen: who waits for a transaction that does nothing is seen, and not who
+// waits no longer.
+func TestWaitsForOpen(t *testing.T) {
+	if testDatabase == nil {
+		t.Skip("SQLite does not say who waits")
+	}
+
+	srv := NewServer(t)
+	srv.CreateUser(t, "alice")
+
+	cfg := srv.cfg.Database
+
+	open := srv.State().DB().DB.Begin()
+	require.NoError(t, open.Error)
+	require.NoError(t, open.Exec("UPDATE users SET name = name").Error)
+	require.False(t, waitsForOpen(t, cfg))
+
+	started := make(chan error, 1)
+
+	go func() {
+		_, err := srv.State().DB().NodesAtStart(t.Context())
+		started <- err
+	}()
+
+	require.Eventually(
+		t,
+		func() bool { return waitsForOpen(t, cfg) },
+		10*time.Second,
+		10*time.Millisecond,
+	)
+	require.NoError(t, open.Commit().Error)
+	require.NoError(t, <-started)
+	require.False(t, waitsForOpen(t, cfg))
 }
 
 func TestV1RenameToAnOIDCHeldName(t *testing.T) {

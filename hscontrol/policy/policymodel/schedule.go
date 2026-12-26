@@ -66,6 +66,10 @@ type Schedule struct {
 	// Stuck, if set, is called each time that all wait for the network and seem to do
 	// so for ever: what they wait for has to come from the test.
 	Stuck func()
+	// Blocked, if set, is asked each time that all wait for the network, and says that it
+	// is so: then Stuck is called at once. How long the reads take until Stuck is called
+	// otherwise goes by the load, and what waits can give up first.
+	Blocked func() bool
 }
 
 type hold struct {
@@ -287,7 +291,9 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 				s.Freed()
 
 				// What it lets go may come to be only later, so it is asked again.
-				if stuck++; stuck%stuckReads == 0 && s.Stuck != nil {
+				stuck++
+				if s.Stuck != nil && (stuck%stuckReads == 0 ||
+					s.Blocked != nil && s.Blocked()) {
 					s.Stuck()
 				}
 
