@@ -116,6 +116,8 @@ var ErrNodeAddressOutside = errors.New("node address is outside the Tailscale ra
 //     the device at once.
 //   - NodeKey, UpdatedAt: only a login writes them ([writeLoginRow]). Another
 //     write, of the node as it was, would give back a key that a login took.
+//   - IPv4, IPv6: a node gets them as it joins, and else only from
+//     [State.BackfillNodeIPs]. Another write could put back what that replaced.
 //   - User: GORM association, not a real column.
 //   - IsOnline: runtime-only field (gorm:"-").
 //
@@ -126,8 +128,6 @@ var nodeUpdateColumns = []string{
 	"DiscoKey",
 	"Endpoints",
 	"Hostinfo",
-	"IPv4",
-	"IPv6",
 	"Hostname",
 	"GivenName",
 	"UserID",
@@ -359,6 +359,9 @@ type State struct {
 	rows rowLocks[lockorder.Rows]
 	// doubts are the devices of which the database may hold more than memory.
 	doubts *xsync.Map[device, *deviceDoubt]
+	// lostIPs are the addresses that the rows of nodes may have, as a backfill whose
+	// COMMIT got no answer gave them. Who takes an entry out frees what no row has.
+	lostIPs *xsync.Map[types.NodeID, []netip.Addr]
 	// learning counts the learners, who ask the database for the end of a write, or
 	// write again; idle, if not nil, is closed once there is none. durableMu holds both.
 	learning int
@@ -719,6 +722,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		registerLocks: xsync.NewMap[key.MachinePublic, *registrationLock](),
 		claimLocks:    xsync.NewMap[key.NodePublic, *registrationLock](),
 		doubts:        xsync.NewMap[device, *deviceDoubt](),
+		lostIPs:       xsync.NewMap[types.NodeID, []netip.Addr](),
 
 		beforeAuthWrite: func() {},
 		storeLastFor:    lastStoreTimeout,
@@ -1671,7 +1675,10 @@ func (s *State) deleteEphemeralRow(candidate types.NodeView) (bool, error) {
 
 func (s *State) finishNodeDeletion(node types.NodeView) {
 	s.forgetDurable(node.ID())
-	s.ipAlloc.FreeIPs(node.IPs())
+
+	// At once: one that is in both can be another node's after the first time.
+	lost, _ := s.lostIPs.LoadAndDelete(node.ID())
+	s.ipAlloc.FreeIPs(slices.Concat(node.IPs(), lost))
 
 	if fn := s.onNodeDeleted.Load(); fn != nil {
 		(*fn)(node.ID())
@@ -2301,35 +2308,20 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
 
-	// Hold every row until memory has the new addresses, or a concurrent
-	// persist writes the old ones back from memory in between.
+	// Two backfills give one node one address, and no node is deleted before memory
+	// has it, or its address would stay taken.
 	defer s.rows.lockAll()()
 
 	changes, nodes, err := s.db.BackfillNodeIPs(s.ipAlloc)
+	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		err = s.settleBackfillLocked(nodes, err)
+	} else if err == nil {
+		s.adoptAddressesLocked(nodes)
+	}
+
 	if err != nil {
 		return nil, err
 	}
-
-	snap := s.Snapshot()
-
-	// Copy only the IPs: the database rows lack runtime-only state such as
-	// sessions and online status. Also those of a row that did not change: it can
-	// have them from a backfill whose end the database could not tell.
-	updates := make(map[types.NodeID]UpdateNodeFunc)
-
-	for _, node := range nodes {
-		existing, ok := snap.GetNode(node.ID)
-		if !ok || slices.Equal(existing.IPs(), node.IPs()) {
-			continue
-		}
-
-		updates[node.ID] = func(n *types.Node) {
-			n.IPv4 = node.IPv4
-			n.IPv6 = node.IPv6
-		}
-	}
-
-	s.world.UpdateNodes(updates)
 
 	return changes, nil
 }

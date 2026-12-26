@@ -1768,6 +1768,137 @@ func TestUnknownBackfillIsServed(t *testing.T) {
 	}
 }
 
+// TestUnknownBackfillWhileTheDatabaseIsAway: nobody can ask how a backfill ended. A
+// write of the node puts no old address back, and once the database answers, memory has
+// what the row has, and an address that no row has is free.
+func TestUnknownBackfillWhileTheDatabaseIsAway(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		drop bool
+		// then runs before anyone asks.
+		then func(*testing.T, *State, types.NodeView)
+		gone bool
+	}{
+		"stored": {},
+		"stored, the node is written": {
+			then: func(t *testing.T, s *State, n types.NodeView) {
+				t.Helper()
+
+				_, err := s.RenameNode(n.ID(), "renamed")
+				require.NoError(t, err)
+			},
+		},
+		"stored, the node is deleted": {
+			then: func(t *testing.T, s *State, n types.NodeView) {
+				t.Helper()
+
+				require.NoError(t, s.DeleteNode(n))
+			},
+			gone: true,
+		},
+		"stored, the user is deleted": {
+			then: func(t *testing.T, s *State, n types.NodeView) {
+				t.Helper()
+
+				_, err := s.DeleteUserIf(types.UserID(n.User().ID()), true, false, "")
+				require.NoError(t, err)
+			},
+			gone: true,
+		},
+		"not stored": {drop: true},
+		"not stored, the node is deleted": {
+			drop: true,
+			then: func(t *testing.T, s *State, n types.NodeView) {
+				t.Helper()
+
+				require.NoError(t, s.DeleteNode(n))
+			},
+			gone: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// So small that a freed address comes again.
+			s, p, cfg := lostCommitState(t, func(cfg *types.Config) {
+				cfg.Prefixes.V6 = new(netip.MustParsePrefix("fd7a:115c:a1e0::/125"))
+			})
+			s = withoutCommitStatus(t, s, cfg)
+			asks := make(chan struct{})
+			s.beforeLearn = func() { <-asks }
+
+			alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+			bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+			node, err := s.loginForTest(key.NewMachine().Public(), alice.user)
+			require.NoError(t, err)
+
+			old := node.IPv6().Get()
+			stripIPv6(t, s, node.ID())
+			s.ipAlloc.FreeIPs([]netip.Addr{old})
+
+			var given netip.Addr
+
+			require.NoError(t, s.db.DB.Callback().Update().After("gorm:update").
+				Register("given", func(tx *gorm.DB) {
+					if n, ok := tx.Statement.Model.(*types.Node); ok &&
+						n.IPv6 != nil && !given.IsValid() {
+						given = *n.IPv6
+					}
+				}))
+
+			p.fault(commitFault{drop: tt.drop, down: true})
+
+			_, err = s.BackfillNodeIPs()
+
+			require.True(t, p.happened())
+			require.True(t, errorIsUnknown(err), "%v", err)
+			require.True(t, given.IsValid())
+			assert.True(t, s.ipAlloc.InUseForTesting(given), "a row may have it")
+
+			p.reach(true)
+
+			held, ok := s.GetNodeByID(node.ID())
+			require.True(t, ok)
+			require.False(t, held.IPv6().Valid(), "memory does not know")
+
+			if tt.then != nil {
+				tt.then(t, s, held)
+			}
+
+			if tt.gone {
+				// It is another node's before anyone asks, and stays so.
+				assert.False(t, s.ipAlloc.InUseForTesting(given), "the node is gone")
+
+				for !s.ipAlloc.InUseForTesting(given) {
+					_, err := s.loginForTest(key.NewMachine().Public(), bob.user)
+					require.NoError(t, err)
+				}
+			}
+
+			close(asks)
+			s.WaitLearnedForTest()
+
+			if tt.gone {
+				assert.True(t, s.ipAlloc.InUseForTesting(given), "of the other node")
+
+				return
+			}
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.Equal(t, !tt.drop, row.IPv6 != nil, "in the row")
+
+			held, ok = s.GetNodeByID(node.ID())
+			require.True(t, ok)
+			assert.Equal(t, row.IPs(), held.IPs(), "in memory")
+			assert.Equal(t, !tt.drop, s.ipAlloc.InUseForTesting(given))
+		})
+	}
+}
+
 // TestUnknownBackfillBesideADeletion: a node that ends during a backfill whose
 // COMMIT got no answer does not have the addresses of the others taken for free.
 func TestUnknownBackfillBesideADeletion(t *testing.T) {

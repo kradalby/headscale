@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/netip"
-	"slices"
 	"sync"
 	"testing"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"go4.org/netipx"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"tailscale.com/net/tsaddr"
 )
 
@@ -319,15 +317,14 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 // will remove the IPs in that family from the node.
 //
 // It returns what it changed, and every node with the addresses that its row has
-// now: the write is stored, so that its caller must not depend on another read.
+// now: the write is stored, so that its caller must not depend on another read. With
+// [ErrCommitUnknown] it is what the rows may have, and those addresses stay taken.
 //
 // TODO(0.33): remove with /api/v1, the only caller of State.BackfillNodeIPs.
 func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, error) {
 	var (
 		ret   []string
 		given []netip.Addr
-		// last is the node that changed last, as its row is to be.
-		last *types.Node
 	)
 
 	stored, err := Write(db.DB, func(tx *gorm.DB) (types.Nodes, error) {
@@ -463,8 +460,6 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, er
 					continue
 				}
 
-				last = node
-
 				given = append(given, taken...)
 				ret = append(ret, done...)
 			}
@@ -474,38 +469,12 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, er
 
 		return rows, nil
 	})
-	if errors.Is(err, ErrCommitUnknown) && last != nil {
-		has, askErr := db.hasAddressesOf(last)
-
-		switch {
-		case askErr != nil:
-			err = errors.Join(err, askErr)
-		case has:
-			err = nil
-		default:
-			i.FreeIPs(given)
-		}
-	}
-
 	// If the outcome is unknown, a row may have them.
 	if err != nil && !errors.Is(err, ErrCommitUnknown) && i != nil {
 		i.FreeIPs(given)
 	}
 
 	return ret, stored, err
-}
-
-// hasAddressesOf reports whether the row of node has its addresses, after a write
-// of it that is still on its way has ended: that one has the row locked.
-func (db *HSDatabase) hasAddressesOf(node *types.Node) (bool, error) {
-	rows, err := Read(db.DB, func(tx *gorm.DB) (types.Nodes, error) {
-		return ListNodes(tx.Clauses(clause.Locking{Strength: "UPDATE"}), node.ID)
-	})
-	if err != nil {
-		return false, fmt.Errorf("reading what a backfill stored: %w", err)
-	}
-
-	return len(rows) == 1 && slices.Equal(rows[0].IPs(), node.IPs()), nil
 }
 
 // InUseForTesting reports whether ip is handed out.

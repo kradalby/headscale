@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -868,6 +869,141 @@ func (s *State) learnKeyDeletion(id uint64) {
 		},
 		func(e *zerolog.Event) { e.Uint64(zf.AuthKeyID, id) },
 	)
+}
+
+// settleBackfillLocked ends a backfill whose COMMIT got no answer with lost, and that
+// was to leave nodes: now if the database answers, else later. It returns nil if the
+// backfill is stored. The caller holds ownersMu and every row.
+func (s *State) settleBackfillLocked(nodes types.Nodes, lost error) error {
+	snap := s.Snapshot()
+	want := make(map[types.NodeID][]netip.Addr)
+
+	for _, n := range nodes {
+		held, ok := snap.GetNode(n.ID)
+		if ok && slices.Equal(held.IPs(), n.IPs()) {
+			continue
+		}
+
+		want[n.ID] = n.IPs()
+		s.lostIPs.Compute(
+			n.ID,
+			func(ips []netip.Addr, _ bool) ([]netip.Addr, xsync.ComputeOp) {
+				return slices.Concat(ips, n.IPs()), xsync.UpdateOp
+			},
+		)
+	}
+
+	rows, err := s.readLostAddresses()
+	if err != nil {
+		log.Warn().Err(lost).
+			Msg("the database did not say whether it stored the addresses of a backfill: it is asked again")
+		s.startLearner(s.learnAddresses)
+
+		return errors.Join(lost, err)
+	}
+
+	s.adoptAddressesLocked(rows)
+
+	// It is stored whole or not at all.
+	for _, row := range rows {
+		if ips, ok := want[row.ID]; ok && slices.Equal(ips, row.IPs()) {
+			return nil
+		}
+	}
+
+	return lost
+}
+
+// learnAddresses gives memory the addresses that the rows have after a backfill whose
+// COMMIT got no answer, however long the database is away. Until then no write of a
+// node touches those of its row.
+func (s *State) learnAddresses() {
+	if s.beforeLearn != nil {
+		s.beforeLearn()
+	}
+
+	s.untilAnswered(
+		func() error {
+			// Without the locks, which a database that does not answer would hold.
+			_, err := s.readLostAddresses()
+			if err != nil {
+				return err
+			}
+
+			s.ownersMu.RLock()
+			defer s.ownersMu.RUnlock()
+
+			defer s.rows.lockAll()()
+
+			rows, err := s.readLostAddresses()
+			if err == nil {
+				s.adoptAddressesLocked(rows)
+			}
+
+			return err
+		},
+		func(e *zerolog.Event) { e.Str("reading", "addresses") },
+	)
+}
+
+// readLostAddresses returns the rows of the nodes in lostIPs, as a write that is still
+// on its way leaves them.
+func (s *State) readLostAddresses() (types.Nodes, error) {
+	ids := slices.Sorted(maps.Keys(maps.Collect(s.lostIPs.All())))
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	db, cancel := s.answering(s.db.DB)
+	defer cancel()
+
+	rows, err := hsdb.Read(
+		db,
+		func(tx *gorm.DB) (types.Nodes, error) {
+			err := boundRowWait(tx)
+			if err != nil {
+				return nil, err
+			}
+
+			return hsdb.ListNodes(
+				tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id"),
+				ids...,
+			)
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("reading what a backfill stored: %w", err)
+	}
+
+	return rows, nil
+}
+
+// adoptAddressesLocked gives memory the addresses of rows, and frees those that a lost
+// backfill did not store. A row that is gone is left to [State.finishNodeDeletion]: it
+// frees them once, so that no node that has one by then loses it. The caller holds
+// ownersMu and every row.
+func (s *State) adoptAddressesLocked(rows types.Nodes) {
+	snap := s.Snapshot()
+
+	// Copy only the IPs: the database rows lack runtime-only state such as
+	// sessions and online status.
+	updates := make(map[types.NodeID]UpdateNodeFunc)
+
+	for _, row := range rows {
+		lost, _ := s.lostIPs.LoadAndDelete(row.ID)
+		s.ipAlloc.FreeIPs(slices.DeleteFunc(lost, func(ip netip.Addr) bool {
+			return slices.Contains(row.IPs(), ip)
+		}))
+
+		held, ok := snap.GetNode(row.ID)
+		if !ok || slices.Equal(held.IPs(), row.IPs()) {
+			continue
+		}
+
+		updates[row.ID] = func(n *types.Node) { n.IPv4, n.IPv6 = row.IPv4, row.IPv6 }
+	}
+
+	s.world.UpdateNodes(updates)
 }
 
 // awaitWrite waits, as long as [boundRowWait] lets it, for a write of row id of
