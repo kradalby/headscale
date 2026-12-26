@@ -120,6 +120,8 @@ func (nd *fdNode) arrived(taken bool) {
 
 	if taken {
 		nd.mapped, nd.life.CapVer = true, tailcfg.CurrentCapabilityVersion
+		// It says all of its host.
+		nd.bare = nil
 	} else {
 		nd.called = true
 	}

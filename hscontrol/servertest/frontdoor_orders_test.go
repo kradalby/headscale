@@ -123,8 +123,8 @@ type op struct {
 	// first, and returns the answer to o now. Nil for a write that is stored first:
 	// one that fails must leave nothing.
 	retry func() error
-	// heals has a login's client report once more: a name or routes that the
-	// login got besides and that were not stored are written with it.
+	// heals has the row of a login's node written once more: a name or routes that
+	// the login got besides may lack there.
 	heals func()
 
 	// after is the operation it is sent after, whose end over says; nil for none.
@@ -1236,8 +1236,18 @@ func (fd *frontDoor) writesAll() {
 	}
 }
 
-// writesOf is [frontDoor.writes] of the node that tc's login is on. Whether a
-// report whose connection broke was done stays open: tc does not send it again.
+// storesOf is the retry of a report o of tc. Whether it was done stays open: tc does
+// not send it here, for it would speak after all that the race heard since, at a time
+// that no order has. One that was not done it sends again after the race.
+func (fd *frontDoor) storesOf(o *op, tc *TestClient) func() error {
+	return func() error {
+		fd.writesOf(tc)
+
+		return o.failed()
+	}
+}
+
+// writesOf is [frontDoor.writes] of the node that tc's login is on.
 func (fd *frontDoor) writesOf(tc *TestClient) {
 	k := tc.Persist().PrivateNodeKey
 	if k.IsZero() {
@@ -2145,6 +2155,17 @@ func (fd *frontDoor) fits(judges []func(*frontDoor) string) string {
 		return fd.unsent
 	}
 
+	for id, nd := range fd.nodes {
+		nv, ok := fd.srv.State().GetNodeByID(id)
+		if ok && nd.madeKey && fd.keys[id].node.IsZero() {
+			return fmt.Sprintf(
+				"n%d has node key %s, and no login gave it that",
+				id,
+				nv.NodeKey().ShortString(),
+			)
+		}
+	}
+
 	held, err := fd.srv.State().GetPolicy()
 	if err != nil {
 		return fmt.Sprintf("the policy cannot be read: %v", err)
@@ -2678,6 +2699,7 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		if on, there := m.named(id, near.Machine(), k); there {
 			m.heardOf(on)
+			m.streamsAs(tc, id, on)
 		}
 
 		return func(m *frontDoor) string {
@@ -2696,6 +2718,21 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 	}
 
 	return o
+}
+
+// streamsAs has the stream that tc, node id's client before, opens under a node key that
+// node on has now be a session of on.
+func (fd *frontDoor) streamsAs(tc *TestClient, id, on types.NodeID) {
+	is := func(o *TestClient) bool { return o == tc }
+
+	was := fd.nodes[id]
+	if on == id || was == nil || !slices.ContainsFunc(was.extras, is) {
+		return
+	}
+
+	was.extras = slices.DeleteFunc(slices.Clone(was.extras), is)
+	fd.nodes[on].extras = append(slices.Clone(fd.nodes[on].extras), tc)
+	fd.keyless = slices.DeleteFunc(slices.Clone(fd.keyless), is)
 }
 
 // collectorOp is the collector's deletion of n, whose timer fired: only while n
@@ -2884,15 +2921,7 @@ func (fd *frontDoor) saysOp(
 		err = tc.Direct().SendUpdate(ctx)
 	}, failed: func() error { return err }}
 
-	o.retry = func() error {
-		if lostAnswer(err) {
-			fd.writesOf(tc)
-		} else {
-			o.run()
-		}
-
-		return err
-	}
+	o.retry = fd.storesOf(o, tc)
 
 	// The client has them still, and its next update says so.
 	o.again = func(at string) {
@@ -3217,10 +3246,7 @@ func (fd *frontDoor) asks(id types.NodeID, tags []int, at statemodel.Window) {
 
 	fd.steps = append(fd.steps, fmt.Sprintf(
 		"tags asked for: tagged %t, none %t: given %t, expires %t",
-		n.Tagged(),
-		len(tags) == 0,
-		got.Tags != nil,
-		got.Expires,
+		n.Tagged(), len(tags) == 0, got.Tags != nil, got.Expires,
 	))
 }
 
@@ -4021,8 +4047,7 @@ func (fd *frontDoor) comesFirst(at string, n policymodel.Node) {
 
 	fd.waits = append(fd.waits, w)
 	fd.run.tally.step(fmt.Sprintf(
-		"one node key: a login comes first, streams %t",
-		fd.streamsUnder(w.shared),
+		"one node key: a login comes first, streams %t", fd.streamsUnder(w.shared),
 	))
 }
 
@@ -4060,21 +4085,8 @@ func (l *loginOp) thenReports() {
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
 		undone: l.called,
-		retry: func() error {
-			if lostAnswer(l.err) {
-				l.fd.writesOf(l.client)
-
-				return l.err
-			}
-
-			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-			defer cancel()
-
-			l.err = l.client.report(ctx)
-
-			return l.err
-		},
 	}
+	l.op.then.retry = l.fd.storesOf(l.op.then, l.client)
 	l.op.then.starts()
 }
 
@@ -4330,9 +4342,7 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 	if out.refused && l.told != nil && some && !l.rekeyed() &&
 		(!m.expired(n) || m.endsAt(n.ID, l.op.at.From)) {
 		m.notes(l.op, fmt.Sprintf(
-			"refused, %s, and told that it is n%d",
-			l.refusedFor(k, gone),
-			n.ID,
+			"refused, %s, and told that it is n%d", l.refusedFor(k, gone), n.ID,
 		))
 
 		return l.wakes(m, n)
@@ -4774,8 +4784,12 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 		// wrong, unless a later login gives it the key back.
 		if nv, ok := l.fd.srv.State().GetNodeByID(other); ok &&
 			nv.NodeKey() != l.holding() {
-			m.keys[other] = fdKeys{node: nv.NodeKey(), disco: m.keys[other].disco}
 			o.madeKey = true
+
+			// One that a client sent is of a login after this one, which gives it.
+			if !m.sentByAny(nv.NodeKey()) {
+				m.keys[other] = fdKeys{node: nv.NodeKey(), disco: m.keys[other].disco}
+			}
 		}
 
 		if l.left == nil {
@@ -4798,7 +4812,7 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 	}
 }
 
-// sent reports whether tc sent node key k in a login of the race.
+// registered reports whether tc sent node key k in a login of the race.
 func (fd *frontDoor) registered(tc *TestClient, k key.NodePublic) bool {
 	return slices.ContainsFunc(
 		tc.RegisterAttempts()[fd.racers[tc]:],
@@ -4806,13 +4820,22 @@ func (fd *frontDoor) registered(tc *TestClient, k key.NodePublic) bool {
 	)
 }
 
+// sentByAny reports whether a client sent node key k in a login of the race.
+func (fd *frontDoor) sentByAny(k key.NodePublic) bool {
+	for tc := range fd.racers {
+		if fd.registered(tc, k) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // sentKey holds the node key the server has for nv, which a login took in the
 // race, to those its clients registered under meanwhile.
 func (fd *frontDoor) sentKey(nv types.NodeView) {
-	for tc := range fd.racers {
-		if fd.registered(tc, nv.NodeKey()) {
-			return
-		}
+	if fd.sentByAny(nv.NodeKey()) {
+		return
 	}
 
 	fd.unsent = fmt.Sprintf(
@@ -4930,8 +4953,15 @@ func (l *loginOp) newID(m *frontDoor) types.NodeID {
 			return l.made(nv)
 		}
 
-		return l.told != nil && nv.NodeKey() == l.told.PrivateNodeKey.Public()
+		return l.told != nil && nv.NodeKey() == l.told.PrivateNodeKey.Public() &&
+			(l.key == nil || l.made(nv))
 	})
+	if id == 0 && l.key != nil && l.told != nil {
+		// A login that shares its node key has that now, and its own node another. The
+		// auth key names it.
+		id = made(l.made)
+	}
+
 	if id == 0 {
 		// Under a shared key others made nodes too. Who logs in took the one it made
 		// since, under another key.
@@ -5239,11 +5269,8 @@ func (l *loginOp) heals() {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-	defer cancel()
-
 	// The node may be gone by now, or another's.
-	_ = l.client.report(ctx)
+	l.fd.writesOf(l.client)
 }
 
 // called has a report that broke off leave the address it came from, if the
@@ -8693,6 +8720,8 @@ func TestAWaitingLoginAmongHolders(t *testing.T) {
 			))
 			require.Equal(t, bob.ID, holder().UserID().Get())
 
+			others := holder()
+
 			if tt.late {
 				require.NoError(t, st.DeleteNode(holder()))
 			}
@@ -8737,6 +8766,18 @@ func TestAWaitingLoginAmongHolders(t *testing.T) {
 			assert.Equal(t, tailcfg.UserID(told), waits.told.UserProfile.ID)
 			assert.Equal(t, waits.machineKey.Public(), holder().MachineKey())
 			assert.Equal(t, alice.ID, holder().UserID().Get())
+
+			if tt.told {
+				// The model knows the other's node by its auth key, not by the node key.
+				l := &loginOp{
+					fd:     &frontDoor{srv: srv},
+					client: other,
+					key:    &fdNode{keyID: strconv.FormatUint(others.AuthKey().ID(), 10)},
+					told:   other.told,
+				}
+				m := &frontDoor{new: []types.NodeID{holder().ID(), others.ID()}}
+				assert.Equal(t, others.ID(), l.newID(m))
+			}
 
 			// Its next map says who it is.
 			waits.startPoll(t)
@@ -8894,6 +8935,44 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 	}
 }
 
+// TestAKeyTakenIsNotTheNextLogins: a node whose key a login takes has one that the
+// server makes, not yet the one that a later login of the race brings: under that the
+// later one is a login, not a start.
+func TestAKeyTakenIsNotTheNextLogins(t *testing.T) {
+	srv := NewServer(t)
+	first := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	now := first.Persist().PrivateNodeKey.Public()
+	nv, ok := srv.State().GetNodeByNodeKey(now)
+	require.True(t, ok)
+
+	id, taken := nv.ID(), key.NewNode().Public()
+
+	for _, sent := range []bool{true, false} {
+		m := &frontDoor{
+			tb:     &caseTB{T: t, ctx: t.Context()},
+			srv:    srv,
+			keys:   map[types.NodeID]fdKeys{id: {node: taken}},
+			nodes:  map[types.NodeID]*fdNode{id: {tc: first}},
+			racers: map[*TestClient]int{first: len(first.RegisterAttempts())},
+		}
+		if sent {
+			m.racers[first] = 0
+		}
+
+		l := &loginOp{fd: m, shares: true, held: taken, op: &op{}}
+		l.takesKey(m, id+1)
+
+		_, known := m.holder(now)
+		assert.True(t, m.nodes[id].madeKey)
+		assert.Equal(t, sent, m.keys[id].node.IsZero())
+		assert.False(t, known && sent)
+
+		if sent {
+			assert.Contains(t, m.fits(nil), "no login gave it that")
+		}
+	}
+}
+
 // TestAReportOfAnotherNodesKey: a client whose node key another login of the device got
 // speaks of that login's node, and of none when the key went to another device.
 func TestAReportOfAnotherNodesKey(t *testing.T) {
@@ -9010,4 +9089,115 @@ func TestEveryCleanupOfACaseRuns(t *testing.T) {
 
 	assert.Panics(t, c.end)
 	assert.Equal(t, 2, ran)
+}
+
+// TestAStreamUnderAnotherNodesKey: a client whose node key another login got opens a
+// stream of that login's node, which keeps that one online and not its old one.
+func TestAStreamUnderAnotherNodesKey(t *testing.T) {
+	const id, other types.NodeID = 7, 8
+
+	k := key.NewNode().Public()
+
+	for _, taken := range []bool{true, false} {
+		tc := &TestClient{}
+		m := &frontDoor{
+			nodes: map[types.NodeID]*fdNode{id: {tc: tc}, other: {}},
+			keys:  map[types.NodeID]fdKeys{id: {node: k}},
+			spoke: map[types.NodeID]bool{},
+		}
+		m.w.Topology.Nodes = []policymodel.Node{
+			{ID: id, Device: 1}, {ID: other, Device: 1},
+		}
+		o := m.reconnectOp(id, tc, k)
+
+		if taken {
+			m.nodes[id].tc, m.nodes[id].extras = &TestClient{}, []*TestClient{tc}
+			m.keyless = []*TestClient{tc}
+			m.keys = map[types.NodeID]fdKeys{other: {node: k}}
+		}
+
+		o.apply(m)
+
+		assert.Empty(t, m.keyless)
+		assert.Empty(t, m.nodes[id].extras)
+		assert.Equal(t, taken, slices.Contains(m.nodes[other].extras, tc))
+	}
+}
+
+// TestAReportSpendsTheLoginsHostinfo: two orders of a race that differ only in what a
+// login said of a host that has reported since leave the same.
+func TestAReportSpendsTheLoginsHostinfo(t *testing.T) {
+	model := func(bare *tailcfg.Hostinfo, reported bool) *frontDoor {
+		nd := &fdNode{bare: bare}
+		if reported {
+			nd.arrived(true)
+		}
+
+		m := &frontDoor{nodes: map[types.NodeID]*fdNode{7: nd}}
+		m.w.Topology.Nodes = []policymodel.Node{{ID: 7}}
+
+		return m
+	}
+	bare := &tailcfg.Hostinfo{Hostname: "web"}
+
+	assert.Empty(t, model(bare, true).differs(model(nil, true)))
+	assert.Contains(t, model(bare, false).differs(model(nil, false)), "bare")
+}
+
+// TestAFailedReportIsNotSentAgainAtOnce: a report whose write failed is not sent again
+// before the race is judged, for it would speak after what the race heard since. Sent
+// again after it, it must be done: a server that loses it then does not fit.
+func TestAFailedReportIsNotSentAgainAtOnce(t *testing.T) {
+	eps := fdEndpoints[0]
+
+	for _, lost := range []bool{false, true} {
+		srv := NewServer(t)
+		tc := NewClient(t, srv, "one", WithUser(srv.CreateUser(t, "alice")))
+		k := tc.Persist().PrivateNodeKey.Public()
+		nv, ok := srv.State().GetNodeByNodeKey(k)
+		require.True(t, ok)
+
+		id := nv.ID()
+		fd := &frontDoor{
+			srv:   srv,
+			nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
+			keys:  map[types.NodeID]fdKeys{id: {node: k}},
+			spoke: map[types.NodeID]bool{},
+		}
+		fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+		said := 0
+		o := fd.saysOp(
+			"a report", id, tc, k,
+			func() {
+				said++
+
+				if said > 1 && !lost {
+					tc.Direct().SetEndpoints(eps)
+				}
+			},
+			func(m *frontDoor, id types.NodeID, _ statemodel.Window) {
+				m.nodes[id].life.Endpoints = addrPorts(eps)
+			},
+		)
+
+		o.run()
+		require.NoError(t, o.retry())
+		assert.Equal(t, 1, said)
+
+		o.again("after the race")
+		assert.Equal(t, 2, said)
+
+		nv, _ = srv.State().GetNodeByID(id)
+		n, _ := fd.w.Topology.Node(id)
+		fd.nodes[id].life.Host = &tailcfg.Hostinfo{}
+		differs := statemodel.NodeDiff(
+			nv.AsStruct(),
+			fd.w,
+			n,
+			statemodel.Joined{},
+			&fd.nodes[id].life,
+		)
+		assert.Equal(t, lost, strings.Contains(differs, "endpoints"), differs)
+	}
 }
