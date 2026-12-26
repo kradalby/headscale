@@ -91,8 +91,10 @@ database cannot say, within a few seconds or at all, how the write ended
   later deletion of the user. Until then the nodes of the user are served, and no write of them is
   stored
 - the deletion of an auth key: it logs nothing in from then on, as a login
-  reads the row. If the database answers the next read, nodes in memory lose it
-  at once and the deletion succeeds, else that is so when it is repeated
+  reads the row. If the next read finds it gone, nodes in memory lose it at once
+  and the deletion succeeds. Else the deletion answers an error, and the server
+  reads in the background, until the write has ended, whether the key is gone:
+  the nodes lose it then, and nobody has to repeat the deletion
 - a backfill of addresses: the rows are read at once. If the database is still
   away the backfill fails, and the next one gives memory what the rows have.
   Until then another write of the node can put its old addresses back into the
@@ -233,11 +235,13 @@ statement to running outside the graph lock and every leaf lock: those guard
 memory only, and a statement under one stalls each holder
 (`hscontrol/lockorder`). Benchmarks are not held to it.
 
-PostgreSQL also locks rows. The deletes of a user and of a key lock the user,
-then nodes by ID, then keys (`TestKeyAndUserDeleteLockOrder`).
+PostgreSQL also locks rows. A write of several nodes locks them by ID. The
+delete of a user locks the user, then nodes, then keys; the delete of a key
+nodes, then the key (`TestKeyAndUserDeleteLockOrder`).
 TODO: a login does not keep that order. It locks its node before its user, by
-the foreign key; a pre-approved key before the device's other nodes; and those
-nodes in no order. Only a delete of a user or key can wait in the other
+the foreign key, and a pre-approved key before the device's other nodes. Only a
+login that takes the node key of another node locks all nodes of the device
+first. Only a delete of a user or key can wait in the other
 direction, and `ownersMu` keeps every delete out while a login runs; two logins
 of one device wait for its registration lock. A delete that runs without
 `ownersMu`, or a second process on the database, needs the login to follow the
@@ -254,6 +258,12 @@ Not yet measured against main under STUN churn.
 
 Tailscale v1.86 to v1.94 can lose one magicsock mutation when a patch carries
 both fields. Affected streams get the whole peer; others keep the patch.
+
+### A device whose tags are refused has a view of its own
+
+It sees what its user may see, but nobody sees it as that user's. Each write that
+changes who may see whom computes one more view for it, some tens of
+microseconds. No cache: the device is also expired, so there are never many.
 
 ### Reserve the capability-source namespace
 
