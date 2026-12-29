@@ -161,6 +161,9 @@ type op struct {
 	// settles says that the server asks the database first what is stored of the device,
 	// if it does not know: it answers so only while the database does not tell.
 	settles bool
+	// asksOn says that the server tries again while the device is in doubt, for
+	// [fdAsksOn].
+	asksOn bool
 	// saw is what a login's client was told, for the log.
 	saw string
 	// turn counts the race's requests and answers, and unsure is set once the
@@ -1906,6 +1909,16 @@ func (fd *frontDoor) answersInTime(at string, ops []*op) {
 			)
 		}
 
+		if o.gaveUp(took) && !fd.breaks {
+			fd.t.Fatalf(
+				"%s: %s is told that its device is in doubt after %v, not %v",
+				at,
+				o.name,
+				took,
+				fdAsksOn,
+			)
+		}
+
 		if took >= time.Second {
 			fd.run.tally.step(fmt.Sprintf(
 				"an operation takes %v: %s",
@@ -1914,6 +1927,12 @@ func (fd *frontDoor) answersInTime(at string, ops []*op) {
 			))
 		}
 	}
+}
+
+// gaveUp reports whether the server, after took, told o that it does not know what is
+// stored, though it had time to ask again: the client of a logout does not.
+func (o *op) gaveUp(took time.Duration) bool {
+	return o.asksOn && took < fdAsksOn && o.names(state.ErrDeviceUnsure)
 }
 
 // fdBirths are the nodes that the server stored since the last race, as each row was at
@@ -4527,14 +4546,22 @@ func (fd *frontDoor) logoutOp(
 		said registerAnswer
 	)
 
-	o := &op{name: name, client: tc, memory: true, settles: true, run: func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
+	o := &op{
+		name:    name,
+		client:  tc,
+		memory:  true,
+		settles: true,
+		asksOn:  true,
+		run: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+			defer cancel()
 
-		before := len(tc.RegisterAttempts())
-		err = out(ctx)
-		said = firstAnswer(tc.RegisterAttempts()[before:])
-	}, failed: func() error { return err }}
+			before := len(tc.RegisterAttempts())
+			err = out(ctx)
+			said = firstAnswer(tc.RegisterAttempts()[before:])
+		},
+		failed: func() error { return err },
+	}
 
 	o.stores(fd, id)
 
@@ -14535,4 +14562,26 @@ func TestTimesThatReadAlike(t *testing.T) {
 	assert.Equal(t, text(at), text(at.In(time.FixedZone("UTC", 0))))
 	assert.NotEqual(t, text(at), text(at.Add(time.Microsecond)))
 	assert.NotEqual(t, text(at), text(at.Add(time.Second)))
+}
+
+// TestALogoutIsTriedAgain: only the end of the server's tries lets it tell a logout that
+// its device is in doubt.
+func TestALogoutIsTriedAgain(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		asksOn bool
+		err    error
+		took   time.Duration
+		want   bool
+	}{
+		{"at once", true, state.ErrDeviceUnsure, time.Second, true},
+		{"after its tries", true, state.ErrDeviceUnsure, fdAsksOn, false},
+		{"another refusal", true, errWriteFails, time.Second, false},
+		{"not a logout", false, state.ErrDeviceUnsure, time.Second, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &op{asksOn: tt.asksOn, failed: func() error { return tt.err }}
+			assert.Equal(t, tt.want, o.gaveUp(tt.took))
+		})
+	}
 }

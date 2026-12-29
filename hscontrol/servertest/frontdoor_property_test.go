@@ -79,6 +79,9 @@ const fdHang = 2 * time.Minute
 // anything runs or waits for I/O, so a crowded host adds none.
 const fdTooLate = 5 * time.Second
 
+// fdAsksOn is how long the server tries a logout again at least, of a device in doubt.
+const fdAsksOn = 14 * time.Second
+
 // How a node joins.
 const (
 	// joinKey: a pre-auth key of its user, or of its tags alone.
