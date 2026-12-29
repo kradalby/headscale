@@ -3887,6 +3887,9 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		on, there := m.named(id, near.Machine(), k)
+		// The session is that node's, and so is its end.
+		o.node = on
+
 		if there {
 			m.heardOf(on)
 			m.streamsAs(tc, id, on)
