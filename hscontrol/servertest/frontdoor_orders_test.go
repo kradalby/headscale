@@ -242,6 +242,10 @@ func (f *fdFaults) leavesInDoubt(o *op) bool {
 		return false
 	}
 
+	if f.knownBefore(o) {
+		return false
+	}
+
 	if !o.settles {
 		return true
 	}
@@ -1736,6 +1740,8 @@ func (fd *frontDoor) raceOne(o *op, turn *atomic.Int64) {
 		defer close(o.over)
 	}
 
+	asked := o
+	fd.faults.begins(asked)
 	o.starts()
 	o.run()
 
@@ -1744,6 +1750,67 @@ func (fd *frontDoor) raceOne(o *op, turn *atomic.Int64) {
 	}
 
 	o.ends()
+
+	if fd.faults.lastOfCommit(asked, o) {
+		go fd.faults.learns(fd.srv.State())
+	}
+}
+
+// begins notes that o is under way.
+func (f *fdFaults) begins(o *op) {
+	if f == nil {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.underWay == nil {
+		f.underWay = map[*op]bool{}
+	}
+
+	f.underWay[o] = true
+}
+
+// lastOfCommit notes that o has its answer, which is of last, and reports whether the
+// request whose COMMIT got no answer has its own by now, for sure. The server then asks
+// what became of it already.
+func (f *fdFaults) lastOfCommit(o, last *op) bool {
+	if f == nil {
+		return false
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.underWay, o)
+
+	if !f.may[o] {
+		return false
+	}
+
+	// The server goes on with one whose connection broke.
+	if lostAnswer(last.err()) {
+		f.own = true
+	}
+
+	delete(f.may, o)
+
+	return len(f.may) == 0 && !f.own
+}
+
+// knownBefore reports whether the server knew what became of the COMMIT that got no answer
+// before o was sent: o is then told for nothing that it does not.
+func (f *fdFaults) knownBefore(o *op) bool {
+	known := f.known.Load()
+
+	return known != 0 && o.began > known
+}
+
+// learns notes when the server has nothing more to learn.
+func (f *fdFaults) learns(s *state.State) {
+	s.WaitLearnedForTest()
+	f.known.Store(f.turn.Load())
 }
 
 // readInTurn asks for each of reads, one after another. The second it returns are those
@@ -1866,7 +1933,7 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 			continue
 		}
 
-		if !slices.ContainsFunc(ops, func(p *op) bool {
+		if fd.faults.knownBefore(o) || !slices.ContainsFunc(ops, func(p *op) bool {
 			// The server goes on with one whose connection broke, and the deletion of a
 			// new node learns its device only as it runs.
 			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine ||
@@ -10472,6 +10539,8 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 		want   bool
 		// ends is the user whom the COMMIT deletes.
 		ends uint
+		// known is the turn at which the server learned what became of it.
+		known int64
 	}{
 		{
 			"a COMMIT",
@@ -10480,6 +10549,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			device,
 			"",
 			true,
+			0,
 			0,
 		},
 		{
@@ -10490,6 +10560,17 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			"",
 			true,
 			1,
+			0,
+		},
+		{
+			"its user's end, known before",
+			[]fdStrike{commit, read},
+			nil,
+			0,
+			"",
+			false,
+			1,
+			3,
 		},
 		{
 			"another user's end",
@@ -10499,6 +10580,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			"",
 			false,
 			2,
+			0,
 		},
 		{
 			"another's COMMIT",
@@ -10507,6 +10589,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"",
 			false,
+			0,
 			0,
 		},
 		{
@@ -10517,6 +10600,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			"",
 			false,
 			0,
+			0,
 		},
 		{
 			"no other fault",
@@ -10525,6 +10609,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			device,
 			"",
 			false,
+			0,
 			0,
 		},
 		{
@@ -10535,6 +10620,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			"",
 			true,
 			0,
+			0,
 		},
 		{
 			"over",
@@ -10544,6 +10630,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			"",
 			false,
 			0,
+			0,
 		},
 		{
 			"told of the read",
@@ -10552,6 +10639,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"a read failed",
 			true,
+			0,
 			0,
 		},
 	} {
@@ -10577,6 +10665,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			}
 			fd := &frontDoor{faults: &fdFaults{struck: tt.struck}, doubts: tt.doubts}
 			fd.w.Topology.Nodes = []policymodel.Node{{ID: device, User: 1}}
+			fd.faults.known.Store(tt.known)
 
 			var want *op
 			if !tt.want {
@@ -10711,6 +10800,57 @@ func TestALogoutIsInDoubtTillTheCommitArrives(t *testing.T) {
 
 	f.late = nil
 	assert.False(t, f.leavesInDoubt(o), "none is on its way")
+}
+
+// TestALoginIsInDoubtTillTheServerKnows: a login may be told that the server does not know
+// what is stored until it has learned that, and it has not while the request whose COMMIT
+// got no answer can go on.
+func TestALoginIsInDoubtTillTheServerKnows(t *testing.T) {
+	o := &op{began: 6, ended: 9, lost: true, failed: func() error {
+		return &fdRefusalError{
+			status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
+		}
+	}}
+	f := &fdFaults{}
+	f.unsaid.Store(true)
+	assert.True(t, f.leavesInDoubt(o), "nobody can tell")
+
+	f.known.Store(7)
+	assert.True(t, f.leavesInDoubt(o), "it learned meanwhile")
+
+	f.known.Store(5)
+	assert.False(t, f.leavesInDoubt(o), "it knew before")
+
+	errClosed := errors.New("EOF") //nolint:err113
+	ended := &op{}
+	broke := &op{failed: func() error { return errClosed }}
+
+	for _, tt := range []struct {
+		name string
+		own  bool
+		may  []*op
+		want bool
+	}{
+		{"its request is answered", false, []*op{ended}, true},
+		{"another can be the one", false, []*op{ended, {}}, false},
+		{"its connection broke", false, []*op{broke}, false},
+		{"the server's own", true, []*op{ended}, false},
+		{"one that came later", false, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fdFaults{own: tt.own, may: map[*op]bool{}}
+			for _, o := range tt.may {
+				f.may[o] = true
+			}
+
+			last := ended
+			if len(tt.may) > 0 {
+				last = tt.may[0]
+			}
+
+			assert.Equal(t, tt.want, f.lastOfCommit(last, last))
+		})
+	}
 }
 
 // TestARefusedWriteWasNotMade: a write that the database refused was not made, unless it

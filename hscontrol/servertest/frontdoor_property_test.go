@@ -1228,6 +1228,14 @@ type fdFaults struct {
 	// joined: the COMMIT unanswered was of a new node.
 	joined atomic.Bool
 
+	// known is the turn at which the server had learned what became of the COMMIT that got
+	// no answer, 0 before or if nobody can tell ([fdFaults.learns]).
+	known atomic.Int64
+	// underWay are the requests that have no answer yet, and may those of them, as the
+	// COMMIT got none, that can be the one which wrote it; own says that none is.
+	underWay, may map[*op]bool
+	own           bool
+
 	// turn counts the race's requests and answers; struck are the writes that failed
 	// and the COMMITs unanswered.
 	turn   *atomic.Int64
@@ -1273,6 +1281,10 @@ func (f *fdFaults) strikes(s fdStrike) {
 		func(call string) bool { return strings.Contains(stack, call) },
 	)
 	f.struck = append(f.struck, s)
+
+	if !s.read && !s.refused {
+		f.may, f.own = maps.Clone(f.underWay), !s.request
+	}
 }
 
 // fdWrites reports whether point is of a write.
