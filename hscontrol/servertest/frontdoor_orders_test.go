@@ -3095,6 +3095,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 
 	fd.whose = m.whose
 	fd.keyless, fd.onward, fd.outdated = m.keyless, m.onward, m.outdated
+	fd.streamed = m.streamed
 	fd.oidcUsers = m.oidcUsers
 	maps.DeleteFunc(fd.oidcUsers, func(_ string, id uint) bool {
 		_, there := m.w.Topology.User(id)
@@ -5546,6 +5547,11 @@ func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
 	)
 	p := persist.Persist{PrivateNodeKey: key.NewNode()}
 	has := fd.nodes[n.ID].tc.Persist().PrivateNodeKey
+
+	if ops := fd.leavesItsKey(at, n, has); ops != nil {
+		return ops, n
+	}
+
 	known := !has.IsZero() && rapid.Bool().Draw(fd.t, "a client has it")
 	copied := rapid.Bool().Draw(fd.t, "on another device")
 
@@ -5566,10 +5572,10 @@ func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
 		p.PrivateNodeKey = fd.waits[i].shared
 		fd.run.tally.step("one node key: the other login waits")
 	default:
-		ops = append(ops, fd.sharing(at, n, p, false))
+		ops = append(ops, fd.sharing(at, n, nil, p, false))
 	}
 
-	ops = append(ops, fd.sharing(at, n, p, copied))
+	ops = append(ops, fd.sharing(at, n, nil, p, copied))
 
 	fd.run.tally.step(fmt.Sprintf(
 		"one node key: a client has it %t, on another device %t",
@@ -5578,6 +5584,36 @@ func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
 	))
 
 	return ops, n
+}
+
+// leavesItsKey has n's user log in on its device under a new node key, and at once
+// another user under the one that n has: if in that order, n's old stream goes on while
+// its key is another node's.
+func (fd *frontDoor) leavesItsKey(
+	at string,
+	n policymodel.Node,
+	has key.NodePrivate,
+) []*op {
+	owner, ok := fd.w.Topology.User(n.User)
+	others := slices.DeleteFunc(
+		slices.Clone(fd.w.Topology.Users),
+		func(u policymodel.User) bool { return u.ID == n.User },
+	)
+
+	if has.IsZero() || !ok || n.Tagged() || len(others) == 0 ||
+		uniform(fd.t, 3, "a node leaves its key") > 0 {
+		return nil
+	}
+
+	other := others[uniform(fd.t, len(others), "who takes it")]
+	p := persist.Persist{PrivateNodeKey: has}
+
+	fd.run.tally.step("one node key: its node leaves it as another takes it")
+
+	return []*op{
+		fd.loginOf(at, n, fd.mint(at, owner, nil), true).op,
+		fd.sharing(at, n, fd.mint(at, other, nil), p, false),
+	}
 }
 
 // comesFirst has a login on n's device wait for a person, and another client come under
@@ -5592,7 +5628,7 @@ func (fd *frontDoor) comesFirst(at string, n policymodel.Node) {
 	w := fd.loginWait(at, n, true)
 	// The server may stop meanwhile, and forget it.
 	fd.waits = append(fd.waits, w)
-	ops := []*op{fd.sharing(at, n, persist.Persist{PrivateNodeKey: w.shared}, false)}
+	ops := []*op{fd.sharing(at, n, nil, persist.Persist{PrivateNodeKey: w.shared}, false)}
 	fd.faults = nil
 
 	fd.orders(at, ops, nil, n.ID)
@@ -5614,14 +5650,15 @@ func (fd *frontDoor) comesFirst(at string, n policymodel.Node) {
 }
 
 // sharing is a login of a new client on n's device, or on a new one, that has the login
-// p, as another client does.
+// p, as another client does. It comes with auth key k, or as drawn for nil.
 func (fd *frontDoor) sharing(
 	at string,
 	n policymodel.Node,
+	k *fdNode,
 	p persist.Persist,
 	copied bool,
 ) *op {
-	l := fd.loginOf(at, n, nil, true)
+	l := fd.loginOf(at, n, k, true)
 	l.shares, l.held = true, p.PrivateNodeKey.Public()
 	// What each reports is then the same, whichever node has the key.
 	l.host, l.tags = fd.nodes[n.ID].host, nil
