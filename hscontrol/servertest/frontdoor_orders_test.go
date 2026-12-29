@@ -125,6 +125,9 @@ type op struct {
 	// refused is that the write it was lost by is one that the database refused and
 	// that leaves nothing: it was not done ([fdFaults.judges]).
 	refused bool
+	// untold is that the server cannot know that it was not done: it was the COMMIT that
+	// was refused ([fdFaults.judges]).
+	untold bool
 	// inForce is that every write that it can have been lost by is one that memory has
 	// first: it was done, whatever its answer ([fdFaults.judges]).
 	inForce bool
@@ -339,7 +342,7 @@ func (s fdStrike) met(o *op) bool {
 // without an answer that it may have met instead, a connection that broke and writes of
 // both kinds leave open whether it was done.
 func (f *fdFaults) judges(o *op) {
-	o.refused, o.inForce = false, false
+	o.refused, o.inForce, o.untold = false, false, false
 	if f == nil || !o.lost || lostAnswer(o.err()) {
 		return
 	}
@@ -356,6 +359,8 @@ func (f *fdFaults) judges(o *op) {
 		slices.Clone(met), func(s fdStrike) bool { return !s.served },
 	)
 	o.refused, o.inForce = len(served) == 0, len(served) == len(met)
+	o.untold = o.refused &&
+		slices.ContainsFunc(met, func(s fdStrike) bool { return s.commit })
 }
 
 // takesBack reports whether a start may take back what o did: the database refused the
@@ -969,27 +974,54 @@ func (fd *frontDoor) nameHeld(o *op, id types.NodeID, name string) bool {
 	}
 
 	// The logins of one host name take the free names in turn.
-	logins := map[string]int{}
+	logins := map[string][]*op{}
 
 	for _, p := range fd.beside {
 		if p != o && p.login != nil && p.holds(o) {
-			logins[p.login.host]++
+			logins[p.login.host] = append(logins[p.login.host], p)
 		}
 	}
 
-	for host, n := range logins {
-		for got := range namesOf(host) {
-			if fd.nameHolder(got) != 0 || had(got) {
-				continue
-			}
+	for host, by := range logins {
+		if slices.ContainsFunc(by, func(p *op) bool {
+			return fd.chooses(p, func(at *frontDoor) bool {
+				n := len(by)
 
-			if got == name {
-				return true
-			}
+				for got := range namesOf(host) {
+					if at.nameHolder(got) != 0 || had(got) {
+						continue
+					}
 
-			if n--; n == 0 {
-				break
-			}
+					if n--; got == name || n == 0 {
+						return got == name
+					}
+				}
+
+				return false
+			})
+		}) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// chooses reports whether is holds of a state that login o may have chosen a name in:
+// memory can have been without what was not answered when o was sent.
+func (fd *frontDoor) chooses(o *op, is func(at *frontDoor) bool) bool {
+	if is(fd) {
+		return true
+	}
+
+	if fd.lag == nil {
+		return false
+	}
+
+	could := fd.lag.unanswered(o)
+	for misses := could; misses > 0; misses = (misses - 1) & could {
+		if at := fd.missing(fd.lag.stored, misses); at != nil && is(at) {
+			return true
 		}
 	}
 
@@ -997,9 +1029,11 @@ func (fd *frontDoor) nameHeld(o *op, id types.NodeID, name string) bool {
 }
 
 // holds reports whether o may still hold a name while p is under way: they overlap, or
-// what became of o the server learns only later.
+// what became of o the server learns only later. One whose connection broke goes on at the
+// server after its end.
 func (o *op) holds(p *op) bool {
-	return o.began < p.ended && (p.began < o.ended || o.lost && !o.refused)
+	return (o.began < p.ended || lostAnswer(p.err())) &&
+		(p.began < o.ended || o.lost && (!o.refused || o.untold))
 }
 
 // leavesRow reports whether a row that memory had first was refused before o ended:
@@ -7009,11 +7043,23 @@ func (nd *fdNode) derived() bool { return policymodel.NameFollows(nd.name, nd.ho
 // login o of a race.
 func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 	nd := fd.nodes[id]
-	if host == nd.host || fd.keepsHost(o, id) {
+	if host == nd.host {
 		return
 	}
 
 	derived := nd.derived()
+	if fd.keepsHost(o, id) {
+		// It was stored with the name of its own host all the same.
+		if derived {
+			fd.gave = append(
+				slices.Clone(fd.gave),
+				fdNamed{node: id, name: fd.uniqueName(id, host), by: o},
+			)
+		}
+
+		return
+	}
+
 	nd.host = host
 
 	// The login says so before any report does.
@@ -11421,6 +11467,10 @@ func TestNameHeld(t *testing.T) {
 		"a refused login before it": {
 			login: &op{began: 1, ended: 2, lost: true, refused: true},
 		},
+		"a login before it whose COMMIT was refused": {
+			login: &op{began: 1, ended: 2, lost: true, refused: true, untold: true},
+			held:  true,
+		},
 		"a login that is open still": {
 			login: &op{began: 1, ended: 2, lost: true},
 			held:  true,
@@ -11488,6 +11538,56 @@ func TestNameHeld(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestNameHeldForAnother: a login holds the name that was free as it chose, whatever is
+// free by now, and one that lost its connection asks for its name later than it ended.
+func TestNameHeldForAnother(t *testing.T) {
+	const gone, id types.NodeID = 7, 8
+
+	was := &frontDoor{
+		run:  &fdRun{tally: newFDTally()},
+		keys: map[types.NodeID]fdKeys{},
+		nodes: map[types.NodeID]*fdNode{
+			gone: {name: "web", host: "web"}, id: {name: "db", host: "db"},
+		},
+	}
+	was.w.Topology.Nodes = []policymodel.Node{{ID: gone}, {ID: id}}
+
+	now := was.fork()
+	now.forget(gone)
+
+	deletion := &op{sent: 2, answered: 4}
+	stored := fdStored{by: deletion, was: was, nodes: []types.NodeID{gone}}
+	now.lag = &fdLag{on: true, stored: []fdStored{stored}}
+
+	login := &op{sent: 1, began: 1, ended: 9, login: &loginOp{host: "web"}}
+	now.beside = []*op{login}
+	asks := &op{sent: 5, began: 5, ended: 6}
+	assert.True(t, now.nameHeld(asks, id, "web"), "chosen after the deletion")
+	assert.True(t, now.nameHeld(asks, id, "web-1"), "chosen before the deletion")
+	assert.False(t, now.nameHeld(asks, id, "web-2"), "no login chose it")
+
+	login.sent = 5
+
+	assert.False(t, now.nameHeld(asks, id, "web-1"), "sent after the deletion")
+
+	login.began, login.ended = 7, 9
+
+	assert.False(t, now.nameHeld(asks, id, "web"), "a login after it")
+
+	asks.failed = func() error { return errors.New("EOF") } //nolint:err113
+	assert.True(t, now.nameHeld(asks, id, "web"), "its connection broke")
+
+	// A login that leaves its node the name that a report gave it is stored with its own.
+	report := &op{began: 1, ended: 3, renames: true}
+	now.meanwhile, now.beside = true, nil
+	now.renames(report, id, "said")
+	now.nodes[id].host = "said"
+	now.rehosted(&op{began: 2, ended: 4, login: &loginOp{}}, id, "web")
+	assert.Equal(t, "said", now.nodes[id].name)
+	assert.True(t, now.nameHeld(&op{began: 3, ended: 5}, gone, "web"))
+	assert.False(t, now.nameHeld(&op{began: 5, ended: 6}, gone, "web"))
 }
 
 // TestALoginDecidesBeforeARename: under the name that its user had when it was sent, and

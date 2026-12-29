@@ -1158,6 +1158,8 @@ type fdStrike struct {
 	refused, served bool
 	// read says that it was a read: what was written before it may be stored.
 	read bool
+	// commit says that it was a COMMIT that was refused, which the server cannot know.
+	commit bool
 }
 
 // fdServedFirst are the writes of a node that memory has first: the one kind that may
@@ -1169,26 +1171,20 @@ var fdServedFirst = []string{
 }
 
 // strikes notes that the statement under way on this goroutine meets a fault.
-func (f *fdFaults) strikes(refused, read bool) {
+func (f *fdFaults) strikes(s fdStrike) {
 	stack := string(debug.Stack())
 	api := strings.Contains(stack, "/hscontrol/api/")
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.struck = append(f.struck, fdStrike{
-		turn: f.turn.Add(
-			1,
-		),
-		api:     api,
-		request: api || strings.Contains(stack, ".ServeHTTP("),
-		refused: refused,
-		read:    read,
-		served: slices.ContainsFunc(
-			fdServedFirst,
-			func(call string) bool { return strings.Contains(stack, call) },
-		),
-	})
+	s.turn = f.turn.Add(1)
+	s.api, s.request = api, api || strings.Contains(stack, ".ServeHTTP(")
+	s.served = slices.ContainsFunc(
+		fdServedFirst,
+		func(call string) bool { return strings.Contains(stack, call) },
+	)
+	f.struck = append(f.struck, s)
 }
 
 // fdWrites reports whether point is of a write.
@@ -1227,7 +1223,7 @@ func (f *fdFaults) failsRead(point string) bool {
 	f.unreadOfLogin.Store(loginCall())
 
 	f.failed.Store(time.Now().UnixNano())
-	f.strikes(false, true)
+	f.strikes(fdStrike{read: true})
 	f.unread.Store(true)
 	f.met.Store(true)
 
@@ -1274,7 +1270,7 @@ func (fd *frontDoor) fault(point string) error {
 		}
 
 		f.failed.Store(time.Now().UnixNano())
-		f.strikes(true, false)
+		f.strikes(fdStrike{refused: true, commit: point == "commit"})
 		f.unsaid.Store(point == "commit")
 		f.met.Store(true)
 
@@ -1295,7 +1291,7 @@ func (fd *frontDoor) fault(point string) error {
 	}
 
 	f.joined.Store(inCall("(*State).createAndSaveNewNode"))
-	f.strikes(false, false)
+	f.strikes(fdStrike{})
 	f.noAnswer.Store(true)
 	f.unsaid.Store(true)
 	f.met.Store(true)
