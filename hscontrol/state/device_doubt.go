@@ -337,6 +337,8 @@ func (s *State) learn(dev device) {
 func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool {
 	wait := backoff.NewExponentialBackOff()
 	wait.MaxInterval = maxLearnInterval
+	// One server asks its own database, so there is no crowd to spread.
+	wait.RandomizationFactor = 0
 
 	var logged time.Time
 
