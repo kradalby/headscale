@@ -8949,7 +8949,7 @@ var fdAims = []struct {
 }{
 	{
 		"names cross",
-		2,
+		3,
 		nil,
 	},
 	{
@@ -8984,7 +8984,7 @@ var fdAims = []struct {
 	},
 	{
 		"a write is lost",
-		6,
+		5,
 		func(fd *frontDoor) bool { return fd.forgetful },
 	},
 	{
