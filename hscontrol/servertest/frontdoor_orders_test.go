@@ -1869,7 +1869,8 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 		if !slices.ContainsFunc(ops, func(p *op) bool {
 			// The server goes on with one whose connection broke, and the deletion of a
 			// new node learns its device only as it runs.
-			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine) &&
+			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine ||
+				fd.endsNodeOf(p, o.machine)) &&
 				slices.ContainsFunc(fd.faults.struck, func(s fdStrike) bool {
 					return !s.read && (!s.refused || s.commit) &&
 						p.began < s.turn && s.turn < o.ended
@@ -1880,6 +1881,17 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 	}
 
 	return nil
+}
+
+// endsNodeOf reports whether o deletes a user with the nodes, of whom one is on machine:
+// they leave together, once the server knows that they do.
+func (fd *frontDoor) endsNodeOf(o *op, machine types.NodeID) bool {
+	return o.name == fdUserEndsNodes && slices.ContainsFunc(
+		fd.w.Topology.Nodes,
+		func(n policymodel.Node) bool {
+			return !n.Tagged() && n.User == o.user && n.Machine() == machine
+		},
+	)
 }
 
 // answersInTime fails if an operation hung or was answered late, and counts the slow
@@ -8179,7 +8191,7 @@ func (fd *frontDoor) userEndOp(u policymodel.User, nodes bool) *op {
 
 	if nodes {
 		path = fmt.Sprintf("/api/headscale/v0/users/%d?withNodes=true", u.ID)
-		o = fd.admin(fdUserEnds+" with the nodes", func() error {
+		o = fd.admin(fdUserEndsNodes, func() error {
 			return fd.send(http.MethodDelete, path, nil, nil)
 		}, exists, func(m *frontDoor, _ statemodel.Window) {
 			for _, id := range m.ownedBy(u.ID) {
@@ -8219,6 +8231,9 @@ const fdTags = "tags"
 
 // fdUserEnds starts the name of a user's deletion.
 const fdUserEnds = "a user's end"
+
+// fdUserEndsNodes is the name of one with the user's nodes.
+const fdUserEndsNodes = fdUserEnds + " with the nodes"
 
 // fdUserRename is the name of a user's rename.
 const fdUserRename = "a user's rename"
@@ -10455,6 +10470,8 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 		of     types.NodeID
 		told   string
 		want   bool
+		// ends is the user whom the COMMIT deletes.
+		ends uint
 	}{
 		{
 			"a COMMIT",
@@ -10463,6 +10480,25 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			device,
 			"",
 			true,
+			0,
+		},
+		{
+			"its user's end",
+			[]fdStrike{commit, read},
+			nil,
+			0,
+			"",
+			true,
+			1,
+		},
+		{
+			"another user's end",
+			[]fdStrike{commit, read},
+			nil,
+			0,
+			"",
+			false,
+			2,
 		},
 		{
 			"another's COMMIT",
@@ -10471,6 +10507,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"",
 			false,
+			0,
 		},
 		{
 			"a write refused",
@@ -10479,6 +10516,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			device,
 			"",
 			false,
+			0,
 		},
 		{
 			"no other fault",
@@ -10487,6 +10525,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			device,
 			"",
 			false,
+			0,
 		},
 		{
 			"since before",
@@ -10495,6 +10534,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"",
 			true,
+			0,
 		},
 		{
 			"over",
@@ -10503,6 +10543,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"",
 			false,
+			0,
 		},
 		{
 			"told of the read",
@@ -10511,6 +10552,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			another,
 			"a read failed",
 			true,
+			0,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -10519,6 +10561,10 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 				began: 1, ended: 3, lost: true,
 				failed: func() error { return errServerFailed },
 			}
+			if tt.ends != 0 {
+				lost.name, lost.user = fdUserEndsNodes, tt.ends
+			}
+
 			asks := &op{
 				name: "a login", client: &TestClient{}, machine: device,
 				at: statemodel.Window{From: now}, began: 4, ended: 6, lost: true,
@@ -10530,6 +10576,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 				},
 			}
 			fd := &frontDoor{faults: &fdFaults{struck: tt.struck}, doubts: tt.doubts}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: device, User: 1}}
 
 			var want *op
 			if !tt.want {
