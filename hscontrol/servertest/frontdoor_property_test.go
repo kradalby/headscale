@@ -1200,6 +1200,8 @@ type fdFaults struct {
 	servedFirst, doubt       bool
 	// stops: the server stops at once after the race.
 	stops bool
+	// looks is what the reads of the race come after, if set.
+	looks *op
 	// in is the call in which the COMMIT is that gets no answer, "" for any.
 	in    string
 	meets []string

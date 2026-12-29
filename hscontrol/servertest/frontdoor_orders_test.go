@@ -1823,6 +1823,10 @@ func (fd *frontDoor) readInTurn(
 ) ([]*op, []*op) {
 	var asked, unheard []*op
 
+	if f := fd.faults; f != nil && f.looks != nil {
+		<-f.looks.over
+	}
+
 	for _, r := range reads {
 		o := &op{name: fdReads[r].name, turn: turn}
 		if fd.faults != nil {
@@ -8776,6 +8780,11 @@ func (fd *frontDoor) race(at string) {
 		fewest = 2
 	}
 
+	looks := fd.faults != nil && fd.faults.looks != nil
+	if looks {
+		fewest = max(fewest, 1)
+	}
+
 	reads := make([]int, rapid.IntRange(fewest, 3).Draw(fd.t, "reads"))
 	for i := range reads {
 		// A client that polls asks the same again.
@@ -8783,6 +8792,11 @@ func (fd *frontDoor) race(at string) {
 			reads[i] = reads[i-1]
 		} else {
 			reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
+		}
+
+		// One that lists the nodes comes first.
+		for i == 0 && looks && fdReads[reads[i]].one {
+			reads[i]--
 		}
 
 		if fdReads[reads[i]].v2 {
@@ -9855,15 +9869,42 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 
 	switch what := uniform(fd.t, 8, "which write"); {
 	case what < 6 && len(users) > 0:
-		u := users[uniform(fd.t, len(users), "the user ended")]
-		login := fd.meetsUserEnd(at, focus, u, what)
+		// One whose nodes are on several devices can leave in part.
+		if apart := slices.DeleteFunc(slices.Clone(users), func(u policymodel.User) bool {
+			return !fd.onSeveralDevices(u)
+		}); len(apart) > 0 && uniform(fd.t, 4, "a user of one device") > 0 {
+			users = apart
+		}
 
-		loses("(*State).DeleteUserIf(", fd.drawLateInLogin())
+		u := users[uniform(fd.t, len(users), "the user ended")]
+
+		// What meets one of its nodes while the server does not know finds the row gone,
+		// and who looks then still sees the others.
+		looks := rapid.Bool().Draw(fd.t, "its end stays unknown")
+		if looks {
+			what = 5
+		}
+
+		var late *fdLate
+
+		meets := fd.nodeEndsToo(u)
+		if meets != nil {
+			late = fd.drawLate()
+		} else {
+			meets, late = fd.meetsUserEnd(at, focus, u, what), fd.drawLateInLogin()
+		}
+
+		loses("(*State).DeleteUserIf(", late)
 
 		end := fd.userEndOp(u, true)
-		end.over, login.after = make(chan struct{}), end
+		end.over, meets.after = make(chan struct{}), end
 
-		return []*op{end, login}
+		if looks {
+			meets.over = make(chan struct{})
+			fd.faults.doubt, fd.faults.looks = true, meets
+		}
+
+		return []*op{end, meets}
 	case what == 6 && len(local) > 0:
 		u := local[uniform(fd.t, len(local), "the user written")]
 
@@ -9875,6 +9916,44 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 	loses("(*State).writePolicyLocked(", fd.drawLateForStart())
 
 	return []*op{fd.policyOp()}
+}
+
+// onSeveralDevices reports whether u has nodes on more devices than one.
+func (fd *frontDoor) onSeveralDevices(u policymodel.User) bool {
+	on := map[types.NodeID]bool{}
+
+	for _, id := range fd.ownedBy(u.ID) {
+		n, _ := fd.w.Topology.Node(id)
+		on[n.Machine()] = true
+	}
+
+	return len(on) > 1
+}
+
+// nodeEndsToo is the end of one node of u, for whose end it comes, by an administrator or
+// the collector, or nil.
+func (fd *frontDoor) nodeEndsToo(u policymodel.User) *op {
+	if uniform(fd.t, 3, "a node of the user ends too") > 0 {
+		return nil
+	}
+
+	n, some := fd.pick("which ends too", func(n policymodel.Node, _ *fdNode) bool {
+		return !n.Tagged() && n.User == u.ID
+	})
+	if !some {
+		return nil
+	}
+
+	o := fd.deletionOp(n.ID)
+	if nd := fd.nodes[n.ID]; nd.Ephemeral && !nd.tc.Polling() {
+		o = fd.collectorOp(n, new(bool))
+	}
+
+	o.machine, o.node = n.Machine(), n.ID
+
+	fd.run.tally.step("the lost end of a user meets " + o.name + " of one of its nodes")
+
+	return o
 }
 
 // meetsUserEnd is a login with a key of u, for whose end it comes, on focus. Or it is a
