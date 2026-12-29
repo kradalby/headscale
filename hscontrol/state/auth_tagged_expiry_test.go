@@ -5101,7 +5101,7 @@ func TestAskedExpiryThatPassed(t *testing.T) {
 				req.Expiry = passed
 				_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
 			} else {
-				_, err = s.BringNodeExpiryForward(id, before.NodeKey(), passed)
+				_, err = s.BringNodeExpiryForward(c.machineKey, before.NodeKey(), passed)
 			}
 
 			require.NoError(t, err)

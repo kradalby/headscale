@@ -2010,7 +2010,29 @@ func (s *State) ListEphemeralNodes() views.Slice[types.NodeView] {
 	return views.SliceOf(ephemeralNodes)
 }
 
-// LogoutNode applies a client logout only to its still-current registration.
+// keyHolderLocked returns the node of machine that has nodeKey, or [ErrNodeKeyChanged]
+// if none does. A login can have given the key to another node of the machine since its
+// client was found by it. The caller holds the registration lock of machine, under which
+// alone its nodes change their keys.
+func (s *State) keyHolderLocked(
+	machine key.MachinePublic,
+	nodeKey key.NodePublic,
+) (types.NodeView, error) {
+	// A login that memory lacks may have moved the key, also to a node that memory
+	// does not have.
+	if s.stillInDoubt(device{machine: machine}) {
+		return types.NodeView{}, ErrDeviceUnsure
+	}
+
+	node, ok := s.GetNodeByNodeKey(nodeKey)
+	if !ok || node.MachineKey() != machine {
+		return types.NodeView{}, ErrNodeKeyChanged
+	}
+
+	return node, nil
+}
+
+// LogoutNode applies a client logout to the node that has the key of node by now.
 // The initial checks run unlocked for the early returns; the expiry write
 // re-reads the node under its row lock and re-decides (logoutExpiry), so an
 // admin write landing between the two cannot be stamped over. An ephemeral node
@@ -2021,20 +2043,9 @@ func (s *State) LogoutNode(
 ) (types.NodeView, error) {
 	defer s.lockRegistration(node.MachineKey())()
 
-	// A login that memory lacks may have replaced the key of this logout. None
-	// can from here on: a login holds the registration lock.
-	if s.inDoubt(node.ID()) {
-		return types.NodeView{}, ErrDeviceUnsure
-	}
-
-	current, ok := s.GetNodeByID(node.ID())
-	if !ok {
-		return types.NodeView{}, ErrNodeNotInNodeStore
-	}
-
-	if current.NodeKey() != node.NodeKey() ||
-		current.MachineKey() != node.MachineKey() {
-		return types.NodeView{}, ErrNodeKeyChanged
+	current, err := s.keyHolderLocked(node.MachineKey(), node.NodeKey())
+	if err != nil {
+		return types.NodeView{}, err
 	}
 
 	// An ephemeral node is deleted on logout, its key expired or not
@@ -5351,13 +5362,13 @@ func peerChangePersistWorthy(peerChange tailcfg.PeerChange) bool {
 		peerChange.KeyExpiry != nil
 }
 
-// BringNodeExpiryForward stores the expiry the client of nodeKey asks for, as
+// BringNodeExpiryForward stores the expiry the client of nodeKey on machine asks for, as
 // Tailscale SaaS does. While key expiry is on it may not be later than the stored
 // one, else [ErrExpiryExtension]: a client that got no answer asks for the same
 // again. While it is off any time is stored, and counts once an admin turns key
 // expiry on.
 func (s *State) BringNodeExpiryForward(
-	nodeID types.NodeID,
+	machine key.MachinePublic,
 	nodeKey key.NodePublic,
 	expiry time.Time,
 ) (types.NodeView, error) {
@@ -5365,6 +5376,15 @@ func (s *State) BringNodeExpiryForward(
 	if err != nil {
 		return types.NodeView{}, err
 	}
+
+	defer s.lockRegistration(machine)()
+
+	holder, err := s.keyHolderLocked(machine, nodeKey)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
+	nodeID := holder.ID()
 
 	unlock, err := s.lockRow(nodeID)
 	if err != nil {

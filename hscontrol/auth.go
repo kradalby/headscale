@@ -262,7 +262,7 @@ func (h *Headscale) handleLogout(
 	// The client asks for an expiry, as `tailscale debug set-expire` does.
 	if req.Expiry.After(time.Now()) {
 		updatedNode, err := h.state.BringNodeExpiryForward(
-			node.ID(),
+			machineKey,
 			req.NodeKey,
 			req.Expiry,
 		)

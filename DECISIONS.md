@@ -191,9 +191,10 @@ identities absent from inventory.
 
 ### A stale logout answers its key expired
 
-A logout naming a node key that another registration replaced, or whose node
-was deleted, changes nothing and answers `NodeKeyExpired`, as when no node
-holds the key. Main keeps the new registration too.
+A logout naming a node key that no node of its machine holds any more, as another
+registration replaced it or its node was deleted, changes nothing and answers
+`NodeKeyExpired`. A key that a login moved to another node of the machine is held:
+the logout ends that node. Main keeps a registration under a new key too.
 
 ### A login does not wait for a delete
 
