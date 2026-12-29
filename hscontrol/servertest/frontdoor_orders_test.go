@@ -5629,6 +5629,44 @@ func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
 	return ops, n
 }
 
+// losesItsKey has the client of a node log out whose node key one of ops, a login of
+// another client, brings along, nil for none: the node that has the key by then ends.
+func (fd *frontDoor) losesItsKey(ops []*op) *op {
+	for _, o := range ops {
+		if o.login == nil || o.login.client == nil {
+			continue
+		}
+
+		k := o.login.client.Persist().PrivateNodeKey
+		if k.IsZero() {
+			continue
+		}
+
+		n, held := fd.holder(k.Public())
+		if !held || fd.nodes[n.ID].tc == o.login.client {
+			continue
+		}
+
+		if !rapid.Bool().Draw(fd.t, "who has its key logs out") {
+			return nil
+		}
+
+		fd.run.tally.step("a logout beside a login that brings its node key along")
+
+		tc := fd.sibling(fd.nodes[n.ID].tc, fd.nodes[n.ID].tc.Persist())
+
+		return fd.logoutOp(
+			"a stale logout",
+			n.ID,
+			tc,
+			k.Public(),
+			tc.LogoutAndDisconnect,
+		)
+	}
+
+	return nil
+}
+
 // leavesItsKey has n's user log in on its device under a new node key, and at once
 // another user under the one that n has: if in that order, n's old stream goes on while
 // its key is another node's.
@@ -8768,6 +8806,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		if crossed, n := fd.namesCross(at, focus); len(crossed) > 0 {
 			ops, focus = crossed, n
 		}
+	}
+
+	if o := fd.losesItsKey(ops); o != nil && len(ops) < orderLimit {
+		ops = append(ops, o)
 	}
 
 	for range rapid.IntRange(min(max(1, 2-len(ops)), orderLimit-len(ops)), orderLimit-len(ops)).Draw(fd.t, "ops at once") {
