@@ -1,0 +1,23 @@
+name: Flake
+
+# Finds and builds every output of flake.nix that no cache holds, so a new check
+# needs no job here. Require `nix / result`.
+on:
+  push:
+    branches:
+      - main
+      # Trial: a push joins no tailnet, so it shows a repo without tsnixcache.
+      - kradalby/kranix-ci
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  nix:
+    uses: kradalby/kranix/.github/workflows/flake.yml@main
+    permissions:
+      contents: read
+      actions: read
+      id-token: write

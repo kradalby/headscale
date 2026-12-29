@@ -33,6 +33,7 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
+    '.github/workflows/flake.yml': []
     '.github/workflows/gc.yml':
         - 'actions/checkout@v7.0.1'
         - 'mic92/hestia@v3.1.0'
