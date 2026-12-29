@@ -9537,6 +9537,17 @@ func (fd *frontDoor) unsureThen(
 			i = t
 		}
 
+		// The server tries it again until the COMMIT arrived.
+		if t := slices.Index(what, "a logout"); t >= 0 && fd.faults.late != nil &&
+			rapid.Bool().Draw(fd.t, "its client logs out") {
+			i = t
+
+			tries := []int64{0, 1, 3, math.MaxInt64}
+			fd.faults.late.outlasts.Store(
+				tries[uniform(fd.t, len(tries), "tries that it outlasts")],
+			)
+		}
+
 		name := what[i]
 		what = slices.Delete(what, i, i+1)
 

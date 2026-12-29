@@ -1043,6 +1043,17 @@ type fdLate struct {
 	ofLogin, lands bool
 	// over is the turn by which it was done, 0 before.
 	over atomic.Int64
+	// outlasts is how many tries of a logout end before it arrives, each for the row that
+	// it holds.
+	outlasts atomic.Int64
+}
+
+// outlastsTry reports whether the statement under way is of a logout that waits for the
+// row of the COMMIT for longer than the server lets it.
+func (l *fdLate) outlastsTry() bool {
+	return l.outlasts.Load() > 0 && !l.arrived.Load() &&
+		inCall("(*State).LogoutClient(") && inCall("(*State).askFirst(") &&
+		l.outlasts.Add(-1) >= 0
 }
 
 func newFDLate(points int) *fdLate {
@@ -1306,6 +1317,10 @@ func (fd *frontDoor) fault(point string) error {
 
 	if f.doubt && f.noAnswer.Load() && inCall(").untilAnswered(") {
 		return errNoAnswerYet
+	}
+
+	if f.late != nil && f.noAnswer.Load() && readPoint(point) && f.late.outlastsTry() {
+		return errRowLocked
 	}
 
 	if f.failsRead(point) {
@@ -7587,6 +7602,7 @@ func (fd *frontDoor) sendIf(revision, method, path string, body, out any) error 
 var (
 	errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
 	errNoAnswerYet  = errors.New("the database does not answer yet")
+	errRowLocked    = errors.New("canceling statement due to lock timeout (55P03)")
 	errWriteFails   = errors.New("the database refuses the write")
 )
 
