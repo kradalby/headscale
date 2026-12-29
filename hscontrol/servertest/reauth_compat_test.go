@@ -548,6 +548,7 @@ var namesKept = []string{
 	"draw-128/draw-128-14-relogin",
 	"draw-214/draw-214-09-relogin",
 	"draw-2043/draw-2043-05-relogin",
+	"draw-2057/draw-2057-14-relogin",
 }
 
 // keptByChance is the other outcome of a login in [namesKept].

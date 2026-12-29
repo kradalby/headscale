@@ -26,12 +26,61 @@ const (
 		"clients or its peers; they get it with the next change. headscale sends it at once"
 	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
 		"not expired; headscale leaves the route with the last that served it"
+	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
+		"headscale tells it sooner"
+	keyBeforeTags = "KEY_BEFORE_TAGS: of a deleted key and a tag it may not ask for, Tailscale's refusal names " +
+		"the key; headscale's names the tag"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
 )
 
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-2061/draw-2061-18-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2061/draw-2061-16-new-profile/dr-2-copy/key":           keyToldAtOnce,
+	"draw-2061/draw-2061-15-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2057/draw-2057-15-new-profile/dr-2/name":               nameLate,
+	"draw-2057/draw-2057-16-relogin/dr-2/name":                   nameLate,
+	"draw-2057/draw-2057-17-logout/dr-2/name":                    nameLate,
+	"draw-2057/draw-2057-18-admin-routes/dr-2/name":              nameLate,
+	"draw-2057/draw-2057-19-policy/dr-2/name":                    nameLate,
+	"draw-2057/draw-2057-20-relogin/dr-1/name":                   nameLate,
+	"draw-2057/draw-2057-20-relogin/dr-2/name":                   nameLate,
+	"draw-2057/draw-2057-21-relogin/dr-1/name":                   nameLate,
+	"draw-2057/draw-2057-21-relogin/dr-2/name":                   nameLate,
+	"draw-2057/draw-2057-22-set-expire/dr-1/name":                nameLate,
+	"draw-2057/draw-2057-22-set-expire/dr-2/name":                nameLate,
+	"draw-2057/draw-2057-22-set-expire/dr-2-copy/self":           newNameLate,
+	"draw-2057/draw-2057-22-set-expire/dr-2-copy/peers":          newNameLate,
+	"draw-2057/draw-2057-21-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2057/draw-2057-21-relogin/dr-2-copy/peers":             newNameLate,
+	"draw-2057/draw-2057-20-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2057/draw-2057-19-policy/dr-2-copy/self":               newNameLate,
+	"draw-2057/draw-2057-18-admin-routes/dr-2-copy/self":         newNameLate,
+	"draw-2057/draw-2057-17-logout/dr-2-copy/self":               newNameLate,
+	"draw-2051/draw-2051-08-relogin/dr-2-copy/state":             keyToldAtOnce,
+	"draw-2053/draw-2053-16-relogin/dr-1-copy/state":             expirySeen,
+	"draw-2055/draw-2055-09-relogin/dr-2/last-outcome":           keyBeforeTags,
+	"draw-2055/draw-2055-09-relogin/dr-2/refusal-words":          keyBeforeTags,
+	"draw-2055/draw-2055-09-relogin/dr-2/tag-refusal":            keyBeforeTags,
+	"draw-2060/draw-2060-18-logout/dr-2/expires-in":              logoutDate,
+	"draw-2060/draw-2060-16-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2059/draw-2059-21-logout/dr-1/expires-in":              logoutDate,
+	"draw-2059/draw-2059-07-switch-back/dr-2-copy/key":           keyToldAtOnce,
+	"draw-2059/draw-2059-06-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2057/draw-2057-17-logout/dr-2/expires-in":              logoutDate,
+	"draw-2057/draw-2057-14-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2056/draw-2056-11-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2056/draw-2056-08-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2054/draw-2054-18-logout/dr-2/expires-in":              logoutDate,
+	"draw-2053/draw-2053-21-logout/dr-2/expires-in":              logoutDate,
+	"draw-2051/draw-2051-08-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2050/draw-2050-10-logout/dr-1/expires-in":              logoutDate,
+	"draw-2050/draw-2050-03-logout/obs/filter-deleted":           deletedKept,
+	"draw-2049/draw-2049-11-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2048/draw-2048-07-logout/dr-2/expires-in":              logoutDate,
+	"draw-2047/draw-2047-08-logout/obs/filter-deleted":           deletedKept,
+	"draw-2047/draw-2047-08-logout/dr-1-copy/filter":             deletedKept,
 	"draw-2044/draw-2044-07-logout/dr-2/expires-in":              logoutDate,
 	"draw-2046/draw-2046-22-delete-device/obs/filter-deleted":    deletedKept,
 	"draw-2046/draw-2046-22-delete-device/dr-2-copy/filter":      deletedKept,
@@ -425,8 +474,14 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 
 		run.skips[k] = reason
-		if reason == addressesBack {
+
+		switch {
+		case reason == addressesBack:
 			run.headscale[k] = "new: IPv4 fresh, IPv6 fresh, node key reused"
+		case reason == keyBeforeTags && strings.HasSuffix(k, "/last-outcome"):
+			run.headscale[k] = "failed"
+		case reason == keyBeforeTags:
+			run.headscale[k] = "requested tags [tag:client] are invalid or not permitted"
 		}
 	}
 
