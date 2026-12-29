@@ -265,6 +265,8 @@ const (
 	approverLogin           // a tagged node logs in as the approving user
 	approverAnnounce        // it announces another route
 	approverAway            // approved by its own identity, retagged off it
+	approverTook            // the same, and an admin approves the route as well
+	approverGone            // approved by its own tag no more, given the same tags
 	numApproverWays
 )
 
@@ -295,12 +297,12 @@ func approverScript(w World, who, way int) []Step {
 		// last: a failure that needs one then shrinks to a drawn retag,
 		// not to the script, which the shrinker cannot cut.
 		n := nodes[(who+k)%len(nodes)]
-		if way == approverLogin && !n.Tagged() || n.Offline {
+		if (way == approverLogin || way == approverGone) && !n.Tagged() || n.Offline {
 			continue
 		}
 
-		if way == approverAway {
-			if steps := approverAwayScript(v, n, all); len(steps) > 0 {
+		if way >= approverAway {
+			if steps := approverAwayScript(v, n, all, way); len(steps) > 0 {
 				return steps
 			}
 
@@ -384,8 +386,10 @@ func NotApproving(aa AutoApprovers, route int) AutoApprovers {
 // approve a route it does not announce for its own identity; it announces
 // the route, which they approve; it is retagged onto a tag the policy
 // defines that does not approve it, and the approval goes. None when n
-// has no identity a token names alone, or no route or tag is left.
-func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
+// has no identity a token names alone, or no route or tag is left. For approverGone
+// the auto-approvers leave the route instead, and n is given the tags that it has: the
+// approval stays. For approverTook an admin approves the route before the retag: it stays.
+func approverAwayScript(v *View, n Node, all []types.NodeID, way int) []Step {
 	by, ok := ownIdentity(v, n)
 	if !ok {
 		return nil
@@ -410,21 +414,31 @@ func approverAwayScript(v *View, n Node, all []types.NodeID) []Step {
 		return nil
 	}
 
-	return []Step{
+	was := v.World.Policy.AutoApprovers
+	steps := []Step{
 		{
-			Edits: []Edit{
-				SetAutoApprovers{Approving(v.World.Policy.AutoApprovers, route, by)},
-			},
+			Edits: []Edit{SetAutoApprovers{Approving(was, route, by)}},
 			Reads: all,
 		},
 		{
 			Edits: []Edit{Announce{ID: n.ID, Routes: []int{route}}},
 		},
-		{
-			Edits: []Edit{Retag{n.ID, []int{tag}, 0}},
-			Reads: all,
-		},
 	}
+
+	if way == approverGone {
+		return append(
+			steps,
+			Step{Edits: []Edit{SetAutoApprovers{was}}},
+			Step{Edits: []Edit{Retag{n.ID, slices.Clone(n.Tags), 0}}, Reads: all},
+		)
+	}
+
+	last := []Edit{Retag{n.ID, []int{tag}, 0}}
+	if way == approverTook {
+		last = append([]Edit{Approve{n.ID, []int{route}}}, last...)
+	}
+
+	return append(steps, Step{Edits: last, Reads: all})
 }
 
 // unapprovable is a subnet route n announces unapproved, else one it may
