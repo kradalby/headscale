@@ -1696,13 +1696,13 @@ func (fd *frontDoor) deletedNew(ops []*op, before *frontDoor, reloaded bool) {
 func (fd *frontDoor) stopsAtOnce(ops []*op) bool {
 	// Such a stop is before the work that the server put off, as a repair.
 	often := 8
-	if fd.faults != nil && fd.faults.servedFirst {
-		often = 2
 
-		// Later the rows that failed are stored.
-		if fd.faults.stops || fd.faults.more.Load() > 0 {
-			often = 1
-		}
+	// Later the rows that failed are stored.
+	switch f := fd.faults; {
+	case f != nil && (f.stops || f.servedFirst && f.more.Load() > 0):
+		often = 1
+	case f != nil && f.servedFirst:
+		often = 2
 	}
 
 	if slices.ContainsFunc(ops, func(o *op) bool { return o.name == newDeletion }) {
@@ -3785,9 +3785,14 @@ func (fd *frontDoor) overOp(n policymodel.Node, k key.NodePublic) *op {
 
 // deadlineOp has an administrator give node id's key another end, one that is over too.
 func (fd *frontDoor) deadlineOp(id types.NodeID) *op {
-	at := time.Now().Add(rapid.SampledFrom([]time.Duration{
+	return fd.deadlineIn(id, rapid.SampledFrom([]time.Duration{
 		time.Hour, -time.Minute,
 	}).Draw(fd.t, "raced deadline"))
+}
+
+// deadlineIn is [frontDoor.deadlineOp] of an end d from now.
+func (fd *frontDoor) deadlineIn(id types.NodeID, d time.Duration) *op {
+	at := time.Now().Add(d)
 
 	return fd.admin("a deadline", func() error {
 		return fd.send(
@@ -9495,6 +9500,32 @@ func (fd *frontDoor) refusedThen(at string) ([]*op, policymodel.Node) {
 	return ops, n
 }
 
+// refusedThenLogout has the database refuse the end that an administrator gives n's key,
+// which memory has, and then n's client log out: one that is answered stays logged out,
+// also when the server stops at once.
+func (fd *frontDoor) refusedThenLogout(n policymodel.Node) []*op {
+	nd, k := fd.nodes[n.ID], fd.keys[n.ID].node
+	if nd == nil || k.IsZero() || nd.loggedOut || n.Expired ||
+		uniform(fd.t, 3, "its client logs out") > 0 {
+		return nil
+	}
+
+	ends := fd.deadlineIn(n.ID, -time.Minute)
+	tc := fd.sibling(nd.tc, nd.tc.Persist())
+	out := fd.logoutOp("a stale logout", n.ID, tc, k, tc.LogoutAndDisconnect)
+	ends.over, out.after = make(chan struct{}), ends
+
+	for _, o := range []*op{ends, out} {
+		o.machine, o.node = n.Machine(), n.ID
+	}
+
+	fd.faults = &fdFaults{fails: true, failsNodes: true, stops: true}
+	fd.faults.writes.Store(1)
+	fd.run.tally.step("a row fails: an expiry, then its client logs out")
+
+	return []*op{ends, out}
+}
+
 // lostWrite has the write of a policy or of a user get no answer to its COMMIT, nil for
 // none: what every start reads, and no device waits for. The end of a user meets a login of
 // focus with a key of that user: it is stored without the locks that it held, so also
@@ -9586,6 +9617,10 @@ func (fd *frontDoor) lostKey(at string) ([]*op, policymodel.Node) {
 	nd := fd.nodes[n.ID]
 	removal := fd.keyEnds(nd.keyID, "removed")
 	removal.machine, removal.node = n.Machine(), n.ID
+
+	if ops := fd.refusedThenLogout(n); ops != nil {
+		return ops, n
+	}
 
 	draws := []func() *op{
 		func() *op { return fd.keyEnds(nd.keyID, "removed") },
