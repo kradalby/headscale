@@ -4911,6 +4911,13 @@ func (fd *frontDoor) relogin(at string) {
 
 	fd.approversLeave(at, n)
 
+	n, ok = fd.w.Topology.Node(n.ID)
+	if !ok {
+		fd.run.tally.steps[stepNames[stepRelogin]+" (no node)"]++
+
+		return
+	}
+
 	nd := fd.nodes[n.ID]
 
 	// A single-use key is spent by the registration: presented again, it

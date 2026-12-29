@@ -5052,6 +5052,11 @@ func (fd *frontDoor) asksForExpiry(at string, n policymodel.Node) {
 	}
 
 	alone(fd.noExpiryOp(n.ID))
+
+	if fd.nodes[n.ID] == nil {
+		return
+	}
+
 	asks()
 
 	what := "a time asked while expiry is off"
@@ -9057,7 +9062,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		fd.elect()
 	}
 
-	fd.asksForExpiry(at, focus)
+	// An edit takes time, and the collector the node.
+	if n, ok := fd.w.Topology.Node(focus.ID); ok {
+		fd.asksForExpiry(at, n)
+	}
 
 	if n, ok := fd.w.Topology.Node(focus.ID); ok {
 		fd.asksForTags(at, n)
