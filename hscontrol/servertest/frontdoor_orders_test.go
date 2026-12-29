@@ -71,10 +71,8 @@ type op struct {
 	// a write of the policy.
 	key string
 	all bool
-	// user is whose login it is, or whom it renames or deletes, and owned the nodes that
-	// one it deletes had before.
-	user  uint
-	owned []types.NodeID
+	// user is whose login it is, or whom it renames or deletes.
+	user uint
 
 	// other accepts a second answer of an administrator's write, where
 	// otherWhen holds.
@@ -131,6 +129,9 @@ type op struct {
 	// inForce is that every write that it can have been lost by is one that memory has
 	// first: it was done, whatever its answer ([fdFaults.judges]).
 	inForce bool
+	// waitsForTags is that it was not done, as tags of a node of its user are in memory
+	// and not stored: only an order that has such a node there explains it.
+	waitsForTags bool
 	// happened tells which of the two, where the nodes, the users and the policy
 	// do not show it. undone is what it leaves of its client when it was not.
 	happened func() bool
@@ -299,16 +300,15 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 		return false
 	}
 
-	// A user stays while the row of a node that is the user's no more, as it has tags, is
-	// not stored.
+	// The user stays while tags wait for their row, and of whose node they are only an
+	// order tells ([fdUnstored.keeps]).
 	keepsUser := func(o *op) bool {
-		return strings.HasPrefix(o.name, fdUserEnds) && notDecided(o.failed()) &&
-			slices.ContainsFunc(ops, func(p *op) bool {
-				return p.name == fdTags && p.lost && o.hadNode(p, ops) &&
-					slices.ContainsFunc(struck, func(s fdStrike) bool {
-						return s.losesRow() && s.turn < o.ended && s.met(p)
-					})
-			})
+		o.waitsForTags = strings.HasPrefix(o.name, fdUserEnds) &&
+			notDecided(o.failed()) && slices.ContainsFunc(ops, func(p *op) bool {
+			return f.leftRow(p, o.ended)
+		})
+
+		return o.waitsForTags
 	}
 
 	for _, o := range failed {
@@ -325,12 +325,65 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	return nil
 }
 
-// hadNode reports whether the node that p writes was of the user whom o deletes, before
-// the race or since one of ops logged in on it.
-func (o *op) hadNode(p *op, ops []*op) bool {
-	return slices.Contains(o.owned, p.node) || slices.ContainsFunc(ops, func(l *op) bool {
-		return l.login != nil && l.user == o.user && l.machine == p.machine
+// leftRow reports whether o was told that it failed, and before turn till had left a row
+// without what memory serves of it.
+func (f *fdFaults) leftRow(o *op, till int64) bool {
+	return f != nil && o.lost && slices.ContainsFunc(f.struck, func(s fdStrike) bool {
+		return s.losesRow() && s.turn < till && s.met(o)
 	})
+}
+
+// fdUnstored are the nodes, in an order so far, whose tags are in memory and not in their
+// row, whatever operation brought them.
+type fdUnstored map[types.NodeID]fdOwned
+
+// fdOwned is a node whose row still has user as its owner, and the operation that left it.
+type fdOwned struct {
+	user uint
+	by   *op
+}
+
+// follows has u be what o makes of it, which owned are the nodes and their owners before.
+func (u fdUnstored) follows(m *frontDoor, o *op, owned map[types.NodeID]uint) {
+	if !m.faults.leftRow(o, math.MaxInt64) {
+		return
+	}
+
+	for id, user := range owned {
+		n, ok := m.w.Topology.Node(id)
+		if ok && n.Tagged() {
+			u[id] = fdOwned{user: user, by: o}
+		}
+	}
+}
+
+// keeps reports whether a node of u keeps the user whom o deletes: its row was not
+// written before o was sent.
+func (u fdUnstored) keeps(m *frontDoor, o *op) bool {
+	for id, left := range u {
+		if left.user == o.user && m.faults.leftRow(left.by, o.ended) &&
+			!slices.ContainsFunc(m.beside, func(p *op) bool {
+				return p.ended < o.sent && left.by.storedAfter(p, id) &&
+					!m.faults.leftRow(p, math.MaxInt64)
+			}) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// owners are the nodes that users own, and who.
+func (fd *frontDoor) owners() map[types.NodeID]uint {
+	out := map[types.NodeID]uint{}
+
+	for _, n := range fd.w.Topology.Nodes {
+		if !n.Tagged() {
+			out[n.ID] = n.User
+		}
+	}
+
+	return out
 }
 
 // names reports whether o failed with a text that has fault's.
@@ -415,7 +468,12 @@ func (f *fdFaults) takesBack(o *op, order []*op) bool {
 
 // storedBy reports whether p, sent once o was over, was to write the row of o's node.
 func (o *op) storedBy(p *op) bool {
-	return o.node != 0 && o.ended < p.sent && p.writesRowOf(o.node)
+	return o.node != 0 && o.storedAfter(p, o.node)
+}
+
+// storedAfter reports whether p, sent once o was over, was to write the row of node id.
+func (o *op) storedAfter(p *op, id types.NodeID) bool {
+	return o.ended < p.sent && p.writesRowOf(id)
 }
 
 // fdDecision is the name of a decision on a device.
@@ -2504,6 +2562,7 @@ func (fd *frontDoor) explain(
 		var (
 			judges []func(*frontDoor) string
 			lag    = fdLag{on: late}
+			tags   = fdUnstored{}
 		)
 
 		plays++
@@ -2523,6 +2582,11 @@ func (fd *frontDoor) explain(
 
 		for _, o := range order {
 			m.asOf = o.at.To
+
+			if o.waitsForTags && !tags.keeps(m, o) {
+				return m, nil, o.name + " is not done, and no node of the user has tags " +
+					"that are not stored"
+			}
 
 			if not[o] {
 				m.notes(o, "not done")
@@ -2559,7 +2623,11 @@ func (fd *frontDoor) explain(
 					was = m.fork()
 				}
 
+				owned := m.owners()
 				judge := o.apply(m)
+
+				tags.follows(m, o, owned)
+
 				if was != nil {
 					rows = append(rows, m.changes(o, was)...)
 				}
@@ -8022,7 +8090,7 @@ func (fd *frontDoor) userEndOp(u policymodel.User, nodes bool) *op {
 		o.all = true
 	}
 
-	o.user, o.owned = u.ID, fd.ownedBy(u.ID)
+	o.user = u.ID
 	o.again = func(at string) {
 		if !exists(fd) {
 			return
@@ -9854,10 +9922,9 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 
 		return o
 	}
-	login := &op{name: "a login", user: 1, machine: 8, login: &loginOp{}}
 	userEnds := func(began, ended int64, err error) *op {
 		o := failed(false, began, ended, err)
-		o.name, o.user, o.owned = fdUserEnds, 1, []types.NodeID{7}
+		o.name, o.user = fdUserEnds, 1
 
 		return o
 	}
@@ -10003,27 +10070,6 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			1,
 		},
 		{
-			"a user's end over tags of another's node",
-			[]fdStrike{served},
-			false,
-			[]*op{write(fdTags, 8), userEnds(1, 9, doubt)},
-			1,
-		},
-		{
-			"a user's end over tags of a node that the user has since",
-			[]fdStrike{served},
-			false,
-			[]*op{login, write(fdTags, 8), userEnds(1, 9, doubt)},
-			-1,
-		},
-		{
-			"a user's end over a name not stored",
-			[]fdStrike{served},
-			false,
-			[]*op{write("a rename", 7), userEnds(1, 9, doubt)},
-			1,
-		},
-		{
 			"a user's end over nothing",
 			nil,
 			false,
@@ -10041,6 +10087,88 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			}
 
 			assert.Same(t, want, f.unexcused(tt.ops))
+		})
+	}
+}
+
+// TestAUserStaysForTagsNotStored: the server may keep a user only while a node of that
+// user has tags in memory and not in its row, whichever operation brought them.
+func TestAUserStaysForTagsNotStored(t *testing.T) {
+	const alice, bob, id = 1, 2, 7
+
+	right := func(*frontDoor) string { return "" }
+	edits := func(edit func(n *policymodel.Node)) func(*frontDoor) func(*frontDoor) string {
+		return func(m *frontDoor) func(*frontDoor) string {
+			n := m.w.Topology.Nodes[0]
+			edit(&n)
+			m.w.Topology.Nodes = []policymodel.Node{n}
+
+			return right
+		}
+	}
+	nothing := func(*policymodel.Node) {}
+	tagged := func(n *policymodel.Node) { n.Tags = []int{0} }
+	brings := func(name string, edit func(*policymodel.Node)) *op {
+		return &op{
+			name: name, node: id, sent: 3, began: 3, answered: math.MaxInt64, ended: 6,
+			lost: true, inForce: true, apply: edits(edit),
+			failed: func() error {
+				return &fdRefusalError{status: http.StatusInternalServerError}
+			},
+		}
+	}
+	ends := func(sent int64) *op {
+		return &op{
+			name: fdUserEnds, user: alice, sent: sent, began: sent,
+			answered: math.MaxInt64, ended: 12, lost: true, apply: edits(nothing),
+			failed: func() error {
+				return &fdRefusalError{
+					status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
+				}
+			},
+		}
+	}
+	stores := &op{
+		name: "a rename", node: id, sent: 7, began: 7, answered: 8, ended: 8,
+		retry: func() error { return nil }, apply: edits(nothing),
+	}
+	joins := &op{
+		name: "a login", sent: 1, began: 1, answered: 2, ended: 2,
+		apply: edits(func(n *policymodel.Node) { n.User = alice }),
+	}
+
+	for _, tt := range []struct {
+		name  string
+		owner uint
+		ops   []*op
+		want  bool
+	}{
+		{"an administrator's tags", alice, []*op{brings(fdTags, tagged), ends(2)}, true},
+		{"tags of a report", alice, []*op{brings("a report", tagged), ends(2)}, true},
+		{"a rename", alice, []*op{brings("a rename", nothing), ends(2)}, false},
+		{"another's node", bob, []*op{brings(fdTags, tagged), ends(2)}, false},
+		{"a node since", bob, []*op{joins, brings(fdTags, tagged), ends(3)}, true},
+		{"stored since", alice, []*op{brings(fdTags, tagged), stores, ends(9)}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{
+				run:   &fdRun{tally: newFDTally()},
+				nodes: map[types.NodeID]*fdNode{id: {}},
+				keys:  map[types.NodeID]fdKeys{},
+				faults: &fdFaults{struck: []fdStrike{
+					{turn: 5, api: true, request: true, refused: true, served: true},
+				}},
+			}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: id, User: tt.owner}}
+
+			require.Nil(t, fd.faults.unexcused(tt.ops))
+
+			m, _, diffs := fd.explain(tt.ops, nil, func(
+				*frontDoor, []func(*frontDoor) string,
+			) string {
+				return ""
+			})
+			assert.Equal(t, tt.want, m != nil, "%v", diffs)
 		})
 	}
 }
