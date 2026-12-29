@@ -273,8 +273,9 @@ func TestRapidDoubtKeepsWhatMemoryHad(t *testing.T) {
 
 		var filled chan error
 
-		restore := util.SetYield(func(string) {
-			if !strings.Contains(string(debug.Stack()), ".settleDevice(") ||
+		restore := util.SetYield(func(at string) {
+			if at == "unlock" ||
+				!strings.Contains(string(debug.Stack()), ".settleDevice(") ||
 				left.Add(-1) != 0 {
 				return
 			}

@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/juanfont/headscale/hscontrol/util"
 )
 
 // Rank is a named lock's place in the order, outermost first.
@@ -155,11 +157,15 @@ func acquire(r int, check bool) {
 	w.held[g] = append(w.held[g], r)
 }
 
-// Release records that the calling goroutine let go of a lock of rank R.
+// Release records that the calling goroutine let go of a lock of rank R. It is a point of
+// a test's schedule then: who asks for the lock again at once would else take it before
+// one that waits for it, or not, by the runtime's luck.
 func Release[R Rank]() {
 	if !watching() {
 		return
 	}
+
+	defer util.Yield("unlock")
 
 	var r R
 
