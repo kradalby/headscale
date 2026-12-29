@@ -1932,7 +1932,7 @@ func (fd *frontDoor) answersInTime(at string, ops []*op) {
 // gaveUp reports whether the server, after took, told o that it does not know what is
 // stored, though it had time to ask again: the client of a logout does not.
 func (o *op) gaveUp(took time.Duration) bool {
-	return o.asksOn && took < fdAsksOn && o.names(state.ErrDeviceUnsure)
+	return o.asksOn && took < fdAsksOn && notDecided(o.err())
 }
 
 // fdBirths are the nodes that the server stored since the last race, as each row was at
@@ -14592,6 +14592,13 @@ func TestALogoutIsTriedAgain(t *testing.T) {
 		want   bool
 	}{
 		{"at once", true, state.ErrDeviceUnsure, time.Second, true},
+		{
+			"as its client is told",
+			true,
+			errors.New("register request: http 503: "), //nolint:err113
+			0,
+			true,
+		},
 		{"after its tries", true, state.ErrDeviceUnsure, fdAsksOn, false},
 		{"another refusal", true, errWriteFails, time.Second, false},
 		{"not a logout", false, state.ErrDeviceUnsure, time.Second, false},
