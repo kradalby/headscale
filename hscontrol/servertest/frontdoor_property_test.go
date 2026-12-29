@@ -411,6 +411,10 @@ type frontDoor struct {
 	// goesOn: the server lost the answer to a COMMIT and did not start again since, so
 	// that memory alone can be wrong.
 	goesOn bool
+	// aim is the kind of race that the case has most of, and aims whether the race drawn
+	// now is to be one ([frontDoor.comes]).
+	aim  string
+	aims bool
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
@@ -733,6 +737,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 	fd.begin(start)
 	fd.settle("the start")
+	fd.drawAim()
 
 	weights := drawStepSwarm(rt)
 
@@ -1085,6 +1090,20 @@ func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 	return waits
 }
 
+// drawLateInLogin is [frontDoor.drawLate], mostly of one that arrives once a login has read
+// its key, and before it writes.
+func (fd *frontDoor) drawLateInLogin() *fdLate {
+	if uniform(fd.t, 4, "it arrives at any time") == 0 {
+		return fd.drawLate()
+	}
+
+	l := newFDLate(2 + uniform(fd.t, 2, "after points"))
+	l.ofLogin, l.lands = true, rapid.Bool().Draw(fd.t, "it lands at once")
+	fd.tb.Cleanup(l.arrive)
+
+	return l
+}
+
 // drawLate has the COMMIT without an answer arrive late, or not.
 func (fd *frontDoor) drawLate() *fdLate {
 	if !rapid.Bool().Draw(fd.t, "it arrives late") {
@@ -1387,7 +1406,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 	}
 	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
 
-	fd.forgetful = testDatabase != nil && rapid.Bool().Draw(fd.t, "a forgetful database")
+	fd.forgetful = testDatabase != nil && uniform(fd.t, 3, "a reliable database") > 0
 
 	srvOpts := []ServerOption{
 		WithEphemeralTimeout(time.Hour),
