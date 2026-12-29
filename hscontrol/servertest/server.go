@@ -604,8 +604,9 @@ func (s *TestServer) Restart(tb testing.TB) {
 	s.RestartWith(tb, func(*types.Config) {})
 }
 
-// RestartWith is [TestServer.Restart] with the configuration edited first,
-// as an administrator edits it before a restart.
+// RestartWith is [TestServer.Restart] with the configuration edited while the server
+// is down. What edit writes to the database stays: the server that stops stores its last
+// changes before.
 func (s *TestServer) RestartWith(tb testing.TB, edit func(*types.Config)) {
 	tb.Helper()
 
@@ -615,9 +616,9 @@ func (s *TestServer) RestartWith(tb testing.TB, edit func(*types.Config)) {
 
 	cfg := *s.cfg
 	cfg.Node.Ephemeral.InactivityTimeout = s.loadedTimeout
-	edit(&cfg)
 
 	s.stop()
+	edit(&cfg)
 
 	// The Noise upgrade takes connections over from net/http, which then
 	// no longer closes them; an exiting process's would close.

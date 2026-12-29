@@ -6598,21 +6598,23 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		fd.run.tally.step(fmt.Sprintf("prefixes.v6 turned: set %t", !fd.onlyIPv4))
 	}
 
-	var double, unread func(string)
-
 	fd.loses = false
 	fd.stopsUnsure()
 
 	keepsNames := fd.names()
 	ends := fd.alonePolicy()
 
+	var unread func(string)
+
+	write, double := fd.doubledKey()
+	if double == nil {
+		write, unread = fd.unreadHost()
+	}
+
 	fd.srv.RestartWith(
 		fd.tb,
 		func(cfg *types.Config) {
-			double = fd.doubledKey(cfg)
-			if double == nil {
-				unread = fd.unreadHost(cfg)
-			}
+			write()
 
 			cfg.Node.DeviceApproval = fd.approval
 
@@ -6746,25 +6748,42 @@ func (fd *frontDoor) restart(at string, turn bool) {
 	}
 }
 
-// doubledKey has two nodes come to have one node key in the database of cfg, as older
-// versions let them; nil for not. The next start is to part them: the machine that had
+// writesDown has the database of a server that is down take a write that says what.
+func (fd *frontDoor) writesDown(what, query string, args ...any) {
+	db := fd.secondHandle()
+	defer db.Close()
+
+	err := db.DB.Exec(query, args...).Error
+	if err != nil {
+		fd.t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func (fd *frontDoor) secondHandle() *hsdb.HSDatabase {
+	db, err := hsdb.NewHeadscaleDatabaseShared(context.Background(), fd.srv.cfg)
+	if err != nil {
+		fd.t.Fatalf("a second handle on the database: %v", err)
+	}
+
+	return db
+}
+
+// doubledKey draws two nodes that are to have one node key in the database, as older
+// versions let them; nil for none. The next start is to part them: the machine that had
 // the key first keeps it, and of its nodes the one that logged in last. The other stays
-// as it is but for a node key that no client has. What it returns tells the model so,
-// once the server has started.
-func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
+// as it is but for a node key that no client has. It returns the write, for when the
+// server is down, and what tells the model so, once it has started.
+func (fd *frontDoor) doubledKey() (func(), func(at string)) {
 	loser, some := fd.pick("whose node key is doubled", func(
 		_ policymodel.Node, nd *fdNode,
 	) bool {
 		return !nd.tc.Polling() && len(nd.extras) == 0
 	})
 	if !some || uniform(fd.t, 3, "a node key is doubled") > 0 {
-		return nil
+		return nil, nil
 	}
 
-	db, err := hsdb.NewHeadscaleDatabaseShared(context.Background(), cfg)
-	if err != nil {
-		fd.t.Fatalf("a second handle on the database: %v", err)
-	}
+	db := fd.secondHandle()
 	defer db.Close()
 
 	login := func(id types.NodeID) time.Time {
@@ -6791,18 +6810,18 @@ func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
 		) > 0
 	})
 	if !some {
-		return nil
+		return nil, nil
 	}
 
 	held, was := fd.keys[holder.ID].node, fd.keys[loser.ID].node
 
-	err = db.DB.Exec(
-		"UPDATE nodes SET node_key = ? WHERE id = ?",
-		held.String(),
-		loser.ID,
-	).Error
-	if err != nil {
-		fd.t.Fatalf("n%d with the node key of n%d: %v", loser.ID, holder.ID, err)
+	write := func() {
+		fd.writesDown(
+			fmt.Sprintf("n%d with the node key of n%d", loser.ID, holder.ID),
+			"UPDATE nodes SET node_key = ? WHERE id = ?",
+			held.String(),
+			loser.ID,
+		)
 	}
 
 	fd.run.tally.step(fmt.Sprintf(
@@ -6810,7 +6829,7 @@ func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
 		loser.Machine() == holder.Machine(),
 	))
 
-	return func(at string) {
+	return write, func(at string) {
 		nv, ok := fd.srv.State().GetNodeByID(loser.ID)
 		if !ok || nv.NodeKey() == held || nv.NodeKey() == was || nv.NodeKey().IsZero() {
 			fd.t.Fatalf(
@@ -6833,11 +6852,11 @@ func (fd *frontDoor) doubledKey(cfg *types.Config) func(at string) {
 	}
 }
 
-// unreadHost has the database of cfg hold no word of what a client says of its host, as
-// where a start cannot use what is stored; nil for not. What it returns has the client
-// speak first after the start: nothing says what it asked for last, so all the tags it
-// asks for now are news.
-func (fd *frontDoor) unreadHost(cfg *types.Config) func(at string) {
+// unreadHost draws a node of which the database is to hold no word of what its client
+// says of its host, as where a start cannot use what is stored; or draws none. It returns
+// the write, for when the server is down, and what has the client speak first after the
+// start: nothing says what it asked for last, so all the tags it asks for now are news.
+func (fd *frontDoor) unreadHost() (func(), func(at string)) {
 	n, some := fd.pick("whose host is not read", func(
 		_ policymodel.Node, nd *fdNode,
 	) bool {
@@ -6845,21 +6864,18 @@ func (fd *frontDoor) unreadHost(cfg *types.Config) func(at string) {
 			!nd.loggedOut && !nd.unknownKey && !nd.Ephemeral
 	})
 	if !some || uniform(fd.t, 3, "a host is not read") > 0 {
-		return nil
+		return func() {}, nil
 	}
 
-	db, err := hsdb.NewHeadscaleDatabaseShared(context.Background(), cfg)
-	if err != nil {
-		fd.t.Fatalf("a second handle on the database: %v", err)
-	}
-	defer db.Close()
-
-	err = db.DB.Exec("UPDATE nodes SET host_info = NULL WHERE id = ?", n.ID).Error
-	if err != nil {
-		fd.t.Fatalf("n%d without what it says of its host: %v", n.ID, err)
+	write := func() {
+		fd.writesDown(
+			fmt.Sprintf("n%d without what it says of its host", n.ID),
+			"UPDATE nodes SET host_info = NULL WHERE id = ?",
+			n.ID,
+		)
 	}
 
-	return func(at string) {
+	return write, func(at string) {
 		// Other nodes take its routes until it speaks.
 		fd.elect()
 
