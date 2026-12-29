@@ -198,6 +198,8 @@ func (o *op) unsureOf(err error) bool {
 	_, page := errors.AsType[*pageRefusedError](err)
 	told = told || page ||
 		err != nil && strings.Contains(err.Error(), "initial fetch failed 404") ||
+		err != nil && strings.Contains(err.Error(), "404: dst node not found") ||
+		err != nil && strings.Contains(err.Error(), errOtherMachine) ||
 		errors.Is(err, errLoginStartedOver) && !errors.Is(err, errNotApproved) ||
 		slices.ContainsFunc([]error{
 			hsdb.ErrNodeNotFoundRegistrationCache, hsdb.ErrUserNotFound,
@@ -4274,6 +4276,24 @@ func (fd *frontDoor) logoutOp(
 		for other := range m.keys {
 			if m.holds(other, k) {
 				id = other
+			}
+		}
+
+		// One that another device holds is not its to end, and it is told so.
+		if m.holds(id, k) && m.nodes[id].tc.MachineKey() != tc.MachineKey() {
+			o.undone(m)
+
+			return func(*frontDoor) string {
+				if err == nil || !strings.Contains(err.Error(), errOtherMachine) {
+					return fmt.Sprintf(
+						"%s under the node key of another device answers %v, %v",
+						name,
+						said,
+						err,
+					)
+				}
+
+				return ""
 			}
 		}
 
@@ -12285,6 +12305,44 @@ func TestALogoutMissesItsNodeKey(t *testing.T) {
 			}
 
 			assert.Equal(t, tt.want, m.movedBeside(logout, k))
+		})
+	}
+}
+
+// TestALogoutUnderTheKeyOfAnotherDevice: it is refused, and ends no node. A device whose
+// own key it is gets no such answer.
+func TestALogoutUnderTheKeyOfAnotherDevice(t *testing.T) {
+	const own, other types.NodeID = 7, 8
+
+	k := key.NewNode().Public()
+	refusal := errors.New(errOtherMachine) //nolint:err113
+	c := &TestClient{machineKey: key.NewMachine()}
+
+	for _, tt := range []struct {
+		name    string
+		of      *TestClient
+		answers error
+		fine    bool
+	}{
+		{"refused", &TestClient{machineKey: key.NewMachine()}, refusal, true},
+		{"ended", &TestClient{machineKey: key.NewMachine()}, nil, false},
+		{"its own", c, refusal, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				nodes: map[types.NodeID]*fdNode{own: {tc: c}, other: {tc: tt.of}},
+				keys:  map[types.NodeID]fdKeys{other: {node: k}},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: own}, {ID: other}}
+
+			o := m.logoutOp("a logout", own, c, k, func(context.Context) error {
+				return tt.answers
+			})
+			o.run()
+			says := o.apply(m)(m)
+			assert.Equal(t, tt.fine, says == "", says)
+			assert.True(t, m.nodes[own].loggedOut, "its client forgets its login")
+			assert.Equal(t, tt.of == c, m.w.Topology.Nodes[1].Expired)
 		})
 	}
 }
