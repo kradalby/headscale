@@ -7083,6 +7083,8 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 		m.heardOf(id)
 		m.asks(id, l.tags, l.op.then.at)
 		m.keys[id] = fdKeys{node: m.keys[id].node, disco: l.client.discoKey}
+	} else if l.turnedAway() && l.takenBeside(m) {
+		m.called(l.op.node)
 	}
 
 	return func(*frontDoor) string {
@@ -7104,6 +7106,15 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 
 		return ""
 	}
+}
+
+// takenBeside reports whether another login takes l's node while l's client reports: the
+// server may have found the node by its key before.
+func (l *loginOp) takenBeside(m *frontDoor) bool {
+	return slices.ContainsFunc(m.beside, func(p *op) bool {
+		return p.login != nil && p != l.op && p.node == l.op.node &&
+			!p.before(l.op.then) && !l.op.then.before(p)
+	})
 }
 
 // turnedAway reports whether the login was answered and its first report then found
