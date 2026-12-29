@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1676,6 +1677,23 @@ func TestStartWaitsForUnknownWrites(t *testing.T) {
 				require.ErrorIs(t, err, db.ErrUserEmailTaken)
 			},
 		},
+		"addresses": {
+			write: func(s *State, _ types.UserID) error {
+				_, err := s.BackfillNodeIPs()
+
+				return err
+			},
+			has: func(t *testing.T, s *State) {
+				t.Helper()
+
+				rows, err := s.db.ListNodes()
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.NotNil(t, rows[0].IPv6)
+				assert.Equal(t, rows[0].IPs(), s.ListNodes().At(0).IPs())
+				assert.True(t, s.ipAlloc.InUseForTesting(*rows[0].IPv6))
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1685,10 +1703,14 @@ func TestStartWaitsForUnknownWrites(t *testing.T) {
 			alice := s.CreateUserForTest("alice")
 			require.NoError(t, s.UpdatePolicyManagerUsersForTest())
 
+			node, err := s.loginForTest(key.NewMachine().Public(), alice)
+			require.NoError(t, err)
+			stripIPv6(t, s, node.ID())
+
 			lands := make(chan struct{})
 			p.fault(commitFault{lands: lands})
 
-			err := tt.write(s, types.UserID(alice.ID))
+			err = tt.write(s, types.UserID(alice.ID))
 			require.True(t, errorIsUnknown(err), "%v", err)
 			require.NoError(t, s.Close())
 
@@ -1703,6 +1725,90 @@ func TestStartWaitsForUnknownWrites(t *testing.T) {
 			tt.has(t, s)
 		})
 	}
+}
+
+// TestRowKeepsItsAddresses: a node's row gets its addresses as the node joins, also
+// after a join that was not stored, and no later write of it, by a login, a learner or
+// the last store at a stop, takes them away.
+func TestRowKeepsItsAddresses(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	s = withoutCommitStatus(t, s, cfg)
+	alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine, authKey := key.NewMachine().Public(), alice.key(true)
+
+	p.fault(commitFault{drop: true})
+
+	_, err := alice.join(machine, authKey)
+	require.True(t, errorIsUnknown(err), "%v", err)
+	s.WaitLearnedForTest()
+	require.Zero(t, s.ListNodes().Len(), "the join is not stored")
+
+	joined, err := alice.join(machine, authKey)
+	require.NoError(t, err)
+
+	want := joined.IPs()
+	require.Len(t, want, 2)
+
+	keeps := func(when string) {
+		t.Helper()
+
+		row, err := s.db.GetNodeByID(joined.ID())
+		require.NoError(t, err)
+		assert.Equal(t, want, row.IPs(), "%s: the row", when)
+
+		held, ok := s.GetNodeByID(joined.ID())
+		require.True(t, ok)
+		assert.Equal(t, want, held.IPs(), "%s: memory", when)
+	}
+
+	keeps("after the join")
+
+	again, err := alice.join(machine, alice.key(true))
+	require.NoError(t, err)
+	require.Equal(t, joined.ID(), again.ID())
+	keeps("after a login with a key")
+
+	require.NoError(t, alice.browser(machine))
+	keeps("after a login in a browser")
+
+	// One failed write for the learner, one for the stop.
+	var fails atomic.Bool
+
+	require.NoError(t, s.db.DB.Callback().Update().Before("gorm:update").
+		Register("fails", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" && fails.Swap(false) {
+				_ = tx.AddError(errInjectedNodeUpdate)
+			}
+		}))
+
+	until := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+	fails.Store(true)
+
+	_, err = s.ExpireNodeAt(joined.ID(), until)
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+	s.WaitLearnedForTest()
+	keeps("after a learner's write")
+
+	fails.Store(true)
+
+	_, err = s.ExpireNodeAt(joined.ID(), until.Add(time.Hour))
+	require.ErrorIs(t, err, errInjectedNodeUpdate)
+	require.NoError(t, s.Close())
+
+	s, err = NewState(t.Context(), cfg)
+	require.NoError(t, err)
+
+	defer s.Close()
+
+	keeps("after a restart")
+
+	held, _ := s.GetNodeByID(joined.ID())
+	assert.True(t, held.Expiry().Get().Equal(until.Add(time.Hour)), "the stop stored")
 }
 
 // TestUnknownBackfillIsServed: the addresses that a backfill stored are in memory
