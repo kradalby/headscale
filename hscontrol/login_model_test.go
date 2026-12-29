@@ -885,12 +885,7 @@ func TestPostgresLoginCells(t *testing.T) {
 func onPostgres(t *testing.T) func(*types.Config) {
 	t.Helper()
 
-	pg, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(pg.Cleanup)
+	pg := pgtest.New(t)
 
 	return func(cfg *types.Config) {
 		dsn, err := pg.CreateDatabase(t.Context())

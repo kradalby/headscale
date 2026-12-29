@@ -5983,12 +5983,7 @@ func TestUpdatePolicyStoreFailure(t *testing.T) {
 }
 
 func TestPostgresPolicyStorageLockDeadlineReleasesGraph(t *testing.T) {
-	server, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(server.Cleanup)
+	server := pgtest.New(t)
 	dsn, err := server.CreateDatabase(t.Context())
 	require.NoError(t, err)
 	u, err := url.Parse(dsn)
@@ -6173,12 +6168,7 @@ func TestPostgresPolicyStorageLockDeadlineReleasesGraph(t *testing.T) {
 }
 
 func TestPostgresUpdatePolicyConcurrentWrites(t *testing.T) {
-	srv, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(srv.Cleanup)
+	srv := pgtest.New(t)
 
 	dsn, err := srv.CreateDatabase(t.Context())
 	require.NoError(t, err)
@@ -9300,12 +9290,7 @@ func newPostgresStateForTest(t *testing.T) *State {
 func postgresTestConfig(t *testing.T) *types.Config {
 	t.Helper()
 
-	srv, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(srv.Cleanup)
+	srv := pgtest.New(t)
 
 	dsn, err := srv.CreateDatabase(t.Context())
 	require.NoError(t, err)

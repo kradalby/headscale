@@ -1229,12 +1229,7 @@ func TestRapidDurableStateFollowsAcknowledgedHistory(t *testing.T) {
 // a commit can be lost with the connection, but for crash copies: those are of
 // a database file.
 func TestRapidDurableStateOnPostgreSQL(t *testing.T) {
-	pg, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(pg.Cleanup)
+	pg := pgtest.New(t)
 	durableStateFollows(t, pg)
 }
 

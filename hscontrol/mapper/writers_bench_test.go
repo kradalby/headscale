@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -108,13 +107,7 @@ func writersConfig(b *testing.B, database string) *types.Config {
 		return &cfg
 	}
 
-	srv, err := pgtest.Start(b.Context())
-	if errors.Is(err, exec.ErrNotFound) {
-		b.Skipf("no PostgreSQL here: %s", err)
-	}
-
-	require.NoError(b, err)
-	b.Cleanup(srv.Cleanup)
+	srv := pgtest.New(b)
 
 	raw, err := srv.CreateDatabase(b.Context())
 	require.NoError(b, err)

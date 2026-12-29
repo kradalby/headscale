@@ -49,17 +49,13 @@ func (p *lockPauses) point(point string) error {
 // TestRapidWritesNeverDeadlock: logins, deletions of keys, users and nodes, and other
 // writes of the same rows at once end, and PostgreSQL finds no deadlock among them.
 func TestRapidWritesNeverDeadlock(t *testing.T) {
-	pg, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(pg.Cleanup)
+	pg := pgtest.New(t)
 
 	var (
 		s      *state.State
 		now    atomic.Pointer[lockPauses]
 		rounds int
+		err    error
 	)
 
 	rapid.Check(t, func(rt *rapid.T) {

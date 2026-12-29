@@ -3,6 +3,9 @@ package pgtest
 
 import (
 	"context"
+	"errors"
+	"os/exec"
+	"testing"
 	"time"
 
 	"zombiezen.com/go/postgrestest"
@@ -18,4 +21,23 @@ func Start(ctx context.Context) (*postgrestest.Server, error) {
 	defer cancel()
 
 	return postgrestest.Start(ctx)
+}
+
+// New starts the server of tb and stops it after. Only a machine without PostgreSQL's
+// programs skips tb: a server that fails to start would else be a test that checks nothing.
+func New(tb testing.TB) *postgrestest.Server {
+	tb.Helper()
+
+	srv, err := Start(tb.Context())
+	if errors.Is(err, exec.ErrNotFound) {
+		tb.Skipf("no PostgreSQL here: %s", err)
+	}
+
+	if err != nil {
+		tb.Fatalf("start PostgreSQL: %s", err)
+	}
+
+	tb.Cleanup(srv.Cleanup)
+
+	return srv
 }

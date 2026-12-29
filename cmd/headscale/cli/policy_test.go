@@ -1958,12 +1958,7 @@ func TestPolicyBypassAsAProcess(t *testing.T) {
 func TestPolicyBypassPostgres(t *testing.T) {
 	t.Parallel()
 
-	srv, err := pgtest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(srv.Cleanup)
+	srv := pgtest.New(t)
 
 	raw, err := srv.CreateDatabase(t.Context())
 	require.NoError(t, err)
