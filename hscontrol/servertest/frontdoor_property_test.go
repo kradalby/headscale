@@ -8423,6 +8423,11 @@ func (c *caseTB) end() {
 	c.mu.Unlock()
 
 	runAll(cs)
+
+	// Whatever a judge makes of the 500 that a client got.
+	if lines := panicked.take(); len(lines) > 0 && c.rt != nil {
+		c.rt.Errorf("the server panicked: %.2000s", lines[0])
+	}
 }
 
 // What a run counts of the COMMITs that got no answer.

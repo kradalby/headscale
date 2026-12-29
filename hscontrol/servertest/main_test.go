@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog/log"
 	"tailscale.com/envknob"
 	"zombiezen.com/go/postgrestest"
 )
@@ -26,7 +29,47 @@ const postgresEnv = "HEADSCALE_TEST_POSTGRES"
 // creates orders the cases that make a database.
 var creates sync.Mutex
 
+// panicked are the lines of the log that tell of a panic of the server. It recovers
+// from one in a request and answers 500, as it does for a database that is away.
+var panicked = &panicLog{to: os.Stderr}
+
+type panicLog struct {
+	to    io.Writer
+	mu    sync.Mutex
+	lines []string
+}
+
+var aPanic = regexp.MustCompile(`"panic":|panicked|policy store panic`)
+
+func (p *panicLog) Write(line []byte) (int, error) {
+	if aPanic.Match(line) {
+		p.mu.Lock()
+		p.lines = append(p.lines, string(line))
+		p.mu.Unlock()
+	}
+
+	n, err := p.to.Write(line)
+	if err != nil {
+		return n, fmt.Errorf("writing the log: %w", err)
+	}
+
+	return n, nil
+}
+
+// take returns the lines since it was last called.
+func (p *panicLog) take() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	lines := p.lines
+	p.lines = nil
+
+	return lines
+}
+
 func TestMain(m *testing.M) {
+	log.Logger = log.Output(panicked)
+
 	if !envknob.Bool(postgresEnv) {
 		os.Exit(state.RunAudited(m))
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/control/controlclient"
@@ -415,4 +416,17 @@ func TestRacedClientOutlivesItsNode(t *testing.T) {
 	fd.raced, fd.nodes[id] = false, &fdNode{tc: tc}
 	fd.drop(id)
 	assert.False(t, tc.Polling())
+}
+
+// TestAPanicIsSeen: a request that panics is recovered from and answered 500, which a
+// case would take for a failure of the database.
+func TestAPanicIsSeen(t *testing.T) {
+	p := &panicLog{to: io.Discard}
+	logged := zerolog.New(p)
+	logged.Error().Interface("panic", "nil pointer").Msg("http handler panic")
+	logged.Error().Str("error", "reading what the database holds panicked").Send()
+	logged.Error().Str("error", "the database refuses the write").Send()
+
+	assert.Len(t, p.take(), 2)
+	assert.Empty(t, p.take(), "of the case before")
 }
