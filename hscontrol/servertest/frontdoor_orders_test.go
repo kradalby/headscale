@@ -145,8 +145,8 @@ type op struct {
 	// first, and returns the answer to o now. Nil for a write that is stored first:
 	// one that fails must leave nothing.
 	retry func() error
-	// wroteNothing is that its answer is a refusal that a client can get: no row has
-	// anything of it.
+	// wroteNothing is that it met no node, or that its answer is a refusal that a client
+	// can get: no row has anything of it.
 	wroteNothing bool
 	// heals has the row of a login's node written once more: a name or routes that
 	// the login got besides may lack there.
@@ -2478,12 +2478,9 @@ func (fd *frontDoor) explain(
 	// that were never done.
 	not := map[*op]bool{}
 
-	// back are the operations of the order under way that the start may have taken back,
-	// rows what they changed, and taken those of them that it did.
-	var (
-		back []*op
-		rows []fdRow
-	)
+	// rows are what the operations changed that the start may have taken back, and taken
+	// those of them that it did.
+	var rows []fdRow
 
 	taken := map[*op]bool{}
 
@@ -2558,7 +2555,7 @@ func (fd *frontDoor) explain(
 				}
 
 				var was *frontDoor
-				if o.lost && slices.Contains(back, o) {
+				if o.lost && fd.stopped && fd.mayLose(o.machine) {
 					was = m.fork()
 				}
 
@@ -2584,22 +2581,21 @@ func (fd *frontDoor) explain(
 	// ends plays order to its end. The server that stopped at once may have lost what it
 	// was told that failed: the reads showed that, and the start does not have it.
 	ends := func(order []*op) (*frontDoor, string) {
-		defer func() { back = nil }()
-
-		for _, o := range order {
-			if fd.stopped && fd.mayLose(o.machine) && !not[o] &&
-				fd.faults.takesBack(o, order) {
-				back = append(back, o)
-			}
-		}
-
 		m, judges, d := play(order)
 		if d != "" {
 			return m, d
 		}
 
+		var back []*op
+
 		for _, o := range order {
 			o.lostAtStop = false
+
+			// Of what the play has them be.
+			if fd.stopped && fd.mayLose(o.machine) && !not[o] &&
+				fd.faults.takesBack(o, order) {
+				back = append(back, o)
+			}
 		}
 
 		losses := m.losses(back, rows, order)
@@ -4447,6 +4443,7 @@ func (fd *frontDoor) logoutOp(
 		// One that another device holds is not its to end, and it is told so.
 		if m.holds(id, k) && m.nodes[id].tc.MachineKey() != tc.MachineKey() {
 			o.undone(m)
+			o.wroteNothing = true
 
 			return func(*frontDoor) string {
 				if err == nil || !strings.Contains(err.Error(), errOtherMachine) {
@@ -4461,6 +4458,8 @@ func (fd *frontDoor) logoutOp(
 				return ""
 			}
 		}
+
+		o.wroteNothing = !m.holds(id, k)
 
 		// Of a key nobody holds it says that it expired (DECISIONS.md, "A stale
 		// logout answers its key expired"), and nothing of the machine.
@@ -12866,6 +12865,12 @@ func TestALogoutUnderTheKeyOfAnotherDevice(t *testing.T) {
 			assert.Equal(t, tt.fine, says == "", says)
 			assert.True(t, m.nodes[own].loggedOut, "its client forgets its login")
 			assert.Equal(t, tt.of == c, m.w.Topology.Nodes[1].Expired)
+			assert.Equal(t, tt.of != c, o.wroteNothing, "of a row that lacks something")
+
+			// Another login has the key since.
+			m.keys = nil
+			o.apply(m)
+			assert.True(t, o.wroteNothing, "no node has the key")
 		})
 	}
 }
