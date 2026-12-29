@@ -234,7 +234,21 @@ func (o *op) lostWith(err error) bool { return lostAnswer(err) || o.unsureOf(err
 // that it does not know what is stored. One that settles it first is told so only while
 // that COMMIT can be on its way: its row is locked till then.
 func (f *fdFaults) leavesInDoubt(o *op) bool {
-	return inDoubt(o.failed()) && f.unsaid.Load() && (!o.settles || f.late != nil)
+	if !inDoubt(o.failed()) || !f.unsaid.Load() {
+		return false
+	}
+
+	if !o.settles {
+		return true
+	}
+
+	if f.late == nil {
+		return false
+	}
+
+	over := f.late.over.Load()
+
+	return over == 0 || o.began <= over
 }
 
 // unexcused is the first of ops whose answer was lost to no fault that it met, nil
@@ -8679,8 +8693,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
-		if o := fd.lostWrite(); o != nil {
-			return []*op{o}, focus
+		if ops := fd.lostWrite(at, focus); len(ops) > 0 {
+			return ops, focus
 		}
 
 		if ops, n := fd.lostKey(at); len(ops) > 0 {
@@ -9164,10 +9178,32 @@ func (fd *frontDoor) refusedThen(at string) ([]*op, policymodel.Node) {
 }
 
 // lostWrite has the write of a policy or of a user get no answer to its COMMIT, nil for
-// none: what every start reads, and no device waits for.
-func (fd *frontDoor) lostWrite() *op {
-	if !fd.forgetful || uniform(fd.t, 6, "a write is lost") > 0 {
+// none: what every start reads, and no device waits for. The end of a user meets a login of
+// focus with a key of that user: it is stored without the locks that it held, so also
+// between two reads of the login.
+func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
+	if !fd.forgetful || uniform(fd.t, 4, "a write is lost") > 0 {
 		return nil
+	}
+
+	loses := func(call string) {
+		fd.faults = &fdFaults{loses: true, in: call, late: fd.drawLate()}
+		fd.faults.answers.Store(1)
+	}
+
+	if users := fd.w.Topology.Users; len(users) > 0 &&
+		rapid.Bool().Draw(fd.t, "the end of a user") {
+		u := users[uniform(fd.t, len(users), "the user ended")]
+		login := fd.loginDraw(at, focus, fd.mint(at+": its user ends", u, nil))
+
+		loses("(*State).DeleteUserIf(")
+
+		end := fd.userEndOp(u, true)
+		end.over, login.after = make(chan struct{}), end
+
+		fd.run.tally.step("the lost end of a user meets a login with a key of the user")
+
+		return []*op{end, login}
 	}
 
 	local := slices.DeleteFunc(slices.Clone(fd.w.Topology.Users), policymodel.User.OIDC)
@@ -9178,10 +9214,9 @@ func (fd *frontDoor) lostWrite() *op {
 		o, call = func() *op { return fd.userRename(u) }, "(*State).writeUser("
 	}
 
-	fd.faults = &fdFaults{loses: true, in: call, late: fd.drawLate()}
-	fd.faults.answers.Store(1)
+	loses(call)
 
-	return o()
+	return []*op{o()}
 }
 
 // lostKeyMeets are what the removal of a key meets whose COMMIT got no answer
@@ -9796,6 +9831,30 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			assert.Same(t, want, f.unexcused(tt.ops))
 		})
 	}
+}
+
+// TestALogoutIsInDoubtTillTheCommitArrives: a logout may be told that the server does not
+// know what is stored while a COMMIT is on its way, not once it has arrived.
+func TestALogoutIsInDoubtTillTheCommitArrives(t *testing.T) {
+	doubt := &fdRefusalError{
+		status: http.StatusServiceUnavailable, msg: []byte("device_unsure"),
+	}
+	o := &op{
+		began: 6, ended: 9, lost: true, settles: true,
+		failed: func() error { return doubt },
+	}
+	f := &fdFaults{late: newFDLate(1)}
+	f.unsaid.Store(true)
+	assert.True(t, f.leavesInDoubt(o), "on its way")
+
+	f.late.over.Store(7)
+	assert.True(t, f.leavesInDoubt(o), "it arrived meanwhile")
+
+	f.late.over.Store(5)
+	assert.False(t, f.leavesInDoubt(o), "it arrived before")
+
+	f.late = nil
+	assert.False(t, f.leavesInDoubt(o), "none is on its way")
 }
 
 // TestARefusedWriteWasNotMade: a write that the database refused was not made, unless it

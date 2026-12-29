@@ -1024,6 +1024,11 @@ type fdLate struct {
 	// afterStart has it still be on its way when the server stops, and arrive only
 	// once another has started, or waits for it ([frontDoor.startsAgain]).
 	afterStart bool
+	// ofLogin has only the statements of logins count as points, and lands has the
+	// statement at the last of them wait until the COMMIT is done.
+	ofLogin, lands bool
+	// over is the turn by which it was done, 0 before.
+	over atomic.Int64
 }
 
 func newFDLate(points int) *fdLate {
@@ -1082,7 +1087,16 @@ func (fd *frontDoor) drawLate() *fdLate {
 		return nil
 	}
 
-	l := newFDLate(1 + uniform(fd.t, 12, "after points"))
+	ofLogin := rapid.Bool().Draw(fd.t, "points of logins")
+
+	among := 12
+	if ofLogin {
+		among = 4
+	}
+
+	l := newFDLate(1 + uniform(fd.t, among, "after points"))
+	l.ofLogin, l.lands = ofLogin, rapid.Bool().Draw(fd.t, "it lands at once")
+
 	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
 		l.afterStart = true
 		l.points.Store(math.MaxInt64)
@@ -1287,8 +1301,13 @@ func (fd *frontDoor) fault(point string) error {
 		return nil
 	}
 
-	if f.late != nil && f.noAnswer.Load() && f.late.points.Add(-1) == 0 {
+	if f.late != nil && f.noAnswer.Load() && (!f.late.ofLogin || loginCall()) &&
+		f.late.points.Add(-1) == 0 {
 		f.late.arrive()
+
+		if f.late.lands {
+			<-f.late.landed
+		}
 	}
 
 	if point != at || !inCall(f.in) ||
@@ -1303,6 +1322,11 @@ func (fd *frontDoor) fault(point string) error {
 	f.met.Store(true)
 
 	if f.late != nil {
+		go func() {
+			<-f.late.landed
+			f.late.over.Store(f.turn.Load())
+		}()
+
 		return &statemodel.LateCommitError{
 			Err: errCommitAnswer, Arrives: f.late.arrives, Landed: f.late.landed,
 		}
