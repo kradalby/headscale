@@ -4275,8 +4275,8 @@ func (fd *frontDoor) saysOp(
 
 // logoutOp is a logout under node key k: it expires the node, an ephemeral one
 // is deleted, expired or not (DECISIONS.md); one of a node gone or no longer
-// under that key changes nothing, and is told that its key expired. So is one whose key
-// a login gives to another node while the logout runs.
+// under that key changes nothing, and is told that its key expired. One whose key
+// a login gives to another node of the device meanwhile ends that one.
 func (fd *frontDoor) logoutOp(
 	name string,
 	id types.NodeID,
@@ -4309,14 +4309,6 @@ func (fd *frontDoor) logoutOp(
 		}
 	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
-		if err == nil && said == (registerAnswer{expired: true}) && m.movedBeside(o, k) {
-			m.steps = append(m.steps, "a logout whose node key is taken meanwhile")
-
-			o.undone(m)
-
-			return func(*frontDoor) string { return "" }
-		}
-
 		// A restart under a key another login replaced makes a node of its own
 		// with it, which is then the one the logout names.
 		id := id
@@ -4391,14 +4383,6 @@ func (fd *frontDoor) logoutOp(
 	}
 
 	return o
-}
-
-// movedBeside reports whether a login that ran beside o gave node key k to another node.
-// Of one that is pending the logout says the same, whether it found the node or not.
-func (fd *frontDoor) movedBeside(o *op, k key.NodePublic) bool {
-	n, held := fd.holder(k)
-
-	return held && !n.Pending && fd.takenBeside(o, k)
 }
 
 // takenBeside reports whether a login that ran beside o took node key k from a node.
@@ -12533,44 +12517,6 @@ func TestAReportMissesItsNodeKey(t *testing.T) {
 
 			says := l.reports(m)(m)
 			assert.Equal(t, tt.fine, says == "", says)
-		})
-	}
-}
-
-// TestALogoutMissesItsNodeKey: a logout may say that its key expired, though a node has
-// it, if a login gave that node the key while the logout ran, and not if the login was
-// over before, came later or took another key.
-func TestALogoutMissesItsNodeKey(t *testing.T) {
-	const id types.NodeID = 7
-
-	k := key.NewNode().Public()
-	logout := &op{sent: 4, answered: 6}
-
-	for _, tt := range []struct {
-		name           string
-		sent, answered int64
-		took           key.NodePublic
-		pending, want  bool
-	}{
-		{"before", 1, 2, k, false, false},
-		{"meanwhile", 1, 5, k, false, true},
-		{"pending", 1, 5, k, true, false},
-		{"after", 7, 8, k, false, false},
-		{"another key", 1, 5, key.NewNode().Public(), false, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &frontDoor{
-				keys: map[types.NodeID]fdKeys{id: {node: k}},
-				moved: []*loginOp{{
-					op:   &op{sent: tt.sent, answered: tt.answered},
-					held: tt.took,
-				}},
-			}
-			m.w.Topology.Nodes = []policymodel.Node{
-				{ID: id, User: 1, Pending: tt.pending},
-			}
-
-			assert.Equal(t, tt.want, m.movedBeside(logout, k))
 		})
 	}
 }
