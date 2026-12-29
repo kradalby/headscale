@@ -1417,7 +1417,29 @@ func (fd *frontDoor) endsAs(
 		}
 	}
 
-	return m.fits(judges)
+	d := m.fits(judges)
+	if d == "" {
+		m.readsExpiries()
+		m.deadlines()
+	}
+
+	return d
+}
+
+// readsExpiries has the lives of a model that fits expire when the server says: a login
+// knows that only as well as when it was sent and answered, and an order that asks for the
+// same time once more knows it better than one that does not.
+func (fd *frontDoor) readsExpiries() {
+	for id, nd := range fd.nodes {
+		nv, ok := fd.srv.State().GetNodeByID(id)
+		if !ok || !nd.life.Expiry.Set || !nv.Expiry().Valid() {
+			continue
+		}
+
+		if at := nv.Expiry().Get(); nd.life.Expiry.At.Holds(at) {
+			nd.life.Expiry.At = statemodel.Window{From: at, To: at}
+		}
+	}
 }
 
 // follow are the operations that follow from ops.

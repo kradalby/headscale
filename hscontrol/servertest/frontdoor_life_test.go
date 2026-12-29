@@ -5,11 +5,13 @@ import (
 	"net/netip"
 	"regexp"
 	"strconv"
+	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
 	"tailscale.com/tailcfg"
 )
 
@@ -198,15 +200,15 @@ func (fd *frontDoor) deadlines() {
 	}
 
 	for _, n := range fd.w.Topology.Nodes {
-		life := fd.nodes[n.ID].life
-		expires := life.Expiry.Set && !life.NoExpiry
+		life, at := fd.nodes[n.ID].life, time.Time{}
+		if life.Expiry.Set && !life.NoExpiry {
+			at = life.Expiry.At.From
+		}
 
 		switch {
-		case n.Expired || expires != n.Deadline.IsZero():
-		case expires:
-			fd.w = fd.w.Apply(
-				policymodel.SetDeadline{ID: n.ID, At: life.Expiry.At.From},
-			)
+		case n.Expired || at.Equal(n.Deadline):
+		case !at.IsZero():
+			fd.w = fd.w.Apply(policymodel.SetDeadline{ID: n.ID, At: at})
 		default:
 			fd.w = fd.w.Apply(policymodel.SetExpired{ID: n.ID, Expired: false})
 		}
@@ -312,5 +314,46 @@ func (fd *frontDoor) userRemoved(u uint) {
 		if k.maker == u {
 			k.maker, k.makerGone = 0, true
 		}
+	}
+}
+
+// TestTheServerSaysWhenAKeyExpires: of two orders that differ in how well they know when
+// a key expires, both fit, and the server knows. One it does not fit stays as it is.
+func TestTheServerSaysWhenAKeyExpires(t *testing.T) {
+	srv := NewServer(t, WithNodeExpiry(time.Hour))
+	sent := time.Now()
+
+	NewClient(t, srv, "n")
+
+	nv := srv.State().ListNodes().At(0)
+	at := nv.Expiry().Get()
+
+	for name, tt := range map[string]struct{ in, want statemodel.Window }{
+		"a login": {
+			in:   statemodel.Window{From: sent, To: at.Add(time.Second)},
+			want: statemodel.Window{From: at, To: at},
+		},
+		"another time": {
+			in:   statemodel.Window{From: sent, To: sent},
+			want: statemodel.Window{From: sent, To: sent},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &frontDoor{srv: srv, expires: time.Hour, nodes: map[types.NodeID]*fdNode{
+				nv.ID(): {
+					life: statemodel.Life{
+						Expiry: statemodel.Expiry{Set: true, At: tt.in},
+					},
+				},
+			}}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: nv.ID(), Deadline: sent}}
+
+			m.readsExpiries()
+			m.deadlines()
+
+			n := m.w.Topology.Nodes[0]
+			assert.Equal(t, tt.want, m.nodes[nv.ID()].life.Expiry.At)
+			assert.Equal(t, tt.want.From, n.Deadline, "as its life has it")
+		})
 	}
 }
