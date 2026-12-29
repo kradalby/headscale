@@ -143,14 +143,6 @@ func (p *pbtWorld) store(reason string, id types.NodeID, set func(*types.Node)) 
 	// The State's gate: an expired key is not online.
 	n.IsOnline = new(n.ShouldBeOnline())
 
-	row := *n
-	row.User, row.AuthKey = nil, nil
-
-	err := p.s.DB().DB.Select(storeColumns).Updates(&row).Error
-	if err != nil {
-		p.t.Fatalf("n%d: store %s: %v", id, reason, err)
-	}
-
 	if p.cur != nil {
 		p.cur.stores = append(p.cur.stores, reason)
 	}
@@ -160,6 +152,15 @@ func (p *pbtWorld) store(reason string, id types.NodeID, set func(*types.Node)) 
 	p.call(func() { p.s.PutNodeInStoreForTest(*n) })
 
 	p.storing = false
+
+	// Memory first: a job that stores the node meanwhile stores what memory has.
+	row := *n
+	row.User, row.AuthKey = nil, nil
+
+	err := p.s.DB().DB.Select(storeColumns).Updates(&row).Error
+	if err != nil {
+		p.t.Fatalf("n%d: store %s: %v", id, reason, err)
+	}
 
 	// Putting a due node applies its key, which takes it offline: its row
 	// then stores what its peers are shown, as every write of an offline
