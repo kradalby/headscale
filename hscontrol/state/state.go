@@ -4621,7 +4621,7 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// The node went away or changed its node key meanwhile, so this was a login:
 	// what refused it is the stand-in, and the client's key is not there.
 	_, refused := errors.AsType[types.PAKError](err)
-	if gone && (refused || errors.Is(err, ErrRequestedTagsInvalidOrNotPermitted)) {
+	if gone && refused {
 		return types.NodeView{}, keyErr
 	}
 
@@ -5565,9 +5565,10 @@ func (s *State) requestedTagsForPreAuthKey(
 	return slices.Compact(slices.Sorted(slices.Values(hostinfo.RequestTags))), nil
 }
 
+// requestedTagsErrorTakesPrecedence: as on Tailscale, a bad key is named
+// before a tag the login may not have; a wake-up uses no key and writes no tags.
 func requestedTagsErrorTakesPrecedence(tagsErr, keyErr error, reauth bool) bool {
-	return tagsErr != nil && !errors.Is(keyErr, ErrNodeKeyExpired) &&
-		(reauth || keyErr != nil)
+	return tagsErr != nil && keyErr == nil && reauth
 }
 
 func sortedPrefixes(p []netip.Prefix) []netip.Prefix {

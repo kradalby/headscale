@@ -4125,3 +4125,138 @@ func TestTunnelsCloseWaitsForHandlers(t *testing.T) {
 	)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
+
+// TestRegistrationHandler_KeyBeforeTags: as on Tailscale SaaS, a login with a bad
+// auth key that also asks for a tag it may not have is told of the key. A restart
+// uses neither, and goes on with both.
+func TestRegistrationHandler_KeyBeforeTags(t *testing.T) {
+	const tagsText = "requested tags [tag:nobody] are invalid or not permitted"
+
+	for _, state := range []struct {
+		name string
+		// spoil makes a good key bad.
+		spoil func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, join joinFunc)
+		text  string
+	}{
+		{
+			name:  "good",
+			spoil: func(*testing.T, *Headscale, *types.PreAuthKeyNew, joinFunc) {},
+			text:  tagsText,
+		},
+		{
+			name: "deleted",
+			spoil: func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, _ joinFunc) {
+				t.Helper()
+				require.NoError(t, app.state.DeletePreAuthKey(pak.ID))
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "expired",
+			spoil: func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, _ joinFunc) {
+				t.Helper()
+				require.NoError(t, app.state.ExpirePreAuthKey(pak.ID))
+			},
+			text: "authkey expired",
+		},
+		{
+			name: "used",
+			spoil: func(t *testing.T, _ *Headscale, pak *types.PreAuthKeyNew, join joinFunc) {
+				t.Helper()
+				join(key.NewMachine().Public(), key.NewNode().Public(), pak.Key)
+			},
+			text: "authkey already used",
+		},
+	} {
+		for _, tagged := range []bool{false, true} {
+			for _, node := range []string{"none", "live", "expired", "restarts"} {
+				name := fmt.Sprintf("%s/tagged=%t/%s", state.name, tagged, node)
+				t.Run(name, func(t *testing.T) {
+					app := createTestApp(t)
+					_, err := app.state.SetPolicy([]byte(`{"tagOwners": {"tag:a": []}}`))
+					require.NoError(t, err)
+
+					send := func(
+						mk key.MachinePublic,
+						nk key.NodePublic,
+						secret string,
+						tags ...string,
+					) string {
+						rec := serveRegister(
+							t,
+							&noiseServer{headscale: app, machineKey: mk},
+							tailcfg.RegisterRequest{
+								Version: tailcfg.CurrentCapabilityVersion,
+								NodeKey: nk,
+								Auth:    &tailcfg.RegisterResponseAuth{AuthKey: secret},
+								Hostinfo: &tailcfg.Hostinfo{
+									Hostname:    "node",
+									RequestTags: tags,
+								},
+							},
+						)
+						require.Equal(t, http.StatusOK, rec.Code)
+
+						var resp tailcfg.RegisterResponse
+						require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+						return resp.Error
+					}
+					join := func(mk key.MachinePublic, nk key.NodePublic, secret string) {
+						require.Empty(t, send(mk, nk, secret))
+					}
+
+					user := app.state.CreateUserForTest("user").TypedID()
+					newKey := func() *types.PreAuthKeyNew {
+						owner, tags := user, []string(nil)
+						if tagged {
+							owner, tags = nil, []string{"tag:a"}
+						}
+
+						pak, err := app.state.CreatePreAuthKey(
+							owner,
+							false,
+							false,
+							nil,
+							tags,
+						)
+						require.NoError(t, err)
+
+						return pak
+					}
+
+					mk, nk := key.NewMachine().Public(), key.NewNode().Public()
+
+					if node != "none" {
+						join(mk, nk, newKey().Key)
+					}
+
+					if node == "expired" {
+						n, ok := app.state.GetNodeByNodeKey(nk)
+						require.True(t, ok)
+
+						_, err := app.state.ExpireNodeAt(n.ID(), time.Now())
+						require.NoError(t, err)
+					}
+
+					pak := newKey()
+					state.spoil(t, app, pak, join)
+
+					if node == "restarts" {
+						assert.Empty(t, send(mk, nk, pak.Key, "tag:nobody"))
+
+						return
+					}
+
+					next := key.NewNode().Public()
+					assert.Equal(t, state.text, send(mk, next, pak.Key, "tag:nobody"))
+
+					_, ok := app.state.GetNodeByNodeKey(next)
+					assert.False(t, ok, "a refused login takes no node")
+				})
+			}
+		}
+	}
+}
+
+type joinFunc = func(key.MachinePublic, key.NodePublic, string)
