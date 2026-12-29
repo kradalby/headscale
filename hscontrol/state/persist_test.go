@@ -1707,7 +1707,7 @@ var reauthEntryPoints = map[string]func(t *testing.T, s *State, node types.NodeV
 
 		return func() error {
 			hi := &tailcfg.Hostinfo{Hostname: "reauth"}
-			_, err := s.reregisterNodeWithPAK(
+			_, _, err := s.reregisterNodeWithPAK(
 				node,
 				pak,
 				nil,
@@ -1836,7 +1836,7 @@ func TestReauthPublishesOnlyAfterCommit(t *testing.T) {
 						Hostname: hi.Hostname, User: node.User().AsStruct(),
 					})
 				} else {
-					_, err = s.reregisterNodeWithPAK(
+					_, _, err = s.reregisterNodeWithPAK(
 						node,
 						pak,
 						nil,
@@ -2053,7 +2053,7 @@ func TestConcurrentReauthCannotClaimSameNodeKey(t *testing.T) {
 							User:     node.User().AsStruct(),
 						})
 					} else {
-						_, err = s.reregisterNodeWithPAK(
+						_, _, err = s.reregisterNodeWithPAK(
 							node,
 							pak,
 							nil,
@@ -2232,7 +2232,7 @@ func TestFreshRegistrationCannotRaceNodeKeyClaim(t *testing.T) {
 						User:     user,
 					})
 				case "pre-auth key":
-					_, err = s.reregisterNodeWithPAK(
+					_, _, err = s.reregisterNodeWithPAK(
 						node,
 						pak,
 						nil,
@@ -5173,7 +5173,7 @@ func TestRetriedPAKReregistrationKeepsItsOwnNetInfo(t *testing.T) {
 	var reregErr error
 
 	wg.Go(func() {
-		_, reregErr = s.reregisterNodeWithPAK(
+		_, _, reregErr = s.reregisterNodeWithPAK(
 			node,
 			pakRow,
 			nil,
@@ -8628,7 +8628,7 @@ func TestRefusedReauthIsNeverVisible(t *testing.T) {
 				defer restore()
 
 				view, _ := s.GetNodeByID(node.ID())
-				_, err = s.reregisterNodeWithPAK(
+				_, _, err = s.reregisterNodeWithPAK(
 					view,
 					pak,
 					nil,
@@ -8902,7 +8902,7 @@ func TestRegistrationRefusesAKeyEndedAfterItsCheck(t *testing.T) {
 
 					require.NoError(t, end.end(s, pak.ID))
 
-					_, err = s.reregisterNodeWithPAK(
+					_, _, err = s.reregisterNodeWithPAK(
 						view,
 						pak,
 						nil,

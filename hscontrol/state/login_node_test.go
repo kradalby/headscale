@@ -800,7 +800,7 @@ func TestLoginRefusedWhenNodeChanged(t *testing.T) {
 	require.NoError(t, err)
 
 	hi := &tailcfg.Hostinfo{Hostname: "late"}
-	_, err = s.reregisterNodeWithPAK(
+	_, _, err = s.reregisterNodeWithPAK(
 		chosen,
 		pak,
 		nil,

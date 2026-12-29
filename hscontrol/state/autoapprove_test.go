@@ -360,7 +360,7 @@ func TestRegistrationApprovalComparesReplacedNode(t *testing.T) {
 
 	req := c.regReq
 	req.Hostinfo = hi.Clone()
-	_, err = s.reregisterNodeWithPAK(
+	_, _, err = s.reregisterNodeWithPAK(
 		stale,
 		stalePAK,
 		nil,

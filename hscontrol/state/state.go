@@ -4327,7 +4327,7 @@ func (s *State) registerAuthRequest(
 				user,
 				regData,
 				hostname,
-				hostinfo,
+				hostinfo.Clone(), // the turn puts network facts in it
 				expiry,
 				registrationMethod,
 				approve,
@@ -4585,14 +4585,24 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// Other machines may log in with the same key at once. Of a single-use key
 	// the claim in the login's transaction then lets one through and answers
 	// the others that it is used ([hsdb.ClaimPreAuthKey]).
-	var finalNode types.NodeView
+	var (
+		finalNode types.NodeView
+		loginUser *types.User
+	)
 
 	err = s.takeOver(func() (types.NodeID, error) {
-		existing, exists := s.nodeForKey(machineKey, pak, regReq.NodeKey)
+		// A write marks the key and reads its user again, so each turn has its own:
+		// a restart can end as a login.
+		turn := *pak
+		if pak.User != nil {
+			turn.User = new(*pak.User)
+		}
 
-		finalNode, err = s.registerNodeWithPAK(
+		existing, exists := s.nodeForKey(machineKey, &turn, regReq.NodeKey)
+
+		finalNode, loginUser, err = s.registerNodeWithPAK(
 			existing,
-			pak,
+			&turn,
 			regReq,
 			machineKey,
 		)
@@ -4622,21 +4632,22 @@ func (s *State) HandleNodeFromPreAuthKey(
 	// The row and graph now agree on the owner. User refreshes have their own lock.
 	unlockOwners()
 
-	if pak.User != nil {
-		s.refreshUsersAfterRegistration(finalNode, pak.User)
+	if loginUser != nil {
+		s.refreshUsersAfterRegistration(finalNode, loginUser)
 	}
 
 	return finalNode, nil
 }
 
 // registerNodeWithPAK logs existing in with pak, wakes it, or makes a new node
-// when existing is not valid. It also returns the node a login replaced.
+// when existing is not valid. It also returns the user of a login as its write read
+// them: nil for a restart, and for a key of no user.
 func (s *State) registerNodeWithPAK(
 	existing types.NodeView,
 	pak *types.PreAuthKey,
 	regReq tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
-) (types.NodeView, error) {
+) (types.NodeView, *types.User, error) {
 	requestedTags, tagsErr := s.requestedTagsForPreAuthKey(regReq.Hostinfo, pak)
 
 	// This decision is only an early reject that keeps a key error ahead of
@@ -4667,15 +4678,15 @@ func (s *State) registerNodeWithPAK(
 
 	// A wake-up writes no tags, so the tags it asks for are not refused.
 	if requestedTagsErrorTakesPrecedence(tagsErr, err, reauth) {
-		return types.NodeView{}, tagsErr
+		return types.NodeView{}, nil, tagsErr
 	}
 
 	if errors.Is(err, ErrNodeKeyExpired) {
-		return existing, err
+		return existing, nil, err
 	}
 
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, nil, err
 	}
 
 	// Preserve the raw hostname as reported by the client. Sanitisation
@@ -4732,10 +4743,10 @@ func (s *State) registerNodeWithPAK(
 		ExistingNodeForNetinfo: s.siblingNode(machineKey, log.Logger),
 	})
 	if err != nil {
-		return node, fmt.Errorf("creating new node: %w", err)
+		return node, nil, fmt.Errorf("creating new node: %w", err)
 	}
 
-	return node, nil
+	return node, pak.User, nil
 }
 
 // reregisterNodeWithPAK updates an existing node in place for a pre-auth key
@@ -4748,7 +4759,7 @@ func (s *State) registerNodeWithPAK(
 // whether the key must be valid on the node it replaces, at its own clock, and
 // leaves the node untouched when it is not. existingNode is used only
 // for its ID and for logging. [ErrNodeKeyExpired] comes with the node that is
-// expired.
+// expired. The user is that of [State.registerNodeWithPAK].
 func (s *State) reregisterNodeWithPAK(
 	existingNode types.NodeView,
 	pak *types.PreAuthKey,
@@ -4757,7 +4768,7 @@ func (s *State) reregisterNodeWithPAK(
 	machineKey key.MachinePublic,
 	hostname string,
 	validHostinfo *tailcfg.Hostinfo,
-) (types.NodeView, error) {
+) (types.NodeView, *types.User, error) {
 	log.Trace().
 		Caller().
 		Str(zf.NodeName, existingNode.Hostname()).
@@ -4778,7 +4789,7 @@ func (s *State) reregisterNodeWithPAK(
 	// the durable registration with the old identity still in memory.
 	unlock, err := s.lockRow(existingNode.ID())
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, nil, err
 	}
 	defer unlock()
 
@@ -4795,7 +4806,7 @@ func (s *State) reregisterNodeWithPAK(
 	// Check under the row lock and the keyed claim, after earlier claims of this
 	// key — re-authentications and fresh inserts alike — have published.
 	if s.nodeKeyTaken(regReq.NodeKey, machineKey) {
-		return types.NodeView{}, ErrNodeKeyInUse
+		return types.NodeView{}, nil, ErrNodeKeyInUse
 	}
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -4917,7 +4928,7 @@ func (s *State) reregisterNodeWithPAK(
 	// A nil prior means the writer never saw the node (deleted), so nothing
 	// was decided and nothing may be persisted.
 	if prior == nil {
-		return types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, nil, fmt.Errorf(
 			"%w: %d",
 			ErrNodeNotInNodeStore,
 			existingNode.ID(),
@@ -4934,10 +4945,10 @@ func (s *State) reregisterNodeWithPAK(
 			Msg("Re-registration needs a valid auth key when it applies, rejecting")
 
 		if errors.Is(authErr, ErrNodeKeyExpired) {
-			return prior.View(), authErr
+			return prior.View(), nil, authErr
 		}
 
-		return types.NodeView{}, authErr
+		return types.NodeView{}, nil, authErr
 	}
 
 	defer func() {
@@ -4946,12 +4957,13 @@ func (s *State) reregisterNodeWithPAK(
 		}
 	}()
 
-	if !reauth {
-		// A restart needs no key, so nor the key's user, who may be deleted by now.
-		pak.User = nil
+	// A restart needs no key, so nor the key's user, who may be deleted by now.
+	var user *types.User
+	if reauth {
+		user = pak.User
 	}
 
-	stored, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
+	stored, err := s.persistPAKReregistration(prior, candidate, pak, user, reauth)
 	if err != nil {
 		s.deviceWriteEnded(
 			prior.MachineKey,
@@ -4960,7 +4972,7 @@ func (s *State) reregisterNodeWithPAK(
 			err,
 		)
 
-		return types.NodeView{}, fmt.Errorf(
+		return types.NodeView{}, nil, fmt.Errorf(
 			"writing node to database: %w",
 			err,
 		)
@@ -4968,7 +4980,7 @@ func (s *State) reregisterNodeWithPAK(
 
 	updatedNodeView, err := s.publishRegistration(prior, candidate, stored)
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, nil, err
 	}
 
 	// The time it asked for can have passed.
@@ -4985,7 +4997,7 @@ func (s *State) reregisterNodeWithPAK(
 		Str(zf.UserName, pak.Username()).
 		Msg("Node re-authorized")
 
-	return updatedNodeView, nil
+	return updatedNodeView, user, nil
 }
 
 // persistPAKReregistration writes a staged pre-auth key re-registration in
@@ -4994,9 +5006,10 @@ func (s *State) reregisterNodeWithPAK(
 func (s *State) persistPAKReregistration(
 	prior, candidate *types.Node,
 	pak *types.PreAuthKey,
+	user *types.User,
 	reauth bool,
 ) (loginStored, error) {
-	return s.writeLogin(pak.User, candidate, func(tx *gorm.DB) ([]types.NodeID, error) {
+	return s.writeLogin(user, candidate, func(tx *gorm.DB) ([]types.NodeID, error) {
 		// Explicitly select all node columns so GORM includes nil/zero-value fields
 		// (see nodeUpdateColumns comment). AuthKeyID is excluded on MapRequest
 		// so a deleted key's stale reference is not persisted, but
