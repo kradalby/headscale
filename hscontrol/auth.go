@@ -234,11 +234,11 @@ func (h *Headscale) handleLogout(
 	// The expiry check below will handle the logout logic.
 
 	// If the node is expired and this is not a re-authentication attempt,
-	// force the client to re-authenticate. An ephemeral node logging out is
-	// deleted below instead, expired or not.
+	// force the client to re-authenticate. A logout goes on: it deletes an
+	// ephemeral node, expired or not, and the database can lack the expiry.
 	// TODO(kradalby): I wonder if this is a path we ever hit?
 	logout := !req.Expiry.IsZero() && req.Expiry.Before(time.Now())
-	if node.IsExpired() && (!logout || !node.IsEphemeral()) {
+	if node.IsExpired() && !logout {
 		log.Trace().
 			EmbedObject(node).
 			Interface("reg.req", registerRequestForLog(req)).
@@ -248,8 +248,8 @@ func (h *Headscale) handleLogout(
 		return expiredResponse(node), nil
 	}
 
-	// If we get here, the node is not currently expired (or is ephemeral
-	// and logging out), and not trying to do an auth.
+	// If we get here, the node is not currently expired (or is logging out),
+	// and not trying to do an auth.
 	// The node is likely logging out, but before we run that logic, we will validate
 	// that the node is not attempting to tamper/extend their expiry.
 	// If it is not, we will expire the node or in the case of an ephemeral node, delete it.
@@ -307,11 +307,8 @@ func (h *Headscale) handleLogout(
 
 	// An ephemeral node is deleted. It was authorised to log out; Tailscale
 	// answers so too. An admin may have decided on it since node was read.
-	if updatedNode.IsEphemeral() {
-		return &tailcfg.RegisterResponse{
-			NodeKeyExpired:    true,
-			MachineAuthorized: updatedNode.Approved(),
-		}, nil
+	if updatedNode.IsEphemeral() || node.IsExpired() {
+		return expiredResponse(updatedNode), nil
 	}
 
 	return nodeToRegisterResponse(updatedNode), nil

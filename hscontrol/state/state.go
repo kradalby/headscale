@@ -2033,7 +2033,7 @@ func (s *State) keyHolderLocked(
 }
 
 // LogoutNode applies a client logout to the node that has the key of node by now.
-// The initial checks run unlocked for the early returns; the expiry write
+// Whether that node is ephemeral is decided unlocked; the expiry write
 // re-reads the node under its row lock and re-decides (logoutExpiry), so an
 // admin write landing between the two cannot be stamped over. An ephemeral node
 // is deleted, and returned as it was.
@@ -2061,10 +2061,6 @@ func (s *State) LogoutNode(
 		defer s.admission.lock(current.ID())()
 
 		return current, s.deleteNode(current)
-	}
-
-	if current.IsExpired() {
-		return current, nil
 	}
 
 	// beforeLogoutWrite, for tests, interposes an admin write between the
@@ -2101,7 +2097,13 @@ func (s *State) logoutExpiry(
 	}
 
 	if current.IsExpired() {
-		return current, nil
+		if !s.isBehind(current.ID()) {
+			return current, nil
+		}
+
+		// The row can lack the expiry, and the next start would let the key in
+		// again: a logout that is answered is stored.
+		return s.updateNodeExpiryLocked(current.ID(), func(*types.Node) {})
 	}
 
 	if expiry == nil {
