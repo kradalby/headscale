@@ -140,6 +140,9 @@ type op struct {
 	// first, and returns the answer to o now. Nil for a write that is stored first:
 	// one that fails must leave nothing.
 	retry func() error
+	// wroteNothing is that its answer is a refusal that a client can get: no row has
+	// anything of it.
+	wroteNothing bool
 	// heals has the row of a login's node written once more: a name or routes that
 	// the login got besides may lack there.
 	heals func()
@@ -272,7 +275,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 			slices.ContainsFunc(ops, func(p *op) bool {
 				return p.name == fdTags && p.lost && o.hadNode(p, ops) &&
 					slices.ContainsFunc(struck, func(s fdStrike) bool {
-						return s.refused && s.served && s.turn < o.ended && s.met(p)
+						return s.losesRow() && s.turn < o.ended && s.met(p)
 					})
 			})
 	}
@@ -305,6 +308,10 @@ func (o *op) names(fault error) bool {
 
 	return err != nil && strings.Contains(err.Error(), fault.Error())
 }
+
+// losesRow reports whether s left the row of a change that memory serves already without
+// it: the database refused the row, or failed a read of the write that was to store it.
+func (s fdStrike) losesRow() bool { return s.served && (s.refused || s.read) }
 
 // met reports whether o can be the operation whose statement s is.
 func (s fdStrike) met(o *op) bool {
@@ -361,7 +368,7 @@ func (f *fdFaults) takesBack(o *op, order []*op) bool {
 		slices.ContainsFunc(order, func(p *op) bool {
 			return o.storedBy(p) && !slices.ContainsFunc(
 				f.struck,
-				func(s fdStrike) bool { return s.refused && s.met(p) },
+				func(s fdStrike) bool { return (s.refused || s.losesRow()) && s.met(p) },
 			)
 		}) {
 		return false
@@ -369,7 +376,7 @@ func (f *fdFaults) takesBack(o *op, order []*op) bool {
 
 	return o.lost && o.failed != nil && storedLater(o.failed()) ||
 		!o.refused && slices.ContainsFunc(f.struck, func(s fdStrike) bool {
-			return s.refused && s.served && s.met(o)
+			return s.losesRow() && s.met(o)
 		})
 }
 
@@ -383,7 +390,7 @@ const fdDecision = "a decision on the device"
 
 // writesRowOf reports whether o was to write the row of node id, and was answered well.
 func (o *op) writesRowOf(id types.NodeID) bool {
-	return o.node == id && !o.lost &&
+	return o.node == id && !o.lost && !o.wroteNothing &&
 		o.err() == nil && (o.retry != nil || o.kind() == fdDecision ||
 		o.login != nil && o.login.told != nil)
 }
@@ -983,7 +990,7 @@ func (o *op) holds(p *op) bool {
 // until the server writes it again it has what the node had.
 func (f *fdFaults) leavesRow(o *op) bool {
 	return f != nil && slices.ContainsFunc(f.struck, func(s fdStrike) bool {
-		return s.refused && s.served && s.turn < o.ended
+		return s.losesRow() && s.turn < o.ended
 	})
 }
 
@@ -4306,9 +4313,12 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 	at := fd.expiryAsked(id)
 	near, _ := fd.w.Topology.Node(id)
 
-	var err error
+	var (
+		o   *op
+		err error
+	)
 
-	o := &op{
+	o = &op{
 		name:   "an earlier expiry",
 		client: tc,
 		run: func() {
@@ -4316,6 +4326,7 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 			defer cancel()
 
 			err = tc.SetExpirySooner(ctx, at)
+			o.wroteNothing = refusesSooner(err)
 		},
 		failed: func() error {
 			if refusesSooner(err) {
@@ -9471,6 +9482,13 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			-1,
 		},
 		{
+			"a user's end over tags whose write failed a read",
+			[]fdStrike{{turn: 5, api: true, request: true, read: true, served: true}},
+			false,
+			[]*op{write(fdTags, 7), userEnds(1, 9, doubt)},
+			-1,
+		},
+		{
 			"a user's end before the tags",
 			[]fdStrike{served},
 			false,
@@ -9572,6 +9590,52 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 
 			assert.Equal(t, tt.want, o.done(nil, nil))
 		})
+	}
+}
+
+// TestAStartTakesBackWhatNoRowHas: a change that memory had first is gone after a start if
+// its row was not written, as the database refused it or failed a read of that write.
+func TestAStartTakesBackWhatNoRowHas(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		s    fdStrike
+		want bool
+	}{
+		{"the row is refused", fdStrike{refused: true, served: true}, true},
+		{"a read of its write fails", fdStrike{read: true, served: true}, true},
+		{"another read fails", fdStrike{read: true}, false},
+		{"another write is refused", fdStrike{refused: true}, false},
+		{"its COMMIT has no answer", fdStrike{served: true}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.s.turn, tt.s.api = 5, true
+			o := &op{
+				node: 7, began: 1, ended: 9, lost: true,
+				failed: func() error { return errors.New("http 500") }, //nolint:err113
+			}
+
+			assert.Equal(
+				t,
+				tt.want,
+				(&fdFaults{struck: []fdStrike{tt.s}}).takesBack(o, []*op{o}),
+			)
+		})
+	}
+}
+
+// Only a later write of the row that was done brings what the row lacked: one that
+// is refused wrote nothing, though its client is well answered.
+func TestARefusedExpiryStoresNoRow(t *testing.T) {
+	for _, nothing := range []bool{false, true} {
+		later := &op{
+			node:         7,
+			sent:         11,
+			failed:       func() error { return nil },
+			retry:        func() error { return nil },
+			wroteNothing: nothing,
+		}
+
+		assert.Equal(t, !nothing, (&op{node: 7, ended: 9}).storedBy(later))
 	}
 }
 
