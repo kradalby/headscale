@@ -7631,9 +7631,9 @@ func (fd *frontDoor) tagHolder(id types.NodeID) []int {
 }
 
 // v2TagsRefused is the refusal a v2 tag write of tags onto id meets from a client that
-// holds held, "" when it is let through: a write that changes nothing is; else the client
-// must be one that may give the tags the device has, then those asked (tag-current
-// captures).
+// holds held, "" when it is let through: a write that changes nothing is, which one that
+// names a tag twice is not; else the client must be one that may give the tags the device
+// has, then those asked (tag-current captures).
 func (fd *frontDoor) v2TagsRefused(id types.NodeID, held, tags []int) string {
 	n, _ := fd.w.Topology.Node(id)
 	v := policymodel.NewView(fd.w)
@@ -7752,7 +7752,17 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 
 	//nolint:forcetypeassert // tagNames made it
 	names := body.(map[string]any)["tags"].([]string)
-	tags := make([]int, 0, len(names))
+	tags := make([]int, 0, len(names)+1)
+
+	// Stored, a tag named twice is one.
+	twice := len(names) > 0 && rapid.Bool().Draw(fd.t, "a tag twice")
+	if twice {
+		names = append(
+			slices.Clone(names),
+			names[uniform(fd.t, len(names), "which twice")],
+		)
+		b2 = map[string]any{"tags": names}
+	}
 
 	for _, name := range names {
 		tags = append(tags, slices.Index(policymodel.Tags, name))
@@ -7767,7 +7777,17 @@ func (fd *frontDoor) v2Tags(method, path string, body any, p2 string, b2, out an
 		out,
 	)
 	if let {
+		if twice {
+			fd.run.tally.step("v2 write: a tag twice, by a client")
+		}
+
 		return err
+	}
+
+	if twice {
+		fd.run.tally.step("v2 write: a tag twice, by an API key")
+
+		return fd.apiBearer(fd.apiKey, "tags", http.MethodPost, p2, b2, "", false, out)
 	}
 
 	v2 := fd.v2
@@ -7850,6 +7870,10 @@ func (fd *frontDoor) triesTags() {
 		policymodel.NewView(fd.w).DrawGive(fd.t, held),
 		func(t int) bool { return !fd.w.Policy.DefinesTag(t) },
 	)
+
+	if len(tags) > 0 && rapid.Bool().Draw(fd.t, "a tag twice") {
+		tags = append(tags, tags[uniform(fd.t, len(tags), "which twice")])
+	}
 
 	if len(tags) > 0 && fd.v2TagsRefused(n.ID, held, tags) != "" {
 		_, _ = fd.v2TagsAs(
