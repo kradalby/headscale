@@ -6464,7 +6464,7 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		// It took the node, and was not told under which key; one that is gone
 		// since had a key nobody knows.
 		was, disco := m.keys[id].node, m.keys[id].disco
-		m.keys[id] = fdKeys{}
+		m.keys[id] = fdKeys{disco: disco}
 
 		// The login itself was a contact; no report follows it that fd would
 		// note, so the node keeps it when fd adopts the order.
