@@ -9099,7 +9099,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	if n, ok := fd.pick("collected", func(_ policymodel.Node, nd *fdNode) bool {
 		return nd.Ephemeral
-	}); ok && uniform(fd.t, 4, "the collector comes") == 0 {
+	}); ok && !fd.aims && uniform(fd.t, 4, "the collector comes") == 0 {
 		// Its client goes away first, half the time, if the case waits for it.
 		if fd.patient && !n.Offline && !n.Expired && n.Deadline.IsZero() &&
 			fd.nodes[n.ID].tc.Polling() && rapid.Bool().Draw(fd.t, "its client goes") {
@@ -9118,16 +9118,22 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		device = n.Machine()
 	}
 
-	waits, focus := fd.raceWaits(at, focus)
-	ops = append(ops, waits...)
+	// What the race aims at comes first.
+	if !fd.aims {
+		var waits []*op
 
-	if len(ops) < orderLimit && slices.ContainsFunc(fd.w.Topology.Nodes, fd.backfills) &&
+		waits, focus = fd.raceWaits(at, focus)
+		ops = append(ops, waits...)
+	}
+
+	if !fd.aims && len(ops) < orderLimit &&
+		slices.ContainsFunc(fd.w.Topology.Nodes, fd.backfills) &&
 		uniform(fd.t, 3, "the addresses are backfilled") == 0 {
 		ops = append(ops, fd.backfillOp())
 	}
 
 	// Two write on the condition of one read.
-	if len(ops) == 0 && fd.policyFile == "" &&
+	if !fd.aims && len(ops) == 0 && fd.policyFile == "" &&
 		uniform(fd.t, 6, "two write the policy") == 0 {
 		ops = append(ops, fd.policyWriteIf(fd.policyNext()), fd.policyOp())
 	}
