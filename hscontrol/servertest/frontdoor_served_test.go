@@ -89,9 +89,10 @@ func refreshDraw(t *rapid.T, own *tailcfg.DERPMap) *tailcfg.DERPMap {
 // policyRelaysDraw draws the derpMap of a policy: a region or more, others taken away,
 // or all of the configuration's.
 func policyRelaysDraw(t *rapid.T) *tailcfg.DERPMap {
+	omits := rapid.IntRange(0, 3).Draw(t, "omits the default regions") == 3
 	dm := &tailcfg.DERPMap{
 		Regions:            map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{},
-		OmitDefaultRegions: rapid.IntRange(0, 3).Draw(t, "omits the default regions") == 3,
+		OmitDefaultRegions: omits,
 	}
 	own := rapid.SampledFrom(relayRegions).Draw(t, "the policy's region")
 

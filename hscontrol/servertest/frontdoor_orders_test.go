@@ -14662,6 +14662,8 @@ func TestTimesThatReadAlike(t *testing.T) {
 // TestALogoutIsTriedAgain: only the end of the server's tries lets it tell a logout that
 // its device is in doubt.
 func TestALogoutIsTriedAgain(t *testing.T) {
+	told := errors.New("register request: http 503: ") //nolint:err113
+
 	for _, tt := range []struct {
 		name   string
 		asksOn bool
@@ -14670,13 +14672,7 @@ func TestALogoutIsTriedAgain(t *testing.T) {
 		want   bool
 	}{
 		{"at once", true, state.ErrDeviceUnsure, time.Second, true},
-		{
-			"as its client is told",
-			true,
-			errors.New("register request: http 503: "), //nolint:err113
-			0,
-			true,
-		},
+		{"as its client is told", true, told, 0, true},
 		{"after its tries", true, state.ErrDeviceUnsure, fdAsksOn, false},
 		{"another refusal", true, errWriteFails, time.Second, false},
 		{"not a logout", false, state.ErrDeviceUnsure, time.Second, false},

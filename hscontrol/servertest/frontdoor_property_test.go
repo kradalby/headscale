@@ -1320,6 +1320,20 @@ func (f *fdFaults) failsRead(point string) bool {
 	return true
 }
 
+// lateArrives has the COMMIT that is on its way arrive at the point drawn for it.
+func (f *fdFaults) lateArrives() {
+	if f.late == nil || !f.noAnswer.Load() || f.late.ofLogin && !loginCall() ||
+		f.late.points.Add(-1) != 0 {
+		return
+	}
+
+	f.late.arrive()
+
+	if f.late.lands {
+		<-f.late.landed
+	}
+}
+
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
 // answer is lost. The server's own writes come here too, also once the race is over:
 // it reads nothing else of the test.
@@ -1375,14 +1389,7 @@ func (fd *frontDoor) fault(point string) error {
 		return nil
 	}
 
-	if f.late != nil && f.noAnswer.Load() && (!f.late.ofLogin || loginCall()) &&
-		f.late.points.Add(-1) == 0 {
-		f.late.arrive()
-
-		if f.late.lands {
-			<-f.late.landed
-		}
-	}
+	f.lateArrives()
 
 	if point != at || !inCall(f.in) ||
 		f.answers.Add(-1) != 0 {
