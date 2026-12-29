@@ -16,6 +16,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -44,6 +45,67 @@ func (p *lockPauses) point(point string) error {
 	time.AfterFunc(p.arrives, func() { close(arrives) })
 
 	return &statemodel.LateCommitError{Err: errAnswerLost, Arrives: arrives}
+}
+
+// TestPointsHoldALockForLong: PostgreSQL counts the wait for a lock on the real clock, and
+// what is given to [statemodel.Points] holds who has the lock on another. So the limit of
+// the server does not count there, but for a COMMIT on its way, for which it is made.
+func TestPointsHoldALockForLong(t *testing.T) {
+	cfg := dbConfig("", true)
+	cfg.Database = pgDatabase(t, pgtest.New(t))
+
+	s, err := state.NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var late atomic.Bool
+
+	arrives, landed := make(chan struct{}), make(chan struct{})
+
+	require.NoError(t, statemodel.Points(s, func(point string) error {
+		if point == "commit" && late.CompareAndSwap(true, false) {
+			return &statemodel.LateCommitError{
+				Err: errAnswerLost, Arrives: arrives, Landed: landed,
+			}
+		}
+
+		return nil
+	}, nil))
+
+	waits := func() (string, error) {
+		return hsdb.Write(s.DB().DB, func(tx *gorm.DB) (string, error) {
+			err := hsdb.BoundLockWait(tx, time.Second)
+			if err != nil {
+				return "", err
+			}
+
+			var limit string
+
+			err = tx.Raw("SHOW lock_timeout").Scan(&limit).Error
+
+			return limit, err
+		})
+	}
+
+	limit, err := waits()
+	require.NoError(t, err)
+	require.Equal(t, "5min", limit)
+
+	late.Store(true)
+
+	_, err = waits()
+	require.ErrorIs(t, err, errAnswerLost)
+
+	limit, err = waits()
+	require.NoError(t, err)
+	require.Equal(t, "1s", limit)
+
+	close(arrives)
+	<-landed
+
+	limit, err = waits()
+	require.NoError(t, err)
+	require.Equal(t, "5min", limit)
 }
 
 // TestRapidWritesNeverDeadlock: logins, deletions of keys, users and nodes, and other

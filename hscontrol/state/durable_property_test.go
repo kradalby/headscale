@@ -1234,7 +1234,7 @@ func TestRapidDurableStateOnPostgreSQL(t *testing.T) {
 }
 
 // pgDatabase is a new database on pg.
-func pgDatabase(t *rapid.T, pg *postgrestest.Server) types.DatabaseConfig {
+func pgDatabase(t rapid.TB, pg *postgrestest.Server) types.DatabaseConfig {
 	dsn, err := pg.CreateDatabase(context.Background())
 	if err != nil {
 		t.Fatalf("a database: %v", err)
