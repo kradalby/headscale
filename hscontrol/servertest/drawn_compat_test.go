@@ -19,12 +19,96 @@ import (
 const (
 	slowAnswer = "SLOW_ANSWER: SaaS took so long to refuse a key nobody made that the client asked again; " +
 		"which answer is the first differs"
+	nameLate = "NAME_LATE: SaaS gives the device its number at the first report after the login, not at the " +
+		"login; the replay gave it the recorded name in between, which headscale keeps"
+	textMissed = "TEXT_MISSED: SaaS refused, as the recording's result says, but the client's log was read " +
+		"before the text came"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
 )
 
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-270/draw-270-18-expire/dr-1/name":                   nameLate,
+	"draw-270/draw-270-18-expire/dr-1/expiry-switch":          switchWorks,
+	"draw-270/draw-270-17-admin-routes/dr-1/name":             nameLate,
+	"draw-270/draw-270-17-admin-routes/dr-1/expiry-switch":    switchWorks,
+	"draw-270/draw-270-15-bounce/dr-1/name":                   nameLate,
+	"draw-270/draw-270-15-bounce/dr-1/expiry-switch":          switchWorks,
+	"draw-270/draw-270-14-admin-expiry-on/dr-1/name":          nameLate,
+	"draw-270/draw-270-14-admin-expiry-on/dr-1/expiry-switch": switchWorks,
+	"draw-270/draw-270-13-advertise/dr-1/name":                nameLate,
+	"draw-247/draw-247-18-relogin/dr-1/refusal-words":         slowAnswer,
+	"draw-247/draw-247-18-relogin/dr-1/outcome":               slowAnswer,
+	"draw-276/draw-276-16-logout/dr-1/expires-in":             logoutDate,
+	"draw-272/draw-272-17-relogin/obs/filter-deleted":         deletedKept,
+	"draw-236/draw-236-12-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-1143/draw-1143-13-logout/dr-1/expires-in":           logoutDate,
+	"draw-276/draw-276-14-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-272/draw-272-16-bounce/obs/filter-deleted":          deletedKept,
+	"draw-261/draw-261-14-logout/dr-3/expires-in":             logoutDate,
+	"draw-244/draw-244-17-relogin/dr-1/addresses":             addressesBack,
+	"draw-236/draw-236-08-logout/dr-3/expires-in":             logoutDate,
+	"draw-232/draw-232-15-relogin/dr-2/addresses":             addressesBack,
+	"draw-1161/draw-1161-14-relogin/dr-2/addresses":           addressesBack,
+	"draw-1156/draw-1156-13-logout/dr-1/expires-in":           logoutDate,
+	"draw-1154/draw-1154-12-relogin/dr-2/addresses":           addressesBack,
+	"draw-1143/draw-1143-12-logout/dr-2/expires-in":           logoutDate,
+	"draw-1041/draw-1041-15-relogin/dr-3/addresses":           addressesBack,
+	"draw-276/draw-276-05-logout/dr-1/expires-in":             logoutDate,
+	"draw-275/draw-275-02-logout/dr-1/expires-in":             logoutDate,
+	"draw-274/draw-274-09-logout/dr-3/expires-in":             logoutDate,
+	"draw-273/draw-273-16-logout/dr-1/expires-in":             logoutDate,
+	"draw-272/draw-272-15-logout/obs/filter-deleted":          deletedKept,
+	"draw-268/draw-268-03-logout/dr-1/expires-in":             logoutDate,
+	"draw-264/draw-264-15-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-263/draw-263-04-logout/dr-1/expires-in":             logoutDate,
+	"draw-262/draw-262-10-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-261/draw-261-11-logout/dr-2/expires-in":             logoutDate,
+	"draw-258/draw-258-15-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-257/draw-257-14-logout/dr-1/expires-in":             logoutDate,
+	"draw-256/draw-256-13-logout/dr-2/expires-in":             logoutDate,
+	"draw-252/draw-252-06-logout/dr-2/expires-in":             logoutDate,
+	"draw-251/draw-251-05-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-249/draw-249-09-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-247/draw-247-05-relogin/dr-3/addresses":             addressesBack,
+	"draw-246/draw-246-14-delete-device/obs/filter-deleted":   deletedKept,
+	"draw-244/draw-244-11-logout/obs/filter-deleted":          deletedKept,
+	"draw-242/draw-242-11-logout/obs/filter-deleted":          deletedKept,
+	"draw-241/draw-241-10-admin-expiry-on/dr-2/expiry-switch": switchWorks,
+	"draw-240/draw-240-18-logout/dr-2/expires-in":             logoutDate,
+	"draw-238/draw-238-17-logout/dr-1/expires-in":             logoutDate,
+	"draw-237/draw-237-16-logout/dr-2/expires-in":             logoutDate,
+	"draw-236/draw-236-02-logout/dr-1/expires-in":             logoutDate,
+	"draw-232/draw-232-08-relogin/dr-2/refusal-words":         textMissed,
+	"draw-232/draw-232-08-relogin/dr-2/outcome":               textMissed,
+	"draw-232/draw-232-08-relogin/dr-2/last-outcome":          textMissed,
+	"draw-1176/draw-1176-15-logout/dr-1/expires-in":           logoutDate,
+	"draw-1162/draw-1162-15-logout/dr-2/expires-in":           logoutDate,
+	"draw-1161/draw-1161-08-relogin/dr-2/tag-refusal":         textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/refusal-words":       textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/outcome":             textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/last-outcome":        textMissed,
+	"draw-1156/draw-1156-12-logout/dr-2/expires-in":           logoutDate,
+	"draw-1146/draw-1146-12-relogin/dr-3/refusal-words":       textMissed,
+	"draw-1146/draw-1146-12-relogin/dr-3/outcome":             textMissed,
+	"draw-1146/draw-1146-12-relogin/dr-3/last-outcome":        textMissed,
+	"draw-1144/draw-1144-14-logout/dr-1/expires-in":           logoutDate,
+	"draw-1143/draw-1143-02-delete-device/obs/filter-deleted": deletedKept,
+	"draw-1142/draw-1142-07-logout/dr-2/expires-in":           logoutDate,
+	"draw-1138/draw-1138-03-logout/dr-2/expires-in":           logoutDate,
+	"draw-1129/draw-1129-06-logout/obs/filter-deleted":        deletedKept,
+	"draw-1128/draw-1128-17-relogin/dr-3/addresses":           addressesBack,
+	"draw-1102/draw-1102-04-logout/dr-1/expires-in":           logoutDate,
+	"draw-1101/draw-1101-08-logout/dr-1/expires-in":           logoutDate,
+	"draw-1080/draw-1080-09-logout/dr-3/expires-in":           logoutDate,
+	"draw-1059/draw-1059-16-relogin/dr-3/addresses":           addressesBack,
+	"draw-1051/draw-1051-02-logout/dr-1/expires-in":           logoutDate,
+	"draw-1049/draw-1049-18-relogin/dr-1/tag-refusal":         textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/refusal-words":       textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/outcome":             textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/last-outcome":        textMissed,
+	"draw-1027/draw-1027-05-logout/dr-1/expires-in":           logoutDate,
 	"draw-147/draw-147-14-relogin/dr-3/outcome":               slowAnswer,
 	"draw-181/draw-181-10-admin-tags/dr-2/expiry-switch":      switchWorks,
 	"draw-181/draw-181-11-join/dr-2/expiry-switch":            switchWorks,
@@ -51,6 +135,18 @@ var drawnDiffers = map[string]string{
 	"draw-228/draw-228-04-relogin/dr-1/addresses":             addressesBack,
 	"draw-4/draw-4-05-relogin/dr-1/addresses":                 addressesBack,
 	"draw-8/draw-8-18-relogin/dr-1/addresses":                 addressesBack,
+}
+
+// drawnAdminTags are the steps, by history, at which an owner or admin of the
+// tailnet gets a tag for a device of theirs that the policy lets others give.
+// SaaS lets them have any tag it defines (node-tags-ask-back); headscale has no
+// such roles, refuses and expires the device, so the replay ends there.
+var drawnAdminTags = map[string]string{
+	"draw-1027": "draw-1027-11-bounce",
+	"draw-1129": "draw-1129-11-set-tags",
+	"draw-1134": "draw-1134-02-relogin",
+	"draw-1153": "draw-1153-09-set-tags",
+	"draw-1160": "draw-1160-03-set-tags",
 }
 
 // drawnAddressesBack are the logins, by capture, step and machine, that get the
@@ -180,8 +276,25 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 	}
 
+	last := drawnAdminTags[c.TestID]
+	require.True(
+		t,
+		last == "" || slices.ContainsFunc(
+			c.Steps,
+			func(s testcapture.Step) bool { return s.Name == last },
+		),
+		"no step %q",
+		last,
+	)
+
 	for i, step := range c.Steps {
 		if step.Name == "teardown" {
+			break
+		}
+
+		if step.Name == last {
+			t.Logf("ENDS %s: headscale has no owner or admin role", step.Name)
+
 			break
 		}
 

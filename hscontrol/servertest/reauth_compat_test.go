@@ -532,6 +532,7 @@ type chanceName struct {
 // login that changes the device's host name and its owner or tags. Eight equal
 // ones kept two. Headscale never keeps it.
 var namesKept = []string{
+	"draw-270/draw-270-11-relogin",
 	"node-name-kept/nk-nothing-change",
 	"node-name-kept/nk-ignored-change",
 	"node-name-owner/no-0-change",

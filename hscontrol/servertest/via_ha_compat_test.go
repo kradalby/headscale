@@ -1357,8 +1357,10 @@ func (r *stepReplay) restart(
 		func(b testcapture.Action) bool { return b.Node == a.Node },
 	)
 
-	// The state is the step's last, so of a login after this one too.
-	if !again && step.Captures[a.Node].BackendState == "NeedsLogin" {
+	// The state is the step's last, so of a login after this one too, or of a
+	// restart that asked for tags the node may not have.
+	if !again && step.Captures[a.Node].BackendState == "NeedsLogin" &&
+		registerOutcome(step.Register[a.Node]) != "accepted" {
 		r.restartLoggedOut(ctx, t, step.Name, a.Node)
 
 		return
@@ -1582,7 +1584,8 @@ func requestTags(a testcapture.Action, last []string) []string {
 		return last
 	}
 
-	return *a.RequestTags
+	// As the client sends them: in order, each once.
+	return slices.Compact(slices.Sorted(slices.Values(*a.RequestTags)))
 }
 
 // approver completes an interactive login as the user who owns key.
