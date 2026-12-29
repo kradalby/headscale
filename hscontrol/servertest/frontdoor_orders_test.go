@@ -8995,7 +8995,7 @@ var fdAims = []struct {
 	{
 		"the removal of a key is lost",
 		1,
-		func(fd *frontDoor) bool { return fd.forgetful && fd.patient },
+		func(fd *frontDoor) bool { return fd.patient },
 	},
 }
 
@@ -9791,9 +9791,10 @@ var lostKeyMeets = []string{
 // lostKey has the removal of the key that a node joined with get no answer to its
 // COMMIT, and the node or the key be used before the server can read whether it is
 // stored. Nobody has to ask again for the node to forget the key, nor to start the
-// server: [frontDoor.recovers] holds memory to the rows.
+// server: [frontDoor.recovers] holds memory to the rows. On a database that loses no
+// answer the read after the COMMIT fails.
 func (fd *frontDoor) lostKey(at string) ([]*op, policymodel.Node) {
-	if !fd.forgetful || !fd.patient || len(fd.w.Topology.Users) == 0 ||
+	if !fd.patient || len(fd.w.Topology.Users) == 0 ||
 		!fd.comes(6, "the removal of a key is lost") {
 		return nil, policymodel.Node{}
 	}
@@ -9830,7 +9831,17 @@ func (fd *frontDoor) lostKey(at string) ([]*op, policymodel.Node) {
 		}
 	}
 
-	return fd.unsureThen(removal, n, "(*State).DeletePreAuthKey(", fdKeyLost, meets), n
+	ops := fd.unsureThen(removal, n, "(*State).DeletePreAuthKey(", fdKeyLost, meets)
+
+	// A database that says how each COMMIT ended fails the read after it: the server
+	// then does not know which nodes forget the key.
+	if !fd.forgetful {
+		fd.faults = &fdFaults{readBack: true}
+		fd.faults.reads.Store(1)
+		fd.run.tally.step("the removal of a key is not read back")
+	}
+
+	return ops, n
 }
 
 // again is the same login once more, with its key.
