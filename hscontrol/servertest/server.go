@@ -21,6 +21,7 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -640,11 +641,16 @@ type dialedConn struct {
 	by string
 }
 
-// dialAs dials the server in the name of a client, made on this goroutine.
+// dialAs dials the server in the name of a client, made on this goroutine. Each dial has a
+// number, as the server does the same for two connections of one client that end at once.
 func (s *TestServer) dialAs(name string) netx.DialFunc {
 	name = goroutineLabel() + " " + name
 
+	var dials atomic.Int64
+
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		name := fmt.Sprintf("%s %d", name, dials.Add(1))
+
 		type dialed struct {
 			conn net.Conn
 			err  error
@@ -768,6 +774,16 @@ func (s *TestServer) Close() {
 	defer cancel()
 
 	_ = s.httpServer.Shutdown(ctx)
+
+	// Shutdown waits a random time before it looks again for connections in use, and by
+	// the machine's luck it finds one or none. A bubble's clock goes on from a whole
+	// moment, or the same draws would meet another minute's end in the next run.
+	if s.noSocket {
+		const whole = 100 * time.Millisecond
+
+		<-time.After(time.Until(time.Now().Truncate(whole).Add(whole)))
+	}
+
 	s.httpServer.Close()
 	s.ln.Close()
 

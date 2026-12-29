@@ -1072,9 +1072,16 @@ func newFDLate(points int) *fdLate {
 func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 	tb.Helper()
 
-	if cfg.Type != types.DatabasePostgres {
-		return false
-	}
+	return cfg.Type == types.DatabasePostgres && asksDatabase[bool](tb, cfg, `
+		SELECT EXISTS (SELECT 1 FROM pg_stat_activity w
+		JOIN pg_stat_activity h ON h.pid = ANY (pg_blocking_pids(w.pid))
+		WHERE w.datname = current_database() AND h.state = 'idle in transaction')`)
+}
+
+// asksDatabase is the one value that query gives on a connection of its own to cfg's
+// PostgreSQL.
+func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) T {
+	tb.Helper()
 
 	pg := cfg.Postgres
 	at := url.URL{
@@ -1091,19 +1098,14 @@ func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 	}
 	defer db.Close()
 
-	var waits bool
+	var got T
 
-	const asks = `SELECT EXISTS (
-		SELECT 1 FROM pg_stat_activity w
-		JOIN pg_stat_activity h ON h.pid = ANY (pg_blocking_pids(w.pid))
-		WHERE w.datname = current_database() AND h.state = 'idle in transaction')`
-
-	err = db.QueryRowContext(context.Background(), asks).Scan(&waits)
+	err = db.QueryRowContext(context.Background(), query).Scan(&got)
 	if err != nil {
 		tb.Fatalf("asking who waits: %v", err)
 	}
 
-	return waits
+	return got
 }
 
 // yield is the schedule's, but for what a race has come once the row of a node is gone and
@@ -1459,6 +1461,14 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		return f != nil && f.late != nil && f.met.Load() && !f.late.arrived.Load() &&
 			waitsForOpen(fd.tb, fd.stores)
 	}
+	if testDatabase != nil {
+		fd.sched.Waiting = func() int {
+			return asksDatabase[int](fd.tb, fd.stores, `SELECT count(*)
+				FROM pg_stat_activity WHERE datname = current_database()
+				AND cardinality(pg_blocking_pids(pid)) > 0`)
+		}
+	}
+
 	fd.tb.Cleanup(util.SetYield(fd.yield))
 
 	fd.forgetful = testDatabase != nil && uniform(fd.t, 3, "a reliable database") > 0
