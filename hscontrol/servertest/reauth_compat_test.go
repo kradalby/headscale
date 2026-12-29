@@ -607,6 +607,10 @@ func newReauthRun(
 	days := c.Input.Tailnet.Settings.DevicesKeyDurationDays
 	require.NotNil(t, days, "%s: no key duration", c.TestID)
 
+	for _, step := range c.Steps {
+		tellRefusal(step)
+	}
+
 	run := &reauthRun{
 		c: c,
 		r: newStepReplay(
@@ -1498,6 +1502,24 @@ func registerOutcome(attempts []testcapture.RegisterAttempt) string {
 	}
 
 	return strings.Join(append(out, last), ", ")
+}
+
+// tellRefusal adds to a refused login's register answers the refusal that only
+// the client's own message has: the client's log was read before it came.
+func tellRefusal(step testcapture.Step) {
+	if step.Result != "expected-refusal" {
+		return
+	}
+
+	_, logins := stepCells(step)
+	for node := range logins {
+		answers, text := step.Register[node], step.Captures[node].ErrMessage
+		if text == "" || len(answers) == 0 || lastOutcome(answers) != "waits" {
+			continue
+		}
+
+		step.Register[node] = append(answers, testcapture.RegisterAttempt{Err: text})
+	}
 }
 
 // lastOutcome is the server's last answer to a login. tailscaled goes on

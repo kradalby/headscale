@@ -22,8 +22,6 @@ const (
 		"which answer is the first differs"
 	nameLate = "NAME_LATE: SaaS gives the device its number at the first report after the login, not at the " +
 		"login; the replay gave it the recorded name in between, which headscale keeps"
-	textMissed = "TEXT_MISSED: SaaS refused, as the recording's result says, but the client's log was read " +
-		"before the text came"
 	newNameLate = "NEW_NAME_LATE: a login that renames the device does not make SaaS send the new name, to its " +
 		"clients or its peers; they get it with the next change. headscale sends it at once"
 	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
@@ -67,9 +65,6 @@ var drawnDiffers = map[string]string{
 	"draw-2026/draw-2026-22-down/dr-1-copy/filter":               deletedKept,
 	"draw-2026/draw-2026-21-relogin/dr-1-copy/filter":            deletedKept,
 	"draw-2026/draw-2026-20-delete-device/dr-1-copy/filter":      deletedKept,
-	"draw-2023/draw-2023-16-relogin/dr-1/refusal-words":          textMissed,
-	"draw-2023/draw-2023-16-relogin/dr-1/outcome":                textMissed,
-	"draw-2023/draw-2023-16-relogin/dr-1/last-outcome":           textMissed,
 	"draw-2022/draw-2022-10-kill/dr-1-copy/peers":                newNameLate,
 	"draw-2022/draw-2022-09-relogin/dr-1-copy/peers":             newNameLate,
 	"draw-2030/draw-2030-18-logout/dr-2/expires-in":              logoutDate,
@@ -192,19 +187,9 @@ var drawnDiffers = map[string]string{
 	"draw-238/draw-238-17-logout/dr-1/expires-in":                logoutDate,
 	"draw-237/draw-237-16-logout/dr-2/expires-in":                logoutDate,
 	"draw-236/draw-236-02-logout/dr-1/expires-in":                logoutDate,
-	"draw-232/draw-232-08-relogin/dr-2/refusal-words":            textMissed,
-	"draw-232/draw-232-08-relogin/dr-2/outcome":                  textMissed,
-	"draw-232/draw-232-08-relogin/dr-2/last-outcome":             textMissed,
 	"draw-1176/draw-1176-15-logout/dr-1/expires-in":              logoutDate,
 	"draw-1162/draw-1162-15-logout/dr-2/expires-in":              logoutDate,
-	"draw-1161/draw-1161-08-relogin/dr-2/tag-refusal":            textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/refusal-words":          textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/outcome":                textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/last-outcome":           textMissed,
 	"draw-1156/draw-1156-12-logout/dr-2/expires-in":              logoutDate,
-	"draw-1146/draw-1146-12-relogin/dr-3/refusal-words":          textMissed,
-	"draw-1146/draw-1146-12-relogin/dr-3/outcome":                textMissed,
-	"draw-1146/draw-1146-12-relogin/dr-3/last-outcome":           textMissed,
 	"draw-1144/draw-1144-14-logout/dr-1/expires-in":              logoutDate,
 	"draw-1143/draw-1143-02-delete-device/obs/filter-deleted":    deletedKept,
 	"draw-1142/draw-1142-07-logout/dr-2/expires-in":              logoutDate,
@@ -216,10 +201,6 @@ var drawnDiffers = map[string]string{
 	"draw-1080/draw-1080-09-logout/dr-3/expires-in":              logoutDate,
 	"draw-1059/draw-1059-16-relogin/dr-3/addresses":              addressesBack,
 	"draw-1051/draw-1051-02-logout/dr-1/expires-in":              logoutDate,
-	"draw-1049/draw-1049-18-relogin/dr-1/tag-refusal":            textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/refusal-words":          textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/outcome":                textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/last-outcome":           textMissed,
 	"draw-1027/draw-1027-05-logout/dr-1/expires-in":              logoutDate,
 	"draw-147/draw-147-14-relogin/dr-3/outcome":                  slowAnswer,
 	"draw-181/draw-181-10-admin-tags/dr-2/expiry-switch":         switchWorks,
