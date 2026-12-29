@@ -1530,6 +1530,7 @@ func (s *State) deleteNode(node types.NodeView) error {
 	// ErrNodeNotInNodeStore (persistNodeLocked), and holding it would keep
 	// concurrent deletes out of one group commit. The window between the row
 	// delete and this write is deliberate and short.
+	util.Yield("state: row deleted")
 	s.removeNode(node.ID())
 
 	if err != nil {
