@@ -28,8 +28,6 @@ const (
 		"not expired; headscale leaves the route with the last that served it"
 	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
 		"headscale tells it sooner"
-	keyBeforeTags = "KEY_BEFORE_TAGS: of a deleted key and a tag it may not ask for, Tailscale's refusal names " +
-		"the key; headscale's names the tag"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
 )
 
@@ -60,9 +58,6 @@ var drawnDiffers = map[string]string{
 	"draw-2057/draw-2057-17-logout/dr-2-copy/self":               newNameLate,
 	"draw-2051/draw-2051-08-relogin/dr-2-copy/state":             keyToldAtOnce,
 	"draw-2053/draw-2053-16-relogin/dr-1-copy/state":             expirySeen,
-	"draw-2055/draw-2055-09-relogin/dr-2/last-outcome":           keyBeforeTags,
-	"draw-2055/draw-2055-09-relogin/dr-2/refusal-words":          keyBeforeTags,
-	"draw-2055/draw-2055-09-relogin/dr-2/tag-refusal":            keyBeforeTags,
 	"draw-2060/draw-2060-18-logout/dr-2/expires-in":              logoutDate,
 	"draw-2060/draw-2060-16-delete-device/obs/filter-deleted":    deletedKept,
 	"draw-2059/draw-2059-21-logout/dr-1/expires-in":              logoutDate,
@@ -474,14 +469,8 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 
 		run.skips[k] = reason
-
-		switch {
-		case reason == addressesBack:
+		if reason == addressesBack {
 			run.headscale[k] = "new: IPv4 fresh, IPv6 fresh, node key reused"
-		case reason == keyBeforeTags && strings.HasSuffix(k, "/last-outcome"):
-			run.headscale[k] = "failed"
-		case reason == keyBeforeTags:
-			run.headscale[k] = "requested tags [tag:client] are invalid or not permitted"
 		}
 	}
 
