@@ -1812,6 +1812,10 @@ func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
 func (fd *frontDoor) excuses(at string, sent []*op) {
 	o := fd.faults.unexcused(sent)
 	if o == nil {
+		o = fd.unsureOfNothing(sent)
+	}
+
+	if o == nil {
 		return
 	}
 
@@ -1841,6 +1845,36 @@ func (fd *frontDoor) excuses(at string, sent []*op) {
 		o.failed(),
 		ran.String(),
 	)
+}
+
+// unsureOfNothing is the first of ops that the API told, as a read failed, that its device
+// is in doubt, though no COMMIT of the device was left without an answer; nil for none.
+func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
+	if fd.faults == nil {
+		return nil
+	}
+
+	for _, o := range ops {
+		if !o.lost || o.waitsForTags || !o.names(state.ErrDeviceUnsure) ||
+			!slices.ContainsFunc(
+				fd.faults.struck, func(s fdStrike) bool { return s.read && s.met(o) },
+			) ||
+			o.at.From.Before(fd.doubts[o.machine]) {
+			continue
+		}
+
+		if !slices.ContainsFunc(ops, func(p *op) bool {
+			return p != o && p.lost && p.machine == o.machine &&
+				slices.ContainsFunc(fd.faults.struck, func(s fdStrike) bool {
+					return !s.read && (!s.refused || s.commit) &&
+						s.turn < o.ended && s.met(p)
+				})
+		}) {
+			return o
+		}
+	}
+
+	return nil
 }
 
 // answersInTime fails if an operation hung or was answered late, and counts the slow
@@ -10104,6 +10138,109 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			}
 
 			assert.Same(t, want, f.unexcused(tt.ops))
+		})
+	}
+}
+
+// TestAFailedReadLeavesADeviceInDoubt: as a read fails the API may say that a device is in
+// doubt, if a COMMIT of that device got no answer, now or a moment ago.
+func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
+	const device, another = 1, 2
+
+	now := time.Now()
+	read := fdStrike{turn: 5, api: true, request: true, read: true}
+	commit := fdStrike{turn: 2, request: true}
+	refused := fdStrike{turn: 2, request: true, refused: true}
+
+	for _, tt := range []struct {
+		name   string
+		struck []fdStrike
+		doubts map[types.NodeID]time.Time
+		of     types.NodeID
+		told   string
+		want   bool
+	}{
+		{
+			"a COMMIT",
+			[]fdStrike{commit, read},
+			nil,
+			device,
+			"",
+			true,
+		},
+		{
+			"another's COMMIT",
+			[]fdStrike{commit, read},
+			nil,
+			another,
+			"",
+			false,
+		},
+		{
+			"a write refused",
+			[]fdStrike{refused, read},
+			nil,
+			device,
+			"",
+			false,
+		},
+		{
+			"no other fault",
+			[]fdStrike{read},
+			nil,
+			device,
+			"",
+			false,
+		},
+		{
+			"since before",
+			[]fdStrike{read},
+			map[types.NodeID]time.Time{device: now.Add(time.Second)},
+			another,
+			"",
+			true,
+		},
+		{
+			"over",
+			[]fdStrike{read},
+			map[types.NodeID]time.Time{device: now.Add(-time.Second)},
+			another,
+			"",
+			false,
+		},
+		{
+			"told of the read",
+			[]fdStrike{read},
+			nil,
+			another,
+			"a read failed",
+			true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lost := &op{
+				name: "a logout", client: &TestClient{}, machine: tt.of,
+				began: 1, ended: 3, lost: true,
+				failed: func() error { return errServerFailed },
+			}
+			asks := &op{
+				name: "a login", client: &TestClient{}, machine: device,
+				at: statemodel.Window{From: now}, began: 4, ended: 6, lost: true,
+				failed: func() error {
+					return &fdRefusalError{
+						status: http.StatusServiceUnavailable,
+						msg:    []byte(cmp.Or(tt.told, state.ErrDeviceUnsure.Error())),
+					}
+				},
+			}
+			fd := &frontDoor{faults: &fdFaults{struck: tt.struck}, doubts: tt.doubts}
+
+			var want *op
+			if !tt.want {
+				want = asks
+			}
+
+			assert.Same(t, want, fd.unsureOfNothing([]*op{lost, asks}))
 		})
 	}
 }

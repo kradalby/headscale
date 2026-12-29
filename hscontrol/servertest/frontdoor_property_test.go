@@ -7607,6 +7607,13 @@ func (fd *frontDoor) readFails(method, path string, status int, msg []byte) {
 		}
 	}
 
+	// What the read asked is what is stored of a device in doubt, and whether it is in
+	// doubt [frontDoor.excuses] tells once the race is over.
+	if fd.racing && status == http.StatusServiceUnavailable &&
+		bytes.Contains(msg, []byte(state.ErrDeviceUnsure.Error())) {
+		want = status
+	}
+
 	if status != want {
 		fd.t.Fatalf(
 			"%s %s: %d for a read that failed, not %d: %s",
