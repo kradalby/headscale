@@ -4765,7 +4765,8 @@ type loginOp struct {
 	fresh  bool
 	// shares: another client has its node key too, which is held. opened is whether the
 	// server gave it a page for a person, as it does for a node key that it does not know.
-	shares, opened bool
+	// approved is whether its answer was one that lets it in, and was taken.
+	shares, opened, approved bool
 	// before are what the client could be told of the node that had its node key while
 	// a person had yet to answer: the server does not go by the page then.
 	before []loginAnswer
@@ -5645,7 +5646,10 @@ func (l *loginOp) run() {
 		approve = func(authID string) error {
 			l.opened = true
 
-			return answers(authID)
+			err := answers(authID)
+			l.approved = err == nil && !l.rejects
+
+			return err
 		}
 	}
 
@@ -6230,6 +6234,11 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		}
 	}
 
+	// Who takes it next logs this client out.
+	if l.losesKey() {
+		m.keys[id] = fdKeys{node: l.held, disco: m.keys[id].disco}
+	}
+
 	if l.told != nil {
 		m.toldOf(l.told.PrivateNodeKey.Public(), id)
 
@@ -6292,7 +6301,7 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 
 	switch {
 	case l.op.then != nil || l.op.lost || startsOver:
-	case l.turnedAway():
+	case l.turnedAway(), l.losesKey():
 		// The login was a contact; the report left its address at most.
 		m.spoke[id] = true
 		m.called(id)
@@ -7082,6 +7091,14 @@ func (l *loginOp) judgeRefused(held, gone bool) string {
 	return ""
 }
 
+// losesKey reports whether l was stored, as the person who approved it was told, and its
+// client then refused, as another device has its node key. One that nobody approved is
+// refused at once, and its node keeps the client that it had.
+func (l *loginOp) losesKey() bool {
+	return l.told == nil && l.approved && l.err != nil &&
+		strings.Contains(l.err.Error(), errOtherMachine)
+}
+
 // judge holds what the client was told to the login it made, which took or
 // made node id: whom it is logged in as, or, once another operation took the
 // node or its key, that it must start over. was is what it could be told, by the
@@ -7102,8 +7119,7 @@ func (l *loginOp) judge(
 
 		return ""
 	// Once it is stored, its client asks who has its node key.
-	case l.told == nil && l.key == nil && seen.elsewhere &&
-		strings.Contains(l.err.Error(), errOtherMachine):
+	case l.losesKey() && seen.elsewhere:
 		m.steps = append(m.steps, fdExcuse+"a stored login loses its node key")
 
 		return ""
@@ -11682,16 +11698,18 @@ func TestAStoredLoginLosesItsNodeKey(t *testing.T) {
 	k := key.NewNode().Public()
 
 	for _, tt := range []struct {
-		name   string
-		sent   int64
-		device types.NodeID
-		err    string
-		want   bool
+		name     string
+		approved bool
+		sent     int64
+		device   types.NodeID
+		err      string
+		want     bool
 	}{
-		{"before its answer", 4, 2, errOtherMachine, true},
-		{"after its answer", 9, 2, errOtherMachine, false},
-		{"to its own device", 4, 1, errOtherMachine, false},
-		{"and another error", 4, 2, "500: internal server error", false},
+		{"before its answer", true, 4, 2, errOtherMachine, true},
+		{"approved by nobody", false, 4, 2, errOtherMachine, false},
+		{"after its answer", true, 9, 2, errOtherMachine, false},
+		{"to its own device", true, 4, 1, errOtherMachine, false},
+		{"and another error", true, 4, 2, "500: internal server error", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &frontDoor{
@@ -11703,7 +11721,7 @@ func TestAStoredLoginLosesItsNodeKey(t *testing.T) {
 			}
 
 			l := &loginOp{
-				held: k, near: m.w.Topology.Nodes[0],
+				held: k, near: m.w.Topology.Nodes[0], approved: tt.approved,
 				op:  &op{sent: 3, answered: 8},
 				err: errors.New(tt.err), //nolint:err113
 			}
@@ -11718,6 +11736,36 @@ func TestAStoredLoginLosesItsNodeKey(t *testing.T) {
 			assert.Equal(t, tt.want, got == "", got)
 		})
 	}
+}
+
+// TestALoginThatLostItsKeyIsLoggedOut: the node of a login that was stored, and whose key
+// another took, has no client that is logged in.
+func TestALoginThatLostItsKeyIsLoggedOut(t *testing.T) {
+	const own, other types.NodeID = 7, 8
+
+	srv, k := NewServer(t), key.NewNode().Public()
+	left := &TestClient{}
+	m := &frontDoor{
+		srv:   srv,
+		spoke: map[types.NodeID]bool{},
+		keys:  map[types.NodeID]fdKeys{own: {node: key.NewNode().Public()}},
+		nodes: map[types.NodeID]*fdNode{own: {tc: &TestClient{}}, other: {}},
+	}
+	refused := &loginOp{
+		fd: m, op: &op{}, shares: true, approved: true, held: k,
+		client: NewClient(t, srv, "refused"),
+		err:    errors.New(errOtherMachine), //nolint:err113
+	}
+
+	refused.holds(m, own)
+	assert.Equal(t, k, m.keys[own].node)
+	assert.False(t, m.nodes[own].loggedOut)
+
+	taker := &loginOp{fd: m, op: &op{}, shares: true, held: k, left: left}
+	taker.takesKey(m, other)
+
+	assert.True(t, m.nodes[own].loggedOut)
+	assert.Same(t, left, m.nodes[own].tc)
 }
 
 // TestAWaitingLoginIsToldOfTheHolder: a login left open is answered as the node that
