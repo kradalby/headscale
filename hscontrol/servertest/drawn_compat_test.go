@@ -24,8 +24,8 @@ const (
 		"login; the replay gave it the recorded name in between, which headscale keeps"
 	textMissed = "TEXT_MISSED: SaaS refused, as the recording's result says, but the client's log was read " +
 		"before the text came"
-	ownName = "OWN_NAME: a login that renames the device does not make SaaS send its clients the new name; " +
-		"they get it with the next change. headscale sends it at once"
+	newNameLate = "NEW_NAME_LATE: a login that renames the device does not make SaaS send the new name, to its " +
+		"clients or its peers; they get it with the next change. headscale sends it at once"
 	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
 		"not expired; headscale leaves the route with the last that served it"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
@@ -41,12 +41,12 @@ var drawnDiffers = map[string]string{
 	"draw-2010/draw-2010-07-logout/dr-2/expires-in":              logoutDate,
 	"draw-2010/draw-2010-03-logout/dr-1/expires-in":              logoutDate,
 	"draw-2009/draw-2009-14-logout/dr-1/expires-in":              logoutDate,
-	"draw-2009/draw-2009-13-admin-routes/dr-1-copy/self":         ownName,
-	"draw-2009/draw-2009-12-relogin/dr-1-copy/self":              ownName,
-	"draw-2006/draw-2006-10-relogin/dr-1-copy/self":              ownName,
-	"draw-2006/draw-2006-09-start/dr-1-copy/self":                ownName,
-	"draw-2006/draw-2006-08-kill/dr-1-copy/self":                 ownName,
-	"draw-2006/draw-2006-07-relogin/dr-1-copy/self":              ownName,
+	"draw-2009/draw-2009-13-admin-routes/dr-1-copy/self":         newNameLate,
+	"draw-2009/draw-2009-12-relogin/dr-1-copy/self":              newNameLate,
+	"draw-2006/draw-2006-10-relogin/dr-1-copy/self":              newNameLate,
+	"draw-2006/draw-2006-09-start/dr-1-copy/self":                newNameLate,
+	"draw-2006/draw-2006-08-kill/dr-1-copy/self":                 newNameLate,
+	"draw-2006/draw-2006-07-relogin/dr-1-copy/self":              newNameLate,
 	"draw-2008/draw-2008-08-logout/dr-1/expires-in":              logoutDate,
 	"draw-2008/draw-2008-03-logout/dr-1/expires-in":              logoutDate,
 	"draw-2007/draw-2007-13-logout/dr-1/expires-in":              logoutDate,

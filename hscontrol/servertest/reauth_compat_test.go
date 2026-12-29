@@ -2032,12 +2032,20 @@ func (r *stepReplay) keyChecks(step testcapture.Step) []stepCheck {
 
 		if a.Status == http.StatusOK {
 			var k struct {
-				Invalid bool `json:"invalid"`
+				Invalid bool      `json:"invalid"`
+				Expires time.Time `json:"expires"`
 			}
 
 			want = "valid"
 			if json.Unmarshal(a.Response, &k) == nil && k.Invalid {
 				want = "invalid"
+			}
+
+			// SaaS gives the expiry in whole seconds, so a read that close to it
+			// does not tell which of the two came first.
+			read := step.At.Add(time.Duration(a.OffsetMS) * time.Millisecond)
+			if read.Sub(k.Expires).Abs() < time.Second {
+				continue
 			}
 		}
 
