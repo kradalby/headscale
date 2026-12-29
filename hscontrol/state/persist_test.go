@@ -6719,7 +6719,7 @@ func TestBringNodeExpiryForwardDecidesInWriter(t *testing.T) {
 		read.NodeKey(),
 		soon.Add(-time.Minute),
 	)
-	require.ErrorIs(t, err, ErrExpiryExtension, "the admin expiry is earlier")
+	require.ErrorIs(t, err, ErrNodeKeyExpired, "the admin ended it")
 
 	current, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)

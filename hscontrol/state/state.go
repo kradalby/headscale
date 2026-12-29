@@ -5366,7 +5366,7 @@ func peerChangePersistWorthy(peerChange tailcfg.PeerChange) bool {
 // Tailscale SaaS does. While key expiry is on it may not be later than the stored
 // one, else [ErrExpiryExtension]: a client that got no answer asks for the same
 // again. While it is off any time is stored, and counts once an admin turns key
-// expiry on.
+// expiry on. A refusal, as [ErrNodeKeyExpired] of an expired node, comes with the node.
 func (s *State) BringNodeExpiryForward(
 	machine key.MachinePublic,
 	nodeKey key.NodePublic,
@@ -5422,7 +5422,7 @@ func (s *State) BringNodeExpiryForward(
 	}
 
 	if refused != nil {
-		return types.NodeView{}, refused
+		return node, refused
 	}
 
 	if node.IsExpired() {
@@ -5437,6 +5437,10 @@ func (s *State) BringNodeExpiryForward(
 func askExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) error {
 	if node.NodeKey != nodeKey {
 		return ErrNodeKeyNotCurrent
+	}
+
+	if node.IsExpired() {
+		return ErrNodeKeyExpired
 	}
 
 	if node.Expiry != nil && !node.Expiry.IsZero() {

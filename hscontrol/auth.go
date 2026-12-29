@@ -245,12 +245,7 @@ func (h *Headscale) handleLogout(
 			Bool("unexpected", true).
 			Msg("Node key expired, forcing re-authentication")
 
-		// Expiry does not change the machine's approval.
-		return &tailcfg.RegisterResponse{
-			NodeKeyExpired:    true,
-			MachineAuthorized: node.Approved(),
-			AuthURL:           "", // Client will need to re-authenticate
-		}, nil
+		return expiredResponse(node), nil
 	}
 
 	// If we get here, the node is not currently expired (or is ephemeral
@@ -269,6 +264,11 @@ func (h *Headscale) handleLogout(
 
 		if errors.Is(err, state.ErrExpiryExtension) {
 			return nil, NewHTTPError(http.StatusForbidden, err.Error(), err)
+		}
+
+		// An admin can have ended it since node was read.
+		if errors.Is(err, state.ErrNodeKeyExpired) {
+			return expiredResponse(updatedNode), nil
 		}
 
 		if nodeKeyGone(err) {
@@ -322,6 +322,15 @@ func (h *Headscale) handleLogout(
 func nodeKeyGone(err error) bool {
 	return errors.Is(err, state.ErrNodeKeyNotCurrent) ||
 		errors.Is(err, state.ErrNodeNotInNodeStore)
+}
+
+// expiredResponse tells the client of node, which is expired, to log in again. Expiry does
+// not change the machine's approval.
+func expiredResponse(node types.NodeView) *tailcfg.RegisterResponse {
+	return &tailcfg.RegisterResponse{
+		NodeKeyExpired:    true,
+		MachineAuthorized: node.Approved(),
+	}
 }
 
 // isAuthKey reports if the register request is a registration request
@@ -565,10 +574,7 @@ func (h *Headscale) handleRegisterWithAuthKey(
 
 	// The node as it was refused: it may be deleted by now.
 	if errors.Is(err, state.ErrNodeKeyExpired) {
-		return &tailcfg.RegisterResponse{
-			NodeKeyExpired:    true,
-			MachineAuthorized: node.Approved(),
-		}, nil
+		return expiredResponse(node), nil
 	}
 
 	// Before the error check: a failed policy refresh returns the saved node.
