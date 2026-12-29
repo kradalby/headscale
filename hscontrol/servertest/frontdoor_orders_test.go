@@ -5687,7 +5687,7 @@ func (fd *frontDoor) namesCross(
 	}
 
 	if fd.namesFail() {
-		if rapid.Bool().Draw(fd.t, "the report meets the login's write") {
+		if uniform(fd.t, 4, "the report comes at any time") > 0 {
 			fd.meetsWrite(again, says, wants, next)
 		}
 	}
@@ -5745,7 +5745,7 @@ func (fd *frontDoor) meetsWrite(again, says, wants *op, name string) {
 
 // letGo lets others go on until done, for a while.
 func (fd *frontDoor) letGo(point string, done func() bool) {
-	for range 20 {
+	for range 60 {
 		if done() {
 			return
 		}
@@ -5764,8 +5764,9 @@ func (fd *frontDoor) namesFail() bool {
 	fd.faults = &fdFaults{fails: true, failsNodes: true, servedFirst: true}
 	fd.faults.writes.Store(1)
 
-	// The server soon tries again, and the last is all until the race is over.
-	more := []int64{0, 3, math.MaxInt64}
+	// The server soon tries again, and the last is all until the race is over: only then
+	// a stop finds the rows as the refusal left them.
+	more := []int64{0, 3, math.MaxInt64, math.MaxInt64, math.MaxInt64}
 	fd.faults.more.Store(more[uniform(fd.t, len(more), "how many more")])
 
 	return true
