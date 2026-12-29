@@ -91,7 +91,7 @@ func refreshDraw(t *rapid.T, own *tailcfg.DERPMap) *tailcfg.DERPMap {
 func policyRelaysDraw(t *rapid.T) *tailcfg.DERPMap {
 	dm := &tailcfg.DERPMap{
 		Regions:            map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{},
-		OmitDefaultRegions: rapid.Bool().Draw(t, "omits the default regions"),
+		OmitDefaultRegions: rapid.IntRange(0, 3).Draw(t, "omits the default regions") == 3,
 	}
 	own := rapid.SampledFrom(relayRegions).Draw(t, "the policy's region")
 
@@ -99,7 +99,7 @@ func policyRelaysDraw(t *rapid.T) *tailcfg.DERPMap {
 		switch kind := rapid.IntRange(0, 3).Draw(t, "region of the policy"); {
 		case id == own, kind == 1:
 			dm.Regions[id] = regionDraw(t, id, "policy")
-		case kind == 2:
+		case kind >= 2:
 			dm.Regions[id] = nil
 		}
 	}
@@ -195,7 +195,7 @@ func (fd *frontDoor) recordsStep(at string) {
 		func() { fd.policyRelaysStep(at) },
 		func() { fd.alone(fd.refreshOp()) },
 	} {
-		if rapid.Bool().Draw(fd.t, "changed: "+recordsKinds[i]) {
+		if uniform(fd.t, 4, "not changed: "+recordsKinds[i]) > 0 {
 			change()
 			fd.quiet(at)
 		}
