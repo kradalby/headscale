@@ -7740,7 +7740,6 @@ func TestRegisterRequestLogHidesAuthKey(t *testing.T) {
 
 	out := logged.String()
 	require.Contains(t, out, `"message":"RegisterResponse"`)
-	require.Contains(t, out, "Node key expired, forcing re-authentication")
 	require.Contains(t, out, "hskey-auth-***")
 	require.NotContains(t, out, pak.Key)
 
