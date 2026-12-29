@@ -522,6 +522,83 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 	fd.w.Topology.Nodes[i], fd.keys[id] = n, keys
 }
 
+// startsWithout has the start find what it does if taken are lost, of which rows are the
+// changes.
+func (fd *frontDoor) startsWithout(taken map[*op]bool, rows []fdRow, order []*op) {
+	for _, row := range slices.Backward(rows) {
+		if taken[row.by] {
+			fd.takeBack(row, order)
+		}
+	}
+
+	for _, o := range order {
+		switch {
+		case taken[o] && !o.lost:
+			fd.storedAs(o)
+		case taken[o] && o.undone != nil:
+			o.undone(fd)
+		}
+	}
+}
+
+// losses are the sets of back, as bits, that a start may have lost, but for each that it
+// starts from the same model without as without one before: what is wrong with that one is
+// wrong with this one too.
+func (fd *frontDoor) losses(back []*op, rows []fdRow, order []*op) []int {
+	// found is all that [frontDoor.startsWithout] can change.
+	type found struct {
+		topology []policymodel.Node
+		nodes    map[types.NodeID]fdNode
+		keys     map[types.NodeID]fdKeys
+		armed    map[types.NodeID]fdArm
+	}
+
+	is := func() found {
+		f := found{
+			topology: fd.w.Topology.Nodes,
+			nodes:    make(map[types.NodeID]fdNode, len(fd.nodes)),
+			keys:     maps.Clone(fd.keys),
+			armed:    maps.Clone(fd.armed),
+		}
+		for id, nd := range fd.nodes {
+			f.nodes[id] = *nd
+		}
+
+		return f
+	}
+
+	var out []int
+
+	was := is()
+	seen := []found{was}
+
+	for lost := 1; lost < 1<<len(back); lost++ {
+		taken := map[*op]bool{}
+		for i, o := range back {
+			taken[o] = lost&(1<<i) != 0
+		}
+
+		fd.startsWithout(taken, rows, order)
+
+		now := is()
+		if !slices.ContainsFunc(
+			seen, func(f found) bool { return reflect.DeepEqual(f, now) },
+		) {
+			seen = append(seen, now)
+			out = append(out, lost)
+		}
+
+		fd.w.Topology.Nodes = was.topology
+		fd.keys, fd.armed = maps.Clone(was.keys), maps.Clone(was.armed)
+
+		for id, nd := range was.nodes {
+			*fd.nodes[id] = nd
+		}
+	}
+
+	return out
+}
+
 // undo has now be was, if it is as an operation left it.
 func undo[T any](now *T, left, was T) {
 	if reflect.DeepEqual(*now, left) {
@@ -1380,7 +1457,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	)
 
 	// One that only the streams are against is judged by them after the race.
-	if won == nil {
+	if won == nil && !before.cut {
 		won, order, _ = before.explain(all, collected, end)
 	}
 
@@ -2309,6 +2386,13 @@ func (fd *frontDoor) recovers(at string) {
 // explained bounds the different reasons against the orders a failure lists.
 const explained = 40
 
+// fdPlays bounds how often a race is played to explain it, so that the search ends. A race
+// that needs more fails: what is past the bound may explain it, and may not.
+const (
+	fdPlays = 20000
+	fdCut   = "the search for an order was cut, so none is proven to be missing"
+)
+
 // begin tells the operations of order of the model it starts from.
 func begin(order []*op, m *frontDoor) {
 	defer func() { m.asOf = time.Time{} }()
@@ -2394,8 +2478,17 @@ func (fd *frontDoor) explain(
 	// that were never done.
 	not := map[*op]bool{}
 
-	// taken are the operations that were done, and that the start took back.
+	// back are the operations of the order under way that the start may have taken back,
+	// rows what they changed, and taken those of them that it did.
+	var (
+		back []*op
+		rows []fdRow
+	)
+
 	taken := map[*op]bool{}
+
+	// plays is how often an order was played.
+	plays := 0
 
 	// split has the first write of an operation and the rest be two.
 	split := false
@@ -2414,9 +2507,10 @@ func (fd *frontDoor) explain(
 		var (
 			judges []func(*frontDoor) string
 			lag    = fdLag{on: late}
-			rows   []fdRow
 		)
 
+		plays++
+		rows = nil
 		m.lag = &lag
 		m.beside, m.meanwhile = order, meanwhile
 
@@ -2464,7 +2558,7 @@ func (fd *frontDoor) explain(
 				}
 
 				var was *frontDoor
-				if taken[o] && o.lost {
+				if o.lost && slices.Contains(back, o) {
 					was = m.fork()
 				}
 
@@ -2482,18 +2576,7 @@ func (fd *frontDoor) explain(
 		}
 
 		// All that ran beside a change saw it, until the start.
-		for _, row := range slices.Backward(rows) {
-			m.takeBack(row, order)
-		}
-
-		for _, o := range order {
-			switch {
-			case taken[o] && !o.lost:
-				m.storedAs(o)
-			case taken[o] && o.undone != nil:
-				o.undone(m)
-			}
-		}
+		m.startsWithout(taken, rows, order)
 
 		return m, judges, ""
 	}
@@ -2501,6 +2584,15 @@ func (fd *frontDoor) explain(
 	// ends plays order to its end. The server that stopped at once may have lost what it
 	// was told that failed: the reads showed that, and the start does not have it.
 	ends := func(order []*op) (*frontDoor, string) {
+		defer func() { back = nil }()
+
+		for _, o := range order {
+			if fd.stopped && fd.mayLose(o.machine) && !not[o] &&
+				fd.faults.takesBack(o, order) {
+				back = append(back, o)
+			}
+		}
+
 		m, judges, d := play(order)
 		if d != "" {
 			return m, d
@@ -2510,25 +2602,18 @@ func (fd *frontDoor) explain(
 			o.lostAtStop = false
 		}
 
+		losses := m.losses(back, rows, order)
+
 		d = end(m, judges)
 		if d == "" {
 			return m, ""
-		}
-
-		var back []*op
-
-		for _, o := range order {
-			if fd.stopped && fd.mayLose(o.machine) && !not[o] &&
-				fd.faults.takesBack(o, order) {
-				back = append(back, o)
-			}
 		}
 
 		defer clear(taken)
 
 		tried := []string{d}
 
-		for lost := 1; lost < 1<<len(back); lost++ {
+		for _, lost := range losses {
 			for i, o := range back {
 				taken[o] = lost&(1<<i) != 0
 			}
@@ -2579,6 +2664,12 @@ func (fd *frontDoor) explain(
 	var walk func(order, rest []*op) (*frontDoor, []*op)
 
 	walk = func(order, rest []*op) (*frontDoor, []*op) {
+		if plays >= fdPlays {
+			fd.cut = true
+
+			return nil, nil
+		}
+
 		// No order that starts like this one explains what a read here showed.
 		if n := len(order); n > 0 && order[n-1].read != nil && len(rest) > 0 {
 			if _, _, d := play(order); d != "" {
@@ -2687,7 +2778,14 @@ func (fd *frontDoor) explain(
 		}
 	}
 
-	diffs := make([]string, 0, len(against))
+	if won != nil {
+		fd.run.tally.step(fmt.Sprintf(
+			"race: plays to explain it: %d digits",
+			len(strconv.Itoa(plays)),
+		))
+	}
+
+	diffs := make([]string, 0, len(against)+1)
 	for d, order := range against {
 		diffs = append(diffs, order+": "+d)
 	}
@@ -2701,6 +2799,9 @@ func (fd *frontDoor) explain(
 	})
 
 	diffs = diffs[:min(len(diffs), explained)]
+	if fd.cut {
+		diffs = slices.Insert(diffs, 0, fmt.Sprintf("%s, after %d plays", fdCut, plays))
+	}
 
 	return won, order, diffs
 }
@@ -10619,6 +10720,68 @@ func TestOrdersLeaveApprovalInDoubt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAStartLosesEachModelOnce: changes that a start may have lost are tried together in
+// every way that leaves another model, and in no other: else a race of some logins whose
+// writes all failed is played for hours.
+func TestAStartLosesEachModelOnce(t *testing.T) {
+	const id = 1
+
+	fd := &frontDoor{
+		keys:  map[types.NodeID]fdKeys{id: {}},
+		nodes: map[types.NodeID]*fdNode{id: {name: "web"}},
+	}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+	changes := []func(){
+		func() { fd.nodes[id].name = "db" },
+		func() {},
+		func() { fd.w = fd.w.Apply(policymodel.SetExpired{ID: id, Expired: true}) },
+	}
+	order := make([]*op, 0, len(changes))
+	rows := make([]fdRow, 0, len(changes))
+
+	for _, does := range changes {
+		o := &op{lost: true, node: id}
+		was := fd.fork()
+
+		does()
+
+		order = append(order, o)
+		rows = append(rows, fd.changes(o, was)...)
+	}
+
+	assert.Equal(t, []int{0b001, 0b100, 0b101}, fd.losses(order, rows, order))
+	assert.Equal(t, "db", fd.nodes[id].name, "it only looks")
+	assert.True(t, fd.w.Topology.Nodes[0].Expired, "it only looks")
+}
+
+// TestAnOrderSearchThatIsCutFails: a race with too many orders fails, and says that some
+// were not tried.
+func TestAnOrderSearchThatIsCutFails(t *testing.T) {
+	fd := &frontDoor{run: &fdRun{tally: newFDTally()}}
+
+	ops := make([]*op, 9)
+	for i := range ops {
+		ops[i] = &op{
+			answered: math.MaxInt64,
+			apply: func(*frontDoor) func(*frontDoor) string {
+				return func(*frontDoor) string { return "" }
+			},
+		}
+	}
+
+	m, _, diffs := fd.explain(ops, nil, func(
+		*frontDoor, []func(*frontDoor) string,
+	) string {
+		return "another"
+	})
+	assert.Nil(t, m)
+	assert.True(t, fd.cut)
+	require.NotEmpty(t, diffs)
+	assert.Contains(t, diffs[0], fdCut)
+	assert.Contains(t, diffs[1], "another")
 }
 
 // TestStartTakesBackAFailedChange: a server that crashes at once loses a change that memory

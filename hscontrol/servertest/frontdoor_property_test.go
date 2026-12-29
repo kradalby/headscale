@@ -474,6 +474,8 @@ type frontDoor struct {
 	losesDoubted  bool
 	doubtedAtStop map[types.NodeID]bool
 	stopHow       string
+	// cut is that the search for an order of a race on this model came to its bound.
+	cut bool
 	// watch looks at a fork after each operation done to it.
 	watch []func(*op)
 	// spoke are the nodes whose clients were heard since the server was last
