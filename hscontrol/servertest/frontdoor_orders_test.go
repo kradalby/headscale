@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apiv0 "github.com/juanfont/headscale/hscontrol/api/headscale/v0"
@@ -32,6 +33,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"pgregory.net/rapid"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/envknob"
@@ -3929,6 +3931,13 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 	o := &op{name: "the collector", node: n.ID, machine: n.Machine(), run: func() {
 		deleted, err = fd.srv.App.CollectEphemeralForTest(n.ID)
 	}, failed: func() error { return err }}
+	// One that failed has the timer run for the whole timeout again.
+	o.undone = func(m *frontDoor) {
+		if arm := m.armed[n.ID]; err != nil && o.at.To.After(arm.at) {
+			arm.at = o.at.To
+			m.armed[n.ID] = arm
+		}
+	}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
 		nd := m.nodes[n.ID]
 		may := nd != nil && nd.Ephemeral
@@ -11314,6 +11323,42 @@ func TestNameHeld(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestAFailedCollectionStartsTheTimerAgain: the server waits the whole timeout again
+// after a deletion that failed, from then on and not for one that it did not ask for.
+func TestAFailedCollectionStartsTheTimerAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(t, ForSynctest(), WithEphemeralTimeout(time.Hour))
+		c := NewClient(t, srv, "n", WithEphemeral())
+		id := srv.State().ListNodes().At(0).ID()
+
+		require.NoError(t, srv.State().DB().DB.Callback().Delete().Before("gorm:delete").
+			Register("no-delete", func(tx *gorm.DB) { _ = tx.AddError(errWriteFails) }))
+
+		fd := &frontDoor{srv: srv, armed: map[types.NodeID]fdArm{id: {}}}
+		fd.nodes = map[types.NodeID]*fdNode{id: {tc: c}}
+		collects := func() *op {
+			o := fd.collectorOp(policymodel.Node{ID: id}, new(bool))
+			o.turn = &atomic.Int64{}
+			o.starts()
+			o.run()
+			o.ends()
+			o.undone(fd)
+
+			return o
+		}
+
+		require.NoError(t, collects().err(), "its session goes on")
+		assert.Zero(t, fd.armed[id].at)
+
+		c.Disconnect(t)
+		time.Sleep(time.Minute) //nolint:forbidigo // the bubble's clock
+
+		o := collects()
+		require.ErrorIs(t, o.err(), errWriteFails)
+		assert.Equal(t, o.at.To, fd.armed[id].at)
+	})
 }
 
 // TestLoginAvoidsNameFreeSince: a login names its node on what memory holds, which
