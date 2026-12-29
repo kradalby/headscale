@@ -5831,16 +5831,16 @@ func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
 		return nil, policymodel.Node{}
 	}
 
+	if ops, n := fd.leavesItsKey(at); ops != nil {
+		return ops, n
+	}
+
 	n, _ := fd.pick(
 		"one node key on",
 		func(policymodel.Node, *fdNode) bool { return true },
 	)
 	p := persist.Persist{PrivateNodeKey: key.NewNode()}
 	has := fd.nodes[n.ID].tc.Persist().PrivateNodeKey
-
-	if ops := fd.leavesItsKey(at, n, has); ops != nil {
-		return ops, n
-	}
 
 	known := !has.IsZero() && rapid.Bool().Draw(fd.t, "a client has it")
 	copied := rapid.Bool().Draw(fd.t, "on another device")
@@ -5920,34 +5920,41 @@ func (fd *frontDoor) losesItsKey(ops []*op) *op {
 	return nil
 }
 
-// leavesItsKey has n's user log in on its device under a new node key, and at once
-// another user under the one that n has: if in that order, n's old stream goes on while
-// its key is another node's.
-func (fd *frontDoor) leavesItsKey(
-	at string,
-	n policymodel.Node,
-	has key.NodePrivate,
-) []*op {
-	owner, ok := fd.w.Topology.User(n.User)
+// leavesItsKey has the user of a node log in on its device under a new node key, and at
+// once another user under the one that the node has: if in that order, the old stream goes
+// on while its key is another node's.
+func (fd *frontDoor) leavesItsKey(at string) ([]*op, policymodel.Node) {
+	if len(fd.w.Topology.Users) < 2 || !rapid.Bool().Draw(fd.t, "a node leaves its key") {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("leaves its key", func(n policymodel.Node, nd *fdNode) bool {
+		_, owned := fd.w.Topology.User(n.User)
+
+		return owned && !n.Tagged() && !nd.tc.Persist().PrivateNodeKey.IsZero()
+	})
+	if !some {
+		return nil, n
+	}
+
+	owner, _ := fd.w.Topology.User(n.User)
 	others := slices.DeleteFunc(
 		slices.Clone(fd.w.Topology.Users),
 		func(u policymodel.User) bool { return u.ID == n.User },
 	)
-
-	if has.IsZero() || !ok || n.Tagged() || len(others) == 0 ||
-		uniform(fd.t, 3, "a node leaves its key") > 0 {
-		return nil
-	}
-
 	other := others[uniform(fd.t, len(others), "who takes it")]
-	p := persist.Persist{PrivateNodeKey: has}
+	p := persist.Persist{PrivateNodeKey: fd.nodes[n.ID].tc.Persist().PrivateNodeKey}
 
 	fd.run.tally.step("one node key: its node leaves it as another takes it")
 
-	return []*op{
-		fd.loginOf(at, n, fd.mint(at, owner, nil), true).op,
-		fd.sharing(at, n, fd.mint(at, other, nil), p, false),
+	leaves := fd.loginOf(at, n, fd.mint(at, owner, nil), true).op
+	takes := fd.sharing(at, n, fd.mint(at, other, nil), p, false)
+
+	if rapid.Bool().Draw(fd.t, "once the first is in") {
+		leaves.over, takes.after = make(chan struct{}), leaves
 	}
+
+	return []*op{leaves, takes}, n
 }
 
 // comesFirst has a login on n's device wait for a person, and another client come under
@@ -8947,7 +8954,7 @@ var fdAims = []struct {
 	},
 	{
 		"one node key",
-		1,
+		2,
 		nil,
 	},
 	{
