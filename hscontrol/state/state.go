@@ -271,6 +271,9 @@ type State struct {
 	// sshCheckMu, durableMu, the ping tracker's, the world's writeMu and
 	// outageMu.
 	ownersMu lockorder.RWMutex[lockorder.Owners]
+	// unsureEnds are the deletions of a user whose COMMIT got no answer: see
+	// [State.leavesWithUser]. ownersMu guards them.
+	unsureEnds []*UserDeletion
 
 	// nodeInserted, when set, runs after a new node's row commits and
 	// before the node enters the graph; see
@@ -1569,12 +1572,17 @@ func (s *State) deleteNodeRow(node types.NodeView) error {
 	return s.deleteRowLocked(node)
 }
 
-// deleteRowLocked is [State.deleteNodeRow] for a caller holding the row lock.
+// deleteRowLocked is [State.deleteNodeRow] for a caller holding the row lock and
+// ownersMu.
 func (s *State) deleteRowLocked(node types.NodeView) error {
 	_, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (struct{}, error) {
 		return struct{}{}, hsdb.DeleteNode(tx, node.AsStruct())
 	})
 	s.deviceWriteEnded(node.MachineKey(), node.ID(), nil, err)
+
+	if errors.Is(err, hsdb.ErrNodeNotFound) && s.leavesWithUser(node.ID()) {
+		return ErrDeviceUnsure
+	}
 
 	return err
 }
@@ -5884,6 +5892,7 @@ func (s *State) DeleteUserIf(
 
 	del, err := s.destroyUser(userID, withNodes, expect)
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.unsureEnds = append(s.unsureEnds, del)
 		s.startLearner(func() { s.learnUserDeletion(del) })
 	}
 

@@ -610,6 +610,11 @@ func (s *State) settleDevice(dev device) error {
 		}
 	}
 
+	// The doubt stays until the end of the user is known.
+	if slices.ContainsFunc(gone, s.leavesWithUser) {
+		return ErrDeviceUnsure
+	}
+
 	deleted := s.world.settle(doubt.join, joined, updates, gone, s.decideAgain)
 
 	for _, row := range rows {
@@ -808,6 +813,11 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 	if len(users) > 0 {
 		log.Info().Uint64(zf.UserID, uint64(del.User.ID)).Msg("the user was not deleted")
 
+		s.ownersMu.Lock()
+		defer s.ownersMu.Unlock()
+
+		s.userEndKnownLocked(del)
+
 		return nil
 	}
 
@@ -832,9 +842,29 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 		func(n *types.Node) bool { return rows.Contains(n.ID) },
 	)
 
+	s.userEndKnownLocked(del)
 	s.userDeleted(&ended, unlockOwners)
 
 	return nil
+}
+
+// leavesWithUser reports whether node id leaves with its user if a deletion is stored
+// whose COMMIT got no answer. Who finds its row gone then leaves it in memory, or
+// it would be gone while the user's other nodes are served: all go in one step, by
+// [State.learnUserDeletion]. The caller holds ownersMu.
+func (s *State) leavesWithUser(id types.NodeID) bool {
+	return slices.ContainsFunc(s.unsureEnds, func(del *UserDeletion) bool {
+		return slices.ContainsFunc(
+			del.Nodes, func(n *types.Node) bool { return n.ID == id },
+		)
+	})
+}
+
+// userEndKnownLocked ends the doubt of del. The caller holds ownersMu exclusive.
+func (s *State) userEndKnownLocked(del *UserDeletion) {
+	s.unsureEnds = slices.DeleteFunc(
+		s.unsureEnds, func(d *UserDeletion) bool { return d == del },
+	)
 }
 
 // learnUserWrite has the policy read the users once a write of user id, whose

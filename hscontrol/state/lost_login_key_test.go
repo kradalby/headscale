@@ -261,7 +261,8 @@ func TestSettledDeviceHasTheKeyOfItsRow(t *testing.T) {
 }
 
 // TestLoginOfAUserWhoGoes: the COMMIT of a user's deletion lost its answer and lands
-// while a login of that user runs. The login is refused as it is after the deletion.
+// while a login of that user runs. The login is refused as it is after the deletion, at
+// its next try if it met a node of the user.
 func TestLoginOfAUserWhoGoes(t *testing.T) {
 	t.Parallel()
 
@@ -334,7 +335,16 @@ func TestLoginOfAUserWhoGoes(t *testing.T) {
 				callbacks.Update().Before("gorm:update").Register(hook, atNode),
 			)
 
-			require.ErrorIs(t, login(), tt.want)
+			err = login()
+			if tt.known && !tt.tagged {
+				// The node leaves with the user's others, once the server knows.
+				require.ErrorIs(t, err, ErrDeviceUnsure)
+				s.WaitLearnedForTest()
+
+				err = login()
+			}
+
+			require.ErrorIs(t, err, tt.want)
 
 			select {
 			case <-lands:

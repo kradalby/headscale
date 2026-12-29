@@ -1512,6 +1512,8 @@ func TestUnknownEndOfAUser(t *testing.T) {
 
 				held, _ := s.GetNodeByID(made.ID())
 				assert.True(t, held.CreatedByUserID().Valid())
+				require.NoError(t, s.DeleteNode(owned))
+				assert.ErrorIs(t, s.DeleteNode(owned), ErrNodeNotInNodeStore)
 
 				return
 			}
@@ -1530,6 +1532,89 @@ func TestUnknownEndOfAUser(t *testing.T) {
 			assert.True(t, knows(bob.user.ID))
 		})
 	}
+}
+
+// TestNodesOfAUserLeaveTogether: who finds the row of a node gone, while the end of its
+// user is not known, does not take that node alone out of memory.
+func TestNodesOfAUserLeaveTogether(t *testing.T) {
+	t.Parallel()
+
+	for name, find := range map[string]func(*State, types.NodeView, string) error{
+		"its restart": func(s *State, n types.NodeView, _ string) error {
+			return s.restartForTest(n, "a key that went with the user")
+		},
+		"its restart with another's key": func(
+			s *State, n types.NodeView, others string,
+		) error {
+			return s.restartForTest(n, others)
+		},
+		"an admin": func(s *State, n types.NodeView, _ string) error {
+			return s.DeleteNode(n)
+		},
+		"an admin who read it": func(s *State, n types.NodeView, _ string) error {
+			return s.DeleteNodeIf(n.ID(), n.Revision())
+		},
+		"the collector": func(s *State, n types.NodeView, _ string) error {
+			_, err := s.DeleteEphemeralNode(n.ID())
+
+			return err
+		},
+		"the end of another doubt": func(s *State, n types.NodeView, _ string) error {
+			s.beforeLearn = func() { <-s.stopping.Done() }
+			dev := device{machine: n.MachineKey()}
+			s.doubt(dev, func(d *deviceDoubt) { d.nodes[n.ID()] = nil })
+
+			return s.tryLearn(dev)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, alice, bob := loginState(t)
+			l := lostCommitLogins{t: t, s: s, user: alice}
+			others := lostCommitLogins{t: t, s: s, user: bob}.key(true)
+
+			authKey := l.keyFrom(db.NewPreAuthKey{Reusable: true, Ephemeral: true})
+			one, err := l.join(key.NewMachine().Public(), authKey)
+			require.NoError(t, err)
+			two, err := l.join(key.NewMachine().Public(), authKey)
+			require.NoError(t, err)
+
+			del, err := s.destroyUser(types.UserID(alice.ID), true, "")
+			require.NoError(t, err)
+
+			s.unsureEnds = append(s.unsureEnds, del)
+
+			served := func(n types.NodeView) bool {
+				_, ok := s.GetNodeByID(n.ID())
+
+				return ok
+			}
+
+			require.ErrorIs(t, find(s, one, others), ErrDeviceUnsure)
+			assert.True(t, served(one))
+			assert.True(t, served(two))
+
+			require.NoError(t, s.tryLearnUserDeletion(del))
+			assert.False(t, served(one))
+			assert.False(t, served(two))
+			assert.NotErrorIs(t, find(s, one, others), ErrDeviceUnsure)
+		})
+	}
+}
+
+// restartForTest has the client of n register under the node key that it has.
+func (s *State) restartForTest(n types.NodeView, authKey string) error {
+	_, err := s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			NodeKey:  n.NodeKey(),
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+		},
+		n.MachineKey(),
+	)
+
+	return err
 }
 
 // TestEndOfAUserFreesNoAddressTwice: a node of a user whose end is not known yet

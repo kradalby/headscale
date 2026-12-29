@@ -37,7 +37,8 @@ const loginAttempts = 5
 // The row goes first in a delete, so a login can choose a node that is gone but
 // for the graph. It then takes the node out of the graph itself, which is what
 // the delete does next and does again to no effect, and chooses again: no
-// login waits for a delete, and each such turn has one node less to choose.
+// login waits for a delete, and each such turn has one node less to choose. A node
+// that can be gone with its user stays, and its client tries again.
 func (s *State) takeOver(login func() (types.NodeID, error)) error {
 	var err error
 
@@ -48,6 +49,10 @@ func (s *State) takeOver(login func() (types.NodeID, error)) error {
 
 		switch {
 		case chosen != 0 && errors.Is(err, ErrNodeNotInNodeStore):
+			if s.leavesWithUser(chosen) {
+				return ErrDeviceUnsure
+			}
+
 			s.removeNode(chosen)
 		case errors.Is(err, ErrLoginNodeChanged):
 			attempts++
