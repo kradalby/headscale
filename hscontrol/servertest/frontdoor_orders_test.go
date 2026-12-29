@@ -9737,12 +9737,12 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 	case what == 6 && len(local) > 0:
 		u := local[uniform(fd.t, len(local), "the user written")]
 
-		loses("(*State).writeUser(", fd.drawLate())
+		loses("(*State).writeUser(", fd.drawLateForStart())
 
 		return []*op{fd.userRename(u)}
 	}
 
-	loses("(*State).writePolicyLocked(", fd.drawLate())
+	loses("(*State).writePolicyLocked(", fd.drawLateForStart())
 
 	return []*op{fd.policyOp()}
 }

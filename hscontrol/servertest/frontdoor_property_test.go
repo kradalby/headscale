@@ -1150,11 +1150,29 @@ func (fd *frontDoor) drawLate() *fdLate {
 	l.ofLogin, l.lands = ofLogin, rapid.Bool().Draw(fd.t, "it lands at once")
 
 	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
-		l.afterStart = true
-		l.points.Store(math.MaxInt64)
+		l.waitForStart()
 	}
 
 	return l
+}
+
+// drawLateForStart is [frontDoor.drawLate], mostly of one that arrives after the next
+// start: what every start reads and no device waits for.
+func (fd *frontDoor) drawLateForStart() *fdLate {
+	if uniform(fd.t, 4, "it arrives at any time") == 0 {
+		return fd.drawLate()
+	}
+
+	l := newFDLate(0)
+	l.waitForStart()
+	fd.tb.Cleanup(l.arrive)
+
+	return l
+}
+
+func (l *fdLate) waitForStart() {
+	l.afterStart = true
+	l.points.Store(math.MaxInt64)
 }
 
 // fdFaults are the faults drawn for a race, and what became of them. The server
