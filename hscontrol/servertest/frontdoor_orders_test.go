@@ -8978,6 +8978,11 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdCheckWaits,
+		3,
+		nil,
+	},
+	{
 		"a join is decided on again",
 		1,
 		func(fd *frontDoor) bool { return fd.approval },
@@ -9170,14 +9175,14 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	}
 
 	if len(ops) == 0 {
-		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
-			ops, focus = goes, n
+		if asks, n := fd.asksAsItEnds(); len(asks) > 0 {
+			ops, focus = asks, n
 		}
 	}
 
 	if len(ops) == 0 {
-		if asks, n := fd.asksAsItEnds(); len(asks) > 0 {
-			ops, focus = asks, n
+		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
+			ops, focus = goes, n
 		}
 	}
 
@@ -9961,7 +9966,7 @@ func (fd *frontDoor) raceWaits(
 
 	// An approval under another policy than the check was asked under lets in once, and
 	// is not remembered.
-	if approves && rapid.Bool().Draw(fd.t, "the policy moves before the approval") {
+	if approves && uniform(fd.t, 3, "the policy moves before the approval") > 0 {
 		fd.edit(at, policymodel.DrawPolicyEdit(fd.t, fd.w, false), nil)
 		fd.quiet(at)
 		fd.run.tally.step("the policy moves before an ssh check is approved")
