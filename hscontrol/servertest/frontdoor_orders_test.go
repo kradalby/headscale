@@ -934,6 +934,13 @@ type fdNamed struct {
 	by   *op
 }
 
+// fdRenamed is that by renamed user, who was called was.
+type fdRenamed struct {
+	user uint
+	was  string
+	by   *op
+}
+
 // renames has o give node id name.
 func (fd *frontDoor) renames(o *op, id types.NodeID, name string) {
 	nd := fd.nodes[id]
@@ -2335,7 +2342,8 @@ func (fd *frontDoor) explain(
 	// split has the first write of an operation and the rest be two.
 	split := false
 
-	// meanwhile has a login leave what a report said while it was stored.
+	// meanwhile has a login leave what a report said while it was stored, and decide
+	// before its user was renamed.
 	meanwhile := false
 
 	// late has the reads miss what was stored and not shown yet.
@@ -2584,7 +2592,9 @@ func (fd *frontDoor) explain(
 		}
 	}
 
-	if won == nil && slices.ContainsFunc(ops, func(o *op) bool { return o.renames }) {
+	if won == nil && slices.ContainsFunc(ops, func(o *op) bool {
+		return o.renames || o.name == fdUserRename
+	}) {
 		meanwhile = true
 		won, order = walk(nil, append(slices.Clone(parts), ops...))
 	}
@@ -5896,7 +5906,9 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 
 	forgotten := l.wait != nil && l.wait.lost
 	if !gone && !l.rejects && !forgotten {
-		out = m.loginOutcome(machine, l.user, k, l.tags)
+		m.beforeRename(l.op, l.user.ID, func() {
+			out = m.loginOutcome(machine, l.user, k, l.tags)
+		})
 		// Of a user's own node it stays, as [frontDoor.loginOutcome] has it.
 		if was, own := m.w.Topology.Node(out.id); l.byID && (!own || was.Tagged()) {
 			out.method = util.RegisterMethodCLI
@@ -5923,13 +5935,17 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 	}
 
 	id := out.id
-	if id == 0 {
-		id = l.join(m, near, out)
-		m.notes(l.op, fmt.Sprintf("makes n%d%s", id, l.with()))
-	} else {
-		l.renew(m, out)
-		m.notes(l.op, fmt.Sprintf("takes n%d%s", id, l.with()))
-	}
+	did := "takes"
+
+	m.beforeRename(l.op, l.user.ID, func() {
+		if id == 0 {
+			id = l.join(m, near, out)
+			did = "makes"
+		} else {
+			l.renew(m, out)
+		}
+	})
+	m.notes(l.op, fmt.Sprintf("%s n%d%s", did, id, l.with()))
 
 	l.holds(m, id)
 
@@ -6990,6 +7006,28 @@ func (fd *frontDoor) keepsHost(o *op, id types.NodeID) bool {
 	return true
 }
 
+// beforeRename has login o decide, in the orders tried so, while user u still has the
+// name from before a rename that ran beside it: the server judges the tags and the
+// routes of a login before it takes the node, and what came between saw the rename.
+func (fd *frontDoor) beforeRename(o *op, u uint, decides func()) {
+	i := slices.IndexFunc(fd.renamed, func(r fdRenamed) bool {
+		return r.user == u && !r.by.before(o)
+	})
+	now, there := fd.w.Topology.User(u)
+
+	if !fd.meanwhile || i < 0 || !there {
+		decides()
+
+		return
+	}
+
+	fd.steps = append(fd.steps, "a login decides before the rename of its user")
+
+	fd.editModel(policymodel.RenameUser{ID: u, Name: fd.renamed[i].was})
+	decides()
+	fd.editModel(policymodel.RenameUser{ID: u, Name: now.Name})
+}
+
 // settlesName gives node id the name got, if it is one that a login without an answer
 // may have left it: the server gives the name once it has read that the login is
 // stored, and a name that was held before can be free by then.
@@ -7779,7 +7817,9 @@ func (fd *frontDoor) userRename(u policymodel.User) *op {
 		return there
 	}
 
-	o := fd.admin(fdUserRename, func() error {
+	var o *op
+
+	o = fd.admin(fdUserRename, func() error {
 		return fd.send(
 			http.MethodPost,
 			fmt.Sprintf("/api/v1/user/%d/rename/%s", u.ID, name),
@@ -7794,6 +7834,11 @@ func (fd *frontDoor) userRename(u policymodel.User) *op {
 			},
 		)
 	}, func(m *frontDoor, _ statemodel.Window) {
+		was, _ := m.w.Topology.User(u.ID)
+		m.renamed = append(
+			slices.Clone(m.renamed),
+			fdRenamed{user: u.ID, was: was.Name, by: o},
+		)
 		m.editModel(policymodel.RenameUser{ID: u.ID, Name: name})
 	}, refusal{exists, http.StatusConflict})
 	o.user = u.ID
@@ -11390,6 +11435,39 @@ func TestNameHeld(t *testing.T) {
 				m.canName(&op{began: 3, ended: 5}, other, "n8"),
 				"the name that it has",
 			)
+		})
+	}
+}
+
+// TestALoginDecidesBeforeARename: under the name that its user had when it was sent, and
+// under no other: not where the rename was over by then, nor where no order needs it.
+func TestALoginDecidesBeforeARename(t *testing.T) {
+	const alice = 1
+
+	rename := &op{sent: 2, answered: 4}
+	fd := &frontDoor{renamed: []fdRenamed{{user: alice, was: "alice", by: rename}}}
+	fd.w.Topology.Users = []policymodel.User{{ID: alice, Name: "raced0"}}
+
+	for _, tt := range []struct {
+		name      string
+		sent      int64
+		user      uint
+		meanwhile bool
+		want      string
+	}{
+		{"beside it", 1, alice, true, "alice"},
+		{"after it", 5, alice, true, "raced0"},
+		{"in the other orders", 1, alice, false, "raced0"},
+		{"of another user", 1, 2, true, "raced0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ""
+			fd.meanwhile = tt.meanwhile
+			fd.beforeRename(&op{sent: tt.sent}, tt.user, func() {
+				got = fd.w.Topology.Users[0].Name
+			})
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, "raced0", fd.w.Topology.Users[0].Name)
 		})
 	}
 }
