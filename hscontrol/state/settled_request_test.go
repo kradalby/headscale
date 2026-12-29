@@ -5,8 +5,11 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -104,4 +107,65 @@ func TestLogoutSettlesALostLogin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAskedExpiryWaitsForLogin: an expiry that a client asks for while another
+// user logs in under its node key goes to the node that has the key after that.
+func TestAskedExpiryWaitsForLogin(t *testing.T) {
+	s, alice, bob := loginState(t)
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+	login := func(user *types.User) (types.NodeView, error) {
+		authID := types.MustAuthID()
+
+		err := s.SetAuthCacheEntry(
+			authID,
+			types.NewRegisterAuthRequest(&types.RegistrationData{
+				MachineKey: machine,
+				NodeKey:    nodeKey,
+				Hostname:   "device",
+				Hostinfo:   &tailcfg.Hostinfo{Hostname: "device"},
+			}),
+		)
+		if err != nil {
+			return types.NodeView{}, err
+		}
+
+		return s.HandleNodeFromAuthPath(
+			authID,
+			types.UserID(user.ID),
+			nil,
+			util.RegisterMethodOIDC,
+		)
+	}
+
+	old, err := login(alice)
+	require.NoError(t, err)
+
+	later := time.Now().Add(time.Hour).Truncate(time.Second)
+	asked := make(chan error, 1)
+
+	// The login is stored, and memory lacks it.
+	s.SetNodeInsertedHookForTesting(func() {
+		go func() {
+			_, err := s.BringNodeExpiryForward(machine, nodeKey, later)
+			asked <- err
+		}()
+
+		assert.Never(
+			t,
+			func() bool { return len(asked) > 0 },
+			50*time.Millisecond,
+			time.Millisecond,
+		)
+	})
+
+	holder, err := login(bob)
+	require.NoError(t, err)
+	require.NotEqual(t, old.ID(), holder.ID())
+	require.NoError(t, <-asked)
+
+	holder, ok := s.GetNodeByID(holder.ID())
+	require.True(t, ok)
+	assert.True(t, later.Equal(holder.Expiry().Get()), "%v", holder.Expiry())
 }
