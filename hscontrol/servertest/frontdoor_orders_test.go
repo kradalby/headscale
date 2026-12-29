@@ -7548,17 +7548,25 @@ func (fd *frontDoor) checkOp(at string) (*fdWait, policymodel.Node) {
 	}
 	path, body := fd.verdict("approve", auth)
 	o.run = func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
+		until := time.Now().Add(fdHang)
 
 		// A person whose approval met a connection that broke, or a database that did,
 		// approves again: the destination asks for as long as nobody has answered.
 		approve := func() {
 			answer = fd.send(http.MethodPost, path, body, nil)
-			if o.lostWith(answer) {
-				_ = fd.send(http.MethodPost, path, body, nil)
+
+			// The next one can find a connection that is broken already.
+			for again := answer; o.lostWith(again) && time.Now().Before(until); {
+				again = fd.send(http.MethodPost, path, body, nil)
+				if o.lostWith(again) {
+					<-time.After(time.Second)
+				}
 			}
 		}
+
+		ctx, cancel := context.WithDeadline(context.Background(), until)
+		defer cancel()
+
 		ask := func() {
 			action, wait = tc.SSHAction(ctx, p.src.ID, dst.ID, p.login, auth.Raw())
 		}
@@ -9733,6 +9741,8 @@ func TestAnUnknownNodeKeyIsAnAnswer(t *testing.T) {
 
 	//nolint:err113
 	assert.False(t, o.lostWith(errors.New("initial fetch failed 404: node not found")))
+	//nolint:err113
+	assert.False(t, o.lostWith(errors.New("SSHAction(n1): 404: dst node not found")))
 	//nolint:err113
 	assert.True(t, o.lostWith(errors.New("initial fetch failed 500: a fault")))
 
