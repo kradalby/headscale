@@ -266,11 +266,12 @@ func TestLoginOfAUserWhoGoes(t *testing.T) {
 	t.Parallel()
 
 	for name, tt := range map[string]struct {
-		known, browser bool
-		want           error
+		known, tagged, browser bool
+		want                   error
 	}{
 		"with a key":                {want: db.ErrPreAuthKeyNotFound},
 		"with a key, a known one":   {known: true, want: db.ErrPreAuthKeyNotFound},
+		"with a key, a tagged one":  {known: true, tagged: true, want: db.ErrPreAuthKeyNotFound},
 		"in a browser":              {browser: true, want: db.ErrUserNotFound},
 		"in a browser, a known one": {known: true, browser: true, want: db.ErrUserNotFound},
 	} {
@@ -281,8 +282,18 @@ func TestLoginOfAUserWhoGoes(t *testing.T) {
 
 			machine, authKey := key.NewMachine().Public(), l.key(true)
 			if tt.known {
-				_, err := l.join(machine, authKey)
+				node, err := l.join(machine, authKey)
 				require.NoError(t, err)
+
+				if tt.tagged {
+					_, _, err = s.UpdatePolicy(
+						[]byte(`{"tagOwners": {"tag:a": ["alice@"]}}`),
+					)
+					require.NoError(t, err)
+
+					_, err = s.SetNodeTags(node.ID(), []string{"tag:a"})
+					require.NoError(t, err)
+				}
 			}
 
 			login := func() error {
@@ -333,6 +344,13 @@ func TestLoginOfAUserWhoGoes(t *testing.T) {
 
 			_, err = s.db.GetUserByID(types.UserID(l.user.ID))
 			require.ErrorIs(t, err, db.ErrUserNotFound)
+
+			if tt.tagged {
+				nodes, err := s.db.ListNodes()
+				require.NoError(t, err)
+				require.Len(t, nodes, 1)
+				require.True(t, nodes[0].IsTagged(), "it stays as it was")
+			}
 		})
 	}
 }

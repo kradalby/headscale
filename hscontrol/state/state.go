@@ -4946,6 +4946,11 @@ func (s *State) reregisterNodeWithPAK(
 		}
 	}()
 
+	if !reauth {
+		// A restart needs no key, so nor the key's user, who may be deleted by now.
+		pak.User = nil
+	}
+
 	stored, err := s.persistPAKReregistration(prior, candidate, pak, reauth)
 	if err != nil {
 		s.deviceWriteEnded(
