@@ -475,16 +475,18 @@
           }
         );
 
-        # Gated to Linux: parts of the tree are Linux-specific, and the VM
-        # tests need KVM.
+        # Gated to Linux: parts of the tree are Linux-specific.
         checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           goChecks
           // {
-            headscale = pkgs.testers.runNixOSTest (import ./nix/tests/headscale.nix self);
-            headscale-checks = pkgs.testers.runNixOSTest (import ./nix/tests/checks.nix self);
             nixos-module = import ./nix/tests/module.nix self pkgs;
             inherit nixos-options;
             zizmor = zizmor-check;
+          }
+          # The VM tests need KVM, which GitHub's arm runners lack.
+          // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+            headscale = pkgs.testers.runNixOSTest (import ./nix/tests/headscale.nix self);
+            headscale-checks = pkgs.testers.runNixOSTest (import ./nix/tests/checks.nix self);
           }
         );
       }
