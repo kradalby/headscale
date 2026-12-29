@@ -23,7 +23,10 @@ type Seen struct {
 	Ephemeral bool
 	NoExpiry  bool
 	// Expires is zero for none.
-	Expires  time.Time
+	Expires time.Time
+	// Asked are the tags its client asked for last, sorted, nil for none: what the next
+	// request is held to, so of two worlds a race may leave they can be all that differs.
+	Asked    []string
 	Refused  bool
 	Approved bool
 	Routes   []int
@@ -277,6 +280,7 @@ func (r *Run) compareNode(
 		Ephemeral: n.Ephemeral,
 		NoExpiry:  n.NoExpiry,
 		Expires:   g.Expires,
+		Asked:     sorted(n.Asked),
 		Refused:   n.Refused,
 		Approved:  n.Approved,
 		Routes:    n.Routes,
@@ -297,6 +301,10 @@ func (r *Run) compareNode(
 
 	if len(want.Tags) == 0 {
 		want.Tags = g.Tags[:0]
+	}
+
+	if len(want.Asked) == 0 {
+		want.Asked = nil
 	}
 
 	if !reflect.DeepEqual(want, g) {

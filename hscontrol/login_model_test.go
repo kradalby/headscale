@@ -632,6 +632,10 @@ func (s *loginServer) seen(n *types.Node) (loginmodel.Seen, error) {
 		out.User = who(n.UserID)
 	}
 
+	if n.Hostinfo != nil && len(n.Hostinfo.RequestTags) > 0 {
+		out.Asked = slices.Compact(slices.Sorted(slices.Values(n.Hostinfo.RequestTags)))
+	}
+
 	s.mu.Lock()
 	out.NodeKey = s.numbers[n.NodeKey]
 	s.mu.Unlock()

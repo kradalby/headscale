@@ -105,3 +105,19 @@ func TestBrowserLoginExpiredBeforeItsAnswer(t *testing.T) {
 		require.Equal(t, []Answer{in, in}, told[false])
 	}
 }
+
+// TestWhatItAskedForTellsWorldsApart: the next request is held to it, so a world that
+// only lacks it is another one.
+func TestWhatItAskedForTellsWorldsApart(t *testing.T) {
+	r := &Run{seen: map[int]Seen{}}
+	n := &Node{ID: 1, Asked: []string{"tag:b", "tag:a"}}
+
+	got := Seen{Asked: []string{"tag:a", "tag:b"}}
+	require.Empty(t, r.compareNode(NewWorld(), n, got, nil, moment{}))
+
+	got.Asked = nil
+	require.Len(t, r.compareNode(NewWorld(), n, got, nil, moment{}), 1)
+
+	n.Asked = nil
+	require.Empty(t, r.compareNode(NewWorld(), n, got, nil, moment{}))
+}
