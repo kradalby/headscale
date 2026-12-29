@@ -2032,6 +2032,38 @@ func (s *State) keyHolderLocked(
 	return node, nil
 }
 
+const (
+	// logoutWait bounds [State.LogoutClient]: PostgreSQL ends the transaction of a
+	// broken connection after 10 seconds, by our own setting.
+	logoutWait = 15 * time.Second
+	// logoutInterval is how long it pauses between two tries.
+	logoutInterval = time.Second
+)
+
+// LogoutClient is [State.LogoutNode] for a client that waits for the answer. A login
+// whose connection broke can hold the row for longer than one try waits, so while the
+// device is in doubt it tries again, with no lock in between, until ctx ends.
+func (s *State) LogoutClient(
+	ctx context.Context,
+	node types.NodeView,
+	expiry *time.Time,
+) (types.NodeView, error) {
+	deadline := time.Now().Add(logoutWait)
+
+	for {
+		loggedOut, err := s.LogoutNode(node, expiry)
+		if !errors.Is(err, ErrDeviceUnsure) || time.Until(deadline) < logoutInterval {
+			return loggedOut, err
+		}
+
+		select {
+		case <-ctx.Done():
+			return loggedOut, err
+		case <-time.After(logoutInterval):
+		}
+	}
+}
+
 // LogoutNode applies a client logout to the node that has the key of node by now.
 // Whether that node is ephemeral is decided unlocked; the expiry write
 // re-reads the node under its row lock and re-decides (logoutExpiry), so an

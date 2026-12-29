@@ -98,7 +98,7 @@ func (h *Headscale) handleRegister(
 				Bool("has_authkey", node.AuthKey().Valid()).
 				Msg("Found existing node for logout, calling handleLogout")
 
-			resp, err := h.handleLogout(node, req, machineKey)
+			resp, err := h.handleLogout(ctx, node, req, machineKey)
 			if err != nil {
 				return nil, fmt.Errorf("handling logout: %w", err)
 			}
@@ -155,7 +155,7 @@ func (h *Headscale) handleRegister(
 				)
 			}
 
-			resp, err := h.handleLogout(node, req, machineKey)
+			resp, err := h.handleLogout(ctx, node, req, machineKey)
 			if err != nil {
 				return nil, fmt.Errorf("handling existing node: %w", err)
 			}
@@ -216,6 +216,7 @@ func (h *Headscale) handleRegister(
 // handleLogout checks if the [tailcfg.RegisterRequest] is a
 // logout attempt from a node. If the node is not attempting to.
 func (h *Headscale) handleLogout(
+	ctx context.Context,
 	node types.NodeView,
 	req tailcfg.RegisterRequest,
 	machineKey key.MachinePublic,
@@ -296,7 +297,7 @@ func (h *Headscale) handleLogout(
 		expiry = now
 	}
 
-	updatedNode, err := h.state.LogoutNode(node, &expiry)
+	updatedNode, err := h.state.LogoutClient(ctx, node, &expiry)
 	if nodeKeyGone(err) {
 		return &tailcfg.RegisterResponse{NodeKeyExpired: true}, nil
 	}

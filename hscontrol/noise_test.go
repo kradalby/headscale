@@ -1128,6 +1128,7 @@ func TestLogoutEndsTheNodeThatHasTheKey(t *testing.T) {
 				}
 
 				resp, err := app.handleLogout(
+					t.Context(),
 					found,
 					tailcfg.RegisterRequest{NodeKey: nodeKey, Expiry: tt.expiry},
 					machine,
@@ -1241,10 +1242,10 @@ func TestAskedExpiryOfANodeThatExpires(t *testing.T) {
 					Expiry:  time.Now().Add(time.Hour),
 				}
 
-				got, err := app.handleLogout(found, ask, machine)
+				got, err := app.handleLogout(t.Context(), found, ask, machine)
 				require.NoError(t, err)
 
-				want, err := app.handleLogout(ended, ask, machine)
+				want, err := app.handleLogout(t.Context(), ended, ask, machine)
 				require.NoError(t, err)
 				assert.Equal(t, want, got)
 				assert.Equal(t, approved, got.MachineAuthorized)

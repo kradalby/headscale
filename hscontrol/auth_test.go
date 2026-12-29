@@ -4579,6 +4579,7 @@ func TestLogoutAnswersTheApprovalItDeleted(t *testing.T) {
 	require.NoError(t, err)
 
 	resp, err := app.handleLogout(
+		t.Context(),
 		read,
 		tailcfg.RegisterRequest{NodeKey: req.NodeKey, Expiry: time.Unix(123, 0)},
 		machineKey,
@@ -6869,7 +6870,7 @@ func TestDelayedLogoutKeepsReregisteredNode(t *testing.T) {
 			require.Equal(t, stale.ID(), fresh.ID())
 
 			before := app.state.Snapshot().Rev()
-			resp, err := app.handleLogout(stale, logout, machine)
+			resp, err := app.handleLogout(t.Context(), stale, logout, machine)
 			require.NoError(t, err)
 			require.Equal(
 				t,
@@ -6947,7 +6948,7 @@ func TestRegistrationTraceDoesNotExposeAuthKey(t *testing.T) {
 	require.NoError(t, err)
 	output.Reset()
 
-	_, err = app.handleLogout(node, req, machine)
+	_, err = app.handleLogout(t.Context(), node, req, machine)
 	require.NoError(t, err)
 	assert.Contains(t, output.String(), "forcing re-authentication")
 	assert.NotContains(
