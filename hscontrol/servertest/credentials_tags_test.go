@@ -543,6 +543,14 @@ func (c *credCase) givesNode(by *cred, asked []int, v2 bool) {
 		c.nodeTags[id] = slices.Sorted(slices.Values(asked))
 	}
 
+	// The request moved the clock, and the timer of the node may have run out at that.
+	synctest.Wait()
+	c.collected(k)
+
+	if !slices.Contains(k.nodes, id) {
+		return
+	}
+
 	var got struct {
 		Tags json.RawMessage `json:"tags"`
 	}
