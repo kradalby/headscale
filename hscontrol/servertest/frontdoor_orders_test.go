@@ -9677,10 +9677,19 @@ func (fd *frontDoor) raceWaits(
 		}
 	}
 
+	approves := slices.ContainsFunc(ops, func(o *op) bool { return o.approves })
+
+	// An approval under another policy than the check was asked under lets in once, and
+	// is not remembered.
+	if approves && rapid.Bool().Draw(fd.t, "the policy moves before the approval") {
+		fd.edit(at, policymodel.DrawPolicyEdit(fd.t, fd.w, false), nil)
+		fd.quiet(at)
+		fd.run.tally.step("the policy moves before an ssh check is approved")
+	}
+
 	// The rule that asks for the check may end before the person approves, alone or
 	// with those that let the source in as well.
-	if rules := fd.w.Policy.SSH; len(rules) > 0 &&
-		slices.ContainsFunc(ops, func(o *op) bool { return o.approves }) &&
+	if rules := fd.w.Policy.SSH; len(rules) > 0 && approves &&
 		rapid.Bool().Draw(fd.t, "an ssh rule ends") {
 		var left []policymodel.SSHRule
 
