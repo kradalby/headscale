@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,118 +24,151 @@ const (
 		"login; the replay gave it the recorded name in between, which headscale keeps"
 	textMissed = "TEXT_MISSED: SaaS refused, as the recording's result says, but the client's log was read " +
 		"before the text came"
+	ownName = "OWN_NAME: a login that renames the device does not make SaaS send its clients the new name; " +
+		"they get it with the next change. headscale sends it at once"
+	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
+		"not expired; headscale leaves the route with the last that served it"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
 )
 
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
-	"draw-270/draw-270-18-expire/dr-1/name":                   nameLate,
-	"draw-270/draw-270-18-expire/dr-1/expiry-switch":          switchWorks,
-	"draw-270/draw-270-17-admin-routes/dr-1/name":             nameLate,
-	"draw-270/draw-270-17-admin-routes/dr-1/expiry-switch":    switchWorks,
-	"draw-270/draw-270-15-bounce/dr-1/name":                   nameLate,
-	"draw-270/draw-270-15-bounce/dr-1/expiry-switch":          switchWorks,
-	"draw-270/draw-270-14-admin-expiry-on/dr-1/name":          nameLate,
-	"draw-270/draw-270-14-admin-expiry-on/dr-1/expiry-switch": switchWorks,
-	"draw-270/draw-270-13-advertise/dr-1/name":                nameLate,
-	"draw-247/draw-247-18-relogin/dr-1/refusal-words":         slowAnswer,
-	"draw-247/draw-247-18-relogin/dr-1/outcome":               slowAnswer,
-	"draw-276/draw-276-16-logout/dr-1/expires-in":             logoutDate,
-	"draw-272/draw-272-17-relogin/obs/filter-deleted":         deletedKept,
-	"draw-236/draw-236-12-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-1143/draw-1143-13-logout/dr-1/expires-in":           logoutDate,
-	"draw-276/draw-276-14-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-272/draw-272-16-bounce/obs/filter-deleted":          deletedKept,
-	"draw-261/draw-261-14-logout/dr-3/expires-in":             logoutDate,
-	"draw-244/draw-244-17-relogin/dr-1/addresses":             addressesBack,
-	"draw-236/draw-236-08-logout/dr-3/expires-in":             logoutDate,
-	"draw-232/draw-232-15-relogin/dr-2/addresses":             addressesBack,
-	"draw-1161/draw-1161-14-relogin/dr-2/addresses":           addressesBack,
-	"draw-1156/draw-1156-13-logout/dr-1/expires-in":           logoutDate,
-	"draw-1154/draw-1154-12-relogin/dr-2/addresses":           addressesBack,
-	"draw-1143/draw-1143-12-logout/dr-2/expires-in":           logoutDate,
-	"draw-1041/draw-1041-15-relogin/dr-3/addresses":           addressesBack,
-	"draw-276/draw-276-05-logout/dr-1/expires-in":             logoutDate,
-	"draw-275/draw-275-02-logout/dr-1/expires-in":             logoutDate,
-	"draw-274/draw-274-09-logout/dr-3/expires-in":             logoutDate,
-	"draw-273/draw-273-16-logout/dr-1/expires-in":             logoutDate,
-	"draw-272/draw-272-15-logout/obs/filter-deleted":          deletedKept,
-	"draw-268/draw-268-03-logout/dr-1/expires-in":             logoutDate,
-	"draw-264/draw-264-15-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-263/draw-263-04-logout/dr-1/expires-in":             logoutDate,
-	"draw-262/draw-262-10-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-261/draw-261-11-logout/dr-2/expires-in":             logoutDate,
-	"draw-258/draw-258-15-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-257/draw-257-14-logout/dr-1/expires-in":             logoutDate,
-	"draw-256/draw-256-13-logout/dr-2/expires-in":             logoutDate,
-	"draw-252/draw-252-06-logout/dr-2/expires-in":             logoutDate,
-	"draw-251/draw-251-05-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-249/draw-249-09-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-247/draw-247-05-relogin/dr-3/addresses":             addressesBack,
-	"draw-246/draw-246-14-delete-device/obs/filter-deleted":   deletedKept,
-	"draw-244/draw-244-11-logout/obs/filter-deleted":          deletedKept,
-	"draw-242/draw-242-11-logout/obs/filter-deleted":          deletedKept,
-	"draw-241/draw-241-10-admin-expiry-on/dr-2/expiry-switch": switchWorks,
-	"draw-240/draw-240-18-logout/dr-2/expires-in":             logoutDate,
-	"draw-238/draw-238-17-logout/dr-1/expires-in":             logoutDate,
-	"draw-237/draw-237-16-logout/dr-2/expires-in":             logoutDate,
-	"draw-236/draw-236-02-logout/dr-1/expires-in":             logoutDate,
-	"draw-232/draw-232-08-relogin/dr-2/refusal-words":         textMissed,
-	"draw-232/draw-232-08-relogin/dr-2/outcome":               textMissed,
-	"draw-232/draw-232-08-relogin/dr-2/last-outcome":          textMissed,
-	"draw-1176/draw-1176-15-logout/dr-1/expires-in":           logoutDate,
-	"draw-1162/draw-1162-15-logout/dr-2/expires-in":           logoutDate,
-	"draw-1161/draw-1161-08-relogin/dr-2/tag-refusal":         textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/refusal-words":       textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/outcome":             textMissed,
-	"draw-1161/draw-1161-08-relogin/dr-2/last-outcome":        textMissed,
-	"draw-1156/draw-1156-12-logout/dr-2/expires-in":           logoutDate,
-	"draw-1146/draw-1146-12-relogin/dr-3/refusal-words":       textMissed,
-	"draw-1146/draw-1146-12-relogin/dr-3/outcome":             textMissed,
-	"draw-1146/draw-1146-12-relogin/dr-3/last-outcome":        textMissed,
-	"draw-1144/draw-1144-14-logout/dr-1/expires-in":           logoutDate,
-	"draw-1143/draw-1143-02-delete-device/obs/filter-deleted": deletedKept,
-	"draw-1142/draw-1142-07-logout/dr-2/expires-in":           logoutDate,
-	"draw-1138/draw-1138-03-logout/dr-2/expires-in":           logoutDate,
-	"draw-1129/draw-1129-06-logout/obs/filter-deleted":        deletedKept,
-	"draw-1128/draw-1128-17-relogin/dr-3/addresses":           addressesBack,
-	"draw-1102/draw-1102-04-logout/dr-1/expires-in":           logoutDate,
-	"draw-1101/draw-1101-08-logout/dr-1/expires-in":           logoutDate,
-	"draw-1080/draw-1080-09-logout/dr-3/expires-in":           logoutDate,
-	"draw-1059/draw-1059-16-relogin/dr-3/addresses":           addressesBack,
-	"draw-1051/draw-1051-02-logout/dr-1/expires-in":           logoutDate,
-	"draw-1049/draw-1049-18-relogin/dr-1/tag-refusal":         textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/refusal-words":       textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/outcome":             textMissed,
-	"draw-1049/draw-1049-18-relogin/dr-1/last-outcome":        textMissed,
-	"draw-1027/draw-1027-05-logout/dr-1/expires-in":           logoutDate,
-	"draw-147/draw-147-14-relogin/dr-3/outcome":               slowAnswer,
-	"draw-181/draw-181-10-admin-tags/dr-2/expiry-switch":      switchWorks,
-	"draw-181/draw-181-11-join/dr-2/expiry-switch":            switchWorks,
-	"draw-181/draw-181-12-set-hostname/dr-2/expiry-switch":    switchWorks,
-	"draw-181/draw-181-13-relogin/dr-2/expiry-switch":         switchWorks,
-	"draw-181/draw-181-14-admin-routes/dr-2/expiry-switch":    switchWorks,
-	"draw-181/draw-181-16-admin-tags/dr-2/expiry-switch":      switchWorks,
-	"draw-181/draw-181-18-relogin/dr-2/expiry-switch":         switchWorks,
-	"draw-181/draw-181-15-admin-routes/dr-2/expiry-switch":    switchWorks,
-	"draw-181/draw-181-17-advertise/dr-2/expiry-switch":       switchWorks,
-	"draw-115/draw-115-18-relogin/dr-1/addresses":             addressesBack,
-	"draw-146/draw-146-15-relogin/dr-1/outcome":               slowAnswer,
-	"draw-147/draw-147-12-relogin/dr-3/addresses":             addressesBack,
-	"draw-152/draw-152-18-relogin/dr-2/addresses":             addressesBack,
-	"draw-153/draw-153-07-relogin/dr-1/addresses":             addressesBack,
-	"draw-160/draw-160-16-relogin/dr-1/addresses":             addressesBack,
-	"draw-164/draw-164-07-relogin/dr-1/outcome":               slowAnswer,
-	"draw-181/draw-181-09-admin-expiry-on/dr-2/expiry-switch": switchWorks,
-	"draw-184/draw-184-15-relogin/dr-1/addresses":             addressesBack,
-	"draw-201/draw-201-07-relogin/dr-1/addresses":             addressesBack,
-	"draw-207/draw-207-17-relogin/dr-1/addresses":             addressesBack,
-	"draw-210/draw-210-05-relogin/dr-1/addresses":             addressesBack,
-	"draw-220/draw-220-16-relogin/dr-3/addresses":             addressesBack,
-	"draw-228/draw-228-04-relogin/dr-1/addresses":             addressesBack,
-	"draw-4/draw-4-05-relogin/dr-1/addresses":                 addressesBack,
-	"draw-8/draw-8-18-relogin/dr-1/addresses":                 addressesBack,
+	"draw-2009/draw-2009-11-admin-expire/dr-1-copy/key":          keyToldAtOnce,
+	"draw-2009/draw-2009-10-start/dr-1-copy/key":                 keyToldAtOnce,
+	"draw-2009/draw-2009-09-kill/dr-1-copy/key":                  keyToldAtOnce,
+	"draw-2009/draw-2009-08-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-2010/draw-2010-07-logout/dr-2/expires-in":              logoutDate,
+	"draw-2010/draw-2010-03-logout/dr-1/expires-in":              logoutDate,
+	"draw-2009/draw-2009-14-logout/dr-1/expires-in":              logoutDate,
+	"draw-2009/draw-2009-13-admin-routes/dr-1-copy/self":         ownName,
+	"draw-2009/draw-2009-12-relogin/dr-1-copy/self":              ownName,
+	"draw-2006/draw-2006-10-relogin/dr-1-copy/self":              ownName,
+	"draw-2006/draw-2006-09-start/dr-1-copy/self":                ownName,
+	"draw-2006/draw-2006-08-kill/dr-1-copy/self":                 ownName,
+	"draw-2006/draw-2006-07-relogin/dr-1-copy/self":              ownName,
+	"draw-2008/draw-2008-08-logout/dr-1/expires-in":              logoutDate,
+	"draw-2008/draw-2008-03-logout/dr-1/expires-in":              logoutDate,
+	"draw-2007/draw-2007-13-logout/dr-1/expires-in":              logoutDate,
+	"draw-2006/draw-2006-05-logout/dr-1/expires-in":              logoutDate,
+	"draw-2003/draw-2003-14-expire/dr-2/served-obs":              expiredRouter,
+	"draw-2005/draw-2005-13-logout/dr-2/expires-in":              logoutDate,
+	"draw-2004/draw-2004-02-logout/dr-1/expires-in":              logoutDate,
+	"draw-2003/draw-2003-16-logout/dr-1/expires-in":              logoutDate,
+	"draw-2002/draw-2002-18-logout/dr-1/expires-in":              logoutDate,
+	"draw-2001/draw-2001-18-logout/dr-1/expires-in":              logoutDate,
+	"draw-2000/draw-2000-11-up/obs/filter-deleted":               deletedKept,
+	"draw-2000/draw-2000-10-down/obs/filter-deleted":             deletedKept,
+	"draw-2000/draw-2000-09-switch-back/obs/filter-deleted":      deletedKept,
+	"draw-2000/draw-2000-08-up/obs/filter-deleted":               deletedKept,
+	"draw-2000/draw-2000-07-admin-expiry-off/obs/filter-deleted": deletedKept,
+	"draw-2000/draw-2000-06-logout/obs/filter-deleted":           deletedKept,
+	"draw-270/draw-270-18-expire/dr-1/name":                      nameLate,
+	"draw-270/draw-270-18-expire/dr-1/expiry-switch":             switchWorks,
+	"draw-270/draw-270-17-admin-routes/dr-1/name":                nameLate,
+	"draw-270/draw-270-17-admin-routes/dr-1/expiry-switch":       switchWorks,
+	"draw-270/draw-270-15-bounce/dr-1/name":                      nameLate,
+	"draw-270/draw-270-15-bounce/dr-1/expiry-switch":             switchWorks,
+	"draw-270/draw-270-14-admin-expiry-on/dr-1/name":             nameLate,
+	"draw-270/draw-270-14-admin-expiry-on/dr-1/expiry-switch":    switchWorks,
+	"draw-270/draw-270-13-advertise/dr-1/name":                   nameLate,
+	"draw-247/draw-247-18-relogin/dr-1/refusal-words":            slowAnswer,
+	"draw-247/draw-247-18-relogin/dr-1/outcome":                  slowAnswer,
+	"draw-276/draw-276-16-logout/dr-1/expires-in":                logoutDate,
+	"draw-272/draw-272-17-relogin/obs/filter-deleted":            deletedKept,
+	"draw-236/draw-236-12-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-1143/draw-1143-13-logout/dr-1/expires-in":              logoutDate,
+	"draw-276/draw-276-14-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-272/draw-272-16-bounce/obs/filter-deleted":             deletedKept,
+	"draw-261/draw-261-14-logout/dr-3/expires-in":                logoutDate,
+	"draw-244/draw-244-17-relogin/dr-1/addresses":                addressesBack,
+	"draw-236/draw-236-08-logout/dr-3/expires-in":                logoutDate,
+	"draw-232/draw-232-15-relogin/dr-2/addresses":                addressesBack,
+	"draw-1161/draw-1161-14-relogin/dr-2/addresses":              addressesBack,
+	"draw-1156/draw-1156-13-logout/dr-1/expires-in":              logoutDate,
+	"draw-1154/draw-1154-12-relogin/dr-2/addresses":              addressesBack,
+	"draw-1143/draw-1143-12-logout/dr-2/expires-in":              logoutDate,
+	"draw-1041/draw-1041-15-relogin/dr-3/addresses":              addressesBack,
+	"draw-276/draw-276-05-logout/dr-1/expires-in":                logoutDate,
+	"draw-275/draw-275-02-logout/dr-1/expires-in":                logoutDate,
+	"draw-274/draw-274-09-logout/dr-3/expires-in":                logoutDate,
+	"draw-273/draw-273-16-logout/dr-1/expires-in":                logoutDate,
+	"draw-272/draw-272-15-logout/obs/filter-deleted":             deletedKept,
+	"draw-268/draw-268-03-logout/dr-1/expires-in":                logoutDate,
+	"draw-264/draw-264-15-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-263/draw-263-04-logout/dr-1/expires-in":                logoutDate,
+	"draw-262/draw-262-10-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-261/draw-261-11-logout/dr-2/expires-in":                logoutDate,
+	"draw-258/draw-258-15-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-257/draw-257-14-logout/dr-1/expires-in":                logoutDate,
+	"draw-256/draw-256-13-logout/dr-2/expires-in":                logoutDate,
+	"draw-252/draw-252-06-logout/dr-2/expires-in":                logoutDate,
+	"draw-251/draw-251-05-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-249/draw-249-09-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-247/draw-247-05-relogin/dr-3/addresses":                addressesBack,
+	"draw-246/draw-246-14-delete-device/obs/filter-deleted":      deletedKept,
+	"draw-244/draw-244-11-logout/obs/filter-deleted":             deletedKept,
+	"draw-242/draw-242-11-logout/obs/filter-deleted":             deletedKept,
+	"draw-241/draw-241-10-admin-expiry-on/dr-2/expiry-switch":    switchWorks,
+	"draw-240/draw-240-18-logout/dr-2/expires-in":                logoutDate,
+	"draw-238/draw-238-17-logout/dr-1/expires-in":                logoutDate,
+	"draw-237/draw-237-16-logout/dr-2/expires-in":                logoutDate,
+	"draw-236/draw-236-02-logout/dr-1/expires-in":                logoutDate,
+	"draw-232/draw-232-08-relogin/dr-2/refusal-words":            textMissed,
+	"draw-232/draw-232-08-relogin/dr-2/outcome":                  textMissed,
+	"draw-232/draw-232-08-relogin/dr-2/last-outcome":             textMissed,
+	"draw-1176/draw-1176-15-logout/dr-1/expires-in":              logoutDate,
+	"draw-1162/draw-1162-15-logout/dr-2/expires-in":              logoutDate,
+	"draw-1161/draw-1161-08-relogin/dr-2/tag-refusal":            textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/refusal-words":          textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/outcome":                textMissed,
+	"draw-1161/draw-1161-08-relogin/dr-2/last-outcome":           textMissed,
+	"draw-1156/draw-1156-12-logout/dr-2/expires-in":              logoutDate,
+	"draw-1146/draw-1146-12-relogin/dr-3/refusal-words":          textMissed,
+	"draw-1146/draw-1146-12-relogin/dr-3/outcome":                textMissed,
+	"draw-1146/draw-1146-12-relogin/dr-3/last-outcome":           textMissed,
+	"draw-1144/draw-1144-14-logout/dr-1/expires-in":              logoutDate,
+	"draw-1143/draw-1143-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-1142/draw-1142-07-logout/dr-2/expires-in":              logoutDate,
+	"draw-1138/draw-1138-03-logout/dr-2/expires-in":              logoutDate,
+	"draw-1129/draw-1129-06-logout/obs/filter-deleted":           deletedKept,
+	"draw-1128/draw-1128-17-relogin/dr-3/addresses":              addressesBack,
+	"draw-1102/draw-1102-04-logout/dr-1/expires-in":              logoutDate,
+	"draw-1101/draw-1101-08-logout/dr-1/expires-in":              logoutDate,
+	"draw-1080/draw-1080-09-logout/dr-3/expires-in":              logoutDate,
+	"draw-1059/draw-1059-16-relogin/dr-3/addresses":              addressesBack,
+	"draw-1051/draw-1051-02-logout/dr-1/expires-in":              logoutDate,
+	"draw-1049/draw-1049-18-relogin/dr-1/tag-refusal":            textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/refusal-words":          textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/outcome":                textMissed,
+	"draw-1049/draw-1049-18-relogin/dr-1/last-outcome":           textMissed,
+	"draw-1027/draw-1027-05-logout/dr-1/expires-in":              logoutDate,
+	"draw-147/draw-147-14-relogin/dr-3/outcome":                  slowAnswer,
+	"draw-181/draw-181-10-admin-tags/dr-2/expiry-switch":         switchWorks,
+	"draw-181/draw-181-11-join/dr-2/expiry-switch":               switchWorks,
+	"draw-181/draw-181-12-set-hostname/dr-2/expiry-switch":       switchWorks,
+	"draw-181/draw-181-13-relogin/dr-2/expiry-switch":            switchWorks,
+	"draw-181/draw-181-14-admin-routes/dr-2/expiry-switch":       switchWorks,
+	"draw-181/draw-181-16-admin-tags/dr-2/expiry-switch":         switchWorks,
+	"draw-181/draw-181-18-relogin/dr-2/expiry-switch":            switchWorks,
+	"draw-181/draw-181-15-admin-routes/dr-2/expiry-switch":       switchWorks,
+	"draw-181/draw-181-17-advertise/dr-2/expiry-switch":          switchWorks,
+	"draw-115/draw-115-18-relogin/dr-1/addresses":                addressesBack,
+	"draw-146/draw-146-15-relogin/dr-1/outcome":                  slowAnswer,
+	"draw-147/draw-147-12-relogin/dr-3/addresses":                addressesBack,
+	"draw-152/draw-152-18-relogin/dr-2/addresses":                addressesBack,
+	"draw-153/draw-153-07-relogin/dr-1/addresses":                addressesBack,
+	"draw-160/draw-160-16-relogin/dr-1/addresses":                addressesBack,
+	"draw-164/draw-164-07-relogin/dr-1/outcome":                  slowAnswer,
+	"draw-181/draw-181-09-admin-expiry-on/dr-2/expiry-switch":    switchWorks,
+	"draw-184/draw-184-15-relogin/dr-1/addresses":                addressesBack,
+	"draw-201/draw-201-07-relogin/dr-1/addresses":                addressesBack,
+	"draw-207/draw-207-17-relogin/dr-1/addresses":                addressesBack,
+	"draw-210/draw-210-05-relogin/dr-1/addresses":                addressesBack,
+	"draw-220/draw-220-16-relogin/dr-3/addresses":                addressesBack,
+	"draw-228/draw-228-04-relogin/dr-1/addresses":                addressesBack,
+	"draw-4/draw-4-05-relogin/dr-1/addresses":                    addressesBack,
+	"draw-8/draw-8-18-relogin/dr-1/addresses":                    addressesBack,
 }
 
 // drawnAdminTags are the steps, by history, at which an owner or admin of the
@@ -190,6 +224,10 @@ func (run *reauthRun) pairAddrs(
 	var wrong []string
 
 	for _, alias := range slices.Sorted(maps.Keys(run.r.clients)) {
+		if run.r.twins[alias] {
+			continue
+		}
+
 		want, got := saasDeviceViews(run.c, devices, alias, at), run.r.hsViews(alias)
 		if len(want) != len(got) {
 			wrong = append(
@@ -237,6 +275,62 @@ func (run *reauthRun) pairAddrs(
 	return pairs, "one to one"
 }
 
+// clockedHistory reports whether history id has keys that expire and clients that
+// stop for a while, so its replay keeps to the recorded times.
+func clockedHistory(id string) bool {
+	seed, err := strconv.Atoi(strings.TrimPrefix(id, "draw-"))
+
+	return err == nil && seed >= 2000 || strings.HasPrefix(id, "node-route-expired") ||
+		strings.HasPrefix(id, "node-route-return")
+}
+
+// drawnClientChecks hold the step's clients that share a state to what theirs
+// showed, and of the others whether they run. A client the probe stopped after a
+// refused login shows what it was before.
+func (run *reauthRun) drawnClientChecks(
+	step testcapture.Step,
+	devices []saasDevice,
+) []stepCheck {
+	for _, a := range step.Actions {
+		switch a.Kind {
+		case "disconnect_control":
+			run.cut[a.Node] = true
+		case "join", "relogin", "login", "switch_profile", "start", "up":
+			run.cut[a.Node] = run.cut[a.Node] && len(step.Register[a.Node]) == 0
+		}
+	}
+
+	var checks []stepCheck
+
+	for _, name := range slices.Sorted(maps.Keys(step.Captures)) {
+		view := step.Captures[name]
+
+		switch {
+		case name == "obs", run.cut[name]:
+		case run.r.twins[name]:
+			again := run.clients.clientChecks(name, view, devices)
+			state := again[0].got
+			again[0].got = func() string {
+				err := run.r.pollAgain(name)
+				if err != nil {
+					return err.Error()
+				}
+
+				return state()
+			}
+			checks = append(checks, again...)
+		default:
+			checks = append(checks, stepCheck{
+				name + "/state",
+				view.BackendState,
+				func() string { return run.clients.state(name) },
+			})
+		}
+	}
+
+	return checks
+}
+
 func TestDrawnHistories(t *testing.T) {
 	t.Parallel()
 
@@ -260,6 +354,7 @@ func runDrawnHistory(t *testing.T, file string) {
 	require.NoError(t, err)
 
 	run := newReauthRun(t, c, false)
+
 	run.addrs = &addrPairs{
 		map[netip.Addr]netip.Addr{},
 		map[netip.Addr]netip.Addr{},
@@ -298,13 +393,14 @@ func runDrawnHistory(t *testing.T, file string) {
 			break
 		}
 
-		// A rename to a taken name: the recording ends there, its
-		// answer still counts.
-		renameRefused := step.Result == "setup-failed" &&
-			strings.Contains(step.Note, "admin-name") &&
+		// A rename to a taken name, or a tag the policy no longer has: the
+		// refusal is what the replay must answer too.
+		adminRefused := step.Result == "setup-failed" &&
+			(strings.Contains(step.Note, "admin-name") ||
+				strings.Contains(step.Note, "admin-tags")) &&
 			strings.Contains(step.Note, "status 400")
 
-		if !renameRefused &&
+		if !adminRefused &&
 			!slices.Contains(
 				[]string{"observed", "expected-refusal"},
 				step.Result,

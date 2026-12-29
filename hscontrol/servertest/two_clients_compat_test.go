@@ -171,17 +171,9 @@ func (run *twoClientsRun) step(t *testing.T, step testcapture.Step) {
 			check("stream", fmt.Sprintf("ended %t", ended), func() string {
 				n, _ := cl.Stream()
 
-				if cl.PollErr() != nil && !r.awaitsLogin[name] {
-					ctx, cancel := context.WithTimeout(
-						context.Background(),
-						5*time.Second,
-					)
-					defer cancel()
-
-					err := cl.RestartPoll(ctx)
-					if err != nil {
-						return "no stream: " + err.Error()
-					}
+				err := r.pollAgain(name)
+				if err != nil {
+					return "no stream: " + err.Error()
 				}
 
 				return fmt.Sprintf(
@@ -200,27 +192,50 @@ func (run *twoClientsRun) step(t *testing.T, step testcapture.Step) {
 			})
 		}
 
-		check("state", view.BackendState, func() string { return run.state(name) })
+		checks = append(checks, run.clientChecks(name, view, devices)...)
+	}
 
-		if view.Netmap == nil {
-			continue
-		}
+	holdChecks(t, run.differs, step.Name+"/", checks, run.evaluated)
 
-		check(
-			"self",
+	run.see(step)
+}
+
+// clientChecks hold what the client name shows to view, its Tailscale
+// counterpart.
+func (run *twoClientsRun) clientChecks(
+	name string,
+	view testcapture.Node,
+	devices []saasDevice,
+) []stepCheck {
+	cl := run.r.clients[name]
+	checks := make([]stepCheck, 0, 5)
+	checks = append(checks, stepCheck{
+		name + "/state",
+		view.BackendState,
+		func() string { return run.state(name) },
+	})
+
+	if view.Netmap == nil {
+		return checks
+	}
+
+	return append(
+		checks,
+		stepCheck{
+			name + "/self",
 			selfOwner(view.Netmap),
 			func() string { return selfOwner(cl.Netmap()) },
-		)
-		check("key", keyNumber(run.saasKeys, view.Netmap), func() string {
+		},
+		stepCheck{name + "/key", keyNumber(run.saasKeys, view.Netmap), func() string {
 			return keyNumber(run.hsKeys, cl.Netmap())
-		})
-		check(
-			"peers",
+		}},
+		stepCheck{
+			name + "/peers",
 			twoPeers(view.Netmap),
 			func() string { return twoPeers(cl.Netmap()) },
-		)
-		check(
-			"filter",
+		},
+		stepCheck{
+			name + "/filter",
 			twoFilter(view.Netmap, view.PacketFilterMatches, saasDeviceAddrs(devices)),
 			func() string {
 				nm := cl.Netmap()
@@ -228,28 +243,51 @@ func (run *twoClientsRun) step(t *testing.T, step testcapture.Step) {
 					return "no netmap"
 				}
 
-				return twoFilter(nm, nm.PacketFilter, r.addrNames())
+				return twoFilter(nm, nm.PacketFilter, run.r.addrNames())
 			},
-		)
-	}
+		},
+	)
+}
 
-	holdChecks(t, run.differs, step.Name+"/", checks, run.evaluated)
+// see remembers the node keys the step's clients were told.
+func (run *twoClientsRun) see(step testcapture.Step) {
+	for _, name := range slices.Sorted(maps.Keys(step.Captures)) {
+		cl, ok := run.r.clients[name]
+		if !ok || name == "obs" {
+			continue
+		}
 
-	for _, name := range names {
 		if nm := step.Captures[name].Netmap; nm != nil {
 			run.saasKeys = seenKey(run.saasKeys, nm)
 		}
 
-		if nm := r.clients[name].Netmap(); nm != nil {
+		if nm := cl.Netmap(); nm != nil {
 			run.hsKeys = seenKey(run.hsKeys, nm)
 		}
 	}
+}
+
+// pollAgain polls for the client name when its stream ended, as tailscaled does.
+func (r *stepReplay) pollAgain(name string) error {
+	cl := r.clients[name]
+	if cl.PollErr() == nil || r.awaitsLogin[name] {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	return cl.RestartPoll(ctx)
 }
 
 // state is what tailscaled would call the client's state.
 func (run *twoClientsRun) state(name string) string {
 	cl := run.r.clients[name]
 	nm := cl.Netmap()
+
+	if run.r.stopped[name] {
+		return "Stopped"
+	}
 
 	if run.r.awaitsLogin[name] || nm == nil || !cl.Polling() ||
 		strings.Contains(fmt.Sprint(cl.PollErr()), "404") {

@@ -509,6 +509,12 @@ type reauthRun struct {
 	// chance holds the cells whose login kept a name by chance.
 	chance map[string]chanceName
 
+	// clients compares the clients that share one state.
+	clients *twoClientsRun
+
+	// cut are the clients stopped after a refused login.
+	cut map[string]bool
+
 	// addrs pairs, where set, the recorded addresses with headscale's.
 	addrs *addrPairs
 }
@@ -638,8 +644,19 @@ func newReauthRun(
 			"-" + strings.Repeat("b", 64)
 	}
 
+	run.r.recordedIDs(t)
+	run.r.clocked = clockedHistory(c.TestID)
 	run.r.expireOnTime(t)
 	run.r.waits = c.TestID == "node-ephemeral"
+	run.clients, run.cut = &twoClientsRun{r: run.r}, map[string]bool{}
+
+	for _, step := range c.Steps {
+		for _, a := range step.Actions {
+			if a.Kind == "twin" {
+				run.r.twins[a.Node] = true
+			}
+		}
+	}
 
 	if viaLogin {
 		run.r.interactive = func(step testcapture.Step, a testcapture.Action) bool {
@@ -666,6 +683,9 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 			}
 		}
 	}
+
+	// A client on a copy of another's state has no device of its own.
+	cells = slices.DeleteFunc(cells, func(node string) bool { return run.r.twins[node] })
 
 	prev := before{
 		attempts: map[string]int{},
@@ -799,6 +819,10 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 		}
 	}
 
+	if r.clocked {
+		checks = append(checks, run.drawnClientChecks(step, devices)...)
+	}
+
 	if run.addrs != nil {
 		checks = append(
 			checks,
@@ -811,6 +835,7 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 	}
 
 	run.hold(t, step.Name, checks)
+	run.clients.see(step)
 
 	if run.addrs != nil {
 		run.addrs, _ = run.pairAddrs(step.Name, devices, readAt)

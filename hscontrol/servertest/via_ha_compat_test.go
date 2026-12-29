@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/netmap"
@@ -824,8 +826,10 @@ type stepReplay struct {
 	// answered are the entries of [answerDiffers] the replay reached.
 	answered map[string]bool
 
-	// profiles holds the login a node switched away from.
+	// profiles holds the login a node switched away from, infos what it
+	// reported there.
 	profiles map[string]persist.Persist
+	infos    map[string]*tailcfg.Hostinfo
 
 	// keyExpires holds each minted key's SaaS expiry until the replay has
 	// expired it; see [stepReplay.expireDueKeys].
@@ -852,6 +856,18 @@ type stepReplay struct {
 
 	// waits passes the recorded waits in full, for a replay on a fake clock.
 	waits bool
+
+	// clocked runs every action as long after the first step as the recording
+	// has it, for a replay on a fake clock, so what expires does so where it did
+	// there. started is the time of that step here.
+	clocked bool
+	started time.Time
+
+	// acting is the node of the action that runs.
+	acting atomic.Value
+
+	// stopped are the clients that are down.
+	stopped map[string]bool
 	// memState lists the nodes whose tailscaled ran with --state=mem:.
 	memState map[string]bool
 
@@ -976,6 +992,8 @@ func newStepReplay(
 
 		expirySet: map[string]time.Time{},
 		profiles:  map[string]persist.Persist{},
+		infos:     map[string]*tailcfg.Hostinfo{},
+		stopped:   map[string]bool{},
 
 		oauthSecrets: map[string]string{},
 
@@ -1009,11 +1027,17 @@ type apiAnswer struct {
 func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	limit := 30 * time.Second
+	if r.clocked {
+		limit = time.Hour
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	refused := map[string]error{}
 
+	r.awaitRecorded(step.At)
 	r.expireDueKeys(t, step.At)
 
 	if r.readAPI {
@@ -1024,11 +1048,14 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 		// A bubble's clock stands still while the server works: what the action
 		// before ended "now" is past only once it moves.
 		<-time.After(time.Millisecond)
+		r.awaitRecorded(step.At.Add(time.Duration(a.OffsetMS) * time.Millisecond))
 
 		switch a.Kind {
 		case "join", "relogin", "login", "switch_profile":
-			r.awaitsLogin[a.Node] = false
+			r.awaitsLogin[a.Node], r.stopped[a.Node] = false, false
 		}
+
+		r.acting.Store(a.Node)
 
 		if node, ok := setsExpiry(a); ok {
 			r.expirySet[node], r.askedCut[node] = time.Now(), 0
@@ -1107,10 +1134,23 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			switch strings.Join(a.Args, " ") {
 			case "new":
 				r.profiles[a.Node] = cl.Persist()
+				r.infos[a.Node] = r.hostinfo[a.Node]
+				r.hostinfo[a.Node] = r.hostinfo[a.Node].Clone()
+				r.hostinfo[a.Node].RoutableIPs = nil
 			case "back":
+				// Two profiles that get one device become one, so there was
+				// nothing to switch to and the client asked for nothing.
+				if r.clocked && len(step.Register[a.Node]) == 0 {
+					continue
+				}
+
+				login := r.profiles[a.Node]
+				r.profiles[a.Node] = cl.Persist()
+				r.hostinfo[a.Node], r.infos[a.Node] = r.infos[a.Node], r.hostinfo[a.Node]
+
 				err := cl.Login(
 					ctx,
-					r.profiles[a.Node],
+					login,
 					"",
 					controlclient.LoginDefault,
 					r.hostinfo[a.Node].Clone(),
@@ -1118,6 +1158,10 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				)
 				if err != nil {
 					refused[a.Node] = err
+					r.awaitsLogin[a.Node] = strings.Contains(
+						err.Error(),
+						unexpectedAuthURL,
+					)
 				}
 			default:
 				t.Fatalf("%s: no replay for switch_profile %q", step.Name, a.Args)
@@ -1126,9 +1170,10 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 		case "login":
 			// A login on a new profile: the machine key stays, the login
 			// starts empty.
-			hi := r.hostinfo[a.Node].Clone()
+			hi := r.hostinfo[a.Node]
 			hi.Hostname = a.Hostname
 			hi.RequestTags = requestTags(a, nil)
+			hi = hi.Clone()
 
 			cl := r.clients[a.Node]
 
@@ -1193,7 +1238,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			// for an asked expiry is real, or for an ephemeral device to be
 			// removed: what follows needs it passed.
 			d, err := time.ParseDuration(strings.Join(a.Args, ""))
-			if err == nil && r.waits {
+			if err == nil && (r.waits || r.clocked) {
 				<-time.After(d)
 			} else if err == nil &&
 				d > time.Minute && time.Until(r.asked) < time.Minute {
@@ -1206,6 +1251,68 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 	}
 
 	return refused
+}
+
+// recordedIDs gives every new device the ID it has in the recording. Of several
+// devices a login may take both servers choose the one with the lowest ID, and
+// Tailscale's are random.
+func (r *stepReplay) recordedIDs(t *testing.T) {
+	t.Helper()
+
+	made := map[string]int{}
+
+	err := r.srv.State().DB().DB.Callback().Create().Before("gorm:create").
+		Register("servertest:recorded_id", func(tx *gorm.DB) {
+			node, ok := tx.Statement.Dest.(*types.Node)
+			if !ok || node.ID != 0 {
+				return
+			}
+
+			label, _ := r.acting.Load().(string)
+			made[label]++
+
+			if n := made[label]; n > 1 {
+				label = fmt.Sprintf("%s#%d", label, n)
+			}
+
+			node.ID = types.NodeID(r.c.NodeIDs[label]) //nolint:gosec // never negative
+		})
+	require.NoError(t, err)
+}
+
+// awaitRecorded waits, in a clocked replay, for the time here that at was in the
+// recording.
+func (r *stepReplay) awaitRecorded(at time.Time) {
+	if !r.clocked {
+		return
+	}
+
+	if r.started.IsZero() {
+		r.started = time.Now()
+	}
+
+	<-time.After(time.Until(r.started.Add(at.Sub(r.c.Steps[0].At))))
+}
+
+// comesBack holds that a client that starts again did, or, where the clock
+// tells what expired meanwhile, that it must log in.
+func (r *stepReplay) comesBack(
+	t *testing.T,
+	stepName string,
+	a testcapture.Action,
+	err error,
+) {
+	t.Helper()
+
+	r.stopped[a.Node] = false
+
+	if r.clocked && err != nil && strings.Contains(err.Error(), unexpectedAuthURL) {
+		r.awaitsLogin[a.Node] = true
+
+		return
+	}
+
+	require.NoError(t, err, "%s: %s", stepName, a.Kind)
 }
 
 // setsExpiry gives the machine whose device a can give another expiry.
@@ -1418,13 +1525,7 @@ func (r *stepReplay) daemon(
 	switch {
 	case a.Kind == "restart" || a.Kind == "start":
 		// start follows a kill: the daemon comes back on its state.
-		require.NoError(
-			t,
-			cl.Restart(ctx, r.hostinfo[a.Node].Clone()),
-			"%s: %s",
-			stepName,
-			a.Kind,
-		)
+		r.comesBack(t, stepName, a, cl.Restart(ctx, r.hostinfo[a.Node].Clone()))
 
 	case a.Kind == "kill", a.Kind == "disconnect_control",
 		a.Kind == "shutdown" && !r.memState[a.Node]:
@@ -1465,7 +1566,7 @@ func (r *stepReplay) daemon(
 		// shortcut: the replay asks for at most setExpireLifetime, so the
 		// wait that follows need not be real; a check of the exact expiry
 		// would need the full duration.
-		if d < time.Hour {
+		if d < time.Hour && !r.clocked {
 			r.askedCut[a.Node] = max(d-setExpireLifetime, 0)
 			d = min(d, setExpireLifetime)
 		}
@@ -1497,9 +1598,11 @@ func (r *stepReplay) daemon(
 	case a.Kind == "down", a.Kind == "cli" && args == "down":
 		cl.Disconnect(t)
 
+		r.stopped[a.Node] = true
+
 	case a.Kind == "up", a.Kind == "cli" && args == "up":
 		// tailscaled registers again on its node key, then polls.
-		require.NoError(t, cl.ReloginAndPoll(ctx), "%s: up", stepName)
+		r.comesBack(t, stepName, a, cl.ReloginAndPoll(ctx))
 
 	default:
 		t.Fatalf("%s: no replay for %s %q", stepName, a.Kind, a.Args)
