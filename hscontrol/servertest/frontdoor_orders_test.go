@@ -5747,13 +5747,19 @@ func (fd *frontDoor) losesItsKey(ops []*op) *op {
 			continue
 		}
 
+		// One that logged out by itself has no key to send.
+		has := fd.nodes[n.ID].tc.Persist()
+		if !has.PrivateNodeKey.Equal(k) {
+			continue
+		}
+
 		if !rapid.Bool().Draw(fd.t, "who has its key logs out") {
 			return nil
 		}
 
 		fd.run.tally.step("a logout beside a login that brings its node key along")
 
-		tc := fd.sibling(fd.nodes[n.ID].tc, fd.nodes[n.ID].tc.Persist())
+		tc := fd.sibling(fd.nodes[n.ID].tc, has)
 
 		return fd.logoutOp(
 			"a stale logout",
