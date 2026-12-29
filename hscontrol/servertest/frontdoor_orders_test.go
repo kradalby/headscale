@@ -1657,16 +1657,22 @@ func follow(ops []*op) []*op {
 	return out
 }
 
-// reportsApart has the reports of the logins count apart beside one that renames a node.
+// reportsApart has the reports of the logins count apart beside one that renames a node,
+// and beside a login under the same node key: a report is of the node that has the key as
+// it comes, whichever login gave it.
 func reportsApart(ops []*op) {
-	if !slices.ContainsFunc(ops, func(o *op) bool { return o.renames }) {
-		return
-	}
+	renames := slices.ContainsFunc(ops, func(o *op) bool { return o.renames })
 
 	for _, o := range ops {
-		if o.login != nil {
-			o.login.parts = true
+		l := o.login
+		if l == nil {
+			continue
 		}
+
+		l.parts = l.parts || renames ||
+			!l.held.IsZero() && slices.ContainsFunc(ops, func(p *op) bool {
+				return p.login != nil && p.login != l && p.login.held == l.held
+			})
 	}
 }
 
@@ -5939,7 +5945,7 @@ func (l *loginOp) thenReports() {
 		turn: l.op.turn, unsure: l.op.unsure,
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
-		undone: func(m *frontDoor) { m.called(l.op.node) },
+		undone: l.callsHolder,
 	}
 	l.op.then.retry = l.fd.storesOf(l.op.then, l.client)
 	l.op.then.starts()
@@ -7415,6 +7421,17 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 
 		return ""
 	}
+}
+
+// callsHolder has the report break off once it came: to the node that has its node key by
+// then, whichever login gave it.
+func (l *loginOp) callsHolder(m *frontDoor) {
+	id := l.op.node
+	if n, held := m.holder(l.told.PrivateNodeKey.Public()); held {
+		id = n.ID
+	}
+
+	m.called(id)
 }
 
 // takenBeside reports whether another login takes l's node while l's client reports: the
@@ -13384,6 +13401,55 @@ func TestALoginWithoutAnAnswerGetsItsNameLate(t *testing.T) {
 			assert.Equal(t, tt.want, m.nodes[id].name)
 		})
 	}
+}
+
+// TestAReportIsOfWhoHoldsTheKey: beside a login under the same node key the report of a
+// login counts apart, and one that broke off came to the node that has the key by then.
+func TestAReportIsOfWhoHoldsTheKey(t *testing.T) {
+	k, other := key.NewNode(), key.NewNode()
+
+	logins := func(held ...key.NodePublic) []*op {
+		var out []*op
+		for _, h := range held {
+			out = append(out, &op{login: &loginOp{held: h}})
+		}
+
+		return append(out, &op{})
+	}
+
+	for _, tt := range []struct {
+		ops  []*op
+		want bool
+	}{
+		{logins(k.Public(), k.Public()), true},
+		{logins(k.Public(), other.Public()), false},
+		{logins(key.NodePublic{}, key.NodePublic{}), false},
+		{logins(k.Public()), false},
+	} {
+		reportsApart(tt.ops)
+		assert.Equal(t, tt.want, tt.ops[0].login.parts)
+	}
+
+	const restarted types.NodeID = 99
+
+	srv := NewServer(t)
+	NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	id := srv.State().ListNodes().At(0).ID()
+
+	m := &frontDoor{
+		srv: srv, keys: map[types.NodeID]fdKeys{id: {node: k.Public()}},
+		nodes: map[types.NodeID]*fdNode{id: {}, restarted: {}},
+	}
+	m.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}, {ID: restarted, User: 1}}
+
+	l := &loginOp{
+		op: &op{node: restarted}, held: k.Public(),
+		told: &persist.Persist{PrivateNodeKey: k},
+	}
+	l.callsHolder(m)
+
+	assert.True(t, m.nodes[id].called)
+	assert.False(t, m.nodes[restarted].called)
 }
 
 // TestALostLoginUnderASharedKey: another client has the node key of a login that got no
