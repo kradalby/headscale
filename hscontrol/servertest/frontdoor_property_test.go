@@ -3165,9 +3165,17 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	err := nd.tc.RestartPoll(ctx)
-	if err != nil {
-		fd.t.Fatalf("%s: n%d connects: %v", at, id, err)
+	// The server heard the client only once the request is there, which the next step can
+	// end before. A connection of before a start may turn out closed: tailscaled asks again.
+	for range 3 {
+		err := cmp.Or(nd.tc.RestartPoll(ctx), nd.tc.AwaitStream(ctx))
+		if err != nil {
+			fd.t.Fatalf("%s: n%d connects: %v", at, id, err)
+		}
+
+		if nd.tc.Polling() || !lostAnswer(nd.tc.PollErr()) {
+			break
+		}
 	}
 
 	fd.says(id)
