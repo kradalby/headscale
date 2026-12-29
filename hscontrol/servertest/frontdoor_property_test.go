@@ -6012,8 +6012,8 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 
 	// CHANGELOG: deleting an ephemeral key a node refers to revokes it,
 	// and the record stays; any other key is removed. A node refers to
-	// the key it joined with (v0 Node.authKeyId), which the model knows
-	// while its last registration was with the key.
+	// the key it joined with (v0 Node.authKeyId): one made for it to join with later is
+	// not that, though another may have joined with it.
 	var ref struct {
 		AuthKeyID *string `json:"authKeyId"`
 	}
@@ -6027,15 +6027,14 @@ func (fd *frontDoor) keyDeleted(at string) bool {
 	)
 	refers := ref.AuthKeyID != nil && *ref.AuthKeyID == id
 
-	if _, joined := fd.firstUsed[dead]; joined &&
-		nd.Method == util.RegisterMethodAuthKey &&
-		!refers {
+	if joined := nd.life.AuthKey == keyID(id); refers != joined {
 		fd.t.Fatalf(
-			"%s: n%d registered with its key %s last, and refers to key %v",
+			"%s: n%d joined with its key %s %t, and refers to key %q",
 			at,
 			n.ID,
 			id,
-			ref.AuthKeyID,
+			joined,
+			deref(ref.AuthKeyID),
 		)
 	}
 
