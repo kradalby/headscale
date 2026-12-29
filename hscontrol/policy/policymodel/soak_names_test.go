@@ -19,6 +19,8 @@ import (
 var notProperties = map[string]string{
 	// Runs a probe property in a child process to count its checks.
 	"TestCheckCount": "cmd/headscale/cli",
+	// TestRapidCredentialsEnd has the same joins, and more.
+	"TestEveryJoinIsTimed": "hscontrol/servertest",
 }
 
 // TestSoakFindsEveryProperty holds the nightly soak's selection by name to
