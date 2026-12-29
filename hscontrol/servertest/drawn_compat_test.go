@@ -26,6 +26,8 @@ const (
 		"clients or its peers; they get it with the next change. headscale sends it at once"
 	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
 		"not expired; headscale leaves the route with the last that served it"
+	stillTrying = "STILL_TRYING: Tailscale's client goes on trying a refused key and shows what it was before; " +
+		"the replay's client stops at the refusal"
 	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
 		"headscale tells it sooner"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
@@ -34,6 +36,62 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-2104/draw-2104-22-relogin/dr-1-copy/state":             keyToldAtOnce,
+	"draw-2104/draw-2104-21-relogin/dr-1-copy/state":             keyToldAtOnce,
+	"draw-2104/draw-2104-20-switch-back/dr-1-copy/state":         keyToldAtOnce,
+	"draw-2104/draw-2104-19-relogin/dr-1-copy/state":             keyToldAtOnce,
+	"draw-2092/draw-2092-07-new-profile/dr-2-copy/state":         keyToldAtOnce,
+	"draw-2092/draw-2092-06-relogin/dr-2-copy/state":             keyToldAtOnce,
+	"draw-2092/draw-2092-21-relogin/dr-1/state":                  stillTrying,
+	"draw-2101/draw-2101-14-logout/dr-1/expires-in":              logoutDate,
+	"draw-2109/draw-2109-10-logout/dr-2/expires-in":              logoutDate,
+	"draw-2108/draw-2108-10-logout/dr-1/expires-in":              logoutDate,
+	"draw-2107/draw-2107-12-logout/dr-1/expires-in":              logoutDate,
+	"draw-2106/draw-2106-22-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2106/draw-2106-13-logout/dr-2/expires-in":              logoutDate,
+	"draw-2106/draw-2106-12-delete-device/dr-2-copy/self":        newNameLate,
+	"draw-2106/draw-2106-11-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2106/draw-2106-09-logout/dr-2/expires-in":              logoutDate,
+	"draw-2105/draw-2105-05-logout/dr-2/expires-in":              logoutDate,
+	"draw-2104/draw-2104-22-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-2104/draw-2104-21-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-2104/draw-2104-20-switch-back/dr-1-copy/key":           keyToldAtOnce,
+	"draw-2104/draw-2104-19-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-2103/draw-2103-06-logout/dr-2/expires-in":              logoutDate,
+	"draw-2102/draw-2102-06-logout/dr-1/expires-in":              logoutDate,
+	"draw-2101/draw-2101-15-admin-tags/obs/filter-deleted":       deletedKept,
+	"draw-2101/draw-2101-15-admin-tags/dr-2-copy/filter":         deletedKept,
+	"draw-2101/draw-2101-14-logout/obs/filter-deleted":           deletedKept,
+	"draw-2101/draw-2101-14-logout/dr-2-copy/filter":             deletedKept,
+	"draw-2101/draw-2101-13-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2101/draw-2101-13-delete-device/dr-2-copy/filter":      deletedKept,
+	"draw-2101/draw-2101-06-logout/dr-1/expires-in":              logoutDate,
+	"draw-2100/draw-2100-12-logout/dr-2/expires-in":              logoutDate,
+	"draw-2099/draw-2099-15-logout/dr-1/expires-in":              logoutDate,
+	"draw-2099/draw-2099-09-logout/dr-1/expires-in":              logoutDate,
+	"draw-2098/draw-2098-15-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2098/draw-2098-06-logout/dr-2/expires-in":              logoutDate,
+	"draw-2096/draw-2096-22-relogin/dr-1-copy/self":              newNameLate,
+	"draw-2095/draw-2095-12-logout/dr-1/expires-in":              logoutDate,
+	"draw-2095/draw-2095-07-logout/dr-1/expires-in":              logoutDate,
+	"draw-2094/draw-2094-12-logout/dr-2/expires-in":              logoutDate,
+	"draw-2094/draw-2094-07-logout/dr-1/expires-in":              logoutDate,
+	"draw-2092/draw-2092-13-logout/dr-2/expires-in":              logoutDate,
+	"draw-2092/draw-2092-10-relogin/dr-2-copy/self":              newNameLate,
+	"draw-2092/draw-2092-07-new-profile/dr-2-copy/key":           keyToldAtOnce,
+	"draw-2092/draw-2092-06-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2092/draw-2092-04-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-2091/draw-2091-11-set-expire/obs/filter-deleted":       deletedKept,
+	"draw-2091/draw-2091-10-relogin/obs/filter-deleted":          deletedKept,
+	"draw-2091/draw-2091-09-up/obs/filter-deleted":               deletedKept,
+	"draw-2091/draw-2091-08-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2090/draw-2090-21-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-2090/draw-2090-16-logout/dr-2/expires-in":              logoutDate,
+	"draw-2090/draw-2090-02-logout/dr-1/expires-in":              logoutDate,
+	"draw-2089/draw-2089-20-logout/dr-1/expires-in":              logoutDate,
+	"draw-2088/draw-2088-12-logout/dr-1/expires-in":              logoutDate,
+	"draw-2087/draw-2087-14-logout/dr-1/expires-in":              logoutDate,
+	"draw-2086/draw-2086-03-relogin/dr-1-copy/key":               keyToldAtOnce,
 	"draw-2082/draw-2082-22-admin-tags/dr-1/name":                nameLate,
 	"draw-2082/draw-2082-21-relogin/dr-1/name":                   nameLate,
 	"draw-2082/draw-2082-20-admin-routes/dr-1/name":              nameLate,
@@ -329,6 +387,7 @@ var drawnAdminTags = map[string]string{
 	"draw-1134": "draw-1134-02-relogin",
 	"draw-1153": "draw-1153-09-set-tags",
 	"draw-1160": "draw-1160-03-set-tags",
+	"draw-2101": "draw-2101-21-relogin",
 }
 
 // drawnAddressesBack are the logins, by capture, step and machine, that get the
