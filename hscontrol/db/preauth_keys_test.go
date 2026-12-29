@@ -827,6 +827,52 @@ func TestGetPreAuthKeyUnknownMapsToRecordNotFound(t *testing.T) {
 	)
 }
 
+// TestGetPreAuthKeyWhileItsUserIsDeleted: a deletion of the user is committed between the
+// read of the key and that of its user. The key is not there any more, or is nobody's.
+func TestGetPreAuthKeyWhileItsUserIsDeleted(t *testing.T) {
+	for name, tags := range map[string][]string{"user's": nil, "tagged": {"tag:a"}} {
+		t.Run(name, func(t *testing.T) {
+			db, err := newSQLiteTestDB(t)
+			require.NoError(t, err)
+
+			uid := types.UserID(db.CreateUserForTest("alice").ID)
+			pak, err := db.CreatePreAuthKey(&uid, true, false, nil, tags)
+			require.NoError(t, err)
+
+			var deleted atomic.Bool
+
+			require.NoError(t, db.DB.Callback().Query().Before("gorm:query").Register(
+				"user deleted",
+				func(tx *gorm.DB) {
+					if tx.Statement.Table != "users" || deleted.Swap(true) {
+						return
+					}
+
+					assert.NoError(t, db.DB.Transaction(func(tx *gorm.DB) error {
+						c, err := LockUserContents(tx, uid)
+						if err != nil {
+							return err
+						}
+
+						return DestroyUserContents(tx, c)
+					}))
+				},
+			))
+
+			got, err := db.GetPreAuthKey(pak.Key)
+			if tags == nil {
+				require.ErrorIs(t, err, ErrPreAuthKeyNotFound)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Nil(t, got.UserID)
+			assert.Nil(t, got.User)
+		})
+	}
+}
+
 // TestPreAuthKeyLazyRehashesBcrypt seeds a new-format key whose secret is stored
 // as a legacy bcrypt hash and asserts that authenticating it upgrades the stored
 // hash to SHA-256, while continuing to authenticate.

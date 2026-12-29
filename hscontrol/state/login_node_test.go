@@ -1117,6 +1117,55 @@ func TestStartWithSameKeyKeepsNode(t *testing.T) {
 	}
 }
 
+// TestLoginWhileItsUserIsDeleted: a deletion whose COMMIT got no answer is stored while a
+// login of the user reads its key. The key is gone with the user.
+func TestLoginWhileItsUserIsDeleted(t *testing.T) {
+	s, alice, _ := loginState(t)
+	mk := key.NewMachine().Public()
+
+	node, err := s.loginForTest(mk, alice)
+	require.NoError(t, err)
+	_, err = s.SetNodeTags(node.ID(), []string{"tag:alice"})
+	require.NoError(t, err)
+
+	pak, err := s.CreatePreAuthKey(alice.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	var deleted atomic.Bool
+
+	require.NoError(t, s.db.DB.Callback().Query().Before("gorm:query").Register(
+		"user deleted",
+		func(tx *gorm.DB) {
+			if tx.Statement.Table != "users" || deleted.Swap(true) {
+				return
+			}
+
+			assert.NoError(t, s.db.Write(func(tx *gorm.DB) error {
+				c, err := db.LockUserContents(tx, types.UserID(alice.ID))
+				if err != nil {
+					return err
+				}
+
+				return db.DestroyUserContents(tx, c)
+			}))
+		},
+	))
+
+	_, err = s.HandleNodeFromPreAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+		},
+		mk,
+	)
+	require.ErrorIs(t, err, db.ErrPreAuthKeyNotFound)
+
+	got, ok := s.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.True(t, got.IsTagged(), "the refused login takes nothing")
+}
+
 // TestLogoutWaitsForLogin: a logout under the old node key that meets a login
 // of its machine under a new one does not log the new one out.
 func TestLogoutWaitsForLogin(t *testing.T) {
