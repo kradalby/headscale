@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
+	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 )
 
@@ -116,6 +119,44 @@ func (c *credCase) joinAsking(x *cred) {
 			tagNames(u.tags),
 			tagNames(want),
 		)
+	}
+}
+
+// TestEveryJoinIsTimed: a key has the time of its first use, whichever way it is used.
+func TestEveryJoinIsTimed(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+
+	for name, use := range map[string]func(*credCase, *cred){
+		"a join":                    func(c *credCase, x *cred) { c.used(x, c.lets(x, nil), c.use(x)) },
+		"a join that asks for tags": (*credCase).joinAsking,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rapid.Check(t, func(rt *rapid.T) {
+				c := &credCase{
+					frontDoor: &frontDoor{
+						t:   rt,
+						tb:  &caseTB{T: t, rt: rt, ctx: t.Context()},
+						srv: srv,
+					},
+					met:      map[string]int{},
+					nodeTags: map[types.NodeID][]int{},
+				}
+				x := &cred{
+					kind:   credAuthKey,
+					user:   user.ID,
+					secret: srv.CreatePreAuthKey(t, types.UserID(user.ID)),
+				}
+				from := time.Now()
+
+				use(c, x)
+
+				if x.used {
+					require.False(rt, x.firstUse.From.Before(from))
+					require.False(rt, x.firstUse.To.Before(x.firstUse.From))
+				}
+			})
+		})
 	}
 }
 

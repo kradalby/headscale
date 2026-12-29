@@ -543,14 +543,20 @@ type credUse struct {
 	from, to time.Time
 }
 
-// use does with x what it is for. It draws nothing and is safe beside
-// another request.
-func (c *credCase) use(x *cred) credUse {
+// timed does use and notes when it began and ended. Every way to use a credential
+// goes through it: the judges ask for no time that a use does not have.
+func timed(use func() credUse) credUse {
 	from := time.Now()
-	u := c.useOf(x)
+	u := use()
 	u.from, u.to = from, time.Now()
 
 	return u
+}
+
+// use does with x what it is for. It draws nothing and is safe beside
+// another request.
+func (c *credCase) use(x *cred) credUse {
+	return timed(func() credUse { return c.useOf(x) })
 }
 
 func (c *credCase) useOf(x *cred) credUse {
@@ -581,6 +587,10 @@ func (c *credCase) useOf(x *cred) credUse {
 // trade has client x ask for a token that holds the tags asked and may do what the scopes
 // asked allow, or for none, which is all of its own.
 func (c *credCase) trade(x *cred, asked []int, narrow []string) credUse {
+	return timed(func() credUse { return c.tradeOf(x, asked, narrow) })
+}
+
+func (c *credCase) tradeOf(x *cred, asked []int, narrow []string) credUse {
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
@@ -628,6 +638,10 @@ func (c *credCase) trade(x *cred, asked []int, narrow []string) credUse {
 
 // join has a new machine join with auth key x, and ask for tags, or none.
 func (c *credCase) join(x *cred, asks []int) credUse {
+	return timed(func() credUse { return c.joinOf(x, asks) })
+}
+
+func (c *credCase) joinOf(x *cred, asks []int) credUse {
 	defer time.Sleep(time.Millisecond) //nolint:forbidigo // synctest fake clock
 
 	tc, err := TryNewClient(
