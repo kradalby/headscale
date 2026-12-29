@@ -1325,6 +1325,12 @@ func (r *stepReplay) selfLabel(
 		)
 
 		switch {
+		case i < 0 && slices.Contains(
+			r.made[cell],
+			strconv.FormatInt(int64(self.ID()), 10),
+		):
+			// Deleted while the client was away, so it still shows it.
+			return r.hsLabel(cell, self.ID())
 		case i < 0:
 			return "another machine's node"
 		case views[i].nodeKey != self.Key().String():

@@ -449,7 +449,12 @@ func runDrawnHistory(t *testing.T, file string) {
 				strings.Contains(step.Note, "admin-tags")) &&
 			strings.Contains(step.Note, "status 400")
 
-		if !adminRefused &&
+		// The recorder's wait ran out, but the step's list came after it and is
+		// what the replay is held to.
+		slowDelete := step.Result == "not-converged" &&
+			strings.Contains(step.Note, "is still listed")
+
+		if !adminRefused && !slowDelete &&
 			!slices.Contains(
 				[]string{"observed", "expected-refusal"},
 				step.Result,
