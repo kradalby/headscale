@@ -5723,14 +5723,7 @@ func (fd *frontDoor) meetsWrite(again, says, wants *op, name string) {
 
 	again.login.pauses = func() {
 		logsIn()
-		fd.letGo("another login comes first", func() bool {
-			select {
-			case <-wants.over:
-				return true
-			default:
-				return false
-			}
-		})
+		fd.letGo("another login comes first", wants.isOver)
 	}
 
 	run := again.run
@@ -5740,6 +5733,16 @@ func (fd *frontDoor) meetsWrite(again, says, wants *op, name string) {
 		defer logsIn()
 
 		run()
+	}
+}
+
+// isOver reports whether o, which others wait for, is done.
+func (o *op) isOver() bool {
+	select {
+	case <-o.over:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -9000,6 +9003,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	fd.raceKeys, fd.raceUsers = nil, nil
 	fd.provided = nil
+	fd.between.Store(nil)
 	fd.aims = rapid.Bool().Draw(fd.t, "aimed")
 
 	// So a login under a new node key loses a route.
@@ -9256,6 +9260,11 @@ func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
 	if uniform(fd.t, 3, "its user goes too") > 0 {
 		goes = fd.deletionOp(n.ID)
 		goes.machine, goes.node = n.Machine(), n.ID
+
+		if rapid.Bool().Draw(fd.t, "it starts before memory lost its node") {
+			o.over = make(chan struct{})
+			fd.between.Store(o)
+		}
 	}
 
 	fd.run.tally.step("a restart as its node goes: " + goes.name)

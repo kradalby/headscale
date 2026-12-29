@@ -605,6 +605,8 @@ type frontDoor struct {
 
 	// sched orders the case's concurrent steps.
 	sched *policymodel.Schedule
+	// between is what a deletion lets come between its row and memory, nil for nothing.
+	between atomic.Pointer[op]
 	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
 	lastSweep time.Time
 }
@@ -1090,6 +1092,16 @@ func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 	return waits
 }
 
+// yield is the schedule's, but that a deletion whose row is gone lets another operation be
+// done first, for a while: memory still has its node.
+func (fd *frontDoor) yield(point string) {
+	fd.sched.Yield(point)
+
+	if o := fd.between.Load(); o != nil && point == "state: row deleted" {
+		fd.letGo("another comes before memory", o.isOver)
+	}
+}
+
 // drawLateInLogin is [frontDoor.drawLate], mostly of one that arrives once a login has read
 // its key, and before it writes.
 func (fd *frontDoor) drawLateInLogin() *fdLate {
@@ -1404,7 +1416,7 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 		return f != nil && f.late != nil && f.met.Load() && !f.late.arrived.Load() &&
 			waitsForOpen(fd.tb, fd.stores)
 	}
-	fd.tb.Cleanup(util.SetYield(fd.sched.Yield))
+	fd.tb.Cleanup(util.SetYield(fd.yield))
 
 	fd.forgetful = testDatabase != nil && uniform(fd.t, 3, "a reliable database") > 0
 
