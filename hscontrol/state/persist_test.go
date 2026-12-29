@@ -4502,6 +4502,8 @@ func TestLoginLeavesAnUnchangedUserAlone(t *testing.T) {
 	}
 }
 
+// TestRegistrationUserPublicationOrder: a login publishes no older users than a
+// change of them that lands meanwhile.
 func TestRegistrationUserPublicationOrder(t *testing.T) {
 	for _, mutation := range []string{"rename", "create", "delete"} {
 		t.Run(mutation, func(t *testing.T) {
@@ -4541,7 +4543,7 @@ func TestRegistrationUserPublicationOrder(t *testing.T) {
 						Auth: &tailcfg.RegisterResponseAuth{
 							AuthKey: pak.Key,
 						},
-						NodeKey:  node.NodeKey(),
+						NodeKey:  key.NewNode().Public(),
 						Hostinfo: &tailcfg.Hostinfo{Hostname: node.Hostname()},
 					},
 					node.MachineKey(),
