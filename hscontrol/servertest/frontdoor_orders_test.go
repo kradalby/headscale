@@ -8929,6 +8929,9 @@ func (fd *frontDoor) drawFault() {
 	}
 }
 
+// fdCheckWaits is an SSH check that a person approves in the race or later.
+const fdCheckWaits = "an ssh check waits"
+
 // fdAims are the races of a kind that a case can aim at: each is rare among the others, and
 // what it is there for rarer still. in says in which cases it can come, and weight how
 // often: more for those that must hit a moment within a login.
@@ -8958,6 +8961,11 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdCheckWaits,
+		1,
+		nil,
+	},
+	{
 		"a join is decided on again",
 		1,
 		func(fd *frontDoor) bool { return fd.approval },
@@ -8974,7 +8982,7 @@ var fdAims = []struct {
 	},
 	{
 		"a device stays in doubt",
-		1,
+		2,
 		func(fd *frontDoor) bool { return fd.forgetful && fd.patient },
 	},
 	{
@@ -9121,7 +9129,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	}
 
 	// What the race aims at comes first.
-	if !fd.aims {
+	if !fd.aims || fd.aim == fdCheckWaits {
 		var waits []*op
 
 		waits, focus = fd.raceWaits(at, focus)
@@ -9539,15 +9547,17 @@ func (fd *frontDoor) unsureThen(
 			i = t
 		}
 
-		// The server tries it again until the COMMIT arrived.
-		if t := slices.Index(what, "a logout"); t >= 0 && fd.faults.late != nil &&
+		if t := slices.Index(what, "a logout"); t >= 0 &&
 			rapid.Bool().Draw(fd.t, "its client logs out") {
 			i = t
 
-			tries := []int64{0, 1, 3, math.MaxInt64}
-			fd.faults.late.outlasts.Store(
-				tries[uniform(fd.t, len(tries), "tries that it outlasts")],
-			)
+			// The server tries it again until the COMMIT arrived.
+			if l := fd.faults.late; l != nil {
+				tries := []int64{0, 1, 3, math.MaxInt64}
+				l.outlasts.Store(
+					tries[uniform(fd.t, len(tries), "tries that it outlasts")],
+				)
+			}
 		}
 
 		name := what[i]
@@ -9871,7 +9881,7 @@ func (fd *frontDoor) raceWaits(
 		fd.waits = append(fd.waits, fd.loginWait(at, focus, false))
 	}
 
-	if uniform(fd.t, 6, "an ssh check waits") == 0 {
+	if fd.comes(6, fdCheckWaits) {
 		w, src := fd.checkOp(at)
 
 		switch {
