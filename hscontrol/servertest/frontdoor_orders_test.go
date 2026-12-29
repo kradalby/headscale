@@ -157,6 +157,9 @@ type op struct {
 	over  chan struct{}
 	// then is what its client does next of its own accord, nil for nothing.
 	then *op
+	// settles says that the server asks the database first what is stored of the device,
+	// if it does not know: it answers so only while the database does not tell.
+	settles bool
 	// saw is what a login's client was told, for the log.
 	saw string
 	// turn counts the race's requests and answers, and unsure is set once the
@@ -227,6 +230,13 @@ func (o *op) err() error {
 // lostWith reports whether err leaves it open whether o was done.
 func (o *op) lostWith(err error) bool { return lostAnswer(err) || o.unsureOf(err) }
 
+// leavesInDoubt reports whether a COMMIT without an answer is why the server said to o
+// that it does not know what is stored. One that settles it first is told so only while
+// that COMMIT can be on its way: its row is locked till then.
+func (f *fdFaults) leavesInDoubt(o *op) bool {
+	return inDoubt(o.failed()) && f.unsaid.Load() && (!o.settles || f.late != nil)
+}
+
 // unexcused is the first of ops whose answer was lost to no fault that it met, nil
 // for none. A server that fails a request says so for a reason: the write or COMMIT
 // that failed was its own, or its device is in doubt after a COMMIT unanswered, and
@@ -288,7 +298,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	}
 
 	for _, o := range failed {
-		if inDoubt(o.failed()) && f != nil && f.unsaid.Load() || keepsUser(o) ||
+		if f != nil && f.leavesInDoubt(o) || keepsUser(o) ||
 			lostAnswer(o.failed()) && o.cutBy(ops) {
 			continue
 		}
@@ -4291,7 +4301,7 @@ func (fd *frontDoor) logoutOp(
 		said registerAnswer
 	)
 
-	o := &op{name: name, client: tc, memory: true, run: func() {
+	o := &op{name: name, client: tc, memory: true, settles: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
@@ -4407,8 +4417,9 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 	)
 
 	o = &op{
-		name:   "an earlier expiry",
-		client: tc,
+		name:    "an earlier expiry",
+		client:  tc,
+		settles: true,
 		run: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 			defer cancel()
@@ -8917,6 +8928,7 @@ const (
 var doubtMeets = []string{
 	"a policy",
 	"a deletion",
+	"a logout",
 	fdDecidesJoin,
 	fdDecides,
 	fdTagOwnerEnds,
@@ -8952,6 +8964,20 @@ func (fd *frontDoor) doubted(at string) ([]*op, policymodel.Node) {
 	may("a deletion", func() *op { return fd.deletionOp(n.ID) })
 
 	may(fdDecides, func() *op { return fd.decisionOp(n) })
+
+	if nd := fd.nodes[n.ID]; !nd.loggedOut {
+		may("a logout", func() *op {
+			tc := fd.sibling(nd.tc, nd.tc.Persist())
+
+			return fd.logoutOp(
+				"a stale logout",
+				n.ID,
+				tc,
+				fd.keys[n.ID].node,
+				tc.LogoutAndDisconnect,
+			)
+		})
+	}
 
 	if len(l.tags) > 0 {
 		may(fdTagOwnerEnds, func() *op {
@@ -9569,6 +9595,12 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 	}
 	api := fdStrike{turn: 5, api: true, request: true}
 	served := fdStrike{turn: 5, api: true, request: true, refused: true, served: true}
+	logsOut := func(began, ended int64) *op {
+		o := failed(true, began, ended, doubt)
+		o.settles = true
+
+		return o
+	}
 	write := func(name string, node types.NodeID) *op {
 		o := failed(false, 3, 6, internal)
 		o.name, o.node, o.machine = name, node, node
@@ -9665,6 +9697,20 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 			[]fdStrike{api},
 			true,
 			[]*op{failed(false, 6, 9, doubt), failed(true, 6, 9, doubt)},
+			-1,
+		},
+		{
+			"a logout in doubt",
+			[]fdStrike{api},
+			true,
+			[]*op{logsOut(6, 9)},
+			0,
+		},
+		{
+			"a logout in doubt whose question fails",
+			[]fdStrike{{turn: 7, request: true, read: true}},
+			true,
+			[]*op{logsOut(6, 9)},
 			-1,
 		},
 		{

@@ -1211,7 +1211,9 @@ func (f *fdFaults) spares(point string, first bool) bool {
 		first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0
 }
 
-// failsRead reports whether point is of the read of the race that is drawn to fail.
+// failsRead reports whether point is of the read of the race that is drawn to fail. The
+// question what became of a COMMIT is asked again on the bubble's clock, which stands still
+// while another request waits for the lock of the login that asks.
 func (f *fdFaults) failsRead(point string) bool {
 	if f.readBack && point == "committed" && !bestEffort() {
 		f.wrote.Store(true)
@@ -7639,7 +7641,7 @@ func (fd *frontDoor) v2TagsRefused(id types.NodeID, held, tags []int) string {
 	v := policymodel.NewView(fd.w)
 	has := slices.Sorted(slices.Values(n.Tags))
 
-	if slices.Equal(slices.Compact(slices.Sorted(slices.Values(tags))), has) {
+	if slices.Equal(slices.Sorted(slices.Values(tags)), has) {
 		return ""
 	}
 
