@@ -1099,6 +1099,9 @@ func (fd *frontDoor) drawLate() *fdLate {
 	}
 
 	l := newFDLate(1 + uniform(fd.t, among, "after points"))
+	// What waits for it would keep a case that fails from saying why.
+	fd.tb.Cleanup(l.arrive)
+
 	l.ofLogin, l.lands = ofLogin, rapid.Bool().Draw(fd.t, "it lands at once")
 
 	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
@@ -4550,7 +4553,37 @@ func (fd *frontDoor) streams(at string, n policymodel.Node) {
 // concurrently runs ops under the case's schedule, idle observing each
 // moment it stops at.
 func (fd *frontDoor) concurrently(label string, idle func(), ops ...func()) {
-	fd.sched.Run(label, idle, ops...)
+	fd.sched.Run(label, idle, fd.arrivesOnFailure(ops)...)
+}
+
+// arrivesOnFailure has the COMMIT on its way arrive once one of ops fails the case: the
+// others may wait for a row that it holds, and the case says what failed only once all
+// that runs has ended.
+func (fd *frontDoor) arrivesOnFailure(ops []func()) []func() {
+	if fd.faults == nil || fd.faults.late == nil {
+		return ops
+	}
+
+	arrive := fd.faults.late.arrive
+	out := make([]func(), len(ops))
+
+	for i, o := range ops {
+		out[i] = func() {
+			over := false
+
+			defer func() {
+				if !over {
+					arrive()
+				}
+			}()
+
+			o()
+
+			over = true
+		}
+	}
+
+	return out
 }
 
 // secondClient opens a further map session of node n on the same device

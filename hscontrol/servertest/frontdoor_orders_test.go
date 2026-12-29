@@ -10108,6 +10108,25 @@ func TestAFaultExcusesWhomItMet(t *testing.T) {
 	}
 }
 
+// TestAFailedRaceSaysWhy: a race that fails while a COMMIT is on its way has it arrive, as
+// what waits for it would keep the case from ending.
+func TestAFailedRaceSaysWhy(t *testing.T) {
+	late := newFDLate(1)
+	fd := &frontDoor{faults: &fdFaults{late: late}}
+
+	for i, o := range fd.arrivesOnFailure([]func(){func() {}, func() { panic("it fails") }}) {
+		if i == 0 {
+			o()
+			assert.False(t, late.arrived.Load())
+
+			continue
+		}
+
+		assert.PanicsWithValue(t, "it fails", o)
+		assert.True(t, late.arrived.Load())
+	}
+}
+
 // TestAUserStaysForTagsNotStored: the server may keep a user only while a node of that
 // user has tags in memory and not in its row, whichever operation brought them.
 func TestAUserStaysForTagsNotStored(t *testing.T) {
