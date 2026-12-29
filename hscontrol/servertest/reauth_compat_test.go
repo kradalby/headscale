@@ -1539,6 +1539,8 @@ func lastOutcome(attempts []testcapture.RegisterAttempt) string {
 			last = "failed"
 		case a.AuthURL != "":
 			last = "auth-url"
+		case a.NodeKeyExpired != nil && *a.NodeKeyExpired && last == "key refused":
+			// The client asked with its old key again, and tries the refused one next.
 		case a.MachineAuthorized != nil && *a.MachineAuthorized:
 			last = "accepted"
 		case a.MachineAuthorized != nil:
