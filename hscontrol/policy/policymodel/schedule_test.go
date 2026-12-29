@@ -135,6 +135,57 @@ func TestScheduleReplays(t *testing.T) {
 	}
 }
 
+// TestScheduleGivesALockToWhoWaits: who lets go of a lock and asks for it again at once
+// does not have it before one that waited for it.
+func TestScheduleGivesALockToWhoWaits(t *testing.T) {
+	order := rapid.Custom(func(rt *rapid.T) string {
+		var got []string
+
+		ClockCase(t, func() {
+			s := NewSchedule(rt)
+
+			var mu sync.Mutex
+
+			takes := func(name string, times int) func() {
+				return func() {
+					for range times {
+						mu.Lock()
+
+						got = append(got, name)
+
+						s.Yield("holds")
+						mu.Unlock()
+						s.Yield("unlock")
+					}
+				}
+			}
+
+			s.Run("race", nil, takes("a", 2), takes("b", 1))
+		})
+
+		return strings.Join(got, " ")
+	})
+
+	orders := map[string]int{}
+	for seed := range 200 {
+		orders[order.Example(seed)]++
+	}
+
+	// a starts first, and has it twice in a row only if b started later.
+	for _, want := range []string{"a b a", "a a b"} {
+		if orders[want] == 0 {
+			t.Errorf("never reached %q", want)
+		}
+	}
+
+	for seed := range 200 {
+		want := order.Example(seed)
+		if got := order.Example(seed); got != want {
+			t.Fatalf("seed %d gives %q, then %q", seed, want, got)
+		}
+	}
+}
+
 // Past the step cap a Run lets goroutines still held at a point go, so
 // one that keeps returning to a point ends.
 func TestRapidScheduleRunsPastStepCap(t *testing.T) {
@@ -445,6 +496,75 @@ func TestScheduleIsBlocked(t *testing.T) {
 	for seed := range 5 {
 		if asked := ran.Example(seed); asked < 2 || asked >= stuckReads {
 			t.Errorf("asked %d times, not at once", asked)
+		}
+	}
+}
+
+// TestScheduleWaitsForASlowDatabase: a statement that waits for no lock is only slow, and
+// nobody goes on before its answer.
+func TestScheduleWaitsForASlowDatabase(t *testing.T) {
+	early := rapid.Custom(func(rt *rapid.T) bool {
+		early := false
+
+		ask, wrote := make(chan *os.File, 1), make(chan error, 1)
+
+		go func() {
+			b := <-ask
+
+			// Longer than all the reads take after which it would count as waiting.
+			time.Sleep(200 * time.Millisecond) //nolint:forbidigo // as a server takes
+
+			_, err := b.Write([]byte{0})
+			wrote <- err
+		}()
+
+		ClockCase(t, func() {
+			a, b, err := socketpair()
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			defer a.Close()
+			defer b.Close()
+
+			var asked, answered atomic.Bool
+
+			s := NewSchedule(rt)
+			s.Waiting = func() int { return 0 }
+
+			s.Run("slow", nil, func() {
+				asked.Store(true)
+
+				ask <- b
+
+				_, err := a.Read(make([]byte, 1))
+				if err != nil {
+					t.Error(err)
+				}
+
+				answered.Store(true)
+			}, func() {
+				for range 3 {
+					s.Yield("beside it")
+
+					early = early || asked.Load() && !answered.Load()
+				}
+			})
+		})
+
+		err := <-wrote
+		if err != nil {
+			t.Error(err)
+		}
+
+		return early
+	})
+
+	for seed := range 10 {
+		if early.Example(seed) {
+			t.Fatalf("seed %d: another went on while the statement ran", seed)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing/synctest"
+	"time"
 
 	"pgregory.net/rapid"
 )
@@ -68,6 +69,8 @@ type Schedule struct {
 	// and waiting those found to wait there for one that is held: each with its
 	// stack, so another call of the same goroutine is another wait.
 	network, waiting map[string]string
+	// locked says that one waited for a lock at the last idle moment.
+	locked bool
 	// reads counts the idle reads.
 	reads int
 
@@ -78,6 +81,10 @@ type Schedule struct {
 	// is so: then Stuck is called at once. How long the reads take until Stuck is called
 	// otherwise goes by the load, and what waits can give up first.
 	Blocked func() bool
+	// Waiting, if set, is how many statements wait for a lock in the database. It is asked
+	// before those that wait for the network are taken to wait for one that is held: a
+	// loaded database can be slow to answer too.
+	Waiting func() int
 }
 
 type hold struct {
@@ -93,11 +100,12 @@ func NewSchedule(t *rapid.T) *Schedule {
 }
 
 // Yield holds the calling goroutine at point while a Run is on, until a
-// draw releases it.
+// draw releases it. At "unlock", where it let go of a lock, it does so only if one waited
+// for a lock when all were last idle: that one has it then.
 func (s *Schedule) Yield(point string) {
 	s.mu.Lock()
 
-	if !s.on || s.observing {
+	if !s.on || s.observing || point == "unlock" && !s.locked {
 		s.mu.Unlock()
 
 		return
@@ -263,6 +271,10 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	for {
 		locked, network := s.settle()
 
+		s.mu.Lock()
+		s.locked = locked
+		s.mu.Unlock()
+
 		for drained := false; !drained; {
 			select {
 			case d := <-done:
@@ -391,7 +403,12 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		s.ordered = len(s.held)
 		s.mu.Unlock()
 
-		s.t.Logf("%s: release %s", label, h.point)
+		s.t.Logf(
+			"%s: release %s at %s",
+			label,
+			h.point,
+			time.Now().Format(time.RFC3339Nano),
+		)
 		close(h.release)
 	}
 }
@@ -507,7 +524,13 @@ func (s *Schedule) settle() (bool, bool) {
 			return true, false
 		case idleNetwork:
 			reads++
-			if s.waits(reads == networkReads) {
+
+			now := reads == networkReads
+			if now && s.Waiting != nil && s.Waiting() < len(s.network) {
+				now, reads = false, 0
+			}
+
+			if s.waits(now) {
 				return false, true
 			}
 		default:
