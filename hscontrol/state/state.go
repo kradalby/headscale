@@ -2041,7 +2041,13 @@ func (s *State) LogoutNode(
 	node types.NodeView,
 	expiry *time.Time,
 ) (types.NodeView, error) {
-	defer s.lockRegistration(node.MachineKey())()
+	// The official client forgets its key even when the logout fails, and sends no
+	// second one: a doubt that the database can end now must not refuse it.
+	unlock, err := s.lockSettled(device{machine: node.MachineKey()})
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
 
 	current, err := s.keyHolderLocked(node.MachineKey(), node.NodeKey())
 	if err != nil {
@@ -5379,7 +5385,11 @@ func (s *State) BringNodeExpiryForward(
 		return types.NodeView{}, err
 	}
 
-	defer s.lockRegistration(machine)()
+	unlockMachine, err := s.lockSettled(device{machine: machine})
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlockMachine()
 
 	holder, err := s.keyHolderLocked(machine, nodeKey)
 	if err != nil {

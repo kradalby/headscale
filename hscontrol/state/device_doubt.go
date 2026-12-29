@@ -468,20 +468,50 @@ func notPanicking(ask func() error) (err error) {
 }
 
 func (s *State) tryLearn(dev device) error {
-	err := s.askFirst(dev)
+	unlock, err := s.lockSettled(dev)
 	if err != nil {
 		return err
 	}
 
-	defer s.lockRegistration(dev.machine)()
+	unlock()
 
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
+	return nil
+}
 
-	s.ownersMu.RLock()
-	defer s.ownersMu.RUnlock()
+// lockSettled takes the registration lock of dev's machine, with no doubt left
+// of dev, as a login does. Without a doubt it asks the database nothing and
+// takes no other lock.
+func (s *State) lockSettled(dev device) (func(), error) {
+	err := s.askFirst(dev)
+	if err != nil {
+		return nil, err
+	}
 
-	return s.settleDevice(dev)
+	unlock := s.lockRegistration(dev.machine)
+	settled := false
+
+	defer func() {
+		if !settled {
+			unlock()
+		}
+	}()
+
+	if s.stillInDoubt(dev) {
+		s.policyMu.RLock()
+		defer s.policyMu.RUnlock()
+
+		s.ownersMu.RLock()
+		defer s.ownersMu.RUnlock()
+
+		err = s.settleDevice(dev)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	settled = true
+
+	return unlock, nil
 }
 
 // askFirst is the read of [State.settleDevice] without its locks, for a caller
