@@ -398,6 +398,8 @@ type frontDoor struct {
 	raceKeys []*fdNode
 	// goodKey has the key that is drawn next be good for every login.
 	goodKey bool
+	// restarts has the client that is drawn next to log in start again.
+	restarts bool
 	// raceUsers are the users its logins are of.
 	raceUsers []policymodel.User
 	// numbered are the IDs the server gave users the step at hand makes, by

@@ -5276,7 +5276,8 @@ func (fd *frontDoor) loginOf(
 
 	// A container sends the key it joined with, spent or not, and a person may log
 	// in with it again.
-	restarts := !l.fresh && !nd.loggedOut && uniform(fd.t, 4, "it starts again") == 0
+	restarts := !l.fresh && !nd.loggedOut &&
+		(fd.restarts || uniform(fd.t, 4, "it starts again") == 0)
 	if !l.fresh && k == nil && nd.Key != "" &&
 		rapid.Bool().Draw(fd.t, "with its own key") {
 		k = nd.ownKey()
@@ -8898,6 +8899,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	}
 
 	if len(ops) == 0 {
+		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
+			ops, focus = goes, n
+		}
+	}
+
+	if len(ops) == 0 {
 		if join, n := fd.joinRedecided(at); len(join) > 0 {
 			ops, focus = join, n
 		}
@@ -9015,6 +9022,47 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 	o.machine, o.node = n.Machine(), n.ID
 
 	return o, n
+}
+
+// goesAsItRestarts has a client start again with a user's key while its node is deleted,
+// alone or with its user. The server then finds that it is a login after all.
+func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
+	if uniform(fd.t, 6, "a node goes as it starts again") > 0 {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("starts again", func(n policymodel.Node, nd *fdNode) bool {
+		_, owned := fd.w.Topology.User(n.User)
+
+		return owned && !n.Tagged() && !nd.loggedOut
+	})
+	if !some {
+		return nil, n
+	}
+
+	u, _ := fd.w.Topology.User(n.User)
+	o := fd.restartOp(at, n, u)
+
+	goes := fd.userEndOp(u, true)
+	if uniform(fd.t, 3, "its user goes too") > 0 {
+		goes = fd.deletionOp(n.ID)
+		goes.machine, goes.node = n.Machine(), n.ID
+	}
+
+	fd.run.tally.step("a restart as its node goes: " + goes.name)
+
+	return []*op{o, goes}, n
+}
+
+// restartOp has n's client start again with a good key of u.
+func (fd *frontDoor) restartOp(at string, n policymodel.Node, u policymodel.User) *op {
+	fd.goodKey, fd.restarts = true, true
+	defer func() { fd.goodKey, fd.restarts = false, false }()
+
+	o := fd.loginOf(at, n, fd.mint(at, u, nil), false).op
+	o.machine, o.node = n.Machine(), n.ID
+
+	return o
 }
 
 // joinRedecided has a new profile join an approved device while the only node of
@@ -9343,7 +9391,22 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 	if users := fd.w.Topology.Users; len(users) > 0 &&
 		rapid.Bool().Draw(fd.t, "the end of a user") {
 		u := users[uniform(fd.t, len(users), "the user ended")]
-		login := fd.loginDraw(at, focus, fd.mint(at+": its user ends", u, nil))
+
+		// On a node that goes with the user a restart turns out to be a login.
+		own, some := fd.pick(
+			"whose user ends",
+			func(n policymodel.Node, nd *fdNode) bool {
+				return !n.Tagged() && n.User == u.ID && !nd.loggedOut
+			},
+		)
+
+		var login *op
+
+		if some && rapid.Bool().Draw(fd.t, "it starts again") {
+			login = fd.restartOp(at, own, u)
+		} else {
+			login = fd.loginDraw(at, focus, fd.mint(at+": its user ends", u, nil))
+		}
 
 		loses("(*State).DeleteUserIf(")
 
