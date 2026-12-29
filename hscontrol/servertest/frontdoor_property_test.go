@@ -605,8 +605,8 @@ type frontDoor struct {
 
 	// sched orders the case's concurrent steps.
 	sched *policymodel.Schedule
-	// between is what a deletion lets come between its row and memory, nil for nothing.
-	between atomic.Pointer[op]
+	// between lets others come between the row and the memory of a deletion, nil for not.
+	between atomic.Pointer[func()]
 	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
 	lastSweep time.Time
 }
@@ -1092,13 +1092,13 @@ func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 	return waits
 }
 
-// yield is the schedule's, but that a deletion whose row is gone lets another operation be
-// done first, for a while: memory still has its node.
+// yield is the schedule's, but for what a race has come once the row of a node is gone and
+// memory still has it.
 func (fd *frontDoor) yield(point string) {
 	fd.sched.Yield(point)
 
-	if o := fd.between.Load(); o != nil && point == "state: row deleted" {
-		fd.letGo("another comes before memory", o.isOver)
+	if comes := fd.between.Load(); comes != nil && point == "state: row deleted" {
+		(*comes)()
 	}
 }
 

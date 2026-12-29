@@ -9262,14 +9262,33 @@ func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
 		goes.machine, goes.node = n.Machine(), n.ID
 
 		if rapid.Bool().Draw(fd.t, "it starts before memory lost its node") {
-			o.over = make(chan struct{})
-			fd.between.Store(o)
+			fd.comesBetween(goes, o)
 		}
 	}
 
 	fd.run.tally.step("a restart as its node goes: " + goes.name)
 
 	return []*op{o, goes}, n
+}
+
+// comesBetween has o come once goes, a deletion, has the row and not the memory.
+func (fd *frontDoor) comesBetween(goes, o *op) {
+	gone := make(chan struct{})
+	rowGone := sync.OnceFunc(func() { close(gone) })
+	o.after, o.over = &op{over: gone}, make(chan struct{})
+
+	run := goes.run
+	goes.run = func() {
+		// It may be refused before that.
+		defer rowGone()
+
+		run()
+	}
+
+	fd.between.Store(new(func() {
+		rowGone()
+		fd.letGo("another comes before memory", o.isOver)
+	}))
 }
 
 // restartOp has n's client start again with a good key of u.
