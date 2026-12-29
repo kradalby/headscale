@@ -469,8 +469,13 @@ func (fd *frontDoor) takeBack(r fdRow, order []*op) {
 		nd.keyEphemeral, nd.keyTags = r.nd.keyEphemeral, r.nd.keyTags
 	}
 
-	if nd.tc == r.left.nd.tc {
+	switch {
+	case nd.tc != r.left.nd.tc:
+	case nd.tc != r.nd.tc:
 		nd.tc, nd.extras, nd.loggedOut = r.nd.tc, r.nd.extras, r.nd.loggedOut
+	default:
+		// It may have logged out since.
+		undo(&nd.loggedOut, r.left.nd.loggedOut, r.nd.loggedOut)
 	}
 
 	if slices.ContainsFunc(order[slices.Index(order, r.by)+1:], func(p *op) bool {
@@ -11135,15 +11140,15 @@ func TestALoginSettlesOnANameThatIsRefused(t *testing.T) {
 }
 
 // TestARowTakenBackLeavesWhatCameSince: the start takes back a report, beside which the
-// node logged in with another host name, or its client became another node. What the
-// report alone said is gone, and the rest is not.
+// node logged in with another host name, or its client became another node or logged out.
+// What the report alone said is gone, and the rest is not.
 func TestARowTakenBackLeavesWhatCameSince(t *testing.T) {
 	const id = 3
 
 	was, now := &TestClient{Name: "was"}, &TestClient{Name: "now"}
 	said := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:41641")}
 
-	for _, more := range []bool{false, true} {
+	for _, since := range []string{"", "another client", "a logout"} {
 		before := &frontDoor{
 			keys:  map[types.NodeID]fdKeys{},
 			nodes: map[types.NodeID]*fdNode{id: {name: "web", host: "web", tc: was}},
@@ -11158,18 +11163,20 @@ func TestARowTakenBackLeavesWhatCameSince(t *testing.T) {
 		require.Len(t, rows, 1)
 
 		name, tc := "web", was
-		if more {
+		if since == "another client" {
 			name, tc = "app", now
 			m.nodes[id].name, m.nodes[id].host = name, name
-			m.nodes[id].tc, m.nodes[id].loggedOut = now, true
+			m.nodes[id].tc = now
 		}
+
+		m.nodes[id].loggedOut = since != ""
 
 		m.takeBack(rows[0], []*op{report})
 		assert.Equal(t, name, m.nodes[id].name)
 		assert.Equal(t, name, m.nodes[id].host)
 		assert.Empty(t, m.nodes[id].life.Endpoints)
 		assert.Same(t, tc, m.nodes[id].tc)
-		assert.Equal(t, more, m.nodes[id].loggedOut)
+		assert.Equal(t, since != "", m.nodes[id].loggedOut, since)
 	}
 }
 
