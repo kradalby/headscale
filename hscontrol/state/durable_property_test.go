@@ -21,6 +21,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
@@ -1228,7 +1229,7 @@ func TestRapidDurableStateFollowsAcknowledgedHistory(t *testing.T) {
 // a commit can be lost with the connection, but for crash copies: those are of
 // a database file.
 func TestRapidDurableStateOnPostgreSQL(t *testing.T) {
-	pg, err := postgrestest.Start(t.Context())
+	pg, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}

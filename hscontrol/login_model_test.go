@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/loginmodel"
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
@@ -29,7 +30,6 @@ import (
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
-	"zombiezen.com/go/postgrestest"
 )
 
 // loginServer is a running Headscale as [loginmodel.Server]: what a client
@@ -885,7 +885,7 @@ func TestPostgresLoginCells(t *testing.T) {
 func onPostgres(t *testing.T) func(*types.Config) {
 	t.Helper()
 
-	pg, err := postgrestest.Start(t.Context())
+	pg, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/lockorder"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
@@ -34,7 +35,6 @@ import (
 	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
-	"zombiezen.com/go/postgrestest"
 )
 
 // persistTestSetup pre-creates a sqlite database on disk with a single
@@ -5983,7 +5983,7 @@ func TestUpdatePolicyStoreFailure(t *testing.T) {
 }
 
 func TestPostgresPolicyStorageLockDeadlineReleasesGraph(t *testing.T) {
-	server, err := postgrestest.Start(t.Context())
+	server, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}
@@ -6173,7 +6173,7 @@ func TestPostgresPolicyStorageLockDeadlineReleasesGraph(t *testing.T) {
 }
 
 func TestPostgresUpdatePolicyConcurrentWrites(t *testing.T) {
-	srv, err := postgrestest.Start(t.Context())
+	srv, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}
@@ -9300,7 +9300,7 @@ func newPostgresStateForTest(t *testing.T) *State {
 func postgresTestConfig(t *testing.T) *types.Config {
 	t.Helper()
 
-	srv, err := postgrestest.Start(t.Context())
+	srv, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}

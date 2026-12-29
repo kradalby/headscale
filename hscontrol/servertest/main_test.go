@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -75,7 +76,7 @@ func TestMain(m *testing.M) {
 	}
 
 	// Started here, outside the bubble of any case.
-	pg, err := postgrestest.Start(context.Background())
+	pg, err := pgtest.Start(context.Background())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", postgresEnv, err)
 		os.Exit(1)

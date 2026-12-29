@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 	"zombiezen.com/go/postgrestest"
@@ -53,7 +53,7 @@ func newPostgresTestDB(t *testing.T) *HSDatabase {
 
 // testPostgres is the one PostgreSQL server of the package's tests; each
 // test gets a database of its own on it. [TestMain] stops it.
-var testPostgres = &pgServer{start: postgrestest.Start}
+var testPostgres = &pgServer{start: pgtest.Start}
 
 // pgServer starts a PostgreSQL server for the first caller and hands it to
 // every later one. A machine without PostgreSQL's programs stays without
@@ -79,10 +79,7 @@ func (p *pgServer) get() (*postgrestest.Server, error) {
 	}
 
 	// Not a test's context: the server outlives the test that starts it.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	srv, err := p.start(ctx)
+	srv, err := p.start(context.Background())
 	if errors.Is(err, exec.ErrNotFound) {
 		p.missing = err
 	}
@@ -159,7 +156,7 @@ func TestSharedPostgresStart(t *testing.T) {
 				return nil, errStartOnce
 			}
 
-			return postgrestest.Start(ctx)
+			return pgtest.Start(ctx)
 		}}
 		t.Cleanup(p.stop)
 

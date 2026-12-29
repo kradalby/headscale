@@ -20,6 +20,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
@@ -27,7 +28,6 @@ import (
 	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
-	"zombiezen.com/go/postgrestest"
 )
 
 const writersPolicy = `{
@@ -108,7 +108,7 @@ func writersConfig(b *testing.B, database string) *types.Config {
 		return &cfg
 	}
 
-	srv, err := postgrestest.Start(b.Context())
+	srv, err := pgtest.Start(b.Context())
 	if errors.Is(err, exec.ErrNotFound) {
 		b.Skipf("no PostgreSQL here: %s", err)
 	}

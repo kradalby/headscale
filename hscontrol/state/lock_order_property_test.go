@@ -11,6 +11,7 @@ import (
 	"time"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -18,7 +19,6 @@ import (
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
-	"zombiezen.com/go/postgrestest"
 )
 
 var errAnswerLost = errors.New("the answer to a COMMIT got lost")
@@ -49,7 +49,7 @@ func (p *lockPauses) point(point string) error {
 // TestRapidWritesNeverDeadlock: logins, deletions of keys, users and nodes, and other
 // writes of the same rows at once end, and PostgreSQL finds no deadlock among them.
 func TestRapidWritesNeverDeadlock(t *testing.T) {
-	pg, err := postgrestest.Start(t.Context())
+	pg, err := pgtest.Start(t.Context())
 	if err != nil {
 		t.Skipf("start postgres: %s", err)
 	}
