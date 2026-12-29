@@ -8995,6 +8995,8 @@ func (fd *frontDoor) drawAim() {
 	}
 
 	fd.aim = can[uniform(fd.t, len(can), "the case aims at")]
+	// Names cross for good only where a row fails, which a patient case has.
+	fd.patient = fd.patient || fd.aim == "names cross"
 }
 
 // comes draws whether a race is of kind, as one in n is, or all that are aimed at it.
