@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/juanfont/headscale/hscontrol/state"
@@ -22,6 +23,10 @@ import (
 // database would. One after a commit is what a caller gets whose connection
 // broke when the write was stored, and before the database said so; a
 // [LateCommitError] before it is one whose COMMIT was still on its way.
+//
+// SQLite has one connection, which database/sql gives to any of those that wait, by a
+// random number of its own. So they wait here, and at is called for each ("connection")
+// when it comes free: who goes on first has it.
 //
 // freed, if not nil, is called whenever the database may have let go of a row: once
 // a transaction ended or a statement ran outside one.
@@ -40,11 +45,21 @@ func Points(s *state.State, at func(point string) error, freed func()) error {
 	pool := &pointPool{
 		db: sqlDB, at: at, freed: freed, postgres: gdb.Name() == "postgres",
 	}
+	if !pool.postgres {
+		pool.one = &oneConn{at: at}
+	}
+
 	gdb.ConnPool = pool
 	gdb.Statement.ConnPool = pool
 
 	before := func(kind string) func(*gorm.DB) {
 		return func(tx *gorm.DB) {
+			tx.Statement.Context = context.WithValue(
+				tx.Statement.Context,
+				connHeld{},
+				new(func()),
+			)
+
 			err := at(kind + " " + tx.Statement.Table)
 			if err != nil {
 				_ = tx.AddError(err)
@@ -55,6 +70,15 @@ func Points(s *state.State, at func(point string) error, freed func()) error {
 	cb := gdb.Callback()
 
 	return errors.Join(
+		cb.Create().After("gorm:create").Before("gorm:save_after_associations").
+			Register("points:created", rowsRead),
+		cb.Update().After("gorm:update").Before("gorm:save_after_associations").
+			Register("points:updated", rowsRead),
+		cb.Delete().After("gorm:delete").Before("gorm:after_delete").
+			Register("points:deleted", rowsRead),
+		cb.Query().After("gorm:query").Before("gorm:preload").
+			Register("points:queried", rowsRead),
+		cb.Row().After("gorm:row").Register("points:rowed", rowsRead),
 		cb.Create().
 			Before("gorm:begin_transaction").
 			Register("points:create", before("create")),
@@ -82,9 +106,83 @@ func Births(s *state.State, born func(n types.Node)) error {
 		})
 }
 
+// oneConn is the turn at the one connection of a database.
+type oneConn struct {
+	at func(string) error
+
+	mu    sync.Mutex
+	taken bool
+	// free is closed when the connection comes free, nil while nobody waits.
+	free chan struct{}
+}
+
+// take waits for the connection until ctx ends, and returns what gives it back.
+func (c *oneConn) take(ctx context.Context) (func(), error) {
+	if c == nil {
+		return func() {}, nil
+	}
+
+	for {
+		c.mu.Lock()
+
+		if !c.taken {
+			c.taken = true
+			c.mu.Unlock()
+
+			return sync.OnceFunc(c.give), nil
+		}
+
+		if c.free == nil {
+			c.free = make(chan struct{})
+		}
+
+		free := c.free
+		c.mu.Unlock()
+
+		select {
+		case <-free:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+
+		err := c.at("connection")
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (c *oneConn) give() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.taken = false
+
+	if c.free != nil {
+		close(c.free)
+		c.free = nil
+	}
+}
+
+// connHeld is the key of what gives back the connection that a statement reads rows on.
+type connHeld struct{}
+
+// rowsRead gives back the connection of a statement outside a transaction.
+// shortcut: gorm's Rows and Row read on after it, so the next may wait in database/sql
+// for these; wrap the driver if a race with one does not repeat.
+func rowsRead(tx *gorm.DB) {
+	give, ok := tx.Statement.Context.Value(connHeld{}).(*func())
+	if ok && *give != nil {
+		(*give)()
+		*give = nil
+	}
+}
+
 // pointPool hands gorm transactions whose commit is a point.
 type pointPool struct {
-	db       *sql.DB
+	db *sql.DB
+	// one is nil if the database has more connections than one.
+	one      *oneConn
 	at       func(string) error
 	freed    func()
 	postgres bool
@@ -103,6 +201,12 @@ func (p *pointPool) ExecContext(
 ) (sql.Result, error) {
 	defer p.freed()
 
+	give, err := p.one.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer give()
+
 	return p.db.ExecContext(ctx, q, a...)
 }
 
@@ -111,7 +215,23 @@ func (p *pointPool) QueryContext(
 	q string,
 	a ...any,
 ) (*sql.Rows, error) {
-	return p.db.QueryContext(ctx, q, a...)
+	give, err := p.one.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := p.db.QueryContext(ctx, q, a...)
+
+	held, ok := ctx.Value(connHeld{}).(*func())
+	if err != nil || !ok {
+		give()
+
+		return rows, err
+	}
+
+	*held = give
+
+	return rows, nil
 }
 
 func (p *pointPool) QueryRowContext(ctx context.Context, q string, a ...any) *sql.Row {
@@ -126,8 +246,17 @@ func (p *pointPool) BeginTx(
 ) (gorm.ConnPool, error) {
 	// The end of ctx takes back what was not committed yet, which no request or server
 	// that ends does with a COMMIT on its way.
-	tx, err := p.db.BeginTx(context.WithoutCancel(ctx), opts)
+	whole := context.WithoutCancel(ctx)
+
+	give, err := p.one.take(whole)
 	if err != nil {
+		return nil, err
+	}
+
+	tx, err := p.db.BeginTx(whole, opts)
+	if err != nil {
+		give()
+
 		return nil, err
 	}
 
@@ -144,7 +273,7 @@ func (p *pointPool) BeginTx(
 		}
 	}
 
-	return &pointTx{Tx: tx, at: p.at, freed: p.freed, lates: &p.late}, nil
+	return &pointTx{Tx: tx, at: p.at, freed: p.freed, give: give, lates: &p.late}, nil
 }
 
 // LateCommitError fails a commit with Err at once and has the database do it once
@@ -165,6 +294,8 @@ type pointTx struct {
 
 	at    func(string) error
 	freed func()
+	// give gives the connection back.
+	give func()
 	// late: the commit is on its way, and nothing takes it back. lates counts those of
 	// the pool.
 	late  bool
@@ -195,6 +326,7 @@ func (t *pointTx) Rollback() error {
 	}
 
 	defer t.freed()
+	defer t.give()
 
 	return t.Tx.Rollback()
 }
@@ -210,6 +342,7 @@ func (t *pointTx) Commit() error {
 
 			_ = t.Tx.Commit()
 
+			t.give()
 			t.lates.Add(-1)
 
 			t.freed()
@@ -228,6 +361,7 @@ func (t *pointTx) Commit() error {
 
 	err = t.Tx.Commit()
 
+	t.give()
 	t.freed()
 
 	if err != nil {
