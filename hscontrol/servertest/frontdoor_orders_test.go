@@ -1864,10 +1864,12 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 		}
 
 		if !slices.ContainsFunc(ops, func(p *op) bool {
-			return p != o && p.lost && p.machine == o.machine &&
+			// The server goes on with one whose connection broke, and the deletion of a
+			// new node learns its device only as it runs.
+			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine) &&
 				slices.ContainsFunc(fd.faults.struck, func(s fdStrike) bool {
 					return !s.read && (!s.refused || s.commit) &&
-						s.turn < o.ended && s.met(p)
+						p.began < s.turn && s.turn < o.ended
 				})
 		}) {
 			return o
