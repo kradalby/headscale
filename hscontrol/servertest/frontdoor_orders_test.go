@@ -9972,6 +9972,23 @@ func TestAKeyWorksAtTheInstantItExpires(t *testing.T) {
 	assert.False(t, (&fdKey{}).worksAt(at, nil))
 }
 
+// TestAKeyThatEndedForTagsIsExpired: its end is a day back, so its client is told that it
+// expired and not that its ask is too late, though it asked before the key ended.
+func TestAKeyThatEndedForTagsIsExpired(t *testing.T) {
+	const id types.NodeID = 7
+
+	sent := time.Unix(100_000, 0)
+	past := sent.Add(-fdAskExpires)
+	nd := &fdNode{}
+	nd.life.Expired(statemodel.Window{From: past, To: past})
+
+	n := policymodel.Node{ID: id, User: 1, Expired: true}
+	fd := &frontDoor{nodes: map[types.NodeID]*fdNode{id: nd}}
+	fd.w.Topology.Nodes = []policymodel.Node{n}
+
+	assert.False(t, fd.asksExpiry(n, sent.Add(time.Hour), sent, true))
+}
+
 // TestOrdersExplainReads: one order must explain every write and read. A GET
 // that no longer finds a node and a later one that shows it again have none; the
 // reverse has.
