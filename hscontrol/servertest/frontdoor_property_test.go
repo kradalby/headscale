@@ -1103,7 +1103,8 @@ func (fd *frontDoor) drawLate() *fdLate {
 // reads has the reads-th read of the race fail alone, one of a request or of the server's
 // own: what was stored before it stands, whatever the request answers. With readBack it is
 // counted from the first write that was stored, wrote, on: one that asks what became of it.
-// With readOfLogin it is counted among those of logins.
+// With readOfLogin it is counted among those of logins, and with readAfter from another
+// fault on.
 //
 // doubt has it be a login's, and the server's own question what is stored get no
 // answer until the race is over: then its device stays in doubt while meets, what
@@ -1123,6 +1124,7 @@ type fdFaults struct {
 	// more is how many more of the same fail after it.
 	writes, answers, more, reads atomic.Int64
 	readBack, readOfLogin        bool
+	readAfter                    bool
 	wrote                        atomic.Bool
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
@@ -1216,7 +1218,9 @@ func (f *fdFaults) failsRead(point string) bool {
 	}
 
 	if !readPoint(point) || f.readBack && !f.wrote.Load() ||
-		f.readOfLogin && !loginCall() || f.reads.Add(-1) != 0 {
+		f.readOfLogin && !loginCall() ||
+		f.readAfter && (!f.met.Load() || inCall("hscontrol/db.committed(")) ||
+		f.reads.Add(-1) != 0 {
 		return false
 	}
 

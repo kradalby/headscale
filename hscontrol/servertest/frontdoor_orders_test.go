@@ -8547,7 +8547,11 @@ func (fd *frontDoor) racingOpDraw(at string, n policymodel.Node) (*op, policymod
 func (f *fdFaults) tallies(t *fdTally) {
 	if f != nil && f.unread.Load() {
 		t.step(
-			fmt.Sprintf("a read fails in a race: of a login %t", f.unreadOfLogin.Load()),
+			fmt.Sprintf(
+				"a read fails in a race: of a login %t, after a write that failed %t",
+				f.unreadOfLogin.Load(),
+				f.readAfter,
+			),
 		)
 	}
 }
@@ -8604,6 +8608,12 @@ func (fd *frontDoor) drawFault() {
 	if f.loses {
 		f.late = fd.drawLate()
 		f.answers.Store(int64(1 + uniform(fd.t, 6, "which COMMIT")))
+	}
+
+	// What the server then asks of the database is mostly what became of it.
+	if uniform(fd.t, 3, "a read fails too") == 0 {
+		f.readAfter = true
+		f.reads.Store(int64(1 + uniform(fd.t, 4, "which read after it")))
 	}
 }
 
