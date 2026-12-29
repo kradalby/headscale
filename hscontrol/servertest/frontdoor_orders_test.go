@@ -8973,7 +8973,7 @@ var fdAims = []struct {
 		nil,
 	},
 	{
-		fdCheckWaits,
+		"a key ends as its client asks",
 		1,
 		nil,
 	},
@@ -9176,6 +9176,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	}
 
 	if len(ops) == 0 {
+		if asks, n := fd.asksAsItEnds(); len(asks) > 0 {
+			ops, focus = asks, n
+		}
+	}
+
+	if len(ops) == 0 {
 		if join, n := fd.joinRedecided(at); len(join) > 0 {
 			ops, focus = join, n
 		}
@@ -9293,6 +9299,35 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 	o.machine, o.node = n.Machine(), n.ID
 
 	return o, n
+}
+
+// asksAsItEnds has a client ask for an expiry while an administrator ends its key. The
+// server may find the key live as the request comes, and ended as it writes.
+func (fd *frontDoor) asksAsItEnds() ([]*op, policymodel.Node) {
+	if !fd.comes(8, "a key ends as its client asks") {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("asks", func(n policymodel.Node, nd *fdNode) bool {
+		return !nd.loggedOut && !n.Expired
+	})
+	if !some {
+		return nil, n
+	}
+
+	nd := fd.nodes[n.ID]
+	ops := []*op{
+		fd.soonerOp(n.ID, fd.sibling(nd.tc, nd.tc.Persist()), fd.keys[n.ID].node),
+		fd.deadlineIn(n.ID, -time.Minute),
+	}
+
+	for _, o := range ops {
+		o.machine, o.node = n.Machine(), n.ID
+	}
+
+	fd.run.tally.step("a key ends as its client asks")
+
+	return ops, n
 }
 
 // goesAsItRestarts has a client start again with a user's key while its node is deleted,
