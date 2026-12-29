@@ -7073,8 +7073,9 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 		l.describes(m, id)
 	}
 
-	// A new node key has the announced routes judged again.
-	if !m.holds(id, l.holding()) {
+	// A new node key has the announced routes judged again. Of a login without an answer
+	// only its requests say that it sent one.
+	if !m.holds(id, l.holding()) || l.told == nil && l.renews(m) {
 		m.editModel(policymodel.Rekey{ID: id})
 	}
 
@@ -13059,6 +13060,95 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 		assert.Equal(t, tt.shares && !tt.renews, known)
 		assert.Equal(t, !known, m.nodes[id].unknownKey)
 	}
+}
+
+// TestALostLoginJudgesTheRoutesAgain: a login without an answer that sent a new node key
+// has the routes judged again that only the policy approved: they go once two users have
+// the approver's name, and stay while one has. One under the node's own key, or one that
+// the database refused, changes none.
+func TestALostLoginJudgesTheRoutesAgain(t *testing.T) {
+	const route = 1
+
+	id := types.NodeID(7)
+
+	srv := NewServer(t)
+	first := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	k := key.NewNode()
+
+	for _, tt := range []struct {
+		name                    string
+		namesakes, renews, lost bool
+		want                    []int
+	}{
+		{"a new key, two of the name", true, true, true, nil},
+		{"a new key, one of the name", false, true, true, []int{route}},
+		{"its own key, two of the name", true, false, true, []int{route}},
+		{"a new key and an answer, two of the name", true, true, false, nil},
+		{"a new key and an answer, one of the name", false, true, false, []int{route}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			alice := policymodel.User{ID: 1, Name: "alice"}
+			m := &frontDoor{
+				tb:   &caseTB{T: t, ctx: t.Context()},
+				srv:  srv,
+				keys: map[types.NodeID]fdKeys{id: {node: k.Public()}},
+			}
+			tc := m.sibling(first, persist.Persist{PrivateNodeKey: k})
+			m.nodes = map[types.NodeID]*fdNode{id: {tc: tc}}
+
+			m.w.Topology.Users = []policymodel.User{alice}
+			if tt.namesakes {
+				m.w.Topology.Users = append(
+					m.w.Topology.Users,
+					policymodel.User{ID: 2, Name: "alice", Provider: "https://idp/2"},
+				)
+			}
+
+			m.w.Topology.Nodes = []policymodel.Node{
+				{
+					ID:      id,
+					User:    alice.ID,
+					Expired: true,
+					V4:      netip.MustParseAddr("100.64.0.7"),
+					Announced: []int{
+						route,
+					},
+					Approved:     []int{route},
+					AutoApproved: []int{route},
+				},
+			}
+			m.w.Policy.AutoApprovers.Routes = []policymodel.RouteApproval{
+				{Route: route, By: []policymodel.Sel{{Kind: policymodel.SelUser, I: 0}}},
+			}
+
+			l := &loginOp{
+				fd: m, client: tc, user: alice, held: k.Public(), op: &op{lost: tt.lost},
+			}
+
+			tc.registers = []testcapture.RegisterAttempt{{NodeKey: l.held.ShortString()}}
+
+			if tt.renews {
+				now := key.NewNode()
+				tc.registers = append(tc.registers, testcapture.RegisterAttempt{
+					NodeKey: now.Public().ShortString(),
+				})
+
+				if !tt.lost {
+					l.told = &persist.Persist{PrivateNodeKey: now}
+				}
+			}
+
+			l.renew(m, loginOutcome{id: id})
+
+			n, ok := m.w.Topology.Node(id)
+			require.True(t, ok)
+			assert.ElementsMatch(t, tt.want, n.Approved)
+			assert.ElementsMatch(t, tt.want, n.AutoApproved)
+		})
+	}
+
+	refused := &op{lost: true, refused: true}
+	assert.Equal(t, []bool{false}, refused.done(nil, nil), "the database refused it")
 }
 
 // TestALoginStartedOverBringsItsOwnKey: a login that is told to start over, once another
