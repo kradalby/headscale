@@ -249,6 +249,8 @@ const (
 		"headscale turns the machine's only user node into the tagged one"
 	waitingTagged = "WAITING_TAGGED: SaaS finishes the login an expired tagged device waits on when an admin " +
 		"turns its key expiry off, and makes it the device of a user; headscale only turns the expiry off"
+	filterLate = "FILTER_LATE: a login after a refused ask for tags gives the device its rules back, but SaaS sends " +
+		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
 	waitingMoved = "WAITING_MOVED: SaaS gives the login a client left behind to either of the machine's two devices, " +
 		"by chance; headscale always to the expired one, whose node key it names"
 	tagOnce = "TAG_ONCE: SaaS stores a tag as often as the request names it; headscale stores it once on purpose"
@@ -272,6 +274,28 @@ var reauthDiffers = map[string]map[string]string{
 	},
 	expiryFirst: {
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
+	},
+	// Each ends for obs before a filter with the device reaches it: the first map after
+	// its restart is held to SaaS. An admin's expiry switch on another device makes SaaS
+	// send the filter in some cases and not in others.
+	filterLate: {
+		"draw-2287/draw-2287-12-relogin/obs/filter":                        "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+		"node-refused-ask-login/fl-reconnect-1-login/obs/filter":           "fl-other,fl-reconnect-1 => 1001-1001 on IPv4\nfl-other,fl-reconnect-1 => 1001-1001 on IPv6\nfl-other,fl-reconnect-1 => 1002-1002 on IPv4\nfl-other,fl-reconnect-1 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-reconnect-1-quiet/obs/filter":           "fl-other,fl-reconnect-1 => 1001-1001 on IPv4\nfl-other,fl-reconnect-1 => 1001-1001 on IPv6\nfl-other,fl-reconnect-1 => 1002-1002 on IPv4\nfl-other,fl-reconnect-1 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-reconnect-2-login/obs/filter":           "fl-other,fl-reconnect-2 => 1001-1001 on IPv4\nfl-other,fl-reconnect-2 => 1001-1001 on IPv6\nfl-other,fl-reconnect-2 => 1002-1002 on IPv4\nfl-other,fl-reconnect-2 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-reconnect-2-quiet/obs/filter":           "fl-other,fl-reconnect-2 => 1001-1001 on IPv4\nfl-other,fl-reconnect-2 => 1001-1001 on IPv6\nfl-other,fl-reconnect-2 => 1002-1002 on IPv4\nfl-other,fl-reconnect-2 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-writes-1-login/obs/filter":              "fl-other,fl-writes-1 => 1001-1001 on IPv4\nfl-other,fl-writes-1 => 1001-1001 on IPv6\nfl-other,fl-writes-1 => 1002-1002 on IPv4\nfl-other,fl-writes-1 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-writes-1-quiet/obs/filter":              "fl-other,fl-writes-1 => 1001-1001 on IPv4\nfl-other,fl-writes-1 => 1001-1001 on IPv6\nfl-other,fl-writes-1 => 1002-1002 on IPv4\nfl-other,fl-writes-1 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-writes-2-login/obs/filter":              "fl-other,fl-writes-2 => 1001-1001 on IPv4\nfl-other,fl-writes-2 => 1001-1001 on IPv6\nfl-other,fl-writes-2 => 1002-1002 on IPv4\nfl-other,fl-writes-2 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-login/fl-writes-2-quiet/obs/filter":              "fl-other,fl-writes-2 => 1001-1001 on IPv4\nfl-other,fl-writes-2 => 1001-1001 on IPv6\nfl-other,fl-writes-2 => 1002-1002 on IPv4\nfl-other,fl-writes-2 => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-1-login/obs/filter":             "ff-forced-1,ff-other => 1001-1001 on IPv4\nff-forced-1,ff-other => 1001-1001 on IPv6\nff-forced-1,ff-other => 1002-1002 on IPv4\nff-forced-1,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-1-quiet/obs/filter":             "ff-forced-1,ff-other => 1001-1001 on IPv4\nff-forced-1,ff-other => 1001-1001 on IPv6\nff-forced-1,ff-other => 1002-1002 on IPv4\nff-forced-1,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-1-other-expiry/obs/filter":      "ff-forced-1,ff-other => 1001-1001 on IPv4\nff-forced-1,ff-other => 1001-1001 on IPv6\nff-forced-1,ff-other => 1002-1002 on IPv4\nff-forced-1,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-1-other-expiry-wait/obs/filter": "ff-forced-1,ff-other => 1001-1001 on IPv4\nff-forced-1,ff-other => 1001-1001 on IPv6\nff-forced-1,ff-other => 1002-1002 on IPv4\nff-forced-1,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-2-login/obs/filter":             "ff-forced-2,ff-other => 1001-1001 on IPv4\nff-forced-2,ff-other => 1001-1001 on IPv6\nff-forced-2,ff-other => 1002-1002 on IPv4\nff-forced-2,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"node-refused-ask-forced/ff-forced-2-quiet/obs/filter":             "ff-forced-2,ff-other => 1001-1001 on IPv4\nff-forced-2,ff-other => 1001-1001 on IPv6\nff-forced-2,ff-other => 1002-1002 on IPv4\nff-forced-2,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
+		"draw-2287/draw-2287-13-admin-expiry-off/obs/filter":               "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+		"draw-2287/draw-2287-14-relogin/obs/filter":                        "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
 	},
 	waitingTagged: {
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/owner":                         "tags [tag:client]",

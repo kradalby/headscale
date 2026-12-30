@@ -30,17 +30,12 @@ const (
 		"the replay's client stops at the refusal"
 	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
 		"headscale tells it sooner"
-	filterOpen = "FILTER_OPEN: cause not known. After a refused ask for tags and a new login, Tailscale's filters " +
-		"take the device in only after a later change; headscale's do at the login"
 	switchWorks = "SWITCH_WORKS: headscale keeps the admin's expiry switch working on purpose"
 )
 
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
-	"draw-2287/draw-2287-14-relogin/obs/filter":                  filterOpen,
-	"draw-2287/draw-2287-13-admin-expiry-off/obs/filter":         filterOpen,
-	"draw-2287/draw-2287-12-relogin/obs/filter":                  filterOpen,
 	"draw-2311/draw-2311-19-relogin/dr-1-copy/state":             expirySeen,
 	"draw-2282/draw-2282-17-relogin/dr-1/state":                  expirySeen,
 	"draw-2329/draw-2329-18-logout/dr-2/expires-in":              logoutDate,
