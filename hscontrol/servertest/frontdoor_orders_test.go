@@ -1617,14 +1617,20 @@ func (fd *frontDoor) endsAs(
 			nv, ok := fd.srv.State().GetNodeByID(id)
 			nd.unheard = (was == nil || !was.mapped && !was.called) &&
 				ok && !nv.LastControlAddress().Valid()
+		}
+	}
 
-			if ok {
+	m.collected(before, fd)
+
+	// A name that the collector freed is free for a login without an answer too.
+	if lost {
+		for id := range m.nodes {
+			if nv, ok := fd.srv.State().GetNodeByID(id); ok {
 				m.settlesName(id, nv.GivenName())
 			}
 		}
 	}
 
-	m.collected(before, fd)
 	m.settleClock()
 	m.sessions()
 
@@ -14836,6 +14842,41 @@ func TestALoginWithoutAnAnswerGetsItsNameLate(t *testing.T) {
 
 			m.settlesName(id, tt.got)
 			assert.Equal(t, tt.want, m.nodes[id].name)
+		})
+	}
+}
+
+// TestARaceSettlesNamesAfterTheCollector: a login that lost its answer gets the name of a
+// node that the collector took while the server did not know whether it is stored.
+func TestARaceSettlesNamesAfterTheCollector(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "web", WithUser(srv.CreateUser(t, "alice")))
+	id := srv.State().ListNodes().At(0).ID()
+	gone := id + 1
+
+	model := func(name string) *frontDoor {
+		m := &frontDoor{srv: srv, nodes: map[types.NodeID]*fdNode{
+			id:   {tc: tc, name: name, host: "web", settles: name},
+			gone: {tc: &TestClient{}, name: "web", host: "web"},
+		}}
+		m.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}, {ID: gone, User: 1}}
+
+		return m
+	}
+
+	for name, there := range map[string]bool{"web": false, "web-1": true} {
+		t.Run(fmt.Sprintf("there %t", there), func(t *testing.T) {
+			fd, m := model("web-1"), model("web-1")
+			if !there {
+				fd.forget(gone)
+			}
+
+			// The race is judged no further.
+			m.new = []types.NodeID{gone + 1}
+
+			assert.NotEmpty(t, fd.endsAs(model("web-1"), m, nil, true, false))
+			assert.Equal(t, name, m.nodes[id].name)
+			assert.Equal(t, there, m.nodes[gone] != nil)
 		})
 	}
 }
