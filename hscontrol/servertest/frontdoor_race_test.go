@@ -79,6 +79,11 @@ var fdReads = []fdReadKind{
 	},
 }
 
+// tells reports whether kind shows what o did to each node. v1 knows no approval.
+func (kind fdReadKind) tells(o *op) bool {
+	return !kind.one && (o.name != fdDecision || !strings.HasPrefix(kind.name, "v1"))
+}
+
 // fdRead is what one read showed: what it said of each node listed; for a read
 // of one node, of that node or none.
 type fdRead struct {

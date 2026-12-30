@@ -6125,7 +6125,8 @@ func (o *op) isOver() bool {
 
 // letGo lets others go on until done, for a while.
 func (fd *frontDoor) letGo(point string, done func() bool) {
-	for range 60 {
+	// What it lets go may wait for it. Else a whole write and the reads after it pass here.
+	for range 400 {
 		if done() {
 			return
 		}
@@ -9174,9 +9175,9 @@ func (fd *frontDoor) race(at string) {
 			reads[i] = rapid.IntRange(0, len(fdReads)-1).Draw(fd.t, "read")
 		}
 
-		// One that lists the nodes comes first.
-		for i == 0 && looks && fdReads[reads[i]].one {
-			reads[i]--
+		// One that lists the nodes comes first, and says what was decided.
+		for i == 0 && looks && !fdReads[reads[i]].tells(fd.looks) {
+			reads[i] = (reads[i] + 1) % len(fdReads)
 		}
 
 		if fdReads[reads[i]].v2 {
@@ -9881,9 +9882,10 @@ func (fd *frontDoor) changesMany() ([]*op, policymodel.Node) {
 	switch {
 	case what < 2:
 		share = func(n, o policymodel.Node) bool {
-			_, there := fd.w.Topology.User(n.User)
+			u, there := fd.w.Topology.User(n.User)
 
-			return there && !n.Tagged() && !o.Tagged() && n.User == o.User
+			// The provider alone names its own.
+			return there && !u.OIDC() && !n.Tagged() && !o.Tagged() && n.User == o.User
 		}
 	case what == 2:
 		share = func(n, o policymodel.Node) bool {
@@ -9924,7 +9926,7 @@ func (fd *frontDoor) changesMany() ([]*op, policymodel.Node) {
 	u, _ := fd.w.Topology.User(goes.User)
 
 	switch {
-	case what < 2 && !u.OIDC():
+	case what < 2:
 		o = fd.userRename(u)
 	case what == 2:
 		o = fd.keyEnds(
