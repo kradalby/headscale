@@ -1,11 +1,15 @@
 package hscontrol
 
 import (
+	"context"
+	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -81,5 +85,120 @@ func TestRestartOfADeletedNodeIsAnswered(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, types.UserID(alice.ID), node.TypedUserID())
 		})
+	}
+}
+
+// commitStop is the pool of a database that calls committed after each COMMIT, before
+// who asked for it knows that it is stored.
+type commitStop struct {
+	gorm.ConnPool
+
+	committed func()
+}
+
+func (p *commitStop) BeginTx(
+	ctx context.Context,
+	opts *sql.TxOptions,
+) (gorm.ConnPool, error) {
+	beginner, ok := p.ConnPool.(gorm.TxBeginner)
+	if !ok {
+		return nil, gorm.ErrInvalidTransaction
+	}
+
+	tx, err := beginner.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return &stoppedTx{Tx: tx, committed: p.committed}, nil
+}
+
+type stoppedTx struct {
+	gorm.Tx
+
+	committed func()
+}
+
+func (tx *stoppedTx) Commit() error {
+	err := tx.Tx.Commit()
+	if err == nil {
+		tx.committed()
+	}
+
+	return err
+}
+
+// TestLogoutOfANodeThatLeavesWithItsUser: the deletion of a user is stored, and memory
+// still has the nodes. Their clients are answered as those of nodes that are gone.
+func TestLogoutOfANodeThatLeavesWithItsUser(t *testing.T) {
+	for database, options := range map[string][]func(*types.Config){
+		"sqlite":   nil,
+		"postgres": {onPostgres(t)},
+	} {
+		for name, expiry := range map[string]time.Time{
+			"logout":              time.Unix(123, 0),
+			"an expiry asked for": time.Now().Add(time.Hour),
+		} {
+			t.Run(database+", "+name, func(t *testing.T) {
+				app := createTestApp(t, options...)
+				user := app.state.CreateUserForTest("alice")
+				machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+				pak, err := app.state.CreatePreAuthKey(
+					user.TypedID(),
+					false,
+					false,
+					nil,
+					nil,
+				)
+				require.NoError(t, err)
+
+				_, err = app.handleRegister(
+					t.Context(),
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  nodeKey,
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+					},
+					machine,
+				)
+				require.NoError(t, err)
+
+				orm := app.state.DB().DB
+				pool := orm.ConnPool
+				stored, learn := make(chan struct{}), make(chan struct{})
+				stop := &commitStop{ConnPool: pool, committed: func() {
+					close(stored)
+					<-learn
+				}}
+				orm.ConnPool, orm.Statement.ConnPool = stop, stop
+
+				deleted := make(chan error, 1)
+
+				go func() {
+					_, err := app.state.DeleteUserIf(*user.TypedID(), true, false, "")
+					deleted <- err
+				}()
+
+				<-stored
+
+				orm.ConnPool, orm.Statement.ConnPool = pool, pool
+				_, served := app.state.GetNodeByNodeKey(nodeKey)
+
+				resp, err := app.handleRegister(
+					t.Context(),
+					tailcfg.RegisterRequest{NodeKey: nodeKey, Expiry: expiry},
+					machine,
+				)
+
+				close(learn)
+				require.NoError(t, <-deleted)
+
+				require.True(t, served)
+				require.NoError(t, err)
+				assert.Equal(t, &tailcfg.RegisterResponse{NodeKeyExpired: true}, resp)
+				assert.Zero(t, app.state.ListNodes().Len())
+			})
+		}
 	}
 }

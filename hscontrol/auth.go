@@ -319,10 +319,12 @@ func (h *Headscale) handleAskedExpiry(
 }
 
 // nodeKeyGone reports whether err says that the machine registered again, or was
-// deleted, since its node was read: no node holds the key the request names.
+// deleted, since its node was read: no node holds the key the request names. The row of
+// a node that is leaving is gone for good, whatever becomes known of its user.
 func nodeKeyGone(err error) bool {
 	return errors.Is(err, state.ErrNodeKeyNotCurrent) ||
-		errors.Is(err, state.ErrNodeNotInNodeStore)
+		errors.Is(err, state.ErrNodeNotInNodeStore) ||
+		errors.Is(err, state.ErrNodeLeaving)
 }
 
 // expiredResponse tells the client of node, which is expired, to log in again. Expiry does
