@@ -8824,13 +8824,16 @@ func (fd *frontDoor) policyPastFile(next policymodel.Policy) *op {
 	form := rapid.SampledFrom(fdPastPolicyFile(string(next.HuJSON()))).
 		Draw(fd.t, "past the policy file through")
 
-	return fd.admin(
+	o := fd.admin(
 		"a policy past its file",
 		func() error { return fd.sendIf("", form.method, form.path, form.body, nil) },
 		func(*frontDoor) bool { return false },
 		nil,
 		refusal{func(*frontDoor) bool { return true }, form.status},
 	)
+	o.all = true
+
+	return o
 }
 
 // fdPolicyTag is the ETag that path gave the policy it served, doc, which the server
