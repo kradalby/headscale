@@ -777,11 +777,15 @@ func (s *TestServer) Close() {
 
 	// Shutdown waits a random time before it looks again for connections in use, and by
 	// the machine's luck it finds one or none. A bubble's clock goes on from a whole
-	// moment, or the same draws would meet another minute's end in the next run.
+	// moment, or the same draws would meet another minute's end in the next run. What it
+	// has below the microsecond stays.
 	if s.noSocket {
 		const whole = 100 * time.Millisecond
 
-		<-time.After(time.Until(time.Now().Truncate(whole).Add(whole)))
+		now := time.Now()
+		part := now.Sub(now.Truncate(time.Microsecond))
+
+		<-time.After(now.Truncate(whole).Add(whole + part).Sub(now))
 	}
 
 	s.httpServer.Close()

@@ -715,6 +715,10 @@ const fdSmallSteps = 4
 func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	t.Helper()
 
+	// A bubble starts at a whole second. The clock of a server does not, and the time that
+	// a logout or a login by default gives must be cut like one that is asked for.
+	<-time.After(789 * time.Nanosecond)
+
 	tb := &caseTB{T: t, rt: rt}
 	defer tb.end()
 
