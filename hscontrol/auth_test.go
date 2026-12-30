@@ -3,6 +3,7 @@ package hscontrol
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/capver"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/sqliteconfig"
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -4461,6 +4463,70 @@ func TestAskedExpiryWithAKeyThatEnded(t *testing.T) {
 			require.True(t, ok)
 			assert.True(t, asked.Equal(node.Expiry().Get()))
 			assert.Equal(t, "after", node.Hostname())
+		})
+	}
+}
+
+// TestAskedExpiryOfAnUnstoredEnd: an admin ends a node, and the database refuses the
+// row. A client that asks for an expiry, with an auth key or without, is told that its
+// key is over only once that is stored: the next start would let the key in again.
+func TestAskedExpiryOfAnUnstoredEnd(t *testing.T) {
+	for _, withKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withKey=%t", withKey), func(t *testing.T) {
+			app := createTestApp(t)
+			user := app.state.CreateUserForTest("asker")
+
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+
+			machineKey := key.NewMachine().Public()
+			req := tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				NodeKey:  key.NewNode().Public(),
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "asker"},
+			}
+			_, err = app.handleRegister(t.Context(), req, machineKey)
+			require.NoError(t, err)
+
+			node, ok := app.state.GetNodeByNodeKey(req.NodeKey)
+			require.True(t, ok)
+
+			dsn, err := sqliteconfig.Default(app.cfg.Database.Sqlite.Path).ToURL()
+			require.NoError(t, err)
+
+			conn, err := sql.Open("sqlite", dsn)
+			require.NoError(t, err)
+
+			defer conn.Close()
+
+			_, err = conn.ExecContext(
+				t.Context(),
+				`CREATE TRIGGER refuse BEFORE UPDATE ON nodes
+				BEGIN SELECT RAISE(ABORT, 'the database refuses the write'); END`,
+			)
+			require.NoError(t, err)
+
+			_, err = app.state.ExpireNodeAt(node.ID(), time.Now().Add(-time.Minute))
+			require.Error(t, err)
+
+			req.Expiry = time.Now().Add(time.Hour)
+			if !withKey {
+				req.Auth = nil
+			}
+
+			_, err = app.handleRegister(t.Context(), req, machineKey)
+			require.ErrorContains(t, err, "the database refuses the write")
+
+			_, err = conn.ExecContext(t.Context(), `DROP TRIGGER refuse`)
+			require.NoError(t, err)
+
+			resp, err := app.handleRegister(t.Context(), req, machineKey)
+			require.NoError(t, err)
+			assert.True(t, resp.NodeKeyExpired)
+
+			stored, err := app.state.DB().GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.True(t, stored.IsExpired(), "told that it is over, the row not")
 		})
 	}
 }

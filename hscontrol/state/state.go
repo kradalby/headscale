@@ -5492,6 +5492,14 @@ func (s *State) BringNodeExpiryForward(
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, nodeID)
 	}
 
+	if errors.Is(refused, ErrNodeKeyExpired) && s.isBehind(nodeID) {
+		// As for a logout: told that it is over, the client asks no more.
+		_, err = s.updateNodeExpiryLocked(nodeID, func(*types.Node) {})
+		if err != nil {
+			return types.NodeView{}, err
+		}
+	}
+
 	if refused != nil {
 		return node, refused
 	}
