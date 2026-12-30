@@ -11,7 +11,7 @@
 //   - R5: the node keeps its ID, addresses and ephemeral flag. User, tags, node
 //     key and expiry become the login's.
 //   - R6: an OAuth client's key takes no node, and always adds one.
-//   - R7: OldNodeKey chooses nothing.
+//   - R7: OldNodeKey chooses no node: it is public, and the machine key is the proof.
 //   - R8: under its current node key a client is that node, and no key it sends
 //     is used.
 //   - R9: the node key of a deleted node is forgotten.

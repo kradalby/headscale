@@ -16,8 +16,9 @@ import (
 //
 // A login takes, of all nodes on its machine key, the one with the lowest ID
 // that whoever it acts for may take ([mayTake]); with none it makes a
-// new node. The node key it replaces (OldNodeKey) proves nothing and chooses
-// nothing. A client that sends an auth key under a node's current node key is
+// new node. The node key it replaces (OldNodeKey) is public and chooses nothing here:
+// [State.expiryOff] finds a login by it, and the machine key is the proof.
+// A client that sends an auth key under a node's current node key is
 // that node restarting, not a login ([restartingNode]).
 
 // ErrLoginNodeChanged refuses a login whose node, by the time of the write, is
