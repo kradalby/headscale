@@ -771,6 +771,7 @@ var drawnDiffers = map[string]string{
 	"draw-270/draw-270-13-advertise/dr-1/name":                   nameLate,
 	"draw-247/draw-247-18-relogin/dr-1/refusal-words":            slowAnswer,
 	"draw-247/draw-247-18-relogin/dr-1/outcome":                  slowAnswer,
+	"draw-247/draw-247-18-relogin/dr-1/refused-by":               slowAnswer,
 	"draw-276/draw-276-16-logout/dr-1/expires-in":                logoutDate,
 	"draw-272/draw-272-17-relogin/obs/filter-deleted":            deletedKept,
 	"draw-236/draw-236-12-delete-device/obs/filter-deleted":      deletedKept,

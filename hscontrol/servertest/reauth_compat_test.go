@@ -49,6 +49,8 @@ var reauthSkipReasons = map[string]string{
 	"node-expiry-off-link-more/xm-out-again-logout/xm-out-again/expires-in": logoutDate,
 
 	"draw-147/draw-147-14-relogin/dr-3/refusal-words":              slowAnswer,
+	"draw-147/draw-147-14-relogin/dr-3/refused-by":                 slowAnswer,
+	"draw-164/draw-164-07-relogin/dr-1/refused-by":                 slowAnswer,
 	"draw-164/draw-164-07-relogin/dr-1/refusal-words":              slowAnswer,
 	"draw-166/draw-166-18-bounce/obs/filter-deleted":               deletedKept,
 	"draw-207/draw-207-10-relogin/obs/filter-deleted":              deletedKept,
@@ -338,7 +340,27 @@ var reauthDiffers = map[string]map[string]string{
 		"draw-2287/draw-2287-13-admin-expiry-off/obs/filter":               "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
 		"draw-2287/draw-2287-14-relogin/obs/filter":                        "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
 	},
+	keyToldAtOnce: {
+		"node-expiry-off-old-key/xo-runs-write/xo-runs/self":                             "xo-runs, approved true, sees peers true",
+		"node-expiry-off-old-key/xo-runs-write/xo-runs/peer-key-obs":                     "current",
+		"node-expiry-off-old-key/xo-restarts-write/xo-restarts/self":                     "xo-restarts, approved true, sees peers true",
+		"node-expiry-off-old-key/xo-restarts-write/xo-restarts/peer-key-obs":             "current",
+		"node-expiry-off-old-key/xo-runs-again-write/xo-runs-again/self":                 "xo-runs-again, approved true, sees peers true",
+		"node-expiry-off-old-key/xo-runs-again-write/xo-runs-again/peer-key-obs":         "current",
+		"node-expiry-off-old-key/xo-restarts-again-write/xo-restarts-again/self":         "xo-restarts-again, approved true, sees peers true",
+		"node-expiry-off-old-key/xo-restarts-again-write/xo-restarts-again/peer-key-obs": "current",
+		"node-expiry-off-stream/xs-stream-write/xs-stream/self":                          "xs-stream, approved true, sees peers true",
+		"node-expiry-off-stream/xs-stream-write/xs-stream/peer-key-obs":                  "current",
+		"node-expiry-off-stream/xs-stream-wait/xs-stream/self":                           "xs-stream, approved true, sees peers true",
+		"node-expiry-off-stream/xs-stream-wait/xs-stream/peer-key-obs":                   "current",
+		"node-expiry-off-stream/xs-stream-again-write/xs-stream-again/self":              "xs-stream-again, approved true, sees peers true",
+		"node-expiry-off-stream/xs-stream-again-write/xs-stream-again/peer-key-obs":      "current",
+		"node-expiry-off-stream/xs-stream-again-wait/xs-stream-again/self":               "xs-stream-again, approved true, sees peers true",
+		"node-expiry-off-stream/xs-stream-again-wait/xs-stream-again/peer-key-obs":       "current",
+	},
 	waitingTagged: {
+		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/self-expires":                  "true",
+		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/self-expires":      "true",
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/owner":                         "tags [tag:client]",
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/node-key":                      "kept",
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/expires-in":                    "unchanged",
@@ -546,6 +568,9 @@ func TestReauthCompat(t *testing.T) {
 //   - last-outcome: the answer a login ended with, which a restart before it
 //     in the step cannot give;
 //   - refused-by: an HTTP status or an answer, where SaaS refused the client;
+//   - stream-refused: whether a client that asked for a new map stream got a 404;
+//   - online-<observer>: of a device whose client still has an old node key;
+//   - self-expires: whether the client was told that its node key expires;
 //   - self: which device the client was told it is, and what of it;
 //   - name, approved, announced, routes: more of every device;
 //   - addresses: whether each device kept its own, and which of the machine's
@@ -578,6 +603,11 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 		results := []string{"observed", "expected-refusal", "setup-failed"}
 		if stillAsks(step) {
 			results = append(results, "timeout")
+		}
+
+		if peerKeyState(step.Captures["obs"].Netmap, runningNetmap(step)) == "stale" {
+			// The recorder waited for the client to get the device's node key.
+			results = append(results, "not-converged")
 		}
 
 		require.Contains(
@@ -614,6 +644,23 @@ func stillAsks(step testcapture.Step) bool {
 	}
 
 	return false
+}
+
+// runningNetmap is the netmap of the one client besides obs that runs, or nil.
+func runningNetmap(step testcapture.Step) *netmap.NetworkMap {
+	var found *netmap.NetworkMap
+
+	for node, view := range step.Captures {
+		if node != "obs" && view.BackendState == "Running" {
+			if found != nil {
+				return nil
+			}
+
+			found = view.Netmap
+		}
+	}
+
+	return found
 }
 
 // requireSkipsNamed fails on an entry of the capture that named no check.
@@ -1364,11 +1411,25 @@ func (run *reauthRun) cellChecks(
 		})
 	}
 
-	if want := refusedBy(
-		step.Register[cell],
-	); (isLogin || restarted) && whole &&
-		want != "" {
-		check("refused-by", want, func() string {
+	if slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
+		return a.Kind == "break_tcp_conns" && a.Node == cell
+	}) && whole {
+		const refused = "initial fetch failed 404: node not found"
+
+		check(
+			"stream-refused",
+			strconv.FormatBool(strings.Contains(step.Note, refused)),
+			func() string {
+				return strconv.FormatBool(
+					strings.Contains(fmt.Sprint(r.clients[cell].PollErr()), refused),
+				)
+			},
+		)
+	}
+
+	refusal := refusedBy(step.Register[cell])
+	if (isLogin || restarted) && whole && refusal != "" {
+		check("refused-by", refusal, func() string {
 			return refusedBy(r.clients[cell].RegisterAttempts()[prev.attempts[cell]:])
 		})
 	}
@@ -1440,7 +1501,9 @@ func (run *reauthRun) cellChecks(
 	self := step.Captures[cell]
 
 	if whole {
-		checks = append(checks, r.wholeChecks(cell, self, want, got, shared)...)
+		checks = append(
+			checks,
+			r.wholeChecks(cell, self, step.Captures["obs"].Netmap, want, got, shared)...)
 
 		check(
 			"addresses",
@@ -1492,6 +1555,13 @@ func (run *reauthRun) observerChecks(
 			continue
 		}
 
+		if peerKeyState(view.Netmap, self.Netmap) == "stale" {
+			// The device went on to another key, its client did not.
+			add("online-"+obs, renderOnline(want, view.Netmap), func() string {
+				return renderOnline(got(), r.clients[obs].Netmap())
+			})
+		}
+
 		if self.BackendState == "Running" {
 			add("peer-key-"+obs, peerKeyState(view.Netmap, self.Netmap), func() string {
 				return peerKeyState(r.clients[obs].Netmap(), r.clients[cell].Netmap())
@@ -1533,6 +1603,7 @@ func (run *reauthRun) observerChecks(
 func (r *stepReplay) wholeChecks(
 	cell string,
 	self testcapture.Node,
+	observer *netmap.NetworkMap,
 	want []deviceView,
 	got func() []deviceView,
 	shared bool,
@@ -1552,6 +1623,10 @@ func (r *stepReplay) wholeChecks(
 
 	if state := self.BackendState; state == "Running" || state == "NeedsMachineAuth" {
 		saas := func(n tailcfg.NodeView) string {
+			if peerKeyState(observer, self.Netmap) == "stale" {
+				return "old node key"
+			}
+
 			alias, _ := r.saasAlias(n.ID())
 
 			return alias
@@ -1563,12 +1638,18 @@ func (r *stepReplay) wholeChecks(
 		}
 
 		want := renderSelf(self.Netmap, saas)
-		checks = append(checks, stepCheck{cell + "/self", want, func() string {
-			return renderSelf(
-				r.clients[cell].Netmap(),
-				r.selfLabel(cell, saasSelf, shared),
-			)
-		}})
+		checks = append(
+			checks,
+			stepCheck{cell + "/self", want, func() string {
+				return renderSelf(
+					r.clients[cell].Netmap(),
+					r.selfLabel(cell, saasSelf, shared),
+				)
+			}},
+			stepCheck{cell + "/self-expires", selfExpires(self.Netmap), func() string {
+				return selfExpires(r.clients[cell].Netmap())
+			}},
+		)
 	}
 
 	return checks
@@ -2226,6 +2307,27 @@ func renderServed(views []deviceView, nm *netmap.NetworkMap) string {
 		views,
 		func(v deviceView) string { return servedRoutes(peerByID(nm, v.nodeID)) },
 	)
+}
+
+func renderOnline(views []deviceView, nm *netmap.NetworkMap) string {
+	return renderEach(views, func(v deviceView) string {
+		p, missing := peerByID(nm, v.nodeID)
+		if missing != "" {
+			return missing
+		}
+
+		return "online " + strconv.FormatBool(p.Online().Get())
+	})
+}
+
+// selfExpires is whether a client is told that its node key expires: a client whose key
+// has a date in the past must log in, one without a date runs.
+func selfExpires(nm *netmap.NetworkMap) string {
+	if nm == nil || !nm.SelfNode.Valid() {
+		return "no self"
+	}
+
+	return strconv.FormatBool(!nm.SelfNode.KeyExpiry().IsZero())
 }
 
 // renderSelf gives what a client was told of itself: a device that waits for

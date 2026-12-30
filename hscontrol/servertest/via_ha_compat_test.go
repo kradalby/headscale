@@ -1245,6 +1245,11 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			// SaaS stops the daemon and deletes its devices.
 			r.clients[a.Node].Disconnect(t)
 
+			if r.twins[a.Node] {
+				// The device is that of the client it copies.
+				break
+			}
+
 			for _, nv := range r.machineNodes(a.Node) {
 				require.NoError(
 					t,
