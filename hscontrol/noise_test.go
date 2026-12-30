@@ -1164,7 +1164,7 @@ func TestLogoutEndsTheNodeThatHasTheKey(t *testing.T) {
 func TestAskedExpiryOfANodeThatExpires(t *testing.T) {
 	t.Parallel()
 
-	past := time.Now().Add(-time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-time.Hour))
 
 	for name, tt := range map[string]struct {
 		before, ends func(*testing.T, *state.State, types.NodeID)

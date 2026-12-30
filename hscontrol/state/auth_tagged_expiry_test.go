@@ -73,7 +73,7 @@ func TestTaggedReauthKeepsExpiryOff(t *testing.T) {
 	)
 
 	// Registration that re-advertises tag:foo and asks for an expiry.
-	clientExpiry := time.Now().Add(180 * 24 * time.Hour)
+	clientExpiry := types.StoredExpiry(time.Now().Add(180 * 24 * time.Hour))
 	regData := &types.RegistrationData{
 		MachineKey: machineKey,
 		NodeKey:    nodeKey,
@@ -271,7 +271,7 @@ func reregisterExpiredUserNodeWithSpentKey(
 	require.False(t, first.IsTagged(), "precondition: node must be user-owned")
 
 	// Force the node into the expired state.
-	past := time.Now().Add(-1 * time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-1 * time.Hour))
 	_, ok := s.world.UpdateNode(first.ID(), func(n *types.Node) {
 		n.Expiry = &past
 	})
@@ -767,7 +767,7 @@ func TestTaggedReauthAddTagAsOwner(t *testing.T) {
 	require.NoError(t, err)
 
 	// Key expiry is off and stays so; the expiry the client asks for is stored.
-	clientExpiry := time.Now().Add(180 * 24 * time.Hour)
+	clientExpiry := types.StoredExpiry(time.Now().Add(180 * 24 * time.Hour))
 	finalNode, err := n.reauth(t, admin, []string{"tag:tag1", "tag:tag2"}, &clientExpiry)
 	require.NoError(
 		t,
@@ -947,7 +947,7 @@ func TestTaggedReauthUntagReturnsToAuthUser(t *testing.T) {
 	_, err := n.s.SetPolicy([]byte(`{"tagOwners":{"tag:foo":["someone-else@"]}}`))
 	require.NoError(t, err)
 
-	clientExpiry := time.Now().Add(90 * 24 * time.Hour)
+	clientExpiry := types.StoredExpiry(time.Now().Add(90 * 24 * time.Hour))
 	finalNode, err := n.reauth(t, alice, []string{}, &clientExpiry)
 	require.NoError(t, err, "untagging via empty RequestTags must always be permitted")
 	require.False(t, finalNode.IsTagged(), "node must become user-owned")
@@ -1187,7 +1187,7 @@ func TestLogoutRechecksTaggedUnderTheNodeRowLock(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	past := time.Now().Add(-time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-time.Hour))
 	loggedOut, err := s.LogoutNode(node, &past)
 	require.NoError(t, err)
 
@@ -1256,7 +1256,7 @@ func TestLogoutOfAReplacedRegistrationChangesNothing(t *testing.T) {
 		require.NotEqual(t, stale.NodeKey(), fresh.NodeKey())
 
 		before := s.Snapshot().Rev()
-		past := time.Now().Add(-time.Hour)
+		past := types.StoredExpiry(time.Now().Add(-time.Hour))
 		_, err = s.LogoutNode(stale, &past)
 		require.ErrorIs(t, err, ErrNodeKeyChanged)
 		assert.Equal(t, before, s.Snapshot().Rev(), "a refused logout must not publish")
@@ -1289,7 +1289,7 @@ func TestLogoutOfAReplacedRegistrationChangesNothing(t *testing.T) {
 
 		s.beforeLogoutWrite = func() { require.NoError(t, s.DeleteNode(node)) }
 
-		past := time.Now().Add(-time.Hour)
+		past := types.StoredExpiry(time.Now().Add(-time.Hour))
 		_, err := s.LogoutNode(node, &past)
 		require.ErrorIs(t, err, ErrNodeNotInNodeStore)
 
@@ -1362,7 +1362,7 @@ func TestIssue3371_TaggedNodeInteractiveReloginAfterLogout(t *testing.T) {
 	// re-auth through the convert-from-tag branch and lets the tag
 	// re-advertisement be permitted (mirrors TestTaggedReauthKeepsExpiryOff,
 	// which seeds Expiry=nil; here the only change is a past expiry).
-	past := time.Now().Add(-1 * time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-1 * time.Hour))
 	seeded, ok := s.world.UpdateNode(nodeID, func(n *types.Node) {
 		n.Tags = []string{"tag:foo"}
 		n.UserID = nil
@@ -1461,7 +1461,7 @@ func TestIssue3371_TaggedNodePastExpirySelfHealsOnReregister(t *testing.T) {
 	nodeID := node.ID()
 
 	// A prior (buggy) version persisted a past expiry on this tagged node.
-	past := time.Now().Add(-1 * time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-1 * time.Hour))
 	err = s.DB().NodeSetExpiry(nodeID, &past)
 	require.NoError(t, err)
 
@@ -1534,7 +1534,7 @@ func TestExpiredTaggedNodeRejectsInvalidPAK(t *testing.T) {
 				require.NoError(t, s.ExpirePreAuthKey(pak.ID))
 			}
 
-			past := time.Now().Add(-1 * time.Hour)
+			past := types.StoredExpiry(time.Now().Add(-1 * time.Hour))
 			_, err = s.ExpireNodeAt(node.ID(), past)
 			require.NoError(t, err)
 
@@ -2148,7 +2148,7 @@ func TestExpiredTaggedNodeReauthRetags(t *testing.T) {
 	require.NoError(t, err)
 
 	// Force a stale past expiry onto the tagged node.
-	past := time.Now().Add(-1 * time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-1 * time.Hour))
 	_, ok := s.world.UpdateNode(first.ID(), func(n *types.Node) {
 		n.Expiry = &past
 		n.KeyExpiryDisabled = false
@@ -2320,7 +2320,7 @@ func TestTaggedNodeCanHaveKeyExpiry(t *testing.T) {
 		"key expiry is disabled by default for tagged nodes",
 	)
 
-	expiry := time.Now().Add(24 * time.Hour)
+	expiry := types.StoredExpiry(time.Now().Add(24 * time.Hour))
 	after, err := s.SetNodeExpiry(node.ID(), &expiry)
 	require.NoError(t, err)
 	require.True(t, after.IsTagged(), "node stays tagged")
@@ -2346,7 +2346,7 @@ func TestTaggingPreservesNodeExpiry(t *testing.T) {
 	pak, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
 	require.NoError(t, err)
 
-	expiry := time.Now().Add(24 * time.Hour)
+	expiry := types.StoredExpiry(time.Now().Add(24 * time.Hour))
 	regReq := tailcfg.RegisterRequest{
 		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
 		NodeKey:  key.NewNode().Public(),
@@ -2925,7 +2925,7 @@ func TestPAKReregisterRevalidatesAtMutation(t *testing.T) {
 		view, pak := c.lookup(t, k.Key)
 		require.True(t, pak.Used, "precondition: the single-use key is spent")
 
-		tA := time.Now()
+		tA := types.StoredExpiry(time.Now())
 		_, err = s.SetNodeExpiry(c.node.ID(), &tA)
 		require.NoError(t, err)
 
@@ -2956,7 +2956,7 @@ func TestPAKReregisterRevalidatesAtMutation(t *testing.T) {
 		c := registerForPAKRereg(t, s, k)
 		view, pak := c.lookup(t, k.Key)
 
-		tA := time.Now()
+		tA := types.StoredExpiry(time.Now())
 		_, err = s.SetNodeExpiry(c.node.ID(), &tA)
 		require.NoError(t, err)
 
@@ -3196,7 +3196,7 @@ func TestPAKReregisterRevalidatesAtMutation(t *testing.T) {
 		require.True(t, reauth)
 		require.NoError(t, pak.ValidAt(time.Now()))
 
-		tA := time.Now()
+		tA := types.StoredExpiry(time.Now())
 		_, err = s.SetNodeExpiry(c.node.ID(), &tA)
 		require.NoError(t, err)
 
@@ -3294,7 +3294,7 @@ func TestPAKReregisterRollbackKeepsPriorWrite(t *testing.T) {
 	view, pak := c.lookup(t, k.Key)
 	require.False(t, pak.Used, "precondition: the lookup read a fresh single-use key")
 
-	tA := time.Now().Add(time.Hour)
+	tA := types.StoredExpiry(time.Now().Add(time.Hour))
 	_, err = s.SetNodeExpiry(c.node.ID(), &tA)
 	require.NoError(t, err)
 
@@ -3327,7 +3327,7 @@ func TestPAKReregisterConcurrentAdminExpire(t *testing.T) {
 	require.NoError(t, err)
 
 	c := registerForPAKRereg(t, s, k)
-	future := time.Now().Add(time.Hour)
+	future := types.StoredExpiry(time.Now().Add(time.Hour))
 
 	for i := range 100 {
 		_, err := s.SetNodeExpiry(c.node.ID(), &future)
@@ -3498,7 +3498,7 @@ func TestUserKeyOnTaggedMachine(t *testing.T) {
 
 				switch mode {
 				case "expired":
-					past := time.Now().Add(-time.Hour)
+					past := types.StoredExpiry(time.Now().Add(-time.Hour))
 					_, err = s.ExpireNodeAt(c.node.ID(), past)
 					require.NoError(t, err)
 				case "rotated":
@@ -3572,7 +3572,7 @@ func TestPAKWakeRechecksAuthorityAtMutation(t *testing.T) {
 
 	view, pak := c.lookup(t, guestKey.Key)
 
-	past := time.Now().Add(-time.Hour)
+	past := types.StoredExpiry(time.Now().Add(-time.Hour))
 	_, err = s.ExpireNodeAt(c.node.ID(), past)
 	require.NoError(t, err)
 
@@ -3592,7 +3592,7 @@ func TestExpiredTaggedNodeRequiresValidPreAuthKey(t *testing.T) {
 			pak, err := s.CreatePreAuthKey(nil, reusable, false, nil, []string{"tag:foo"})
 			require.NoError(t, err)
 			c := registerForPAKRereg(t, s, pak)
-			past := time.Now().Add(-time.Hour)
+			past := types.StoredExpiry(time.Now().Add(-time.Hour))
 			_, err = s.ExpireNodeAt(c.node.ID(), past)
 			require.NoError(t, err)
 			nsBefore, rowBefore := c.fields(t)
@@ -4123,7 +4123,7 @@ func TestReauthPersistenceKeepsConcurrentExpiry(t *testing.T) {
 			k, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 			require.NoError(t, err)
 			c := registerForPAKRereg(t, s, k)
-			expiry := time.Now().Add(-time.Minute)
+			expiry := types.StoredExpiry(time.Now().Add(-time.Minute))
 			expireDone := make(chan struct{})
 
 			var expireErr error
@@ -4218,7 +4218,7 @@ func TestPersistNodeIncludesCurrentExpiry(t *testing.T) {
 	stale, ok := s.GetNodeByID(nodeID)
 	require.True(t, ok)
 
-	expiry := time.Now().Add(-time.Minute)
+	expiry := types.StoredExpiry(time.Now().Add(-time.Minute))
 	_, ok = s.world.UpdateNode(nodeID, func(n *types.Node) { n.Expiry = &expiry })
 	require.True(t, ok)
 
@@ -4321,7 +4321,7 @@ func TestPAKReregisterRollbackKeepsSameBatchWrites(t *testing.T) {
 
 	waitRow("SetNodeTags")
 
-	expiry := time.Now().Add(-time.Minute)
+	expiry := types.StoredExpiry(time.Now().Add(-time.Minute))
 	expiryDone := make(chan error, 1)
 
 	go func() {
@@ -4384,7 +4384,7 @@ func TestPAKReregisterRollbackKeepsConcurrentWrites(t *testing.T) {
 			reqB.Auth = &tailcfg.RegisterResponseAuth{AuthKey: sharedKey.Key}
 			reqB.NodeKey = key.NewNode().Public()
 			want := pakFieldsOf(b.node.AsStruct())
-			expiry := time.Now().Add(-time.Minute)
+			expiry := types.StoredExpiry(time.Now().Add(-time.Minute))
 			endpoint := netip.MustParseAddrPort("192.0.2.1:1234")
 
 			var pending []<-chan error
@@ -4919,7 +4919,7 @@ func TestPAKWakeupKeepsScheduledExpiry(t *testing.T) {
 					pak, err := s.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
 					require.NoError(t, err)
 					c := registerForPAKRereg(t, s, pak)
-					scheduled := time.Now().Add(2 * time.Hour)
+					scheduled := types.StoredExpiry(time.Now().Add(2 * time.Hour))
 					_, err = s.SetNodeExpiry(c.node.ID(), &scheduled)
 					require.NoError(t, err)
 
@@ -5005,7 +5005,7 @@ func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 	require.NoError(t, err)
 
 	c := registerForPAKRereg(t, s, pak)
-	scheduled := time.Now().Add(2 * time.Hour)
+	scheduled := types.StoredExpiry(time.Now().Add(2 * time.Hour))
 	_, err = s.SetNodeExpiry(c.node.ID(), &scheduled)
 	require.NoError(t, err)
 
@@ -5025,8 +5025,8 @@ func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 
 	// What else such a request brings is taken like that of any wake-up.
 	for name, asked := range map[string]time.Time{
-		"the-same":                   sooner,
-		"the-same-as-postgres-keeps": sooner.Truncate(time.Microsecond),
+		"the-same":         sooner,
+		"the-same-not-cut": sooner.Add(999 * time.Nanosecond),
 	} {
 		req.Expiry = asked
 		req.Hostinfo = &tailcfg.Hostinfo{Hostname: name, OS: "plan9"}
@@ -5054,7 +5054,7 @@ func TestPAKSameNodeKeyAsksExpiry(t *testing.T) {
 	assert.Equal(t, "sooner", ns.Hostname)
 	assert.Equal(t, "sooner", row.Hostname)
 
-	req.Expiry = time.Now().AddDate(1, 0, 0)
+	req.Expiry = types.StoredExpiry(time.Now().AddDate(1, 0, 0))
 
 	_, err = s.HandleNodeFromPreAuthKey(req, c.machineKey)
 	require.ErrorIs(t, err, ErrExpiryExtension)
@@ -5094,7 +5094,7 @@ func TestAskedExpiryThatPassed(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, before.Online())
 
-			passed := time.Now().Add(-time.Second)
+			passed := types.StoredExpiry(time.Now().Add(-time.Second))
 
 			if withKey {
 				req := c.regReq
@@ -5282,7 +5282,7 @@ func TestExpiredNodeSameKeyLoginAsksForNewKey(t *testing.T) {
 			require.NoError(t, err)
 
 			c := registerForPAKRereg(t, s, pak)
-			past := time.Now().Add(-time.Hour)
+			past := types.StoredExpiry(time.Now().Add(-time.Hour))
 			_, err = s.ExpireNodeAt(c.node.ID(), past)
 			require.NoError(t, err)
 

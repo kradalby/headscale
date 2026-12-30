@@ -167,7 +167,7 @@ func TestTagsAskedAwake(t *testing.T) {
 			node, err := s.loginForTest(key.NewMachine().Public(), alice, tt.has...)
 			require.NoError(t, err)
 
-			expiry := time.Now().Add(time.Hour).UTC()
+			expiry := types.StoredExpiry(time.Now().Add(time.Hour))
 			node, err = s.SetNodeExpiry(node.ID(), &expiry)
 			require.NoError(t, err)
 
@@ -207,6 +207,7 @@ func TestTagsAskedAwake(t *testing.T) {
 					got.Expiry().Get(),
 					time.Minute,
 				)
+				assert.Zero(t, got.Expiry().Get().Nanosecond()%int(time.Microsecond))
 			} else {
 				assert.Equal(t, node.KeyExpiryDisabled(), got.KeyExpiryDisabled())
 				assert.Equal(t, expiry, got.Expiry().Get())

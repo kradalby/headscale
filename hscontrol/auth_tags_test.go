@@ -1032,7 +1032,7 @@ func TestExpiryDuringTaggedToPersonalConversion(t *testing.T) {
 
 	// Step 2: Re-auth with empty tags (Tagged → Personal conversion)
 	nodeKey2 := key.NewNode()
-	clientExpiry := time.Now().Add(48 * time.Hour)
+	clientExpiry := types.StoredExpiry(time.Now().Add(48 * time.Hour))
 	registrationID2 := types.MustAuthID()
 	regEntry2 := types.NewRegisterAuthRequest(&types.RegistrationData{
 		MachineKey: machineKey.Public(),

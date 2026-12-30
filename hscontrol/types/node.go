@@ -767,7 +767,7 @@ func ValidateGivenName(givenName, baseDomain string) error {
 // cannot read back a year outside [0,9999], which that zone can reach when UTC
 // does not.
 func ValidateExpiry(expiry time.Time) (time.Time, error) {
-	utc := expiry.UTC()
+	utc := StoredExpiry(expiry)
 	if year := utc.Year(); year < 0 || year > 9999 {
 		return time.Time{}, fmt.Errorf(
 			"%w: %s",
@@ -777,6 +777,13 @@ func ValidateExpiry(expiry time.Time) (time.Time, error) {
 	}
 
 	return utc, nil
+}
+
+// StoredExpiry is expiry as a node holds it: in UTC, and cut to the microsecond.
+// PostgreSQL would round it and a restart then move it, and SQLite keeps what v0 does
+// not show. Cut down, an expiry of now is over at once.
+func StoredExpiry(expiry time.Time) time.Time {
+	return expiry.UTC().Truncate(time.Microsecond)
 }
 
 // StoredDataFixHint returns the command that repairs the column of node id

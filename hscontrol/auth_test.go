@@ -4441,7 +4441,7 @@ func TestAskedExpiryWithAKeyThatEnded(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, end(app.state, pak))
 
-			asked := time.Now().Add(time.Hour)
+			asked := types.StoredExpiry(time.Now().Add(time.Hour))
 			req.Expiry = asked
 			req.Hostinfo = &tailcfg.Hostinfo{Hostname: "after"}
 
@@ -7684,7 +7684,7 @@ func TestFollowupRefreshKeepsAuthMetadata(t *testing.T) {
 				reg.FinishAuth(types.AuthVerdict{})
 			}
 
-			expiry := time.Now().UTC().Add(time.Hour)
+			expiry := types.StoredExpiry(time.Now().Add(time.Hour))
 			req := tailcfg.RegisterRequest{
 				Followup: "http://localhost:8080/register/" + authID.Raw(),
 				NodeKey:  key.NewNode().Public(),

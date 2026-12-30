@@ -241,7 +241,7 @@ func TestReloginChanged(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, s, ids := streamTestState(t, "")
 			before := mustNode(t, s, ids[0]).AsStruct()
-			now := time.Now().UTC()
+			now := types.StoredExpiry(time.Now())
 			future := now.Add(time.Hour)
 
 			before.Expiry = new(future)

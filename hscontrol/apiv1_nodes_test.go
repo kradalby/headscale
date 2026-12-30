@@ -580,7 +580,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 				query:  "expiry=2030-01-02T03:04:05.123456789%2B01:30",
 				status: http.StatusOK,
 				want:   set,
-				at:     at("2030-01-02T01:34:05.123456789Z"),
+				at:     at("2030-01-02T01:34:05.123456Z"),
 			},
 			{
 				name:   "semicolon",

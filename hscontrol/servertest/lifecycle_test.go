@@ -372,7 +372,7 @@ func TestRestoredExpirySurvivesBackToBackWrites(t *testing.T) {
 			_, err := h.Server.State().SetNodeExpiry(node.ID(), &past)
 			require.NoError(t, err)
 
-			future := past.Add(time.Hour)
+			future := types.StoredExpiry(past.Add(time.Hour))
 			_, err = h.Server.State().SetNodeExpiry(node.ID(), &future)
 			require.NoError(t, err)
 
@@ -961,7 +961,7 @@ func TestReloginWithoutExpiryClearsPeerExpiry(t *testing.T) {
 	client, observer := h.Client(0), h.Client(1)
 	id := findNodeID(t, h.Server, client.Name)
 
-	future := time.Now().Add(time.Hour).UTC()
+	future := types.StoredExpiry(time.Now().Add(time.Hour))
 	_, err := h.Server.State().SetNodeExpiry(id, &future)
 	require.NoError(t, err)
 

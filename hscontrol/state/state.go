@@ -608,9 +608,10 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		node.IsOnline = new(false)
 
 		// PostgreSQL returns the server's zone, where the latest accepted
-		// expiry is in the year 10000 and cannot be encoded.
+		// expiry is in the year 10000 and cannot be encoded. An older version
+		// left nanoseconds in SQLite.
 		if node.Expiry != nil {
-			node.Expiry = new(node.Expiry.UTC())
+			node.Expiry = new(types.StoredExpiry(*node.Expiry))
 		}
 
 		// Legacy reports must pass the same checks before entering the world.
@@ -2220,6 +2221,9 @@ func (s *State) ExpireNodeAt(
 }
 
 func expireAt(expiry time.Time) func(*types.Node) {
+	// A logout brings the time of the server, which nothing has cut yet.
+	expiry = types.StoredExpiry(expiry)
+
 	return func(node *types.Node) {
 		node.Expiry = &expiry
 		node.KeyExpiryDisabled = false
@@ -3439,7 +3443,7 @@ func (s *State) loginExpiry(given, asked *time.Time) *time.Time {
 	if given == nil || given.IsZero() {
 		given = nil
 		if s.cfg.Node.Expiry > 0 {
-			given = new(time.Now().Add(s.cfg.Node.Expiry))
+			given = new(types.StoredExpiry(time.Now().Add(s.cfg.Node.Expiry)))
 		}
 	}
 
@@ -3447,7 +3451,7 @@ func (s *State) loginExpiry(given, asked *time.Time) *time.Time {
 	case asked == nil || asked.IsZero():
 		return given
 	case given == nil || asked.Before(*given):
-		return new(*asked)
+		return new(types.StoredExpiry(*asked))
 	default:
 		return given
 	}
@@ -3464,7 +3468,7 @@ func (s *State) takeoverExpiry(node *types.Node, given, asked *time.Time) *time.
 	case asked == nil || asked.IsZero():
 		return nil
 	default:
-		return new(*asked)
+		return new(types.StoredExpiry(*asked))
 	}
 }
 
@@ -5388,7 +5392,7 @@ func (s *State) judgeAskedTags(n *types.Node, asked []string) {
 	if len(asked) == 0 || len(refused) > 0 {
 		n.KeyExpiryDisabled = false
 		n.AskRefused = !n.IsTagged()
-		n.Expiry = new(time.Now().Add(-askedTagsPast).UTC())
+		n.Expiry = new(types.StoredExpiry(time.Now().Add(-askedTagsPast)))
 		s.clearSSHCheckAuthForNode(n.ID)
 
 		logger.Warn().
@@ -5548,11 +5552,10 @@ func askExpiry(node *types.Node, nodeKey key.NodePublic, asked time.Time) error 
 		return ErrNodeKeyExpired
 	}
 
+	asked = types.StoredExpiry(asked)
+
 	if node.Expiry != nil && !node.Expiry.IsZero() {
-		// A restart reads what PostgreSQL keeps of the stored time.
-		switch asked.Truncate(time.Microsecond).Compare(
-			node.Expiry.Truncate(time.Microsecond),
-		) {
+		switch asked.Compare(*node.Expiry) {
 		case 0:
 			return nil
 		case 1:
@@ -6657,9 +6660,6 @@ func (s *State) PatchNode(
 		if err != nil {
 			return types.NodeView{}, err
 		}
-
-		// Stored as PostgreSQL keeps it, so SQLite holds what v0 answers.
-		expiry = expiry.Truncate(time.Microsecond)
 	}
 
 	reset := p.Name != nil && *p.Name == ""
