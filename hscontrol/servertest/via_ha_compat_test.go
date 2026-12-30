@@ -1095,9 +1095,13 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				refused[a.Node] = err
 			}
 
-		case "twin":
-			from := a.Args[0]
-			r.twins[a.Node] = true
+		case "twin", "moved":
+			from, state := a.Args[0], servertest.WithStateOf
+			if a.Kind == "moved" {
+				state = servertest.WithLoginOf
+			}
+
+			r.twins[a.Node] = a.Kind == "twin"
 			hi := r.hostinfo[from].Clone()
 			r.hostinfo[a.Node] = hi
 
@@ -1107,12 +1111,14 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 				a.Node,
 				servertest.WithUser(r.admin),
 				servertest.WithHostinfo(hi.Clone()),
-				servertest.WithStateOf(r.clients[from]),
+				state(r.clients[from]),
 			)
 			r.clients[a.Node] = cl
 			r.awaitsLogin[a.Node] = err != nil
 
-			if err != nil {
+			if a.Kind == "moved" && err != nil {
+				refused[a.Node] = err
+			} else if err != nil {
 				require.ErrorContains(t, err, unexpectedAuthURL, step.Name)
 			}
 
@@ -1512,6 +1518,16 @@ func (r *stepReplay) restart(
 		return
 	}
 
+	// Refused, the client asks again until it is stopped.
+	if !again && stillAsks(step) && registerOutcome(step.Register[a.Node]) == "refused" {
+		err := r.clients[a.Node].Restart(ctx, r.hostinfo[a.Node].Clone())
+		require.Error(t, err, step.Name)
+
+		r.awaitsLogin[a.Node] = true
+
+		return
+	}
+
 	r.daemon(ctx, t, step.Name, a)
 
 	// Tailscale had answered the restart before the step's next login; a
@@ -1580,6 +1596,13 @@ func (r *stepReplay) daemon(
 
 	cl := r.clients[a.Node]
 	args := strings.Join(a.Args, " ")
+	answer := func(refused bool) string {
+		if refused {
+			return "refused"
+		}
+
+		return "accepted"
+	}
 
 	switch {
 	case a.Kind == "restart" || a.Kind == "start":
@@ -1594,7 +1617,15 @@ func (r *stepReplay) daemon(
 
 	case a.Kind == "shutdown", a.Kind == "logout", a.Kind == "cli" && args == "logout":
 		// tailscaled logs out on shutdown only with in-memory state.
-		require.NoError(t, cl.LogoutAndDisconnect(ctx), "%s: %s", stepName, a.Kind)
+		err := cl.LogoutAndDisconnect(ctx)
+		r.sameAnswer(
+			t,
+			stepName,
+			a,
+			answer(a.Exit != nil && *a.Exit != 0),
+			answer(err != nil),
+			fmt.Append(nil, err),
+		)
 
 	case a.Kind == "advertise":
 		r.announce(ctx, t, a.Node, a.Routes)
@@ -1631,14 +1662,6 @@ func (r *stepReplay) daemon(
 		}
 
 		r.asked = time.Now().Add(d)
-
-		answer := func(refused bool) string {
-			if refused {
-				return "refused"
-			}
-
-			return "accepted"
-		}
 
 		err = cl.SetExpirySooner(ctx, r.asked)
 

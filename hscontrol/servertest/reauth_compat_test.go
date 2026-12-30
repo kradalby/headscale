@@ -210,6 +210,21 @@ var reauthSkipReasons = map[string]string{
 	"node-name-kept/nk-routes-logout/nk-routes-user/expires-in":   logoutDate,
 	"node-name-kept/nk-tagged-logout/nk-tagged-user/expires-in":   logoutDate,
 	"reauth-foreign/t-logout-logout/t-logout/expires-in":          logoutDate,
+
+	"node-other-machine-asks/oa-deleted-again-ends/obs/filter-deleted":   deletedKept,
+	"node-other-machine-asks/oa-deleted-again-moved/obs/filter-deleted":  deletedKept,
+	"node-other-machine-asks/oa-deleted-ends/obs/filter-deleted":         deletedKept,
+	"node-other-machine-asks/oa-deleted-moved/obs/filter-deleted":        deletedKept,
+	"node-other-machine-asks/oa-expired-again-bounce/obs/filter-deleted": deletedKept,
+	"node-other-machine-asks/oa-expired-bounce/obs/filter-deleted":       deletedKept,
+	"node-other-machine-asks/oa-live-again-bounce/obs/filter-deleted":    deletedKept,
+	"node-other-machine-asks/oa-live-bounce/obs/filter-deleted":          deletedKept,
+	"node-other-machine/om-deleted-own-ends/obs/filter-deleted":          deletedKept,
+	"node-other-machine/om-deleted-own-moved/obs/filter-deleted":         deletedKept,
+	"node-other-machine/om-deleted-own-moved-wait/obs/filter-deleted":    deletedKept,
+	"node-other-machine/om-deleted-thor-ends/obs/filter-deleted":         deletedKept,
+	"node-other-machine/om-deleted-thor-moved/obs/filter-deleted":        deletedKept,
+	"node-other-machine/om-deleted-thor-moved-wait/obs/filter-deleted":   deletedKept,
 }
 
 const (
@@ -253,6 +268,8 @@ const (
 		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
 	waitingMoved = "WAITING_MOVED: SaaS gives the login a client left behind to either of the machine's two devices, " +
 		"by chance; headscale always to the expired one, whose node key it names"
+	foreignKey = "FOREIGN_KEY: SaaS refuses a node key that another machine holds with an HTTP status, so the " +
+		"client asks for ever; headscale refuses it in an answer, which ends the login and says why"
 	tagOnce = "TAG_ONCE: SaaS stores a tag as often as the request names it; headscale stores it once on purpose"
 )
 
@@ -274,6 +291,30 @@ var reauthDiffers = map[string]map[string]string{
 	},
 	expiryFirst: {
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
+	},
+	foreignKey: {
+		"node-other-machine-asks/oa-deleted-again-bounce/oa-deleted-again/refused-by":               "answer",
+		"node-other-machine-asks/oa-deleted-bounce/oa-deleted/refused-by":                           "answer",
+		"node-other-machine-asks/oa-expired-again-moved-login/oa-expired-again-moved/refusal-words": "handling register with auth key: creating new node: node key already in use by another machine",
+		"node-other-machine-asks/oa-expired-again-moved-login/oa-expired-again-moved/refused-by":    "answer",
+		"node-other-machine-asks/oa-expired-again-moved/oa-expired-again-moved/refused-by":          "answer",
+		"node-other-machine-asks/oa-expired-again-out-moved/oa-expired-again-out/refused-by":        "answer",
+		"node-other-machine-asks/oa-expired-moved-login/oa-expired-moved/refusal-words":             "handling register with auth key: creating new node: node key already in use by another machine",
+		"node-other-machine-asks/oa-expired-moved-login/oa-expired-moved/refused-by":                "answer",
+		"node-other-machine-asks/oa-expired-moved/oa-expired-moved/refused-by":                      "answer",
+		"node-other-machine-asks/oa-expired-out-moved/oa-expired-out/refused-by":                    "answer",
+		"node-other-machine-asks/oa-live-again-moved-login/oa-live-again-moved/refusal-words":       "handling register with auth key: creating new node: node key already in use by another machine",
+		"node-other-machine-asks/oa-live-again-moved-login/oa-live-again-moved/refused-by":          "answer",
+		"node-other-machine-asks/oa-live-again-moved/oa-live-again-moved/refused-by":                "answer",
+		"node-other-machine-asks/oa-live-again-out-moved/oa-live-again-out/refused-by":              "answer",
+		"node-other-machine-asks/oa-live-moved-login/oa-live-moved/refusal-words":                   "handling register with auth key: creating new node: node key already in use by another machine",
+		"node-other-machine-asks/oa-live-moved-login/oa-live-moved/refused-by":                      "answer",
+		"node-other-machine-asks/oa-live-moved/oa-live-moved/refused-by":                            "answer",
+		"node-other-machine-asks/oa-live-out-moved/oa-live-out/refused-by":                          "answer",
+		"node-other-machine/om-live-own-moved/om-live-own-moved/refused-by":                         "answer",
+		"node-other-machine/om-live-thor-moved/om-live-thor-moved/refused-by":                       "answer",
+		"node-other-machine/om-expired-own-moved/om-expired-own-moved/refused-by":                   "answer",
+		"node-other-machine/om-expired-thor-moved/om-expired-thor-moved/refused-by":                 "answer",
 	},
 	// Each ends for obs before a filter with the device reaches it: the first map after
 	// its restart is held to SaaS. An admin's expiry switch on another device makes SaaS
@@ -504,6 +545,7 @@ func TestReauthCompat(t *testing.T) {
 //   - outcome of a restart without a key;
 //   - last-outcome: the answer a login ended with, which a restart before it
 //     in the step cannot give;
+//   - refused-by: an HTTP status or an answer, where SaaS refused the client;
 //   - self: which device the client was told it is, and what of it;
 //   - name, approved, announced, routes: more of every device;
 //   - addresses: whether each device kept its own, and which of the machine's
@@ -533,9 +575,14 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 		}
 
 		// A failed setup is followed too: SaaS refused its requests.
+		results := []string{"observed", "expected-refusal", "setup-failed"}
+		if stillAsks(step) {
+			results = append(results, "timeout")
+		}
+
 		require.Contains(
 			t,
-			[]string{"observed", "expected-refusal", "setup-failed"},
+			results,
 			step.Result,
 			"%s: the replay follows every step",
 			step.Name,
@@ -555,6 +602,18 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 	}
 
 	run.requireSkipsNamed(t)
+}
+
+// stillAsks reports whether step has a client that SaaS answers in a way that has it ask
+// the same again for ever, so that it reaches no state.
+func stillAsks(step testcapture.Step) bool {
+	for _, view := range step.Captures {
+		if view.BackendState == "NoState" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // requireSkipsNamed fails on an entry of the capture that named no check.
@@ -1284,7 +1343,7 @@ func (run *reauthRun) cellChecks(
 	}
 
 	restarted := slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
-		return a.Kind == "restart" && a.Node == cell
+		return (a.Kind == "restart" || a.Kind == "moved") && a.Node == cell
 	})
 	whole := wholeDevice(run.c.TestID)
 
@@ -1302,6 +1361,15 @@ func (run *reauthRun) cellChecks(
 			return registerOutcome(
 				r.clients[cell].RegisterAttempts()[prev.attempts[cell]:],
 			)
+		})
+	}
+
+	if want := refusedBy(
+		step.Register[cell],
+	); (isLogin || restarted) && whole &&
+		want != "" {
+		check("refused-by", want, func() string {
+			return refusedBy(r.clients[cell].RegisterAttempts()[prev.attempts[cell]:])
 		})
 	}
 
@@ -1696,6 +1764,25 @@ func registerOutcome(attempts []testcapture.RegisterAttempt) string {
 	}
 
 	return strings.Join(append(out, last), ", ")
+}
+
+// refusedBy is what refused a client: an HTTP status, after which it asks again, or the
+// error in an answer, which ends the login.
+func refusedBy(attempts []testcapture.RegisterAttempt) string {
+	for _, a := range attempts {
+		_, status, ok := strings.Cut(a.Err, "register request: http ")
+		if ok {
+			code, _, _ := strings.Cut(status, ":")
+
+			return "HTTP " + code
+		}
+
+		if a.Err != "" && !strings.Contains(a.Err, "context canceled") {
+			return "answer"
+		}
+	}
+
+	return ""
 }
 
 // tellRefusal adds to a refused login's register answers the refusal that only

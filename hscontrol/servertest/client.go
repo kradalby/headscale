@@ -188,6 +188,12 @@ func WithStateOf(from *TestClient) ClientOption {
 	return func(c *clientConfig) { c.machineOf, c.copyOf = from, from }
 }
 
+// WithLoginOf runs the client on a copy of the state of from but for the machine key:
+// another machine, with the node key of from.
+func WithLoginOf(from *TestClient) ClientOption {
+	return func(c *clientConfig) { c.copyOf = from }
+}
+
 // WithoutNetmapHistory retains only the latest netmap and one queued update.
 // Scale tests use this to avoid retaining every client's old peer lists.
 // [TestClient.UpdateCount] still counts every received full netmap.
