@@ -4457,14 +4457,58 @@ func reconnectEnds(there, lost bool) []string {
 func (fd *frontDoor) streamsAs(tc *TestClient, id, on types.NodeID) {
 	is := func(o *TestClient) bool { return o == tc }
 
+	// Its node may be gone since, and the client goes on under the key all the same.
 	was := fd.nodes[id]
-	if on == id || was == nil || !slices.ContainsFunc(was.extras, is) {
+	if on == id || was != nil && !slices.ContainsFunc(was.extras, is) ||
+		fd.nodes[on].tc == tc {
 		return
 	}
 
-	was.extras = slices.DeleteFunc(slices.Clone(was.extras), is)
+	if was != nil {
+		was.extras = slices.DeleteFunc(slices.Clone(was.extras), is)
+	}
+
 	fd.nodes[on].extras = append(slices.Clone(fd.nodes[on].extras), tc)
 	fd.keyless = slices.DeleteFunc(slices.Clone(fd.keyless), is)
+}
+
+// TestAStreamGoesOnAsAnotherNode: a client that opens a stream under a node key which
+// another node of its device has by now is a session of that one, also when its own node
+// is gone, and one that kept its node is not.
+func TestAStreamGoesOnAsAnotherNode(t *testing.T) {
+	const own, other types.NodeID = 4, 5
+
+	for name, tt := range map[string]struct {
+		node *fdNode
+		as   bool
+	}{
+		"its node is gone":       {nil, true},
+		"another has its node":   {&fdNode{tc: &TestClient{}}, true},
+		"it has its node itself": {&fdNode{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc := &TestClient{}
+			m := &frontDoor{nodes: map[types.NodeID]*fdNode{other: {tc: &TestClient{}}}}
+
+			if tt.node != nil {
+				m.nodes[own] = tt.node
+
+				if tt.as {
+					tt.node.extras = []*TestClient{tc}
+				} else {
+					tt.node.tc = tc
+				}
+			}
+
+			m.streamsAs(tc, own, other)
+
+			assert.Equal(t, tt.as, slices.Contains(m.nodes[other].extras, tc))
+
+			if tt.node != nil {
+				assert.Empty(t, tt.node.extras)
+			}
+		})
+	}
 }
 
 // collectorOp is the collector's deletion of n, whose timer fired: only while n
