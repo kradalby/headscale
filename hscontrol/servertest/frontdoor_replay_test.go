@@ -34,6 +34,9 @@ var (
 	replayLate = regexp.MustCompile(
 		`^draw (it arrives late: true|it arrives at any time|after points)`,
 	)
+	// replayBreaks is a race in which connections break. A session that ends as it is
+	// woken goes on with either, as Go's select takes any case that is ready.
+	replayBreaks = regexp.MustCompile(`^draw step \d+: .*the connections break`)
 )
 
 // TestTheFrontDoorReplays plays cases of the front door twice, each time in a process of
@@ -86,11 +89,11 @@ func playsFrontDoor(t *testing.T) []string {
 }
 
 // replayed are the lines of out that another play has to repeat. Of a case in which a
-// COMMIT arrives late it has those before that is drawn.
+// COMMIT arrives late, or connections break, it has those before that is drawn.
 func replayed(out []byte) []string {
 	var (
 		lines []string
-		late  bool
+		luck  bool
 		in    = bufio.NewScanner(bytes.NewReader(out))
 	)
 
@@ -98,16 +101,17 @@ func replayed(out []byte) []string {
 
 	for in.Scan() {
 		if replayCase.Match(in.Bytes()) {
-			late = false
+			luck = false
 		}
 
 		m := replayLine.FindStringSubmatch(in.Text())
-		if m == nil || late {
+		if m == nil || luck {
 			continue
 		}
 
 		line := replayAddress.ReplaceAllString(m[1]+m[2], "")
-		late = testDatabase != nil && replayLate.MatchString(line)
+		luck = replayBreaks.MatchString(line) ||
+			testDatabase != nil && replayLate.MatchString(line)
 
 		lines = append(lines, line)
 	}

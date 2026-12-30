@@ -2636,6 +2636,9 @@ func (fd *frontDoor) awaitFollowup(authID string) {
 	defer tick.Stop()
 
 	for {
+		// Or how often it asks goes by the machine, and the clock with it.
+		synctest.Wait()
+
 		waiting, inFlight := fd.followupState()
 
 		switch {
