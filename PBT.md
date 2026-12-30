@@ -84,6 +84,9 @@ Each `main` commit that fixes a bug with a test:
 - Properties are named `TestRapid*`, and nothing else is. Heavy slots are
   named in `tools/pbt-soak.sh` in the same change.
 - A deleted test first moves its checks into a shared oracle.
+- The commit hook lints changed lines alone: a line taken away, or one of a
+  block that is aligned anew, can break the line beside it. Lint the whole
+  package before a tip goes to anybody.
 - Every part can run alone, with its own generator, so that parts can be
   combined, timed and repeated:
   - The body of a property is a named `func(t *rapid.T, ...)`. The loop, the

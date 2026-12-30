@@ -89,19 +89,20 @@ var faultCases = []struct {
 	fault, seed string
 	// postgres is the database it is a case of.
 	postgres bool
-	// race is what the fault showed in.
+	// race is what the fault showed in, or a later one: the case goes another way with it.
 	race string
 }{
 	{
 		fault: "a change of many nodes leaves one out",
-		seed:  "2071000010",
-		race:  "step 2: a deletion × a decision on the device at once",
+		seed:  "2074000028",
+		race: "step 45: a login with a key × a login left open × the collector × " +
+			"a login with a key at once",
 	},
 	{
 		fault:    "a change of many nodes leaves one out",
 		seed:     "2071000496",
 		postgres: true,
-		race:     "step 1: a deletion × a decision on the device at once",
+		race:     "step 15: a deletion × a decision on the device at once",
 	},
 }
 

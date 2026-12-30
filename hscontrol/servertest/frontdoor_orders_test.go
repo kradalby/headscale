@@ -5006,7 +5006,6 @@ func (fd *frontDoor) saysOp(
 		going := m.goesBeside(o, cmp.Or(on, id))
 
 		if there {
-
 			// Another client may have spoken for the node under the same key meanwhile.
 			if is, _ := m.w.Topology.Node(on); on != id || is.Client != near.Client ||
 				!slices.Equal(is.Announced, near.Announced) {
@@ -8106,7 +8105,6 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	going := m.goesBeside(l.op.then, cmp.Or(id, l.op.node))
 
 	if held {
-
 		l.describes(m, id)
 		m.rehosted(l.op.then, id, l.host)
 		m.heardOf(id)

@@ -493,11 +493,11 @@ type frontDoor struct {
 	// memory alone had was lost at the last stop, or could be ([frontDoor.stops]).
 	// losesDoubted is that it was of no more than heldAtStop, the nodes whose rows a write
 	// without an answer held as it stopped. stopHow is the kind of that stop.
-	killed        atomic.Bool
-	loses         bool
-	losesDoubted  bool
-	heldAtStop map[types.NodeID]bool
-	stopHow       string
+	killed       atomic.Bool
+	loses        bool
+	losesDoubted bool
+	heldAtStop   map[types.NodeID]bool
+	stopHow      string
 	// cut is that the search for an order of a race on this model came to its bound.
 	cut bool
 	// watch looks at a fork after each operation done to it.
