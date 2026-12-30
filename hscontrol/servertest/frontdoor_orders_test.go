@@ -5736,6 +5736,17 @@ type loginOp struct {
 	err   error
 }
 
+// is makes l the operation of that name. No other way makes one: the model asks an
+// operation for its login.
+func (l *loginOp) is(name string) *op {
+	l.op = &op{
+		name: name, client: l.client, run: l.run, apply: l.apply, login: l,
+		machine: l.near.Machine(), failed: l.unanswered, heals: l.heals,
+	}
+
+	return l.op
+}
+
 // throughProvider makes l a login through the identity provider, over its real
 // callback: of l.user, who logged in so before, or of a person new to the
 // server when there is none. Any claim may have changed since.
@@ -5749,11 +5760,8 @@ func (l *loginOp) throughProvider() *op {
 
 	// The callback writes who the person is, and only then has the login take
 	// its node.
-	l.op = &op{
-		name: name, client: l.client, run: l.run, apply: l.apply, first: l.signsIn,
-		machine: l.near.Machine(), newDevice: l.near.Machine() == 0,
-	}
-	l.op.failed, l.op.heals = l.unanswered, l.heals
+	l.is(name).first = l.signsIn
+	l.op.newDevice = l.op.machine == 0
 
 	// The provider has one answer at a time: another login of the race is the
 	// same person's, on two devices at once.
@@ -6021,9 +6029,8 @@ func (fd *frontDoor) loginOf(
 		name += " of a new profile"
 	}
 
-	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
-	l.op.failed, l.op.heals = l.unanswered, l.heals
-	l.op.user, l.op.login, l.op.machine = l.user.ID, l, n.Machine()
+	l.is(name).begins = l.begins
+	l.op.user = l.user.ID
 
 	fd.raceUsers = append(fd.raceUsers, l.user)
 
@@ -8513,12 +8520,7 @@ func (fd *frontDoor) loginWait(at string, n policymodel.Node, keyed bool) *fdWai
 
 	fd.run.tally.step("a login left open, the link is " + kind)
 
-	l.op = &op{
-		name: "a login left open", client: l.client, run: l.run, apply: l.apply,
-		failed: l.unanswered,
-		heals:  l.heals,
-		login:  l,
-	}
+	l.is("a login left open")
 
 	if !p.PrivateNodeKey.IsZero() {
 		l.shares, l.held, l.op.begins = true, p.PrivateNodeKey.Public(), l.begins
@@ -10856,11 +10858,8 @@ func (fd *frontDoor) lostKey(at string) ([]*op, policymodel.Node) {
 func (l *loginOp) again() *op {
 	c := *l
 	c.held, c.lapsed, c.asks = key.NodePublic{}, false, time.Time{}
-	c.op = &op{
-		name: l.op.name + " again", client: l.client, user: l.op.user, key: l.op.key,
-		run: c.run, apply: c.apply, begins: c.begins, login: &c,
-		failed: c.unanswered, heals: c.heals,
-	}
+	c.is(l.op.name + " again").begins = c.begins
+	c.op.user, c.op.key = l.op.user, l.op.key
 
 	return c.op
 }
