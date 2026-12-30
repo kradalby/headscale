@@ -4326,6 +4326,11 @@ func (fd *frontDoor) holder(k key.NodePublic) (policymodel.Node, bool) {
 // sentAs returns what an operation of tc calls as it sends: k, the node key that it was
 // drawn with, becomes the one that a login gave tc since, if any did.
 func sentAs(tc *TestClient, k *key.NodePublic) func() {
+	// A test makes a client that never connects.
+	if tc.direct == nil {
+		return func() {}
+	}
+
 	had := tc.Persist().PrivateNodeKey
 
 	return func() {
@@ -6809,7 +6814,7 @@ func (l *loginOp) rekeyed(m *frontDoor) bool {
 // renews reports whether the client sent another node key than the one it held, as one
 // that is told that its key has ended does, whatever became of its login.
 func (l *loginOp) renews(m *frontDoor) bool {
-	return slices.ContainsFunc(
+	return l.client != nil && slices.ContainsFunc(
 		l.client.RegisterAttempts()[m.racers[l.client]:],
 		func(r testcapture.RegisterAttempt) bool {
 			return r.NodeKey != "" && r.NodeKey != l.held.ShortString()
@@ -7747,7 +7752,9 @@ func (l *loginOp) holder(m *frontDoor) (policymodel.Node, bool) {
 		return n, held
 	}
 
-	return n, m.nodes[n.ID].tc.MachineKey() == l.client.MachineKey()
+	tc := m.nodes[n.ID].tc
+
+	return n, tc == l.client || tc.MachineKey() == l.client.MachineKey()
 }
 
 // takenBeside reports whether another login takes l's node while l's client reports: the
