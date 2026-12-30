@@ -339,6 +339,7 @@ func TestLoginOfAUserWhoGoes(t *testing.T) {
 			if tt.known && !tt.tagged {
 				// The node leaves with the user's others, once the server knows.
 				require.ErrorIs(t, err, ErrDeviceUnsure)
+				land()
 				s.WaitLearnedForTest()
 
 				err = login()

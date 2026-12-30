@@ -297,11 +297,12 @@ func (s *State) inDoubt(id types.NodeID) bool {
 	return ok && s.stillInDoubt(deviceOf(node.MachineKey(), id))
 }
 
-// lockRow takes the lock of node id's row, unless its device is in doubt.
+// lockRow takes the lock of node id's row, unless its device or the end of its user is in
+// doubt.
 func (s *State) lockRow(id types.NodeID) (func(), error) {
 	unlock := s.rows.lock(id)
 
-	if s.inDoubt(id) {
+	if s.inDoubt(id) || s.leavesWithUser(id) {
 		unlock()
 
 		return nil, ErrDeviceUnsure
@@ -777,8 +778,7 @@ func boundRowWait(tx *gorm.DB) error {
 
 // learnUserDeletion finds out whether del, a deletion whose COMMIT got no answer,
 // is stored, however long the database is away, and does the rest of it if so.
-// Until then the nodes of the user are served, but no write of them is stored: it
-// finds no row, or no user.
+// Until then the nodes of the user are served, but no write of them is done.
 func (s *State) learnUserDeletion(del *UserDeletion) {
 	s.untilAnswered(
 		func() error { return s.tryLearnUserDeletion(del) },
@@ -853,20 +853,35 @@ func (s *State) tryLearnUserDeletion(del *UserDeletion) error {
 // leavesWithUser reports whether node id leaves with its user if a deletion is stored
 // whose COMMIT got no answer. Who finds its row gone then leaves it in memory, or
 // it would be gone while the user's other nodes are served: all go in one step, by
-// [State.learnUserDeletion]. The caller holds ownersMu.
+// [State.learnUserDeletion]. It stays so only for who holds ownersMu.
 func (s *State) leavesWithUser(id types.NodeID) bool {
-	return slices.ContainsFunc(s.unsureEnds, func(del *UserDeletion) bool {
+	return slices.ContainsFunc(s.userEnds(), func(del *UserDeletion) bool {
 		return slices.ContainsFunc(
 			del.Nodes, func(n *types.Node) bool { return n.ID == id },
 		)
 	})
 }
 
+// userEnds are the deletions of a user whose end is not known. Nobody changes them.
+func (s *State) userEnds() []*UserDeletion {
+	ends := s.unsureEnds.Load()
+	if ends == nil {
+		return nil
+	}
+
+	return *ends
+}
+
+// userEndUnsureLocked begins the doubt of del. The caller holds ownersMu exclusive.
+func (s *State) userEndUnsureLocked(del *UserDeletion) {
+	s.unsureEnds.Store(new(append(slices.Clone(s.userEnds()), del)))
+}
+
 // userEndKnownLocked ends the doubt of del. The caller holds ownersMu exclusive.
 func (s *State) userEndKnownLocked(del *UserDeletion) {
-	s.unsureEnds = slices.DeleteFunc(
-		s.unsureEnds, func(d *UserDeletion) bool { return d == del },
-	)
+	s.unsureEnds.Store(new(slices.DeleteFunc(
+		slices.Clone(s.userEnds()), func(d *UserDeletion) bool { return d == del },
+	)))
 }
 
 // learnUserWrite has the policy read the users once a write of user id, whose

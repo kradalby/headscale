@@ -1583,7 +1583,7 @@ func TestNodesOfAUserLeaveTogether(t *testing.T) {
 			del, err := s.destroyUser(types.UserID(alice.ID), true, "")
 			require.NoError(t, err)
 
-			s.unsureEnds = append(s.unsureEnds, del)
+			s.userEndUnsureLocked(del)
 
 			served := func(n types.NodeView) bool {
 				_, ok := s.GetNodeByID(n.ID())
@@ -1599,6 +1599,128 @@ func TestNodesOfAUserLeaveTogether(t *testing.T) {
 			assert.False(t, served(one))
 			assert.False(t, served(two))
 			assert.NotErrorIs(t, find(s, one, others), ErrDeviceUnsure)
+		})
+	}
+}
+
+// TestWritesOfANodeThatMayLeaveWithItsUser: while the end of a user is not known, the
+// user's nodes are served. Who writes one is told to try again, not that it is gone, and
+// nothing of it changes.
+func TestWritesOfANodeThatMayLeaveWithItsUser(t *testing.T) {
+	t.Parallel()
+
+	for name, write := range map[string]func(*State, types.NodeView) error{
+		"rename": func(s *State, n types.NodeView) error {
+			_, err := s.RenameNode(n.ID(), "renamed")
+
+			return err
+		},
+		"expire": func(s *State, n types.NodeView) error {
+			_, err := s.ExpireNodeAt(n.ID(), time.Now())
+
+			return err
+		},
+		"tags": func(s *State, n types.NodeView) error {
+			_, err := s.SetNodeTags(n.ID(), []string{"tag:alice"})
+
+			return err
+		},
+		"routes": func(s *State, n types.NodeView) error {
+			_, err := s.SetApprovedRoutes(
+				n.ID(),
+				[]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
+			)
+
+			return err
+		},
+		"decision": func(s *State, n types.NodeView) error {
+			_, err := s.SetNodeApproval(n.ID(), "", false)
+
+			return err
+		},
+		"asked expiry": func(s *State, n types.NodeView) error {
+			_, err := s.BringNodeExpiryForward(
+				n.MachineKey(),
+				n.NodeKey(),
+				time.Now().Add(time.Hour),
+			)
+
+			return err
+		},
+		"addresses": func(s *State, _ types.NodeView) error {
+			_, err := s.BackfillNodeIPs()
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, alice, bob := loginState(t)
+			leaves, err := s.loginForTest(key.NewMachine().Public(), alice)
+			require.NoError(t, err)
+			stays, err := s.loginForTest(key.NewMachine().Public(), bob)
+			require.NoError(t, err)
+
+			stripIPv6(t, s, leaves.ID())
+			stripIPv6(t, s, stays.ID())
+
+			del, err := s.destroyUser(types.UserID(alice.ID), true, "")
+			require.NoError(t, err)
+
+			s.userEndUnsureLocked(del)
+
+			before := s.Snapshot().Rev()
+
+			require.ErrorIs(t, write(s, leaves), ErrDeviceUnsure)
+			assert.Equal(t, before, s.Snapshot().Rev(), "nothing was changed")
+
+			require.NoError(t, s.tryLearnUserDeletion(del))
+
+			_, served := s.GetNodeByID(leaves.ID())
+			assert.False(t, served)
+			assert.NotErrorIs(t, write(s, leaves), ErrDeviceUnsure)
+		})
+	}
+}
+
+// TestWriteThatTheEndOfAUserOvertakes: the end of a user comes in doubt between a change
+// of a node in memory and the write of its row, which finds none. The node is served with
+// the change, so it is not answered as gone.
+func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
+	t.Parallel()
+
+	for name, write := range map[string]func(*State, types.NodeView) error{
+		"the row": func(s *State, n types.NodeView) error {
+			_, err := s.persistNodeLocked(n)
+
+			return err
+		},
+		"the expiry": func(s *State, n types.NodeView) error {
+			_, err := s.updateNodeExpiryLocked(n.ID(), expireAt(time.Now()))
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, alice, _ := loginState(t)
+			node, err := s.loginForTest(key.NewMachine().Public(), alice)
+			require.NoError(t, err)
+
+			del, err := s.destroyUser(types.UserID(alice.ID), true, "")
+			require.NoError(t, err)
+
+			unlock, err := s.lockRow(node.ID())
+			require.NoError(t, err)
+
+			defer unlock()
+
+			require.ErrorIs(t, write(s, node), ErrNodeNotInNodeStore)
+
+			s.userEndUnsureLocked(del)
+			require.ErrorIs(t, write(s, node), ErrStoredLater)
 		})
 	}
 }

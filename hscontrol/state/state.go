@@ -272,8 +272,8 @@ type State struct {
 	// outageMu.
 	ownersMu lockorder.RWMutex[lockorder.Owners]
 	// unsureEnds are the deletions of a user whose COMMIT got no answer: see
-	// [State.leavesWithUser]. ownersMu guards them.
-	unsureEnds []*UserDeletion
+	// [State.leavesWithUser]. A write holds ownersMu, and replaces the slice.
+	unsureEnds atomic.Pointer[[]*UserDeletion]
 
 	// nodeInserted, when set, runs after a new node's row commits and
 	// before the node enters the graph; see
@@ -1417,7 +1417,7 @@ func (s *State) writeRowLocked(
 	if stored == 0 {
 		s.forgetDurable(node.ID())
 
-		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, node.ID())
+		return types.NodeView{}, s.rowGone(node.ID())
 	}
 
 	// The row now holds what fresh holds.
@@ -1425,6 +1425,17 @@ func (s *State) writeRowLocked(
 	s.world.rowStored(fresh)
 
 	return fresh, nil
+}
+
+// rowGone is the answer to a change of node id that memory has and that found no row. The
+// COMMIT of its user's deletion can have lost its answer since [State.lockRow]: the node
+// is then served on, and has the change.
+func (s *State) rowGone(id types.NodeID) error {
+	if s.leavesWithUser(id) {
+		return ErrStoredLater
+	}
+
+	return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
 }
 
 // nodeRow is n as its database row stores it, given was, the node as
@@ -1579,10 +1590,6 @@ func (s *State) deleteRowLocked(node types.NodeView) error {
 		return struct{}{}, hsdb.DeleteNode(tx, node.AsStruct())
 	})
 	s.deviceWriteEnded(node.MachineKey(), node.ID(), nil, err)
-
-	if errors.Is(err, hsdb.ErrNodeNotFound) && s.leavesWithUser(node.ID()) {
-		return ErrDeviceUnsure
-	}
 
 	return err
 }
@@ -2280,7 +2287,7 @@ func (s *State) updateNodeExpiryLocked(
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) ||
 			errors.Is(err, ErrNodeNotInNodeStore) {
-			return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, nodeID)
+			return types.NodeView{}, s.rowGone(nodeID)
 		}
 
 		s.rowBehind(nodeID)
@@ -2368,6 +2375,11 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
 
+	// Nodes that may be gone from the rows get no address, and are served on without.
+	if len(s.userEnds()) > 0 {
+		return nil, ErrDeviceUnsure
+	}
+
 	// Two backfills give one node one address, and no node is deleted before memory
 	// has it, or its address would stay taken.
 	defer s.rows.lockAll()()
@@ -2394,7 +2406,7 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 
 // endDeletionsLocked takes the nodes of before out of the graph that have no row in rows,
 // read since: until their deletion does so, they alone would lack what the rows got. The
-// caller holds ownersMu.
+// caller holds ownersMu, with the end of every user known.
 func (s *State) endDeletionsLocked(before *Snapshot, rows types.Nodes) {
 	stored := make(set.Set[types.NodeID], len(rows))
 	for _, row := range rows {
@@ -2402,7 +2414,7 @@ func (s *State) endDeletionsLocked(before *Snapshot, rows types.Nodes) {
 	}
 
 	for _, node := range before.ListNodes().All() {
-		if !stored.Contains(node.ID()) && !s.leavesWithUser(node.ID()) {
+		if !stored.Contains(node.ID()) {
 			s.removeNode(node.ID())
 		}
 	}
@@ -5914,7 +5926,7 @@ func (s *State) DeleteUserIf(
 
 	del, err := s.destroyUser(userID, withNodes, expect)
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
-		s.unsureEnds = append(s.unsureEnds, del)
+		s.userEndUnsureLocked(del)
 		s.startLearner(func() { s.learnUserDeletion(del) })
 	}
 
