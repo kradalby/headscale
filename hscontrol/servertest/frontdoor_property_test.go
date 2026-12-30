@@ -418,6 +418,8 @@ type frontDoor struct {
 	// now is to be one ([frontDoor.comes]).
 	aim  string
 	aims bool
+	// endLost is a user whose end got no answer in a race before this one, or 0.
+	endLost uint
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
@@ -610,6 +612,10 @@ type frontDoor struct {
 	sched *policymodel.Schedule
 	// between lets others come between the row and the memory of a deletion, nil for not.
 	between atomic.Pointer[func()]
+	// looks is what the reads of the race come after, nil for nothing, and looked whether
+	// they are over.
+	looks  *op
+	looked atomic.Bool
 	// lastSweep is when the bubble's expiry sweep last ran ([frontDoor.sweep]).
 	lastSweep time.Time
 }
@@ -1210,8 +1216,6 @@ type fdFaults struct {
 	servedFirst, doubt       bool
 	// stops: the server stops at once after the race.
 	stops bool
-	// looks is what the reads of the race come after, if set.
-	looks *op
 	// in is the call in which the COMMIT is that gets no answer, "" for any.
 	in    string
 	meets []string
@@ -1615,6 +1619,8 @@ func (fd *frontDoor) begin(start policymodel.World) {
 
 	if fd.policyFile == "" {
 		fd.policyTag = fd.readsPolicy()
+	} else {
+		fd.refusesPastFile()
 	}
 
 	for _, n := range start.Topology.Nodes[:min(len(start.Topology.Nodes), fdMaxNodes)] {

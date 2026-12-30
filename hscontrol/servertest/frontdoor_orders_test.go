@@ -1823,8 +1823,10 @@ func (fd *frontDoor) readInTurn(
 ) ([]*op, []*op) {
 	var asked, unheard []*op
 
-	if f := fd.faults; f != nil && f.looks != nil {
-		<-f.looks.over
+	defer fd.looked.Store(true)
+
+	if fd.looks != nil {
+		<-fd.looks.over
 	}
 
 	for _, r := range reads {
@@ -8484,17 +8486,18 @@ func (fd *frontDoor) policyOp() *op {
 	return fd.policyWrite(next)
 }
 
-// policyPastFile writes next through an API while the policy is a file, which refuses it
-// and changes nothing.
-func (fd *frontDoor) policyPastFile(next policymodel.Policy) *op {
-	doc := string(next.HuJSON())
+// fdPolicyForm is a write of a policy through an API, and what a server answers it whose
+// policy is a file.
+type fdPolicyForm struct {
+	method, path string
+	body         any
+	status       int
+}
+
+func fdPastPolicyFile(doc string) []fdPolicyForm {
 	wrapped := map[string]any{"policy": doc}
 
-	form := rapid.SampledFrom([]struct {
-		method, path string
-		body         any
-		status       int
-	}{
+	return []fdPolicyForm{
 		{
 			http.MethodPut,
 			"/api/v1/policy",
@@ -8513,7 +8516,33 @@ func (fd *frontDoor) policyPastFile(next policymodel.Policy) *op {
 			wrapped,
 			http.StatusConflict,
 		},
-	}).Draw(fd.t, "past the policy file through")
+	}
+}
+
+// refusesPastFile has every API refuse a policy while the policy is a file. That it stays
+// the one in force is held after each step.
+func (fd *frontDoor) refusesPastFile() {
+	for _, form := range fdPastPolicyFile("{}") {
+		err := fd.sendIf("", form.method, form.path, form.body, nil)
+
+		var r *fdRefusalError
+		if !errors.As(err, &r) || r.status != form.status {
+			fd.t.Fatalf(
+				"%s %s past the policy file: %v, not refused with %d",
+				form.method,
+				form.path,
+				err,
+				form.status,
+			)
+		}
+	}
+}
+
+// policyPastFile writes next through an API while the policy is a file, which refuses it
+// and changes nothing.
+func (fd *frontDoor) policyPastFile(next policymodel.Policy) *op {
+	form := rapid.SampledFrom(fdPastPolicyFile(string(next.HuJSON()))).
+		Draw(fd.t, "past the policy file through")
 
 	return fd.admin(
 		"a policy past its file",
@@ -8845,7 +8874,7 @@ func (fd *frontDoor) race(at string) {
 		fewest = 2
 	}
 
-	looks := fd.faults != nil && fd.faults.looks != nil
+	looks := fd.looks != nil
 	if looks {
 		fewest = max(fewest, 1)
 	}
@@ -9144,6 +9173,11 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdChangesMany,
+		2,
+		nil,
+	},
+	{
 		"a join is decided on again",
 		1,
 		func(fd *frontDoor) bool { return fd.approval },
@@ -9219,6 +9253,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.raceKeys, fd.raceUsers = nil, nil
 	fd.provided = nil
 	fd.between.Store(nil)
+	fd.looks = nil
+	fd.looked.Store(false)
 	fd.aims = rapid.Bool().Draw(fd.t, "aimed")
 
 	// So a login under a new node key loses a route.
@@ -9258,6 +9294,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	fd.faults = nil
 	if !fd.breaks {
+		if ops, n := fd.afterLostEnd(); len(ops) > 0 {
+			return ops, n
+		}
+
 		if ops, n := fd.doubted(at); len(ops) > 0 {
 			return ops, n
 		}
@@ -9344,6 +9384,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	if len(ops) == 0 {
 		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
 			ops, focus = goes, n
+		}
+	}
+
+	if len(ops) == 0 {
+		if many, n := fd.changesMany(); len(many) > 0 {
+			return many, n
 		}
 	}
 
@@ -9521,7 +9567,7 @@ func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
 		goes.machine, goes.node = n.Machine(), n.ID
 
 		if rapid.Bool().Draw(fd.t, "it starts before memory lost its node") {
-			fd.comesBetween(goes, o)
+			fd.comesBetween(goes, o, o.isOver)
 		}
 	}
 
@@ -9530,8 +9576,107 @@ func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
 	return []*op{o, goes}, n
 }
 
-// comesBetween has o come once goes, a deletion, has the row and not the memory.
-func (fd *frontDoor) comesBetween(goes, o *op) {
+// fdChangesMany is a change of several nodes, one of which has lost its row and is served
+// still. Who reads after the answer sees it on all that are left.
+const fdChangesMany = "a change of many nodes as one goes"
+
+// changesMany deletes a node, and changes what it shares with another node before memory
+// loses it: the decision on their device, the name of their user or the key they came by.
+// Or it changes one of the two alone.
+func (fd *frontDoor) changesMany() ([]*op, policymodel.Node) {
+	if !fd.comes(6, fdChangesMany) {
+		return nil, policymodel.Node{}
+	}
+
+	var (
+		what  = uniform(fd.t, 7, "what they share")
+		key   = func(n policymodel.Node) string { return fd.nodes[n.ID].keyID }
+		share = func(n, o policymodel.Node) bool { return n.Machine() == o.Machine() }
+	)
+
+	switch {
+	case what < 2:
+		share = func(n, o policymodel.Node) bool {
+			_, there := fd.w.Topology.User(n.User)
+
+			return there && !n.Tagged() && !o.Tagged() && n.User == o.User
+		}
+	case what == 2:
+		share = func(n, o policymodel.Node) bool {
+			return fd.authKeys[key(n)] != nil && key(n) == key(o)
+		}
+	}
+
+	var stays policymodel.Node
+
+	goes, some := fd.pick(
+		"goes as many change",
+		func(n policymodel.Node, _ *fdNode) bool {
+			return slices.ContainsFunc(
+				fd.w.Topology.Nodes,
+				func(o policymodel.Node) bool {
+					return o.ID != n.ID && share(n, o)
+				},
+			)
+		},
+	)
+	if !some {
+		return nil, goes
+	}
+
+	for _, o := range fd.w.Topology.Nodes {
+		if o.ID != goes.ID && share(goes, o) {
+			stays = o
+		}
+	}
+
+	on := stays
+	if uniform(fd.t, 3, "it is asked of the one that goes") == 0 {
+		on = goes
+	}
+
+	var o *op
+
+	u, _ := fd.w.Topology.User(goes.User)
+
+	switch {
+	case what < 2 && !u.OIDC():
+		o = fd.userRename(u)
+	case what == 2:
+		o = fd.keyEnds(
+			key(goes),
+			rapid.SampledFrom([]string{"revoked", "expired", "removed"}).
+				Draw(fd.t, "their key is"),
+		)
+	case what < 6:
+		o = fd.decisionOp(on)
+	default:
+		o = []func() *op{
+			func() *op { return fd.patchOp(on.ID) },
+			func() *op { return fd.deadlineOp(on.ID) },
+			func() *op { return fd.noExpiryOp(on.ID) },
+			func() *op { return fd.renameOp(on.ID, fd.nodeName("raced node name")) },
+		}[uniform(fd.t, 4, "one alone changes")]()
+	}
+
+	if o.user == 0 && o.key == "" {
+		o.machine, o.node = on.Machine(), on.ID
+	}
+
+	deletion := fd.deletionOp(goes.ID)
+	deletion.machine, deletion.node = goes.Machine(), goes.ID
+
+	fd.comesBetween(deletion, o, fd.looked.Load)
+	fd.looks = o
+
+	fd.run.tally.step(fdChangesMany + ": " + o.name)
+
+	return []*op{deletion, o}, stays
+}
+
+// comesBetween has o come once goes, a deletion, has the row and not the memory, which
+// waits until done.
+func (fd *frontDoor) comesBetween(goes, o *op, done func() bool) {
 	gone := make(chan struct{})
 	rowGone := sync.OnceFunc(func() { close(gone) })
 	o.after, o.over = &op{over: gone}, make(chan struct{})
@@ -9546,7 +9691,7 @@ func (fd *frontDoor) comesBetween(goes, o *op) {
 
 	fd.between.Store(new(func() {
 		rowGone()
-		fd.letGo("another comes before memory", o.isOver)
+		fd.letGo("another comes before memory", done)
 	}))
 }
 
@@ -9932,7 +10077,7 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 		local = slices.DeleteFunc(slices.Clone(users), policymodel.User.OIDC)
 	)
 
-	switch what := uniform(fd.t, 8, "which write"); {
+	switch what := uniform(fd.t, 10, "which write"); {
 	case what < 6 && len(users) > 0:
 		// One whose nodes are on several devices can leave in part.
 		if apart := slices.DeleteFunc(slices.Clone(users), func(u policymodel.User) bool {
@@ -9961,16 +10106,18 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 
 		loses("(*State).DeleteUserIf(", late)
 
+		fd.endLost = u.ID
+
 		end := fd.userEndOp(u, true)
 		end.over, meets.after = make(chan struct{}), end
 
 		if looks {
 			meets.over = make(chan struct{})
-			fd.faults.doubt, fd.faults.looks = true, meets
+			fd.faults.doubt, fd.looks = true, meets
 		}
 
 		return []*op{end, meets}
-	case what == 6 && len(local) > 0:
+	case what < 8 && len(local) > 0:
 		u := local[uniform(fd.t, len(local), "the user written")]
 
 		loses("(*State).writeUser(", fd.drawLateForStart())
@@ -9981,6 +10128,33 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 	loses("(*State).writePolicyLocked(", fd.drawLateForStart())
 
 	return []*op{fd.policyOp()}
+}
+
+// afterLostEnd deletes a node twice at once whose user outlived an end that got no answer:
+// what the server knows since then tells the later one that nothing is in doubt.
+func (fd *frontDoor) afterLostEnd() ([]*op, policymodel.Node) {
+	user := fd.endLost
+	fd.endLost = 0
+
+	if user == 0 || uniform(fd.t, 3, "a node of the user who stays is not deleted") == 0 {
+		return nil, policymodel.Node{}
+	}
+
+	n, some := fd.pick("deleted twice", func(n policymodel.Node, _ *fdNode) bool {
+		return !n.Tagged() && n.User == user
+	})
+	if !some {
+		return nil, n
+	}
+
+	ops := []*op{fd.deletionOp(n.ID), fd.deletionOp(n.ID)}
+	for _, o := range ops {
+		o.machine, o.node = n.Machine(), n.ID
+	}
+
+	fd.run.tally.step("a node of a user who outlived a lost end is deleted twice")
+
+	return ops, n
 }
 
 // onSeveralDevices reports whether u has nodes on more devices than one.
