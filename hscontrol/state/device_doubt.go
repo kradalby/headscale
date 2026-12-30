@@ -205,8 +205,8 @@ const (
 	// endLearnersTimeout is how long it then waits for learners that hang on a lock,
 	// which a request that outlived the drain can hold.
 	endLearnersTimeout = time.Second
-	// lockedRowInterval is how often the last try comes back to a row that is locked.
-	lockedRowInterval = 100 * time.Millisecond
+	// lastPassInterval is how often the last try comes back to the rows that it skipped.
+	lastPassInterval = 100 * time.Millisecond
 )
 
 // storeLast has every learner try once more, then stores the rows that still lack what
@@ -229,6 +229,10 @@ func (s *State) storeLast() {
 	}
 }
 
+// lastTry passes over the rows beside the learners, of which one can hang, until all have
+// ended and nothing is left but what no later pass can store. Each locked row takes some
+// messages to the database: with many of them and a slow connection, the time can end
+// before a pass does.
 func (s *State) lastTry() error {
 	select {
 	case <-s.closing.Done():
@@ -241,52 +245,55 @@ func (s *State) lastTry() error {
 
 	s.stop()
 
-	select {
-	case <-s.learned():
-	case <-s.closing.Done():
-	}
-
-	// The last try of a device can come before the end of a user is known, on which it
-	// waits. All at once, as each can wait for a row.
-	for dev := range s.doubts.All() {
-		s.startLearner(func() {
-			_ = notPanicking(func() error { return s.tryLearn(dev) })
-		})
-	}
-
-	select {
-	case <-s.learned():
-	case <-s.closing.Done():
-	}
-
-	// Now no doubt holds back a row that can be stored.
-	stored := make(chan error, 1)
+	ended := make(chan error, 1)
 
 	s.startLearner(func() {
+		askedAgain := false
+
 		for {
+			last := s.onlyLearner()
+
+			// The last try of a device can come before the end of a user is known, on
+			// which it waits. All at once, as each can wait for a row.
+			if last && !askedAgain {
+				for dev := range s.doubts.All() {
+					s.startLearner(func() {
+						_ = notPanicking(func() error { return s.tryLearn(dev) })
+					})
+				}
+
+				askedAgain, last = true, s.onlyLearner()
+			}
+
 			err := notPanicking(s.tryStoreRows)
-			if !errors.Is(err, errRowLocked) {
-				stored <- err
+			if last && !errors.Is(err, errRowLocked) {
+				ended <- err
 
 				return
 			}
 
 			select {
-			case <-time.After(lockedRowInterval):
+			case <-time.After(lastPassInterval):
 			case <-s.closing.Done():
-				stored <- err
-
 				return
 			}
 		}
 	})
 
 	select {
-	case err := <-stored:
+	case err := <-ended:
 		return err
 	case <-s.closing.Done():
 		return s.closing.Err()
 	}
+}
+
+// onlyLearner reports whether no learner runs but the caller.
+func (s *State) onlyLearner() bool {
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+
+	return s.learning == 1
 }
 
 // unstored are the nodes of which a restart brings something old back.
@@ -405,10 +412,7 @@ var errStillBehind = errors.New("rows lack what memory has")
 func (s *State) storeRows() {
 	select {
 	case <-s.stopping.Done():
-		// Beside those who end a doubt, which nobody was answered and which can take
-		// all the time of the stop. What waits for a doubt, [State.lastTry] stores.
-		_ = notPanicking(s.tryStoreRows)
-
+		// [State.lastTry] stores them.
 		return
 	case <-time.After(storeDelay):
 	}
@@ -426,22 +430,8 @@ func (s *State) tryStoreRows() error {
 	s.durableMu.Lock()
 	// In no order, so that no row that takes all the time keeps out the others.
 	// [set.Set.Slice] would sort them.
-	behind := slices.Collect(maps.Keys(s.behind))
+	ids := slices.Collect(maps.Keys(s.behind))
 	s.durableMu.Unlock()
-
-	// Who ends a doubt can hold its device while the database hangs: it keeps out
-	// nobody else's row.
-	var ids, unsure []types.NodeID
-
-	for _, id := range behind {
-		if s.inDoubt(id) {
-			unsure = append(unsure, id)
-		} else {
-			ids = append(ids, id)
-		}
-	}
-
-	ids = append(ids, unsure...)
 
 	// Another server can have the database since a connection broke, and newer rows.
 	err := s.db.HoldLock(ctx)
@@ -466,9 +456,12 @@ func (s *State) tryStoreRows() error {
 		}
 
 		// Who ends a doubt holds up every login meanwhile: it goes first. At the stop no
-		// login comes, and one that hangs would keep out the other rows.
-		if s.stopping.Err() == nil {
-			s.lockRegistration(node.MachineKey())()
+		// login comes, and one that hangs would keep its device from being stored.
+		_, held := s.registerLocks.Load(node.MachineKey())
+		if held && s.stopping.Err() == nil {
+			locked = fmt.Errorf("storing node %d: %w", id, errRowLocked)
+
+			continue
 		}
 
 		err := s.storeBehind(s.db.DB.WithContext(ctx), node)
@@ -498,8 +491,8 @@ func (s *State) tryStoreRows() error {
 	return nil
 }
 
-// errRowLocked is a row that somebody has locked. Who stores many rows comes back to it: a
-// lost write can keep many locked, for longer than a stop takes.
+// errRowLocked is a row that somebody has locked, or its device. Who stores many rows
+// comes back to it: a lost write can keep many locked, for longer than a stop takes.
 var errRowLocked = errors.New("the row is locked")
 
 // storeBehind writes the row of node with db, if it lacks something, and does not wait
@@ -558,26 +551,8 @@ func (s *State) tryLearn(dev device) error {
 	}
 
 	unlock()
-	s.storeDevice(dev)
 
 	return nil
-}
-
-// storeDevice stores what the rows of dev lack, once its doubt has ended: at the stop
-// the doubt of another device can take all the time before [State.lastTry] stores. What
-// fails here is left to [State.storeRows].
-func (s *State) storeDevice(dev device) {
-	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
-	defer cancel()
-
-	snap := s.Snapshot()
-
-	for _, id := range slices.Concat(snap.profiles(dev.machine), []types.NodeID{dev.node}) {
-		node, ok := snap.GetNode(id)
-		if ok && s.isBehind(id) && s.db.HoldLock(ctx) == nil {
-			_ = s.storeBehind(s.db.DB.WithContext(ctx), node)
-		}
-	}
 }
 
 // lockSettled takes the registration lock of dev's machine, with no doubt left

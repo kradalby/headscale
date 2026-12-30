@@ -989,9 +989,7 @@ func TestStoringWaitsForWhoEndedTheDoubt(t *testing.T) {
 
 	d.rowBehind(d.node.ID())
 	require.NoError(t, d.settleDevice(d.dev))
-	require.Eventually(t, func() bool {
-		return stackContains("(*State).tryStoreRows(", "[sync.Mutex.Lock")
-	}, 5*time.Second, time.Millisecond)
+	require.ErrorIs(t, d.tryStoreRows(), errRowLocked)
 	assert.False(t, writing.Load())
 	unlock()
 	d.stored(t, d.node.ID())

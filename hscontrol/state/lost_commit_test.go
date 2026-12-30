@@ -1842,11 +1842,12 @@ func TestStopLearnsOfTheUserThenOfTheDevice(t *testing.T) {
 		func(d *deviceDoubt) { d.nodes[leaves.ID()] = nil },
 	)
 
+	// But for the one that stores the rows.
 	alone := func() bool {
 		s.durableMu.Lock()
 		defer s.durableMu.Unlock()
 
-		return s.learning == 1
+		return s.learning == 2
 	}
 
 	s.startLearner(func() {

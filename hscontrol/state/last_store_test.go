@@ -419,6 +419,137 @@ func TestStopStoresBesideHungRequests(t *testing.T) {
 	}
 }
 
+// TestStoringPassesOverWhatIsHeld: a request that has the registration lock of a device,
+// or the row of a node, does not keep the others from being stored, now or at the stop.
+// Nor does the row that it had only for a moment stay behind, though a learner hangs.
+func TestStoringPassesOverWhatIsHeld(t *testing.T) {
+	for database, newState := range map[string]func(*testing.T) *State{
+		"sqlite": func(t *testing.T) *State {
+			t.Helper()
+
+			return persistTestReopen(t, t.TempDir()+"/headscale.db")
+		},
+		"postgres": newPostgresStateForTest,
+	} {
+		for name, stops := range map[string]bool{"now": false, "at the stop": true} {
+			t.Run(database+" "+name, func(t *testing.T) {
+				s := newState(t)
+				s.storeLastFor = 2 * time.Second
+
+				bob := s.CreateUserForTest("bob")
+
+				node := func() types.NodeView {
+					n, err := s.loginForTest(key.NewMachine().Public(), bob)
+					require.NoError(t, err)
+
+					return n
+				}
+
+				expired := make([]types.NodeID, 0, 9)
+				expire := func(n types.NodeView) {
+					_, ok := s.world.UpdateNode(
+						n.ID(),
+						expireAt(time.Now().Add(-time.Minute)),
+					)
+					require.True(t, ok)
+					s.rowBehind(n.ID())
+
+					expired = append(expired, n.ID())
+				}
+
+				hung, moment := node(), node()
+
+				release := heldBy(t, func() func() {
+					return s.lockRegistration(hung.MachineKey())
+				})
+				defer release()
+
+				if stops {
+					// Its learner hangs, and is no reason not to come back.
+					s.doubt(
+						device{machine: hung.MachineKey()},
+						func(d *deviceDoubt) { d.nodes[hung.ID()] = nil },
+					)
+
+					give := heldBy(t, func() func() { return s.rows.lock(moment.ID()) })
+					defer give()
+
+					expire(moment)
+					time.AfterFunc(storeDelay+500*time.Millisecond, give)
+				} else {
+					// Not one of those that have to be stored.
+					s.rowBehind(hung.ID())
+				}
+
+				for len(expired) < cap(expired)-1 {
+					expire(node())
+				}
+
+				stored := func(id types.NodeID) bool {
+					row, err := s.db.GetNodeByID(id)
+					require.NoError(t, err)
+
+					return row.IsExpired()
+				}
+
+				if !stops {
+					for _, id := range expired {
+						assert.Eventually(
+							t,
+							func() bool { return stored(id) },
+							5*time.Second,
+							10*time.Millisecond,
+						)
+					}
+
+					return
+				}
+
+				// Under way before the stop.
+				<-time.After(storeDelay + 300*time.Millisecond)
+
+				next := restart(t, s)
+
+				for _, id := range expired {
+					n, ok := next.GetNodeByID(id)
+					require.True(t, ok)
+					assert.True(
+						t,
+						n.IsExpired(),
+						"the stop lost the expire of node %d",
+						id,
+					)
+				}
+
+				release()
+				<-s.learned()
+			})
+		}
+	}
+}
+
+// heldBy has another goroutine take lock, and returns what ends that.
+func heldBy(t *testing.T, lock func() func()) func() {
+	t.Helper()
+
+	locked, release := make(chan struct{}), make(chan struct{})
+
+	var held sync.WaitGroup
+
+	held.Go(func() {
+		defer lock()()
+
+		close(locked)
+		<-release
+	})
+	<-locked
+
+	return sync.OnceFunc(func() {
+		close(release)
+		held.Wait()
+	})
+}
+
 // breakDatabaseLock has the connection break that holds the lock of s's database.
 func breakDatabaseLock(t *testing.T, s *State) {
 	t.Helper()
