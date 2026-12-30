@@ -4144,6 +4144,9 @@ func (fd *frontDoor) decided(id types.NodeID) string {
 		expiry = statemodel.Expiry{}
 	}
 
+	// The model can learn only later how the server cut it, and the revision stays.
+	expiry.At.From, expiry.At.To = fdMicro(expiry.At.From), fdMicro(expiry.At.To)
+
 	return policymodel.JSON([]any{
 		n.User, n.Tags, n.Approved, nd.name, nd.life.NoExpiry, expiry, n.Pending,
 	})
@@ -14095,6 +14098,23 @@ func TestAWaitingLoginIsToldOfTheHolder(t *testing.T) {
 			assert.Equal(t, tt.want, l.before)
 		})
 	}
+}
+
+// TestDecidedAsTheRevision: a node that a program read before the model knew how the server
+// cut its expiry is still as it was read.
+func TestDecidedAsTheRevision(t *testing.T) {
+	asked := time.Date(2026, 1, 1, 0, 1, 7, 789, time.UTC)
+
+	decided := func(ends time.Time) string {
+		m := &frontDoor{nodes: map[types.NodeID]*fdNode{1: {}}}
+		m.nodes[1].life.Expiry = statemodel.ExpiryAt(&ends)
+		m.w.Topology.Nodes = []policymodel.Node{{ID: 1}}
+
+		return m.decided(1)
+	}
+
+	assert.Equal(t, decided(asked), decided(fdMicro(asked)))
+	assert.NotEqual(t, decided(asked), decided(asked.Add(time.Microsecond)))
 }
 
 // TestARejectedLoginOfAHolder: a client whose login a person rejects is let in only as
