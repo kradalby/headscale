@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -180,6 +181,14 @@ func committed(db *gorm.DB, id int64) (bool, error) {
 		case <-time.After(commitAskEvery):
 		}
 	}
+}
+
+// IsLockTimeout reports whether err is the end of a wait for a lock that was bounded, as
+// by [BoundLockWait].
+func IsLockTimeout(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+
+	return ok && pgErr.Code == "55P03"
 }
 
 // BoundLockWait has tx wait for a lock no longer than limit. A stricter limit of the

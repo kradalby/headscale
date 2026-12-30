@@ -63,10 +63,6 @@ func (s *State) SetNodeApproval(
 	if err != nil {
 		s.deviceWriteEnded(node.MachineKey(), id, nil, err)
 
-		for _, profile := range s.Snapshot().profiles(node.MachineKey()) {
-			s.deviceWriteEnded(node.MachineKey(), profile, nil, err)
-		}
-
 		return types.NodeView{}, err
 	}
 

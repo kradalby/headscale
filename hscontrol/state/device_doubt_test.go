@@ -168,9 +168,8 @@ func TestSettledNameIsStoredWithoutTheLocks(t *testing.T) {
 
 	d.login(t)
 	require.Eventually(t, func() bool {
-		return stackContains("(*State).tryStoreRows(", "[sync.Mutex.Lock")
+		return !s.stillInDoubt(dev) && s.isBehind(node.ID())
 	}, 5*time.Second, time.Millisecond, "the name is about to be stored")
-	require.False(t, s.stillInDoubt(dev))
 
 	inTime(t, "a policy write", func() error {
 		_, err := s.SetPolicy([]byte(loginPolicy))

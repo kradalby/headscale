@@ -2,6 +2,7 @@ package state
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -232,33 +233,54 @@ func TestStopStoresADeviceWhoseDoubtEnds(t *testing.T) {
 	assert.True(t, node.IsExpired(), "the stop lost the expire")
 }
 
-// TestStopStoresBesideALostDeletion: what memory has of a profile is stored although the
-// deletion of another profile of its device is unknown to the end. A login or a decision
-// can have the row of the profile, and is waited for.
-func TestStopStoresBesideALostDeletion(t *testing.T) {
+// TestStopStoresBesideLockedRows: rows that a lost write keeps locked for longer than the
+// stop takes keep out no other row, of whatever device. One that comes free in time is
+// stored too.
+func TestStopStoresBesideLockedRows(t *testing.T) {
 	t.Parallel()
 
+	type world struct {
+		*State
+
+		mine, other types.NodeView
+		login       func() error
+	}
+
 	for name, tt := range map[string]struct {
-		lost   func(s *State, n types.NodeView, login func() error) error
-		stored bool
+		lose func(w world) error
+		// locked says that the lost write has the row of other, and siblings that it has
+		// those of the devices that joined with the key of other.
+		locked, siblings, lands bool
 	}{
-		"deletion": {
-			lost: func(s *State, n types.NodeView, _ func() error) error {
-				return s.DeleteNode(n)
-			},
-			stored: true,
+		"deletion of a profile": {
+			lose: func(w world) error { return w.DeleteNode(w.mine) },
+		},
+		"login of a profile": {
+			lose: func(w world) error { return w.login() },
 		},
 		"decision": {
-			lost: func(s *State, n types.NodeView, _ func() error) error {
-				_, err := s.SetNodeApproval(n.ID(), "", false)
+			lose: func(w world) error {
+				_, err := w.SetNodeApproval(w.mine.ID(), "", false)
 
 				return err
 			},
+			locked: true,
 		},
-		"login": {
-			lost: func(_ *State, _ types.NodeView, login func() error) error {
-				return login()
+		"decision that ends": {
+			lose: func(w world) error {
+				_, err := w.SetNodeApproval(w.mine.ID(), "", false)
+
+				return err
 			},
+			locked: true,
+			lands:  true,
+		},
+		"deletion of an auth key": {
+			lose: func(w world) error {
+				return w.DeletePreAuthKey(w.other.AuthKeyID().Get())
+			},
+			locked:   true,
+			siblings: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -268,46 +290,132 @@ func TestStopStoresBesideALostDeletion(t *testing.T) {
 			machine := key.NewMachine().Public()
 			authKey := alice.key(true)
 
-			unsure, err := alice.join(machine, authKey)
+			mine, err := alice.join(machine, authKey)
 			require.NoError(t, err)
-			known, err := bob.join(machine, bob.key(true))
+
+			theirs := bob.key(true)
+			other, err := bob.join(machine, theirs)
 			require.NoError(t, err)
+
+			join := func(authKey func() string) []types.NodeID {
+				ids := make([]types.NodeID, 0, 8)
+
+				for range cap(ids) {
+					n, err := bob.join(key.NewMachine().Public(), authKey())
+					require.NoError(t, err)
+
+					ids = append(ids, n.ID())
+				}
+
+				return ids
+			}
+			siblings := join(func() string { return theirs })
+			free := join(func() string { return bob.key(true) })
 
 			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
 
-			t.Cleanup(func() { close(held) })
+			t.Cleanup(release)
 			p.fault(commitFault{held: held})
 
-			err = tt.lost(s, unsure, func() error {
-				_, err := alice.join(machine, authKey)
+			err = tt.lose(world{
+				State: s, mine: mine, other: other,
+				login: func() error {
+					_, err := alice.join(machine, authKey)
 
-				return err
+					return err
+				},
 			})
 			require.True(t, errorIsUnknown(err), "%v", err)
 
-			// An administrator's expire that the database refused.
-			node, ok := s.world.UpdateNode(
-				known.ID(),
-				expireAt(time.Now().Add(-time.Minute)),
-			)
-			require.True(t, ok)
-			s.rowBehind(known.ID())
+			// An administrator's expires that the database refused.
+			for _, id := range slices.Concat(siblings, free, []types.NodeID{other.ID()}) {
+				_, ok := s.world.UpdateNode(id, expireAt(time.Now().Add(-time.Minute)))
+				require.True(t, ok)
+				s.rowBehind(id)
+			}
 
-			if !tt.stored {
-				require.ErrorIs(t, s.storeBehind(s.db.DB, node), ErrDeviceUnsure)
-
-				return
+			if tt.lands {
+				time.AfterFunc(2*time.Second, release)
 			}
 
 			next := restart(t, s)
+			expired := func(id types.NodeID) bool {
+				n, ok := next.GetNodeByID(id)
+				require.True(t, ok)
 
-			_, ok = next.GetNodeByID(unsure.ID())
-			require.True(t, ok, "the deletion landed before the stop")
+				return n.IsExpired()
+			}
 
-			node, ok = next.GetNodeByID(known.ID())
-			require.True(t, ok)
-			assert.True(t, node.IsExpired(), "the stop lost the expire")
+			for _, id := range free {
+				assert.True(t, expired(id), "the stop lost the expire of node %d", id)
+			}
+
+			for _, id := range siblings {
+				assert.Equal(t, !tt.siblings, expired(id), "node %d", id)
+			}
+
+			assert.Equal(t, !tt.locked || tt.lands, expired(other.ID()))
 		})
+	}
+}
+
+// TestStopStoresBesideHungRequests: a request that outlived the drain and has a row or a
+// device keeps out no other row.
+func TestStopStoresBesideHungRequests(t *testing.T) {
+	d := newDoubtNode(t)
+	d.storeLastFor = 2 * time.Second
+
+	node := func() types.NodeView {
+		n, err := d.loginForTest(key.NewMachine().Public(), d.bob)
+		require.NoError(t, err)
+
+		return n
+	}
+
+	row, registration := node(), node()
+	ids := append(make([]types.NodeID, 0, 10), row.ID(), registration.ID())
+
+	for len(ids) < cap(ids) {
+		ids = append(ids, node().ID())
+	}
+
+	release := make(chan struct{})
+
+	var hung sync.WaitGroup
+
+	for _, lock := range []func() func(){
+		func() func() { return d.rows.lock(row.ID()) },
+		func() func() { return d.lockRegistration(registration.MachineKey()) },
+	} {
+		locked := make(chan struct{})
+
+		hung.Go(func() {
+			defer lock()()
+
+			close(locked)
+			<-release
+		})
+
+		<-locked
+	}
+
+	for _, id := range ids {
+		_, ok := d.world.UpdateNode(id, expireAt(time.Now().Add(-time.Minute)))
+		require.True(t, ok)
+		d.rowBehind(id)
+	}
+
+	next := restart(t, d.State)
+
+	close(release)
+	hung.Wait()
+	<-d.learned()
+
+	for _, id := range ids[1:] {
+		stored, ok := next.GetNodeByID(id)
+		require.True(t, ok)
+		assert.True(t, stored.IsExpired(), "the stop lost the expire of node %d", id)
 	}
 }
 

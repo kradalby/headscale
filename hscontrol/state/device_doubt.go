@@ -48,14 +48,14 @@ func deviceOf(machine key.MachinePublic, id types.NodeID) device {
 
 // deviceDoubt is what the database may hold of a device though memory lacks it:
 // the outcome of a write stayed unknown ([hsdb.ErrCommitUnknown]). Until
-// [State.settleDevice] ends it, no row of the device is written that the lost write may
-// have changed: a write of a node as memory has it could put the old node key back beside
-// what else a login stored. It is never changed, only replaced.
+// [State.settleDevice] ends it, no write of the device is taken, and only [State.storeBehind]
+// writes rows, of other nodes than the lost write was of: a write of a node as memory has
+// it could take back what a login stored. It is never changed, only replaced.
 type deviceDoubt struct {
 	// join is a new node.
 	join *types.Node
 	// nodes are the nodes that the write was of, with the login that it was to
-	// store, or nil for a deletion or a decision on the device, which is of them all.
+	// store, or nil for a deletion or a decision on the device.
 	nodes map[types.NodeID]*lostLogin
 	// decided is whether memory, and not the rows, has the decision on the device,
 	// as the write that was to store it failed.
@@ -76,22 +76,6 @@ func (l *lostLogin) stored(row *types.Node) bool {
 
 	return l.candidate.NodeKey != l.prior.NodeKey ||
 		row.UpdatedAt.Equal(l.candidate.UpdatedAt)
-}
-
-// leaves reports whether the lost writes neither changed the row of node id nor can still
-// have it locked, as a deletion of another node does. A login locks every row of its device.
-func (d *deviceDoubt) leaves(id types.NodeID) bool {
-	if _, ok := d.nodes[id]; ok || d.join != nil || d.decided {
-		return false
-	}
-
-	for _, login := range d.nodes {
-		if login != nil {
-			return false
-		}
-	}
-
-	return true
 }
 
 // deviceWriteEnded starts a doubt of machine when err, the end of a write of its
@@ -221,6 +205,8 @@ const (
 	// endLearnersTimeout is how long it then waits for learners that hang on a lock,
 	// which a request that outlived the drain can hold.
 	endLearnersTimeout = time.Second
+	// lockedRowInterval is how often the last try comes back to a row that is locked.
+	lockedRowInterval = 100 * time.Millisecond
 )
 
 // storeLast has every learner try once more, then stores the rows that still lack what
@@ -276,7 +262,24 @@ func (s *State) lastTry() error {
 	// Now no doubt holds back a row that can be stored.
 	stored := make(chan error, 1)
 
-	s.startLearner(func() { stored <- notPanicking(s.tryStoreRows) })
+	s.startLearner(func() {
+		for {
+			err := notPanicking(s.tryStoreRows)
+			if !errors.Is(err, errRowLocked) {
+				stored <- err
+
+				return
+			}
+
+			select {
+			case <-time.After(lockedRowInterval):
+			case <-s.closing.Done():
+				stored <- err
+
+				return
+			}
+		}
+	})
 
 	select {
 	case err := <-stored:
@@ -446,7 +449,7 @@ func (s *State) tryStoreRows() error {
 		return fmt.Errorf("storing what rows lack: %w", err)
 	}
 
-	var failed error
+	var failed, locked error
 
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -462,17 +465,25 @@ func (s *State) tryStoreRows() error {
 			continue
 		}
 
-		// Who ends a doubt holds up every login meanwhile: it goes first.
-		s.lockRegistration(node.MachineKey())()
+		// Who ends a doubt holds up every login meanwhile: it goes first. At the stop no
+		// login comes, and one that hangs would keep out the other rows.
+		if s.stopping.Err() == nil {
+			s.lockRegistration(node.MachineKey())()
+		}
 
 		err := s.storeBehind(s.db.DB.WithContext(ctx), node)
-		if err != nil && !errors.Is(err, ErrNodeNotInNodeStore) {
+
+		switch {
+		case err == nil || errors.Is(err, ErrNodeNotInNodeStore):
+		case errors.Is(err, errRowLocked):
+			locked = fmt.Errorf("storing node %d: %w", id, err)
+		default:
 			failed = fmt.Errorf("storing node %d: %w", id, err)
 		}
 	}
 
-	if failed != nil {
-		return failed
+	if failed != nil || locked != nil {
+		return errors.Join(failed, locked)
 	}
 
 	s.durableMu.Lock()
@@ -487,9 +498,15 @@ func (s *State) tryStoreRows() error {
 	return nil
 }
 
-// storeBehind writes the row of node with db, if it lacks something. The end of another
-// node of the device does not hold it up: a stop can come before that is known, and who
-// made the change was told that it will be stored.
+// errRowLocked is a row that somebody has locked. Who stores many rows comes back to it: a
+// lost write can keep many locked, for longer than a stop takes.
+var errRowLocked = errors.New("the row is locked")
+
+// storeBehind writes the row of node with db, if it lacks something, and does not wait
+// for one that is locked: that is [errRowLocked]. A lost write of another node of the
+// device does not hold it up, though it can have changed this row too: the node key and
+// the approval, which this does not write. A stop can come before the end of the doubt,
+// and who made the change was told that it will be stored.
 func (s *State) storeBehind(db *gorm.DB, node types.NodeView) error {
 	if s.isDurable(node) {
 		return nil
@@ -497,14 +514,26 @@ func (s *State) storeBehind(db *gorm.DB, node types.NodeView) error {
 
 	id := node.ID()
 
+	if s.rows.held(id) {
+		return errRowLocked
+	}
+
 	defer s.rows.lock(id)()
 
-	doubt, unsure := s.doubts.Load(deviceOf(node.MachineKey(), id))
-	if unsure && !doubt.leaves(id) || s.leavesWithUser(id) {
+	if doubt, ok := s.doubts.Load(deviceOf(node.MachineKey(), id)); ok {
+		if _, lost := doubt.nodes[id]; lost {
+			return ErrDeviceUnsure
+		}
+	}
+
+	if s.leavesWithUser(id) {
 		return ErrDeviceUnsure
 	}
 
-	_, err := s.writeRowLocked(db, node)
+	_, err := s.writeRowLocked(db, time.Millisecond, node)
+	if hsdb.IsLockTimeout(err) {
+		return fmt.Errorf("%w: %w", errRowLocked, err)
+	}
 
 	return err
 }

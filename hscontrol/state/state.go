@@ -1292,6 +1292,14 @@ func (l *rowLocks[R]) lock(id types.NodeID) func() {
 	}
 }
 
+// held reports whether somebody has or waits for the lock of id's row.
+func (l *rowLocks[R]) held(id types.NodeID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.nodes[id] != nil
+}
+
 // lockAll locks every row and returns the unlock.
 func (l *rowLocks[R]) lockAll() func() {
 	l.all.Lock()
@@ -1360,12 +1368,14 @@ func (s *State) persistNodeLocked(
 	node types.NodeView,
 	extraColumns ...string,
 ) (types.NodeView, error) {
-	return s.writeRowLocked(s.db.DB, node, extraColumns...)
+	return s.writeRowLocked(s.db.DB, 0, node, extraColumns...)
 }
 
-// writeRowLocked is [State.persistNodeLocked] with db, whose context can end.
+// writeRowLocked is [State.persistNodeLocked] with db, whose context can end. If lockWait
+// is not 0 it waits no longer for a row that another write has locked.
 func (s *State) writeRowLocked(
 	db *gorm.DB,
+	lockWait time.Duration,
 	node types.NodeView,
 	extraColumns ...string,
 ) (types.NodeView, error) {
@@ -1399,6 +1409,13 @@ func (s *State) writeRowLocked(
 	// The transaction that gorm opens for a lone statement stays open, with its
 	// connection, if the statement panics.
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if lockWait > 0 {
+			err := hsdb.BoundLockWait(tx, lockWait)
+			if err != nil {
+				return err
+			}
+		}
+
 		result := tx.Select(columns).Updates(nodePtr)
 		stored = result.RowsAffected
 
