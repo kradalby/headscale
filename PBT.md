@@ -103,6 +103,10 @@ Each `main` commit that fixes a bug with a test:
   releases: the first that differs shows what the bubble does not own.
 - A seed builds the case of one set of options: the steps
   (`-rapid.steps`) and `HEADSCALE_TEST_JOINS_RACE` are part of it.
+- `TestTheFrontDoorKeepsItsFaultsOut` plays the cases of faults that are
+  seldom drawn, one a database. A change of the draws makes other cases of
+  them, and the test says so: put the fault back (its plant), play series of
+  40 cases of 60 steps until one is red by it, and take that case's seed.
 - "flaky test, can not reproduce a failure" is rapid's verdict on its
   shrink, not on the bug: the yield scheduler's draws follow which
   goroutines reach a point, so the failfile's bitstream overruns. The
@@ -543,7 +547,7 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - the clock of a case ends a wait outside a race later in one play than in another: a client that reconnects is there before the server has seen its old session end or after it, which is one tick of the reconnect grace (case seed 2052000045), and two changes at one moment are one update or two, which is one batch delay (case seed 2054000006) | left as it is: no draw differs, and a longer wait at every quiet moment would hide it and move which deadlines and timers a case meets | none
 - while the end of a user is not known the server refuses to write the nodes of that user and to backfill addresses, also in a race after the one that lost the COMMIT, whose own operations explain nothing | closed: oracle, `waitsForEnd` lets it be unsure of just these, till it knows (TestWhatWaitsForAUsersEnd) | done
 - the server never forgets that a user's end was in doubt: whose node is then deleted twice at once is told "in doubt" though nothing is; no race came after such an end on a node of that user | closed: reach, `lostWrite` has the database refuse such a COMMIT, which the server cannot tell from one without an answer, and `afterLostEnd` comes next; plant user-end-never-known, caught in 1 of 3 series of 40 on PostgreSQL alone, as few cases draw a user's end | more cases in the soak
-- a decision on a device, a user's new name or a key's end while one of the nodes has lost its row and is served still: a read after the answer saw the change on some of them (found by CI, a server fault) | closed: reach, `changesMany` holds the deletion there until the reads after the change are over; plant: that repair taken out | done
+- a decision on a device, a user's new name or a key's end while one of the nodes has lost its row and is served still: a read after the answer saw the change on some of them (found by CI, a server fault) | closed: reach, `changesMany` holds the deletion there until the reads after the change are over; plant: that repair taken out; a case a database is played for it (`TestTheFrontDoorKeepsItsFaultsOut`) | done
 - a policy written past its file through each API: one case in four of those with a file drew it | closed: reach, each case with a file tries all three as it begins (`refusesPastFile`); plant policy-past-file | done
 - a report that comes after a login of the same client was judged under the key of its draw, so by the wrong node (soak seeds 1143895165387295187, 205793670172841880): only a device in doubt and a key whose removal is not read back have two operations of one client in a race | closed: model, `sentAs` takes the key as the request goes out, for each operation that a client sends under its node key (TestAnOperationSendsTheKeyOfItsClient) | done
 - a login that was told that its shared node key has ended, sent a new one and got no answer to its COMMIT: the model took the shared key from the node that has it, as the client held it afterwards (soak seed 7740953777787575, PostgreSQL) | closed: model, `untold`: such a login took the key of its last request, which no other node had (TestALostLoginUnderASharedKey) | done

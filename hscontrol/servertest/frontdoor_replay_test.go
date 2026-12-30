@@ -42,7 +42,9 @@ func TestTheFrontDoorReplays(t *testing.T) {
 		t.Skip("a server and real clients per case")
 	}
 
-	first, second := playsFrontDoor(t), playsFrontDoor(t)
+	args := []string{"-rapid.checks=" + replayCases, "-rapid.seed=" + replaySeed}
+	first := replayed(playsFrontDoor(t, args...))
+	second := replayed(playsFrontDoor(t, args...))
 	assert.Greater(t, len(first), replayDraws)
 
 	for i := range min(len(first), len(second)) {
@@ -60,8 +62,60 @@ func TestTheFrontDoorReplays(t *testing.T) {
 	assert.Len(t, second, len(first))
 }
 
-// playsFrontDoor plays the cases and returns what they drew and when.
-func playsFrontDoor(t *testing.T) []string {
+// faultCases are cases that a fault of the server made red. A change of the draws makes
+// other cases of them; PBT.md says how to find new ones.
+var faultCases = []struct {
+	fault, seed string
+	// postgres is the database it is a case of.
+	postgres bool
+	// race is what the fault showed in.
+	race string
+}{
+	{
+		fault: "a change of many nodes leaves one out",
+		seed:  "2071000010",
+		race:  "step 2: a deletion × a decision on the device at once",
+	},
+	{
+		fault:    "a change of many nodes leaves one out",
+		seed:     "2071000496",
+		postgres: true,
+		race:     "step 1: a deletion × a decision on the device at once",
+	},
+}
+
+// TestTheFrontDoorKeepsItsFaultsOut plays the cases that once found a fault which is seldom
+// drawn.
+func TestTheFrontDoorKeepsItsFaultsOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a server and real clients per case")
+	}
+
+	for _, tt := range faultCases {
+		if tt.postgres != (testDatabase != nil) {
+			continue
+		}
+
+		t.Run(tt.fault, func(t *testing.T) {
+			out := playsFrontDoor(
+				t,
+				"-rapid.checks=1",
+				// With other steps it is another case.
+				"-rapid.steps=60",
+				"-rapid.seed="+tt.seed,
+			)
+			assert.True(
+				t,
+				bytes.Contains(out, []byte(tt.race)),
+				"the draws moved: the case has no longer %q",
+				tt.race,
+			)
+		})
+	}
+}
+
+// playsFrontDoor plays cases, which must be green, and returns what they logged.
+func playsFrontDoor(t *testing.T, args ...string) []byte {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -71,16 +125,31 @@ func playsFrontDoor(t *testing.T) []string {
 	out, err := exec.CommandContext(
 		t.Context(),
 		self,
-		"-test.run=^TestRapidFrontDoorClientsFollowTheModel$",
-		"-test.v",
-		"-rapid.v",
-		"-rapid.nofailfile",
-		"-rapid.checks="+replayCases,
-		"-rapid.seed="+replaySeed,
+		append(
+			[]string{
+				"-test.run=^TestRapidFrontDoorClientsFollowTheModel$",
+				"-test.v",
+				"-rapid.v",
+				"-rapid.nofailfile",
+			},
+			args...,
+		)...,
 	).CombinedOutput()
-	require.NoError(t, err, "%s", out[max(0, len(out)-4000):])
+	require.NoError(t, err, "%s", failure(out))
 
-	return replayed(out)
+	return out
+}
+
+// failure is what out says of the case that failed, or its end.
+func failure(out []byte) []byte {
+	const most = 4000
+
+	from := bytes.Index(out, []byte("[rapid] failed after"))
+	if from < 0 {
+		from = max(0, len(out)-most)
+	}
+
+	return out[from:min(len(out), from+most)]
 }
 
 // replayed are the lines of out that another play has to repeat. Of a case in which
