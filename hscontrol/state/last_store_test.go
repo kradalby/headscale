@@ -805,6 +805,75 @@ func TestHungLockSessionHoldsUpNobodyElse(t *testing.T) {
 	}
 }
 
+// TestStopGivesTheLockUpThoughItsSessionIsSlow: the time of the stop ends while a learner
+// asks the session with the database lock. The next server starts at once, and one session
+// that never answers does not hold up the stop for long.
+func TestStopGivesTheLockUpThoughItsSessionIsSlow(t *testing.T) {
+	for name, answers := range map[string]bool{"slow": true, "hangs": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newPostgresStateForTest(t)
+			s.storeLastFor = 100 * time.Millisecond
+
+			node, err := namedDevices(
+				t,
+				s,
+				s.CreateUserForTest("alice"),
+			)().login("laptop")
+			require.NoError(t, err)
+
+			var (
+				broken atomic.Bool
+				pid    int
+			)
+
+			failRenames(t, s, &broken)
+			broken.Store(true)
+
+			require.NoError(t, s.db.DB.Raw(
+				"SELECT pid FROM pg_locks WHERE locktype = 'advisory'",
+			).Scan(&pid).Error)
+			require.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+
+			goOn := sync.OnceValue(
+				func() error { return syscall.Kill(pid, syscall.SIGCONT) },
+			)
+			defer func() { _ = goOn() }()
+
+			_, err = s.RenameNode(node.ID(), "wanted")
+			require.ErrorIs(t, err, errInjectedNodeUpdate)
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.Close() }()
+
+			if !answers {
+				select {
+				case err := <-closed:
+					require.NoError(t, err)
+				case <-time.After(4 * time.Second):
+					require.Fail(t, "the stop waits for a session that hangs")
+				}
+
+				return
+			}
+
+			select {
+			case err := <-closed:
+				require.NoError(t, err)
+				require.Fail(t, "the stop left the lock to a session that still works")
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			require.NoError(t, goOn())
+			require.NoError(t, <-closed)
+
+			next, err := NewState(t.Context(), s.cfg)
+			require.NoError(t, err)
+			require.NoError(t, next.Close())
+		})
+	}
+}
+
 // TestExpiryBesideARefusedColumn: the database refuses something else of the row for good.
 // What an administrator decides is stored all the same.
 func TestExpiryBesideARefusedColumn(t *testing.T) {

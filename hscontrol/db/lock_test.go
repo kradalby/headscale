@@ -1,15 +1,23 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 // TestDatabaseRefusesASecondServer: two servers on one database would each
@@ -198,4 +206,89 @@ func TestHoldLockWithAnEndedContext(t *testing.T) {
 	defer cancel()
 
 	require.ErrorIs(t, server.HoldLock(soon), context.DeadlineExceeded)
+}
+
+// endingConn has its caller give up during the statement that contains during.
+type endingConn struct {
+	net.Conn
+
+	during *atomic.Pointer[string]
+	giveUp func()
+}
+
+func (c endingConn) Write(b []byte) (int, error) {
+	during := c.during.Load()
+	if during != nil && bytes.Contains(b, []byte(*during)) {
+		c.during.Store(nil)
+		c.giveUp()
+		// The driver breaks the connection from another goroutine.
+		<-time.After(100 * time.Millisecond)
+	}
+
+	return c.Conn.Write(b)
+}
+
+// TestLockGivenUpAfterItsCallerGaveUp: a server that stops while it asks for its lock can
+// still give it up, and the next one starts at once.
+func TestLockGivenUpAfterItsCallerGaveUp(t *testing.T) {
+	for name, tt := range map[string]struct {
+		during string
+		broken bool
+	}{
+		"still held":  {during: "SELECT 1"},
+		"taken again": {during: "pg_try_advisory_lock", broken: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := pgx.ParseConfig(newPostgresDBForTest(t).String())
+			require.NoError(t, err)
+
+			other := stdlib.OpenDB(*cfg)
+			defer other.Close()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var during atomic.Pointer[string]
+
+			dial := cfg.DialFunc
+			cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+
+				return endingConn{Conn: conn, during: &during, giveUp: cancel}, err
+			}
+
+			pool := stdlib.OpenDB(*cfg)
+			defer pool.Close()
+
+			orm, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}))
+			require.NoError(t, err)
+
+			lock, err := lockPostgres(t.Context(), pool)
+			require.NoError(t, err)
+
+			server := &HSDatabase{DB: orm, lock: lock, locking: semaphore.NewWeighted(1)}
+
+			if tt.broken {
+				_, err = other.ExecContext(
+					t.Context(),
+					"SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "+
+						"WHERE locktype = 'advisory'",
+				)
+				require.NoError(t, err)
+			}
+
+			during.Store(&tt.during)
+			require.NoError(t, server.HoldLock(ctx))
+			require.Error(t, ctx.Err())
+
+			_, err = lockPostgres(t.Context(), other)
+			require.ErrorIs(t, err, ErrDatabaseInUse)
+
+			require.NoError(t, server.lock.Close())
+
+			next, err := lockPostgres(t.Context(), other)
+			require.NoError(t, err)
+			require.NoError(t, next.Close())
+		})
+	}
 }

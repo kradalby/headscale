@@ -28,6 +28,9 @@ func lockPostgres(ctx context.Context, sqlDB *sql.DB) (io.Closer, error) {
 		return nil, fmt.Errorf("connection for the database lock: %w", err)
 	}
 
+	ctx, cancel := outlasting(ctx)
+	defer cancel()
+
 	// If the network is cut, PostgreSQL else keeps the session, with the lock, until TCP
 	// gives it up, by default hours later, and nobody gets the lock before.
 	_, err = conn.ExecContext(ctx, fmt.Sprintf(
@@ -73,14 +76,37 @@ func (l postgresLock) Close() error {
 	return errors.Join(err, l.Conn.Close())
 }
 
+// lockGrace is how long a statement on the connection with the lock may go on after its
+// caller has given up. A server that stops waits for it, so it is short; a connection that
+// takes longer hangs, and PostgreSQL has to find that out.
+const lockGrace = time.Second
+
+// outlasting ends [lockGrace] after ctx does. A context that ends during a statement breaks
+// the connection. With the lock on it, nobody can give the lock up any more, and PostgreSQL
+// refuses the next server until it notices.
+func outlasting(ctx context.Context) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-longer.Done():
+		case <-time.After(lockGrace):
+			cancel()
+		}
+	})
+
+	return longer, func() {
+		stop()
+		cancel()
+	}
+}
+
 // HoldLock has this server hold the database still. A lost connection drops the lock of
 // PostgreSQL unseen, and another server can have taken it, for which it fails with
 // [ErrDatabaseInUse]: also as long as PostgreSQL has not noticed the loss. It cannot tell
 // that another server came and went since. The connection can hang while all others answer:
 // the caller must hold no lock that others wait for.
 func (hsdb *HSDatabase) HoldLock(ctx context.Context) error {
-	// A statement under a context that has ended would break a good connection: Acquire
-	// fails for one.
+	// Acquire fails if ctx has ended.
 	err := hsdb.locking.Acquire(ctx, 1)
 	if err != nil {
 		return fmt.Errorf("asking for the database lock: %w", err)
@@ -92,7 +118,10 @@ func (hsdb *HSDatabase) HoldLock(ctx context.Context) error {
 		return nil
 	}
 
-	_, err = lock.ExecContext(ctx, "SELECT 1")
+	asking, cancel := outlasting(ctx)
+	defer cancel()
+
+	_, err = lock.ExecContext(asking, "SELECT 1")
 	if err == nil {
 		return nil
 	}
