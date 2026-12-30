@@ -24,8 +24,10 @@ func TestMain(m *testing.M) {
 		panic("could not determine test source directory")
 	}
 
+	// A fuzz binary may run where the tree is not, with its corpus in the
+	// directory it is started from.
 	err := os.Chdir(filepath.Dir(filename))
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		panic("could not chdir to test source directory: " + err.Error())
 	}
 

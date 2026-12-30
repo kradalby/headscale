@@ -45,7 +45,7 @@ jobs:
         id: list
         env:
           # Below this the soak lost fuzz targets, not found none failing.
-          MIN_FUZZ: "10"
+          MIN_FUZZ: "11"
         # -run '^$' keeps TestMain checks that need a full run from firing.
         run: |
           go test -list '^Fuzz' -run '^$' ./... > fuzz.txt
