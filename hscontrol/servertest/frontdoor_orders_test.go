@@ -67,6 +67,8 @@ type op struct {
 	// machine is the device it is on; node the node it writes, 0 for none, as
 	// the last model it was applied to has it.
 	machine, node types.NodeID
+	// newDevice: its device is none that had a node before the race.
+	newDevice bool
 	// key is the auth key it uses or ends; all that it is on every device, as
 	// a write of the policy.
 	key string
@@ -1903,14 +1905,8 @@ func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
 func (fd *frontDoor) excuses(at string, sent []*op) {
 	for _, o := range sent {
 		// Or no rule for a device in doubt sees it.
-		if l := o.login; l != nil && o.machine != l.near.Machine() {
-			fd.t.Fatalf(
-				"%s: %s is on n%d, not n%d",
-				at,
-				o.name,
-				o.machine,
-				l.near.Machine(),
-			)
+		if d := fd.offDevice(o); d != "" {
+			fd.t.Fatalf("%s: %s", at, d)
 		}
 
 		o.waitsForEnd = fd.waitsForEnd(o, sent)
@@ -1955,6 +1951,66 @@ func (fd *frontDoor) excuses(at string, sent []*op) {
 	)
 }
 
+// offDevice is how o says another device than the one it writes, or none, or "". One that
+// is on every device, on a user's or on none, as an SSH check, says so.
+func (fd *frontDoor) offDevice(o *op) string {
+	var machine types.NodeID
+
+	n, known := fd.w.Topology.Node(o.node)
+
+	switch {
+	case o.read != nil:
+		return ""
+	case o.login != nil:
+		machine = o.login.near.Machine()
+	case known:
+		machine = n.Machine()
+	case o.machine != 0 || o.newDevice || o.all || o.breaks || o.approves || o.user != 0 ||
+		o.key != "":
+		return ""
+	default:
+		return o.name + " does not say which device it is on"
+	}
+
+	if o.machine != machine {
+		return fmt.Sprintf("%s is on n%d, not n%d", o.name, o.machine, machine)
+	}
+
+	return ""
+}
+
+// TestAnOperationSaysItsDevice: what a race does to a node says which device that is of,
+// or no rule for a device in doubt sees it.
+func TestAnOperationSaysItsDevice(t *testing.T) {
+	const device, node types.NodeID = 1, 4
+
+	fd := &frontDoor{}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: node, Device: device}}
+
+	for name, tt := range map[string]struct {
+		op   op
+		says bool
+	}{
+		"its device":              {op{node: node, machine: device}, true},
+		"no device":               {op{node: node}, false},
+		"another device":          {op{node: node, machine: node}, false},
+		"nothing at all":          {op{name: "a stale logout"}, false},
+		"a new node of a device":  {op{node: node + 1, machine: device}, true},
+		"a new node of a new one": {op{node: node + 1, newDevice: true}, true},
+		"a new node of none":      {op{node: node + 1}, false},
+		"a user":                  {op{user: 1}, true},
+		"a key":                   {op{key: "1"}, true},
+		"every device":            {op{all: true}, true},
+		"an approved ssh check":   {op{approves: true}, true},
+		"a read":                  {op{node: node, read: &fdRead{}}, true},
+		"a login on a new device": {op{login: &loginOp{}}, true},
+		"a login on no device":    {op{login: &loginOp{near: fd.w.Topology.Nodes[0]}}, false},
+		"a login on its device":   {op{machine: device, login: &loginOp{near: fd.w.Topology.Nodes[0]}}, true},
+	} {
+		assert.Equal(t, tt.says, fd.offDevice(&tt.op) == "", name)
+	}
+}
+
 // unsureOfNothing is the first of ops that the API told, as a read failed, that its device
 // is in doubt, though no COMMIT of the device was left without an answer; nil for none.
 func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
@@ -1973,9 +2029,8 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 		}
 
 		if fd.faults.knownBefore(o) || !slices.ContainsFunc(ops, func(p *op) bool {
-			// The server goes on with one whose connection broke, and the deletion of a
-			// new node learns its device only as it runs.
-			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine ||
+			// The server goes on with one whose connection broke.
+			return p != o && p.lost && (p.machine == o.machine ||
 				o.names(errLoginUnsure) && p.user != 0 && p.user == o.user ||
 				fd.endsNodeOf(p, o.machine)) &&
 				slices.ContainsFunc(fd.faults.struck, func(s fdStrike) bool {
@@ -4046,8 +4101,11 @@ const newDeletion = "a deletion of a new node"
 // shows it: that login may be under way still.
 func (fd *frontDoor) newDeletionOp() *op {
 	was := map[types.NodeID]bool{}
-	for id := range fd.nodes {
-		was[id] = true
+	on := map[key.MachinePublic]types.NodeID{}
+
+	for _, n := range fd.w.Topology.Nodes {
+		was[n.ID] = true
+		on[fd.nodes[n.ID].tc.MachineKey()] = n.Machine()
 	}
 
 	var nv types.NodeView
@@ -4097,6 +4155,13 @@ func (fd *frontDoor) newDeletionOp() *op {
 		run()
 
 		o.node, o.newest = id(), nv
+		// Of a device that comes with the login, or of none.
+		o.newDevice = true
+
+		if nv.Valid() {
+			o.machine = on[nv.MachineKey()]
+			o.newDevice = o.machine == 0
+		}
 	}
 
 	return o
@@ -5495,7 +5560,7 @@ func (l *loginOp) throughProvider() *op {
 	// its node.
 	l.op = &op{
 		name: name, client: l.client, run: l.run, apply: l.apply, first: l.signsIn,
-		machine: l.near.Machine(),
+		machine: l.near.Machine(), newDevice: l.near.Machine() == 0,
 	}
 	l.op.failed, l.op.heals = l.unanswered, l.heals
 
@@ -6193,13 +6258,16 @@ func (fd *frontDoor) losesItsKey(ops []*op) *op {
 
 		tc := fd.sibling(fd.nodes[n.ID].tc, has)
 
-		return fd.logoutOp(
+		o := fd.logoutOp(
 			"a stale logout",
 			n.ID,
 			tc,
 			k.Public(),
 			tc.LogoutAndDisconnect,
 		)
+		o.machine, o.node = n.Machine(), n.ID
+
+		return o
 	}
 
 	return nil
@@ -6306,6 +6374,7 @@ func (l *loginOp) thenReports() {
 	l.op.ends()
 	l.op.then = &op{
 		name: "its report", client: l.client, apply: l.reports,
+		machine: l.op.machine, newDevice: l.op.machine == 0,
 		turn: l.op.turn, unsure: l.op.unsure,
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
