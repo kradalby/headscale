@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -188,6 +189,26 @@ func undefinedTagsRefused(pol state.TagPolicy, tags []string) error {
 	}
 
 	return nil
+}
+
+// currentTagsRefused is which of current, the tags of a device, a token with held may
+// not take from it. As on Tailscale the tags that the policy defines are judged
+// alone: a token that holds them beside a tag the policy has lost does not hold just
+// them. A refusal names them alone too, if one of them is refused.
+func currentTagsRefused(pol state.TagPolicy, held, current []string) []string {
+	defined := slices.DeleteFunc(
+		slices.Clone(current),
+		func(tag string) bool { return !pol.TagExists(tag) },
+	)
+
+	if len(defined) < len(current) {
+		refused := pol.TagsRefused(held, defined)
+		if len(refused) > 0 {
+			return refused
+		}
+	}
+
+	return pol.TagsRefused(held, current)
 }
 
 // tagsRefused is Tailscale's 400 for tags a token may not apply.

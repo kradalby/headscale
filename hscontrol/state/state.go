@@ -6842,7 +6842,7 @@ func (s *State) forgetDeletedUser(del *UserDeletion) {
 var ErrNodeRevisionChanged = errors.New("node changed since its revision was read")
 
 // editNodeIf checks the revision in the graph write that publishes the edit.
-// Explicit tag and route writes also wake map streams when their values match.
+// An explicit route write also wakes map streams when its values match.
 func (s *State) editNodeIf(
 	id types.NodeID,
 	revision string,
@@ -6894,41 +6894,31 @@ func (s *State) setNodeTags(
 		return types.NodeView{}, types.ErrCannotRemoveAllTags
 	}
 
-	snap := s.Snapshot()
-
-	// Get node for validation
-	existingNode, exists := snap.GetNode(nodeID)
+	existingNode, exists := s.Snapshot().GetNode(nodeID)
 	if !exists {
 		return types.NodeView{}, fmt.Errorf("%w: %d", ErrNodeNotFound, nodeID)
 	}
 
-	// Validate tags: must have correct format and exist in policy
-	validatedTags := make([]string, 0, len(tags))
-	invalidTags := make([]string, 0)
+	// The caller holds policyMu, so this is what the policy says until the write.
+	invalidTags := slices.DeleteFunc(slices.Clone(tags), func(tag string) bool {
+		return strings.HasPrefix(tag, "tag:") && s.policyManager().TagExists(tag)
+	})
 
-	for _, tag := range tags {
-		if !strings.HasPrefix(tag, "tag:") || !s.policyManager().TagExists(tag) {
-			invalidTags = append(invalidTags, tag)
-
-			continue
+	// The tags that a node has may be given again when the policy has lost them.
+	permitted := func(node types.NodeView) error {
+		if len(invalidTags) == 0 || node.HasExactlyTags(tags) {
+			return nil
 		}
 
-		validatedTags = append(validatedTags, tag)
+		return &TagsNotPermittedError{Tags: invalidTags}
 	}
 
-	if len(invalidTags) > 0 {
-		return types.NodeView{}, fmt.Errorf(
-			"%w %v are invalid or not permitted",
-			ErrRequestedTagsInvalidOrNotPermitted,
-			invalidTags,
-		)
+	err := permitted(existingNode)
+	if err != nil {
+		return types.NodeView{}, err
 	}
 
-	slices.Sort(validatedTags)
-	validatedTags = slices.Compact(validatedTags)
-
-	// Log the operation
-	logTagOperation(existingNode, validatedTags)
+	validatedTags := slices.Compact(slices.Sorted(slices.Values(tags)))
 
 	// Held across both writes, as by SetNodeExpiry: a re-auth must not
 	// publish staged ownership over a later admin retag.
@@ -6938,12 +6928,29 @@ func (s *State) setNodeTags(
 	}
 	defer unlock()
 
+	var (
+		before types.NodeView
+		same   bool
+	)
+
 	n, err := s.editNodeIf(
 		nodeID,
 		revision,
-		true,
+		false,
 		func(_ *nodeEdit, node *types.Node) error {
-			before := *node
+			old := *node
+			before = old.View()
+
+			// Again: the tags may have changed since they were read.
+			err := permitted(before)
+			if err != nil {
+				return err
+			}
+
+			same = before.HasExactlyTags(validatedTags)
+			if same {
+				return nil
+			}
 
 			node.Tags = validatedTags
 			node.AskRefused = false
@@ -6958,7 +6965,7 @@ func (s *State) setNodeTags(
 			node.UserID = nil
 			node.User = nil
 
-			s.judgeRoutes(before.View(), node)
+			s.judgeRoutes(before, node)
 
 			return nil
 		},
@@ -6966,6 +6973,13 @@ func (s *State) setNodeTags(
 	if err != nil {
 		return types.NodeView{}, err
 	}
+
+	// An answered write is stored, also what an earlier one left behind.
+	if same && !s.isBehind(nodeID) {
+		return n, nil
+	}
+
+	logTagOperation(before, validatedTags)
 
 	return s.persistNodeLocked(n, "CreatedByUserID")
 }

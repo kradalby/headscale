@@ -958,6 +958,30 @@ func TestAPIV1NodeSetTags(t *testing.T) {
 		assertStatus(t, res, http.StatusBadRequest)
 	})
 
+	t.Run("the tags it has, one no longer in the policy", func(t *testing.T) {
+		h := newAPIV1Harness(t)
+		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
+
+		set := func(tags string) int {
+			return h.callHuma(
+				http.MethodPost,
+				"/api/v1/node/1/tags",
+				[]byte(`{"tags":[`+tags+`]}`),
+			).status
+		}
+
+		for _, policy := range []string{
+			`{"tagOwners": {"tag:gone": [], "tag:prod": []}}`,
+			`{"tagOwners": {"tag:prod": []}}`,
+		} {
+			_, err := h.app.state.SetPolicy([]byte(policy))
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, set(`"tag:prod", "tag:gone"`), policy)
+		}
+
+		require.Equal(t, http.StatusBadRequest, set(`"tag:gone"`))
+	})
+
 	// A write the database refuses is the server's fault, not the caller's.
 	t.Run("database fault", func(t *testing.T) {
 		h := newAPIV1Harness(t)

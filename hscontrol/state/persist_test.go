@@ -26,6 +26,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/juanfont/headscale/hscontrol/lockorder"
+	"github.com/juanfont/headscale/hscontrol/policy"
 	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
@@ -863,8 +864,8 @@ func TestSingleUsePreAuthKeyUsedInMemory(t *testing.T) {
 	assert.Equal(t, first.ID(), second.ID(), "second key re-registers the same node")
 }
 
-// TestAdminNodeWritesRecompileOnlyPolicyInputs proves each admin node write
-// is one commit, so every map stream re-renders it and the O(n^2) peer build
+// TestAdminNodeWritesRecompileOnlyPolicyInputs proves each admin node write but one
+// that names the tags of the node is one commit, so every map stream re-renders it and the O(n^2) peer build
 // runs at most once, and recompiles the policy only when it moved something
 // the policy reads.
 func TestAdminNodeWritesRecompileOnlyPolicyInputs(t *testing.T) {
@@ -889,6 +890,7 @@ func TestAdminNodeWritesRecompileOnlyPolicyInputs(t *testing.T) {
 		setup       func(t *testing.T, s *State, nodeID types.NodeID)
 		run         func(t *testing.T, s *State, nodeID types.NodeID)
 		wantCompile bool
+		noCommit    bool
 	}{
 		{
 			name: "RenameNode is no policy input",
@@ -913,8 +915,9 @@ func TestAdminNodeWritesRecompileOnlyPolicyInputs(t *testing.T) {
 			wantCompile: true,
 		},
 		{
-			name:   "SetNodeTags re-applying identical tags is no policy input",
-			policy: taggingPolicy,
+			name:     "SetNodeTags re-applying identical tags changes nothing",
+			policy:   taggingPolicy,
+			noCommit: true,
 			setup: func(t *testing.T, s *State, nodeID types.NodeID) {
 				t.Helper()
 
@@ -958,12 +961,17 @@ func TestAdminNodeWritesRecompileOnlyPolicyInputs(t *testing.T) {
 
 			tt.run(t, s, nodeID)
 
+			want := before.Rev() + 1
+			if tt.noCommit {
+				want = before.Rev()
+			}
+
 			after := s.Snapshot()
 			assert.Equal(
 				t,
-				before.Rev()+1,
+				want,
 				after.Rev(),
-				"the write must be one commit",
+				"the commits of the write",
 			)
 			assert.Equal(
 				t,
@@ -9067,6 +9075,130 @@ func TestTagWriteAfterUserLoginIsRefused(t *testing.T) {
 
 	n, _ := s.GetNodeByID(id)
 	assert.False(t, n.IsTagged(), "the node stays with its user")
+}
+
+// TestSameTagsChangeNothing: the tags that a node has may be given again, also ones that
+// the policy has lost, and nothing of the node changes. Any other list that names a lost
+// tag is refused.
+func TestSameTagsChangeNothing(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	setPolicy := func(tags string) {
+		t.Helper()
+
+		_, err := s.SetPolicy([]byte(`{"tagOwners": {` + tags + `}}`))
+		require.NoError(t, err)
+	}
+	setPolicy(`"tag:ci": [], "tag:gone": [], "tag:prod": []`)
+
+	_, err := s.SetNodeTags(id, []string{"tag:prod", "tag:gone"})
+	require.NoError(t, err)
+
+	_, err = s.SetNodeExpiry(id, new(time.Now().Add(-time.Hour)))
+	require.NoError(t, err)
+	setPolicy(`"tag:ci": [], "tag:prod": []`)
+
+	before, _ := s.GetNodeByID(id)
+	require.True(t, before.IsExpired())
+
+	rev, rowUpdates := s.Snapshot().Rev(), countNodeRowUpdates(t, s)
+
+	for _, tags := range [][]string{
+		{"tag:gone", "tag:prod"},
+		{"tag:prod", "tag:gone"},
+	} {
+		n, err := s.SetNodeTags(id, tags)
+		require.NoError(t, err)
+		require.Equal(t, before.AsStruct(), n.AsStruct())
+	}
+
+	for _, tags := range [][]string{
+		{"tag:gone"},
+		{"tag:gone", "tag:ci", "tag:prod"},
+		{"tag:gone", "tag:gone", "tag:prod"},
+		{"tag:gone", "tag:prod", "tag:prod"},
+	} {
+		_, err := s.SetNodeTags(id, tags)
+
+		var refused *TagsNotPermittedError
+		require.ErrorAs(t, err, &refused, tags)
+		require.NotContains(t, refused.Tags, "tag:prod")
+	}
+
+	_, err = s.SetNodeTagsIf(
+		id,
+		[]string{"tag:gone", "tag:prod"},
+		func(TagPolicy) (string, error) { return "stale", nil },
+	)
+	require.ErrorIs(t, err, ErrNodeRevisionChanged, "a guard holds for no change too")
+
+	require.Equal(t, rev, s.Snapshot().Rev(), "no client is woken")
+	require.Zero(t, rowUpdates.Load(), "no row is written")
+
+	n, err := s.SetNodeTags(id, []string{"tag:prod"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"tag:prod"}, n.Tags().AsSlice())
+}
+
+// changeOnTagExists runs between once, when the policy is asked for a tag.
+type changeOnTagExists struct {
+	policy.PolicyManager
+
+	once    sync.Once
+	between func()
+}
+
+func (c *changeOnTagExists) TagExists(tag string) bool {
+	c.once.Do(c.between)
+
+	return c.PolicyManager.TagExists(tag)
+}
+
+// TestSameTagsAreThoseAtTheWrite: a node that lost a tag beside the write does not get it
+// back when the policy has lost it too.
+func TestSameTagsAreThoseAtTheWrite(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	_, err := s.SetPolicy([]byte(`{"tagOwners": {"tag:prod": []}}`))
+	require.NoError(t, err)
+
+	s.world.UpdateNode(id, func(n *types.Node) {
+		n.Tags, n.UserID, n.User = []string{"tag:gone", "tag:prod"}, nil, nil
+	})
+	s.WrapPolicyManagerForTest(func(pm policy.PolicyManager) policy.PolicyManager {
+		return &changeOnTagExists{PolicyManager: pm, between: func() {
+			s.world.UpdateNode(id, func(n *types.Node) { n.Tags = []string{"tag:prod"} })
+		}}
+	})
+
+	_, err = s.SetNodeTags(id, []string{"tag:gone", "tag:prod"})
+	require.ErrorIs(t, err, ErrRequestedTagsInvalidOrNotPermitted)
+
+	n, _ := s.GetNodeByID(id)
+	require.Equal(t, []string{"tag:prod"}, n.Tags().AsSlice())
+}
+
+// TestSameTagsStoreWhatIsBehind: a tag write whose row failed is stored by the next one,
+// which has nothing else to change.
+func TestSameTagsStoreWhatIsBehind(t *testing.T) {
+	_, s, id := persistTestSetup(t)
+	t.Cleanup(func() { _ = s.Close() })
+
+	_, err := s.SetPolicy([]byte(`{"tagOwners": {"tag:ci": []}}`))
+	require.NoError(t, err)
+
+	_, err = s.SetNodeTags(id, []string{"tag:ci"})
+	require.NoError(t, err)
+
+	rowUpdates := countNodeRowUpdates(t, s)
+
+	s.rowBehind(id)
+
+	_, err = s.SetNodeTags(id, []string{"tag:ci"})
+	require.NoError(t, err)
+	require.NotZero(t, rowUpdates.Load())
 }
 
 // TestTwoTagWritesFromOneRevision: two writers that read the same revision

@@ -1354,7 +1354,7 @@ components:
       additionalProperties: false
       properties:
         tags:
-          description: At least one tag, each in tagOwners of the policy.
+          description: At least one tag, each in tagOwners of the policy, or exactly the tags the node has.
           items:
             type: string
           maxItems: 256

@@ -1259,7 +1259,7 @@ type SetNodeRoutesBody struct {
 
 // SetNodeTagsBody defines model for SetNodeTagsBody.
 type SetNodeTagsBody struct {
-	// Tags At least one tag, each in tagOwners of the policy.
+	// Tags At least one tag, each in tagOwners of the policy, or exactly the tags the node has.
 	Tags []string `json:"tags"`
 }
 

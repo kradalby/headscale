@@ -1120,6 +1120,127 @@ func TestAPIv2OAuth_SetDeviceTagsHeldNow(t *testing.T) {
 	}
 }
 
+// TestAPIv2SetDeviceTagsNotInPolicy: what may be written onto an expired device with a
+// tag that the policy has lost, and the words of each refusal, as recorded from
+// Tailscale SaaS.
+func TestAPIv2SetDeviceTagsNotInPolicy(t *testing.T) {
+	app, baseURL, admin := newOAuthTestServer(t)
+
+	setPolicy := func(gone string) {
+		t.Helper()
+
+		_, err := app.state.SetPolicy([]byte(
+			`{"tagOwners": {` + gone + `"tag:prod": [], "tag:ci": [], "tag:base": ["tag:own"], "tag:own": [], "tag:other": []}}`,
+		))
+		require.NoError(t, err)
+	}
+
+	view := app.state.PutNodeInStoreForTest(
+		*app.state.CreateRegisteredNodeForTest(app.state.CreateUserForTest("dut"), "dut"),
+	)
+	devURL := baseURL + "/api/v2/device/" + view.StringID() + "/tags"
+
+	setPolicy(`"tag:gone": [], `)
+
+	token := func(tags ...string) string {
+		_, secret := createClient(t, baseURL, admin, []string{"devices:core"}, tags)
+
+		return tokenFor(t, baseURL, secret)
+	}
+	tokens := map[string]string{
+		"holds": token("tag:gone", "tag:prod"),
+		"owner": token("tag:own"),
+		"other": token("tag:other"),
+	}
+
+	st, body := apiPost(
+		t,
+		devURL,
+		admin,
+		map[string]any{"tags": []string{"tag:gone", "tag:prod"}},
+	)
+	require.Equalf(t, http.StatusOK, st, "%s", body)
+
+	_, err := app.state.SetNodeExpiry(view.ID(), new(time.Now().Add(-time.Hour)))
+	require.NoError(t, err)
+	setPolicy("")
+
+	before, ok := app.state.GetNodeByID(view.ID())
+	require.True(t, ok)
+
+	const tokenWords = "cannot remove current tags: requested tags [tag:prod] are invalid or not permitted"
+
+	for _, tt := range []struct {
+		asked []string
+		// The words of the refusal, "" if none.
+		key, token string
+	}{
+		{asked: []string{"tag:gone", "tag:prod"}},
+		{asked: []string{"tag:prod", "tag:gone"}},
+		{
+			asked: []string{"tag:gone", "tag:gone", "tag:prod"},
+			key:   "requested tags [tag:gone tag:gone] are invalid or not permitted",
+			token: tokenWords,
+		},
+		{
+			asked: []string{"tag:gone", "tag:prod", "tag:ci"},
+			key:   "requested tags [tag:gone] are invalid or not permitted",
+			token: tokenWords,
+		},
+		{
+			asked: []string{"tag:gone"},
+			key:   "requested tags [tag:gone] are invalid or not permitted",
+			token: tokenWords,
+		},
+		{
+			asked: []string{"tag:prod"},
+			token: tokenWords,
+		},
+	} {
+		write := func(by, bearer, refused string) {
+			t.Helper()
+
+			st, body := apiPost(t, devURL, bearer, map[string]any{"tags": tt.asked})
+			if refused == "" {
+				require.Equalf(t, http.StatusOK, st, "%s %v: %s", by, tt.asked, body)
+			} else {
+				require.Equalf(
+					t,
+					http.StatusBadRequest,
+					st,
+					"%s %v: %s",
+					by,
+					tt.asked,
+					body,
+				)
+
+				var got struct {
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal(body, &got))
+				require.Equal(t, refused, got.Message, "%s %v", by, tt.asked)
+			}
+		}
+
+		// Tokens first: the last row changes the device for the key.
+		for by, bearer := range tokens {
+			write(by, bearer, tt.token)
+		}
+
+		now, _ := app.state.GetNodeByID(view.ID())
+		require.Equal(t, before.AsStruct(), now.AsStruct(), tt.asked)
+
+		write("key", admin, tt.key)
+
+		now, _ = app.state.GetNodeByID(view.ID())
+		if slices.Equal(tt.asked, []string{"tag:prod"}) {
+			require.Equal(t, tt.asked, now.Tags().AsSlice())
+		} else {
+			require.Equal(t, before.AsStruct(), now.AsStruct(), tt.asked)
+		}
+	}
+}
+
 // TestAPIv2OAuth_SetDeviceTagsTwice: a tag named twice is not the set that a token
 // holds or the device has. A token may name a tag that its
 // own ones own twice, and an API key any tag; it is stored once.

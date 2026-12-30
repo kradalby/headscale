@@ -745,7 +745,8 @@ var tagsSet = command.New(command.Spec[tagsSetIn, clientv0.Node]{
 	Name:  "set",
 	Short: "Replace the tags of a node",
 	Long: `Replace the tags of a node with the given list. A tag that tagOwners of
-the policy does not name is refused.
+the policy does not name is refused, unless the list is exactly the tags
+that the node has: that changes nothing.
 
 A node is owned by a user or by its tags. Tagging a node that a user owns
 ends that ownership for good, so the command asks first; --force does not

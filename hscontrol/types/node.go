@@ -758,6 +758,15 @@ func ValidateGivenName(givenName, baseDomain string) error {
 	return nil
 }
 
+// HasExactlyTags reports whether tags are the tags of the node, in any order. A tag
+// named twice is, as on Tailscale SaaS, not that.
+func (nv NodeView) HasExactlyTags(tags []string) bool {
+	return nv.Valid() && slices.Equal(
+		slices.Sorted(slices.Values(tags)),
+		slices.Sorted(slices.Values(nv.Tags().AsSlice())),
+	)
+}
+
 // ValidateExpiry returns expiry in UTC, as [tailcfg.Node.KeyExpiry] carries it,
 // or an error when it cannot be sent to clients. [time.Time.MarshalJSON] refuses
 // a year outside [0,9999], failing every map response that carries it. A time

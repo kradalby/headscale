@@ -80,7 +80,7 @@ type UpdateNodeBody struct {
 
 // SetNodeTagsBody is the body of PUT /nodes/{id}/tags.
 type SetNodeTagsBody struct {
-	Tags []string `doc:"At least one tag, each in tagOwners of the policy." json:"tags" maxItems:"256" nullable:"false"`
+	Tags []string `doc:"At least one tag, each in tagOwners of the policy, or exactly the tags the node has." json:"tags" maxItems:"256" nullable:"false"`
 }
 
 func (b *SetNodeTagsBody) problem() *Problem {
@@ -576,8 +576,12 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return "", p
 			}
 
+			// No node for an ID that is none. The write judges this again on the
+			// node as it is then.
+			nv, ok := b.State.GetNodeByID(id)
+
 			p = tagsNotPermitted(pol, want)
-			if p != nil {
+			if p != nil && !nv.HasExactlyTags(want) {
 				return "", p
 			}
 
@@ -585,7 +589,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return sent, idErr
 			}
 
-			nv, ok := b.State.GetNodeByID(id)
 			if !ok {
 				return "", about(
 					state.ErrNodeNotInNodeStore,
@@ -610,7 +613,10 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		}
 
 		// The check's errors are answered as it made them.
-		var refused error
+		var (
+			refused      error
+			notPermitted *state.TagsNotPermittedError
+		)
 
 		nv, err := b.State.SetNodeTagsIf(
 			id,
@@ -626,14 +632,16 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		switch {
 		case refused != nil:
 			return nil, refused
-		case errors.Is(err, state.ErrRequestedTagsInvalidOrNotPermitted):
-			// Only a policy installed without the lock, as a test harness
-			// does, can drop a tag after the check.
+		case errors.As(err, &notPermitted):
+			// The node had these tags at the check, or a policy was installed
+			// without the lock, as a test harness does.
 			p := newProblem(
 				CodeTagsNotPermitted,
 				"Every tag must be in tagOwners of the policy; details.tags names the others.",
 			)
-			p.Details["tags"] = want
+			p.Details["tags"] = slices.Compact(
+				slices.Sorted(slices.Values(notPermitted.Tags)),
+			)
 
 			return nil, p
 		case err != nil:

@@ -1001,6 +1001,52 @@ func TestSetNodeTagsPolicyChange(t *testing.T) {
 	require.Equal(t, []any{"tag:build"}, p.Details["tags"])
 }
 
+// TestSetNodeTagsNotInPolicy: the tags that a node has may be given again when the
+// policy has lost one of them, and that changes nothing; If-Match still guards it.
+func TestSetNodeTagsNotInPolicy(t *testing.T) {
+	b, api, auth, nodes := nodesAPI(t)
+
+	setPolicy := func(owners string) {
+		t.Helper()
+
+		_, err := b.State.SetPolicy([]byte(`{"tagOwners": {` + owners + `}}`))
+		require.NoError(t, err)
+	}
+	put := func(tags string, headers ...any) *httptest.ResponseRecorder {
+		return api.Put(nodePath(nodes[0], "/tags"), append(
+			headers,
+			auth,
+			"Content-Type: application/json",
+			strings.NewReader(`{"tags": [`+tags+`]}`),
+		)...)
+	}
+
+	setPolicy(`"tag:gone": [], "tag:prod": []`)
+
+	tagged := decodeNode(t, put(`"tag:gone", "tag:prod"`))
+
+	setPolicy(`"tag:prod": []`)
+
+	require.Equal(t, tagged, decodeNode(t, put(`"tag:prod", "tag:gone"`)))
+
+	now, _ := b.State.GetNodeByID(nodes[0].ID())
+	require.Equal(
+		t,
+		tagged,
+		decodeNode(t, put(`"tag:gone", "tag:prod"`, ifMatch(now.Revision()))),
+	)
+	decodeProblem(
+		t,
+		put(`"tag:gone", "tag:prod"`, ifMatch(nodes[0].Revision())),
+		CodePreconditionFailed,
+	)
+
+	for _, tags := range []string{`"tag:gone"`, `"tag:gone", "tag:gone", "tag:prod"`} {
+		p := decodeProblem(t, put(tags), CodeTagsNotPermitted)
+		require.Equal(t, []any{"tag:gone"}, p.Details["tags"], tags)
+	}
+}
+
 // dropTagOnSecondAsk names tag in the policy once: the handler sees it,
 // the write in state does not, as when the policy changes in between.
 type dropTagOnSecondAsk struct {
