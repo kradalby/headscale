@@ -35,6 +35,10 @@ type RegistrationData struct {
 	// Required.
 	NodeKey key.NodePublic
 
+	// OldNodeKey is the node key that NodeKey replaces, as the client says, or zero.
+	// It is no proof: whom a login that a person answers takes over does not ask it.
+	OldNodeKey key.NodePublic
+
 	// DiscoKey is the disco public key for peer-to-peer connections.
 	DiscoKey key.DiscoPublic
 

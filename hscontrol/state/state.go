@@ -2231,11 +2231,27 @@ func expireAt(expiry time.Time) func(*types.Node) {
 }
 
 // SetNodeKeyExpiryDisabled turns key expiry off or on and keeps the stored
-// expiry, which counts again once expiry is on.
+// expiry, which counts again once expiry is on. Off can finish a login that waits; see
+// [State.expiryOff].
 func (s *State) SetNodeKeyExpiryDisabled(
 	nodeID types.NodeID,
 	disabled bool,
 ) (types.NodeView, error) {
+	if disabled {
+		n, done, err := s.expiryOff(
+			nodeID,
+			"",
+			func(_ *nodeEdit, node *types.Node) error {
+				node.KeyExpiryDisabled = true
+
+				return nil
+			},
+		)
+		if done || err != nil {
+			return n, err
+		}
+	}
+
 	unlock, err := s.lockRow(nodeID)
 	if err != nil {
 		return types.NodeView{}, err
@@ -3817,10 +3833,14 @@ func (s *State) registered(prior, candidate *types.Node) UpdateNodeFunc {
 		if n.Hostname == prior.Hostname &&
 			(n.Hostinfo == nil || candidate.Hostinfo == nil || n.Hostinfo.Hostname == candidate.Hostinfo.Hostname) {
 			n.Hostname = candidate.Hostname
-			// Another node can have it since: made unique again, from its start.
+			// Another node can have it since: made unique again, from its start. A
+			// name that is not from a new hostname was given with the login.
 			if n.GivenName == prior.GivenName &&
 				candidate.GivenName != prior.GivenName {
-				n.GivenName = dnsname.SanitizeHostname(candidate.Hostname)
+				n.GivenName = candidate.GivenName
+				if candidate.Hostname != prior.Hostname {
+					n.GivenName = dnsname.SanitizeHostname(candidate.Hostname)
+				}
 			}
 		}
 
@@ -6664,45 +6684,36 @@ func (s *State) PatchNode(
 
 	reset := p.Name != nil && *p.Name == ""
 
-	unlock, err := s.lockRow(nodeID)
-	if err != nil {
-		return types.NodeView{}, err
+	edit := func(nodes *nodeEdit, node *types.Node) error {
+		switch {
+		case reset:
+			node.GivenName = uniqueGivenName(
+				nodes,
+				node.ID,
+				dnsname.SanitizeHostname(node.Hostname),
+			)
+		case p.Name != nil:
+			if nodes.nameTaken(node.ID, *p.Name) {
+				return ErrGivenNameTaken
+			}
+
+			node.GivenName = *p.Name
+		}
+
+		switch {
+		case p.Expiry != nil:
+			node.Expiry = &expiry
+			node.KeyExpiryDisabled = false
+		case p.NeverExpires:
+			node.KeyExpiryDisabled = true
+		}
+
+		node.IsOnline = new(node.ShouldBeOnline())
+
+		return nil
 	}
-	defer unlock()
 
-	n, err := s.editNodeIf(
-		nodeID,
-		revision,
-		false,
-		func(nodes *nodeEdit, node *types.Node) error {
-			switch {
-			case reset:
-				node.GivenName = uniqueGivenName(
-					nodes,
-					node.ID,
-					dnsname.SanitizeHostname(node.Hostname),
-				)
-			case p.Name != nil:
-				if nodes.nameTaken(node.ID, *p.Name) {
-					return ErrGivenNameTaken
-				}
-
-				node.GivenName = *p.Name
-			}
-
-			switch {
-			case p.Expiry != nil:
-				node.Expiry = &expiry
-				node.KeyExpiryDisabled = false
-			case p.NeverExpires:
-				node.KeyExpiryDisabled = true
-			}
-
-			node.IsOnline = new(node.ShouldBeOnline())
-
-			return nil
-		},
-	)
+	n, err := s.editExpiry(nodeID, revision, p.NeverExpires, edit)
 	if errors.Is(err, ErrGivenNameTaken) {
 		return types.NodeView{}, fmt.Errorf(
 			"name %q is %w",
@@ -6711,12 +6722,37 @@ func (s *State) PatchNode(
 		)
 	}
 
+	return n, err
+}
+
+// editExpiry gives node id edit, a change of its expiry among others, and stores it. off
+// says that it turns key expiry off.
+func (s *State) editExpiry(
+	id types.NodeID,
+	revision string,
+	off bool,
+	edit func(*nodeEdit, *types.Node) error,
+) (types.NodeView, error) {
+	if off {
+		n, done, err := s.expiryOff(id, revision, edit)
+		if done || err != nil {
+			return n, err
+		}
+	}
+
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+	defer unlock()
+
+	n, err := s.editNodeIf(id, revision, false, edit)
 	if err != nil {
 		return types.NodeView{}, err
 	}
 
 	if n.IsExpired() {
-		s.clearSSHCheckAuthForNode(n.ID())
+		s.clearSSHCheckAuthForNode(id)
 	}
 
 	return s.persistNodeLocked(n)

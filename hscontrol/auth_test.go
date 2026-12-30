@@ -4371,6 +4371,49 @@ func TestWebFlowReauthDifferentUser(t *testing.T) {
 	})
 }
 
+// TestExpiryOffLetsTheWaitingClientIn: a client whose key expired and that waits on a
+// browser login is let in with its new node key once an administrator turns the key
+// expiry of its node off.
+func TestExpiryOffLetsTheWaitingClientIn(t *testing.T) {
+	app := createTestApp(t)
+	user := app.state.CreateUserForTest("waiting")
+	machine, old, next := key.NewMachine().
+		Public(),
+		key.NewNode().
+			Public(),
+		key.NewNode().
+			Public()
+
+	n := app.state.CreateRegisteredNodeForTest(user, "waiting")
+	n.MachineKey, n.NodeKey, n.Expiry = machine, old, new(time.Now().Add(-time.Hour))
+	node := app.state.PutNodeInStoreForTest(*n)
+
+	req := tailcfg.RegisterRequest{
+		NodeKey:    next,
+		OldNodeKey: old,
+		Hostinfo:   &tailcfg.Hostinfo{Hostname: "waiting"},
+	}
+
+	asked, err := app.handleRegister(t.Context(), req, machine)
+	require.NoError(t, err)
+	require.NotEmpty(t, asked.AuthURL)
+
+	_, err = app.state.SetNodeKeyExpiryDisabled(node.ID(), true)
+	require.NoError(t, err)
+
+	req.Followup = asked.AuthURL
+
+	// Without an answer the client would wait until the link ends.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	resp, err := app.handleRegister(ctx, req, machine)
+	require.NoError(t, err)
+	require.Empty(t, resp.AuthURL)
+	require.True(t, resp.MachineAuthorized)
+	require.False(t, resp.NodeKeyExpired)
+}
+
 // Helper function to create test app.
 func createTestApp(t *testing.T, options ...func(*types.Config)) *Headscale {
 	t.Helper()
