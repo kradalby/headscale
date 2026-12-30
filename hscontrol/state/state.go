@@ -1632,7 +1632,8 @@ func (s *State) deleteRowLocked(node types.NodeView) error {
 // device is in doubt.
 func (s *State) deviceDB() *gorm.DB { return hsdb.AskAtMost(s.db.DB, time.Second) }
 
-// DeleteEphemeralNode removes a node only if it is still ephemeral and idle.
+// DeleteEphemeralNode removes a node only if it is still ephemeral and idle. As in
+// [State.DeleteNode], it reports a deletion only if it took the row.
 func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 	s.ownersMu.RLock()
 	defer s.ownersMu.RUnlock()
@@ -1657,9 +1658,10 @@ func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 		return false, err
 	}
 
-	// Keep session admission excluded until the node is gone from memory too. Who found
-	// the row gone since can have taken it out.
-	return s.removeNode(id) || err == nil, nil
+	// Keep session admission excluded until the node is gone from memory too.
+	s.removeNode(id)
+
+	return err == nil, nil
 }
 
 // ephemeralDeleteCandidate re-checks the node's lifetime under its row lock and

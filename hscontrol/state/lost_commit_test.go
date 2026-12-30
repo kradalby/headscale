@@ -1939,6 +1939,34 @@ func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 	}
 }
 
+// TestCollectorDoesNotReportADeletionOfAnother: the collector that finds the row gone ends
+// the node, and leaves it to the one who took the row to say so.
+func TestCollectorDoesNotReportADeletionOfAnother(t *testing.T) {
+	for database, newState := range map[string]func(*testing.T) *State{
+		"sqlite": func(t *testing.T) *State {
+			t.Helper()
+
+			return persistTestReopen(t, t.TempDir()+"/headscale.db")
+		},
+		"postgres": newPostgresStateForTest,
+	} {
+		t.Run(database, func(t *testing.T) {
+			s := newState(t)
+			s.CreateUserForTest("persist-user")
+
+			node := registerEphemeralNode(t, s, "laptop")
+			require.NoError(t, s.deleteNodeRow(node))
+
+			deleted, err := s.DeleteEphemeralNode(node.ID())
+			require.NoError(t, err)
+			assert.False(t, deleted)
+
+			_, served := s.GetNodeByID(node.ID())
+			assert.False(t, served)
+		})
+	}
+}
+
 // TestWhoFindsTheRowGoneEndsTheNode: once a write of a node is told that it is gone,
 // nobody sees it, though its deletion has yet to take it out of memory. That one is still
 // answered as the one that deleted it, and does not free the addresses again.
