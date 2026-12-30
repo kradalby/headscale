@@ -223,6 +223,22 @@ func (v *View) MayNotGive(held, asked []int) []int {
 	return not
 }
 
+// MayNotTake returns the tags of has, those of a device, that a holder of the tags held may
+// not take from it, nil when it may take them all. Those that the policy defines are judged
+// alone first: a tag that the policy has lost is named only when they are no reason
+// (node-tags-gone capture).
+func (v *View) MayNotTake(held, has []int) []int {
+	defined := slices.DeleteFunc(
+		slices.Clone(has), func(t int) bool { return !v.World.Policy.DefinesTag(t) },
+	)
+
+	if not := v.MayNotGive(held, defined); len(defined) < len(has) && len(not) > 0 {
+		return not
+	}
+
+	return v.MayNotGive(held, has)
+}
+
 // DeviceOwnsTag reports whether device n may take tag t on its own account: a
 // user's as its user, a tagged one by the tags it has.
 func (v *View) DeviceOwnsTag(n Node, t int) bool {

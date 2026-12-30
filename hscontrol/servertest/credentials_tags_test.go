@@ -500,12 +500,13 @@ func (c *credCase) givesNode(by *cred, asked []int, v2 bool) {
 		asked = has
 	}
 
-	// No tags are another question, and so are tags the node has that are gone.
-	if len(asked) == 0 || sameTags(asked, has) && len(c.undefined(asked)) > 0 {
+	// No tags are another question.
+	if len(asked) == 0 {
 		return
 	}
 
-	not := policymodel.NewView(c.w).MayNotGive(by.tags, has)
+	not, take := policymodel.NewView(c.w).MayNotGive(by.tags, has),
+		policymodel.NewView(c.w).MayNotTake(by.tags, has)
 	lacks := by.lacks(scopeDevices, v2)
 	want := c.refuses(by, asked, v2, lacks)
 
@@ -513,14 +514,17 @@ func (c *credCase) givesNode(by *cred, asked []int, v2 bool) {
 	case lacks.status != http.StatusOK:
 	case v2 && sameTags(asked, has):
 		want = credRefusal{http.StatusOK, ""}
-	case v2 && len(not) > 0:
+	case v2 && len(take) > 0:
 		want = credRefusal{
 			http.StatusBadRequest,
-			"cannot remove current tags: " + tagsNotPermitted(not),
+			"cannot remove current tags: " + tagsNotPermitted(take),
 		}
 	case v2 && len(c.undefined(asked)) > 0:
 		// Which of the two reasons it names no recording says.
 		want.says = ""
+	case !v2 && sameTags(asked, has) && want.status == http.StatusUnprocessableEntity:
+		// The policy has lost one of them, and the node keeps it.
+		want = credRefusal{http.StatusOK, ""}
 	case !v2 && want.status == http.StatusOK && len(not) > 0:
 		want = credRefusal{http.StatusForbidden, `"token_must_own_tags"`}
 	}

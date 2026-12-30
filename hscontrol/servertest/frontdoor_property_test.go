@@ -847,6 +847,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		fd.settle(at)
 		fd.triesTags()
 		fd.triesPolicyTag(at)
+		fd.givesTagsAgain(at)
 	}
 
 	// A short clock's case ends past its timeout and the reconnect grace
@@ -7860,7 +7861,7 @@ func (fd *frontDoor) v2TagsRefused(id types.NodeID, held, tags []int) string {
 		return ""
 	}
 
-	if not := v.MayNotGive(held, has); len(not) > 0 {
+	if not := v.MayNotTake(held, has); len(not) > 0 {
 		return "cannot remove current tags: " + tagsNotPermitted(not)
 	}
 

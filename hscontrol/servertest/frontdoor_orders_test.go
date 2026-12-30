@@ -3941,36 +3941,13 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 		func() *op { return fd.deadlineOp(id) },
 	)
 
-	t, ok := fd.definedTag()
-	if ok {
+	if t, ok := fd.definedTag(); ok || n.Tagged() {
 		out = append(out, func() *op {
-			var o *op
+			if !ok || n.Tagged() && rapid.Bool().Draw(fd.t, "the tags it has") {
+				return fd.tagsOp(id, fd.tagsAgain(n))
+			}
 
-			o = fd.admin(fdTags, func() error {
-				return fd.send(
-					http.MethodPost,
-					path+"/tags",
-					map[string]any{"tags": tagNames([]int{t})},
-					nil,
-				)
-			}, func(m *frontDoor) bool {
-				return present(m) && m.w.Policy.DefinesTag(t)
-			}, func(m *frontDoor, _ statemodel.Window) {
-				was, _ := m.w.Topology.Node(id)
-				m.retagged = append(slices.Clone(m.retagged), fdRetagged{was: was, by: o})
-				m.refusal(id, false, refusedTagged)
-				m.editModel(policymodel.Retag{ID: id, Tags: []int{t}})
-			}, refusal{present, http.StatusBadRequest}).
-				// As main's v1 does, and so v1's contract: it answers 400 for
-				// any error of the write, also of a node deleted under it.
-				orAnswers(func(status int, msg string) bool {
-					return status == http.StatusBadRequest &&
-						(strings.Contains(msg, "node not found") ||
-							strings.Contains(msg, "node no longer exists"))
-				}, func(m *frontDoor) bool { return !present(m) }).
-				stores(fd, id)
-
-			return o
+			return fd.tagsOp(id, []int{t})
 		})
 	}
 
@@ -9465,6 +9442,11 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdTagsAgain,
+		1,
+		nil,
+	},
+	{
 		"a join is decided on again",
 		1,
 		func(fd *frontDoor) bool { return fd.approval },
@@ -9586,6 +9568,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		if ops, n := fd.changesMany(); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.tagsMeet(); len(ops) > 0 {
 			return ops, n
 		}
 
