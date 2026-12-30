@@ -386,7 +386,10 @@ var errStillBehind = errors.New("rows lack what memory has")
 func (s *State) storeRows() {
 	select {
 	case <-s.stopping.Done():
-		// The last try is of [State.storeLast].
+		// Beside those who end a doubt, which nobody was answered and which can take
+		// all the time of the stop. What waits for a doubt, [State.lastTry] stores.
+		_ = notPanicking(s.tryStoreRows)
+
 		return
 	case <-time.After(storeDelay):
 	}
@@ -402,8 +405,24 @@ func (s *State) tryStoreRows() error {
 	defer cancel()
 
 	s.durableMu.Lock()
-	ids := s.behind.Slice()
+	// In no order, so that no row that takes all the time keeps out the others.
+	// [set.Set.Slice] would sort them.
+	behind := slices.Collect(maps.Keys(s.behind))
 	s.durableMu.Unlock()
+
+	// Who ends a doubt can hold its device while the database hangs: it keeps out
+	// nobody else's row.
+	var ids, unsure []types.NodeID
+
+	for _, id := range behind {
+		if s.inDoubt(id) {
+			unsure = append(unsure, id)
+		} else {
+			ids = append(ids, id)
+		}
+	}
+
+	ids = append(ids, unsure...)
 
 	// Another server can have the database since a connection broke, and newer rows.
 	err := s.db.HoldLock(ctx)
@@ -413,7 +432,6 @@ func (s *State) tryStoreRows() error {
 
 	var failed error
 
-	// In no order, so that no row that takes all the time keeps out the others.
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			failed = ctx.Err()

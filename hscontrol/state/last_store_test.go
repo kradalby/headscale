@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"tailscale.com/types/key"
 )
 
 // restart stops s and starts a server on its database.
@@ -117,6 +118,60 @@ func TestStopStoresWhatADoubtPutOff(t *testing.T) {
 	stored, ok := restart(t, s).GetNodeByID(node.ID())
 	require.True(t, ok)
 	assert.Equal(t, "wanted", stored.Hostname())
+}
+
+// TestStopStoresBesideHungDoubts: devices whose doubt takes all the time of the stop,
+// and what memory has of them, keep out nothing that is known of another.
+func TestStopStoresBesideHungDoubts(t *testing.T) {
+	d := newDoubtNode(t)
+	d.storeLastFor = 2 * time.Second
+
+	var held sync.WaitGroup
+
+	release := make(chan struct{})
+
+	for range 5 {
+		hung, err := d.loginForTest(key.NewMachine().Public(), d.bob)
+		require.NoError(t, err)
+
+		locked := make(chan struct{})
+
+		held.Go(func() {
+			defer d.lockRegistration(hung.MachineKey())()
+
+			close(locked)
+			<-release
+		})
+
+		<-locked
+
+		d.doubt(
+			device{machine: hung.MachineKey()},
+			func(doubt *deviceDoubt) { doubt.nodes[hung.ID()] = nil },
+		)
+		d.rowBehind(hung.ID())
+	}
+
+	// An administrator's expire that the database refused.
+	known, err := d.loginForTest(key.NewMachine().Public(), d.bob)
+	require.NoError(t, err)
+
+	_, ok := d.world.UpdateNode(known.ID(), expireAt(time.Now().Add(-time.Minute)))
+	require.True(t, ok)
+	d.rowBehind(known.ID())
+
+	start := time.Now()
+	next := restart(t, d.State)
+
+	assert.Less(t, time.Since(start), lastStoreTimeout)
+
+	close(release)
+	held.Wait()
+	<-d.learned()
+
+	node, ok := next.GetNodeByID(known.ID())
+	require.True(t, ok)
+	assert.True(t, node.IsExpired(), "the stop lost the expire")
 }
 
 // breakDatabaseLock has the connection break that holds the lock of s's database.
