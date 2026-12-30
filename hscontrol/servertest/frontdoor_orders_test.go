@@ -10162,11 +10162,22 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 
 	switch what := uniform(fd.t, 10, "which write"); {
 	case what < 6 && len(users) > 0:
-		// One whose nodes are on several devices can leave in part.
-		if apart := slices.DeleteFunc(slices.Clone(users), func(u policymodel.User) bool {
-			return !fd.onSeveralDevices(u)
-		}); len(apart) > 0 && uniform(fd.t, 4, "a user of one device") > 0 {
-			users = apart
+		// One whose nodes are on several devices can leave in part, and one with none
+		// has nothing that stays.
+		if uniform(fd.t, 4, "any user") > 0 {
+			for _, least := range []int{2, 1} {
+				of := slices.DeleteFunc(
+					slices.Clone(users),
+					func(u policymodel.User) bool {
+						return fd.devicesOf(u) < least
+					},
+				)
+				if len(of) > 0 {
+					users = of
+
+					break
+				}
+			}
 		}
 
 		u := users[uniform(fd.t, len(users), "the user ended")]
@@ -10190,13 +10201,19 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 		loses("(*State).DeleteUserIf(", late)
 
 		// The server cannot tell a COMMIT that was refused from one without an answer.
-		if !looks && uniform(fd.t, 4, "its end is not stored") == 0 {
+		refused := !looks && rapid.Bool().Draw(fd.t, "its end is not stored")
+		if refused {
 			fd.faults = &fdFaults{fails: true, in: fd.faults.in}
 			fd.faults.writes.Store(1)
 			fd.endLost = u.ID
 		}
 
 		end := fd.userEndOp(u, true)
+		if refused {
+			// Nobody asks again, so the user and the nodes stay.
+			end.again = nil
+		}
+
 		end.over, meets.after = make(chan struct{}), end
 
 		if looks {
@@ -10245,8 +10262,8 @@ func (fd *frontDoor) afterLostEnd() ([]*op, policymodel.Node) {
 	return ops, n
 }
 
-// onSeveralDevices reports whether u has nodes on more devices than one.
-func (fd *frontDoor) onSeveralDevices(u policymodel.User) bool {
+// devicesOf is how many devices have nodes of u.
+func (fd *frontDoor) devicesOf(u policymodel.User) int {
 	on := map[types.NodeID]bool{}
 
 	for _, id := range fd.ownedBy(u.ID) {
@@ -10254,7 +10271,7 @@ func (fd *frontDoor) onSeveralDevices(u policymodel.User) bool {
 		on[n.Machine()] = true
 	}
 
-	return len(on) > 1
+	return len(on)
 }
 
 // nodeEndsToo is the end of one node of u, for whose end it comes, by an administrator or
