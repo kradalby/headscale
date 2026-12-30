@@ -29,11 +29,6 @@ var (
 	)
 	// replayAddress is where a drawn value is in memory.
 	replayAddress = regexp.MustCompile(`\(0x[0-9a-f]+\)`)
-	// replayLate are the draws of a COMMIT that arrives late. PostgreSQL then ends the
-	// wait for its row by the real clock, or the schedule has it arrive before.
-	replayLate = regexp.MustCompile(
-		`^draw (it arrives late: true|it arrives at any time|after points)`,
-	)
 	// replayBreaks is a race in which connections break. A session that ends as it is
 	// woken goes on with either, as Go's select takes any case that is ready.
 	replayBreaks = regexp.MustCompile(`^draw step \d+: .*the connections break`)
@@ -88,8 +83,8 @@ func playsFrontDoor(t *testing.T) []string {
 	return replayed(out)
 }
 
-// replayed are the lines of out that another play has to repeat. Of a case in which a
-// COMMIT arrives late, or connections break, it has those before that is drawn.
+// replayed are the lines of out that another play has to repeat. Of a case in which
+// connections break, it has those before that is drawn.
 func replayed(out []byte) []string {
 	var (
 		lines []string
@@ -110,8 +105,7 @@ func replayed(out []byte) []string {
 		}
 
 		line := replayAddress.ReplaceAllString(m[1]+m[2], "")
-		luck = replayBreaks.MatchString(line) ||
-			testDatabase != nil && replayLate.MatchString(line)
+		luck = replayBreaks.MatchString(line)
 
 		lines = append(lines, line)
 	}
