@@ -193,6 +193,15 @@ func rowOf(n *types.Node) map[string]string {
 	return out
 }
 
+// drawLost draws what becomes of a COMMIT that gets no answer: PostgreSQL makes it, never
+// sees it, or takes it back for the cancel request of the client that lost it.
+func drawLost(rt *rapid.T) commitFault {
+	how := rapid.SampledFrom([]string{"stored", "stored", "not sent", "cancelled"}).
+		Draw(rt, "the lost COMMIT is")
+
+	return commitFault{drop: how == "not sent", cancelled: how == "cancelled"}
+}
+
 // TestRapidUserDeletionOfUnknownEnd: however the COMMIT of a user's deletion is
 // lost, what is served is what is stored in the end, without a restart and without
 // a repeat, whatever else happens before the server asks how it ended.
@@ -270,10 +279,8 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 		// met is told once the deletion comes to its COMMIT, and closed if it never does.
 		met := make(chan bool, 1)
 
-		fault := commitFault{
-			drop: rapid.Bool().Draw(rt, "it is not stored"),
-			down: rapid.Bool().Draw(rt, "the database is away"),
-		}
+		fault := drawLost(rt)
+		fault.down = rapid.Bool().Draw(rt, "the database is away")
 
 		switch rapid.IntRange(0, 2).Draw(rt, "a login comes") {
 		case 1:
@@ -299,7 +306,7 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 		if !p.happened() {
 			require.ErrorIs(rt, err, db.ErrUserStillHasNodes)
 			require.False(rt, withNodes)
-			p.take([]byte("commit\x00"))
+			p.take([]byte("commit\x00"), "")
 			close(met)
 		}
 
@@ -482,12 +489,12 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 		}
 
 		background.away.Store(true)
-		p.fault(commitFault{drop: rapid.Bool().Draw(rt, "it is not stored")})
+		p.fault(drawLost(rt))
 
 		err = login()
 
 		if !p.happened() {
-			p.take([]byte("commit\x00"))
+			p.take([]byte("commit\x00"), "")
 			require.NoError(rt, err)
 		} else {
 			require.True(rt, errorIsUnknown(err), "%v", err)
@@ -609,7 +616,7 @@ func TestRapidUserWriteOfUnknownEnd(t *testing.T) {
 			refreshed <- nil
 		}
 
-		fault := commitFault{drop: rapid.IntRange(0, 3).Draw(rt, "dropped") == 0}
+		fault := drawLost(rt)
 
 		arrives := make(chan struct{})
 		if rapid.Bool().Draw(rt, "it is late") {

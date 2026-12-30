@@ -2,9 +2,12 @@ package state
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -42,6 +45,9 @@ type commitFault struct {
 	// held leaves the COMMIT out as a cut network does: the server keeps the
 	// session, and its locks, until held is closed.
 	held <-chan struct{}
+	// cancelled has PostgreSQL take the COMMIT back while it runs, as it does for the
+	// cancel request that a client sends as its connection breaks, if that is in time.
+	cancelled bool
 	// seen runs before all that.
 	seen func()
 }
@@ -54,6 +60,46 @@ type commitProxy struct {
 	next  *commitFault
 	down  bool
 	conns map[net.Conn]bool
+	// broken are the sessions that a fault met, by what a cancel request names them.
+	// Such a request may come in time to take back a COMMIT, by luck.
+	broken map[string]bool
+}
+
+// What a cancel request begins with, and what a server says of its session after a login:
+// a process and a secret, which the request repeats.
+var (
+	cancelRequest = []byte("\x00\x00\x00\x10\x04\xd2\x16\x2e")
+	sessionKey    = []byte("K\x00\x00\x00\x0c")
+)
+
+const sessionKeyLen = 8
+
+// sessionOf is what a cancel request names the session that answer opens, "" if it opens
+// none.
+func sessionOf(answer []byte) string {
+	_, name, _ := bytes.Cut(answer, sessionKey)
+	if len(name) < sessionKeyLen {
+		return ""
+	}
+
+	return string(name[:sessionKeyLen])
+}
+
+// cancels asks the server at addr to end what the session does, until done.
+func cancels(addr, session string, done <-chan struct{}) {
+	for {
+		c, err := new(net.Dialer).DialContext(context.Background(), "tcp", addr)
+		if err == nil {
+			_, _ = c.Write(slices.Concat(cancelRequest, []byte(session)))
+			_ = c.Close()
+		}
+
+		select {
+		case <-done:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // newCommitProxy puts a proxy in front of the server of cfg.
@@ -63,7 +109,7 @@ func newCommitProxy(t *testing.T, cfg *types.Config) *commitProxy {
 	pg := &cfg.Database.Postgres
 	p := &commitProxy{
 		back:  net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port)),
-		conns: map[net.Conn]bool{},
+		conns: map[net.Conn]bool{}, broken: map[string]bool{},
 	}
 
 	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -109,7 +155,8 @@ func (p *commitProxy) happened() bool {
 	return p.next == nil
 }
 
-func (p *commitProxy) take(message []byte) (commitFault, bool) {
+// take is the fault that message of the session meets, if any.
+func (p *commitProxy) take(message []byte, session string) (commitFault, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -119,8 +166,22 @@ func (p *commitProxy) take(message []byte) (commitFault, bool) {
 
 	f := *p.next
 	p.next = nil
+	p.broken[session] = true
 
 	return f, true
+}
+
+// comesLate reports whether message is a cancel request for a session that a fault met.
+func (p *commitProxy) comesLate(message []byte) bool {
+	session, is := bytes.CutPrefix(message, cancelRequest)
+	if !is {
+		return false
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.broken[string(session)]
 }
 
 // reach has the database within reach or not. Out of reach its connections
@@ -202,6 +263,8 @@ func (p *commitProxy) serve(client net.Conn) {
 		}
 	}()
 
+	session := ""
+
 	for {
 		select {
 		case answer, ok := <-answers:
@@ -211,6 +274,7 @@ func (p *commitProxy) serve(client net.Conn) {
 				return
 			}
 
+			session = cmp.Or(session, sessionOf(answer))
 			_, _ = client.Write(answer)
 		case ask, ok := <-asks:
 			if !ok {
@@ -219,14 +283,18 @@ func (p *commitProxy) serve(client net.Conn) {
 				return
 			}
 
-			f, hit := p.take(ask)
+			if p.comesLate(ask) {
+				return
+			}
+
+			f, hit := p.take(ask, session)
 			if !hit {
 				_, _ = server.Write(ask)
 
 				continue
 			}
 
-			p.breakAt(f, ask, client, server, answers)
+			p.breakAt(f, ask, session, client, server, answers)
 
 			go drain(asks)
 			go drain(answers)
@@ -239,6 +307,7 @@ func (p *commitProxy) serve(client net.Conn) {
 func (p *commitProxy) breakAt(
 	f commitFault,
 	ask []byte,
+	session string,
 	client, server net.Conn,
 	answers <-chan []byte,
 ) {
@@ -252,6 +321,25 @@ func (p *commitProxy) breakAt(
 		<-f.held
 
 		return
+	}
+
+	first := func(query string) {
+		_, _ = server.Write(simpleQuery(query))
+
+		for answer := range answers {
+			if bytes.HasSuffix(answer, []byte("Z\x00\x00\x00\x05T")) {
+				break
+			}
+		}
+	}
+
+	// PostgreSQL would end the session of one that waits too long, on a slow machine.
+	if f.lands != nil || f.late > 0 {
+		first("SET LOCAL idle_in_transaction_session_timeout = '5min'")
+	}
+
+	if f.cancelled {
+		first(slowCommit("1 minute"))
 	}
 
 	if f.lands != nil {
@@ -274,6 +362,13 @@ func (p *commitProxy) breakAt(
 	if !f.drop {
 		_, _ = server.Write(ask)
 
+		if f.cancelled {
+			done := make(chan struct{})
+			defer close(done)
+
+			go cancels(p.back, session, done)
+		}
+
 		// The answer ends with the server ready for more.
 		for answer := range answers {
 			if f.answers {
@@ -285,6 +380,14 @@ func (p *commitProxy) breakAt(
 			}
 		}
 	}
+}
+
+// simpleQuery is the message that asks PostgreSQL for q.
+func simpleQuery(q string) []byte {
+	// The length counts itself and the zero at the end.
+	size := uint32(len(q)) + 5 //nolint:gosec // a query of these tests
+
+	return append(append(binary.BigEndian.AppendUint32([]byte("Q"), size), q...), 0)
 }
 
 func drain(c <-chan []byte) {
@@ -315,6 +418,17 @@ func lostCommitState(
 	t.Cleanup(func() { _ = s.Close() })
 
 	return s, p, cfg
+}
+
+// slowCommit is what has the COMMIT of the transaction that asks for it take that long.
+func slowCommit(interval string) string {
+	return `
+		CREATE TEMP TABLE slow (interval interval);
+		CREATE FUNCTION pg_temp.slow() RETURNS trigger LANGUAGE plpgsql
+			AS 'BEGIN PERFORM pg_sleep_for(NEW.interval); RETURN NULL; END';
+		CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON slow
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.slow();
+		INSERT INTO slow VALUES ('` + interval + `')`
 }
 
 // TestWriteLearnsHowItsCommitEnded: a write whose COMMIT got no answer reports
@@ -366,6 +480,11 @@ func TestWriteLearnsHowItsCommitEnded(t *testing.T) {
 			name:   "commit-late",
 			fault:  commitFault{late: 300 * time.Millisecond},
 			stored: true,
+		},
+		{
+			name:  "cancelled",
+			fault: commitFault{cancelled: true},
+			fails: true,
 		},
 		{
 			name:   "caller-gone",
@@ -2945,4 +3064,50 @@ func TestUnknownWriteOfAUserHoldsOthers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, email, stored.Email)
 	assert.Equal(t, "Alice", stored.DisplayName)
+}
+
+// TestAHeldCommitLands: PostgreSQL does not take back a COMMIT that the proxy holds, for a
+// cancel request of the client whose connection broke, nor for the wait.
+func TestAHeldCommitLands(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+
+	lands, over := make(chan struct{}), make(chan struct{})
+	defer close(over)
+
+	p.fault(commitFault{lands: lands})
+
+	_, err := db.Write(s.db.DB, func(tx *gorm.DB) (struct{}, error) {
+		return struct{}{}, errors.Join(
+			tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '1s'").Error,
+			tx.Exec(slowCommit("500 ms")).Error,
+			tx.Create(&types.User{Name: "held"}).Error,
+		)
+	})
+	require.True(t, errorIsUnknown(err), "%v", err)
+
+	pg := cfg.Database.Postgres
+	proxy := net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port))
+
+	p.mu.Lock()
+	broken := slices.Collect(maps.Keys(p.broken))
+	p.mu.Unlock()
+
+	require.Len(t, broken, 1)
+	require.Len(t, broken[0], sessionKeyLen)
+
+	go cancels(proxy, broken[0], over)
+
+	// The question what became of it takes longer than the limit.
+	close(lands)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var users int64
+
+		assert.NoError(c, s.db.DB.Model(&types.User{}).
+			Where("name = ?", "held").
+			Count(&users).Error)
+		assert.Equal(c, int64(1), users)
+	}, 5*time.Second, 10*time.Millisecond)
 }
