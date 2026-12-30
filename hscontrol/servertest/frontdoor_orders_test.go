@@ -4240,6 +4240,19 @@ func (fd *frontDoor) holder(k key.NodePublic) (policymodel.Node, bool) {
 	return policymodel.Node{}, false
 }
 
+// sentAs returns what an operation of tc calls as it sends: k, the node key that it was
+// drawn with, becomes the one that a login gave tc since, if any did.
+func sentAs(tc *TestClient, k *key.NodePublic) func() {
+	had := tc.Persist().PrivateNodeKey
+
+	return func() {
+		now := tc.Persist().PrivateNodeKey
+		if !now.IsZero() && !now.Equal(had) {
+			*k = now.Public()
+		}
+	}
+}
+
 // reconnectOp ends tc's stream and opens another under node key k. Its request
 // goes on after the op, so what became of it is asked once all is quiet: the
 // client has a stream while the node is its own, and its key lives. One whose
@@ -4247,10 +4260,14 @@ func (fd *frontDoor) holder(k key.NodePublic) (policymodel.Node, bool) {
 func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
 	var err error
 
+	sends := sentAs(tc, &k)
+
 	near, _ := fd.w.Topology.Node(id)
 	o := &op{name: "a reconnect", client: tc, streams: true, run: func() {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
+
+		sends()
 
 		// It is over once the server answered: what came later came before the request.
 		err = tc.RestartPoll(ctx)
@@ -4529,7 +4546,9 @@ func (fd *frontDoor) saysOp(
 ) *op {
 	var err error
 
-	// Of another node that has the key it says all that it is.
+	sends := sentAs(tc, &k)
+
+	// It says all that its client is.
 	near, _ := fd.w.Topology.Node(id)
 	itself := &loginOp{near: near}
 	host := fd.nodes[id].host
@@ -4539,6 +4558,7 @@ func (fd *frontDoor) saysOp(
 		defer cancel()
 
 		says()
+		sends()
 
 		err = tc.Direct().SendUpdate(ctx)
 	}, failed: func() error { return err }}
@@ -4581,11 +4601,14 @@ func (fd *frontDoor) saysOp(
 		if there {
 			gone = m.goesBeside(o, on)
 
-			if on != id {
+			// Another client may have spoken for the node under the same key meanwhile.
+			if is, _ := m.w.Topology.Node(on); on != id || is.Client != near.Client ||
+				!slices.Equal(is.Announced, near.Announced) {
 				itself.describes(m, on)
-				m.rehosted(o, on, host)
-				m.keys[on] = fdKeys{node: k, disco: tc.discoKey}
 			}
+
+			m.rehosted(o, on, host)
+			m.keys[on] = fdKeys{node: k, disco: tc.discoKey}
 
 			heard(m, on, o.at)
 			m.heardOf(on)
@@ -4623,6 +4646,7 @@ func (fd *frontDoor) logoutOp(
 	out func(context.Context) error,
 ) *op {
 	own := fd.nodes[id].tc == tc
+	sends := sentAs(tc, &k)
 
 	var (
 		err  error
@@ -4638,6 +4662,8 @@ func (fd *frontDoor) logoutOp(
 		run: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 			defer cancel()
+
+			sends()
 
 			before := len(tc.RegisterAttempts())
 			err = out(ctx)
@@ -4748,6 +4774,7 @@ func (fd *frontDoor) takenBeside(o *op, k key.NodePublic) bool {
 // (testdata/steps/expiry.hujson).
 func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
 	at := fd.expiryAsked(id)
+	sends := sentAs(tc, &k)
 	near, _ := fd.w.Topology.Node(id)
 
 	var (
@@ -4762,6 +4789,8 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 		run: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 			defer cancel()
+
+			sends()
 
 			err = tc.SetExpirySooner(ctx, at)
 			o.wroteNothing = refusesSooner(err)
@@ -6704,6 +6733,10 @@ func (l *loginOp) renews(m *frontDoor) bool {
 	)
 }
 
+// untold reports whether nobody told the client which node key it has, and it sent another
+// than the one it held: which that is only its requests say, and it dropped it since.
+func (l *loginOp) untold(m *frontDoor) bool { return l.told == nil && l.renews(m) }
+
 // woke reports whether it started under its node key though life has the key
 // end, at that very moment: a key is good until its deadline has passed, and a
 // bubble's clock may stand still between the two.
@@ -6992,6 +7025,11 @@ func (fd *frontDoor) sameNodes(at string) {
 // takesKey has the node that had the node key of the login, which took or made node id,
 // lose it: it gets one that no client has, and stays as it is until its user logs in.
 func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
+	// It took the node under the key that it sent last, which no other node had.
+	if l.untold(m) {
+		return
+	}
+
 	for other, o := range m.nodes {
 		if other == id || !l.shares || m.keys[other].node != l.holding() {
 			continue
@@ -7423,7 +7461,7 @@ func (l *loginOp) renew(m *frontDoor, out loginOutcome) {
 
 	// A new node key has the announced routes judged again. Of a login without an answer
 	// only its requests say that it sent one.
-	if !m.holds(id, l.holding()) || l.told == nil && l.renews(m) {
+	if !m.holds(id, l.holding()) || l.untold(m) {
 		m.editModel(policymodel.Rekey{ID: id})
 	}
 
@@ -7475,10 +7513,12 @@ func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 
 // keepsHost reports whether login o leaves node id the host name that a report gave it
 // while the login was being stored, in the orders tried so: what came meanwhile stays.
+// The logins of one device are stored in turn, so it came while the first after it was.
 func (fd *frontDoor) keepsHost(o *op, id types.NodeID) bool {
 	if !fd.meanwhile || o == nil || o.login == nil ||
 		!slices.ContainsFunc(fd.gave, func(g fdNamed) bool {
-			return g.node == id && g.by.renames && g.by.holds(o)
+			return g.node == id && g.by.renames && g.by.holds(o) &&
+				!fd.loginBetween(g.by, o)
 		}) {
 		return false
 	}
@@ -7486,6 +7526,20 @@ func (fd *frontDoor) keepsHost(o *op, id types.NodeID) bool {
 	fd.steps = append(fd.steps, "a report renames a node whose login is being stored")
 
 	return true
+}
+
+// loginBetween reports whether another login of the device of login o was let in after p
+// and before o, in the order that is tried.
+func (fd *frontDoor) loginBetween(p, o *op) bool {
+	from, to := slices.Index(fd.beside, p), slices.Index(fd.beside, o)
+	if from < 0 || to < from {
+		return false
+	}
+
+	return slices.ContainsFunc(fd.beside[from+1:to], func(q *op) bool {
+		return q.login != nil && q.login.told != nil &&
+			q.login.client.MachineKey() == o.login.client.MachineKey()
+	})
 }
 
 // beforeRename has login o decide, in the orders tried so, while user u still has the
@@ -7553,7 +7607,7 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	}
 
 	// Of the node that has its node key by now, which another login may have taken.
-	n, held := m.holder(l.told.PrivateNodeKey.Public())
+	n, held := l.holder(m)
 	id := n.ID
 	gone := new(bool)
 
@@ -7594,11 +7648,22 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 // then, whichever login gave it.
 func (l *loginOp) callsHolder(m *frontDoor) {
 	id := l.op.node
-	if n, held := m.holder(l.told.PrivateNodeKey.Public()); held {
+	if n, held := l.holder(m); held {
 		id = n.ID
 	}
 
 	m.called(id)
+}
+
+// holder is the node of the login's device that has the node key which its client was
+// told. One of another device that took the key since is not the client's to speak for.
+func (l *loginOp) holder(m *frontDoor) (policymodel.Node, bool) {
+	n, held := m.holder(l.told.PrivateNodeKey.Public())
+	if !held || m.nodes[n.ID].tc == nil {
+		return n, held
+	}
+
+	return n, m.nodes[n.ID].tc.MachineKey() == l.client.MachineKey()
 }
 
 // takenBeside reports whether another login takes l's node while l's client reports: the
@@ -12849,6 +12914,23 @@ func TestNameHeldForAnother(t *testing.T) {
 	assert.Equal(t, "said", now.nodes[id].name)
 	assert.True(t, now.nameHeld(&op{began: 3, ended: 5}, gone, "web"))
 	assert.False(t, now.nameHeld(&op{began: 5, ended: 6}, gone, "web"))
+
+	// The next login of the device is stored after the report.
+	tc := &TestClient{machineKey: key.NewMachine()}
+	first := &op{
+		began: 2,
+		ended: 4,
+		login: &loginOp{client: tc, told: &persist.Persist{}},
+	}
+	next := &op{began: 2, ended: 6, login: &loginOp{client: tc}}
+	now.beside = []*op{report, first, next}
+
+	assert.True(t, now.keepsHost(first, id))
+	assert.False(t, now.keepsHost(next, id))
+
+	first.login.told = nil
+
+	assert.True(t, now.keepsHost(next, id), "the first was not let in")
 }
 
 // TestALoginDecidesBeforeARename: under the name that its user had when it was sent, and
@@ -14231,7 +14313,8 @@ func TestALoginWithoutAnAnswerGetsItsNameLate(t *testing.T) {
 }
 
 // TestAReportIsOfWhoHoldsTheKey: beside a login under the same node key the report of a
-// login counts apart, and one that broke off came to the node that has the key by then.
+// login counts apart, and one that broke off came to the node of its device that has the
+// key by then.
 func TestAReportIsOfWhoHoldsTheKey(t *testing.T) {
 	k, other := key.NewNode(), key.NewNode()
 
@@ -14277,6 +14360,48 @@ func TestAReportIsOfWhoHoldsTheKey(t *testing.T) {
 
 	assert.True(t, m.nodes[id].called)
 	assert.False(t, m.nodes[restarted].called)
+
+	// One of another device that took the key is not spoken for.
+	l.client = &TestClient{machineKey: key.NewMachine()}
+	m.nodes[id].tc = l.client
+
+	_, held := l.holder(m)
+	assert.True(t, held)
+
+	m.nodes[id].tc = &TestClient{machineKey: key.NewMachine()}
+
+	_, held = l.holder(m)
+	assert.False(t, held)
+}
+
+// TestAnOperationSendsTheKeyOfItsClient: a login of the same client may come before it and
+// change the key. One drawn with another key keeps that while the client's is the same, and
+// so does one whose client logged out.
+func TestAnOperationSendsTheKeyOfItsClient(t *testing.T) {
+	srv := NewServer(t)
+	user := srv.CreateUser(t, "alice")
+	tc := NewClient(t, srv, "n", WithUser(user))
+	k := key.NewNode().Public()
+	drawn := k
+	sends := sentAs(tc, &k)
+
+	sends()
+	assert.Equal(t, drawn, k)
+
+	require.NoError(t, tc.Relogin(
+		t.Context(),
+		srv.CreatePreAuthKey(t, types.UserID(user.ID)),
+		true,
+		&tailcfg.Hostinfo{BackendLogID: "n", Hostname: "n"},
+	))
+	sends()
+
+	now := tc.Persist().PrivateNodeKey.Public()
+	assert.Equal(t, now, k)
+
+	require.NoError(t, tc.LogoutAndDisconnect(t.Context()))
+	sends()
+	assert.Equal(t, now, k)
 }
 
 // TestALostLoginUnderASharedKey: another client has the node key of a login that got no
@@ -14317,6 +14442,14 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 		_, known := m.holder(k.Public())
 		assert.Equal(t, tt.shares && !tt.renews, known)
 		assert.Equal(t, !known, m.nodes[id].unknownKey)
+
+		// The node that had it until then loses it only to one that sent it.
+		const before types.NodeID = 6
+
+		m.nodes[before] = &fdNode{tc: first}
+		m.keys[before] = fdKeys{node: k.Public()}
+		l.takesKey(m, id)
+		assert.Equal(t, tt.shares && !tt.renews, m.nodes[before].madeKey)
 	}
 }
 
