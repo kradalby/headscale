@@ -45,7 +45,7 @@ jobs:
         id: list
         env:
           # Below this the soak lost fuzz targets, not found none failing.
-          MIN_FUZZ: "7"
+          MIN_FUZZ: "10"
         # -run '^$' keeps TestMain checks that need a full run from firing.
         run: |
           go test -list '^Fuzz' -run '^$' ./... > fuzz.txt
@@ -170,7 +170,9 @@ jobs:
             export REWIND_TIMEOUT=720
             budget=10000x
           fi
-          "${testcmd[@]}" -run '^$' -fuzz "^${TARGET}\$" -fuzztime="$budget" "$PKG" 2>&1 | tee fuzz.log
+          # Go shrinks every input that finds coverage, by default for up to a
+          # minute each, which leaves a slow target no time to fuzz.
+          "${testcmd[@]}" -run '^$' -fuzz "^${TARGET}\$" -fuzztime="$budget" -fuzzminimizetime=100x "$PKG" 2>&1 | tee fuzz.log
 
       # A failing input lands in the package's testdata/fuzz/<target>/;
       # committed there, it becomes a seed every go test replays.
