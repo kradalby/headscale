@@ -4587,6 +4587,25 @@ func (fd *frontDoor) named(
 	return id, false
 }
 
+// anotherDevices reports whether a node of another device than that of tc has node key k: a
+// login can bring it there once no node has it.
+func (fd *frontDoor) anotherDevices(tc *TestClient, k key.NodePublic) bool {
+	n, held := fd.holder(k)
+
+	return held && fd.nodes[n.ID].tc != nil &&
+		fd.nodes[n.ID].tc.MachineKey() != tc.MachineKey()
+}
+
+// toldAnotherDevices is what is wrong with err as the answer to a registration under the
+// node key of another device, "" for the refusal that it has to be.
+func toldAnotherDevices(name string, err error) string {
+	if err != nil && strings.Contains(err.Error(), errOtherMachine) {
+		return ""
+	}
+
+	return fmt.Sprintf("%s under the node key of another device answers %v", name, err)
+}
+
 // holder is the node under node key k: no two have one.
 func (fd *frontDoor) holder(k key.NodePublic) (policymodel.Node, bool) {
 	for _, n := range fd.w.Topology.Nodes {
@@ -5097,22 +5116,11 @@ func (fd *frontDoor) logoutOp(
 		}
 
 		// One that another device holds is not its to end, and it is told so.
-		if m.holds(id, k) && m.nodes[id].tc.MachineKey() != tc.MachineKey() {
+		if m.anotherDevices(tc, k) {
 			o.undone(m)
 			o.wroteNothing = true
 
-			return func(*frontDoor) string {
-				if err == nil || !strings.Contains(err.Error(), errOtherMachine) {
-					return fmt.Sprintf(
-						"%s under the node key of another device answers %v, %v",
-						name,
-						said,
-						err,
-					)
-				}
-
-				return ""
-			}
+			return func(*frontDoor) string { return toldAnotherDevices(name, err) }
 		}
 
 		o.wroteNothing = !m.holds(id, k)
@@ -5180,6 +5188,20 @@ func (fd *frontDoor) takenBeside(o *op, k key.NodePublic) bool {
 // (testdata/steps/expiry.hujson).
 func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
 	at := fd.expiryAsked(id)
+
+	return fd.soonerAt(id, tc, k, at, func(ctx context.Context) error {
+		return tc.SetExpirySooner(ctx, fdFiner(at))
+	})
+}
+
+// soonerAt is [frontDoor.soonerOp] for a time that is drawn, which ask asks for.
+func (fd *frontDoor) soonerAt(
+	id types.NodeID,
+	tc *TestClient,
+	k key.NodePublic,
+	at time.Time,
+	ask func(context.Context) error,
+) *op {
 	sends := sentAs(tc, &k)
 	near, _ := fd.w.Topology.Node(id)
 
@@ -5198,8 +5220,7 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 
 			sends()
 
-			err = tc.SetExpirySooner(ctx, fdFiner(at))
-			o.wroteNothing = refusesSooner(err)
+			err = ask(ctx)
 		},
 		failed: func() error {
 			if refusesSooner(err) {
@@ -5212,11 +5233,21 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 	o.stores(fd, id)
 
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
+		if m.anotherDevices(tc, k) {
+			o.wroteNothing = true
+
+			return func(*frontDoor) string { return toldAnotherDevices(o.name, err) }
+		}
+
 		refused := refusesSooner(err)
 		// Of a key that another took meanwhile it says that it expired.
 		want := false
 
-		if on, there := m.named(id, near.Machine(), k); there {
+		on, there := m.named(id, near.Machine(), k)
+		// Each order says it anew: in another one the key can be another device's.
+		o.wroteNothing = refused || !there
+
+		if there {
 			n, _ := m.w.Topology.Node(on)
 			want = m.asksExpiry(n, at, o.at.From, refused)
 		}
@@ -14894,6 +14925,52 @@ func TestALogoutUnderTheKeyOfAnotherDevice(t *testing.T) {
 			m.keys = nil
 			o.apply(m)
 			assert.True(t, o.wroteNothing, "no node has the key")
+		})
+	}
+}
+
+// TestAnEarlierExpiryUnderTheKeyOfAnotherDevice is
+// [TestALogoutUnderTheKeyOfAnotherDevice] for an earlier expiry.
+func TestAnEarlierExpiryUnderTheKeyOfAnotherDevice(t *testing.T) {
+	const own, other types.NodeID = 7, 8
+
+	k, at := key.NewNode().Public(), time.Now().Add(time.Minute)
+	refusal := errors.New(errOtherMachine) //nolint:err113
+	c := &TestClient{machineKey: key.NewMachine()}
+
+	for _, tt := range []struct {
+		name    string
+		of      *TestClient
+		answers error
+		fine    bool
+	}{
+		{"refused", &TestClient{machineKey: key.NewMachine()}, refusal, true},
+		{"taken", &TestClient{machineKey: key.NewMachine()}, nil, false},
+		{"its own", c, refusal, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &frontDoor{
+				nodes: map[types.NodeID]*fdNode{own: {tc: c}, other: {tc: tt.of}},
+				keys:  map[types.NodeID]fdKeys{other: {node: k}},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{
+				{ID: own, User: 1, Device: 1},
+				{ID: other, User: 1, Device: 2},
+			}
+
+			o := m.soonerAt(own, c, k, at, func(context.Context) error {
+				return tt.answers
+			})
+			o.run()
+			says := o.apply(m)(m)
+			assert.Equal(t, tt.fine, says == "", says)
+			assert.True(t, o.wroteNothing, "its node does not have the key")
+
+			// In an order where its node still has the key it is no answer.
+			m.keys = map[types.NodeID]fdKeys{own: {node: k}}
+			says = o.apply(m)(m)
+			assert.Equal(t, tt.answers == nil, says == "", says)
+			assert.False(t, o.wroteNothing, "its node has the key")
 		})
 	}
 }
