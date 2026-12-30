@@ -150,6 +150,10 @@ func (fd *frontDoor) quiet(at string) {
 
 			fd.contacts()
 
+			if d := fd.srv.State().UntendedForTest(); d != "" {
+				fd.t.Fatalf("%s: the server is at rest, and %s", at, d)
+			}
+
 			return
 		}
 
