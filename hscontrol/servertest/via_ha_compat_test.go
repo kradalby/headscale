@@ -1329,11 +1329,20 @@ func (r *stepReplay) comesBack(
 
 	r.stopped[a.Node] = false
 
-	if r.clocked && err != nil {
-		i := slices.IndexFunc(r.c.Steps, func(s testcapture.Step) bool {
-			return s.Name == stepName
-		})
+	i := slices.IndexFunc(r.c.Steps, func(s testcapture.Step) bool {
+		return s.Name == stepName
+	})
 
+	// The clock tells nothing here, so Tailscale's client must log in too.
+	if !r.clocked && a.Kind == "start" && r.asksLogin(r.c.Steps[i], a.Node) {
+		require.ErrorContains(t, err, unexpectedAuthURL, stepName)
+
+		r.awaitsLogin[a.Node] = true
+
+		return
+	}
+
+	if r.clocked && err != nil {
 		if strings.Contains(err.Error(), unexpectedAuthURL) ||
 			keyRefusal(err.Error()) &&
 				keyRefusal(refusalWords(r.c.Steps[i].Register[a.Node])) {
@@ -1497,9 +1506,7 @@ func (r *stepReplay) restart(
 
 	// The state is the step's last, so of a login after this one too, or of a
 	// restart that asked for tags the node may not have.
-	if !again && !r.runsOn[step.Name+"/"+a.Node] &&
-		step.Captures[a.Node].BackendState == "NeedsLogin" &&
-		registerOutcome(step.Register[a.Node]) != "accepted" {
+	if !again && r.asksLogin(step, a.Node) {
 		r.restartLoggedOut(ctx, t, step.Name, a.Node)
 
 		return
@@ -1521,6 +1528,14 @@ func (r *stepReplay) restart(
 			step.Name,
 		)
 	}
+}
+
+// asksLogin reports whether headscale must ask a client that comes back in step to
+// log in, as Tailscale did.
+func (r *stepReplay) asksLogin(step testcapture.Step, node string) bool {
+	return !r.runsOn[step.Name+"/"+node] &&
+		step.Captures[node].BackendState == "NeedsLogin" &&
+		registerOutcome(step.Register[node]) != "accepted"
 }
 
 // unexpectedAuthURL starts the error of a [servertest.TestClient] login that
