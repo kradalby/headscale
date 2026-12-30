@@ -869,6 +869,10 @@ type stepReplay struct {
 	// memState lists the nodes whose tailscaled ran with --state=mem:.
 	memState map[string]bool
 
+	// runsOn are the restarts, by step and node, that headscale accepts where
+	// Tailscale asks for a login.
+	runsOn map[string]bool
+
 	// awaitsLogin are the nodes whose restart ended at an auth URL.
 	awaitsLogin map[string]bool
 
@@ -1001,6 +1005,7 @@ func newStepReplay(
 		twins:       map[string]bool{},
 		refused:     map[string]error{},
 		awaitsLogin: map[string]bool{},
+		runsOn:      map[string]bool{},
 	}
 }
 
@@ -1199,13 +1204,17 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 					r.approver(ctx, t, a.Key),
 				)
 			} else {
-				require.Contains(
-					t,
-					r.keys,
-					a.Key,
-					"%s: login with unknown key",
-					step.Name,
-				)
+				// No key: the login ends at an auth URL.
+				if a.Key != "" {
+					require.Contains(
+						t,
+						r.keys,
+						a.Key,
+						"%s: login with unknown key",
+						step.Name,
+					)
+				}
+
 				err = cl.Login(
 					ctx,
 					persist.Persist{},
@@ -1488,7 +1497,8 @@ func (r *stepReplay) restart(
 
 	// The state is the step's last, so of a login after this one too, or of a
 	// restart that asked for tags the node may not have.
-	if !again && step.Captures[a.Node].BackendState == "NeedsLogin" &&
+	if !again && !r.runsOn[step.Name+"/"+a.Node] &&
+		step.Captures[a.Node].BackendState == "NeedsLogin" &&
 		registerOutcome(step.Register[a.Node]) != "accepted" {
 		r.restartLoggedOut(ctx, t, step.Name, a.Node)
 

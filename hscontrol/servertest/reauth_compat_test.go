@@ -12,6 +12,7 @@ package servertest_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -42,6 +43,11 @@ import (
 // <test_id>/<step>[/<node>]/<check>. A listed check that matches fails, so a
 // fix must delete its entry.
 var reauthSkipReasons = map[string]string{
+	"node-expiry-off-link/xl-own-expiry-on/xl-own/expiry-switch":            switchWorks,
+	"node-expiry-off-link/xl-thor-expiry-on/xl-thor/expiry-switch":          switchWorks,
+	"node-expiry-off-link-more/xm-out-logout/xm-out/expires-in":             logoutDate,
+	"node-expiry-off-link-more/xm-out-again-logout/xm-out-again/expires-in": logoutDate,
+
 	"draw-147/draw-147-14-relogin/dr-3/refusal-words":              slowAnswer,
 	"draw-164/draw-164-07-relogin/dr-1/refusal-words":              slowAnswer,
 	"draw-166/draw-166-18-bounce/obs/filter-deleted":               deletedKept,
@@ -241,6 +247,10 @@ const (
 		"filters; headscale has it there as a source"
 	profileTagged = "PROFILE_TAGGED: a tagged key's login on a new profile makes a device of its own on SaaS; " +
 		"headscale turns the machine's only user node into the tagged one"
+	waitingTagged = "WAITING_TAGGED: SaaS finishes the login an expired tagged device waits on when an admin " +
+		"turns its key expiry off, and makes it the device of a user; headscale only turns the expiry off"
+	waitingMoved = "WAITING_MOVED: SaaS gives the login a client left behind to either of the machine's two devices, " +
+		"by chance; headscale always to the expired one, whose node key it names"
 	tagOnce = "TAG_ONCE: SaaS stores a tag as often as the request names it; headscale stores it once on purpose"
 )
 
@@ -262,6 +272,67 @@ var reauthDiffers = map[string]map[string]string{
 	},
 	expiryFirst: {
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
+	},
+	waitingTagged: {
+		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/owner":                         "tags [tag:client]",
+		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/node-key":                      "kept",
+		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/expires-in":                    "unchanged",
+		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/expires":                       "set",
+		"node-expiry-off-link-more/xm-tagged-write/obs/filter":                              "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-tagged-bounce-again/xm-tagged/owner":                  "tags [tag:client]",
+		"node-expiry-off-link-more/xm-tagged-bounce-again/xm-tagged/expires-in":             "unchanged",
+		"node-expiry-off-link-more/xm-tagged-bounce-again/xm-tagged/expires":                "set",
+		"node-expiry-off-link-more/xm-tagged-bounce-again/obs/filter":                       "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/owner":             "tags [tag:client]",
+		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/node-key":          "kept",
+		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/expires-in":        "unchanged",
+		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/expires":           "set",
+		"node-expiry-off-link-more/xm-tagged-again-write/obs/filter":                        "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-tagged-again-bounce-again/xm-tagged-again/owner":      "tags [tag:client]",
+		"node-expiry-off-link-more/xm-tagged-again-bounce-again/xm-tagged-again/expires-in": "unchanged",
+		"node-expiry-off-link-more/xm-tagged-again-bounce-again/xm-tagged-again/expires":    "set",
+		"node-expiry-off-link-more/xm-tagged-again-bounce-again/obs/filter":                 "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+	},
+	waitingMoved: {
+		"node-expiry-off-link/xl-moved-bounce/xl-moved/owner":            "user thor; tags [tag:client]",
+		"node-expiry-off-link/xl-moved-bounce/xl-moved/expires-in":       "none; unchanged",
+		"node-expiry-off-link/xl-moved-bounce/xl-moved/expires":          "none; set",
+		"node-expiry-off-link/xl-moved-bounce/xl-moved/created-by":       "user thor; user odin",
+		"node-expiry-off-link/xl-moved-bounce/obs/filter":                "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxl-moved => 0-65535 on IPv4\nxl-moved => 0-65535 on IPv6",
+		"node-expiry-off-link/xl-moved-write/xl-moved/profile":           "a second one",
+		"node-expiry-off-link/xl-moved-write/xl-moved/owner":             "user thor; tags [tag:client]",
+		"node-expiry-off-link/xl-moved-write/xl-moved/node-key":          "rotated; kept",
+		"node-expiry-off-link/xl-moved-write/xl-moved/expires-in":        "none; unchanged",
+		"node-expiry-off-link/xl-moved-write/xl-moved/expires":           "none; set",
+		"node-expiry-off-link/xl-moved-write/xl-moved/created-by":        "user thor; user odin",
+		"node-expiry-off-link/xl-moved-write/obs/filter":                 "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxl-moved => 0-65535 on IPv4\nxl-moved => 0-65535 on IPv6",
+		"node-expiry-off-link/xl-moved-later/xl-moved/owner":             "user thor; tags [tag:client]",
+		"node-expiry-off-link/xl-moved-later/xl-moved/expires-in":        "none; unchanged",
+		"node-expiry-off-link/xl-moved-later/xl-moved/expires":           "none; set",
+		"node-expiry-off-link/xl-moved-later/xl-moved/created-by":        "user thor; user odin",
+		"node-expiry-off-link/xl-moved-later/obs/filter":                 "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxl-moved => 0-65535 on IPv4\nxl-moved => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/profile":    "a second one",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/owner":      "user thor; tags [tag:client]",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/node-key":   "rotated; kept",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/expires-in": "none; unchanged",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/expires":    "none; set",
+		"node-expiry-off-link-more/xm-moved6-write/xm-moved6/created-by": "user thor; user odin",
+		"node-expiry-off-link-more/xm-moved6-write/obs/filter":           "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxm-moved6 => 0-65535 on IPv4\nxm-moved6 => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/profile":    "a second one",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/owner":      "user thor; tags [tag:client]",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/node-key":   "rotated; kept",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/expires-in": "none; unchanged",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/expires":    "none; set",
+		"node-expiry-off-link-more/xm-moved5-write/xm-moved5/created-by": "user thor; user odin",
+		"node-expiry-off-link-more/xm-moved5-write/obs/filter":           "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxm-moved5 => 0-65535 on IPv4\nxm-moved5 => 0-65535 on IPv6",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/profile":    "a second one",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/owner":      "user thor; tags [tag:client]",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/node-key":   "rotated; kept",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/expires-in": "none; unchanged",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/expires":    "none; set",
+		"node-expiry-off-link-more/xm-moved4-write/xm-moved4/created-by": "user thor; user odin",
+		"node-expiry-off-link-more/xm-moved4-write/obs/filter":           "obs => 0-65535 on IPv4\nobs => 0-65535 on IPv6\nxm-moved4 => 0-65535 on IPv4\nxm-moved4 => 0-65535 on IPv6",
+		"node-expiry-off-link/xl-moved-bounce/xl-moved/outcome":          "accepted",
 	},
 	//nolint:gosec // step names, no credentials
 	tagOnce: {
@@ -517,6 +588,9 @@ type reauthRun struct {
 
 	// addrs pairs, where set, the recorded addresses with headscale's.
 	addrs *addrPairs
+
+	// waiting are the ends of the logins that clients wait on.
+	waiting map[string]<-chan error
 }
 
 // wholeDevice reports whether capture id records whole devices: one device
@@ -637,11 +711,17 @@ func newReauthRun(
 		evaluated: map[string]bool{},
 		leftOut:   map[string]bool{},
 		chance:    map[string]chanceName{},
+		waiting:   map[string]<-chan error{},
 	}
 
 	for reason, checks := range reauthDiffers {
 		for k, headscale := range checks {
 			run.skips[k], run.headscale[k] = reason, headscale
+
+			restart, ok := strings.CutSuffix(k, "/outcome")
+			if ok && headscale == "accepted" {
+				run.r.runsOn[strings.TrimPrefix(restart, c.TestID+"/")] = true
+			}
 		}
 	}
 
@@ -726,6 +806,7 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 	}
 
 	refused := r.apply(t, step)
+	run.followLogins(t)
 
 	// After apply: a step's own mints decide its keys' tags.
 	replayed := map[string]bool{}
@@ -888,6 +969,44 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 		_, err := r.srv.State().RenameNode(types.NodeID(views[c.at].nodeID), c.kept)
 		require.NoError(t, err)
 		t.Logf("%s/%s: %s kept by chance", step.Name, cell, c.kept)
+	}
+}
+
+// followLogins has every client whose login ended at an auth URL wait on it, as
+// tailscaled does, and lets those whose login was accepted meanwhile go on. That is
+// headscale's doing alone: nobody opens the URL.
+func (run *reauthRun) followLogins(t *testing.T) {
+	t.Helper()
+
+	r := run.r
+
+	for _, node := range slices.Sorted(maps.Keys(r.clients)) {
+		if ended := r.clients[node].AwaitLogin(); ended != nil {
+			run.waiting[node] = ended
+		}
+	}
+
+	synctest.Wait()
+
+	for _, node := range slices.Sorted(maps.Keys(run.waiting)) {
+		select {
+		case err := <-run.waiting[node]:
+			delete(run.waiting, node)
+
+			// Ended by the client itself, or asked to start over.
+			if err != nil {
+				continue
+			}
+		default:
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		require.NoError(t, r.clients[node].LoggedIn(ctx), node)
+		cancel()
+
+		r.awaitsLogin[node] = false
+		r.remember(node)
 	}
 }
 

@@ -64,7 +64,9 @@ type TestClient struct {
 	asks      time.Time
 	endpoints []tailcfg.Endpoint
 
-	// stopFollowup ends the follow-up [TestClient.RotateDisco] left waiting.
+	// openURL is the auth URL the last login ended at; nobody waits on it yet.
+	openURL string
+	// stopFollowup ends the follow-up that waits on an auth URL.
 	stopFollowup context.CancelFunc
 	// c2nHandler answers c2n requests; see [WithC2NHandler].
 	c2nHandler http.Handler
@@ -721,6 +723,7 @@ func (c *TestClient) tryLogin(
 	approve func(string) error,
 ) error {
 	c.told, c.reported, c.triedLogin = nil, false, time.Now()
+	c.openURL = ""
 
 	var (
 		url string
@@ -738,6 +741,7 @@ func (c *TestClient) tryLogin(
 	case url != "" && approve != nil:
 		err = c.waitLogin(ctx, url, approve)
 	case url != "":
+		c.openURL = url
 		//nolint:err113
 		err = fmt.Errorf(
 			"unexpected auth URL %q (expected auto-auth with preauth key)",
@@ -780,6 +784,61 @@ func (c *TestClient) resumeLogin(
 	c.told, c.reported, c.triedLogin = nil, false, time.Now()
 
 	return c.loginEnds(ctx, c.waitLogin(ctx, url, approve))
+}
+
+// AwaitLogin leaves a follow-up waiting on the auth URL the last login ended at,
+// as tailscaled does until it is stopped or starts another login. The channel
+// gets how the login ended, for [TestClient.LoggedIn]; it is nil if there is no
+// such login or a follow-up waits on it already.
+func (c *TestClient) AwaitLogin() <-chan error {
+	if c.openURL == "" {
+		return nil
+	}
+
+	url := c.openURL
+	c.openURL = ""
+
+	return c.followUp(context.Background(), url)
+}
+
+// LoggedIn goes on after the login of [TestClient.AwaitLogin] was accepted: the
+// client reports and polls under its new node key.
+func (c *TestClient) LoggedIn(ctx context.Context) error {
+	err := c.loginEnds(ctx, nil)
+	if err != nil {
+		return err
+	}
+
+	c.resetNetmapState()
+
+	return c.RestartPoll(ctx)
+}
+
+// followUp waits in the background for the end of the login at url, in place of
+// an earlier follow-up. It outlives ctx.
+func (c *TestClient) followUp(ctx context.Context, url string) <-chan error {
+	c.endFollowup()
+
+	ctx, c.stopFollowup = context.WithCancel(context.WithoutCancel(ctx))
+	direct, ended := c.direct, make(chan error, 1)
+
+	go func() {
+		next, err := direct.WaitLoginURL(ctx, url)
+		if err == nil && next != "" {
+			err = fmt.Errorf("%w: %q", errLoginStartedOver, next)
+		}
+
+		ended <- err
+	}()
+
+	return ended
+}
+
+// endFollowup ends the follow-up that waits, if one does.
+func (c *TestClient) endFollowup() {
+	if c.stopFollowup != nil {
+		c.stopFollowup()
+	}
 }
 
 // loginEnds takes the end of a login, err or the client's new state, which it
@@ -1077,9 +1136,7 @@ func (c *TestClient) DeltaRemovedPeers() []tailcfg.NodeID {
 
 // cleanup releases all resources.
 func (c *TestClient) cleanup() {
-	if c.stopFollowup != nil {
-		c.stopFollowup()
-	}
+	c.endFollowup()
 
 	if c.pollCancel != nil {
 		c.pollCancel()
@@ -1108,10 +1165,12 @@ func (c *TestClient) cleanup() {
 
 // --- Lifecycle methods ---
 
-// Disconnect cancels the long-poll context, simulating a clean
-// client disconnect.
+// Disconnect cancels the long-poll context and a follow-up that waits,
+// simulating a clean client disconnect.
 func (c *TestClient) Disconnect(tb testing.TB) {
 	tb.Helper()
+
+	c.endFollowup()
 
 	if c.pollCancel != nil {
 		c.pollCancel()
@@ -1179,6 +1238,8 @@ func (c *TestClient) Reconnect(tb testing.TB) {
 // Safe to call from non-test goroutines: errors are returned, not
 // fataled, so many clients can log out concurrently.
 func (c *TestClient) LogoutAndDisconnect(ctx context.Context) error {
+	c.endFollowup()
+
 	err := c.direct.TryLogout(ctx)
 
 	// Refused or not, a client has forgotten its key by now and ends its stream.
@@ -1288,9 +1349,7 @@ func (c *TestClient) login(
 	approve func(authID string) error,
 	poll bool,
 ) error {
-	if c.stopFollowup != nil {
-		c.stopFollowup()
-	}
+	c.endFollowup()
 
 	if c.pollCancel != nil {
 		c.pollCancel()
@@ -1374,17 +1433,8 @@ func (c *TestClient) RotateDisco(ctx context.Context) error {
 	}
 
 	if url != "" {
-		if c.stopFollowup != nil {
-			c.stopFollowup()
-		}
-
 		// The follow-up outlives this call, as tailscaled's outlives the CLI.
-		var fctx context.Context
-
-		fctx, c.stopFollowup = context.WithCancel(context.WithoutCancel(ctx))
-		direct := c.direct
-
-		go func() { _, _ = direct.WaitLoginURL(fctx, url) }()
+		c.followUp(ctx, url)
 	}
 
 	return c.RestartPoll(ctx)

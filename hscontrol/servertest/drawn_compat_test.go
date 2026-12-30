@@ -164,6 +164,7 @@ var drawnDiffers = map[string]string{
 	"draw-2211/draw-2211-12-logout/dr-2/expires-in":              logoutDate,
 	"draw-2211/draw-2211-11-relogin/dr-2-copy/self":              newNameLate,
 	"draw-2211/draw-2211-07-logout/dr-2/expires-in":              logoutDate,
+	"draw-2265/draw-2265-14-relogin/dr-2-copy/key":               keyToldAtOnce,
 	"draw-2207/draw-2207-05-logout/dr-2/expires-in":              logoutDate,
 	"draw-2194/draw-2194-21-logout/dr-1/expires-in":              logoutDate,
 	"draw-2194/draw-2194-16-logout/dr-1/expires-in":              logoutDate,
@@ -699,6 +700,12 @@ var drawnAdminTags = map[string]string{
 	"draw-2268": "draw-2268-20-relogin",
 }
 
+// drawnWaitingMoved are the captures, by the step their replay ends at, whose later
+// steps depend on [waitingMoved]: which of two devices got a login.
+var drawnWaitingMoved = map[string]string{
+	"draw-2265": "draw-2265-15-admin-expiry-off",
+}
+
 // drawnAddressesBack are the logins, by capture, step and machine, that get the
 // addresses of a deleted device back that was not the machine's oldest. The
 // addresses check knows the oldest only.
@@ -887,7 +894,11 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 	}
 
-	last := drawnAdminTags[c.TestID]
+	last, ends := drawnAdminTags[c.TestID], "headscale has no owner or admin role"
+	if last == "" {
+		last, ends = drawnWaitingMoved[c.TestID], waitingMoved
+	}
+
 	require.True(
 		t,
 		last == "" || slices.ContainsFunc(
@@ -904,7 +915,7 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 
 		if step.Name == last {
-			t.Logf("ENDS %s: headscale has no owner or admin role", step.Name)
+			t.Logf("ENDS %s: %s", step.Name, ends)
 
 			break
 		}
