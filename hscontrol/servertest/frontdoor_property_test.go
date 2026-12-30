@@ -5160,8 +5160,18 @@ func (fd *frontDoor) keyFirstUsed(at string, id types.NodeID) {
 	}
 
 	// v0 AuthKeyState: "used is a single-use key that a node took"; a
-	// reusable one a node joined with stays valid.
-	if want := map[bool]string{false: "used", true: "valid"}[nd.reusable]; k.State != want {
+	// reusable one a node joined with stays valid until it expires.
+	want := "used"
+
+	switch {
+	case !nd.reusable:
+	case fd.authKeys[nd.keyID].expired():
+		want = "expired"
+	default:
+		want = "valid"
+	}
+
+	if k.State != want {
 		fd.t.Fatalf(
 			"%s: n%d joined with its key %s (reusable %t), which reports state %q, not %q",
 			at,
