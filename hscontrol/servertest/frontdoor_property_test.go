@@ -425,8 +425,10 @@ type frontDoor struct {
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
-	doubts map[types.NodeID]fdDoubt
+	doubts map[types.NodeID]time.Time
 	untold map[types.NodeID]fdUntold
+	// unsure are the operations without an answer since the server started.
+	unsure []fdUnsure
 	// keyless are the clients whose node lost its node key to a login of the race.
 	keyless []*TestClient
 	// outdated are the logins of the pairs whose SSH check was approved in the race
@@ -489,12 +491,12 @@ type frontDoor struct {
 	injected atomic.Pointer[fdFaults]
 	// killed: the server is stopping and the database takes no write any more. loses: what
 	// memory alone had was lost at the last stop, or could be ([frontDoor.stops]).
-	// losesDoubted is that it was of no more than doubtedAtStop, the devices of which the server
-	// did not know what is stored as it stopped. stopHow is the kind of that stop.
+	// losesDoubted is that it was of no more than heldAtStop, the nodes whose rows a write
+	// without an answer held as it stopped. stopHow is the kind of that stop.
 	killed        atomic.Bool
 	loses         bool
 	losesDoubted  bool
-	doubtedAtStop map[types.NodeID]fdDoubt
+	heldAtStop map[types.NodeID]bool
 	stopHow       string
 	// cut is that the search for an order of a race on this model came to its bound.
 	cut bool
@@ -914,7 +916,7 @@ func newFrontDoor(
 		elections: policymodel.NewElections(),
 		births:    &fdBirths{},
 		ended:     map[types.NodeID]statemodel.Window{},
-		doubts:    map[types.NodeID]fdDoubt{},
+		doubts:    map[types.NodeID]time.Time{},
 		untold:    map[types.NodeID]fdUntold{},
 		live:      map[types.NodeID]bool{},
 		held:      map[types.NodeID]bool{},
@@ -7798,7 +7800,11 @@ func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
 		fd.readFails(method, path, status, msg)
 	}
 
-	if status/100 == 5 && !fd.faultMet() {
+	// Whether it is, an order tells ([fdGoing.tells]).
+	leaving := fd.racing && status == http.StatusServiceUnavailable &&
+		nodeLeaving(errors.New(string(msg))) //nolint:err113 // what the server says
+
+	if status/100 == 5 && !leaving && !fd.faultMet() {
 		fd.t.Fatalf(
 			"%s %s: %d with no fault injected: %s",
 			method,

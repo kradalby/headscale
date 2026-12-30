@@ -129,6 +129,10 @@ type op struct {
 	// untold is that the server cannot know that it was not done: it was the COMMIT that
 	// was refused ([fdFaults.judges]).
 	untold bool
+	// doubted is that the server may not know what became of it ([frontDoor.mayLose]).
+	doubted bool
+	// holdsOwners is that it deletes a user or a key: no other deletion ends meanwhile.
+	holdsOwners bool
 	// inForce is that every write that it can have been lost by is one that memory has
 	// first: it was done, whatever its answer ([fdFaults.judges]).
 	inForce bool
@@ -212,7 +216,7 @@ func (o *op) ends() {
 func (o *op) unsureOf(err error) bool {
 	_, told := errors.AsType[vizerror.Error](err)
 	_, page := errors.AsType[*pageRefusedError](err)
-	told = told || page ||
+	told = told || page || nodeLeaving(err) ||
 		err != nil && strings.Contains(err.Error(), "initial fetch failed 404") ||
 		err != nil && strings.Contains(err.Error(), "404: dst node not found") ||
 		err != nil && strings.Contains(err.Error(), errOtherMachine) ||
@@ -1493,7 +1497,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	lost, reloaded := fd.reloads(at, ops, atOnce)
 	before.loses, before.stopHow = fd.loses, fd.stopHow
-	before.losesDoubted, before.doubtedAtStop = fd.losesDoubted, fd.doubtedAtStop
+	before.losesDoubted, before.heldAtStop = fd.losesDoubted, fd.heldAtStop
 
 	fd.answersInTime(at+": "+shape, ops)
 
@@ -2025,7 +2029,7 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 			!slices.ContainsFunc(
 				fd.faults.struck, func(s fdStrike) bool { return s.read && s.met(o) },
 			) ||
-			o.at.From.Before(fd.doubts[o.machine].until) {
+			o.at.From.Before(fd.doubts[o.machine]) {
 			continue
 		}
 
@@ -2456,15 +2460,12 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 	for _, o := range ops {
 		// No device is in doubt for the end of a key, nor for what the database refused.
 		if o.lost && !o.refused && !o.inForce && (o.key == "" || o.client != nil) {
-			fd.doubts[o.machine] = fd.doubts[o.machine].and(o, time.Now())
+			fd.doubts[o.machine] = time.Now().Add(fdAsksAgain)
 		}
-	}
 
-	// A decision that failed waits with them, and holds back the whole device.
-	for _, o := range ops {
-		if d, ok := fd.doubts[o.machine]; ok && o.lost && o.name == fdDecision {
-			d.deleted = nil
-			fd.doubts[o.machine] = d
+		if o.lost && !o.refused && !o.inForce {
+			o.doubted = true
+			fd.unsure = append(fd.unsure, fdUnsure{o, time.Now().Add(fdAsksAgain)})
 		}
 	}
 
@@ -2540,71 +2541,77 @@ func (fd *frontDoor) stops() {
 	fd.run.tally.step(fdStopsHow + fdStops[how])
 }
 
-// mayLose reports whether the server that stopped may lose what only memory had of node
-// id, which is on the device that machine names.
-func (fd *frontDoor) mayLose(machine, id types.NodeID) bool {
-	return fd.loses && (!fd.losesDoubted || fd.doubtedAtStop[machine].of(id))
+// mayLose reports whether the server that stopped may lose what only memory had of what o
+// wrote.
+func (fd *frontDoor) mayLose(o *op) bool {
+	_, known := fd.w.Topology.Node(o.node)
+
+	return fd.loses && (!fd.losesDoubted || o.doubted || fd.heldAtStop[o.node] ||
+		o.node != 0 && !known)
 }
 
-// fdDoubt is until when the server may not know what is stored of a device. deleted, if
-// any, are the nodes that alone it is of: a deletion leaves the rows of the others alone.
-type fdDoubt struct {
-	until   time.Time
-	deleted []types.NodeID
+// fdUnsure is an operation that lost its COMMIT, and until when the server may not know
+// what became of it.
+type fdUnsure struct {
+	op    *op
+	until time.Time
 }
 
-// and is the doubt with that of o, which got no answer at now.
-func (d fdDoubt) and(o *op, now time.Time) fdDoubt {
-	over := !now.Before(d.until)
-	alone := (o.name == fdDeletion || o.name == newDeletion) && o.node != 0
+// holds reports whether the transaction of the operation can have the row of a node, which
+// nothing else then writes: that of the node itself, of all that refer to a user or a key
+// that ends, or of all of a device that it approves or takes a node key from.
+func (u fdUnsure) holds(row *types.Node, machine types.NodeID) bool {
+	o := u.op
+
+	ofUser := func(id *uint) bool { return id != nil && *id == o.user }
 
 	switch {
-	case !alone || !over && d.deleted == nil:
-		d.deleted = nil
-	case over:
-		d.deleted = []types.NodeID{o.node}
-	default:
-		d.deleted = append(slices.Clone(d.deleted), o.node)
+	case o.node == row.ID:
+		return true
+	case o.client == nil && o.user != 0:
+		return ofUser(row.UserID) || ofUser(row.CreatedByUserID) ||
+			row.AuthKey != nil && ofUser(row.AuthKey.UserID)
+	case o.client == nil && o.key != "":
+		return row.AuthKeyID != nil && *row.AuthKeyID == keyID(o.key)
+	case o.machine != machine:
+		return false
 	}
 
-	d.until = now.Add(fdAsksAgain)
-
-	return d
+	// A login chooses among the nodes of its user, and takes over a tagged one.
+	return o.name == fdDecision ||
+		o.login != nil && (o.login.shares || o.login.byHand()) ||
+		o.client != nil && o.user != 0 && (row.IsTagged() || ofUser(row.UserID))
 }
 
-// of reports whether the row of node id may be other than memory has it.
-func (d fdDoubt) of(id types.NodeID) bool {
-	return !d.until.IsZero() && (d.deleted == nil || slices.Contains(d.deleted, id))
-}
+// TestALostCommitHoldsItsRows: a stop stores each row that the lost write does not hold.
+func TestALostCommitHoldsItsRows(t *testing.T) {
+	const device, other, node types.NodeID = 1, 2, 4
 
-// TestADeletionInDoubtIsOfItsNode: what got no answer is of the whole device, but for a
-// deletion.
-func TestADeletionInDoubtIsOfItsNode(t *testing.T) {
-	const goes, stays types.NodeID = 4, 5
-
-	deletion := &op{name: fdDeletion, node: goes}
-	login := &op{name: "a login with a key", node: goes}
-	now := time.Unix(1e9, 0)
+	client := &TestClient{}
+	mine := &types.Node{ID: node, UserID: new(uint(1))}
+	byKey := &types.Node{ID: node, UserID: new(uint(1)), AuthKeyID: new(uint64(7))}
+	made := &types.Node{ID: node, Tags: []string{"tag:a"}, CreatedByUserID: new(uint(2))}
 
 	for name, tt := range map[string]struct {
-		ops         []*op
-		goes, stays bool
+		op    op
+		row   *types.Node
+		on    types.NodeID
+		holds bool
 	}{
-		"nothing":                {},
-		"a deletion":             {[]*op{deletion}, true, false},
-		"two":                    {[]*op{deletion, {name: fdDeletion, node: stays}}, true, true},
-		"a login":                {[]*op{login}, true, true},
-		"a deletion and a login": {[]*op{deletion, login}, true, true},
-		"a login and a deletion": {[]*op{login, deletion}, true, true},
-		"of a node nobody knows": {[]*op{{name: newDeletion}}, true, true},
+		"a deletion of it":        {op{node: node, machine: device}, mine, device, true},
+		"a deletion of another":   {op{node: 5, machine: device}, mine, device, false},
+		"a decision":              {op{name: fdDecision, node: 5, machine: device}, mine, device, true},
+		"on another device":       {op{name: fdDecision, node: 5, machine: other}, mine, device, false},
+		"a login of its user":     {op{client: client, user: 1, node: 5, machine: device}, mine, device, true},
+		"a login of another":      {op{client: client, user: 2, node: 5, machine: device}, mine, device, false},
+		"a login may take tagged": {op{client: client, user: 1, node: 5, machine: device}, made, device, true},
+		"its user ends":           {op{user: 1}, mine, device, true},
+		"its maker ends":          {op{user: 2}, made, device, true},
+		"another user ends":       {op{user: 2}, mine, device, false},
+		"its key ends":            {op{key: "7"}, byKey, device, true},
+		"another key ends":        {op{key: "8"}, byKey, device, false},
 	} {
-		var d fdDoubt
-		for _, o := range tt.ops {
-			d = d.and(o, now)
-		}
-
-		assert.Equal(t, tt.goes, d.of(goes), name)
-		assert.Equal(t, tt.stays, d.of(stays), name)
+		assert.Equal(t, tt.holds, fdUnsure{op: &tt.op}.holds(tt.row, tt.on), name)
 	}
 }
 
@@ -2756,20 +2763,18 @@ type fdUntold struct {
 }
 
 // stopsUnsure notes, of a server about to stop, the nodes whose last seen a restart
-// loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those of a
-// device that stays in doubt, and all if the server stores nothing more.
+// loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those whose
+// row a lost write still holds, and all if the server stores nothing more.
 func (fd *frontDoor) stopsUnsure() {
-	fd.doubtedAtStop = map[types.NodeID]fdDoubt{}
-
-	for id, d := range fd.doubts {
-		if time.Now().Before(d.until) {
-			fd.doubtedAtStop[id] = d
-		}
-	}
+	// A fork has the same list.
+	unsure := slices.DeleteFunc(
+		slices.Clone(fd.unsure),
+		func(u fdUnsure) bool { return !time.Now().Before(u.until) },
+	)
 
 	clear(fd.doubts)
 
-	fd.userEndsLost = nil
+	fd.heldAtStop, fd.unsure, fd.userEndsLost = map[types.NodeID]bool{}, nil, nil
 
 	if !fd.loses {
 		return
@@ -2783,13 +2788,18 @@ func (fd *frontDoor) stopsUnsure() {
 	}
 
 	for _, row := range rows {
+		n, known := fd.w.Topology.Node(row.ID)
+		fd.heldAtStop[row.ID] = known && slices.ContainsFunc(
+			unsure,
+			func(u fdUnsure) bool { return u.holds(row, n.Machine()) },
+		)
+
 		nv, ok := st.GetNodeByID(row.ID)
 		if !ok || row.LastSeen == nil || !nv.LastSeen().Valid() {
 			continue
 		}
 
-		n, known := fd.w.Topology.Node(row.ID)
-		if (known && fd.doubtedAtStop[n.Machine()].of(row.ID) || fd.killed.Load()) &&
+		if (fd.heldAtStop[row.ID] || fd.killed.Load()) &&
 			(nv.ActiveSessions() > 0 ||
 				row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
 			fd.untold[row.ID] = fdUntold{at: *row.LastSeen, stop: fd.stopHow}
@@ -3002,7 +3012,7 @@ func (fd *frontDoor) explain(
 				}
 
 				var was *frontDoor
-				if o.lost && fd.stopped && fd.mayLose(o.machine, o.node) {
+				if o.lost && fd.stopped && fd.mayLose(o) {
 					was = m.fork()
 				}
 
@@ -3043,7 +3053,7 @@ func (fd *frontDoor) explain(
 			o.lostAtStop = false
 
 			// Of what the play has them be.
-			if fd.stopped && fd.mayLose(o.machine, o.node) && !not[o] &&
+			if fd.stopped && fd.mayLose(o) && !not[o] &&
 				fd.faults.takesBack(o, order) {
 				back = append(back, o)
 			}
@@ -3581,67 +3591,68 @@ func orderName(order []*op) string {
 // to it leaves fd be.
 func (fd *frontDoor) fork() *frontDoor {
 	m := &frontDoor{
-		t:             fd.t,
-		tb:            fd.tb,
-		run:           fd.run,
-		srv:           fd.srv,
-		sched:         fd.sched,
-		capSources:    fd.capSources,
-		chunks:        fd.chunks,
-		patient:       fd.patient,
-		clock:         fd.clock,
-		approval:      fd.approval,
-		magicDNS:      fd.magicDNS,
-		v2:            fd.v2,
-		tokenExpiry:   fd.tokenExpiry,
-		expires:       fd.expires,
-		verifiedOnly:  fd.verifiedOnly,
-		admission:     fd.admission,
-		w:             fd.w,
-		at:            fd.at,
-		settled:       fd.settled,
-		restarted:     fd.restarted,
-		policyDoc:     fd.policyDoc,
-		policyWrites:  fd.policyWrites,
-		policyStores:  fd.policyStores,
-		policyFile:    fd.policyFile,
-		policyTurn:    fd.policyTurn,
-		policyRelays:  fd.policyRelays,
-		given:         fd.given,
-		configured:    fd.configured,
-		elections:     fd.elections,
-		oidcUsers:     maps.Clone(fd.oidcUsers),
-		nodes:         map[types.NodeID]*fdNode{},
-		authKeys:      map[string]*fdKey{},
-		keys:          maps.Clone(fd.keys),
-		whose:         maps.Clone(fd.whose),
-		approvals:     maps.Clone(fd.approvals),
-		idle:          maps.Clone(fd.idle),
-		gone:          maps.Clone(fd.gone),
-		armed:         maps.Clone(fd.armed),
-		ended:         maps.Clone(fd.ended),
-		live:          maps.Clone(fd.live),
-		held:          maps.Clone(fd.held),
-		spoke:         map[types.NodeID]bool{},
-		new:           slices.Clone(fd.new),
-		births:        fd.births,
-		firstRows:     fd.firstRows,
-		keyless:       fd.keyless,
-		streamed:      fd.streamed,
-		onward:        maps.Clone(fd.onward),
-		usersFrom:     fd.nextUserID(),
-		racers:        fd.racers,
-		order:         true,
-		crowded:       fd.crowded,
-		faults:        fd.faults,
-		stopped:       fd.stopped,
-		loses:         fd.loses,
-		losesDoubted:  fd.losesDoubted,
-		doubtedAtStop: fd.doubtedAtStop,
-		stopHow:       fd.stopHow,
-		had:           fd.had,
-		waits:         fd.waits,
-		asksMade:      fd.asksMade,
+		t:            fd.t,
+		tb:           fd.tb,
+		run:          fd.run,
+		srv:          fd.srv,
+		sched:        fd.sched,
+		capSources:   fd.capSources,
+		chunks:       fd.chunks,
+		patient:      fd.patient,
+		clock:        fd.clock,
+		approval:     fd.approval,
+		magicDNS:     fd.magicDNS,
+		v2:           fd.v2,
+		tokenExpiry:  fd.tokenExpiry,
+		expires:      fd.expires,
+		verifiedOnly: fd.verifiedOnly,
+		admission:    fd.admission,
+		w:            fd.w,
+		at:           fd.at,
+		settled:      fd.settled,
+		restarted:    fd.restarted,
+		policyDoc:    fd.policyDoc,
+		policyWrites: fd.policyWrites,
+		policyStores: fd.policyStores,
+		policyFile:   fd.policyFile,
+		policyTurn:   fd.policyTurn,
+		policyRelays: fd.policyRelays,
+		given:        fd.given,
+		configured:   fd.configured,
+		elections:    fd.elections,
+		oidcUsers:    maps.Clone(fd.oidcUsers),
+		nodes:        map[types.NodeID]*fdNode{},
+		authKeys:     map[string]*fdKey{},
+		keys:         maps.Clone(fd.keys),
+		whose:        maps.Clone(fd.whose),
+		approvals:    maps.Clone(fd.approvals),
+		idle:         maps.Clone(fd.idle),
+		gone:         maps.Clone(fd.gone),
+		armed:        maps.Clone(fd.armed),
+		ended:        maps.Clone(fd.ended),
+		live:         maps.Clone(fd.live),
+		held:         maps.Clone(fd.held),
+		spoke:        map[types.NodeID]bool{},
+		new:          slices.Clone(fd.new),
+		births:       fd.births,
+		firstRows:    fd.firstRows,
+		keyless:      fd.keyless,
+		streamed:     fd.streamed,
+		onward:       maps.Clone(fd.onward),
+		usersFrom:    fd.nextUserID(),
+		racers:       fd.racers,
+		order:        true,
+		crowded:      fd.crowded,
+		faults:       fd.faults,
+		stopped:      fd.stopped,
+		loses:        fd.loses,
+		losesDoubted: fd.losesDoubted,
+		heldAtStop:   fd.heldAtStop,
+		stopHow:      fd.stopHow,
+		had:          fd.had,
+		waits:        fd.waits,
+		unsure:       fd.unsure,
+		asksMade:     fd.asksMade,
 	}
 
 	for id, nd := range fd.nodes {
@@ -3931,10 +3942,10 @@ func (fd *frontDoor) admin(
 			apply(m, o.at)
 		}
 
-		gone := new(bool)
+		var going fdGoing
 
 		if o.retry != nil {
-			gone = m.goesBeside(o, o.node)
+			going = m.goesBeside(o, o.node)
 		}
 
 		return func(*frontDoor) string {
@@ -3945,8 +3956,8 @@ func (fd *frontDoor) admin(
 				return fmt.Sprintf("%s fails: %v", name, err)
 			}
 
-			if got == http.StatusNotFound && *gone {
-				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+			if excuse := going.tells(err); excuse != "" {
+				m.steps = append(m.steps, excuse+name)
 
 				return ""
 			}
@@ -3967,23 +3978,125 @@ func (fd *frontDoor) admin(
 const (
 	fdExcuse     = "excuse: "
 	fdGoesBeside = "its node goes before the answer to "
+	// fdLeavesBeside is not one: [state.ErrNodeLeaving].
+	fdLeavesBeside = "its node is being deleted, says the answer to "
 )
 
-// goesBeside has m tell whether node id goes after o changed it and before o is answered:
-// memory has such a change first, and to store it finds no row then.
-func (fd *frontDoor) goesBeside(o *op, id types.NodeID) *bool {
-	gone, over := new(bool), false
+// fdGoing is how a node goes beside an operation that changes it: its row first.
+type fdGoing struct {
+	// gone is that the node is gone for all by the answer to the operation.
+	gone *bool
+	// leaves is that a deletion beside it takes the node, before or after it, and that
+	// of a user or a key runs, which the server does not wait for to tell which.
+	leaves *bool
+}
+
+// goesBeside has m tell how node id goes beside o, which changed it: memory has such a
+// change first, and to store it finds no row then.
+func (fd *frontDoor) goesBeside(o *op, id types.NodeID) fdGoing {
+	g := fdGoing{new(bool), new(bool)}
+	_, had := fd.w.Topology.Node(id)
+	over, held := false, fd.ownersHeld(o)
+	*g.leaves = !had && held
 
 	fd.watch = append(fd.watch, func(p *op) {
-		if over = over || o.before(p); over {
-			return
-		}
-
 		_, there := fd.w.Topology.Node(id)
-		*gone = *gone || !there
+		over = over || o.before(p)
+		*g.gone = *g.gone || !there && !over
+		*g.leaves = *g.leaves || held && had && !there && !o.before(p)
+		had = there
 	})
 
-	return gone
+	return g
+}
+
+// tells is what is accepted if err says that the node goes and it does, "" else. Who is
+// told that it is gone sees it nowhere after that; who is told that it is being deleted
+// may.
+func (g fdGoing) tells(err error) string {
+	switch {
+	case err == nil || g.gone == nil:
+	case *g.gone && strings.Contains(err.Error(), "404"):
+		return fdExcuse + fdGoesBeside
+	case *g.leaves && nodeLeaving(err):
+		return fdLeavesBeside
+	}
+
+	return ""
+}
+
+// nodeLeaving reports whether err is [state.ErrNodeLeaving], as an API or a map tells it.
+func nodeLeaving(err error) bool {
+	return err != nil &&
+		strings.Contains(err.Error(), "node is being deleted; look again")
+}
+
+// TestANodeOnItsWayOut: a write whose row is gone is told so only if nobody sees the node
+// after that, and that it is being deleted only while a user or a key is.
+func TestANodeOnItsWayOut(t *testing.T) {
+	const id types.NodeID = 4
+
+	gone := &fdRefusalError{status: http.StatusNotFound}
+	leaving := &fdRefusalError{
+		status: http.StatusServiceUnavailable, msg: []byte(state.ErrNodeLeaving.Error()),
+	}
+
+	for name, tt := range map[string]struct {
+		err error
+		// read is that a read between the write and the deletion began after the answer.
+		read, holds, stays, late, fine bool
+	}{
+		"gone":                           {err: gone, fine: true},
+		"gone, and seen since":           {err: gone, read: true},
+		"gone, and never deleted":        {err: gone, stays: true},
+		"leaving with its user":          {err: leaving, holds: true, fine: true},
+		"leaving, and seen since":        {err: leaving, holds: true, read: true, fine: true},
+		"leaving, and no user is":        {err: leaving},
+		"leaving, and never deleted":     {err: leaving, holds: true, stays: true},
+		"leaving, before a user's end":   {err: leaving, holds: true, late: true},
+		"a node of a device in doubt":    {err: state.ErrDeviceUnsure, holds: true},
+		"a write that nobody has failed": {holds: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := &op{sent: 1, began: 1, answered: 5, ended: 5}
+			sees := &op{sent: 4, began: 4, answered: 7, ended: 7}
+			ends := &op{sent: 2, began: 2, answered: 9, ended: 9, holdsOwners: tt.holds}
+
+			if tt.read {
+				sees.sent, sees.began = 6, 6
+			}
+
+			if tt.late {
+				ends.sent, ends.began = 8, 8
+			}
+
+			m := &frontDoor{beside: []*op{o, sees, ends}}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+			going := m.goesBeside(o, id)
+
+			for _, p := range m.beside {
+				if p == ends && !tt.stays {
+					m.w.Topology.Nodes = nil
+				}
+
+				for _, see := range m.watch {
+					see(p)
+				}
+			}
+
+			assert.Equal(t, tt.fine, going.tells(tt.err) != "")
+		})
+	}
+}
+
+// ownersHeld reports whether a deletion of a user or a key can run beside o, or one that
+// lost its COMMIT is not known yet: the server then cannot tell who took a row.
+func (fd *frontDoor) ownersHeld(o *op) bool {
+	return slices.ContainsFunc(fd.beside, func(p *op) bool {
+		return p.holdsOwners && !p.before(o) && !o.before(p)
+	}) || slices.ContainsFunc(fd.unsure, func(u fdUnsure) bool {
+		return u.op.holdsOwners && !u.until.Before(o.at.From)
+	})
 }
 
 // nodeOps are the operations on node n that its administrator and its client
@@ -4889,11 +5002,10 @@ func (fd *frontDoor) saysOp(
 			return func(*frontDoor) string { return "" }
 		}
 
-		gone := new(bool)
-
 		on, there := m.named(id, near.Machine(), k)
+		going := m.goesBeside(o, cmp.Or(on, id))
+
 		if there {
-			gone = m.goesBeside(o, on)
 
 			// Another client may have spoken for the node under the same key meanwhile.
 			if is, _ := m.w.Topology.Node(on); on != id || is.Client != near.Client ||
@@ -4909,8 +5021,8 @@ func (fd *frontDoor) saysOp(
 		}
 
 		return func(*frontDoor) string {
-			if *gone && err != nil && strings.Contains(err.Error(), "404") {
-				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+			if excuse := going.tells(err); excuse != "" {
+				m.steps = append(m.steps, excuse+name)
 
 				return ""
 			}
@@ -5017,7 +5129,7 @@ func (fd *frontDoor) logoutOp(
 			atOnce = !m.nodes[id].Ephemeral
 		}
 
-		gone := new(bool)
+		var going fdGoing
 
 		if m.holds(id, k) {
 			n, _ := m.w.Topology.Node(id)
@@ -5026,7 +5138,7 @@ func (fd *frontDoor) logoutOp(
 			m.logsOut(n, o.at)
 
 			if lives {
-				gone = m.goesBeside(o, id)
+				going = m.goesBeside(o, id)
 			}
 		}
 
@@ -5037,7 +5149,8 @@ func (fd *frontDoor) logoutOp(
 				return name + " fails: " + err.Error()
 			}
 
-			if *gone && said == (registerAnswer{expired: true}) && said != want {
+			if going.gone != nil && *going.gone &&
+				said == (registerAnswer{expired: true}) && said != want {
 				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
 
 				return ""
@@ -7305,18 +7418,6 @@ func (fd *frontDoor) names() func(at string) {
 		fd.t.Fatalf("the rows of a server about to stop: %v", err)
 	}
 
-	// What got no answer may be stored since, or not.
-	doubted := map[types.NodeID]bool{}
-
-	for _, nv := range fd.srv.State().ListNodes().All() {
-		if n, known := fd.w.Topology.Node(
-			nv.ID(),
-		); known &&
-			fd.doubtedAtStop[n.Machine()].of(n.ID) {
-			doubted[nv.ID()] = true
-		}
-	}
-
 	// The name of the row may come back only if the server may lose something.
 	had := map[types.NodeID][]string{}
 
@@ -7333,7 +7434,7 @@ func (fd *frontDoor) names() func(at string) {
 	return func(at string) {
 		for _, nv := range fd.srv.State().ListNodes().All() {
 			was := had[nv.ID()]
-			if len(was) > 0 && !doubted[nv.ID()] &&
+			if len(was) > 0 && !fd.heldAtStop[nv.ID()] &&
 				!slices.Contains(was, nv.GivenName()) {
 				fd.t.Fatalf(
 					"%s: the start names n%d %s, which had %v",
@@ -8002,10 +8103,9 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	// Of the node that has its node key by now, which another login may have taken.
 	n, held := l.holder(m)
 	id := n.ID
-	gone := new(bool)
+	going := m.goesBeside(l.op.then, cmp.Or(id, l.op.node))
 
 	if held {
-		gone = m.goesBeside(l.op.then, id)
 
 		l.describes(m, id)
 		m.rehosted(l.op.then, id, l.host)
@@ -8017,8 +8117,8 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	}
 
 	return func(*frontDoor) string {
-		if *gone && l.err != nil && strings.Contains(l.err.Error(), "404") {
-			m.steps = append(m.steps, fdExcuse+fdGoesBeside+"a login's report")
+		if excuse := going.tells(l.err); excuse != "" {
+			m.steps = append(m.steps, excuse+"a login's report")
 
 			return ""
 		}
@@ -8758,7 +8858,7 @@ func (fd *frontDoor) userEndOp(u policymodel.User, nodes bool) *op {
 		o.all = true
 	}
 
-	o.user = u.ID
+	o.user, o.holdsOwners = u.ID, true
 	o.again = func(at string) {
 		if !exists(fd) {
 			return
@@ -9274,7 +9374,7 @@ func (fd *frontDoor) keyEnds(id, how string) *op {
 
 		m.keyEnded(id)
 	})
-	o.key = id
+	o.key, o.holdsOwners = id, how == "removed"
 
 	return o
 }
@@ -11335,7 +11435,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		struck []fdStrike
-		doubts map[types.NodeID]fdDoubt
+		doubts map[types.NodeID]time.Time
 		of     types.NodeID
 		told   string
 		want   bool
@@ -11437,7 +11537,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 		{
 			"since before",
 			[]fdStrike{read},
-			map[types.NodeID]fdDoubt{device: {until: now.Add(time.Second)}},
+			map[types.NodeID]time.Time{device: now.Add(time.Second)},
 			another,
 			"",
 			true,
@@ -11447,7 +11547,7 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 		{
 			"over",
 			[]fdStrike{read},
-			map[types.NodeID]fdDoubt{device: {until: now.Add(-time.Second)}},
+			map[types.NodeID]time.Time{device: now.Add(-time.Second)},
 			another,
 			"",
 			false,
@@ -12674,11 +12774,6 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 			_, err = srv.State().SetApprovedRoutes(id, routes)
 			require.NoError(t, err)
 
-			doubted := map[types.NodeID]fdDoubt{}
-			if !tt.others {
-				doubted[id] = fdDoubt{until: time.Now()}
-			}
-
 			before := &frontDoor{
 				srv:     srv,
 				run:     &fdRun{tally: newFDTally()},
@@ -12688,8 +12783,8 @@ func TestStartTakesBackAFailedChange(t *testing.T) {
 				stopped: true,
 				loses:   !tt.inOrder,
 
-				losesDoubted:  tt.onItsWay,
-				doubtedAtStop: doubted,
+				losesDoubted: tt.onItsWay,
+				heldAtStop:   map[types.NodeID]bool{id: !tt.others},
 			}
 			before.w.Topology.Nodes = []policymodel.Node{
 				{ID: id, User: user.ID, Approved: []int{route}},
