@@ -221,6 +221,7 @@ var reauthSkipReasons = map[string]string{
 	"node-other-machine-asks/oa-expired-bounce/obs/filter-deleted":       deletedKept,
 	"node-other-machine-asks/oa-live-again-bounce/obs/filter-deleted":    deletedKept,
 	"node-other-machine-asks/oa-live-bounce/obs/filter-deleted":          deletedKept,
+	"node-expiry-off-stream-later/xt-policy-wait/obs/filter-deleted":     deletedKept,
 	"node-other-machine/om-deleted-own-ends/obs/filter-deleted":          deletedKept,
 	"node-other-machine/om-deleted-own-moved/obs/filter-deleted":         deletedKept,
 	"node-other-machine/om-deleted-own-moved-wait/obs/filter-deleted":    deletedKept,
@@ -341,6 +342,9 @@ var reauthDiffers = map[string]map[string]string{
 		"draw-2287/draw-2287-14-relogin/obs/filter":                        "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
 	},
 	keyToldAtOnce: {
+		"node-expiry-off-stream-later/xt-join-write/xt-join/self":                        "xt-join, approved true, sees peers true",
+		"node-expiry-off-stream-later/xt-join-write/xt-join/peer-key-obs":                "current",
+		"node-expiry-off-stream-later/xt-policy-write/xt-policy/self":                    "xt-policy, approved true, sees peers false",
 		"node-expiry-off-old-key/xo-runs-write/xo-runs/self":                             "xo-runs, approved true, sees peers true",
 		"node-expiry-off-old-key/xo-runs-write/xo-runs/peer-key-obs":                     "current",
 		"node-expiry-off-old-key/xo-restarts-write/xo-restarts/self":                     "xo-restarts, approved true, sees peers true",
@@ -605,7 +609,12 @@ func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 			results = append(results, "timeout")
 		}
 
-		if peerKeyState(step.Captures["obs"].Netmap, runningNetmap(step)) == "stale" {
+		if slices.ContainsFunc(
+			slices.Collect(maps.Keys(step.Captures)),
+			func(node string) bool {
+				return keyReplaced(step, node)
+			},
+		) {
 			// The recorder waited for the client to get the device's node key.
 			results = append(results, "not-converged")
 		}
@@ -646,21 +655,14 @@ func stillAsks(step testcapture.Step) bool {
 	return false
 }
 
-// runningNetmap is the netmap of the one client besides obs that runs, or nil.
-func runningNetmap(step testcapture.Step) *netmap.NetworkMap {
-	var found *netmap.NetworkMap
-
-	for node, view := range step.Captures {
-		if node != "obs" && view.BackendState == "Running" {
-			if found != nil {
-				return nil
-			}
-
-			found = view.Netmap
-		}
-	}
-
-	return found
+// keyReplaced reports whether SaaS had given the device of node another node key than its
+// client still has: an observer has the other key, or the recorder saw it in the API.
+func keyReplaced(step testcapture.Step, node string) bool {
+	return peerKeyState(
+		step.Captures["obs"].Netmap,
+		step.Captures[node].Netmap,
+	) == "stale" ||
+		strings.Contains(step.Note, "{device:"+node+"} has node key {nodekey:")
 }
 
 // requireSkipsNamed fails on an entry of the capture that named no check.
@@ -1503,7 +1505,7 @@ func (run *reauthRun) cellChecks(
 	if whole {
 		checks = append(
 			checks,
-			r.wholeChecks(cell, self, step.Captures["obs"].Netmap, want, got, shared)...)
+			r.wholeChecks(cell, self, keyReplaced(step, cell), want, got, shared)...)
 
 		check(
 			"addresses",
@@ -1603,7 +1605,7 @@ func (run *reauthRun) observerChecks(
 func (r *stepReplay) wholeChecks(
 	cell string,
 	self testcapture.Node,
-	observer *netmap.NetworkMap,
+	replaced bool,
 	want []deviceView,
 	got func() []deviceView,
 	shared bool,
@@ -1623,7 +1625,7 @@ func (r *stepReplay) wholeChecks(
 
 	if state := self.BackendState; state == "Running" || state == "NeedsMachineAuth" {
 		saas := func(n tailcfg.NodeView) string {
-			if peerKeyState(observer, self.Netmap) == "stale" {
+			if replaced {
 				return "old node key"
 			}
 
