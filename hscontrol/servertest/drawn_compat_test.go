@@ -164,6 +164,7 @@ var drawnDiffers = map[string]string{
 	"draw-2211/draw-2211-12-logout/dr-2/expires-in":              logoutDate,
 	"draw-2211/draw-2211-11-relogin/dr-2-copy/self":              newNameLate,
 	"draw-2211/draw-2211-07-logout/dr-2/expires-in":              logoutDate,
+	"draw-2207/draw-2207-05-logout/dr-2/expires-in":              logoutDate,
 	"draw-2194/draw-2194-21-logout/dr-1/expires-in":              logoutDate,
 	"draw-2194/draw-2194-16-logout/dr-1/expires-in":              logoutDate,
 	"draw-2209/draw-2209-17-relogin/dr-1-copy/state":             keyToldAtOnce,
