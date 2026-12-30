@@ -6363,7 +6363,7 @@ func (fd *frontDoor) sharing(
 	if copied {
 		l.client.machineKey = key.NewMachine()
 		l.near = policymodel.Node{Client: n.Client, Announced: n.Announced}
-		l.op.machine, l.op.node = 0, 0
+		l.op.machine, l.op.node, l.op.newDevice = 0, 0, true
 	}
 
 	return l.op
