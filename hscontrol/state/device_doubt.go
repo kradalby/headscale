@@ -508,8 +508,26 @@ func (s *State) tryLearn(dev device) error {
 	}
 
 	unlock()
+	s.storeDevice(dev)
 
 	return nil
+}
+
+// storeDevice stores what the rows of dev lack, once its doubt has ended: at the stop
+// the doubt of another device can take all the time before [State.lastTry] stores. What
+// fails here is left to [State.storeRows].
+func (s *State) storeDevice(dev device) {
+	ctx, cancel := context.WithTimeout(s.closing, settleTimeout)
+	defer cancel()
+
+	snap := s.Snapshot()
+
+	for _, id := range slices.Concat(snap.profiles(dev.machine), []types.NodeID{dev.node}) {
+		node, ok := snap.GetNode(id)
+		if ok && s.isBehind(id) && s.db.HoldLock(ctx) == nil {
+			_ = s.storeBehind(s.db.DB.WithContext(ctx), node)
+		}
+	}
 }
 
 // lockSettled takes the registration lock of dev's machine, with no doubt left

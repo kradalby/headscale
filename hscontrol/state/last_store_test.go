@@ -174,6 +174,64 @@ func TestStopStoresBesideHungDoubts(t *testing.T) {
 	assert.True(t, node.IsExpired(), "the stop lost the expire")
 }
 
+// TestStopStoresADeviceWhoseDoubtEnds: at the stop, the rows of a device are stored once
+// its doubt has ended, though the doubt of another device takes all the time.
+func TestStopStoresADeviceWhoseDoubtEnds(t *testing.T) {
+	d := newDoubtNode(t)
+	d.storeLastFor = 2 * time.Second
+
+	// Only its lock keeps the learner of a device from an answer.
+	unsure := func() (types.NodeView, func()) {
+		node, err := d.loginForTest(key.NewMachine().Public(), d.bob)
+		require.NoError(t, err)
+
+		locked, release := make(chan struct{}), make(chan struct{})
+
+		var held sync.WaitGroup
+
+		held.Go(func() {
+			defer d.lockRegistration(node.MachineKey())()
+
+			close(locked)
+			<-release
+		})
+
+		<-locked
+
+		d.doubt(
+			device{machine: node.MachineKey()},
+			func(doubt *deviceDoubt) { doubt.nodes[node.ID()] = nil },
+		)
+
+		return node, sync.OnceFunc(func() {
+			close(release)
+			held.Wait()
+		})
+	}
+
+	_, releaseHung := unsure()
+	defer releaseHung()
+
+	ends, release := unsure()
+	defer release()
+
+	_, ok := d.world.UpdateNode(ends.ID(), expireAt(time.Now().Add(-time.Minute)))
+	require.True(t, ok)
+	d.rowBehind(ends.ID())
+
+	// After the pass over all rows with which the stop begins.
+	time.AfterFunc(500*time.Millisecond, release)
+
+	next := restart(t, d.State)
+
+	releaseHung()
+	<-d.learned()
+
+	node, ok := next.GetNodeByID(ends.ID())
+	require.True(t, ok)
+	assert.True(t, node.IsExpired(), "the stop lost the expire")
+}
+
 // breakDatabaseLock has the connection break that holds the lock of s's database.
 func breakDatabaseLock(t *testing.T, s *State) {
 	t.Helper()
