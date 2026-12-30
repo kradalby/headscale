@@ -84,6 +84,14 @@ Each `main` commit that fixes a bug with a test:
 - Properties are named `TestRapid*`, and nothing else is. Heavy slots are
   named in `tools/pbt-soak.sh` in the same change.
 - A deleted test first moves its checks into a shared oracle.
+- Every part can run alone, with its own generator, so that parts can be
+  combined, timed and repeated:
+  - The body of a property is a named `func(t *rapid.T, ...)`. The loop, the
+    counts and the floors stay in `TestRapid*`.
+  - A case returns its failures itself. It needs no `TestMain`, no
+    environment and nothing that the case before left.
+  - A driver takes what it needs (a directory, a cleanup, a log), not the
+    outer `*testing.T`.
 - A new draw moves every fixed seed. Run the shrink tests without `-race`:
   they skip under it.
 - Concurrency is driven by a deterministic scheduler, not by sleeps. A
@@ -564,3 +572,11 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - a login by a client that is told "in doubt" for nothing: the client cuts the text, and the judge went by the text, so it saw only what the API answers | closed: oracle, `unsureOfNothing` goes by the status of a login too; plant read-of-login-says-unsure | done
 - a tag write that changes nothing, of a device whose tag has left the policy, also in another order, with a tag twice, or by a token | closed: rule from the recording node-tags-gone (`takesTags`, `MayNotTake`), and reach: `givesTagsAgain` through every API, `tagsMeet` beside the policy that loses the tag or another tag write. It makes no commit | done
 - an expiry that a write stored finer than the microsecond passed on SQLite, as the model cut only what PostgreSQL keeps; and one of now, cut, could lie before the request | closed: oracle, `Expiry.Holds` takes only a time that is cut, on both databases, clients and administrators ask for finer ones (`fdFiner`), and the clock of a case is finer too, for the times that the server gives by itself; plants expiry-uncut | done
+- key expiry turned off for an expired device of a user finishes the browser login that was opened for its node key, whether or not its client still waits | closed: rule from the recordings node-expiry-off-link, -link-more and -link-gone (`neverExpires`, the one place of the rule), and reach: `expiryOffMeets` leaves one or two logins open (a new profile's, one that names no old key, one of another machine) and turns expiry off through every API, by an administrator, a token that may write devices and one that may only read, beside a person who answers the link, another client under its node key, or another write; the client is there or comes back under its old key (`lockedOut`) | done
+- a link that nobody waits on, as `tailscale debug set-expire` leaves one, is finished by the same switch | closed: harness, the case notes every request for a new node key (`asksForKeys`), and `leftLink` takes the node key from the server only if a client asked for it | done
+- what a stop may leave out of the rows: the model let a device in doubt lose all of it | closed: oracle, `fdUnsure.holds` names the rows that the transaction of the lost write can have, and every other row must be stored after an orderly stop (TestALostCommitHoldsItsRows) | done
+- a write that found the row of its node gone, beside the deletion of a user or a key, was told so while lists still had the node | closed: oracle, `fdGoing`: after 404 nothing that starts later sees the node, and 503 "is being deleted" is right only while a deletion of a user or a key runs or is not known yet, and the node does go (TestANodeOnItsWayOut) | done
+- plants logout-not-stored and ask-too-late are not red in every series of 40 cases | reach: the first needs a race of a deadline and a stale logout, the second one of an ended key and a client that asks for a later end; each is red in two series of three | open: draw both more only if a real fault hides there
+- `Schedule.settle` may take a goroutine for idle that waits on the network of PostgreSQL and holds no lock: a statement then meets a lock timeout (55P03) in about one play of two hundred | suspected, not shown: the stacks of a red case must name that goroutine | open, no repair on a guess
+- the routes of a node whose login was finished by turning its key expiry off were not judged again by the policy, as every other login with a new node key has them (seed 2110000028, SQLite) | closed: the rule is recorded on SaaS, and reach: `approversMove` has the policy stop or begin to approve a route, or an administrator approve it, before the link and while a client waits; plant: `judgeRoutes` left out of that login | done
+- a link that a waiting client opened again after the server restarted, finished by expiry off, was not known if a client under its new node key then asked for an expiry (seed 2113000078, SQLite) | closed: oracle, `leftLink` leaves out only the clients that log in in the same race | done
