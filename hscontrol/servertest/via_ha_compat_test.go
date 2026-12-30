@@ -1308,7 +1308,8 @@ func (r *stepReplay) awaitRecorded(at time.Time) {
 }
 
 // comesBack holds that a client that starts again did, or, where the clock
-// tells what expired meanwhile, that it must log in.
+// tells what expired meanwhile, that it must log in: without a key, or with one
+// that SaaS refused too.
 func (r *stepReplay) comesBack(
 	t *testing.T,
 	stepName string,
@@ -1319,10 +1320,18 @@ func (r *stepReplay) comesBack(
 
 	r.stopped[a.Node] = false
 
-	if r.clocked && err != nil && strings.Contains(err.Error(), unexpectedAuthURL) {
-		r.awaitsLogin[a.Node] = true
+	if r.clocked && err != nil {
+		i := slices.IndexFunc(r.c.Steps, func(s testcapture.Step) bool {
+			return s.Name == stepName
+		})
 
-		return
+		if strings.Contains(err.Error(), unexpectedAuthURL) ||
+			keyRefusal(err.Error()) &&
+				keyRefusal(refusalWords(r.c.Steps[i].Register[a.Node])) {
+			r.awaitsLogin[a.Node] = true
+
+			return
+		}
 	}
 
 	require.NoError(t, err, "%s: %s", stepName, a.Kind)
