@@ -814,7 +814,10 @@ const refSteps = 10
 // drive draws a scenario and serves it step by step, incrementally, as the
 // world does, calling f after each with the nodes whose sessions read
 // then: every node at the start, the step's readers after it.
-func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
+func drive(
+	t *rapid.T,
+	f func(t *rapid.T, step int, sv *served, reads []types.NodeID),
+) {
 	s := policymodel.Scenarios(refSteps).Draw(t, "scenario")
 
 	slice, err := refSlice()
@@ -838,7 +841,7 @@ func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
 		all = append(all, n.ID)
 	}
 
-	f(0, sv, all)
+	f(t, 0, sv, all)
 
 	w := s.Start
 
@@ -856,7 +859,7 @@ func drive(t *rapid.T, f func(step int, sv *served, reads []types.NodeID)) {
 			return !ok
 		})
 
-		f(i+1, sv, reads)
+		f(t, i+1, sv, reads)
 
 		w = next
 	}
@@ -1016,90 +1019,96 @@ var (
 func TestRapidServedFiltersFollowReference(t *testing.T) {
 	t.Parallel()
 
-	var (
-		counts  judgedCounts
-		probes  int
-		classes policymodel.Verdicts
-		// fromNobody counts the capability rules that nobody was in the sources of.
-		fromNobody int
-	)
+	var j filterJudge
 
 	ran := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
 
-		capForm := policymodel.DrawOptions(t).CapabilitySources
+		j.capForm = policymodel.DrawOptions(t).CapabilitySources
 
-		drive(t, func(step int, sv *served, reads []types.NodeID) {
-			for _, id := range reads {
-				n, _ := sv.w.Topology.Node(id)
-
-				filters, facts, view := sv.ip, ReceiverFacts{}, policymodel.ModelView(
-					n,
-					sv.w,
-					nil,
-					nil,
-				)
-				if capForm {
-					filters, facts, view = sv.cap, sv.recv.Of(
-						id,
-					), sv.renderedView(
-						t,
-						step,
-						n,
-					)
-				}
-
-				got, err := filters.ForNode(id, facts)
-				if err != nil {
-					t.Fatalf("after step %d n%d: %v", step, id, err)
-				}
-
-				rep := classes.CompareAt(sv.ref, id, got, view, capForm)
-
-				if !capForm {
-					nobody, err := policymodel.SentFromNobody(got)
-					want := sv.ref.FromNobody(id)
-
-					if err != nil || !slices.Equal(want, nobody) {
-						t.Fatalf(
-							"after step %d n%d's filter grants from nobody %v, the reference %v: %v",
-							step,
-							id,
-							nobody,
-							want,
-							err,
-						)
-					}
-
-					fromNobody += len(want)
-				}
-
-				counts.judged++
-				probes += rep.Probes
-
-				if len(got) > 0 || len(sv.ref.Rules(id)) > 0 {
-					counts.atStake++
-				}
-
-				if !rep.Equivalent() {
-					t.Fatalf(
-						"after step %d n%d's filter (capability form %t) differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
-						step,
-						id,
-						capForm,
-						rep,
-						sv.ref.Rules(id),
-						got,
-					)
-				}
-			}
-		})
+		drive(t, j.judge)
 	})
 
-	t.Logf("%d probes; %d rules from nobody; %v", probes, fromNobody, &classes)
-	requireJudged(t, "served filters", counts, floorAddressForm, ran)
+	t.Logf("%d probes; %d rules from nobody; %v", j.probes, j.fromNobody, &j.classes)
+	requireJudged(t, "served filters", j.counts, floorAddressForm, ran)
+}
+
+// filterJudge is the judge of [TestRapidServedFiltersFollowReference], and what it met.
+type filterJudge struct {
+	capForm bool
+	counts  judgedCounts
+	probes  int
+	classes policymodel.Verdicts
+	// fromNobody counts the capability rules that nobody was in the sources of.
+	fromNobody int
+}
+
+func (j *filterJudge) judge(t *rapid.T, step int, sv *served, reads []types.NodeID) {
+	for _, id := range reads {
+		n, _ := sv.w.Topology.Node(id)
+
+		filters, facts, view := sv.ip, ReceiverFacts{}, policymodel.ModelView(
+			n,
+			sv.w,
+			nil,
+			nil,
+		)
+		if j.capForm {
+			filters, facts, view = sv.cap, sv.recv.Of(
+				id,
+			), sv.renderedView(
+				t,
+				step,
+				n,
+			)
+		}
+
+		got, err := filters.ForNode(id, facts)
+		if err != nil {
+			t.Fatalf("after step %d n%d: %v", step, id, err)
+		}
+
+		rep := j.classes.CompareAt(sv.ref, id, got, view, j.capForm)
+
+		if !j.capForm {
+			nobody, err := policymodel.SentFromNobody(got)
+			want := sv.ref.FromNobody(id)
+
+			if err != nil || !slices.Equal(want, nobody) {
+				t.Fatalf(
+					"after step %d n%d's filter grants from nobody %v, the reference %v: %v",
+					step,
+					id,
+					nobody,
+					want,
+					err,
+				)
+			}
+
+			j.fromNobody += len(want)
+		}
+
+		j.counts.judged++
+		j.probes += rep.Probes
+
+		if len(got) > 0 || len(sv.ref.Rules(id)) > 0 {
+			j.counts.atStake++
+		}
+
+		if !rep.Equivalent() {
+			t.Fatalf(
+				"after step %d n%d's filter (capability form %t) differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
+				step,
+				id,
+				j.capForm,
+				rep,
+				sv.ref.Rules(id),
+				got,
+			)
+		}
+	}
 }
 
 // renderedView is what node n's client knows when it filters, with the
@@ -1141,84 +1150,89 @@ func (sv *served) renderedView(
 func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 	t.Parallel()
 
-	var (
-		counts               judgedCounts
-		probes               int
-		rendered, referenced policymodel.Verdicts
-		form                 policymodel.FormJudge
-	)
+	var j capFormJudge
 
 	ran := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
 
-		drive(t, func(step int, sv *served, reads []types.NodeID) {
-			for _, id := range reads {
-				got, err := sv.cap.ForNode(id, sv.recv.Of(id))
-				if err != nil {
-					t.Fatalf("after step %d n%d: %v", step, id, err)
-				}
-
-				if msg := form.Check(sv.w, sv.ref, id, got, true); msg != "" {
-					t.Fatalf(
-						"after step %d n%d's capability-form filter is in the wrong form: %s\nheadscale %v",
-						step,
-						id,
-						msg,
-						got,
-					)
-				}
-
-				n, _ := sv.w.Topology.Node(id)
-				view := sv.renderedView(t, step, n)
-				rep := rendered.CompareAt(sv.ref, id, got, view, true)
-
-				counts.judged++
-				probes += rep.Probes
-
-				if len(got) > 0 || len(sv.ref.Rules(id)) > 0 {
-					counts.atStake++
-				}
-
-				if !rep.Equivalent() {
-					t.Fatalf(
-						"after step %d n%d's capability-form filter, with the netmap headscale renders, differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
-						step,
-						id,
-						rep,
-						sv.ref.Rules(id),
-						got,
-					)
-				}
-
-				self, refPeers := sv.ref.Netmap(id)
-				refCaps := policymodel.NewNetmapCaps(self, refPeers)
-				view = policymodel.ModelView(n, sv.w, &refCaps, nil)
-
-				rep = referenced.CompareAt(sv.ref, id, got, view, true)
-				probes += rep.Probes
-
-				if !rep.Equivalent() {
-					t.Fatalf(
-						"after step %d n%d's capability-form filter, with the reference's peers and stamps, differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
-						step,
-						id,
-						rep,
-						sv.ref.Rules(id),
-						got,
-					)
-				}
-			}
-		})
+		drive(t, j.judge)
 	})
 
-	t.Logf("%d probes", probes)
-	t.Logf("with the rendered netmap: %v", &rendered)
-	t.Logf("with the reference's netmap: %v", &referenced)
-	t.Logf("form: %v", &form)
-	requireJudged(t, "capability form", counts, floorCapForm, ran)
-	requireForm(t, form, ran)
+	t.Logf("%d probes", j.probes)
+	t.Logf("with the rendered netmap: %v", &j.rendered)
+	t.Logf("with the reference's netmap: %v", &j.referenced)
+	t.Logf("form: %v", &j.form)
+	requireJudged(t, "capability form", j.counts, floorCapForm, ran)
+	requireForm(t, j.form, ran)
+}
+
+// capFormJudge is the judge of [TestRapidCapabilityFormFollowsReference], and what it met.
+type capFormJudge struct {
+	counts               judgedCounts
+	probes               int
+	rendered, referenced policymodel.Verdicts
+	form                 policymodel.FormJudge
+}
+
+func (j *capFormJudge) judge(t *rapid.T, step int, sv *served, reads []types.NodeID) {
+	for _, id := range reads {
+		got, err := sv.cap.ForNode(id, sv.recv.Of(id))
+		if err != nil {
+			t.Fatalf("after step %d n%d: %v", step, id, err)
+		}
+
+		if msg := j.form.Check(sv.w, sv.ref, id, got, true); msg != "" {
+			t.Fatalf(
+				"after step %d n%d's capability-form filter is in the wrong form: %s\nheadscale %v",
+				step,
+				id,
+				msg,
+				got,
+			)
+		}
+
+		n, _ := sv.w.Topology.Node(id)
+		view := sv.renderedView(t, step, n)
+		rep := j.rendered.CompareAt(sv.ref, id, got, view, true)
+
+		j.counts.judged++
+		j.probes += rep.Probes
+
+		if len(got) > 0 || len(sv.ref.Rules(id)) > 0 {
+			j.counts.atStake++
+		}
+
+		if !rep.Equivalent() {
+			t.Fatalf(
+				"after step %d n%d's capability-form filter, with the netmap headscale renders, differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
+				step,
+				id,
+				rep,
+				sv.ref.Rules(id),
+				got,
+			)
+		}
+
+		self, refPeers := sv.ref.Netmap(id)
+		refCaps := policymodel.NewNetmapCaps(self, refPeers)
+		view = policymodel.ModelView(n, sv.w, &refCaps, nil)
+
+		rep = j.referenced.CompareAt(sv.ref, id, got, view, true)
+		j.probes += rep.Probes
+
+		if !rep.Equivalent() {
+			t.Fatalf(
+				"after step %d n%d's capability-form filter, with the reference's peers and stamps, differs from the reference (reference, candidate headscale): %s\nreference %v\nheadscale %v",
+				step,
+				id,
+				rep,
+				sv.ref.Rules(id),
+				got,
+			)
+		}
+	}
 }
 
 // TestRapidPeersAndRoutesFollowReference holds headscale's peers, after every
@@ -1229,125 +1243,131 @@ func TestRapidCapabilityFormFollowsReference(t *testing.T) {
 func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 	t.Parallel()
 
-	var peerCounts, routeCounts judgedCounts
-
-	contested := map[policymodel.Contested]int{}
+	j := peerJudge{contested: map[policymodel.Contested]int{}}
 
 	ran := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
 
-		drive(t, func(step int, sv *served, _ []types.NodeID) {
-			for _, n := range sv.w.Topology.Nodes {
-				got, want := sv.peersOf(n.ID), sv.ref.Peers(n.ID)
-				slices.Sort(got)
-
-				peerCounts.judged++
-
-				if len(got)+len(want) > 0 {
-					peerCounts.atStake++
-				}
-
-				if !slices.Equal(got, want) {
-					if k, ok := policymodel.ContestedPeers(sv.ref, n.ID, got); ok {
-						contested[k]++
-
-						continue
-					}
-
-					t.Fatalf(
-						"after step %d n%d is shown %v, the reference shows it %v",
-						step,
-						n.ID,
-						got,
-						want,
-					)
-				}
-			}
-
-			for _, n := range sv.list {
-				got, want := readersAndViewers(sv.peers, sv.list, n.ID)
-				if !slices.Equal(got, want) {
-					t.Fatalf(
-						"after step %d n%d has the readers %v, the views of %v hold it",
-						step,
-						n.ID,
-						got,
-						want,
-					)
-				}
-			}
-
-			for _, v := range sv.w.Topology.Nodes {
-				for _, p := range sv.ref.Peers(v.ID) {
-					peer, _ := sv.w.Topology.Node(p)
-
-					var routes []netip.Prefix
-
-					for _, r := range peer.Approved {
-						if slices.Contains(peer.Announced, r) {
-							routes = append(routes, policymodel.Prefixes[r])
-						}
-					}
-
-					// The world offers exit routes as a pair only
-					// ([types.Node.OfferedExitRoutes]).
-					if slices.ContainsFunc(routes, tsaddr.IsExitRoute) &&
-						(!slices.Contains(routes, tsaddr.AllIPv4()) || !slices.Contains(routes, tsaddr.AllIPv6())) {
-						routes = slices.DeleteFunc(routes, tsaddr.IsExitRoute)
-					}
-
-					if len(routes) == 0 {
-						continue
-					}
-
-					got, want := sv.sides.RouteAccess(
-						v.ID,
-						routes,
-					), sv.ref.Routes(
-						v.ID,
-						p,
-					)
-					slices.SortFunc(got, netip.Prefix.Compare)
-					slices.SortFunc(want, netip.Prefix.Compare)
-
-					routeCounts.judged++
-
-					if len(got)+len(want) > 0 {
-						routeCounts.atStake++
-					}
-
-					if !slices.Equal(got, want) {
-						if k, ok := policymodel.ContestedRoutes(
-							sv.ref,
-							v.ID,
-							p,
-							got,
-						); ok {
-							contested[k]++
-
-							continue
-						}
-
-						t.Fatalf(
-							"after step %d n%d is given %v of n%d's routes %v, the reference gives it %v",
-							step,
-							v.ID,
-							got,
-							p,
-							routes,
-							want,
-						)
-					}
-				}
-			}
-		})
+		drive(t, j.judge)
 	})
 
-	t.Logf("contested %v", policymodel.ContestedCounts(contested))
-	requireJudged(t, "peers", peerCounts, floorPeers, ran)
-	requireJudged(t, "routes", routeCounts, floorRoutes, ran)
+	t.Logf("contested %v", policymodel.ContestedCounts(j.contested))
+	requireJudged(t, "peers", j.peers, floorPeers, ran)
+	requireJudged(t, "routes", j.routes, floorRoutes, ran)
+}
+
+// peerJudge is the judge of [TestRapidPeersAndRoutesFollowReference], and what it met.
+type peerJudge struct {
+	peers, routes judgedCounts
+	contested     map[policymodel.Contested]int
+}
+
+func (j *peerJudge) judge(t *rapid.T, step int, sv *served, _ []types.NodeID) {
+	for _, n := range sv.w.Topology.Nodes {
+		got, want := sv.peersOf(n.ID), sv.ref.Peers(n.ID)
+		slices.Sort(got)
+
+		j.peers.judged++
+
+		if len(got)+len(want) > 0 {
+			j.peers.atStake++
+		}
+
+		if !slices.Equal(got, want) {
+			if k, ok := policymodel.ContestedPeers(sv.ref, n.ID, got); ok {
+				j.contested[k]++
+
+				continue
+			}
+
+			t.Fatalf(
+				"after step %d n%d is shown %v, the reference shows it %v",
+				step,
+				n.ID,
+				got,
+				want,
+			)
+		}
+	}
+
+	for _, n := range sv.list {
+		got, want := readersAndViewers(sv.peers, sv.list, n.ID)
+		if !slices.Equal(got, want) {
+			t.Fatalf(
+				"after step %d n%d has the readers %v, the views of %v hold it",
+				step,
+				n.ID,
+				got,
+				want,
+			)
+		}
+	}
+
+	for _, v := range sv.w.Topology.Nodes {
+		for _, p := range sv.ref.Peers(v.ID) {
+			peer, _ := sv.w.Topology.Node(p)
+
+			var routes []netip.Prefix
+
+			for _, r := range peer.Approved {
+				if slices.Contains(peer.Announced, r) {
+					routes = append(routes, policymodel.Prefixes[r])
+				}
+			}
+
+			// The world offers exit routes as a pair only
+			// ([types.Node.OfferedExitRoutes]).
+			if slices.ContainsFunc(routes, tsaddr.IsExitRoute) &&
+				(!slices.Contains(routes, tsaddr.AllIPv4()) || !slices.Contains(routes, tsaddr.AllIPv6())) {
+				routes = slices.DeleteFunc(routes, tsaddr.IsExitRoute)
+			}
+
+			if len(routes) == 0 {
+				continue
+			}
+
+			got, want := sv.sides.RouteAccess(
+				v.ID,
+				routes,
+			), sv.ref.Routes(
+				v.ID,
+				p,
+			)
+			slices.SortFunc(got, netip.Prefix.Compare)
+			slices.SortFunc(want, netip.Prefix.Compare)
+
+			j.routes.judged++
+
+			if len(got)+len(want) > 0 {
+				j.routes.atStake++
+			}
+
+			if !slices.Equal(got, want) {
+				if k, ok := policymodel.ContestedRoutes(
+					sv.ref,
+					v.ID,
+					p,
+					got,
+				); ok {
+					j.contested[k]++
+
+					continue
+				}
+
+				t.Fatalf(
+					"after step %d n%d is given %v of n%d's routes %v, the reference gives it %v",
+					step,
+					v.ID,
+					got,
+					p,
+					routes,
+					want,
+				)
+			}
+		}
+	}
 }
 
 // TestRapidStampsFollowReference holds the source capabilities headscale
@@ -1359,56 +1379,63 @@ func TestRapidPeersAndRoutesFollowReference(t *testing.T) {
 func TestRapidStampsFollowReference(t *testing.T) {
 	t.Parallel()
 
-	var counts judgedCounts
+	var j stampJudge
 
 	ran := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
 
-		drive(t, func(step int, sv *served, _ []types.NodeID) {
-			for _, n := range sv.w.Topology.Nodes {
-				var want []string
-				for _, s := range sv.ref.Stamps(n.ID) {
-					want = append(want, policymodel.StampPrefix+s)
-				}
-
-				for _, self := range []bool{false, true} {
-					var got []string
-
-					for c := range sv.render(n.ID, self).CapMap().All() {
-						if strings.Contains(
-							string(c),
-							strings.TrimPrefix(policymodel.StampPrefix, "https://"),
-						) {
-							got = append(got, string(c))
-						}
-					}
-
-					slices.Sort(got)
-
-					counts.judged++
-
-					if len(got)+len(want) > 0 {
-						counts.atStake++
-					}
-
-					if !slices.Equal(got, want) {
-						t.Fatalf(
-							"after step %d n%d is rendered (to itself %t) with stamps %v, the reference stamps it %v",
-							step,
-							n.ID,
-							self,
-							got,
-							want,
-						)
-					}
-				}
-			}
-		})
+		drive(t, j.judge)
 	})
 
-	requireJudged(t, "stamps", counts, floorStamps, ran)
+	requireJudged(t, "stamps", j.counts, floorStamps, ran)
+}
+
+// stampJudge is the judge of [TestRapidStampsFollowReference], and what it met.
+type stampJudge struct {
+	counts judgedCounts
+}
+
+func (j *stampJudge) judge(t *rapid.T, step int, sv *served, _ []types.NodeID) {
+	for _, n := range sv.w.Topology.Nodes {
+		var want []string
+		for _, s := range sv.ref.Stamps(n.ID) {
+			want = append(want, policymodel.StampPrefix+s)
+		}
+
+		for _, self := range []bool{false, true} {
+			var got []string
+
+			for c := range sv.render(n.ID, self).CapMap().All() {
+				if strings.Contains(
+					string(c),
+					strings.TrimPrefix(policymodel.StampPrefix, "https://"),
+				) {
+					got = append(got, string(c))
+				}
+			}
+
+			slices.Sort(got)
+
+			j.counts.judged++
+
+			if len(got)+len(want) > 0 {
+				j.counts.atStake++
+			}
+
+			if !slices.Equal(got, want) {
+				t.Fatalf(
+					"after step %d n%d is rendered (to itself %t) with stamps %v, the reference stamps it %v",
+					step,
+					n.ID,
+					self,
+					got,
+					want,
+				)
+			}
+		}
+	}
 }
 
 // TestRapidSSHFollowsReference holds what the policy serves for SSH, after
@@ -1420,53 +1447,58 @@ func TestRapidStampsFollowReference(t *testing.T) {
 func TestRapidSSHFollowsReference(t *testing.T) {
 	t.Parallel()
 
-	const baseURL = "https://headscale.example.com"
-
-	var (
-		counts judgedCounts
-		j      policymodel.SSHJudged
-	)
+	var j sshJudge
 
 	ran := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
 
-		drive(t, func(step int, sv *served, _ []types.NodeID) {
-			served := policymodel.SSHServed{
-				BaseURL: baseURL,
-				Policy: func(id types.NodeID) *tailcfg.SSHPolicy {
-					n, _ := sv.nm.Get(id)
-
-					pol, err := sv.pm.SSHPolicy(baseURL, n.View())
-					if err != nil {
-						t.Fatalf(
-							"after step %d n%d's SSH policy does not compile: %s",
-							step,
-							id,
-							stableError(err),
-						)
-					}
-
-					return pol
-				},
-				CheckParams: sv.pm.SSHCheckParams,
-			}
-
-			before := j
-
-			counts.judged++
-
-			if msg := sv.ref.JudgeSSH(served, &j); msg != "" {
-				t.Fatalf("after step %d: %s", step, msg)
-			}
-
-			if j.Granted > before.Granted || j.Rules > before.Rules {
-				counts.atStake++
-			}
-		})
+		drive(t, j.judge)
 	})
 
-	t.Logf("%+v", j)
-	requireJudged(t, "ssh", counts, floorSSH, ran)
+	t.Logf("%+v", j.met)
+	requireJudged(t, "ssh", j.counts, floorSSH, ran)
+}
+
+// sshJudge is the judge of [TestRapidSSHFollowsReference], and what it met.
+type sshJudge struct {
+	counts judgedCounts
+	met    policymodel.SSHJudged
+}
+
+func (j *sshJudge) judge(t *rapid.T, step int, sv *served, _ []types.NodeID) {
+	const baseURL = "https://headscale.example.com"
+
+	served := policymodel.SSHServed{
+		BaseURL: baseURL,
+		Policy: func(id types.NodeID) *tailcfg.SSHPolicy {
+			n, _ := sv.nm.Get(id)
+
+			pol, err := sv.pm.SSHPolicy(baseURL, n.View())
+			if err != nil {
+				t.Fatalf(
+					"after step %d n%d's SSH policy does not compile: %s",
+					step,
+					id,
+					stableError(err),
+				)
+			}
+
+			return pol
+		},
+		CheckParams: sv.pm.SSHCheckParams,
+	}
+
+	before := j.met
+
+	j.counts.judged++
+
+	if msg := sv.ref.JudgeSSH(served, &j.met); msg != "" {
+		t.Fatalf("after step %d: %s", step, msg)
+	}
+
+	if j.met.Granted > before.Granted || j.met.Rules > before.Rules {
+		j.counts.atStake++
+	}
 }
