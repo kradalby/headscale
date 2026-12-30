@@ -616,6 +616,9 @@ type reauthRun struct {
 
 	// waiting are the ends of the logins that clients wait on.
 	waiting map[string]<-chan error
+
+	// ends is, at the step that ends a replay early, why.
+	ends string
 }
 
 // wholeDevice reports whether capture id records whole devices: one device
@@ -1040,6 +1043,11 @@ func (run *reauthRun) hold(t *testing.T, step string, checks []stepCheck) {
 
 	prefix := run.c.TestID + "/" + step + "/"
 
+	if run.ends != "" {
+		checks = []stepCheck{ownersAsSaaS(checks)}
+		run.skips[prefix+checks[0].name] = run.ends
+	}
+
 	checks = slices.DeleteFunc(checks, func(ch stepCheck) bool {
 		i := slices.IndexFunc(reauthNotCompared, func(p string) bool {
 			return strings.HasPrefix(prefix+ch.name, p)
@@ -1060,6 +1068,20 @@ func (run *reauthRun) hold(t *testing.T, step string, checks []stepCheck) {
 	if len(checks) > 0 {
 		holdChecks(t, run.skips, prefix, checks, run.evaluated)
 	}
+}
+
+// ownersAsSaaS is the one check of a step that ends a replay early. The step gives a
+// device another owner than on SaaS; once it does not, the replay can go on.
+func ownersAsSaaS(checks []stepCheck) stepCheck {
+	return stepCheck{"owners", "as SaaS", func() string {
+		for _, ch := range checks {
+			if got := ch.got(); strings.HasSuffix(ch.name, "/owner") && got != ch.want {
+				return ch.name + ": " + got
+			}
+		}
+
+		return "as SaaS"
+	}}
 }
 
 // holdLogin checks that a replayed login ran to its own end: an approved one

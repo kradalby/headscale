@@ -1008,6 +1008,8 @@ func runDrawnHistory(t *testing.T, file string) {
 		}
 
 		if step.Name == last {
+			run.ends = ends
+			run.step(t, step)
 			t.Logf("ENDS %s: %s", step.Name, ends)
 
 			break
