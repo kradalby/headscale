@@ -256,6 +256,11 @@ func (s *State) finishWaitingLogin(
 			err,
 		)
 
+		// As in [State.rowGone]; ownersMu is held since before the row was read.
+		if errors.Is(err, ErrNodeNotInNodeStore) {
+			s.removeNode(id)
+		}
+
 		return types.NodeView{}, err
 	}
 

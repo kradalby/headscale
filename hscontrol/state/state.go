@@ -1445,13 +1445,22 @@ func (s *State) writeRowLocked(
 	return fresh, nil
 }
 
-// rowGone is the answer to a change of node id that memory has and that found no row. The
-// COMMIT of its user's deletion can have lost its answer since [State.lockRow]: the node
-// is then served on, and has the change.
+// rowGone is the answer to a change of node id that memory has and that found no row. Who
+// is told that the node is gone must not see it any more, so this takes it out of memory,
+// as its deletion does next. If the deletion of its user may have the row, the node stays
+// and has the change: all nodes of a user leave in one step.
 func (s *State) rowGone(id types.NodeID) error {
+	// Who deletes a user holds it. Not waited for, as the caller holds the row.
+	if !s.ownersMu.TryRLock() {
+		return ErrStoredLater
+	}
+	defer s.ownersMu.RUnlock()
+
 	if s.leavesWithUser(id) {
 		return ErrStoredLater
 	}
+
+	s.removeNode(id)
 
 	return fmt.Errorf("%w: %d", ErrNodeNotInNodeStore, id)
 }
@@ -1558,8 +1567,8 @@ func (s *State) deleteNode(node types.NodeView) error {
 	// The database is the durable source of truth. Only remove the in-memory
 	// node after its row is gone so a failed database write cannot make a live
 	// node look deleted until the next restart. The row lock stays out of this
-	// write: a persist that still finds the node updates no row and reports
-	// ErrNodeNotInNodeStore (persistNodeLocked), and holding it would keep
+	// write: a persist that still finds the node updates no row and takes the
+	// node out itself ([State.rowGone]), and holding it would keep
 	// concurrent deletes out of one group commit. The window between the row
 	// delete and this write is deliberate and short.
 	util.Yield("state: row deleted")
@@ -1642,8 +1651,9 @@ func (s *State) DeleteEphemeralNode(id types.NodeID) (bool, error) {
 		return false, err
 	}
 
-	// Keep session admission excluded until the node is gone from memory too.
-	return s.removeNode(id), nil
+	// Keep session admission excluded until the node is gone from memory too. Who found
+	// the row gone since can have taken it out.
+	return s.removeNode(id) || err == nil, nil
 }
 
 // ephemeralDeleteCandidate re-checks the node's lifetime under its row lock and

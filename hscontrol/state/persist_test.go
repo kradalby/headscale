@@ -5681,7 +5681,7 @@ func TestSetLastControlAddressRejects(t *testing.T) {
 }
 
 func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
-	// Both waits only tell a hang behind the held graph from a slow
+	// The waits only tell a hang behind the held graph from a slow
 	// machine, so the bound is far past a loaded host's scheduling delay.
 	const hangBound = 10 * time.Second
 
@@ -5718,7 +5718,8 @@ func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
 		time.Millisecond,
 		"SQL delete precedes graph publication",
 	)
-	// Memory still holds the node: persist must complete while graph deletion is blocked.
+	// Memory still holds the node: the persist finds no row, and is answered once the node
+	// has left the graph too, so that nobody sees one that was said to be gone.
 	_, ok = s.GetNodeByID(nodeID)
 	require.True(t, ok)
 
@@ -5726,17 +5727,10 @@ func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
 
 	go func() { err := s.persistNode(node); persistDone <- err }()
 
-	select {
-	case err := <-persistDone:
-		require.ErrorIs(
-			t,
-			err,
-			ErrNodeNotInNodeStore,
-			"a zero-row UPDATE cannot claim durable success",
-		)
-	case <-time.After(hangBound):
-		t.Error("persist blocked behind the graph delete")
-	}
+	require.Eventually(t, func() bool {
+		return stackContains("(*State).rowGone(")
+	}, hangBound, time.Millisecond, "the persist waits for the graph")
+	require.Empty(t, persistDone)
 
 	_, err := s.db.GetNodeByID(nodeID)
 	require.ErrorIs(
@@ -5748,6 +5742,18 @@ func TestPersistDuringDeleteDoesNotResurrectNode(t *testing.T) {
 	unblock()
 	<-barrierDone
 	require.NoError(t, <-deleteDone)
+
+	select {
+	case err := <-persistDone:
+		require.ErrorIs(
+			t,
+			err,
+			ErrNodeNotInNodeStore,
+			"a zero-row UPDATE cannot claim durable success",
+		)
+	case <-time.After(hangBound):
+		t.Error("the persist hangs after the graph delete")
+	}
 
 	_, ok = s.GetNodeByID(nodeID)
 	assert.False(t, ok)

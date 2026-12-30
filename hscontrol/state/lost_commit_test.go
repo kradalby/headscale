@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -1793,6 +1795,11 @@ func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 			node, err := s.loginForTest(key.NewMachine().Public(), alice)
 			require.NoError(t, err)
 
+			s.ownersMu.Lock()
+			unlockOwners := sync.OnceFunc(s.ownersMu.Unlock)
+
+			defer unlockOwners()
+
 			del, err := s.destroyUser(types.UserID(alice.ID), true, "")
 			require.NoError(t, err)
 
@@ -1801,13 +1808,125 @@ func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 
 			defer unlock()
 
-			require.ErrorIs(t, write(s, node), ErrNodeNotInNodeStore)
+			require.ErrorIs(t, write(s, node), ErrStoredLater, "not known yet")
 
 			s.userEndUnsureLocked(del)
+			unlockOwners()
 			require.ErrorIs(t, write(s, node), ErrStoredLater)
+
+			_, served := s.GetNodeByID(node.ID())
+			assert.True(t, served)
 		})
 	}
 }
+
+// TestWhoFindsTheRowGoneEndsTheNode: once a write of a node is told that it is gone,
+// nobody sees it, though its deletion has yet to take it out of memory. That one is still
+// answered as the one that deleted it, and does not free the addresses again.
+func TestWhoFindsTheRowGoneEndsTheNode(t *testing.T) {
+	deletions := map[string]func(*State, types.NodeView) error{
+		"an admin": func(s *State, n types.NodeView) error { return s.DeleteNode(n) },
+		"the collector": func(s *State, n types.NodeView) error {
+			deleted, err := s.DeleteEphemeralNode(n.ID())
+			if err == nil && !deleted {
+				return errNotDeleted
+			}
+
+			return err
+		},
+	}
+
+	for finder, find := range map[string]func(*State, types.NodeView) error{
+		"a report": func(s *State, n types.NodeView) error {
+			return s.UpdateNodeFromMapRequest(
+				context.Background(),
+				n.ID(),
+				tailcfg.MapRequest{
+					NodeKey:  n.NodeKey(),
+					DiscoKey: key.NewDisco().Public(),
+				},
+			)
+		},
+		"a rename": func(s *State, n types.NodeView) error {
+			_, err := s.RenameNode(n.ID(), "renamed")
+
+			return err
+		},
+		"an expire": func(s *State, n types.NodeView) error {
+			_, err := s.ExpireNodeAt(n.ID(), time.Now())
+
+			return err
+		},
+		"expiry off for a waiting login": func(s *State, n types.NodeView) error {
+			_, err := s.SetNodeKeyExpiryDisabled(n.ID(), true)
+
+			return err
+		},
+	} {
+		for deleter, end := range deletions {
+			t.Run(finder+" beside "+deleter, func(t *testing.T) {
+				s, alice, _ := loginState(t)
+				l := lostCommitLogins{t: t, s: s, user: alice}
+				node, err := l.join(
+					key.NewMachine().Public(),
+					l.keyFrom(db.NewPreAuthKey{Reusable: true, Ephemeral: true}),
+				)
+				require.NoError(t, err)
+
+				if finder == "expiry off for a waiting login" {
+					node, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
+					require.NoError(t, err)
+					openLink(t, s, node.MachineKey(), node.NodeKey())
+				}
+
+				var ended, found atomic.Int32
+
+				s.OnNodeDeleted(func(types.NodeID) { ended.Add(1) })
+
+				var (
+					rowDeleted atomic.Bool
+					told       error
+				)
+
+				require.NoError(t, s.db.DB.Callback().Delete().After("gorm:delete").
+					Register("row_deleted", func(tx *gorm.DB) {
+						if tx.Statement.Table == "nodes" {
+							rowDeleted.Store(true)
+						}
+					}))
+
+				// The deletion has let go of the row, and memory still has the node.
+				t.Cleanup(util.SetYield(func(at string) {
+					if at != "unlock" || !rowDeleted.Load() ||
+						rowHolders(s, node.ID()) > 0 || !found.CompareAndSwap(0, 1) {
+						return
+					}
+
+					lockorder.Elsewhere(func() {
+						_, served := s.GetNodeByID(node.ID())
+						assert.True(t, served)
+
+						told = find(s, node)
+
+						_, served = s.GetNodeByID(node.ID())
+						assert.False(
+							t,
+							served,
+							"seen after somebody was told that it is gone",
+						)
+					})
+				}))
+
+				require.NoError(t, end(s, node))
+				require.EqualValues(t, 1, found.Load())
+				require.ErrorIs(t, told, ErrNodeNotInNodeStore)
+				assert.EqualValues(t, 1, ended.Load(), "its addresses are freed once")
+			})
+		}
+	}
+}
+
+var errNotDeleted = errors.New("the collector deleted nothing")
 
 // TestStopLearnsOfTheUserThenOfTheDevice: at a stop a device that is in doubt tries for
 // the last time before the end of the user of one of its nodes is known. What memory has
