@@ -9175,7 +9175,7 @@ var fdAims = []struct {
 	},
 	{
 		fdChangesMany,
-		2,
+		4,
 		nil,
 	},
 	{
@@ -9299,6 +9299,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
+		if ops, n := fd.changesMany(); len(ops) > 0 {
+			return ops, n
+		}
+
 		if ops, n := fd.doubted(at); len(ops) > 0 {
 			return ops, n
 		}
@@ -9385,12 +9389,6 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	if len(ops) == 0 {
 		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
 			ops, focus = goes, n
-		}
-	}
-
-	if len(ops) == 0 {
-		if many, n := fd.changesMany(); len(many) > 0 {
-			return many, n
 		}
 	}
 
@@ -10107,7 +10105,12 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 
 		loses("(*State).DeleteUserIf(", late)
 
-		fd.endLost = u.ID
+		// The server cannot tell a COMMIT that was refused from one without an answer.
+		if !looks && uniform(fd.t, 4, "its end is not stored") == 0 {
+			fd.faults = &fdFaults{fails: true, in: fd.faults.in}
+			fd.faults.writes.Store(1)
+			fd.endLost = u.ID
+		}
 
 		end := fd.userEndOp(u, true)
 		end.over, meets.after = make(chan struct{}), end
@@ -10131,7 +10134,7 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 	return []*op{fd.policyOp()}
 }
 
-// afterLostEnd deletes a node twice at once whose user outlived an end that got no answer:
+// afterLostEnd deletes a node twice at once whose user outlived an end lost at its COMMIT:
 // what the server knows since then tells the later one that nothing is in doubt.
 func (fd *frontDoor) afterLostEnd() ([]*op, policymodel.Node) {
 	user := fd.endLost

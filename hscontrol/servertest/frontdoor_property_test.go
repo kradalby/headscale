@@ -418,7 +418,7 @@ type frontDoor struct {
 	// now is to be one ([frontDoor.comes]).
 	aim  string
 	aims bool
-	// endLost is a user whose end got no answer in a race before this one, or 0.
+	// endLost is a user whose end the race before this one lost at its COMMIT, or 0.
 	endLost uint
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
@@ -1216,7 +1216,8 @@ type fdFaults struct {
 	servedFirst, doubt       bool
 	// stops: the server stops at once after the race.
 	stops bool
-	// in is the call in which the COMMIT is that gets no answer, "" for any.
+	// in is the call in which the COMMIT is that gets no answer, or that the database
+	// refuses, "" for any.
 	in    string
 	meets []string
 	// stores, if set, is told that the row of a node is about to be written.
@@ -1321,6 +1322,7 @@ func readPoint(point string) bool {
 // one more.
 func (f *fdFaults) spares(point string, first bool) bool {
 	return !fdWrites(point) || f.failsNodes && point != "update nodes" ||
+		f.in != "" && (point != "commit" || !inCall(f.in)) ||
 		f.servedFirst && !inCall(fdServedFirst[0]) ||
 		first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0
 }
