@@ -9,6 +9,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"tailscale.com/types/key"
 )
 
 // DeviceApproval reports whether a new device waits for an administrator.
@@ -56,7 +57,7 @@ func (s *State) SetNodeApproval(
 		return types.NodeView{}, ErrNodeRevisionChanged
 	}
 
-	profiles, err := hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
+	_, err = hsdb.Write(s.deviceDB(), func(tx *gorm.DB) ([]types.NodeID, error) {
 		return hsdb.SetDeviceApproved(tx, node.MachineKey(), id, approved)
 	})
 	if err != nil {
@@ -65,12 +66,8 @@ func (s *State) SetNodeApproval(
 		return types.NodeView{}, err
 	}
 
-	// The last of them was deleted since.
-	if len(profiles) == 0 {
-		return types.NodeView{}, nodeWriteRefused(id, ErrNodeNotFound)
-	}
-
-	changed := s.publishApproval(profiles, approved)
+	// The decision comes before a deletion that has the row gone and not yet the node.
+	changed := s.publishApproval(node, approved)
 
 	// The decision is made whether the rest can be stored or not.
 	if s.isBehind(id) {
@@ -101,11 +98,13 @@ func (s *State) SetNodeApproval(
 
 // admit approves node, and the other profiles of its device, inside its
 // registration transaction: an administrator registered it, or it came with a
-// pre-approved key. It returns the profiles that memory must then have so too.
-func (s *State) admit(tx *gorm.DB, node *types.Node) ([]types.NodeID, error) {
+// pre-approved key.
+func (s *State) admit(tx *gorm.DB, node *types.Node) error {
 	node.Approved = true
 
-	return hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
+	_, err := hsdb.SetDeviceApproved(tx, node.MachineKey, node.ID, true)
+
+	return err
 }
 
 // approvedAsNew is the approval of a node that joins the device of profiles
@@ -144,25 +143,30 @@ func (s *State) decideAgain(
 	}
 }
 
-// publishApproval gives memory a committed decision, in one revision, and
-// returns the nodes it was new to. The rows can have it before memory does:
+// publishApproval gives memory a committed decision on the device of node, in one
+// revision, and returns the nodes it was new to. The rows can have it before memory does:
 // the outcome of the write that stored it may have stayed unknown.
-func (s *State) publishApproval(ids []types.NodeID, approved bool) []types.NodeID {
-	updates := s.approvalUpdates(ids, approved)
+func (s *State) publishApproval(node types.NodeView, approved bool) []types.NodeID {
+	updates := s.approvalUpdates(node.MachineKey(), node.ID(), approved)
 	s.world.UpdateNodes(updates)
 
 	return slices.Sorted(maps.Keys(updates))
 }
 
-// approvalUpdates are the edits of ids that give memory a decision it lacks.
+// approvalUpdates are the edits that give memory a decision it lacks on the device
+// machine, which node id is on. Every node of the device gets it, not those alone whose
+// row has it: one that a deletion took the row of is served until it leaves memory. The
+// caller holds the registration lock of the device.
 func (s *State) approvalUpdates(
-	ids []types.NodeID,
+	machine key.MachinePublic,
+	id types.NodeID,
 	approved bool,
 ) map[types.NodeID]UpdateNodeFunc {
 	snap := s.Snapshot()
-	updates := make(map[types.NodeID]UpdateNodeFunc, len(ids))
+	updates := make(map[types.NodeID]UpdateNodeFunc)
 
-	for _, id := range ids {
+	// An empty legacy key identifies no device.
+	for _, id := range append([]types.NodeID{id}, snap.profiles(machine)...) {
 		if node, ok := snap.GetNode(id); ok && node.Approved() != approved {
 			updates[id] = func(n *types.Node) { n.Approved = approved }
 		}

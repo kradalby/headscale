@@ -49,16 +49,22 @@ func loseNodeKey(n *types.Node, nodeKey key.NodePublic) {
 
 // loginStored is what the write of a login stored beside the login's own node.
 type loginStored struct {
-	// approved are the nodes that got the login's approval of their device.
-	approved []types.NodeID
+	// approves says that the login approved the device.
+	approves bool
 	// parted are the nodes that the login took its node key from, with their new
 	// one.
 	parted map[types.NodeID]key.NodePublic
 }
 
-// loginUpdates are the edits that give memory what a login stored of other nodes.
-func (s *State) loginUpdates(stored loginStored) map[types.NodeID]UpdateNodeFunc {
-	updates := s.approvalUpdates(stored.approved, true)
+// loginUpdates are the edits that give memory what a login to node stored of other nodes.
+func (s *State) loginUpdates(
+	node *types.Node,
+	stored loginStored,
+) map[types.NodeID]UpdateNodeFunc {
+	updates := make(map[types.NodeID]UpdateNodeFunc)
+	if stored.approves {
+		updates = s.approvalUpdates(node.MachineKey, node.ID, true)
+	}
 
 	for id, nodeKey := range stored.parted {
 		approve := updates[id]

@@ -1007,6 +1007,33 @@ func TestBackfillBesideTheEndOfAUser(t *testing.T) {
 	assert.Empty(t, changes)
 }
 
+// TestBackfillBesideADeletion: a backfill that finds the row of a node gone cannot give
+// it an address, so it does not leave it among the nodes that all got one.
+func TestBackfillBesideADeletion(t *testing.T) {
+	s, alice, bob := loginState(t)
+
+	leaves, err := s.loginForTest(key.NewMachine().Public(), alice)
+	require.NoError(t, err)
+	stays, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
+
+	stripIPv6(t, s, leaves.ID())
+	stripIPv6(t, s, stays.ID())
+	require.NoError(t, s.deleteNodeRow(leaves))
+
+	changes, err := s.BackfillNodeIPs()
+	require.NoError(t, err)
+	assert.Len(t, changes, 1)
+
+	n, ok := s.GetNodeByID(stays.ID())
+	require.True(t, ok)
+	assert.True(t, n.IPv6().Valid())
+
+	_, ok = s.GetNodeByID(leaves.ID())
+	assert.False(t, ok, "served without the address")
+	assert.False(t, s.ipAlloc.InUseForTesting(leaves.IPv4().Get()))
+}
+
 // TestDeleteFinishesADeadWinners: a delete that dropped the row and died before
 // it removed the graph node is finished by a later one, which also frees the
 // addresses. An admin's still answers that the node is gone: the winner can be

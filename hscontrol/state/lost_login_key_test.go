@@ -380,8 +380,8 @@ func TestPostgresLoginNamesWhatIsMissing(t *testing.T) {
 		_, err := s.writeLogin(
 			nil,
 			&types.Node{},
-			func(tx *gorm.DB) ([]types.NodeID, error) {
-				return nil, tx.Create(&tt.node).Error
+			func(tx *gorm.DB) (bool, error) {
+				return false, tx.Create(&tt.node).Error
 			},
 		)
 		require.ErrorIs(t, err, gorm.ErrForeignKeyViolated)

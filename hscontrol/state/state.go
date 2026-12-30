@@ -2372,7 +2372,13 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 	// has it, or its address would stay taken.
 	defer s.rows.lockAll()()
 
+	before := s.Snapshot()
+
 	changes, nodes, err := s.db.BackfillNodeIPs(s.ipAlloc)
+	if err == nil || errors.Is(err, hsdb.ErrCommitUnknown) {
+		s.endDeletionsLocked(before, nodes)
+	}
+
 	if errors.Is(err, hsdb.ErrCommitUnknown) {
 		err = s.settleBackfillLocked(nodes, err)
 	} else if err == nil {
@@ -2384,6 +2390,22 @@ func (s *State) BackfillNodeIPs() ([]string, error) {
 	}
 
 	return changes, nil
+}
+
+// endDeletionsLocked takes the nodes of before out of the graph that have no row in rows,
+// read since: until their deletion does so, they alone would lack what the rows got. The
+// caller holds ownersMu.
+func (s *State) endDeletionsLocked(before *Snapshot, rows types.Nodes) {
+	stored := make(set.Set[types.NodeID], len(rows))
+	for _, row := range rows {
+		stored.Add(row.ID)
+	}
+
+	for _, node := range before.ListNodes().All() {
+		if !stored.Contains(node.ID()) && !s.leavesWithUser(node.ID()) {
+			s.removeNode(node.ID())
+		}
+	}
 }
 
 // ExpireExpiredNodes marks nodes whose key expired since lastCheck offline.
@@ -3638,17 +3660,13 @@ func (s *State) applyAuthNodeUpdate(
 	stored, err := s.writeLogin(
 		params.User,
 		candidate,
-		func(tx *gorm.DB) ([]types.NodeID, error) {
+		func(tx *gorm.DB) (bool, error) {
 			err := writeLoginRow(tx, updateColumns, prior, candidate)
-			if err != nil {
-				return nil, err
+			if err != nil || !params.Approve {
+				return false, err
 			}
 
-			if !params.Approve {
-				return nil, nil
-			}
-
-			return s.admit(tx, candidate)
+			return true, s.admit(tx, candidate)
 		},
 	)
 	if err != nil {
@@ -3709,7 +3727,7 @@ func (s *State) publishRegistration(
 	prior, candidate *types.Node,
 	stored loginStored,
 ) (types.NodeView, error) {
-	updates := s.loginUpdates(stored)
+	updates := s.loginUpdates(candidate, stored)
 	updates[prior.ID] = s.registered(prior, candidate)
 
 	snap := s.world.update(func(nodes *nodeEdit) {
@@ -4023,15 +4041,11 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 	stored, err := s.writeLogin(
 		params.LoginUser,
 		&nodeToRegister,
-		func(tx *gorm.DB) ([]types.NodeID, error) {
-			var siblings []types.NodeID
-
+		func(tx *gorm.DB) (bool, error) {
 			if params.approves() {
-				var err error
-
-				siblings, err = s.admit(tx, &nodeToRegister)
+				err := s.admit(tx, &nodeToRegister)
 				if err != nil {
-					return nil, fmt.Errorf("approving the device: %w", err)
+					return false, fmt.Errorf("approving the device: %w", err)
 				}
 			}
 
@@ -4041,7 +4055,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 			// Nor the User: gorm would insert it, on every join.
 			err := tx.Omit("AuthKey", "User").Save(&nodeToRegister).Error
 			if err != nil {
-				return nil, fmt.Errorf("saving node: %w", err)
+				return false, fmt.Errorf("saving node: %w", err)
 			}
 
 			if params.PreAuthKey != nil {
@@ -4051,11 +4065,11 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 					!params.PreAuthKey.Reusable,
 				)
 				if err != nil {
-					return nil, fmt.Errorf("using pre auth key: %w", err)
+					return false, fmt.Errorf("using pre auth key: %w", err)
 				}
 			}
 
-			return siblings, nil
+			return params.approves(), nil
 		},
 	)
 	if err != nil {
@@ -4077,7 +4091,7 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
 
 	node := s.world.PutNewNode(
 		&nodeToRegister,
-		s.loginUpdates(stored),
+		s.loginUpdates(&nodeToRegister, stored),
 		s.decideAgain(name, profiles, params.approves()),
 	)
 
@@ -4441,7 +4455,7 @@ func (s *State) refreshUsersAfterRegistration(
 func (s *State) writeLogin(
 	user *types.User,
 	node *types.Node,
-	write func(tx *gorm.DB) ([]types.NodeID, error),
+	write func(tx *gorm.DB) (approves bool, err error),
 ) (loginStored, error) {
 	return hsdb.Write(s.deviceDB(), func(tx *gorm.DB) (loginStored, error) {
 		parted, err := s.partNodeKey(tx, node)
@@ -4449,8 +4463,8 @@ func (s *State) writeLogin(
 			return loginStored{}, err
 		}
 
-		siblings, err := write(tx)
-		stored := loginStored{approved: siblings, parted: parted}
+		approves, err := write(tx)
+		stored := loginStored{approves: approves, parted: parted}
 
 		refusal := hsdb.NodeRefusal(err)
 		if refusal != nil {
@@ -5050,7 +5064,7 @@ func (s *State) persistPAKReregistration(
 	user *types.User,
 	reauth bool,
 ) (loginStored, error) {
-	return s.writeLogin(user, candidate, func(tx *gorm.DB) ([]types.NodeID, error) {
+	return s.writeLogin(user, candidate, func(tx *gorm.DB) (bool, error) {
 		// Explicitly select all node columns so GORM includes nil/zero-value fields
 		// (see nodeUpdateColumns comment). AuthKeyID is excluded on MapRequest
 		// so a deleted key's stale reference is not persisted, but
@@ -5072,7 +5086,7 @@ func (s *State) persistPAKReregistration(
 
 		err := writeLoginRow(tx, reregColumns, prior, candidate)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 
 		// Only mark the key used on the *first* registration. On
@@ -5083,18 +5097,18 @@ func (s *State) persistPAKReregistration(
 		if reauth {
 			err := hsdb.ClaimPreAuthKey(tx, pak, shouldConsumePreAuthKey(pak))
 			if err != nil {
-				return nil, fmt.Errorf("using pre auth key: %w", err)
+				return false, fmt.Errorf("using pre auth key: %w", err)
 			}
 
 			// As on Tailscale SaaS, a new login with a pre-approved key
 			// approves the device again. A restart with the same node key
 			// is not a login and keeps the decision.
 			if pak.Preapproved {
-				return s.admit(tx, candidate)
+				return true, s.admit(tx, candidate)
 			}
 		}
 
-		return nil, nil
+		return false, nil
 	})
 }
 

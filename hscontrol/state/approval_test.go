@@ -981,17 +981,99 @@ func TestDeviceApprovalAnswersForADeletedNode(t *testing.T) {
 	assert.False(t, left.Approved(), "the decision holds for the other profile")
 }
 
-// TestApprovalOfADeviceThatIsGone: a decision on a device whose last node is
-// deleted before it is stored holds for nothing, so it does not succeed.
-func TestApprovalOfADeviceThatIsGone(t *testing.T) {
-	s, alice, _ := loginState(t)
+// TestApprovalWhileANodeIsDeleted: a node is served until its deletion took it out of
+// memory, which is after its row is gone. A decision on its device that comes between is
+// shown for it as for the others, whichever of them it names, or no order of the two
+// gives what a read shows.
+func TestApprovalWhileANodeIsDeleted(t *testing.T) {
+	for name, tt := range map[string]struct {
+		alone, namesOther bool
+	}{
+		"names the node":  {},
+		"names the other": {namesOther: true},
+		"no other":        {alone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, alice, bob := loginState(t)
+			mk := key.NewMachine().Public()
 
-	node, err := s.loginForTest(key.NewMachine().Public(), alice)
-	require.NoError(t, err)
-	require.NoError(t, s.db.DB.Unscoped().Delete(&types.Node{}, node.ID()).Error)
+			leaves, err := s.loginForTest(mk, alice)
+			require.NoError(t, err)
 
-	_, err = s.SetNodeApproval(node.ID(), "", false)
-	require.ErrorIs(t, err, ErrNodeNotInNodeStore)
+			named := leaves
+			ids := []types.NodeID{leaves.ID()}
+
+			if !tt.alone {
+				other, err := s.loginForTest(mk, bob)
+				require.NoError(t, err)
+
+				ids = append(ids, other.ID())
+				if tt.namesOther {
+					named = other
+				}
+			}
+
+			require.NoError(t, s.deleteNodeRow(leaves))
+
+			got, err := s.SetNodeApproval(named.ID(), "", false)
+			require.NoError(t, err)
+			assert.False(t, got.Approved())
+
+			for _, id := range ids {
+				n, ok := s.GetNodeByID(id)
+				require.True(t, ok)
+				assert.False(t, n.Approved(), "node %d", id)
+			}
+
+			require.True(t, s.removeNode(leaves.ID()))
+
+			_, err = s.SetNodeApproval(leaves.ID(), "", true)
+			require.ErrorIs(t, err, ErrNodeNotInNodeStore)
+		})
+	}
+}
+
+// TestLoginApprovesADeviceWhileANodeIsDeleted: as [TestApprovalWhileANodeIsDeleted], of
+// the decision that a login with a pre-approved key brings.
+func TestLoginApprovesADeviceWhileANodeIsDeleted(t *testing.T) {
+	for name, joins := range map[string]bool{"a new node": true, "a node again": false} {
+		t.Run(name, func(t *testing.T) {
+			s, alice, bob := loginState(t)
+			s.SetDeviceApprovalForTesting(true)
+
+			mk := key.NewMachine().Public()
+			leaves, err := s.loginForTest(mk, bob)
+			require.NoError(t, err)
+			require.False(t, leaves.Approved())
+
+			if !joins {
+				_, err = s.loginForTest(mk, alice)
+				require.NoError(t, err)
+			}
+
+			_, made, err := s.CreateAuthKeyIf(
+				hsdb.NewPreAuthKey{User: alice.TypedID(), Preapproved: true},
+				func(TagPolicy) error { return nil },
+			)
+			require.NoError(t, err)
+			require.NoError(t, s.deleteNodeRow(leaves))
+
+			got, err := s.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					NodeKey:  key.NewNode().Public(),
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: made.Key},
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "approved"},
+				},
+				mk,
+			)
+			require.NoError(t, err)
+			assert.True(t, got.Approved())
+
+			n, ok := s.GetNodeByID(leaves.ID())
+			require.True(t, ok)
+			assert.True(t, n.Approved())
+		})
+	}
 }
 
 // TestLoginWhoseNameIsNotStored: another node takes the name of a login while that is
