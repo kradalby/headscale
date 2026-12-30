@@ -782,7 +782,7 @@ func ClaimPreAuthKey(tx *gorm.DB, k *types.PreAuthKey, consume bool) error {
 
 	res := q.Updates(map[string]any{
 		"used":       used,
-		"first_used": gorm.Expr("COALESCE(first_used, ?)", time.Now().UTC()),
+		"first_used": gorm.Expr("COALESCE(first_used, ?)", storedNow()),
 	})
 	if res.Error != nil {
 		return fmt.Errorf("updating key used status in database: %w", res.Error)

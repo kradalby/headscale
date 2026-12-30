@@ -971,6 +971,19 @@ func TestCredentialTimesAreStoredToTheMicrosecond(t *testing.T) {
 
 		require.Equal(t, created.Add(time.Hour), asked, "the caller's own time")
 
+		pak := &types.PreAuthKey{ID: auth.ID}
+
+		require.NoError(
+			t,
+			db.Write(func(tx *gorm.DB) error { return ClaimPreAuthKey(tx, pak, false) }),
+		)
+		require.Zero(
+			t,
+			pak.FirstUsed.Nanosecond()%int(time.Microsecond),
+			"first used %s",
+			pak.FirstUsed,
+		)
+
 		require.NoError(t, db.ExpireAPIKey(api))
 		require.NoError(t, db.ExpirePreAuthKey(auth.ID))
 
