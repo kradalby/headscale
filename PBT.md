@@ -96,10 +96,13 @@ Each `main` commit that fixes a bug with a test:
   report, with `-rapid.checks=1`. The run's base seed (`ran:`) replays its
   first check, not the failing one.
 - A front door case draws the same in every play, and its clock is the same
-  at every step (`TestTheFrontDoorReplays`), but for a COMMIT that arrives
-  late on PostgreSQL and a race in which connections break. If a case does not repeat, play it with `-rapid.v`
-  twice and compare the lines of the draws and releases: the first that
-  differs shows what the bubble does not own.
+  at every step (`TestTheFrontDoorReplays`), but for a race in which
+  connections break. A case that repeats when played alone may not after
+  others in one process: play the run again too. If a case does not repeat,
+  play it with `-rapid.v` twice and compare the lines of the draws and
+  releases: the first that differs shows what the bubble does not own.
+- A seed builds the case of one set of options: the steps
+  (`-rapid.steps`) and `HEADSCALE_TEST_JOINS_RACE` are part of it.
 - "flaky test, can not reproduce a failure" is rapid's verdict on its
   shrink, not on the bug: the yield scheduler's draws follow which
   goroutines reach a point, so the failfile's bitstream overruns. The
@@ -528,6 +531,10 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - an ephemeral node "is still stored" after its timeout: the client of a login left open under its node key went without an answer, and the server took the follow-up as the start of the node, which has the timer run anew (case seed 18249932770094994 on 84e39e14e) | closed: oracle, `followedUp`; TestAFollowUpStartsTheTimerAgain | done
 - a tagged node was given its own tag again after the policy had lost it (TestRapidWorldsAreReachable, seed 334197387698117111) | closed: harness, `approverAwayScript` leaves such a node out; TestApproverScriptsRetagWithDefinedTags | done
 - a race that ran another way in the next play of its seed, so a failure could be neither replayed nor shrunk | closed: harness, seven causes: the one connection of SQLite went to any that waited (`oneConn`, a point of the schedule now), the end of an HTTP server took a random time (`TestServer.Close` goes on from a whole moment), two connections of one client had one name (`dialAs` numbers them), a mutex went to who let go of it or to who waited (`lockorder.Release` is a point), the server waited a random time before it asked the database again (`untilAnswered`), a slow answer of PostgreSQL counted as a wait for a row (`Schedule.Waiting`), and how often the case asked for a follow-up went by the machine (`awaitFollowup`) | done
+- `TestTheFrontDoorReplays` holds none of the seven causes above by itself: with the repair of any one taken out, no case was found that differs when played alone, in one or two series of 24 on each database; the random wait and the follow-up differed only after other cases in the same process (case seeds 2051000015 on PostgreSQL, 2051000105 on SQLite) | open: a pair of whole series per cause would hold them, at minutes a run, too slow for a pull request | a pair of series in the soak
+- a stream that waits as another login takes the node key of its client, whose own node is then deleted: the model had the stream end with the node, the server goes on with it for the node that has the key now (case seed 537136961131428980) | closed: model, `streamsAs` (TestAStreamGoesOnAsAnotherNode) | done
+- operations of a race that did not say which device they are on, so no rule for a device in doubt saw them: a deletion of a new node, whose lost COMMIT keeps the last seen of the device's other nodes from the database at a stop (case seed 666063254495167988), a stale logout, a login's own report, a login at the provider on a new device | closed: harness, `offDevice` fails the race for any such operation, and `unsureOfNothing` no longer takes one without a device for the device it asks after (TestAnOperationSaysItsDevice) | done
+- a key's first use is stored to the microsecond, and no property sees it cut: no API shows the time | held by the unit test of the credentials alone (credential_test.go) | none
 - a wait for the row of a COMMIT that is on its way, on PostgreSQL: the server's limit ended by the real clock, or the schedule had the COMMIT arrive first, so such a race could run another way in the next play (case seed 2051000153) | closed: harness, `fdLate.limit` says for each such wait whether it gives up at once or has no limit, and `drawOutlasts` draws how many give up; both ends are reached (TestAWaitForALateCommitEndsAsTold) | done
 - a login that is told "in doubt" though the server has long learned what is stored | closed: oracle, the turn at which it knows is noted (`fdFaults.learns`), and none may be told so after it; TestALoginIsInDoubtTillTheServerKnows | done
 - a user whose end got no answer, whose nodes left one by one: what met it was seldom a node of that user, and nobody looked before the rest went | closed: reach, `lostWrite` prefers users with nodes on several devices, the end stays unknown for a whole race and a list of the nodes is read in it; plant: a node leaves alone, caught in 2 of 3 series of 40 on PostgreSQL, as few cases draw a user's end | more cases in the soak
