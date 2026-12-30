@@ -121,6 +121,8 @@ func unsureUserMsg(told error) string {
 	switch {
 	case errors.Is(told, state.ErrStoredLater):
 		return "The change is made. You can close this window."
+	case errors.Is(told, state.ErrNodeLeaving):
+		return "The device is being deleted. Start the login again on it in a moment."
 	case errors.Is(told, state.ErrUserUnsure):
 		// The provider's answer that brought the user is spent.
 		return "Nothing was changed. Start the login again on your device in a moment."

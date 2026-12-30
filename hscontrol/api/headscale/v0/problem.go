@@ -451,8 +451,12 @@ func mapError(ctx context.Context, err error, declared []Code, own []answer) err
 	told := state.Unsure(err)
 	if !ok && told != nil {
 		detail := "Nothing was changed; try again."
-		if errors.Is(told, state.ErrStoredLater) {
+
+		switch {
+		case errors.Is(told, state.ErrStoredLater):
 			detail = "The change is made; there is no need to send it again."
+		case errors.Is(told, state.ErrNodeLeaving):
+			detail = "The node is being deleted; look again."
 		}
 
 		p, ok = unhealthyFor(detail, ReasonDeviceUnsure, told.Error()), true

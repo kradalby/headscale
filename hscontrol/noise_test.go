@@ -743,7 +743,9 @@ func TestPostgresLoginWithAKeyThatGoes(t *testing.T) {
 func TestServerFault(t *testing.T) {
 	cause := db.ErrCommitUnknown
 
-	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+	for _, told := range []error{
+		state.ErrDeviceUnsure, state.ErrStoredLater, state.ErrNodeLeaving,
+	} {
 		code, text := serverFault(fmt.Errorf("%w: %w", told, cause))
 		assert.Equal(t, http.StatusServiceUnavailable, code)
 		assert.Equal(t, told.Error(), text)

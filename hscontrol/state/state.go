@@ -1349,11 +1349,17 @@ var ErrStoredLater = errors.New(
 		"the change is in force and is stored after that",
 )
 
-// Unsure is what a client is told of err, [ErrDeviceUnsure], [ErrStoredLater] or
-// [ErrUserUnsure], or nil for another error. The cause of err can name the
+// ErrNodeLeaving is a write of a node that found no row, while memory still has the node: a
+// deletion, of it or of its user, has yet to take it out.
+var ErrNodeLeaving = errors.New("the node is being deleted; look again")
+
+// Unsure is what a client is told of err, [ErrDeviceUnsure], [ErrStoredLater],
+// [ErrNodeLeaving] or [ErrUserUnsure], or nil for another error. The cause of err can name the
 // database, which is not for an answer.
 func Unsure(err error) error {
-	for _, told := range []error{ErrDeviceUnsure, ErrStoredLater, ErrUserUnsure} {
+	for _, told := range []error{
+		ErrDeviceUnsure, ErrStoredLater, ErrNodeLeaving, ErrUserUnsure,
+	} {
 		if errors.Is(err, told) {
 			return told
 		}
@@ -1447,17 +1453,17 @@ func (s *State) writeRowLocked(
 
 // rowGone is the answer to a change of node id that memory has and that found no row. Who
 // is told that the node is gone must not see it any more, so this takes it out of memory,
-// as its deletion does next. If the deletion of its user may have the row, the node stays
-// and has the change: all nodes of a user leave in one step.
+// as its deletion does next. If the deletion of its user may have the row, the node stays:
+// all nodes of a user leave in one step.
 func (s *State) rowGone(id types.NodeID) error {
 	// Who deletes a user holds it. Not waited for, as the caller holds the row.
 	if !s.ownersMu.TryRLock() {
-		return ErrStoredLater
+		return ErrNodeLeaving
 	}
 	defer s.ownersMu.RUnlock()
 
 	if s.leavesWithUser(id) {
-		return ErrStoredLater
+		return ErrNodeLeaving
 	}
 
 	s.removeNode(id)
@@ -1883,7 +1889,7 @@ func (s *State) Disconnect(id types.NodeID, epoch uint64) error {
 		// A node whose row a lifetime delete already dropped still clears
 		// its session here; the delete finishes removing the node
 		// microseconds later, so this is the expected race, not a fault.
-		if errors.Is(err, ErrNodeNotInNodeStore) {
+		if errors.Is(err, ErrNodeNotInNodeStore) || errors.Is(err, ErrNodeLeaving) {
 			log.Debug().
 				Err(err).
 				EmbedObject(node).

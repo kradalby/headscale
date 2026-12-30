@@ -28,7 +28,9 @@ import (
 
 // A write of a device in doubt is no fault, and the answer says whether it is made.
 func TestMapErrorDeviceUnsure(t *testing.T) {
-	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+	for _, told := range []error{
+		state.ErrDeviceUnsure, state.ErrStoredLater, state.ErrNodeLeaving,
+	} {
 		err := mapError(
 			t.Context(),
 			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),

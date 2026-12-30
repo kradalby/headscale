@@ -1771,8 +1771,8 @@ func TestWritesOfANodeThatMayLeaveWithItsUser(t *testing.T) {
 }
 
 // TestWriteThatTheEndOfAUserOvertakes: the end of a user comes in doubt between a change
-// of a node in memory and the write of its row, which finds none. The node is served with
-// the change, so it is not answered as gone.
+// of a node in memory and the write of its row, which finds none. The node is still served,
+// so it is not answered as gone, nor as changed.
 func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 	t.Parallel()
 
@@ -1808,11 +1808,11 @@ func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 
 			defer unlock()
 
-			require.ErrorIs(t, write(s, node), ErrStoredLater, "not known yet")
+			require.ErrorIs(t, write(s, node), ErrNodeLeaving, "not known yet")
 
 			s.userEndUnsureLocked(del)
 			unlockOwners()
-			require.ErrorIs(t, write(s, node), ErrStoredLater)
+			require.ErrorIs(t, write(s, node), ErrNodeLeaving)
 
 			_, served := s.GetNodeByID(node.ID())
 			assert.True(t, served)

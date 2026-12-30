@@ -400,6 +400,17 @@ func TestHttpUserError(t *testing.T) {
 			wantNotContain: "database",
 		},
 		{
+			name: "a node on its way out",
+			err: fmt.Errorf(
+				"%w: %w",
+				state.ErrNodeLeaving,
+				db.ErrCommitUnknown,
+			),
+			wantCode:       http.StatusServiceUnavailable,
+			wantContains:   "The device is being deleted.",
+			wantNotContain: "database",
+		},
+		{
 			name:         "html_structure_present",
 			err:          NewHTTPError(http.StatusGone, "session expired", nil),
 			wantCode:     http.StatusGone,

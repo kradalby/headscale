@@ -50,7 +50,9 @@ func TestMapErrorPolicyCheckBusy(t *testing.T) {
 func TestMapErrorDeviceUnsure(t *testing.T) {
 	t.Parallel()
 
-	for _, told := range []error{state.ErrDeviceUnsure, state.ErrStoredLater} {
+	for _, told := range []error{
+		state.ErrDeviceUnsure, state.ErrStoredLater, state.ErrNodeLeaving,
+	} {
 		err := mapError(
 			"setting device authorization",
 			fmt.Errorf("%w: %w", told, db.ErrCommitUnknown),
