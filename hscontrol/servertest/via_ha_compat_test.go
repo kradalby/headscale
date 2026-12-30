@@ -826,10 +826,8 @@ type stepReplay struct {
 	// answered are the entries of [answerDiffers] the replay reached.
 	answered map[string]bool
 
-	// profiles holds the login a node switched away from, infos what it
-	// reported there.
-	profiles map[string]persist.Persist
-	infos    map[string]*tailcfg.Hostinfo
+	// profiles are the login profiles of each client.
+	profiles map[string]*clientProfiles
 
 	// keyExpires holds each minted key's SaaS expiry until the replay has
 	// expired it; see [stepReplay.expireDueKeys].
@@ -991,8 +989,7 @@ func newStepReplay(
 		askedCut: map[string]time.Duration{},
 
 		expirySet: map[string]time.Time{},
-		profiles:  map[string]persist.Persist{},
-		infos:     map[string]*tailcfg.Hostinfo{},
+		profiles:  map[string]*clientProfiles{},
 		stopped:   map[string]bool{},
 
 		oauthSecrets: map[string]string{},
@@ -1115,7 +1112,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			}
 
 		case "relogin", "restart":
-			r.mergeProfiles(a.Node)
+			r.keepLogin(a.Node)
 
 			if a.Kind == "restart" && a.Key == "" {
 				r.restart(ctx, t, step, i)
@@ -1135,20 +1132,32 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 
 			switch strings.Join(a.Args, " ") {
 			case "new":
-				r.profiles[a.Node] = cl.Persist()
-				r.infos[a.Node] = r.hostinfo[a.Node]
+				ps := r.keepLogin(a.Node)
+				ps.left, ps.current = ps.current, &clientProfile{}
+
 				r.hostinfo[a.Node] = r.hostinfo[a.Node].Clone()
 				r.hostinfo[a.Node].RoutableIPs = nil
 			case "back":
-				// Two profiles that get one device become one, so there was
-				// nothing to switch to and the client asked for nothing.
-				if r.clocked && len(step.Register[a.Node]) == 0 {
+				ps := r.keepLogin(a.Node)
+				same := ps.left == ps.current
+
+				if r.clocked {
+					require.Equal(
+						t,
+						len(step.Register[a.Node]) == 0,
+						same,
+						"%s: the client had nothing to switch to",
+						step.Name,
+					)
+				}
+
+				if same {
 					continue
 				}
 
-				login := r.profiles[a.Node]
-				r.profiles[a.Node] = cl.Persist()
-				r.hostinfo[a.Node], r.infos[a.Node] = r.infos[a.Node], r.hostinfo[a.Node]
+				ps.left, ps.current = ps.current, ps.left
+				login := ps.current.login
+				r.hostinfo[a.Node] = ps.current.info
 
 				err := cl.Login(
 					ctx,
@@ -1251,6 +1260,8 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			t.Fatalf("%s: no replay for action %q", step.Name, a.Kind)
 		}
 	}
+
+	r.settleProfiles(step)
 
 	return refused
 }
@@ -1631,21 +1642,6 @@ func (r *stepReplay) expireDueKeys(t *testing.T, at time.Time) {
 			)
 			delete(r.keyExpires, label)
 		}
-	}
-}
-
-// mergeProfiles has alias's login take the place of the one it switched away
-// from when both are of one device or one user, as Tailscale's client does.
-func (r *stepReplay) mergeProfiles(alias string) {
-	left, stored := r.profiles[alias]
-	now := r.clients[alias].Persist()
-
-	if !stored || now.NodeID == "" {
-		return
-	}
-
-	if left.NodeID == now.NodeID || left.UserProfile.ID == now.UserProfile.ID {
-		r.profiles[alias] = now
 	}
 }
 

@@ -830,6 +830,12 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 		checks = append(checks, run.drawnClientChecks(step, devices)...)
 	}
 
+	for alias, view := range step.Captures {
+		if check, ok := r.profileCheck(alias, view); ok {
+			checks = append(checks, check)
+		}
+	}
+
 	if run.addrs != nil {
 		checks = append(
 			checks,
