@@ -1928,8 +1928,8 @@ func TestWhoFindsTheRowGoneEndsTheNode(t *testing.T) {
 
 var errNotDeleted = errors.New("the collector deleted nothing")
 
-// TestStopLearnsOfTheUserThenOfTheDevice: at a stop a device that is in doubt tries for
-// the last time before the end of the user of one of its nodes is known. What memory has
+// TestStopLearnsOfTheUserThenOfTheDevice: at a stop a device that is in doubt is asked for
+// before the end of the user of one of its nodes is known. What memory has
 // of its other node is stored all the same.
 func TestStopLearnsOfTheUserThenOfTheDevice(t *testing.T) {
 	t.Parallel()
@@ -1961,18 +1961,10 @@ func TestStopLearnsOfTheUserThenOfTheDevice(t *testing.T) {
 		func(d *deviceDoubt) { d.nodes[leaves.ID()] = nil },
 	)
 
-	// But for the one that stores the rows.
-	alone := func() bool {
-		s.durableMu.Lock()
-		defer s.durableMu.Unlock()
-
-		return s.learning == 2
-	}
-
 	s.startLearner(func() {
 		<-s.stopping.Done()
 
-		assert.Eventually(t, alone, 4*time.Second, time.Millisecond)
+		<-time.After(500 * time.Millisecond)
 		s.learnUserDeletion(del)
 	})
 

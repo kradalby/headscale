@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -199,25 +200,30 @@ func (s *State) endLearners() {
 }
 
 const (
-	// lastStoreTimeout bounds the last try of [State.Close]: after a full drain a
+	// lastStoreTimeout bounds [State.storeLast]: after a full drain a
 	// service manager waits little longer.
 	lastStoreTimeout = 5 * time.Second
 	// endLearnersTimeout is how long it then waits for learners that hang on a lock,
 	// which a request that outlived the drain can hold.
 	endLearnersTimeout = time.Second
-	// lastPassInterval is how often the last try comes back to the rows that it skipped.
-	lastPassInterval = 100 * time.Millisecond
+	// lastAskInterval is how often a learner asks the database meanwhile.
+	lastAskInterval = 100 * time.Millisecond
 )
 
-// storeLast has every learner try once more, then stores the rows that still lack what
-// memory has, and ends the learners. No learner runs after it but one that hangs.
+// storeLast has every learner go on, without long waits, until it has done its work or the
+// time is over, and ends them. No learner runs after it but one that hangs. Each locked row
+// takes some messages to the database: with many of them and a slow connection, the time
+// can end before [State.storeRows] has seen all rows.
 func (s *State) storeLast() {
 	timeout := time.AfterFunc(s.storeLastFor, s.endLearners)
 	defer timeout.Stop()
 
-	err := s.lastTry()
-	if err != nil {
-		log.Error().Err(err).Msg("the server stops and could not store all")
+	s.stop()
+
+	select {
+	case <-s.learned():
+	case <-s.closing.Done():
+		log.Error().Msg("the server stops and could not store all")
 	}
 
 	s.endLearners()
@@ -227,73 +233,6 @@ func (s *State) storeLast() {
 	case <-time.After(endLearnersTimeout):
 		log.Warn().Msg("the server stops while a write still waits")
 	}
-}
-
-// lastTry passes over the rows beside the learners, of which one can hang, until all have
-// ended and nothing is left but what no later pass can store. Each locked row takes some
-// messages to the database: with many of them and a slow connection, the time can end
-// before a pass does.
-func (s *State) lastTry() error {
-	select {
-	case <-s.closing.Done():
-		return nil
-	case <-s.learned():
-		// Nothing to store or to learn: a row that falls behind has a learner.
-		return nil
-	default:
-	}
-
-	s.stop()
-
-	ended := make(chan error, 1)
-
-	s.startLearner(func() {
-		askedAgain := false
-
-		for {
-			last := s.onlyLearner()
-
-			// The last try of a device can come before the end of a user is known, on
-			// which it waits. All at once, as each can wait for a row.
-			if last && !askedAgain {
-				for dev := range s.doubts.All() {
-					s.startLearner(func() {
-						_ = notPanicking(func() error { return s.tryLearn(dev) })
-					})
-				}
-
-				askedAgain, last = true, s.onlyLearner()
-			}
-
-			err := notPanicking(s.tryStoreRows)
-			if last && !errors.Is(err, errRowLocked) {
-				ended <- err
-
-				return
-			}
-
-			select {
-			case <-time.After(lastPassInterval):
-			case <-s.closing.Done():
-				return
-			}
-		}
-	})
-
-	select {
-	case err := <-ended:
-		return err
-	case <-s.closing.Done():
-		return s.closing.Err()
-	}
-}
-
-// onlyLearner reports whether no learner runs but the caller.
-func (s *State) onlyLearner() bool {
-	s.durableMu.Lock()
-	defer s.durableMu.Unlock()
-
-	return s.learning == 1
 }
 
 // unstored are the nodes of which a restart brings something old back.
@@ -372,8 +311,8 @@ func (s *State) learn(dev device) {
 	)
 }
 
-// untilAnswered runs ask until the database answers it, and once more when the State
-// closes. It reports whether it was answered. about says in the log what it asks about.
+// untilAnswered runs ask until the database answers it, or the State has closed. It reports
+// whether it was answered. about says in the log what it asks about.
 func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool {
 	wait := backoff.NewExponentialBackOff()
 	wait.MaxInterval = maxLearnInterval
@@ -382,7 +321,7 @@ func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool
 
 	var logged time.Time
 
-	// Fails only when the State closes.
+	// Fails only when the State begins to close.
 	_, err := backoff.Retry(
 		s.stopping,
 		func() (struct{}, error) { return struct{}{}, notPanicking(ask) },
@@ -397,11 +336,21 @@ func (s *State) untilAnswered(ask func() error, about func(*zerolog.Event)) bool
 			}
 		}),
 	)
-	if err == nil {
-		return true
+
+	for err != nil && s.closing.Err() == nil {
+		start := time.Now()
+
+		err = notPanicking(ask)
+		if err != nil {
+			select {
+			// Who waits for a row keeps a connection from who could store another.
+			case <-time.After(max(lastAskInterval, 2*time.Since(start))):
+			case <-s.closing.Done():
+			}
+		}
 	}
 
-	return s.closing.Err() == nil && notPanicking(ask) == nil
+	return err == nil
 }
 
 var errStillBehind = errors.New("rows lack what memory has")
@@ -412,8 +361,6 @@ var errStillBehind = errors.New("rows lack what memory has")
 func (s *State) storeRows() {
 	select {
 	case <-s.stopping.Done():
-		// [State.lastTry] stores them.
-		return
 	case <-time.After(storeDelay):
 	}
 
@@ -459,7 +406,7 @@ func (s *State) tryStoreRows() error {
 		// login comes, and one that hangs would keep its device from being stored.
 		_, held := s.registerLocks.Load(node.MachineKey())
 		if held && s.stopping.Err() == nil {
-			locked = fmt.Errorf("storing node %d: %w", id, errRowLocked)
+			locked = fmt.Errorf("the device of node %d is locked: %w", id, errRowLocked)
 
 			continue
 		}
@@ -469,14 +416,15 @@ func (s *State) tryStoreRows() error {
 		switch {
 		case err == nil || errors.Is(err, ErrNodeNotInNodeStore):
 		case errors.Is(err, errRowLocked):
-			locked = fmt.Errorf("storing node %d: %w", id, err)
+			locked = fmt.Errorf("the row of node %d is locked: %w", id, err)
 		default:
 			failed = fmt.Errorf("storing node %d: %w", id, err)
 		}
 	}
 
-	if failed != nil || locked != nil {
-		return errors.Join(failed, locked)
+	err = cmp.Or(failed, locked)
+	if err != nil {
+		return err
 	}
 
 	s.durableMu.Lock()
@@ -492,8 +440,9 @@ func (s *State) tryStoreRows() error {
 }
 
 // errRowLocked is a row that somebody has locked, or its device. Who stores many rows
-// comes back to it: a lost write can keep many locked, for longer than a stop takes.
-var errRowLocked = errors.New("the row is locked")
+// comes back to it: a lost write can keep many locked, for longer than a stop takes. It
+// comes back soon, and does not have the rows that fall behind next wait for longer.
+var errRowLocked error = &backoff.RetryAfterError{Duration: storeDelay}
 
 // storeBehind writes the row of node with db, if it lacks something, and does not wait
 // for one that is locked: that is [errRowLocked]. A lost write of another node of the

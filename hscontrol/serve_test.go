@@ -1077,7 +1077,8 @@ func TestServeStopsAWaitingLogout(t *testing.T) {
 	stopping := time.Now()
 
 	require.NoError(t, stop())
-	assert.Less(t, time.Since(stopping), 5*time.Second)
+	// The state takes 5 seconds to learn how the login ended, and the logout would wait for 15.
+	assert.Less(t, time.Since(stopping), 10*time.Second)
 	require.Error(t, <-answered)
 }
 

@@ -1,16 +1,19 @@
 package state
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -43,9 +46,10 @@ func TestStopStoresWhatIsServed(t *testing.T) {
 		"postgres": newPostgresStateForTest,
 	} {
 		for how, want := range map[string]string{
-			"orderly": "wanted",
-			"crash":   "laptop",
-			"refused": "laptop",
+			"orderly":              "wanted",
+			"crash":                "laptop",
+			"refused":              "laptop",
+			"refused for a moment": "wanted",
 		} {
 			t.Run(database+" "+how, func(t *testing.T) {
 				s := newState(t)
@@ -69,7 +73,12 @@ func TestStopStoresWhatIsServed(t *testing.T) {
 					s.CrashForTest()
 				}
 
-				if how != "refused" {
+				switch how {
+				case "refused":
+					s.storeLastFor = time.Second
+				case "refused for a moment":
+					time.AfterFunc(300*time.Millisecond, func() { broken.Store(false) })
+				default:
 					broken.Store(false)
 				}
 
@@ -90,6 +99,89 @@ func TestStopStoresWhatIsServed(t *testing.T) {
 				assert.Equal(t, want, held.GivenName())
 			})
 		}
+	}
+}
+
+// TestStopLearnsOfADoubtThatEndsInTime: the database answers about a device only some time
+// into the stop. What its row lacks is stored then.
+func TestStopLearnsOfADoubtThatEndsInTime(t *testing.T) {
+	for database, newState := range map[string]func(*testing.T) *State{
+		"sqlite": func(t *testing.T) *State {
+			t.Helper()
+
+			return persistTestReopen(t, t.TempDir()+"/headscale.db")
+		},
+		"postgres": newPostgresStateForTest,
+	} {
+		t.Run(database, func(t *testing.T) {
+			s := newState(t)
+			node, err := s.loginForTest(
+				key.NewMachine().Public(),
+				s.CreateUserForTest("alice"),
+			)
+			require.NoError(t, err)
+
+			var away atomic.Bool
+
+			away.Store(true)
+			require.NoError(t, s.db.DB.Callback().Query().Before("*").
+				Register("away", func(tx *gorm.DB) {
+					if away.Load() {
+						_ = tx.AddError(errAway)
+					}
+				}))
+
+			s.doubt(
+				device{machine: node.MachineKey()},
+				func(d *deviceDoubt) { d.nodes[node.ID()] = nil },
+			)
+
+			_, ok := s.world.UpdateNode(
+				node.ID(),
+				expireAt(time.Now().Add(-time.Minute)),
+			)
+			require.True(t, ok)
+			s.rowBehind(node.ID())
+
+			time.AfterFunc(2*time.Second, func() { away.Store(false) })
+
+			next := restart(t, s)
+			assert.Empty(t, s.unstored())
+
+			stored, ok := next.GetNodeByID(node.ID())
+			require.True(t, ok)
+			assert.True(t, stored.IsExpired(), "the stop lost the expire")
+		})
+	}
+}
+
+// TestHeldRowsKeepTheWaitShort: a device that is held for long does not have the rows that
+// fall behind next wait for longer, unlike a database that is away.
+func TestHeldRowsKeepTheWaitShort(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		longer bool
+	}{
+		"held": {err: errRowLocked},
+		"away": {err: errAway, longer: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &State{closing: t.Context(), stopping: t.Context()}
+				start, tries := time.Now(), 0
+
+				s.untilAnswered(func() error {
+					tries++
+					if tries == 10 {
+						return nil
+					}
+
+					return fmt.Errorf("storing: %w", tt.err)
+				}, func(*zerolog.Event) {})
+
+				assert.Equal(t, tt.longer, time.Since(start) > 10*storeDelay)
+			})
+		})
 	}
 }
 
