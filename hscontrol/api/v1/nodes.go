@@ -722,7 +722,7 @@ func registerNodeAdminOps(api huma.API, b Backend) {
 
 		changes, err := b.State.BackfillNodeIPs()
 		if err != nil {
-			return nil, huma.Error500InternalServerError("backfilling node IPs", err)
+			return nil, mapError("backfilling node IPs", err)
 		}
 
 		out := &backfillNodeIPsOutput{}

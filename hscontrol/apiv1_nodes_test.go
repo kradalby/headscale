@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db/sqliteconfig"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
@@ -1147,6 +1148,20 @@ func TestAPIV1NodeBackfillIPs(t *testing.T) {
 		res := h.callHuma(http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil)
 		require.Equal(t, http.StatusOK, res.status)
 		assert.JSONEq(t, `{"changes":[]}`, string(res.body))
+	})
+
+	t.Run("to be sent again", func(t *testing.T) {
+		h := newAPIV1Harness(t)
+		require.NoError(t, h.app.state.DB().DB.Callback().Query().
+			Before("gorm:query").
+			Register("unsure", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" {
+					_ = tx.AddError(state.ErrDeviceUnsure)
+				}
+			}))
+
+		res := h.callHuma(http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, res.status, "%s", res.body)
 	})
 
 	t.Run("unconfirmed parity", func(t *testing.T) {
