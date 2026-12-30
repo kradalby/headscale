@@ -132,6 +132,9 @@ type op struct {
 	// waitsForTags is that it was not done, as tags of a node of its user are in memory
 	// and not stored: only an order that has such a node there explains it.
 	waitsForTags bool
+	// waitsForEnd is that the end of a user was not known, which leaves the server unsure
+	// of each node of that user ([frontDoor.waitsForEnd]).
+	waitsForEnd bool
 	// happened tells which of the two, where the nodes, the users and the policy
 	// do not show it. undone is what it leaves of its client when it was not.
 	happened func() bool
@@ -319,7 +322,7 @@ func (f *fdFaults) unexcused(ops []*op) *op {
 	}
 
 	for _, o := range failed {
-		if f != nil && f.leavesInDoubt(o) || keepsUser(o) ||
+		if o.waitsForEnd || f != nil && f.leavesInDoubt(o) || keepsUser(o) ||
 			lostAnswer(o.failed()) && o.cutBy(ops) {
 			continue
 		}
@@ -1365,7 +1368,7 @@ var raceKinds = []string{
 	"the collector",
 	"an approved ssh check",
 	"the connections break",
-	"the address backfill",
+	fdBackfill,
 	"a login left open",
 }
 
@@ -1886,6 +1889,12 @@ func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
 
 // excuses fails if one of sent lost its answer and no fault is to blame.
 func (fd *frontDoor) excuses(at string, sent []*op) {
+	for _, o := range sent {
+		o.waitsForEnd = fd.waitsForEnd(o, sent)
+	}
+
+	fd.notesUserEnds(sent)
+
 	o := fd.faults.unexcused(sent)
 	if o == nil {
 		o = fd.unsureOfNothing(sent)
@@ -1931,7 +1940,8 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 	}
 
 	for _, o := range ops {
-		if !o.lost || o.waitsForTags || !o.names(state.ErrDeviceUnsure) ||
+		if !o.lost || o.waitsForTags || o.waitsForEnd ||
+			!o.names(state.ErrDeviceUnsure) ||
 			!slices.ContainsFunc(
 				fd.faults.struck, func(s fdStrike) bool { return s.read && s.met(o) },
 			) ||
@@ -1959,12 +1969,81 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 // endsNodeOf reports whether o deletes a user with the nodes, of whom one is on machine:
 // they leave together, once the server knows that they do.
 func (fd *frontDoor) endsNodeOf(o *op, machine types.NodeID) bool {
-	return o.name == fdUserEndsNodes && slices.ContainsFunc(
+	return o.name == fdUserEndsNodes && fd.ownsOn(o.user, machine)
+}
+
+// ownsOn reports whether user has a node on machine.
+func (fd *frontDoor) ownsOn(user uint, machine types.NodeID) bool {
+	return slices.ContainsFunc(
 		fd.w.Topology.Nodes,
 		func(n policymodel.Node) bool {
-			return !n.Tagged() && n.User == o.user && n.Machine() == machine
+			return !n.Tagged() && n.User == user && n.Machine() == machine
 		},
 	)
+}
+
+// fdUserEnd is the deletion of a user with the nodes that lost its COMMIT, and known when
+// the server had learned what became of it, 0 before.
+type fdUserEnd struct {
+	user  uint
+	known atomic.Int64
+}
+
+// losesEnd reports whether o deletes a user with the nodes and lost its COMMIT before
+// turn till.
+func (f *fdFaults) losesEnd(o *op, till int64) bool {
+	return f != nil && o.name == fdUserEndsNodes && o.lost &&
+		slices.ContainsFunc(f.struck, func(s fdStrike) bool {
+			return !s.read && (!s.refused || s.commit) &&
+				o.began < s.turn && s.turn < min(o.ended, till)
+		})
+}
+
+// waitsForEnd reports whether o was told that the server is unsure as it did not know yet
+// whether a user was deleted, in this race or since one before: it then changes no node
+// that the user owned, and gives no node an address.
+func (fd *frontDoor) waitsForEnd(o *op, ops []*op) bool {
+	if !o.lost || !inDoubt(o.failed()) || o.names(state.ErrUserUnsure) {
+		return false
+	}
+
+	of := func(user uint) bool { return fd.ownsOn(user, o.machine) }
+	if o.name == fdBackfill {
+		of = func(uint) bool { return o.names(state.ErrDeviceUnsure) }
+	}
+
+	return slices.ContainsFunc(fd.userEndsLost, func(e *fdUserEnd) bool {
+		known := e.known.Load()
+
+		return of(e.user) && (known == 0 || o.at.From.UnixNano() <= known)
+	}) || slices.ContainsFunc(ops, func(p *op) bool {
+		return p != o && fd.faults.losesEnd(p, o.ended) && of(p.user) &&
+			!fd.faults.knownBefore(o)
+	})
+}
+
+// notesUserEnds notes those of ops that delete a user and lost their COMMIT: the server
+// may ask what became of it for longer than the race.
+func (fd *frontDoor) notesUserEnds(ops []*op) {
+	for _, o := range ops {
+		if !fd.faults.losesEnd(o, math.MaxInt64) {
+			continue
+		}
+
+		e := &fdUserEnd{user: o.user}
+		fd.userEndsLost = append(fd.userEndsLost, e)
+		s, cut := fd.srv.State(), lostAnswer(o.err())
+
+		go func() {
+			// The server goes on with one whose connection broke.
+			if cut {
+				<-time.After(2 * time.Second)
+			}
+
+			s.WaitLearnedForTest()
+			e.known.Store(time.Now().UnixNano())
+		}()
+	}
 }
 
 // answersInTime fails if an operation hung or was answered late, and counts the slow
@@ -2537,6 +2616,8 @@ func (fd *frontDoor) stopsUnsure() {
 	}
 
 	clear(fd.doubts)
+
+	fd.userEndsLost = nil
 
 	if !fd.loses {
 		return
@@ -8725,6 +8806,9 @@ func (fd *frontDoor) backfills(n policymodel.Node) bool {
 	return n.V6.IsValid() == fd.onlyIPv4
 }
 
+// fdBackfill is the name of the address backfill.
+const fdBackfill = "the address backfill"
+
 // backfillOp gives every node an IPv6 address, or takes it, after prefixes.v6 was
 // turned. Which address is the server's choice, and its answer says so.
 func (fd *frontDoor) backfillOp() *op {
@@ -8736,7 +8820,7 @@ func (fd *frontDoor) backfillOp() *op {
 	answer := `^(assigned|removing) IPv6 "([^"]+)" (?:to|from) Node\((\d+)\)`
 	change := regexp.MustCompile(answer)
 
-	o := fd.admin("the address backfill", func() error {
+	o := fd.admin(fdBackfill, func() error {
 		err = fd.send(
 			http.MethodPost,
 			"/api/v1/node/backfillips?confirmed=true",
@@ -11020,6 +11104,79 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			}
 
 			assert.Same(t, want, fd.unsureOfNothing([]*op{lost, asks}))
+		})
+	}
+}
+
+// TestWhatWaitsForAUsersEnd: while the server does not know whether a user was deleted it
+// may be unsure of each node of that user and of every backfill, in a later race too, and
+// of nothing else or once it knows.
+func TestWhatWaitsForAUsersEnd(t *testing.T) {
+	const alice, bob, phone, server = 1, 2, 7, 8
+
+	now := time.Now()
+	fails := func(told string) func() error {
+		return func() error {
+			return &fdRefusalError{
+				status: http.StatusServiceUnavailable, msg: []byte(told),
+			}
+		}
+	}
+	unsure, later := state.ErrDeviceUnsure.Error(), state.ErrStoredLater.Error()
+
+	for _, tt := range []struct {
+		name, op string
+		machine  types.NodeID
+		told     string
+		// known is when the server knew, after the start of the operation, 0 for never.
+		known time.Duration
+		want  bool
+	}{
+		{"a node of the user", "a rename", phone, unsure, 0, true},
+		{"a write under way", "a rename", phone, later, 0, true},
+		{"it learns meanwhile", "a rename", phone, unsure, time.Second, true},
+		{"it knew before", "a rename", phone, unsure, -time.Second, false},
+		{"a node of another user", "a rename", server, unsure, 0, false},
+		{"another fault", "a rename", phone, "the database is away", 0, false},
+		{"a user", "a rename", phone, state.ErrUserUnsure.Error(), 0, false},
+		{"a backfill", fdBackfill, 0, unsure, 0, true},
+		{"a backfill that is stored", fdBackfill, 0, later, 0, false},
+		{"a backfill, it knew before", fdBackfill, 0, unsure, -time.Second, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &op{
+				name: tt.op, machine: tt.machine, at: statemodel.Window{From: now},
+				began: 4, ended: 6, lost: true, failed: fails(tt.told),
+			}
+			end := &op{
+				name: fdUserEndsNodes, user: alice, began: 1, ended: 3, lost: true,
+				failed: fails("internal"),
+			}
+			fd := &frontDoor{faults: &fdFaults{
+				struck: []fdStrike{{turn: 2, refused: true, commit: true}},
+			}}
+			fd.w.Topology.Nodes = []policymodel.Node{
+				{ID: phone, User: alice}, {ID: server, User: bob},
+			}
+
+			if tt.known < 0 {
+				fd.faults.known.Store(3)
+			}
+
+			assert.Equal(t, tt.want, fd.waitsForEnd(o, []*op{end, o}), "in one race")
+
+			e := &fdUserEnd{user: alice}
+			if tt.known != 0 {
+				e.known.Store(now.Add(tt.known).UnixNano())
+			}
+
+			fd.faults, fd.userEndsLost = nil, []*fdUserEnd{e}
+			assert.Equal(t, tt.want, fd.waitsForEnd(o, []*op{o}), "in a later race")
+
+			if tt.want {
+				o.waitsForEnd = true
+				assert.Nil(t, fd.faults.unexcused([]*op{o}))
+			}
 		})
 	}
 }

@@ -420,6 +420,8 @@ type frontDoor struct {
 	aims bool
 	// endLost is a user whose end the race before this one lost at its COMMIT, or 0.
 	endLost uint
+	// userEndsLost are such ends of users with nodes since the server started.
+	userEndsLost []*fdUserEnd
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
