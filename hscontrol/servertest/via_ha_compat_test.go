@@ -1115,6 +1115,8 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			}
 
 		case "relogin", "restart":
+			r.mergeProfiles(a.Node)
+
 			if a.Kind == "restart" && a.Key == "" {
 				r.restart(ctx, t, step, i)
 
@@ -1629,6 +1631,21 @@ func (r *stepReplay) expireDueKeys(t *testing.T, at time.Time) {
 			)
 			delete(r.keyExpires, label)
 		}
+	}
+}
+
+// mergeProfiles has alias's login take the place of the one it switched away
+// from when both are of one device or one user, as Tailscale's client does.
+func (r *stepReplay) mergeProfiles(alias string) {
+	left, stored := r.profiles[alias]
+	now := r.clients[alias].Persist()
+
+	if !stored || now.NodeID == "" {
+		return
+	}
+
+	if left.NodeID == now.NodeID || left.UserProfile.ID == now.UserProfile.ID {
+		r.profiles[alias] = now
 	}
 }
 
