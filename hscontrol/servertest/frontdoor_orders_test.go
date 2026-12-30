@@ -1952,7 +1952,7 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 
 	for _, o := range ops {
 		if !o.lost || o.waitsForTags || o.waitsForEnd ||
-			!o.names(state.ErrDeviceUnsure) ||
+			!o.names(state.ErrDeviceUnsure) && !o.names(errLoginUnsure) ||
 			!slices.ContainsFunc(
 				fd.faults.struck, func(s fdStrike) bool { return s.read && s.met(o) },
 			) ||
@@ -1964,6 +1964,7 @@ func (fd *frontDoor) unsureOfNothing(ops []*op) *op {
 			// The server goes on with one whose connection broke, and the deletion of a
 			// new node learns its device only as it runs.
 			return p != o && p.lost && (o.machine == 0 || p.machine == o.machine ||
+				o.names(errLoginUnsure) && p.user != 0 && p.user == o.user ||
 				fd.endsNodeOf(p, o.machine)) &&
 				slices.ContainsFunc(fd.faults.struck, func(s fdStrike) bool {
 					return !s.read && (!s.refused || s.commit) &&
@@ -2741,13 +2742,17 @@ func heardAndFailed(err error) bool {
 	return strings.Contains(fmt.Sprint(err), "initial fetch failed 500")
 }
 
+// errLoginUnsure is what a client says of a login that the server answers so: it does not
+// know what is stored of the device or of the user, and the client cuts which.
+var errLoginUnsure = errors.New("register request: http 503")
+
 // notDecided reports whether err says that a decision on a device was not taken,
 // or a user not written, for the server did not know what is stored of it. A client cuts the text of an
 // answer, and shows its status.
 func notDecided(err error) bool {
 	return err != nil && slices.ContainsFunc([]string{
 		"device_unsure", state.ErrDeviceUnsure.Error(), state.ErrUserUnsure.Error(),
-		pageUnchanged, "register request: http 503", "initial fetch failed 503",
+		pageUnchanged, errLoginUnsure.Error(), "initial fetch failed 503",
 	}, func(text string) bool { return strings.Contains(err.Error(), text) })
 }
 
@@ -11080,6 +11085,26 @@ func TestAFailedReadLeavesADeviceInDoubt(t *testing.T) {
 			0,
 		},
 		{
+			"told to its client",
+			[]fdStrike{read},
+			nil,
+			another,
+			errLoginUnsure.Error(),
+			false,
+			0,
+			0,
+		},
+		{
+			"told to its client after a COMMIT",
+			[]fdStrike{commit, read},
+			nil,
+			device,
+			errLoginUnsure.Error(),
+			true,
+			0,
+			0,
+		},
+		{
 			"since before",
 			[]fdStrike{read},
 			map[types.NodeID]time.Time{device: now.Add(time.Second)},
@@ -15544,7 +15569,7 @@ func TestTimesThatReadAlike(t *testing.T) {
 // TestALogoutIsTriedAgain: only the end of the server's tries lets it tell a logout that
 // its device is in doubt.
 func TestALogoutIsTriedAgain(t *testing.T) {
-	told := errors.New("register request: http 503: ") //nolint:err113
+	told := fmt.Errorf("%w: ", errLoginUnsure)
 
 	for _, tt := range []struct {
 		name   string
