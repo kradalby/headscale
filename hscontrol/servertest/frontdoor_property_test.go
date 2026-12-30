@@ -450,9 +450,10 @@ type frontDoor struct {
 	// stopped is, of the models of a race, that the server stopped at once after it, had
 	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored, and decides before its
-	// user is renamed: renamed are the renames.
+	// user is renamed or a node of its device gets tags: renamed and retagged are those.
 	stopped, meanwhile bool
 	renamed            []fdRenamed
+	retagged           []fdRetagged
 	had                map[types.NodeID]string
 	// usersDid are the writes of users in races, and how each ended.
 	usersDid []string

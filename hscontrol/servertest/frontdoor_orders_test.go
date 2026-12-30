@@ -1115,6 +1115,12 @@ type fdRenamed struct {
 	by   *op
 }
 
+// fdRetagged is that an administrator's by gave a node tags, which was was.
+type fdRetagged struct {
+	was policymodel.Node
+	by  *op
+}
+
 // renames has o give node id name.
 func (fd *frontDoor) renames(o *op, id types.NodeID, name string) {
 	nd := fd.nodes[id]
@@ -3049,7 +3055,7 @@ func (fd *frontDoor) explain(
 	}
 
 	if won == nil && slices.ContainsFunc(ops, func(o *op) bool {
-		return o.renames || o.name == fdUserRename
+		return o.renames || o.name == fdUserRename || o.name == fdTags
 	}) {
 		meanwhile = true
 		won, order = walk(nil, append(slices.Clone(parts), ops...))
@@ -3877,7 +3883,9 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 	t, ok := fd.definedTag()
 	if ok {
 		out = append(out, func() *op {
-			return fd.admin(fdTags, func() error {
+			var o *op
+
+			o = fd.admin(fdTags, func() error {
 				return fd.send(
 					http.MethodPost,
 					path+"/tags",
@@ -3887,6 +3895,8 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 			}, func(m *frontDoor) bool {
 				return present(m) && m.w.Policy.DefinesTag(t)
 			}, func(m *frontDoor, _ statemodel.Window) {
+				was, _ := m.w.Topology.Node(id)
+				m.retagged = append(slices.Clone(m.retagged), fdRetagged{was: was, by: o})
 				m.refusal(id, false, refusedTagged)
 				m.editModel(policymodel.Retag{ID: id, Tags: []int{t}})
 			}, refusal{present, http.StatusBadRequest}).
@@ -3898,6 +3908,8 @@ func (fd *frontDoor) nodeOps(n policymodel.Node) []func() *op {
 							strings.Contains(msg, "node no longer exists"))
 				}, func(m *frontDoor) bool { return !present(m) }).
 				stores(fd, id)
+
+			return o
 		})
 	}
 
@@ -6515,7 +6527,9 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 	forgotten := l.wait != nil && l.wait.lost
 	if !gone && !l.rejects && !forgotten {
 		m.beforeRename(l.op, l.user.ID, func() {
-			out = m.loginOutcome(machine, l.user, k, l.tags)
+			out = m.beforeRetag(l.op, func() loginOutcome {
+				return m.loginOutcome(machine, l.user, k, l.tags)
+			})
 		})
 		// Of a user's own node it stays, as [frontDoor.loginOutcome] has it.
 		if was, own := m.w.Topology.Node(out.id); l.byID && (!own || was.Tagged()) {
@@ -7673,6 +7687,42 @@ func (fd *frontDoor) beforeRename(o *op, u uint, decides func()) {
 	fd.editModel(policymodel.RenameUser{ID: u, Name: fd.renamed[i].was})
 	decides()
 	fd.editModel(policymodel.RenameUser{ID: u, Name: now.Name})
+}
+
+// beforeRetag is what login o decides, in the orders tried so, while nodes still are as
+// before an administrator's tags that came beside it, if it then takes none of those: its
+// row is stored before memory has it, and tags that come between name their node by its ID,
+// so they are as good as after it. One that takes such a node takes it as it is.
+func (fd *frontDoor) beforeRetag(o *op, decides func() loginOutcome) loginOutcome {
+	out := decides()
+	if !fd.meanwhile {
+		return out
+	}
+
+	now, was := fd.w, map[types.NodeID]bool{}
+	defer func() { fd.w = now }()
+
+	fd.w.Topology.Nodes = slices.Clone(now.Topology.Nodes)
+
+	for i, n := range fd.w.Topology.Nodes {
+		at := slices.IndexFunc(fd.retagged, func(r fdRetagged) bool {
+			return r.was.ID == n.ID && !r.by.before(o)
+		})
+		if at >= 0 {
+			was[n.ID] = true
+			fd.w.Topology.Nodes[i].User = fd.retagged[at].was.User
+			fd.w.Topology.Nodes[i].Tags = fd.retagged[at].was.Tags
+		}
+	}
+
+	then := decides()
+	if then.refused || then.id == out.id || was[then.id] {
+		return out
+	}
+
+	fd.steps = append(fd.steps, "a login decides before the tags of another node")
+
+	return then
 }
 
 // settlesName gives node id the name got, if it is one that a login without an answer
@@ -13381,6 +13431,48 @@ func TestALoginDecidesBeforeARename(t *testing.T) {
 			})
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, "raced0", fd.w.Topology.Users[0].Name)
+		})
+	}
+}
+
+// TestALoginDecidesBeforeTags: a login takes no node that an administrator gave tags
+// beside it, if it would have taken another before. It judges nothing else as before.
+func TestALoginDecidesBeforeTags(t *testing.T) {
+	tagged := &op{sent: 2, answered: 4}
+	was := policymodel.Node{ID: 2, User: 3}
+
+	for _, tt := range []struct {
+		name      string
+		sent      int64
+		meanwhile bool
+		// takes is the node that alice takes before the tags, 0 for a new one.
+		takes, want types.NodeID
+	}{
+		{"beside them", 1, true, 5, 5},
+		{"beside them, with a new node", 1, true, 0, 0},
+		{"after them", 5, true, 5, 2},
+		{"in the other orders", 1, false, 5, 2},
+		{"of the node that she takes anyway", 1, true, 2, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{
+				meanwhile: tt.meanwhile,
+				retagged:  []fdRetagged{{was: was, by: tagged}},
+			}
+			fd.w.Topology.Nodes = []policymodel.Node{{ID: 2, Tags: []int{0}}}
+
+			out := fd.beforeRetag(&op{sent: tt.sent}, func() loginOutcome {
+				if n, _ := fd.w.Topology.Node(2); n.Tagged() {
+					return loginOutcome{id: 2, tags: n.Tags}
+				}
+
+				return loginOutcome{id: tt.takes}
+			})
+			n, _ := fd.w.Topology.Node(2)
+
+			assert.Equal(t, tt.want, out.id)
+			assert.Equal(t, out.id == 2, len(out.tags) > 0, "as the node is now")
+			assert.True(t, n.Tagged(), "the node keeps the tags")
 		})
 	}
 }
