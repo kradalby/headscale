@@ -225,6 +225,8 @@ func (s *State) finishWaitingLogin(
 		node.Expiry = nil
 		node.LastSeen = new(time.Now())
 
+		s.judgeRoutes(prior.View(), node)
+
 		candidate = node
 		nodes.holdLoginName(prior, candidate)
 	})

@@ -1,6 +1,10 @@
 package state
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -392,6 +396,127 @@ func onNodeUpdate(t *testing.T, s *State, do func()) {
 		}))
 }
 
+// TestExpiryOffJudgesTheRoutesOfTheLogin: key expiry off that finishes a waiting login has
+// the policy of that moment judge the routes, as any login does, and alone it judges none.
+func TestExpiryOffJudgesTheRoutesOfTheLogin(t *testing.T) {
+	gone := netip.MustParsePrefix("10.1.0.0/24")
+	beforeExpiry := netip.MustParsePrefix("10.2.0.0/24")
+	whileWaiting := netip.MustParsePrefix("10.3.0.0/24")
+	byAdmin := netip.MustParsePrefix("10.4.0.0/24")
+
+	finishes := map[string]func(*State, types.NodeView, *types.User) error{
+		"another login": func(s *State, n types.NodeView, user *types.User) error {
+			_, err := s.loginForTest(n.MachineKey(), user)
+
+			return err
+		},
+	}
+	for name, write := range expiryOffWrites {
+		finishes[name] = func(s *State, n types.NodeView, _ *types.User) error {
+			_, err := write(s, n.ID())
+
+			return err
+		}
+	}
+
+	for database, newState := range map[string]func(*testing.T) *State{
+		"sqlite": func(t *testing.T) *State {
+			t.Helper()
+
+			return persistTestReopen(t, t.TempDir()+"/headscale.db")
+		},
+		"postgres": newPostgresStateForTest,
+	} {
+		for name, finish := range finishes {
+			for _, waits := range []bool{true, false} {
+				if !waits && name == "another login" {
+					continue
+				}
+
+				t.Run(
+					fmt.Sprintf("%s %s waits=%t", database, name, waits),
+					func(t *testing.T) {
+						s := newState(t)
+						alice := s.CreateUserForTest("alice")
+						require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+						approve := func(routes ...netip.Prefix) {
+							approvers := map[string][]string{}
+							for _, route := range routes {
+								approvers[route.String()] = []string{"alice@"}
+							}
+
+							pol, err := json.Marshal(map[string]any{
+								"autoApprovers": map[string]any{"routes": approvers},
+							})
+							require.NoError(t, err)
+							_, err = s.SetPolicy(pol)
+							require.NoError(t, err)
+						}
+
+						node, err := s.loginForTest(key.NewMachine().Public(), alice)
+						require.NoError(t, err)
+
+						approve(gone)
+						announce(t, s, node.ID(), byAdmin)
+						_, err = s.SetApprovedRoutes(node.ID(), []netip.Prefix{byAdmin})
+						require.NoError(t, err)
+						announce(
+							t,
+							s,
+							node.ID(),
+							gone,
+							beforeExpiry,
+							whileWaiting,
+							byAdmin,
+						)
+
+						approve(beforeExpiry)
+
+						node, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
+						require.NoError(t, err)
+
+						if waits {
+							openLink(t, s, node.MachineKey(), node.NodeKey())
+						}
+
+						approve(beforeExpiry, whileWaiting)
+						require.NoError(t, finish(s, node, alice))
+
+						auto := []netip.Prefix{gone}
+						if waits {
+							auto = []netip.Prefix{beforeExpiry, whileWaiting}
+						}
+
+						held, ok := s.GetNodeByID(node.ID())
+						require.True(t, ok)
+
+						stored, ok := restart(t, s).GetNodeByID(node.ID())
+						require.True(t, ok)
+
+						for where, n := range map[string]types.NodeView{
+							"memory": held, "row": stored,
+						} {
+							assert.ElementsMatch(
+								t,
+								append(slices.Clone(auto), byAdmin),
+								n.ApprovedRoutes().AsSlice(),
+								where,
+							)
+							assert.ElementsMatch(
+								t,
+								auto,
+								n.AutoApprovedRoutes().AsSlice(),
+								where,
+							)
+						}
+					},
+				)
+			}
+		}
+	}
+}
+
 // TestExpiryOffLosesItsCommit: the login is finished once, with the switch, though the
 // COMMIT got no answer: nobody sees half of it.
 func TestExpiryOffLosesItsCommit(t *testing.T) {
@@ -406,6 +531,14 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 
 		node, err := s.loginForTest(key.NewMachine().Public(), alice)
 		require.NoError(t, err)
+
+		// The policy approves the route only since: the login enables it.
+		announce(t, s, node.ID(), netip.MustParsePrefix("10.0.0.0/24"))
+		_, err = s.SetPolicy([]byte(
+			`{"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@"]}}}`,
+		))
+		require.NoError(t, err)
+
 		node, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 
@@ -421,6 +554,7 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 		assert.Equal(t, !drop, held.KeyExpiryDisabled())
 		assert.Equal(t, !drop, held.NodeKey() == waiting.nodeKey)
 		assert.Equal(t, drop, held.IsExpired())
+		assert.Equal(t, !drop, held.ApprovedRoutes().Len() == 1)
 		// Its client is let in, or a person can still answer the login.
 		assert.Equal(t, !drop, waiting.req.IsFinished())
 
@@ -428,5 +562,6 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, row.NodeKey, held.NodeKey())
 		assert.Equal(t, row.KeyExpiryDisabled, held.KeyExpiryDisabled())
+		assert.True(t, sameApprovals(held, row))
 	}
 }
