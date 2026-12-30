@@ -97,7 +97,7 @@ type op struct {
 	// canRun, if set, says whether it can still be drawn.
 	canRun func() bool
 
-	// renames: it is a report that says another host name.
+	// renames: it is a report that may say another host name than the node has.
 	renames bool
 	// login is the login that it is, nil for none.
 	login *loginOp
@@ -6245,6 +6245,8 @@ func (l *loginOp) thenReports() {
 		failed: func() error { return l.err },
 		again:  l.reportsAgain,
 		undone: l.callsHolder,
+		// It can come between the two moments of another login of the device.
+		renames: true,
 	}
 	l.op.then.retry = l.fd.storesOf(l.op.then, l.client)
 	l.op.then.starts()
@@ -13327,6 +13329,24 @@ func TestNameHeldForAnother(t *testing.T) {
 	first.login.told = nil
 
 	assert.True(t, now.keepsHost(next, id), "the first was not let in")
+
+	// So is one that was under way as the first login's own report came.
+	first.login.op, first.login.told = first, &persist.Persist{}
+	first.turn, first.login.fd = &atomic.Int64{}, was
+	first.login.thenReports()
+
+	own := first.then
+	own.began, own.ended = 4, 5
+	now.gave, now.beside = nil, []*op{first, own, next}
+	now.nodes[id].name = "web"
+
+	assert.False(t, now.keepsHost(next, id), "no report renamed it")
+
+	now.renames(own, id, "said")
+	assert.True(t, now.keepsHost(next, id), "a login's own report")
+
+	next.began = 5
+	assert.False(t, now.keepsHost(next, id), "it began after the report")
 }
 
 // TestALoginDecidesBeforeARename: under the name that its user had when it was sent, and
