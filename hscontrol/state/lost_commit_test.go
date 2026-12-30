@@ -1560,7 +1560,11 @@ func TestNodesOfAUserLeaveTogether(t *testing.T) {
 			return err
 		},
 		"the end of another doubt": func(s *State, n types.NodeView, _ string) error {
-			s.beforeLearn = func() { <-s.stopping.Done() }
+			// The learner of the first call still reads the hook in the second.
+			if s.beforeLearn == nil {
+				s.beforeLearn = func() { <-s.stopping.Done() }
+			}
+
 			dev := device{machine: n.MachineKey()}
 			s.doubt(dev, func(d *deviceDoubt) { d.nodes[n.ID()] = nil })
 
