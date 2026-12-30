@@ -822,6 +822,46 @@ func TestRapidWorldsAreReachable(t *testing.T) {
 	})
 }
 
+// TestApproverScriptsRetagWithDefinedTags: each approver script is one that headscale takes,
+// also in a world whose policy has lost a tag that its nodes carry.
+func TestApproverScriptsRetagWithDefinedTags(t *testing.T) {
+	t.Parallel()
+
+	const worlds = 200
+
+	var gone int
+
+	for i := range worlds {
+		start := Worlds().Example(i)
+		start.Policy = Policy{Defined: [numTags]bool{true, true, true}}
+		start.Policy.Defined[i%numTags] = false
+
+		for way := range numApproverWays {
+			steps := approverScript(start, i, way)
+			if way == approverGone && len(steps) > 0 {
+				gone++
+			}
+
+			w := start
+
+			for _, st := range steps {
+				for _, e := range st.Edits {
+					err := checkWrite(w, e)
+					if err != nil {
+						t.Fatalf("world %d, way %d: %s: %v", i, way, e, err)
+					}
+
+					w = w.Apply(e)
+				}
+			}
+		}
+	}
+
+	if gone == 0 {
+		t.Fatal("no world has a script in which the approvers leave the route")
+	}
+}
+
 var errUnreachable = errors.New("not something headscale's writes produce")
 
 func checkReachable(w World) error {

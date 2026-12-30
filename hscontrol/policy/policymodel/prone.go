@@ -414,6 +414,14 @@ func approverAwayScript(v *View, n Node, all []types.NodeID, way int) []Step {
 		return nil
 	}
 
+	// The policy may have lost a tag of n since: then only the approvers of the first step
+	// name it, and it cannot be given again once they are gone.
+	if way == approverGone && slices.ContainsFunc(n.Tags, func(t int) bool {
+		return !v.World.Policy.DefinesTag(t)
+	}) {
+		return nil
+	}
+
 	was := v.World.Policy.AutoApprovers
 	steps := []Step{
 		{
