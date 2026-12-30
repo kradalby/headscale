@@ -568,7 +568,7 @@ func (s *State) askFirst(dev device) error {
 		}
 	}
 
-	_, err := s.readDevice(dev, doubt)
+	_, _, err := s.readDevice(dev, doubt)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
 	}
@@ -605,7 +605,7 @@ func (s *State) settleDevice(dev device) error {
 		}
 	}
 
-	rows, err := s.readDevice(dev, doubt)
+	rows, orphans, err := s.readDevice(dev, doubt)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrDeviceUnsure, err)
 	}
@@ -657,10 +657,10 @@ func (s *State) settleDevice(dev device) error {
 			continue
 		}
 
-		// Another node had its name, or a report announced other routes. The write
-		// also gives back the names held for it.
+		// Another node had its name, or a report announced other routes, or the row
+		// names a creator who is gone. The write also gives back the names held for it.
 		if n.GivenName() != row.GivenName || !sameApprovals(n, row) ||
-			s.world.holdsNameOf(row.ID) {
+			s.world.holdsNameOf(row.ID) || orphans.Contains(row.ID) {
 			s.rowBehind(row.ID)
 		}
 	}
@@ -1154,11 +1154,16 @@ func (s *State) awaitWrite(table string, id uint64, inserts bool) error {
 // readDevice returns the rows of dev, and of the nodes in doubt, as every
 // write that is still on its way leaves them: it waits for those, and fails if
 // that takes too long.
-func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) {
+func (s *State) readDevice(
+	dev device,
+	doubt *deviceDoubt,
+) (types.Nodes, set.Set[types.NodeID], error) {
 	db, cancel := s.answering(s.db.DB)
 	defer cancel()
 
-	return hsdb.Read(
+	orphans := make(set.Set[types.NodeID])
+
+	nodes, err := hsdb.Read(
 		db,
 		func(tx *gorm.DB) (types.Nodes, error) {
 			err := boundRowWait(tx)
@@ -1180,9 +1185,53 @@ func (s *State) readDevice(dev device, doubt *deviceDoubt) (types.Nodes, error) 
 				rows = rows.Where("machine_key = ?", dev.machine.String())
 			}
 
-			return hsdb.ListNodes(rows)
+			nodes, err := hsdb.ListNodes(rows)
+			if err != nil {
+				return nil, err
+			}
+
+			return nodes, forgetGoneCreators(tx, nodes, orphans)
 		},
 	)
+
+	return nodes, orphans, err
+}
+
+// forgetGoneCreators takes from nodes the creators who are deleted, and adds the nodes to
+// orphans. A deletion clears the rows that it sees, and nothing has it wait for a login
+// of the user that is not stored yet, as created_by_user_id is no foreign key. One whose
+// own end is unknown clears the nodes in memory once that is known.
+func forgetGoneCreators(
+	tx *gorm.DB,
+	nodes types.Nodes,
+	orphans set.Set[types.NodeID],
+) error {
+	var creators, there []uint
+
+	for _, n := range nodes {
+		if n.CreatedByUserID != nil {
+			creators = append(creators, *n.CreatedByUserID)
+		}
+	}
+
+	if len(creators) == 0 {
+		return nil
+	}
+
+	err := tx.Model(&types.User{}).Where("id IN ?", creators).Pluck("id", &there).Error
+	if err != nil {
+		return fmt.Errorf("reading who made the nodes of a device: %w", err)
+	}
+
+	for _, n := range nodes {
+		if n.CreatedByUserID != nil && !slices.Contains(there, *n.CreatedByUserID) {
+			n.CreatedByUserID = nil
+
+			orphans.Add(n.ID)
+		}
+	}
+
+	return nil
 }
 
 // nodeKeyTaken reports whether a node of another machine has nodeKey, or may

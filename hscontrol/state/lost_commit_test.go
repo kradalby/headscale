@@ -857,6 +857,86 @@ func TestNoDecisionBesideALateJoin(t *testing.T) {
 	}
 }
 
+// TestLateLoginOfADeletedUser: a login that is stored after the deletion of its user
+// leaves no trace of the user on a tagged node, in memory or in the row, also if how the
+// deletion ended is known late.
+func TestLateLoginOfADeletedUser(t *testing.T) {
+	t.Parallel()
+
+	for _, joins := range []bool{true, false} {
+		for _, end := range []string{"known", "late", "later than the login"} {
+			t.Run(fmt.Sprintf("joins %v, end %s", joins, end), func(t *testing.T) {
+				t.Parallel()
+
+				s, p, cfg := lostCommitState(t, nil)
+				s = withoutCommitStatus(t, s, cfg)
+				alice := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("alice")}
+				bob := lostCommitLogins{t: t, s: s, user: s.CreateUserForTest("bobby")}
+
+				require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+				_, _, err := s.UpdatePolicy(
+					[]byte(`{"tagOwners": {"tag:a": ["alice@", "bobby@"]}}`),
+				)
+				require.NoError(t, err)
+
+				machine := key.NewMachine().Public()
+				if !joins {
+					require.NoError(t, alice.browser(machine, "tag:a"))
+				}
+
+				stored, ended := make(chan struct{}), make(chan struct{})
+				land := sync.OnceFunc(func() { close(stored) })
+				finish := sync.OnceFunc(func() { close(ended) })
+
+				t.Cleanup(land)
+				t.Cleanup(finish)
+
+				p.fault(commitFault{lands: stored})
+
+				err = bob.browser(machine, "tag:a")
+				require.True(t, errorIsUnknown(err), "%v", err)
+
+				if end != "known" {
+					p.fault(commitFault{lands: ended})
+				}
+
+				_, err = s.DeleteUserIf(types.UserID(bob.user.ID), true, false, "")
+				if end == "known" {
+					require.NoError(t, err)
+				} else {
+					require.True(t, errorIsUnknown(err), "%v", err)
+				}
+
+				if end == "late" {
+					finish()
+					require.Eventually(t, func() bool {
+						return len(s.userEnds()) == 0
+					}, 15*time.Second, 10*time.Millisecond)
+				}
+
+				land()
+				require.Eventually(t, func() bool {
+					return !s.stillInDoubt(device{machine: machine})
+				}, 15*time.Second, 10*time.Millisecond)
+				finish()
+				s.WaitLearnedForTest()
+
+				rows, err := s.db.ListNodes()
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.True(t, rows[0].IsTagged())
+				assert.Nil(t, rows[0].CreatedByUserID, "in the row")
+
+				held, ok := s.GetNodeByID(rows[0].ID)
+				require.True(t, ok)
+				assert.Equal(t, rows[0].NodeKey, held.NodeKey())
+				assert.False(t, held.CreatedByUserID().Valid(), "in memory")
+			})
+		}
+	}
+}
+
 // TestUnknownLoginIsNotWrittenOver: a login whose outcome the server missed is
 // not written over by the session before it, and memory shows nothing that such a
 // session asked for. The first write of the node after the database is back takes
@@ -2504,7 +2584,7 @@ func (l lostCommitLogins) join(
 	return node, err
 }
 
-func (l lostCommitLogins) browser(machine key.MachinePublic) error {
+func (l lostCommitLogins) browser(machine key.MachinePublic, tags ...string) error {
 	l.t.Helper()
 
 	id := types.MustAuthID()
@@ -2514,7 +2594,7 @@ func (l lostCommitLogins) browser(machine key.MachinePublic) error {
 			MachineKey: machine,
 			NodeKey:    key.NewNode().Public(),
 			Hostname:   "device",
-			Hostinfo:   &tailcfg.Hostinfo{Hostname: "device"},
+			Hostinfo:   &tailcfg.Hostinfo{Hostname: "device", RequestTags: tags},
 		}),
 	))
 
