@@ -10215,6 +10215,29 @@ func (fd *frontDoor) raceWaits(
 	return ops, focus
 }
 
+// followedUp starts the timer of an ephemeral node anew whose node key a login left open
+// has, if its client left without an answer: the server takes the follow-up as the start
+// of that node, by the end of the race at the latest.
+func (fd *frontDoor) followedUp(ops []*op) {
+	for _, o := range ops {
+		l := o.login
+		if l == nil || l.url == "" || l.told != nil {
+			continue
+		}
+
+		n, held := fd.holder(l.held)
+		if !held || n.Machine() != l.near.Machine() ||
+			fd.expired(n) && !fd.endsAt(n.ID, o.at.From) {
+			continue
+		}
+
+		if arm, seen := fd.armed[n.ID]; seen {
+			arm.at = time.Now()
+			fd.armed[n.ID] = arm
+		}
+	}
+}
+
 // afterRace has every client go on as it would: one whose node another took
 // ends, and those that logged in poll, as do those of held, whose streams broke.
 func (fd *frontDoor) afterRace(
@@ -10229,6 +10252,8 @@ func (fd *frontDoor) afterRace(
 			fd.speaks(id)
 		}
 	}
+
+	fd.followedUp(ops)
 
 	for _, o := range ops {
 		for ; o != nil; o = o.then {
@@ -12892,6 +12917,90 @@ func TestAFailedCollectionStartsTheTimerAgain(t *testing.T) {
 		o := collects()
 		require.ErrorIs(t, o.err(), errWriteFails)
 		assert.Equal(t, o.at.To, fd.armed[id].at)
+	})
+}
+
+// TestAFollowUpStartsTheTimerAgain: a client whose login no person ends leaves a follow-up
+// with the server, which takes it as the start of the node that has its node key.
+func TestAFollowUpStartsTheTimerAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Hour
+
+		srv := NewServer(t, ForSynctest(), WithEphemeralTimeout(timeout))
+		first := NewClient(t, srv, "n")
+		user := types.UserID(srv.CreateUser(t, "alice").ID)
+
+		hi := &tailcfg.Hostinfo{BackendLogID: "n", Hostname: "n"}
+		p := persist.Persist{PrivateNodeKey: key.NewNode()}
+		held := p.PrivateNodeKey.Public()
+		waits, err := idleClient(t, srv, "waits", first, p, hi)
+		require.NoError(t, err)
+		url, err := waits.openLogin(t.Context(), hi)
+		require.NoError(t, err)
+
+		// Another client of the device comes under the same node key, and never polls.
+		other, err := idleClient(t, srv, "other", first, p, hi)
+		require.NoError(t, err)
+
+		other.silent = true
+		require.NoError(t, other.login(
+			t.Context(),
+			p,
+			srv.CreateEphemeralPreAuthKey(t, user),
+			controlclient.LoginDefault,
+			hi,
+			nil,
+			false,
+		))
+
+		made, there := srv.State().GetNodeByNodeKey(held)
+		require.True(t, there)
+
+		id := made.ID()
+
+		srv.App.StartEphemeralGCForTest(t)
+		time.Sleep(timeout / 2) //nolint:forbidigo // the bubble's clock
+
+		err = waits.resumeLogin(t.Context(), url, func(string) error {
+			synctest.Wait()
+
+			return errWriteFails
+		})
+		require.ErrorIs(t, err, errWriteFails)
+
+		fd := &frontDoor{
+			srv: srv, armed: map[types.NodeID]fdArm{id: {}},
+			nodes: map[types.NodeID]*fdNode{id: {tc: other}},
+			keys:  map[types.NodeID]fdKeys{id: {node: held}},
+		}
+		fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+		near := fd.w.Topology.Nodes[0]
+
+		for name, l := range map[string]*loginOp{
+			"another node key": {url: "u", near: near, held: key.NewNode().Public()},
+			"no node key":      {url: "u", near: near},
+			"another device":   {url: "u", near: policymodel.Node{ID: id + 1}, held: held},
+			"not left open":    {near: near, held: held},
+			"told":             {url: "u", near: near, held: held, told: new(persist.Persist)},
+		} {
+			fd.followedUp([]*op{{login: l}, {}})
+			assert.Zero(t, fd.armed[id].at, name)
+		}
+
+		fd.followedUp([]*op{{login: &loginOp{url: "u", near: near, held: held}}})
+		assert.Equal(t, time.Now(), fd.armed[id].at)
+
+		// The timer before it would have run out.
+		time.Sleep(timeout - time.Second) //nolint:forbidigo // the bubble's clock
+
+		_, there = srv.State().GetNodeByID(id)
+		assert.True(t, there)
+
+		time.Sleep(2 * time.Second) //nolint:forbidigo // the bubble's clock
+		synctest.Wait()
+
+		_, there = srv.State().GetNodeByID(id)
+		assert.False(t, there)
 	})
 }
 
