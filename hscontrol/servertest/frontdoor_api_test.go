@@ -34,6 +34,9 @@ import (
 // fdMicro is a time as v0 writes it: to the microsecond, truncated.
 func fdMicro(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
 
+// fdFiner is a time to ask for as an expiry, which every write cuts to t.
+func fdFiner(t time.Time) time.Time { return t.Add(time.Microsecond - time.Nanosecond) }
+
 // within is how have is outside [from, to] at v0's microsecond, or "".
 func within(what string, have *time.Time, w statemodel.Window) string {
 	if have != nil && !have.Before(fdMicro(w.From)) && !have.After(fdMicro(w.To)) {
@@ -834,7 +837,7 @@ func (fd *frontDoor) judgeAPI(at string) {
 		// the present for one of them is blind.
 		past := l.Sessions == 0 && l.Contact.To.Before(asked.From) &&
 			l.Created.To.Before(asked.From) &&
-			(!l.Expiry.Set || !l.Expiry.At.Holds(asked.To))
+			(!l.Expiry.Set || !l.Expiry.Holds(asked.To))
 
 		if !fd.run.seen["node"] && past {
 			fd.sees(

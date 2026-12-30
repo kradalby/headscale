@@ -515,7 +515,6 @@ func durable(nm *netmap.NetworkMap) string {
 		c := n.AsStruct()
 		c.Online, c.LastSeen, c.PrimaryRoutes, c.Cap = nil, nil, nil, 0
 		c.Created = c.Created.Truncate(statemodel.StoredTo)
-		c.KeyExpiry = c.KeyExpiry.Truncate(statemodel.StoredTo)
 		c.AllowedIPs = slices.DeleteFunc(
 			slices.Clone(c.AllowedIPs),
 			func(q netip.Prefix) bool {

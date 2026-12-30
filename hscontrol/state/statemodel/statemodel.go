@@ -276,14 +276,15 @@ func storedDiff(
 
 // StoredTo is the step of the times the database keeps, zero for exact ones:
 // PostgreSQL drops what is below a microsecond, SQLite nothing. A level on
-// PostgreSQL whose clock is finer sets it before its cases.
+// PostgreSQL whose clock is finer sets it before its cases. An expiry is cut
+// before it is stored ([Expiry.Holds]).
 var StoredTo time.Duration
 
 // asStored has n's times as the database keeps them.
 func asStored(n *types.Node) *types.Node {
 	n.CreatedAt = n.CreatedAt.Truncate(StoredTo)
 
-	times := []**time.Time{&n.Expiry, &n.LastSeen, &n.OfflineSince}
+	times := []**time.Time{&n.LastSeen, &n.OfflineSince}
 
 	if n.User != nil {
 		n.User.CreatedAt = n.User.CreatedAt.Truncate(StoredTo)

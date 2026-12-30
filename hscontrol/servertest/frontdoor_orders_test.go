@@ -1648,7 +1648,7 @@ func (fd *frontDoor) readsExpiries() {
 			continue
 		}
 
-		if at := nv.Expiry().Get(); nd.life.Expiry.At.Holds(at) {
+		if at := nv.Expiry().Get(); nd.life.Expiry.Holds(at) {
 			nd.life.Expiry.At = statemodel.Window{From: at, To: at}
 		}
 	}
@@ -3988,13 +3988,13 @@ func (fd *frontDoor) deadlineOp(id types.NodeID) *op {
 
 // deadlineIn is [frontDoor.deadlineOp] of an end d from now.
 func (fd *frontDoor) deadlineIn(id types.NodeID, d time.Duration) *op {
-	at := time.Now().Add(d)
+	at := fdMicro(time.Now().Add(d))
 
 	return fd.admin("a deadline", func() error {
 		return fd.send(
 			http.MethodPost,
 			fmt.Sprintf("/api/v1/node/%d/expire", id),
-			map[string]any{"expiry": at},
+			map[string]any{"expiry": fdFiner(at)},
 			nil,
 		)
 	}, func(m *frontDoor) bool {
@@ -4197,7 +4197,7 @@ func (fd *frontDoor) patchOp(id types.NodeID) *op {
 	case now:
 		body["expiry"] = "now"
 	case later:
-		body["expiry"] = at
+		body["expiry"] = fdFiner(at)
 	case never:
 		body["expiry"] = nil
 	}
@@ -4268,8 +4268,6 @@ func (fd *frontDoor) patchOp(id types.NodeID) *op {
 			switch expiry {
 			case now:
 				m.editModel(policymodel.SetExpired{ID: id, Expired: true})
-				// Stored as PostgreSQL keeps it, whatever the database.
-				during.From = during.From.Truncate(time.Microsecond)
 				nd.life.Expired(during)
 			case later:
 				m.editModel(policymodel.SetDeadline{ID: id, At: at})
@@ -4891,7 +4889,7 @@ func (fd *frontDoor) soonerOp(id types.NodeID, tc *TestClient, k key.NodePublic)
 
 			sends()
 
-			err = tc.SetExpirySooner(ctx, at)
+			err = tc.SetExpirySooner(ctx, fdFiner(at))
 			o.wroteNothing = refusesSooner(err)
 		},
 		failed: func() error {
@@ -5072,7 +5070,7 @@ func (fd *frontDoor) asks(id types.NodeID, tags []int, at statemodel.Window) {
 		// A day in the past, as Tailscale answers.
 		fd.editModel(policymodel.SetExpired{ID: id, Expired: true})
 		nd.life.Expired(statemodel.Window{
-			From: at.From.Add(-fdAskExpires).Truncate(time.Microsecond),
+			From: at.From.Add(-fdAskExpires),
 			To:   at.To.Add(-fdAskExpires),
 		})
 	}
@@ -6349,7 +6347,9 @@ func (l *loginOp) run() {
 		}
 	}
 
-	l.client.asks = l.asks
+	if !l.asks.IsZero() {
+		l.client.asks = fdFiner(l.asks)
+	}
 
 	defer func() { l.client.onTold, l.client.asks = nil, time.Time{} }()
 

@@ -69,12 +69,20 @@ func ExpiryAt(t *time.Time) Expiry {
 	return Expiry{Set: true, At: Window{From: *t, To: *t}}
 }
 
+// Holds reports whether t can be the expiry of e that is set. The server cuts every one
+// to the microsecond, so one of now can lie before the request for it.
+func (e Expiry) Holds(t time.Time) bool {
+	return t.Equal(cut(t)) && !t.Before(cut(e.At.From)) && !t.After(e.At.To)
+}
+
+func cut(t time.Time) time.Time { return t.Truncate(time.Microsecond) }
+
 // Diff is how have differs from e, or "".
 func (e Expiry) Diff(have *time.Time) string {
 	switch {
 	case !e.Set && have == nil,
 		e.OrNone && have == nil,
-		e.Set && have != nil && e.At.Holds(*have):
+		e.Set && have != nil && e.Holds(*have):
 		return ""
 	case !e.Set:
 		return fmt.Sprintf("%v, the model none", have)
