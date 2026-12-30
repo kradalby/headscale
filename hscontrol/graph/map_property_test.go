@@ -325,32 +325,35 @@ func (r *mapRun) queries(h mapHistory, tl tally) string {
 func TestRapidMapHistoriesMatchPlainMaps(t *testing.T) {
 	tl := tally{}
 
-	rapid.Check(t, func(t *rapid.T) {
-		h := mapHistories(defaultMapSizes).Draw(t, "history")
-
-		r := replayHistory(h, true)
-		if r.problem != "" {
-			t.Fatal(r.problem)
-		}
-
-		if d := r.queries(h, tl); d != "" {
-			t.Fatal(d)
-		}
-
-		for k, n := range r.excepts {
-			tl[k] += n
-		}
-
-		for _, v := range r.versions {
-			if l := r.idents[v.ident].logLen; l > mapLog && v.filler {
-				tl["log past mapLog"]++
-
-				break
-			}
-		}
-	})
+	rapid.Check(t, func(t *rapid.T) { mapHistoryCase(t, tl) })
 
 	tl.require(t, "logged", "log misses", "past the kept log", "log past mapLog")
+}
+
+// mapHistoryCase is one case of [TestRapidMapHistoriesMatchPlainMaps].
+func mapHistoryCase(t *rapid.T, tl tally) {
+	h := mapHistories(defaultMapSizes).Draw(t, "history")
+
+	r := replayHistory(h, true)
+	if r.problem != "" {
+		t.Fatal(r.problem)
+	}
+
+	if d := r.queries(h, tl); d != "" {
+		t.Fatal(d)
+	}
+
+	for k, n := range r.excepts {
+		tl[k] += n
+	}
+
+	for _, v := range r.versions {
+		if l := r.idents[v.ident].logLen; l > mapLog && v.filler {
+			tl["log past mapLog"]++
+
+			break
+		}
+	}
 }
 
 // rebuild is the grouping of contents from scratch.
@@ -387,117 +390,120 @@ type groupResult struct {
 func TestRapidGroupByMatchesRebuildUnderHistories(t *testing.T) {
 	tl := tally{}
 
-	rapid.Check(t, func(t *rapid.T) {
-		gc := groupingCases(defaultMapSizes).Draw(t, "case")
-		r := replayHistory(gc.History, false)
-		groups, same := gc.Grouping.groups(r.eq), gc.Grouping.same(r.eq)
-
-		results := make([]groupResult, 0, len(gc.Steps))
-
-		var called []int
-
-		counted := func(k, v int) []int {
-			called = append(called, k)
-
-			return groups(k, v)
-		}
-
-		for i, st := range gc.Steps {
-			v := r.named[i]
-			in := r.ref(v)
-			prev, from := groupResult{v: -1}, -1
-
-			switch st.Kind {
-			case stepSkip:
-				continue
-			case stepOlder:
-				if len(results) > 0 {
-					from = len(results) - 1 - st.Back%len(results)
-					tl["branched"]++
-				}
-			case stepNext:
-				from = len(results) - 1
-			case stepScratch:
-			}
-
-			if from >= 0 {
-				prev = results[from]
-			}
-
-			called = called[:0]
-			res := GroupBy(prev.g, in.m, counted, same)
-
-			want := rebuild(in.contents, groups)
-			if d := groupsDiffer(res, want); d != "" {
-				t.Fatalf("step %d: %s", i, d)
-			}
-
-			if res.In != in.m {
-				t.Fatalf("step %d: the result's input is not the Map grouped", i)
-			}
-
-			if d := callsBeyond(r, prev, in, called, same); d != "" {
-				t.Fatalf("step %d: %s", i, d)
-			}
-
-			if prev.v >= 0 {
-				before := rebuild(r.ref(prev.v).contents, groups)
-				if maps.EqualFunc(before, want, slices.Equal[[]int]) {
-					if res.Groups != prev.g.Groups {
-						t.Fatalf(
-							"step %d: no group changed, but the groups are a new Map",
-							i,
-						)
-					}
-
-					tl["groups kept"]++
-				}
-
-				var moved []int
-
-				for g := range maps.Keys(before) {
-					if !slices.Equal(before[g], want[g]) {
-						moved = append(moved, g)
-					}
-				}
-
-				for g := range maps.Keys(want) {
-					if _, ok := before[g]; !ok {
-						moved = append(moved, g)
-					}
-				}
-
-				slices.Sort(moved)
-
-				if got := slices.Sorted(
-					slices.Values(Changes(prev.g.Groups, res.Groups)),
-				); !slices.Equal(
-					got,
-					moved,
-				) {
-					t.Fatalf(
-						"step %d: Changes of the groups = %v, want %v",
-						i,
-						got,
-						moved,
-					)
-				}
-			}
-
-			results = append(results, groupResult{g: res, v: v})
-
-			for j, old := range results {
-				if d := groupsDiffer(
-					old.g,
-					rebuild(r.ref(old.v).contents, groups),
-				); d != "" {
-					t.Fatalf("after step %d, result %d: %s", i, j, d)
-				}
-			}
-		}
-	})
+	rapid.Check(t, func(t *rapid.T) { groupByCase(t, tl) })
 
 	tl.require(t, "branched", "groups kept")
+}
+
+// groupByCase is one case of [TestRapidGroupByMatchesRebuildUnderHistories].
+func groupByCase(t *rapid.T, tl tally) {
+	gc := groupingCases(defaultMapSizes).Draw(t, "case")
+	r := replayHistory(gc.History, false)
+	groups, same := gc.Grouping.groups(r.eq), gc.Grouping.same(r.eq)
+
+	results := make([]groupResult, 0, len(gc.Steps))
+
+	var called []int
+
+	counted := func(k, v int) []int {
+		called = append(called, k)
+
+		return groups(k, v)
+	}
+
+	for i, st := range gc.Steps {
+		v := r.named[i]
+		in := r.ref(v)
+		prev, from := groupResult{v: -1}, -1
+
+		switch st.Kind {
+		case stepSkip:
+			continue
+		case stepOlder:
+			if len(results) > 0 {
+				from = len(results) - 1 - st.Back%len(results)
+				tl["branched"]++
+			}
+		case stepNext:
+			from = len(results) - 1
+		case stepScratch:
+		}
+
+		if from >= 0 {
+			prev = results[from]
+		}
+
+		called = called[:0]
+		res := GroupBy(prev.g, in.m, counted, same)
+
+		want := rebuild(in.contents, groups)
+		if d := groupsDiffer(res, want); d != "" {
+			t.Fatalf("step %d: %s", i, d)
+		}
+
+		if res.In != in.m {
+			t.Fatalf("step %d: the result's input is not the Map grouped", i)
+		}
+
+		if d := callsBeyond(r, prev, in, called, same); d != "" {
+			t.Fatalf("step %d: %s", i, d)
+		}
+
+		if prev.v >= 0 {
+			before := rebuild(r.ref(prev.v).contents, groups)
+			if maps.EqualFunc(before, want, slices.Equal[[]int]) {
+				if res.Groups != prev.g.Groups {
+					t.Fatalf(
+						"step %d: no group changed, but the groups are a new Map",
+						i,
+					)
+				}
+
+				tl["groups kept"]++
+			}
+
+			var moved []int
+
+			for g := range maps.Keys(before) {
+				if !slices.Equal(before[g], want[g]) {
+					moved = append(moved, g)
+				}
+			}
+
+			for g := range maps.Keys(want) {
+				if _, ok := before[g]; !ok {
+					moved = append(moved, g)
+				}
+			}
+
+			slices.Sort(moved)
+
+			if got := slices.Sorted(
+				slices.Values(Changes(prev.g.Groups, res.Groups)),
+			); !slices.Equal(
+				got,
+				moved,
+			) {
+				t.Fatalf(
+					"step %d: Changes of the groups = %v, want %v",
+					i,
+					got,
+					moved,
+				)
+			}
+		}
+
+		results = append(results, groupResult{g: res, v: v})
+
+		for j, old := range results {
+			if d := groupsDiffer(
+				old.g,
+				rebuild(r.ref(old.v).contents, groups),
+			); d != "" {
+				t.Fatalf("after step %d, result %d: %s", i, j, d)
+			}
+		}
+	}
 }
 
 // groupsDiffer describes how res differs from want, or "".

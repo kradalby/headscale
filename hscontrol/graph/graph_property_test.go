@@ -522,20 +522,7 @@ func (r *graphRun) finish() string {
 func TestRapidGraphMatchesFromScratch(t *testing.T) {
 	tl := tally{}
 
-	rapid.Check(t, func(t *rapid.T) {
-		sc := scenarios(defaultSizes).Draw(t, "scenario")
-		r := newGraphRun(sc.Graph, tl)
-
-		for k, c := range sc.Commits {
-			if _, d := r.commit(c); d != "" {
-				t.Fatalf("commit %d %s: %s", k, c, d)
-			}
-		}
-
-		if d := r.finish(); d != "" {
-			t.Fatal(d)
-		}
-	})
+	rapid.Check(t, func(t *rapid.T) { graphCase(t, tl) })
 
 	tl.require(
 		t,
@@ -552,6 +539,22 @@ func TestRapidGraphMatchesFromScratch(t *testing.T) {
 		"fn-panic",
 		"checked",
 	)
+}
+
+// graphCase is one case of [TestRapidGraphMatchesFromScratch].
+func graphCase(t *rapid.T, tl tally) {
+	sc := scenarios(defaultSizes).Draw(t, "scenario")
+	r := newGraphRun(sc.Graph, tl)
+
+	for k, c := range sc.Commits {
+		if _, d := r.commit(c); d != "" {
+			t.Fatalf("commit %d %s: %s", k, c, d)
+		}
+	}
+
+	if d := r.finish(); d != "" {
+		t.Fatal(d)
+	}
 }
 
 // subModel is a subscriber as the model sees it: whether a wake-up is
@@ -657,75 +660,78 @@ func (r *graphRun) consume(i int, sm *subModel) string {
 func TestRapidSubscriptionsSeeEveryCommit(t *testing.T) {
 	tl := tally{}
 
-	rapid.Check(t, func(t *rapid.T) {
-		s := subSchedules(defaultSizes).Draw(t, "schedule")
-		r := newGraphRun(s.Scenario.Graph, tl)
-		subs := []*subModel{r.subscribe()}
-
-		hold := func(when string) {
-			for i, sm := range subs {
-				if n := len(sm.sub.C); n != b2i(sm.pending) {
-					t.Fatalf(
-						"%s: subscriber %d holds %d wake-ups, model %d",
-						when,
-						i,
-						n,
-						b2i(sm.pending),
-					)
-				}
-			}
-		}
-
-		for k, evs := range s.Events {
-			for _, e := range evs {
-				switch e.Kind {
-				case subSubscribe:
-					subs = append(subs, r.subscribe())
-				case subClose:
-					subs[e.Sub].sub.Close()
-					subs[e.Sub].open = false
-					tl["closed"]++
-				case subConsume:
-					if subs[e.Sub].pending {
-						tl["woken"]++
-
-						if revOf(r.latest)-revOf(subs[e.Sub].last) > 1 {
-							tl["coalesced"]++
-						}
-					}
-
-					if d := r.consume(e.Sub, subs[e.Sub]); d != "" {
-						t.Fatalf("before commit %d: %s", k, d)
-					}
-				}
-
-				hold(fmt.Sprintf("before commit %d, after %s", k, e))
-			}
-
-			if k == len(s.Scenario.Commits) {
-				break
-			}
-
-			c := s.Scenario.Commits[k]
-
-			o, d := r.commit(c)
-			if d != "" {
-				t.Fatalf("commit %d %s: %s", k, c, d)
-			}
-
-			for _, sm := range subs {
-				sm.pending = sm.pending || sm.open && o.published
-			}
-
-			hold(fmt.Sprintf("after commit %d", k))
-		}
-
-		if d := r.finish(); d != "" {
-			t.Fatal(d)
-		}
-	})
+	rapid.Check(t, func(t *rapid.T) { subscriptionsCase(t, tl) })
 
 	tl.require(t, "woken", "coalesced", "closed")
+}
+
+// subscriptionsCase is one case of [TestRapidSubscriptionsSeeEveryCommit].
+func subscriptionsCase(t *rapid.T, tl tally) {
+	s := subSchedules(defaultSizes).Draw(t, "schedule")
+	r := newGraphRun(s.Scenario.Graph, tl)
+	subs := []*subModel{r.subscribe()}
+
+	hold := func(when string) {
+		for i, sm := range subs {
+			if n := len(sm.sub.C); n != b2i(sm.pending) {
+				t.Fatalf(
+					"%s: subscriber %d holds %d wake-ups, model %d",
+					when,
+					i,
+					n,
+					b2i(sm.pending),
+				)
+			}
+		}
+	}
+
+	for k, evs := range s.Events {
+		for _, e := range evs {
+			switch e.Kind {
+			case subSubscribe:
+				subs = append(subs, r.subscribe())
+			case subClose:
+				subs[e.Sub].sub.Close()
+				subs[e.Sub].open = false
+				tl["closed"]++
+			case subConsume:
+				if subs[e.Sub].pending {
+					tl["woken"]++
+
+					if revOf(r.latest)-revOf(subs[e.Sub].last) > 1 {
+						tl["coalesced"]++
+					}
+				}
+
+				if d := r.consume(e.Sub, subs[e.Sub]); d != "" {
+					t.Fatalf("before commit %d: %s", k, d)
+				}
+			}
+
+			hold(fmt.Sprintf("before commit %d, after %s", k, e))
+		}
+
+		if k == len(s.Scenario.Commits) {
+			break
+		}
+
+		c := s.Scenario.Commits[k]
+
+		o, d := r.commit(c)
+		if d != "" {
+			t.Fatalf("commit %d %s: %s", k, c, d)
+		}
+
+		for _, sm := range subs {
+			sm.pending = sm.pending || sm.open && o.published
+		}
+
+		hold(fmt.Sprintf("after commit %d", k))
+	}
+
+	if d := r.finish(); d != "" {
+		t.Fatal(d)
+	}
 }
 
 // observation is what a reader read of one snapshot.
