@@ -190,7 +190,7 @@ func CreatePreAuthKeyFrom(
 		Tags:            aclTags, // empty for user-owned keys
 	}
 
-	if err := tx.Save(&cred).Error; err != nil { //nolint:noinlineerr
+	if err := insertCredential(tx, &cred); err != nil { //nolint:noinlineerr
 		return nil, nil, fmt.Errorf("creating key in database: %w", err)
 	}
 
@@ -671,7 +671,7 @@ func DestroyPreAuthKey(tx *gorm.DB, id uint64) error {
 		res := db.Model(&types.Credential{}).
 			Where("kind = ? AND id = ? AND ephemeral = ?", types.CredentialPreAuthKey, id, true).
 			Where("id IN (SELECT auth_key_id FROM nodes WHERE auth_key_id IS NOT NULL)").
-			Update("revoked", gorm.Expr("COALESCE(revoked, ?)", revokedNow()))
+			Update("revoked", gorm.Expr("COALESCE(revoked, ?)", storedNow()))
 		if res.Error != nil {
 			return res.Error
 		}

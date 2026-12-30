@@ -44,7 +44,7 @@ func (hsdb *HSDatabase) CreateAPIKey(
 		Expiration: expiration,
 	}
 
-	err := hsdb.Write(func(tx *gorm.DB) error { return tx.Save(&cred).Error })
+	err := hsdb.Write(func(tx *gorm.DB) error { return insertCredential(tx, &cred) })
 	if err != nil {
 		return "", nil, fmt.Errorf("saving API key to database: %w", err)
 	}
@@ -102,7 +102,7 @@ func CreateAPIKeyFrom(tx *gorm.DB, k NewAPIKey) (*types.Credential, string, erro
 		cred.CreatedAt = &k.Created
 	}
 
-	err = tx.Create(&cred).Error
+	err = insertCredential(tx, &cred)
 	if err != nil {
 		return nil, "", fmt.Errorf("saving API key to database: %w", err)
 	}

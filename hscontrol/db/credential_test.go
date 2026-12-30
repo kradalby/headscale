@@ -909,3 +909,77 @@ func TestExpiringAgainKeepsTheEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestCredentialTimesAreStoredToTheMicrosecond: whatever makes a credential, its row
+// and the answer hold the expiry cut to the microsecond, as the API shows it, and one
+// that is expired now has ended when the expire answers.
+func TestCredentialTimesAreStoredToTheMicrosecond(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		// The last nanosecond of a microsecond, which PostgreSQL rounds up.
+		created := time.Now().UTC().Truncate(time.Second).Add(time.Second - 1)
+		asked := created.Add(time.Hour)
+		want := asked.Truncate(time.Microsecond)
+
+		row := func(id uint64) types.Credential {
+			var got types.Credential
+
+			require.NoError(t, db.DB.First(&got, id).Error)
+
+			return got
+		}
+
+		check := func(name string, id uint64, answered *time.Time) {
+			require.True(t, want.Equal(*answered), "%s: answered %s", name, answered)
+
+			stored := row(id).Expiration
+			require.True(t, want.Equal(*stored), "%s: stored %s", name, stored)
+		}
+
+		_, api, err := db.CreateAPIKey(&asked)
+		require.NoError(t, err)
+		check("v1 API key", api.ID, api.Expiration)
+
+		auth, err := db.CreatePreAuthKey(nil, true, false, &asked, []string{"tag:end"})
+		require.NoError(t, err)
+		check("v1 auth key", auth.ID, auth.Expiration)
+
+		_, client, err := db.CreateOAuthClient([]string{"all"}, nil, "", nil)
+		require.NoError(t, err)
+
+		_, token, err := db.MintAccessToken(client.ClientID, nil, nil, &asked)
+		require.NoError(t, err)
+		check("access token", token.ID, token.Expiration)
+
+		require.NoError(t, db.Write(func(tx *gorm.DB) error {
+			cred, _, err := CreateAPIKeyFrom(
+				tx,
+				NewAPIKey{Expiration: &asked, Created: created},
+			)
+			if err != nil {
+				return err
+			}
+
+			api.ID = cred.ID
+			api.Expiration, api.CreatedAt = cred.Expiration, cred.CreatedAt
+
+			return nil
+		}))
+		check("API key", api.ID, api.Expiration)
+		require.Equal(t, time.Hour, api.Expiration.Sub(*api.CreatedAt), "the lifetime")
+
+		require.Equal(t, created.Add(time.Hour), asked, "the caller's own time")
+
+		require.NoError(t, db.ExpireAPIKey(api))
+		require.NoError(t, db.ExpirePreAuthKey(auth.ID))
+
+		now := time.Now()
+
+		for _, id := range []uint64{api.ID, auth.ID} {
+			end := *row(id).Expiration
+			require.True(t, types.ExpiredAt(end, now), "%s is not over at %s", end, now)
+			require.Zero(t, end.Nanosecond()%int(time.Microsecond), "stored %s", end)
+		}
+	})
+}
