@@ -48,14 +48,14 @@ func deviceOf(machine key.MachinePublic, id types.NodeID) device {
 
 // deviceDoubt is what the database may hold of a device though memory lacks it:
 // the outcome of a write stayed unknown ([hsdb.ErrCommitUnknown]). Until
-// [State.settleDevice] ends it, no row of the device is written: a write of a
-// node as memory has it could put the old node key back beside what else a login
-// stored. It is never changed, only replaced.
+// [State.settleDevice] ends it, no row of the device is written that the lost write may
+// have changed: a write of a node as memory has it could put the old node key back beside
+// what else a login stored. It is never changed, only replaced.
 type deviceDoubt struct {
 	// join is a new node.
 	join *types.Node
 	// nodes are the nodes that the write was of, with the login that it was to
-	// store, or nil for a deletion or a decision on the device.
+	// store, or nil for a deletion or a decision on the device, which is of them all.
 	nodes map[types.NodeID]*lostLogin
 	// decided is whether memory, and not the rows, has the decision on the device,
 	// as the write that was to store it failed.
@@ -76,6 +76,22 @@ func (l *lostLogin) stored(row *types.Node) bool {
 
 	return l.candidate.NodeKey != l.prior.NodeKey ||
 		row.UpdatedAt.Equal(l.candidate.UpdatedAt)
+}
+
+// leaves reports whether the lost writes neither changed the row of node id nor can still
+// have it locked, as a deletion of another node does. A login locks every row of its device.
+func (d *deviceDoubt) leaves(id types.NodeID) bool {
+	if _, ok := d.nodes[id]; ok || d.join != nil || d.decided {
+		return false
+	}
+
+	for _, login := range d.nodes {
+		if login != nil {
+			return false
+		}
+	}
+
+	return true
 }
 
 // deviceWriteEnded starts a doubt of machine when err, the end of a write of its
@@ -471,19 +487,24 @@ func (s *State) tryStoreRows() error {
 	return nil
 }
 
-// storeBehind writes the row of node with db, if it lacks something.
+// storeBehind writes the row of node with db, if it lacks something. The end of another
+// node of the device does not hold it up: a stop can come before that is known, and who
+// made the change was told that it will be stored.
 func (s *State) storeBehind(db *gorm.DB, node types.NodeView) error {
 	if s.isDurable(node) {
 		return nil
 	}
 
-	unlock, err := s.lockRow(node.ID())
-	if err != nil {
-		return err
-	}
-	defer unlock()
+	id := node.ID()
 
-	_, err = s.writeRowLocked(db, node)
+	defer s.rows.lock(id)()
+
+	doubt, unsure := s.doubts.Load(deviceOf(node.MachineKey(), id))
+	if unsure && !doubt.leaves(id) || s.leavesWithUser(id) {
+		return ErrDeviceUnsure
+	}
+
+	_, err := s.writeRowLocked(db, node)
 
 	return err
 }

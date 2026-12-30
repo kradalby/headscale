@@ -232,6 +232,85 @@ func TestStopStoresADeviceWhoseDoubtEnds(t *testing.T) {
 	assert.True(t, node.IsExpired(), "the stop lost the expire")
 }
 
+// TestStopStoresBesideALostDeletion: what memory has of a profile is stored although the
+// deletion of another profile of its device is unknown to the end. A login or a decision
+// can have the row of the profile, and is waited for.
+func TestStopStoresBesideALostDeletion(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		lost   func(s *State, n types.NodeView, login func() error) error
+		stored bool
+	}{
+		"deletion": {
+			lost: func(s *State, n types.NodeView, _ func() error) error {
+				return s.DeleteNode(n)
+			},
+			stored: true,
+		},
+		"decision": {
+			lost: func(s *State, n types.NodeView, _ func() error) error {
+				_, err := s.SetNodeApproval(n.ID(), "", false)
+
+				return err
+			},
+		},
+		"login": {
+			lost: func(_ *State, _ types.NodeView, login func() error) error {
+				return login()
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p, alice, bob := doubtfulState(t)
+			machine := key.NewMachine().Public()
+			authKey := alice.key(true)
+
+			unsure, err := alice.join(machine, authKey)
+			require.NoError(t, err)
+			known, err := bob.join(machine, bob.key(true))
+			require.NoError(t, err)
+
+			held := make(chan struct{})
+
+			t.Cleanup(func() { close(held) })
+			p.fault(commitFault{held: held})
+
+			err = tt.lost(s, unsure, func() error {
+				_, err := alice.join(machine, authKey)
+
+				return err
+			})
+			require.True(t, errorIsUnknown(err), "%v", err)
+
+			// An administrator's expire that the database refused.
+			node, ok := s.world.UpdateNode(
+				known.ID(),
+				expireAt(time.Now().Add(-time.Minute)),
+			)
+			require.True(t, ok)
+			s.rowBehind(known.ID())
+
+			if !tt.stored {
+				require.ErrorIs(t, s.storeBehind(s.db.DB, node), ErrDeviceUnsure)
+
+				return
+			}
+
+			next := restart(t, s)
+
+			_, ok = next.GetNodeByID(unsure.ID())
+			require.True(t, ok, "the deletion landed before the stop")
+
+			node, ok = next.GetNodeByID(known.ID())
+			require.True(t, ok)
+			assert.True(t, node.IsExpired(), "the stop lost the expire")
+		})
+	}
+}
+
 // breakDatabaseLock has the connection break that holds the lock of s's database.
 func breakDatabaseLock(t *testing.T, s *State) {
 	t.Helper()
