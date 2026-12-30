@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,6 +62,25 @@ func TestTheFrontDoorReplays(t *testing.T) {
 	}
 
 	assert.Len(t, second, len(first))
+}
+
+// TestAServerClosesOnAWholeMoment: how long the server waits for a connection in use has
+// a random part, which the clock of a case does not keep.
+func TestAServerClosesOnAWholeMoment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(t, ForSynctest())
+
+		conn, err := srv.MemNet().Dial(t.Context(), "tcp", srv.ln.Addr().String())
+		require.NoError(t, err)
+
+		time.AfterFunc(20*time.Millisecond, func() { conn.Close() })
+
+		// A case starts on such a moment.
+		<-time.After(789 * time.Nanosecond)
+		srv.Close()
+
+		assert.Equal(t, 789, time.Now().Nanosecond()%int(100*time.Millisecond))
+	})
 }
 
 // faultCases are cases that a fault of the server made red. A change of the draws makes

@@ -773,17 +773,18 @@ func (s *TestServer) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	began := time.Now()
 	_ = s.httpServer.Shutdown(ctx)
 
 	// Shutdown waits a random time before it looks again for connections in use, and by
 	// the machine's luck it finds one or none. A bubble's clock goes on from a whole
 	// moment, or the same draws would meet another minute's end in the next run. What it
-	// has below the microsecond stays.
+	// had below the microsecond stays.
 	if s.noSocket {
 		const whole = 100 * time.Millisecond
 
 		now := time.Now()
-		part := now.Sub(now.Truncate(time.Microsecond))
+		part := began.Sub(began.Truncate(time.Microsecond))
 
 		<-time.After(now.Truncate(whole).Add(whole + part).Sub(now))
 	}
