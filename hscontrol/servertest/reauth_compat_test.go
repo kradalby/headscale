@@ -514,7 +514,8 @@ func TestReauthCompat(t *testing.T) {
 // lists (<observer>/gone) and each key SaaS read back. With
 // viaLogin, a login SaaS accepted from a user's key is replayed as an
 // interactive login that user approves, and only its devices, owner and
-// creator, and its expiry when SaaS ended tagged, are checked.
+// creator, its expiry when SaaS ended tagged, and what the observers have are
+// checked.
 func runReauthCompat(t *testing.T, id string, viaLogin bool) {
 	t.Helper()
 
@@ -909,14 +910,12 @@ func (run *reauthRun) step(t *testing.T, step testcapture.Step) {
 			)...)
 	}
 
-	if !run.viaLogin {
-		deleted := run.deletedDevices(devices)
-		checks = append(checks, r.filterChecks(t, step, devices, deleted)...)
-		checks = append(checks, r.goneChecks(step, deleted)...)
+	deleted := run.deletedDevices(devices)
+	checks = append(checks, r.filterChecks(t, step, devices, deleted)...)
+	checks = append(checks, r.goneChecks(step, deleted)...)
 
-		if slices.Contains(askCompatTests, run.c.TestID) {
-			checks = append(checks, r.askChecks(t, step, devices)...)
-		}
+	if !run.viaLogin && slices.Contains(askCompatTests, run.c.TestID) {
+		checks = append(checks, r.askChecks(t, step, devices)...)
 	}
 
 	for i, ch := range checks {
@@ -1259,7 +1258,7 @@ func (run *reauthRun) cellChecks(
 			)
 		}
 
-		return checks
+		return append(checks, run.observerChecks(step, cell, want, prev, got, false)...)
 	}
 
 	restarted := slices.ContainsFunc(step.Actions, func(a testcapture.Action) bool {
@@ -1362,18 +1361,39 @@ func (run *reauthRun) cellChecks(
 		)
 	}
 
+	return append(checks, run.observerChecks(step, cell, want, prev, got, restarted)...)
+}
+
+// observerChecks are the checks on what the observers have of cell's devices.
+func (run *reauthRun) observerChecks(
+	step testcapture.Step,
+	cell string,
+	want []deviceView,
+	prev before,
+	got func() []deviceView,
+	restarted bool,
+) []stepCheck {
+	r := run.r
+	self := step.Captures[cell]
+
+	var checks []stepCheck
+
+	add := func(name, want string, got func() string) {
+		checks = append(checks, stepCheck{cell + "/" + name, want, got})
+	}
+
 	for _, obs := range reauthObservers {
 		view, captured := step.Captures[obs]
 		if !captured || obs == cell {
 			continue
 		}
 
-		check("peer-"+obs, renderPeers(want, view.Netmap), func() string {
+		add("peer-"+obs, renderPeers(want, view.Netmap), func() string {
 			return renderPeers(got(), r.clients[obs].Netmap())
 		})
 
-		if whole {
-			check("served-"+obs, renderServed(want, view.Netmap), func() string {
+		if wholeDevice(run.c.TestID) {
+			add("served-"+obs, renderServed(want, view.Netmap), func() string {
 				return renderServed(got(), r.clients[obs].Netmap())
 			})
 		}
@@ -1383,7 +1403,7 @@ func (run *reauthRun) cellChecks(
 		}
 
 		if self.BackendState == "Running" {
-			check("peer-key-"+obs, peerKeyState(view.Netmap, self.Netmap), func() string {
+			add("peer-key-"+obs, peerKeyState(view.Netmap, self.Netmap), func() string {
 				return peerKeyState(r.clients[obs].Netmap(), r.clients[cell].Netmap())
 			})
 		}
@@ -1395,7 +1415,7 @@ func (run *reauthRun) cellChecks(
 				peerDisco(view.Netmap, selfID),
 			)
 
-			check("disco-"+obs, saas, func() string {
+			add("disco-"+obs, saas, func() string {
 				nm := r.clients[cell].Netmap()
 				views := got()
 
