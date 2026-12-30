@@ -1725,6 +1725,67 @@ func TestWriteThatTheEndOfAUserOvertakes(t *testing.T) {
 	}
 }
 
+// TestStopLearnsOfTheUserThenOfTheDevice: at a stop a device that is in doubt tries for
+// the last time before the end of the user of one of its nodes is known. What memory has
+// of its other node is stored all the same.
+func TestStopLearnsOfTheUserThenOfTheDevice(t *testing.T) {
+	t.Parallel()
+
+	cfg := persistTestConfig(t.TempDir() + "/headscale.db")
+	s, err := NewState(t.Context(), cfg)
+	require.NoError(t, err)
+
+	alice, bob := s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
+	require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+	machine := key.NewMachine().Public()
+	leaves, err := s.loginForTest(machine, alice)
+	require.NoError(t, err)
+	stays, err := s.loginForTest(machine, bob)
+	require.NoError(t, err)
+
+	// An administrator's expire that the database refused.
+	_, ok := s.world.UpdateNode(stays.ID(), expireAt(time.Now().Add(-time.Minute)))
+	require.True(t, ok)
+	s.rowBehind(stays.ID())
+
+	s.beforeLearn = func() { <-s.stopping.Done() }
+	del, err := s.destroyUser(types.UserID(alice.ID), true, "")
+	require.NoError(t, err)
+	s.userEndUnsureLocked(del)
+	s.doubt(
+		device{machine: machine},
+		func(d *deviceDoubt) { d.nodes[leaves.ID()] = nil },
+	)
+
+	alone := func() bool {
+		s.durableMu.Lock()
+		defer s.durableMu.Unlock()
+
+		return s.learning == 1
+	}
+
+	s.startLearner(func() {
+		<-s.stopping.Done()
+
+		assert.Eventually(t, alone, 4*time.Second, time.Millisecond)
+		s.learnUserDeletion(del)
+	})
+
+	require.NoError(t, s.Close())
+
+	s, err = NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	_, ok = s.GetNodeByID(leaves.ID())
+	assert.False(t, ok)
+
+	node, ok := s.GetNodeByID(stays.ID())
+	require.True(t, ok)
+	assert.True(t, node.IsExpired(), "the stop lost the expire")
+}
+
 // restartForTest has the client of n register under the node key that it has.
 func (s *State) restartForTest(n types.NodeView, authKey string) error {
 	_, err := s.HandleNodeFromPreAuthKey(

@@ -244,6 +244,19 @@ func (s *State) lastTry() error {
 	case <-s.closing.Done():
 	}
 
+	// The last try of a device can come before the end of a user is known, on which it
+	// waits. All at once, as each can wait for a row.
+	for dev := range s.doubts.All() {
+		s.startLearner(func() {
+			_ = notPanicking(func() error { return s.tryLearn(dev) })
+		})
+	}
+
+	select {
+	case <-s.learned():
+	case <-s.closing.Done():
+	}
+
 	// Now no doubt holds back a row that can be stored.
 	stored := make(chan error, 1)
 
