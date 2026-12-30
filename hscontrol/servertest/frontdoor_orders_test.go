@@ -6384,7 +6384,7 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 		m.notes(l.op, "refused, a login without an answer may have its node key")
 
 		return func(*frontDoor) string { return l.judgeRefused(true, false) }
-	case !some || l.rekeyed():
+	case !some || l.rekeyed(m):
 	case n.Machine() != machine:
 		m.notes(
 			l.op,
@@ -6417,7 +6417,7 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 
 	// The follow-up of a login left open is answered first as the start of the node
 	// that has its node key by then, whatever the person says to the login.
-	if out.refused && l.told != nil && some && !l.rekeyed() &&
+	if out.refused && l.told != nil && some && !l.rekeyed(m) &&
 		(!m.expired(n) || m.endsAt(n.ID, l.op.at.From)) {
 		m.notes(l.op, fmt.Sprintf(
 			"refused, %s, and told that it is n%d",
@@ -6678,7 +6678,7 @@ func (l *loginOp) begins(m *frontDoor) {
 		// A key that ended by now may have been good when the server looked. Another
 		// device is never told whose node has it. After its login the client is told of
 		// the node that has its key as it asks, which another login may have given it.
-		if l.shares && l.key == nil && (!took || !l.rekeyed()) &&
+		if l.shares && l.key == nil && (!took || !l.rekeyed(m)) &&
 			n.Machine() == l.near.Machine() &&
 			(!m.expired(n) || m.endsAt(n.ID, l.op.at.From)) {
 			l.before = append(l.before, answerOf(n))
@@ -6720,8 +6720,9 @@ func (l *loginOp) keyInDoubt(m *frontDoor) bool {
 // rekeyed reports whether the client, told that its key had ended, logged in
 // under a new one: another operation may have made the old one good again
 // between the two requests.
-func (l *loginOp) rekeyed() bool {
-	return l.lapsed && l.told != nil && l.told.PrivateNodeKey.Public() != l.held
+func (l *loginOp) rekeyed(m *frontDoor) bool {
+	return l.lapsed &&
+		(l.untold(m) || l.told != nil && l.told.PrivateNodeKey.Public() != l.held)
 }
 
 // renews reports whether the client sent another node key than the one it held, as one
@@ -14610,6 +14611,9 @@ func TestALostLoginUnderASharedKey(t *testing.T) {
 				NodeKey: key.NewNode().Public().ShortString(),
 			})
 		}
+
+		l.lapsed = true
+		assert.Equal(t, tt.renews, l.rekeyed(m), "a login, also if the key is good again")
 
 		l.holds(m, id)
 
