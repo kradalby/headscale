@@ -113,7 +113,9 @@ Each `main` commit that fixes a bug with a test:
   play it with `-rapid.v` twice and compare the lines of the draws and
   releases: the first that differs shows what the bubble does not own.
 - A seed builds the case of one set of options: the steps
-  (`-rapid.steps`) and `HEADSCALE_TEST_JOINS_RACE` are part of it.
+  (`-rapid.steps`) and `HEADSCALE_TEST_JOINS_RACE` are part of it. Without
+  `-rapid.steps` the race detector halves the steps of the front door, so a
+  seed is then another case in the other build.
 - `TestTheFrontDoorKeepsItsFaultsOut` plays the cases of faults that are
   seldom drawn, one a database. A change of the draws makes other cases of
   them, and the test says so: put the fault back (its plant), play series of
@@ -583,3 +585,4 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - `Schedule.settle` may take a goroutine for idle that waits on the network of PostgreSQL and holds no lock: a statement then meets a lock timeout (55P03) in about one play of two hundred | suspected, not shown: the stacks of a red case must name that goroutine | open, no repair on a guess
 - the routes of a node whose login was finished by turning its key expiry off were not judged again by the policy, as every other login with a new node key has them (seed 2110000028, SQLite) | closed: the rule is recorded on SaaS, and reach: `approversMove` has the policy stop or begin to approve a route, or an administrator approve it, before the link and while a client waits; plant: `judgeRoutes` left out of that login | done
 - a link that a waiting client opened again after the server restarted, finished by expiry off, was not known if a client under its new node key then asked for an expiry (seed 2113000078, SQLite) | closed: oracle, `leftLink` leaves out only the clients that log in in the same race | done
+- `TestTheFrontDoorKeepsItsFaultsOut` was red with `-race` alone: the front door halved the steps that it was asked for, and the stored case ended before its race | closed: harness, `fdSteps` halves only what nobody asked for | done

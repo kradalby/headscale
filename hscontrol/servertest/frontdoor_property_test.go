@@ -689,7 +689,7 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 	}
 
 	// The cases that ran, not those asked for: rapid stops early near the time
-	// limit. The race detector halves the steps, so the reach floors are left to
+	// limit. The race detector may halve the steps, so the floors are left to
 	// runs without it.
 	if run.tally.cases >= 1000 && !util.RaceEnabled {
 		run.tally.require(t, &run.held)
@@ -697,9 +697,10 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 }
 
 // fdSteps is how many steps a case draws at most: a few at rapid's
-// default, more with -rapid.steps.
+// default, more with -rapid.steps. The race detector halves them, but not what is asked
+// for: a seed is another case with other steps, and has to replay in either build.
 func fdSteps() int {
-	n := 8
+	n, asked := 8, false
 
 	if f := flag.Lookup("rapid.steps"); f != nil {
 		v, err := strconv.Atoi(f.Value.String())
@@ -708,7 +709,9 @@ func fdSteps() int {
 		}
 	}
 
-	if util.RaceEnabled {
+	flag.Visit(func(f *flag.Flag) { asked = asked || f.Name == "rapid.steps" })
+
+	if util.RaceEnabled && !asked {
 		n = max(1, n/2)
 	}
 
