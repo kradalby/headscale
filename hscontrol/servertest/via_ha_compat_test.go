@@ -1538,6 +1538,18 @@ func (r *stepReplay) asksLogin(step testcapture.Step, node string) bool {
 		registerOutcome(step.Register[node]) != "accepted"
 }
 
+// silentUp reports whether node, brought up in the named step, asked the server for
+// nothing and still needs a login.
+func (r *stepReplay) silentUp(stepName, node string) bool {
+	i := slices.IndexFunc(r.c.Steps, func(s testcapture.Step) bool {
+		return s.Name == stepName
+	})
+	step := r.c.Steps[i]
+
+	return len(step.Register[node]) == 0 &&
+		step.Captures[node].BackendState == "NeedsLogin"
+}
+
 // unexpectedAuthURL starts the error of a [servertest.TestClient] login that
 // ended at an auth URL nobody opens.
 const unexpectedAuthURL = "unexpected auth URL"
@@ -1646,6 +1658,9 @@ func (r *stepReplay) daemon(
 		cl.Disconnect(t)
 
 		r.stopped[a.Node] = true
+
+	case a.Kind == "up" && r.silentUp(stepName, a.Node):
+		// A client that no login let in has no node key to register again on.
 
 	case a.Kind == "up", a.Kind == "cli" && args == "up":
 		// tailscaled registers again on its node key, then polls.

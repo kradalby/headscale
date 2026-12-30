@@ -609,8 +609,8 @@ type chanceName struct {
 
 // namesKept are the logins, by capture and step, that kept a device's name
 // where Tailscale gives the next free number to others like them: a forced
-// login that changes the device's host name and its owner or tags. Eight equal
-// ones kept two. Headscale never keeps it.
+// login that changes the device's host name, and most times its owner or tags.
+// Eight equal ones kept two. Headscale never keeps it.
 var namesKept = []string{
 	"draw-270/draw-270-11-relogin",
 	"node-name-kept/nk-nothing-change",
@@ -625,6 +625,7 @@ var namesKept = []string{
 	"draw-2057/draw-2057-14-relogin",
 	"draw-2082/draw-2082-05-relogin",
 	"draw-2194/draw-2194-03-relogin",
+	"draw-2294/draw-2294-05-relogin",
 }
 
 // keptByChance is the other outcome of a login in [namesKept].
@@ -647,8 +648,7 @@ func (run *reauthRun) keptByChance(
 
 	for i, v := range views {
 		prev, ok := run.saasPrev[v.id]
-		if !ok || prev.owner == v.owner ||
-			prev.nodeKey == v.nodeKey || prev.name != v.name ||
+		if !ok || prev.nodeKey == v.nodeKey || prev.name != v.name ||
 			v.name == login.Hostname ||
 			strings.HasPrefix(v.name, login.Hostname+"-") {
 			continue
