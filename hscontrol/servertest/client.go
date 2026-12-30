@@ -407,7 +407,7 @@ func TryNewClient(
 		tb.Logf("%s", line)
 
 		tc.mu.Lock()
-		tc.registers, _ = testcapture.AppendRegisterLine(tc.registers, line)
+		tc.logged(line)
 
 		// The poll logs a response's ControlTime before it applies it.
 		if strings.Contains(line, `{"controltime":`) {
@@ -571,7 +571,7 @@ func idleClient(
 		tb.Logf("%s", line)
 
 		tc.mu.Lock()
-		tc.registers, _ = testcapture.AppendRegisterLine(tc.registers, line)
+		tc.logged(line)
 
 		// The poll logs a response's ControlTime before it applies it.
 		if strings.Contains(line, `{"controltime":`) {
@@ -869,6 +869,17 @@ func (c *TestClient) loginEnds(ctx context.Context, err error) error {
 
 	// Direct lacks Auto's post-login update loop; streams are read-only.
 	return c.report(ctx)
+}
+
+// logged takes line, which the client logged, for its registrations. The caller holds the
+// client's lock.
+func (c *TestClient) logged(line string) {
+	n := len(c.registers)
+	c.registers, _ = testcapture.AppendRegisterLine(c.registers, line)
+
+	if len(c.registers) > n && c.server.onRegister != nil {
+		c.server.onRegister(c, c.registers[n])
+	}
 }
 
 // errLoginStartedOver is a login the server answered with a new auth URL

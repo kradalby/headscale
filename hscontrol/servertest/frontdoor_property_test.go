@@ -425,7 +425,7 @@ type frontDoor struct {
 	// doubts is until when the server may not know yet what is stored of a device, and
 	// untold when the nodes were last seen whose session ended with a server that did
 	// not ([frontDoor.stopsUnsure]).
-	doubts map[types.NodeID]time.Time
+	doubts map[types.NodeID]fdDoubt
 	untold map[types.NodeID]fdUntold
 	// keyless are the clients whose node lost its node key to a login of the race.
 	keyless []*TestClient
@@ -468,6 +468,14 @@ type frontDoor struct {
 	// waits are what clients asked for in a step before and a person has not
 	// answered.
 	waits []*fdWait
+	// asksMade are the requests for a new node key, in turn ([frontDoor.asksForKeys]).
+	asksMade *fdAsks
+	// writer and reader are who can write and only read devices.
+	writer, reader fdToken
+	// finished are the logins that key expiry which was turned off finished, until their
+	// clients are let in, and over those of an order that a person had answered.
+	finished []fdLetIn
+	over     []*loginOp
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// onlyIPv4: prefixes.v6 is not set.
@@ -486,7 +494,7 @@ type frontDoor struct {
 	killed        atomic.Bool
 	loses         bool
 	losesDoubted  bool
-	doubtedAtStop map[types.NodeID]bool
+	doubtedAtStop map[types.NodeID]fdDoubt
 	stopHow       string
 	// cut is that the search for an order of a race on this model came to its bound.
 	cut bool
@@ -906,7 +914,7 @@ func newFrontDoor(
 		elections: policymodel.NewElections(),
 		births:    &fdBirths{},
 		ended:     map[types.NodeID]statemodel.Window{},
-		doubts:    map[types.NodeID]time.Time{},
+		doubts:    map[types.NodeID]fdDoubt{},
 		untold:    map[types.NodeID]fdUntold{},
 		live:      map[types.NodeID]bool{},
 		held:      map[types.NodeID]bool{},
@@ -936,6 +944,8 @@ func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOpt
 	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
 	fd.stores = fd.srv.cfg.Database
 	fd.listen()
+	fd.asksMade = &fdAsks{}
+	fd.asksForKeys()
 	fd.http = &http.Client{
 		Transport: &http.Transport{
 			DialContext:       fd.srv.MemNet().Dial,
@@ -1903,6 +1913,7 @@ func (fd *frontDoor) edit(
 		)
 		fd.made(kind, "API")
 		fd.apply(e)
+		fd.comesInAlone(at)
 	case policymodel.SetDeadline:
 		body := map[string]any{"expiry": e.At}
 		if e.At.IsZero() {
@@ -1918,6 +1929,7 @@ func (fd *frontDoor) edit(
 		)
 		fd.made(kind, "API")
 		fd.apply(e)
+		fd.comesInAlone(at)
 	case policymodel.Tick:
 		time.Sleep(e.D) //nolint:forbidigo // the bubble's clock
 		fd.made(kind, "the clock")

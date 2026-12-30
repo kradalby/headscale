@@ -335,7 +335,7 @@ func TestARowBehindMemoryIsForgiven(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fd := &frontDoor{
 				srv: srv, loses: tt.loses,
-				doubts: map[types.NodeID]time.Time{id: time.Now().Add(tt.doubted)},
+				doubts: map[types.NodeID]fdDoubt{id: {until: time.Now().Add(tt.doubted)}},
 				untold: map[types.NodeID]fdUntold{},
 			}
 			fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}

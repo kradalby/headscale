@@ -268,7 +268,7 @@ func (fd *frontDoor) written(method, path string, body any, from time.Time) {
 
 	switch {
 	case b["disableExpiry"] == true:
-		nd.life.NeverExpires()
+		fd.neverExpires(nil, types.NodeID(id))
 	case timed:
 		nd.life.Expired(statemodel.Window{From: at, To: at})
 	default:

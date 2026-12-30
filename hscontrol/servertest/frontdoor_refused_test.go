@@ -130,6 +130,17 @@ func (fd *frontDoor) servesRoute(at string, id types.NodeID) {
 
 	r := routes[uniform(fd.t, len(routes), "the route it serves")]
 
+	if !fd.approves(at, n, r) {
+		return
+	}
+
+	fd.edit(at, policymodel.Announce{ID: id, Routes: []int{r}}, nil)
+	fd.counts(fdRefused + refusedServes)
+}
+
+// approves has the auto-approvers let the user of n serve route r, unless no name of the
+// user is one that they can have.
+func (fd *frontDoor) approves(at string, n policymodel.Node, r int) bool {
 	var by []policymodel.SetAutoApprovers
 
 	for i := range policymodel.UserRefs {
@@ -138,18 +149,19 @@ func (fd *frontDoor) servesRoute(at string, id types.NodeID) {
 			r,
 			policymodel.Sel{Kind: policymodel.SelUser, I: i},
 		)}
-		if policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) {
+		if policymodel.NewView(fd.w.Apply(e)).Approvable(n, r) &&
+			fd.writable(e) {
 			by = append(by, e)
 		}
 	}
 
 	if len(by) == 0 {
-		return
+		return false
 	}
 
 	fd.edit(at, by[uniform(fd.t, len(by), "the name of its user")], nil)
-	fd.edit(at, policymodel.Announce{ID: id, Routes: []int{r}}, nil)
-	fd.counts(fdRefused + refusedServes)
+
+	return true
 }
 
 // namesMembers draws a rule on every member's devices, added to the policy.

@@ -30,6 +30,7 @@ import (
 	hsdns "github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/envknob"
 	"tailscale.com/net/memnet"
@@ -77,6 +78,8 @@ type TestServer struct {
 	noSocket bool
 	// onBoot runs on each State booted ([OnBoot]).
 	onBoot func(tb testing.TB, s *state.State)
+	// onRegister, if set, is told of each registration that a client sends.
+	onRegister func(tc *TestClient, r testcapture.RegisterAttempt)
 
 	// stops end what the running server started, last first.
 	stops []func()
