@@ -213,7 +213,8 @@ const (
 // storeLast has every learner go on, without long waits, until it has done its work or the
 // time is over, and ends them. No learner runs after it but one that hangs. Each locked row
 // takes some messages to the database: with many of them and a slow connection, the time
-// can end before [State.storeRows] has seen all rows.
+// can end before [State.storeRows] has seen all rows. So it can with one write that hangs on
+// its connection, for which the others wait.
 func (s *State) storeLast() {
 	timeout := time.AfterFunc(s.storeLastFor, s.endLearners)
 	defer timeout.Stop()
