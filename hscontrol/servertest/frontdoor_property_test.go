@@ -1043,17 +1043,18 @@ type fdLate struct {
 	ofLogin, lands bool
 	// over is the turn by which it was done, 0 before.
 	over atomic.Int64
-	// outlasts is how many tries of a logout end before it arrives, each for the row that
-	// it holds.
+	// outlasts is how many reads that wait for what it holds give up before it arrives.
 	outlasts atomic.Int64
 }
 
-// outlastsTry reports whether the statement under way is of a logout that waits for the
-// row of the COMMIT for longer than the server lets it.
-func (l *fdLate) outlastsTry() bool {
-	return l.outlasts.Load() > 0 && !l.arrived.Load() &&
-		inCall("(*State).LogoutClient(") && inCall("(*State).askFirst(") &&
-		l.outlasts.Add(-1) >= 0
+// limit is what becomes of a wait for what it holds, which the server bounds by the real
+// clock ([statemodel.Points]): the wait gives up at once, or the COMMIT comes first.
+func (l *fdLate) limit() error {
+	if !l.arrived.Load() && l.outlasts.Load() > 0 && l.outlasts.Add(-1) >= 0 {
+		return statemodel.ErrLimitEnds
+	}
+
+	return statemodel.ErrNoLimit
 }
 
 func newFDLate(points int) *fdLate {
@@ -1155,6 +1156,8 @@ func (fd *frontDoor) drawLate() *fdLate {
 		l.waitForStart()
 	}
 
+	fd.drawOutlasts(l)
+
 	return l
 }
 
@@ -1167,9 +1170,16 @@ func (fd *frontDoor) drawLateForStart() *fdLate {
 
 	l := newFDLate(0)
 	l.waitForStart()
+	fd.drawOutlasts(l)
 	fd.tb.Cleanup(l.arrive)
 
 	return l
+}
+
+// drawOutlasts has few or all of those that wait for what l holds give up first.
+func (fd *frontDoor) drawOutlasts(l *fdLate) {
+	tries := []int64{0, 0, 1, 3, math.MaxInt64}
+	l.outlasts.Store(tries[uniform(fd.t, len(tries), "waits that it outlasts")])
 }
 
 func (l *fdLate) waitForStart() {
@@ -1367,8 +1377,12 @@ func (fd *frontDoor) fault(point string) error {
 		return errNoAnswerYet
 	}
 
-	if f.late != nil && f.noAnswer.Load() && readPoint(point) && f.late.outlastsTry() {
-		return errRowLocked
+	if point == "limit" {
+		if f.late == nil || !fd.sched.On() {
+			return nil
+		}
+
+		return f.late.limit()
 	}
 
 	if f.failsRead(point) {
@@ -7661,7 +7675,6 @@ func (fd *frontDoor) sendIf(revision, method, path string, body, out any) error 
 var (
 	errCommitAnswer = errors.New("the connection broke before COMMIT was answered")
 	errNoAnswerYet  = errors.New("the database does not answer yet")
-	errRowLocked    = errors.New("canceling statement due to lock timeout (55P03)")
 	errWriteFails   = errors.New("the database refuses the write")
 )
 

@@ -17,6 +17,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -106,6 +107,74 @@ func TestPointsHoldALockForLong(t *testing.T) {
 	limit, err = waits()
 	require.NoError(t, err)
 	require.Equal(t, "5min", limit)
+}
+
+// TestAWaitForALateCommitEndsAsTold: what the limit of a wait does while a COMMIT is on
+// its way goes by what is given to [statemodel.Points], not by the real clock.
+func TestAWaitForALateCommitEndsAsTold(t *testing.T) {
+	cfg := dbConfig("", true)
+	cfg.Database = pgDatabase(t, pgtest.New(t))
+
+	s, err := state.NewState(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	user, free := s.CreateUserForTest("held"), s.CreateUserForTest("free")
+
+	var (
+		limit   error
+		late    = true
+		arrives = make(chan struct{})
+	)
+
+	require.NoError(t, statemodel.Points(s, func(point string) error {
+		switch {
+		case point == "limit":
+			return limit
+		case point == "commit" && late:
+			late = false
+
+			return &statemodel.LateCommitError{Err: errAnswerLost, Arrives: arrives}
+		}
+
+		return nil
+	}, nil))
+
+	locks := func(id uint) error {
+		_, err := hsdb.Write(s.DB().DB, func(tx *gorm.DB) (types.User, error) {
+			err := hsdb.BoundLockWait(tx, time.Millisecond)
+			if err != nil {
+				return types.User{}, err
+			}
+
+			var u types.User
+
+			return u, tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				First(&u, "id = ?", id).Error
+		})
+
+		return err
+	}
+	require.ErrorIs(t, locks(user.ID), errAnswerLost)
+
+	limit = statemodel.ErrLimitEnds
+
+	require.NoError(t, locks(free.ID), "nobody has it")
+	require.ErrorContains(t, locks(user.ID), "55P03")
+
+	limit = statemodel.ErrNoLimit
+	waited := make(chan error)
+
+	go func() { waited <- locks(user.ID) }()
+
+	select {
+	case err := <-waited:
+		t.Fatalf("it did not wait: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(arrives)
+	require.NoError(t, <-waited)
 }
 
 // TestRapidWritesNeverDeadlock: logins, deletions of keys, users and nodes, and other

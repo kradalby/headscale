@@ -300,24 +300,66 @@ type pointTx struct {
 	// the pool.
 	late  bool
 	lates *atomic.Int64
+	// soon: what waits for a lock now gives up at once.
+	soon bool
 }
 
 // boundsLockWait starts the statement of [hsdb.BoundLockWait].
 const boundsLockWait = "SELECT set_config('lock_timeout'"
 
+// What the limit of a wait for a lock does while a commit is on its way, for at to return
+// at the point "limit". It is of the real clock, so by itself it ends by luck.
+var (
+	// ErrNoLimit has it wait for as long as it takes.
+	ErrNoLimit = errors.New("the wait has no limit")
+	// ErrLimitEnds has it end at once if another has the lock.
+	ErrLimitEnds = errors.New("the wait ends")
+)
+
 // ExecContext leaves out a limit that the server sets for its wait for a lock: at holds
 // who has the lock on its own clock, as in [pointPool.BeginTx]. Only a commit on its way
-// is waited for no longer than the server wants, as it may come after all that waits.
+// is waited for no longer than the server wants, as it may come after all that waits, or
+// as at says ("limit").
 func (t *pointTx) ExecContext(
 	ctx context.Context,
 	q string,
 	a ...any,
 ) (sql.Result, error) {
-	if strings.HasPrefix(q, boundsLockWait) && t.lates.Load() == 0 {
+	if !strings.HasPrefix(q, boundsLockWait) {
+		return t.Tx.ExecContext(ctx, q, a...)
+	}
+
+	if t.lates.Load() == 0 {
 		return driver.RowsAffected(0), nil
 	}
 
+	err := t.at("limit")
+	switch {
+	case errors.Is(err, ErrNoLimit):
+		return driver.RowsAffected(0), nil
+	case errors.Is(err, ErrLimitEnds):
+		t.soon = true
+
+		return t.Tx.ExecContext(ctx, "SET LOCAL lock_timeout = '1ms'")
+	case err != nil:
+		return nil, err
+	}
+
 	return t.Tx.ExecContext(ctx, q, a...)
+}
+
+// QueryContext has a read that is to give up at once say so, as even the shortest limit
+// is one of the real clock.
+func (t *pointTx) QueryContext(
+	ctx context.Context,
+	q string,
+	a ...any,
+) (*sql.Rows, error) {
+	if t.soon && strings.HasSuffix(q, " FOR UPDATE") {
+		q += " NOWAIT"
+	}
+
+	return t.Tx.QueryContext(ctx, q, a...)
 }
 
 func (t *pointTx) Rollback() error {

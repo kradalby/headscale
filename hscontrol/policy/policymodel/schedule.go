@@ -99,6 +99,14 @@ func NewSchedule(t *rapid.T) *Schedule {
 	return &Schedule{t: t, wake: make(chan struct{}, 1)}
 }
 
+// On reports whether a Run is on, which has who waits for ever go on ([Schedule.Stuck]).
+func (s *Schedule) On() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.on && !s.observing
+}
+
 // Yield holds the calling goroutine at point while a Run is on, until a
 // draw releases it. At "unlock", where it let go of a lock, it does so only if one waited
 // for a lock when all were last idle: that one has it then.
