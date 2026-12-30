@@ -1890,6 +1890,17 @@ func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
 // excuses fails if one of sent lost its answer and no fault is to blame.
 func (fd *frontDoor) excuses(at string, sent []*op) {
 	for _, o := range sent {
+		// Or no rule for a device in doubt sees it.
+		if l := o.login; l != nil && o.machine != l.near.Machine() {
+			fd.t.Fatalf(
+				"%s: %s is on n%d, not n%d",
+				at,
+				o.name,
+				o.machine,
+				l.near.Machine(),
+			)
+		}
+
 		o.waitsForEnd = fd.waitsForEnd(o, sent)
 	}
 
@@ -5416,6 +5427,7 @@ func (l *loginOp) throughProvider() *op {
 	// its node.
 	l.op = &op{
 		name: name, client: l.client, run: l.run, apply: l.apply, first: l.signsIn,
+		machine: l.near.Machine(),
 	}
 	l.op.failed, l.op.heals = l.unanswered, l.heals
 
@@ -5687,7 +5699,7 @@ func (fd *frontDoor) loginOf(
 
 	l.op = &op{name: name, client: l.client, run: l.run, apply: l.apply, begins: l.begins}
 	l.op.failed, l.op.heals = l.unanswered, l.heals
-	l.op.user, l.op.login = l.user.ID, l
+	l.op.user, l.op.login, l.op.machine = l.user.ID, l, n.Machine()
 
 	fd.raceUsers = append(fd.raceUsers, l.user)
 
