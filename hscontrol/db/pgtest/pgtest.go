@@ -11,13 +11,30 @@ import (
 	"zombiezen.com/go/postgrestest"
 )
 
-// startLimit is how long a server may take to answer. [postgrestest.Start] asks until its
-// context ends, also a server that died, as when another took its port: it does not look.
-const startLimit = time.Minute
+const (
+	// startLimit is how long a server may take to answer.
+	startLimit = time.Minute
+	// portLimit is how long the first try may take. [postgrestest.Start] asks until its
+	// context ends, also a server that died as another took its port: it does not look.
+	portLimit = 20 * time.Second
+)
 
-// Start is [postgrestest.Start] with a limit. The error has what the server logged.
+// Start is [postgrestest.Start] with a limit, once more with another port and more time if
+// the first try reached its own. The error has what the server logged.
 func Start(ctx context.Context) (*postgrestest.Server, error) {
-	ctx, cancel := context.WithTimeout(ctx, startLimit)
+	srv, err := startWithin(ctx, portLimit)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return startWithin(ctx, startLimit)
+	}
+
+	return srv, err
+}
+
+func startWithin(
+	ctx context.Context,
+	limit time.Duration,
+) (*postgrestest.Server, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	return postgrestest.Start(ctx)
