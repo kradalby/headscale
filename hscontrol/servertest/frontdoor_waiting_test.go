@@ -617,6 +617,15 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 // replaced, as its client was gone when the login was finished: it is not let in, and a
 // person has to open a new link.
 func (fd *frontDoor) lockedOut(at string, n policymodel.Node, l *loginOp) {
+	// Another login of the device has the old node key by now: its client is let in as that
+	// node.
+	if _, taken := fd.holder(l.wait.had.Public()); taken {
+		fd.nodes[n.ID].loggedOut = true
+		fd.counts("a client was gone, and another node has its old key")
+
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
