@@ -43,7 +43,40 @@ func DrawOp(t *rapid.T, w *World) Op {
 		)
 	}
 
-	return rapid.SampledFrom(draws).Draw(t, "op")(t, w)
+	return rapid.SampledFrom(append(draws, drawsOfLinks(w)...)).Draw(t, "op")(t, w)
+}
+
+// drawsOfLinks are the steps to an open login that expiry off finishes: each alone seldom
+// is of the node that the one before was of.
+func drawsOfLinks(w *World) []func(*rapid.T, *World) Op {
+	var draws []func(*rapid.T, *World) Op
+
+	for _, id := range slices.Sorted(maps.Keys(w.Nodes)) {
+		n := w.Nodes[id]
+
+		switch named := slices.ContainsFunc(w.Links, func(l Link) bool {
+			return l.Machine == n.Machine && l.OldNodeKey == n.NodeKey
+		}); {
+		case n.Tagged():
+		case !named:
+			draws = append(draws, func(t *rapid.T, w *World) Op {
+				return Login{
+					Machine: n.Machine, User: rapid.SampledFrom(Users).Draw(t, "user"),
+					NodeKey: w.FreshNodeKey(), OldNodeKey: n.NodeKey, Tags: drawTags(t),
+				}
+			})
+		case !n.Expired():
+			draws = append(draws, func(*rapid.T, *World) Op {
+				return Expire{Node: id, Enforce: true}
+			})
+		default:
+			draws = append(draws, func(*rapid.T, *World) Op {
+				return SetNoExpiry{Node: id, Off: true}
+			})
+		}
+	}
+
+	return draws
 }
 
 func drawNode(t *rapid.T, w *World) int {

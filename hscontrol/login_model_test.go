@@ -1074,9 +1074,13 @@ func TestRapidLogins(t *testing.T) {
 		// cells are the login situations visited, with the nodes on the
 		// machine: what the generator does not reach shows here.
 		cells = map[string]int{}
+		// finished is how often expiry off let a client in that waited for its login.
+		finished int
 	)
 
 	defer func() {
+		t.Logf("expiry off finished a login: %d of %d cases", finished, checks)
+
 		perSize := map[int]int{}
 		for _, nodes := range cells {
 			perSize[nodes]++
@@ -1107,13 +1111,25 @@ func TestRapidLogins(t *testing.T) {
 					cells[c.String()] = len(c.Nodes)
 				}
 
+				links := len(run.World.Links)
+
 				err := run.Do(op)
 				if err != nil {
 					rt.Fatal(err)
 				}
+
+				if _, ok := op.(loginmodel.SetNoExpiry); ok &&
+					len(run.World.Links) < links {
+					finished++
+				}
 			},
 		})
 	})
+
+	// Fewer cases can miss it.
+	if checks >= 300 {
+		require.Positive(t, finished, "expiry off finished no login")
+	}
 }
 
 // TestBrowserTakeoverArmsDeletion: the client of an ephemeral node polls only
@@ -1140,6 +1156,113 @@ func TestBrowserTakeoverArmsDeletion(t *testing.T) {
 		run.Do(loginmodel.Login{Machine: 1, User: loginmodel.Alice, NodeKey: 2}),
 	)
 	require.True(t, s.app.ephemeralGC.IsScheduled(id))
+}
+
+// TestExpiryOffFinishesAnOpenLogin: turning the key expiry of an expired node off gives it
+// the node key of the newest open login that is to replace its own.
+func TestExpiryOffFinishesAnOpenLogin(t *testing.T) {
+	alice := loginmodel.Alice
+	theirs := []string{loginmodel.TagBob}
+
+	// Refused for its tags, so its link stays open.
+	opens := func(machine, asks, old int) loginmodel.Op {
+		return loginmodel.Login{
+			Machine: machine, User: alice, NodeKey: asks, OldNodeKey: old, Tags: theirs,
+		}
+	}
+	ends := loginmodel.Expire{Node: 1, Enforce: true}
+
+	for _, tt := range []struct {
+		name string
+		then []loginmodel.Op
+		has  int
+	}{
+		{
+			"no login",
+			[]loginmodel.Op{ends},
+			1,
+		},
+		{
+			"a login",
+			[]loginmodel.Op{opens(1, 2, 1), ends},
+			2,
+		},
+		{
+			"the newest",
+			[]loginmodel.Op{ends, opens(1, 2, 1), opens(1, 3, 1)},
+			3,
+		},
+		{
+			"one that names another key",
+			[]loginmodel.Op{ends, opens(1, 3, 2)},
+			1,
+		},
+		{
+			"one of another machine",
+			[]loginmodel.Op{ends, opens(2, 2, 1)},
+			1,
+		},
+		{
+			"a live node",
+			[]loginmodel.Op{opens(1, 2, 1)},
+			1,
+		},
+		{
+			"forgotten",
+			[]loginmodel.Op{ends, opens(1, 2, 1), loginmodel.Reload{}},
+			1,
+		},
+		{
+			"tagged since",
+			[]loginmodel.Op{
+				opens(1, 2, 1),
+				ends,
+				loginmodel.Retag{Node: 1, Tags: theirs},
+			},
+			1,
+		},
+		{
+			"a node has its key, and an older one waits",
+			[]loginmodel.Op{
+				ends,
+				opens(1, 3, 1),
+				opens(1, 2, 1),
+				loginmodel.Login{Machine: 1, User: loginmodel.Bob, NodeKey: 2},
+			},
+			1,
+		},
+		{
+			"two at once",
+			[]loginmodel.Op{
+				ends,
+				loginmodel.Together{A: opens(1, 2, 1), B: opens(1, 3, 1)},
+			},
+			0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newLoginServer(t)
+			run := s.start(t, loginmodel.NewWorld())
+
+			for _, op := range append(
+				append(
+					[]loginmodel.Op{loginmodel.Login{Machine: 1, User: alice, NodeKey: 1}},
+					tt.then...,
+				),
+				loginmodel.SetNoExpiry{Node: 1, Off: true},
+				loginmodel.Reload{},
+			) {
+				require.NoError(t, run.Do(op))
+			}
+
+			// Which of two at once is the newest only the server says.
+			if tt.has > 0 {
+				require.Equal(t, tt.has, run.World.Nodes[1].NodeKey)
+			} else {
+				require.NotEqual(t, 1, run.World.Nodes[1].NodeKey)
+			}
+		})
+	}
 }
 
 // TestWhatEndsARefusedAsk: a user's device whose client asked for tags it may not

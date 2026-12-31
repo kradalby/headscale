@@ -43,6 +43,7 @@
 package loginmodel
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -166,6 +167,17 @@ func (k *Key) usable() bool {
 	return !k.Expired && !k.Revoked && (k.Reusable || !k.Used)
 }
 
+// Link is a login in a browser that its client was sent to and that nobody finished.
+type Link struct {
+	Machine int
+	// NodeKey is the node key that the client asked for, and OldNodeKey the one that it
+	// is to replace.
+	NodeKey, OldNodeKey int
+	// Step is when it was opened. Those of one race have the same: which came first
+	// does not show.
+	Step int
+}
+
 // World is the abstract state: the tag owners and members of the policy, the
 // keys, and every node.
 type World struct {
@@ -178,6 +190,8 @@ type World struct {
 	Renamed map[Who]bool
 	Keys    map[int]*Key
 	Nodes   map[int]*Node
+	// Links are the open ones, which a restart forgets.
+	Links []Link
 
 	// Touched are the nodes the last operation wrote or answered for, and
 	// Answers what its clients were told.
@@ -253,6 +267,7 @@ func (w *World) Clone() *World {
 		c.Nodes[id] = new(*n)
 	}
 
+	c.Links = slices.Clone(w.Links)
 	c.Touched = maps.Clone(w.Touched)
 	c.Answers = slices.Clone(w.Answers)
 
@@ -527,6 +542,8 @@ func (w *World) browserLogin(l Login) Answer {
 	n := w.Choose(l.Machine, l.User)
 
 	if !w.givesFor(l.User, nil, l.Tags) {
+		w.leavesRefusedLink(l)
+
 		return Answer{}
 	}
 
@@ -545,6 +562,49 @@ func (w *World) browserLogin(l Login) Answer {
 	w.contact(n, l)
 
 	return answer(n)
+}
+
+// leavesRefusedLink keeps the link of l open, whose person may not give the tags that it asks
+// for: expiry off then lets its client in without them. That is Headscale's own, as nothing
+// recorded says what Tailscale does.
+func (w *World) leavesRefusedLink(l Login) { w.opens(l) }
+
+func (w *World) opens(l Login) {
+	w.Links = append(w.Links, Link{
+		Machine: l.Machine, NodeKey: l.NodeKey, OldNodeKey: l.OldNodeKey, Step: w.step,
+	})
+}
+
+// waiting are the newest links that are to replace the node key of n, more than one if a
+// race opened them. Expiry off finishes one, if n is expired and has no tags.
+func (w *World) waiting(n *Node) []Link {
+	links := slices.DeleteFunc(slices.Clone(w.Links), func(l Link) bool {
+		return l.OldNodeKey != n.NodeKey || l.Machine != n.Machine
+	})
+	if len(links) == 0 || n.Tagged() || !n.Expired() {
+		return nil
+	}
+
+	last := slices.MaxFunc(
+		links,
+		func(a, b Link) int { return cmp.Compare(a.Step, b.Step) },
+	)
+
+	return slices.DeleteFunc(links, func(l Link) bool { return l.Step != last.Step })
+}
+
+// finishes gives n to the client of the open login l, all else as it was. No node can have
+// its node key already, and no older one is finished instead.
+func (w *World) finishes(n *Node, l Link) {
+	n.NoExpiry = true
+
+	if w.byNodeKey(l.NodeKey) != nil {
+		return
+	}
+
+	w.Links = slices.DeleteFunc(w.Links, func(o Link) bool { return o == l })
+	n.NodeKey, n.Expires = l.NodeKey, Stamp{}
+	w.seen(n)
 }
 
 func (w *World) contact(n *Node, l Login) {

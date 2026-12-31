@@ -220,8 +220,23 @@ func (o Approve) Send(
 	return nil, s.Approve(o.Node, o.Approved)
 }
 
-// Apply implements [Op].
+// Apply implements [Op]. An open login that is to replace the node's key is finished.
 func (o SetNoExpiry) Apply(w *World) []*World {
+	if n := w.Nodes[o.Node]; n != nil && o.Off {
+		links := w.waiting(n)
+		out := make([]*World, 0, len(links))
+
+		for _, l := range links {
+			out = append(
+				out,
+				onNode(w, o.Node, func(w *World, n *Node) { w.finishes(n, l) })...)
+		}
+
+		if len(out) > 0 {
+			return out
+		}
+	}
+
 	return onNode(w, o.Node, func(_ *World, n *Node) { n.NoExpiry = o.Off })
 }
 
@@ -300,7 +315,7 @@ func (o SetOwners) Apply(w *World) []*World {
 func (o SetOwners) Send(s Server) ([]Answer, error) { return nil, s.SetOwners(o) }
 
 // Apply implements [Op].
-func (Reload) Apply(w *World) []*World { return one(w, func(*World) {}) }
+func (Reload) Apply(w *World) []*World { return one(w, func(w *World) { w.Links = nil }) }
 
 // Send implements [Op].
 func (Reload) Send(s Server) ([]Answer, error) { return nil, s.Reload() }
@@ -337,6 +352,7 @@ func (o Together) Apply(w *World) []*World {
 			case late.Answers[at].Verdict != LoggedIn:
 			case l.Key == 0 && (n == nil || n.Expired()):
 				late.Answers[at] = Answer{Verdict: LogInAgain}
+				late.opens(l)
 			case n != nil:
 				late.Answers[at] = answer(n)
 			default:
@@ -344,6 +360,12 @@ func (o Together) Apply(w *World) []*World {
 			}
 
 			at++
+		}
+
+		for _, w := range []*World{both, late} {
+			for i := range w.Links {
+				w.Links[i].Step = min(w.Links[i].Step, first.step)
+			}
 		}
 
 		out = append(out, both, late)
