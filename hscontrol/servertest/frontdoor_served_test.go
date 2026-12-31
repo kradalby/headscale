@@ -3,6 +3,7 @@ package servertest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -87,16 +88,29 @@ func refreshDraw(t *rapid.T, own *tailcfg.DERPMap) *tailcfg.DERPMap {
 }
 
 // policyRelaysDraw draws the derpMap of a policy: a region or more, others taken away,
-// or all of the configuration's.
-func policyRelaysDraw(t *rapid.T) *tailcfg.DERPMap {
+// or all of the configuration's. Of those one mostly is a region of server which the
+// policy does not name: it goes by that alone.
+func policyRelaysDraw(t *rapid.T, server *tailcfg.DERPMap) *tailcfg.DERPMap {
 	omits := rapid.IntRange(0, 3).Draw(t, "omits the default regions") == 3
 	dm := &tailcfg.DERPMap{
 		Regions:            map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{},
 		OmitDefaultRegions: omits,
 	}
-	own := rapid.SampledFrom(relayRegions).Draw(t, "the policy's region")
 
-	for _, id := range relayRegions {
+	names := slices.Clone(relayRegions)
+
+	if omits && uniform(t, 4, "it names every region") > 0 {
+		has := slices.Sorted(maps.Keys(server.Regions))
+		left := has[uniform(t, len(has), "the region it leaves out")]
+		names = slices.DeleteFunc(
+			names,
+			func(id tailcfg.DERPRegionID) bool { return id == left },
+		)
+	}
+
+	own := rapid.SampledFrom(names).Draw(t, "the policy's region")
+
+	for _, id := range names {
 		switch kind := rapid.IntRange(0, 3).Draw(t, "region of the policy"); {
 		case id == own, kind == 1:
 			dm.Regions[id] = regionDraw(t, id, "policy")
@@ -210,6 +224,10 @@ func (fd *frontDoor) alone(o *op) {
 	fd.run.tally.steps[stepNames[stepRecords]+": "+o.name]++
 }
 
+// fdOmitsRegions is a policy without the default regions that leaves out one which the
+// server has.
+const fdOmitsRegions = "the policy omits a region that the server has"
+
 // policyRelaysStep writes the policy with regions of its own, or without.
 func (fd *frontDoor) policyRelaysStep(at string) {
 	body := strings.TrimSpace(string(fd.w.Policy.HuJSON()))
@@ -217,7 +235,7 @@ func (fd *frontDoor) policyRelaysStep(at string) {
 	var relays *tailcfg.DERPMap
 
 	if fd.policyRelays == nil || rapid.Bool().Draw(fd.t, "other regions") {
-		relays = policyRelaysDraw(fd.t)
+		relays = policyRelaysDraw(fd.t, fd.given.relays)
 
 		doc, err := json.Marshal(relays)
 		if err != nil {
@@ -249,6 +267,17 @@ func (fd *frontDoor) policyRelaysStep(at string) {
 	case err == nil:
 		fd.policyRelays = relays
 		fd.run.tally.steps[name]++
+
+		if relays != nil && relays.OmitDefaultRegions && slices.ContainsFunc(
+			slices.Collect(maps.Keys(fd.given.relays.Regions)),
+			func(id tailcfg.DERPRegionID) bool {
+				_, named := relays.Regions[id]
+
+				return !named
+			},
+		) {
+			fd.run.tally.steps[fdOmitsRegions]++
+		}
 	case refused:
 		fd.run.tally.steps[name+" (refused: a token names several users)"]++
 	default:

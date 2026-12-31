@@ -418,6 +418,7 @@ var fdMustMeet = []string{
 	fdAtMoment + fdInside + "db: committed",
 	fdStaysOut,
 	fdTagsAgain,
+	fdOmitsRegions,
 	fdUserWritesMeet + ": " + fdUserRename + ", then " + fdUserShows +
 		", the users are read again true",
 	"names cross: a write fails true",
