@@ -710,37 +710,9 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 	off := fd.turnsOff(id)
 	off.machine, off.node = n.Machine(), id
 	ops := []*op{off}
-	beside := "nothing"
 
-	switch uniform(fd.t, 5, "what comes beside it") {
-	case 0:
-	case 1, 2:
-		beside = "a person"
-		w := fd.waits[len(fd.waits)-1]
-		fd.waits = fd.waits[:len(fd.waits)-1]
-
-		ops = append(ops, fd.answersWait(w, n))
-	case 3:
-		// Another client under the node key that the link is to give.
-		if w := fd.waits[len(fd.waits)-1]; !w.shared.IsZero() {
-			beside = "another client under its node key"
-
-			ops = append(ops, fd.sharing(
-				at,
-				n,
-				nil,
-				persist.Persist{PrivateNodeKey: w.shared},
-				false,
-			))
-		}
-	default:
-		o := fd.opDraw(at, n)
-		if o.node == 0 && o.machine == 0 && o.user == 0 && o.key == "" {
-			o.machine, o.node = n.Machine(), id
-		}
-
-		beside = "another write"
-
+	o, beside := fd.besideExpiryOff(at, n)
+	if o != nil {
 		ops = append(ops, o)
 	}
 
@@ -752,6 +724,49 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.step(fdFinishes + ": beside " + beside)
 
 	return ops, n
+}
+
+// besideExpiryOff draws what comes beside the write that turns the key expiry of n off, nil
+// for nothing, and its name.
+func (fd *frontDoor) besideExpiryOff(at string, n policymodel.Node) (*op, string) {
+	switch uniform(fd.t, 9, "what comes beside it") {
+	case 0:
+	case 7, 8:
+		// The server still knows the link, and gives the node its key, which no client has.
+		fd.waits = fd.waits[:len(fd.waits)-1]
+
+		return nil, "a client that asked and is gone"
+	case 5, 6:
+		// Whose routes the write judges goes by the policy that it finds.
+		if o := fd.approversMoveOp(n); o != nil {
+			return o, "a policy that approves otherwise"
+		}
+	case 1, 2:
+		w := fd.waits[len(fd.waits)-1]
+		fd.waits = fd.waits[:len(fd.waits)-1]
+
+		return fd.answersWait(w, n), "a person"
+	case 3:
+		// Another client under the node key that the link is to give.
+		if w := fd.waits[len(fd.waits)-1]; !w.shared.IsZero() {
+			return fd.sharing(
+				at,
+				n,
+				nil,
+				persist.Persist{PrivateNodeKey: w.shared},
+				false,
+			), "another client under its node key"
+		}
+	default:
+		o := fd.opDraw(at, n)
+		if o.node == 0 && o.machine == 0 && o.user == 0 && o.key == "" {
+			o.machine, o.node = n.Machine(), n.ID
+		}
+
+		return o, "another write"
+	}
+
+	return nil, "nothing"
 }
 
 // approversMove changes who approves a route of node id: the policy stops or begins to
@@ -780,6 +795,37 @@ func (fd *frontDoor) approversMove(at string, id types.NodeID) {
 	} else {
 		fd.approves(at, n, r)
 	}
+}
+
+// approversMoveOp is a write of the policy that stops or begins to approve a route of n,
+// nil if none does.
+func (fd *frontDoor) approversMoveOp(n policymodel.Node) *op {
+	if n.Tagged() || len(policymodel.NewView(fd.w).AmbiguousRefs()) > 0 {
+		return nil
+	}
+
+	var edits []policymodel.Edit
+
+	for _, r := range n.AutoApproved {
+		e := policymodel.SetAutoApprovers{
+			AutoApprovers: policymodel.NotApproving(fd.w.Policy.AutoApprovers, r),
+		}
+		if fd.writable(e) {
+			edits = append(edits, e)
+		}
+	}
+
+	for _, r := range policymodel.Without(n.Announced, n.Approved) {
+		edits = append(edits, fd.approvers(n, r)...)
+	}
+
+	if len(edits) == 0 {
+		return nil
+	}
+
+	e := edits[uniform(fd.t, len(edits), "whom the policy approves")]
+
+	return fd.policyWrite(fd.w.Apply(e).Policy)
 }
 
 // turnsOff has any who can write the device turn its key expiry off: the login is

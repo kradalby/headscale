@@ -414,10 +414,11 @@ type frontDoor struct {
 	// goesOn: the server lost the answer to a COMMIT and did not start again since, so
 	// that memory alone can be wrong.
 	goesOn bool
-	// aim is the kind of race that the case has most of, and aims whether the race drawn
-	// now is to be one ([frontDoor.comes]).
-	aim  string
-	aims bool
+	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
+	// now is to be one, and aim which ([frontDoor.comes]).
+	aimsAt []string
+	aim    string
+	aims   bool
 	// endLost is a user whose end the race before this one lost at its COMMIT, or 0.
 	endLost uint
 	// userEndsLost are such ends of users with nodes since the server started.
@@ -627,8 +628,8 @@ type frontDoor struct {
 
 	// sched orders the case's concurrent steps.
 	sched *policymodel.Schedule
-	// between lets others come between the row and the memory of a deletion, nil for not.
-	between atomic.Pointer[func()]
+	// between are the moments at which one operation of the race waits for another.
+	between atomic.Pointer[[]*fdMoment]
 	// looks is what the reads of the race come after, nil for nothing, and looked whether
 	// they are over.
 	looks  *op
@@ -1142,14 +1143,20 @@ func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) 
 	return got
 }
 
-// yield is the schedule's, but for what a race has come once the row of a node is gone and
-// memory still has it.
+// yield is the schedule's, but for what a race has come at that moment.
 func (fd *frontDoor) yield(point string) {
 	fd.sched.Yield(point)
 	fd.notesKey(point)
 
-	if comes := fd.between.Load(); comes != nil && point == "state: row deleted" {
-		(*comes)()
+	between := fd.between.Load()
+	if between == nil {
+		return
+	}
+
+	for _, m := range *between {
+		if m.here(point) {
+			m.once.Do(func() { m.reached.Store(m.comes()) })
+		}
 	}
 }
 
@@ -1256,7 +1263,9 @@ type fdFaults struct {
 	writes, answers, more, reads atomic.Int64
 	readBack, readOfLogin        bool
 	readAfter                    bool
-	wrote                        atomic.Bool
+	// readIn is the call in which the read is, "" for any.
+	readIn string
+	wrote  atomic.Bool
 	// met is set once either happened, and noAnswer once the answer was lost.
 	met, noAnswer atomic.Bool
 	// unread is set once a read failed: a GET may fail then too.
@@ -1364,6 +1373,7 @@ func (f *fdFaults) failsRead(point string) bool {
 	}
 
 	if !readPoint(point) || f.readBack && !f.wrote.Load() ||
+		f.readIn != "" && !inCall(f.readIn) ||
 		f.readOfLogin && !loginCall() ||
 		f.readAfter && (!f.met.Load() || inCall("hscontrol/db.committed(")) ||
 		f.reads.Add(-1) != 0 {
@@ -8880,8 +8890,16 @@ func (t *fdTally) require(tb testing.TB, held *policymodel.HeldJudge) {
 		}
 	}
 
+	for _, what := range t.unmet(fdMustMeet) {
+		tb.Errorf("no case had %s", what)
+	}
+
 	// Only PostgreSQL loses the answer to a COMMIT.
 	if testDatabase != nil {
+		for _, what := range t.unmet(fdMustMeetLost) {
+			tb.Errorf("no case had %s", what)
+		}
+
 		if t.steps[fdGoesOn] == 0 {
 			tb.Errorf("no case had %s", fdGoesOn)
 		}
