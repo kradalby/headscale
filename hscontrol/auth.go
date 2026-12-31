@@ -428,6 +428,10 @@ func (h *Headscale) waitForFollowup(
 		default:
 			superseded := reg.Park()
 
+			if reason := reg.Refusal(); reason != "" {
+				return &tailcfg.RegisterResponse{Error: reason}, nil
+			}
+
 			select {
 			case <-ctx.Done():
 				return nil, NewHTTPError(
@@ -436,6 +440,10 @@ func (h *Headscale) waitForFollowup(
 					ctx.Err(),
 				)
 			case <-superseded:
+				if reason := reg.Refusal(); reason != "" {
+					return &tailcfg.RegisterResponse{Error: reason}, nil
+				}
+
 				// tailscaled keeps one follow-up in flight, so only a request
 				// it already abandoned is displaced.
 				return nil, NewHTTPError(

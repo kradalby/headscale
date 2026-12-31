@@ -64,6 +64,10 @@ func (s *State) nodeKeyInUse(nodeKey key.NodePublic, machine key.MachinePublic) 
 // node key of the browser login that its client waits on, and the login is accepted: all
 // of it is one change, stored before anyone sees it. It returns false if no such login
 // waits, and changes nothing then.
+//
+// The login gives the tags it asks for if the user of the node may, as if that user
+// finished it. If not, the edit is all that changes and the client is told why. An older
+// login is not finished instead.
 func (s *State) expiryOff(
 	id types.NodeID,
 	revision string,
@@ -92,10 +96,16 @@ func (s *State) expiryOff(
 			return types.NodeView{}, false, err
 		}
 
-		node, err = s.finishWaitingLogin(id, revision, edit, data)
-		if err != nil {
-			s.releaseAuthRequest(authID, req)
+		node, finished, err := s.finishWaitingLogin(id, revision, edit, req, data)
+		if finished {
+			req.Deliver(types.AuthVerdict{Node: node})
 
+			return node, true, nil
+		}
+
+		s.releaseAuthRequest(authID, req)
+
+		if err != nil {
 			if errors.Is(err, hsdb.ErrCommitUnknown) {
 				s.startLearner(func() { s.learnWaitingLogin(id, authID, req, data) })
 			}
@@ -106,8 +116,6 @@ func (s *State) expiryOff(
 
 			return types.NodeView{}, false, err
 		}
-
-		req.Deliver(types.AuthVerdict{Node: node})
 
 		return node, true, nil
 	}
@@ -142,18 +150,20 @@ func (s *State) learnWaitingLogin(
 	}
 }
 
-// finishWaitingLogin is [State.expiryOff] under the claim of the login with data.
+// finishWaitingLogin is [State.expiryOff] under the claim of req, the login with data. It
+// returns false without an error if the login is refused and only the edit is done.
 func (s *State) finishWaitingLogin(
 	id types.NodeID,
 	revision string,
 	edit func(*nodeEdit, *types.Node) error,
+	req *types.AuthRequest,
 	data *types.RegistrationData,
-) (_ types.NodeView, err error) {
+) (_ types.NodeView, _ bool, err error) {
 	dev := device{machine: data.MachineKey}
 
 	err = s.askFirst(dev)
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, false, err
 	}
 
 	defer s.lockRegistration(data.MachineKey)()
@@ -166,12 +176,12 @@ func (s *State) finishWaitingLogin(
 
 	err = s.settleDevice(dev)
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, false, err
 	}
 
 	unlock, err := s.lockRow(id)
 	if err != nil {
-		return types.NodeView{}, err
+		return types.NodeView{}, false, err
 	}
 	defer unlock()
 
@@ -179,18 +189,25 @@ func (s *State) finishWaitingLogin(
 
 	// The client of the login can run as the node that has the key.
 	if s.nodeKeyInUse(data.NodeKey, data.MachineKey) {
-		return types.NodeView{}, errWaitingLoginMoved
+		return types.NodeView{}, false, errWaitingLoginMoved
 	}
 
 	var (
 		prior, candidate *types.Node
 		refused          error
+		// loginRefused is why the login may not be finished, as its client is told.
+		loginRefused error
 	)
+
+	var asked []string
+	if data.Hostinfo != nil {
+		asked = data.Hostinfo.RequestTags
+	}
 
 	// Staged as in [State.applyAuthNodeUpdate].
 	s.world.update(func(nodes *nodeEdit) {
 		// A retried batch runs this again.
-		candidate, refused = nil, nil
+		candidate, refused, loginRefused = nil, nil, nil
 
 		var ok bool
 
@@ -213,6 +230,11 @@ func (s *State) finishWaitingLogin(
 
 		node := prior.Clone()
 
+		loginRefused = takeAskedTags(s.policyManager(), node, prior.User, asked)
+		if loginRefused != nil {
+			return
+		}
+
 		refused = edit(nodes, node)
 		if refused != nil {
 			return
@@ -229,7 +251,21 @@ func (s *State) finishWaitingLogin(
 	})
 
 	if refused != nil {
-		return types.NodeView{}, refused
+		return types.NodeView{}, false, refused
+	}
+
+	if loginRefused != nil {
+		// Under the same locks, so for the same policy and owner.
+		node, err := s.editNodeIf(id, revision, false, edit)
+		if err != nil {
+			return types.NodeView{}, false, err
+		}
+
+		req.Refuse(loginRefused.Error())
+
+		node, err = s.persistNodeLocked(node)
+
+		return node, false, err
 	}
 
 	defer func() {
@@ -238,11 +274,7 @@ func (s *State) finishWaitingLogin(
 		}
 	}()
 
-	columns := nodeUpdateColumns
-	if s.isBehind(id) {
-		// As in [State.writeRowLocked].
-		columns = append(slices.Clone(columns), "CreatedByUserID")
-	}
+	columns := append(slices.Clone(nodeUpdateColumns), "CreatedByUserID")
 
 	stored, err := s.writeLogin(nil, candidate, func(tx *gorm.DB) (bool, error) {
 		return false, writeLoginRow(tx, columns, prior, candidate)
@@ -260,8 +292,10 @@ func (s *State) finishWaitingLogin(
 			s.removeNode(id)
 		}
 
-		return types.NodeView{}, err
+		return types.NodeView{}, false, err
 	}
 
-	return s.publishRegistration(prior, candidate, stored)
+	node, err := s.publishRegistration(prior, candidate, stored)
+
+	return node, err == nil, err
 }

@@ -28,12 +28,14 @@ type link struct {
 	nodeKey key.NodePublic
 }
 
-// openLink has machine wait on a browser login that is to replace the node key old.
+// openLink has machine wait on a browser login that is to replace the node key old and
+// asks for tags.
 func openLink(
 	t *testing.T,
 	s *State,
 	machine key.MachinePublic,
 	old key.NodePublic,
+	tags ...string,
 ) link {
 	t.Helper()
 
@@ -43,7 +45,7 @@ func openLink(
 		NodeKey:    l.nodeKey,
 		OldNodeKey: old,
 		Hostname:   "login",
-		Hostinfo:   &tailcfg.Hostinfo{Hostname: "login"},
+		Hostinfo:   &tailcfg.Hostinfo{Hostname: "login", RequestTags: tags},
 	})
 	require.NoError(t, s.SetAuthCacheEntry(l.id, l.req))
 
@@ -128,6 +130,195 @@ func TestExpiryOffFinishesTheWaitingLogin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExpiryOffGivesTheTagsOfTheLogin: a login that expiry off finishes gives the node its
+// tags, as one that the user of the node finished.
+func TestExpiryOffGivesTheTagsOfTheLogin(t *testing.T) {
+	routes := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+
+	for database, newState := range map[string]func(*testing.T) *State{
+		"sqlite": func(t *testing.T) *State {
+			t.Helper()
+
+			return persistTestReopen(t, t.TempDir()+"/headscale.db")
+		},
+		"postgres": newPostgresStateForTest,
+	} {
+		for by, write := range expiryOffWrites {
+			t.Run(database+", "+by, func(t *testing.T) {
+				s := newState(t)
+				alice := s.CreateUserForTest("alice")
+				require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+				_, err := s.SetPolicy([]byte(`{
+					"tagOwners": {"tag:a": ["alice@"], "tag:b": ["alice@"]},
+					"autoApprovers": {"routes": {"10.0.0.0/8": ["tag:a"]}}
+				}`))
+				require.NoError(t, err)
+
+				node, err := s.loginForTest(key.NewMachine().Public(), alice)
+				require.NoError(t, err)
+				announce(t, s, node.ID(), routes...)
+				_, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
+				require.NoError(t, err)
+
+				waiting := openLink(
+					t,
+					s,
+					node.MachineKey(),
+					node.NodeKey(),
+					"tag:b",
+					"tag:a",
+				)
+
+				got, err := write(s, node.ID())
+				require.NoError(t, err)
+				require.True(t, waiting.req.IsFinished())
+				assert.True(t, waiting.req.Verdict().Node.IsTagged())
+
+				row, err := s.db.GetNodeByID(node.ID())
+				require.NoError(t, err)
+
+				held, _ := s.GetNodeByID(node.ID())
+
+				for where, n := range map[string]types.NodeView{
+					"answer": got, "memory": held, "row": row.View(),
+				} {
+					assert.Equal(t, []string{"tag:a", "tag:b"}, n.Tags().AsSlice(), where)
+					assert.False(t, n.UserID().Valid(), where)
+					assert.Equal(t, alice.ID, n.CreatedByUserID().Get(), where)
+					assert.Equal(t, waiting.nodeKey, n.NodeKey(), where)
+					assert.True(t, n.KeyExpiryDisabled(), where)
+					assert.False(t, n.Expiry().Valid(), where)
+					assert.Equal(t, []string{"tag:b", "tag:a"}, n.RequestTags(), where)
+					assert.Equal(t, routes, n.ApprovedRoutes().AsSlice(), where)
+				}
+			})
+		}
+	}
+}
+
+// TestExpiryOffRefusesTheTagsOfTheLogin: if the user of the node may not give each tag that
+// the login asks for, only the switch turns. Its client is told, an older login waits on,
+// and a person can still answer the refused one.
+func TestExpiryOffRefusesTheTagsOfTheLogin(t *testing.T) {
+	for by, write := range expiryOffWrites {
+		t.Run(by, func(t *testing.T) {
+			s, node, bob := waitingLoginNode(t, false)
+			asked := []string{"tag:alice", "tag:bob", "tag:nobody"}
+			older := openLink(t, s, node.MachineKey(), node.NodeKey())
+			newer := openLink(t, s, node.MachineKey(), node.NodeKey(), asked...)
+
+			// A write that is refused itself tells nobody.
+			_, err := s.PatchNode(node.ID(), "stale", NodePatch{NeverExpires: true})
+			require.ErrorIs(t, err, ErrNodeRevisionChanged)
+
+			other, err := s.loginForTest(key.NewMachine().Public(), bob)
+			require.NoError(t, err)
+			_, err = s.PatchNode(
+				node.ID(),
+				"",
+				NodePatch{NeverExpires: true, Name: new(other.GivenName())},
+			)
+			require.ErrorIs(t, err, ErrNodeNameNotUnique)
+			require.Empty(t, newer.req.Refusal())
+
+			parked := newer.req.Park()
+
+			_, err = write(s, node.ID())
+			require.NoError(t, err)
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+
+			held, _ := s.GetNodeByID(node.ID())
+
+			for where, n := range map[string]types.NodeView{
+				"memory": held, "row": row.View(),
+			} {
+				assert.True(t, n.KeyExpiryDisabled(), where)
+				assert.Equal(t, node.NodeKey(), n.NodeKey(), where)
+				assert.True(t, node.Expiry().Get().Equal(n.Expiry().Get()), where)
+				assert.False(t, n.IsTagged(), where)
+				assert.Equal(t, node.UserID().Get(), n.UserID().Get(), where)
+				assert.Empty(t, n.RequestTags(), where)
+			}
+
+			select {
+			case <-parked:
+			default:
+				t.Error("the client that waits is not woken")
+			}
+
+			assert.Equal(
+				t,
+				"requested tags [tag:bob tag:nobody] are invalid or not permitted",
+				newer.req.Refusal(),
+			)
+			assert.False(t, newer.req.IsFinished())
+			assert.False(t, older.req.IsFinished())
+			require.Empty(t, older.req.Refusal())
+
+			person := func() (types.NodeView, error) {
+				return s.HandleNodeFromAuthPath(
+					newer.id,
+					types.UserID(node.UserID().Get()),
+					nil,
+					util.RegisterMethodOIDC,
+				)
+			}
+
+			_, err = person()
+			require.ErrorIs(t, err, ErrRequestedTagsInvalidOrNotPermitted)
+
+			_, err = s.SetPolicy([]byte(`{"tagOwners": {
+				"tag:alice": ["alice@"], "tag:bob": ["alice@"], "tag:nobody": ["alice@"]
+			}}`))
+			require.NoError(t, err)
+
+			got, err := person()
+			require.NoError(t, err)
+			assert.Equal(t, node.ID(), got.ID())
+			assert.True(t, got.IsTagged())
+			assert.True(t, newer.req.IsFinished())
+		})
+	}
+}
+
+// TestExpiryOffEndsARefusedAsk: the login asks for no tags, so the tags that its client was
+// refused before count no more, as after any login.
+func TestExpiryOffEndsARefusedAsk(t *testing.T) {
+	s, node, _ := waitingLoginNode(t, true)
+
+	require.NoError(t, s.UpdateNodeFromMapRequest(
+		t.Context(),
+		node.ID(),
+		tailcfg.MapRequest{
+			NodeKey: node.NodeKey(),
+			Hostinfo: &tailcfg.Hostinfo{
+				Hostname:    node.Hostname(),
+				RequestTags: []string{"tag:bob"},
+			},
+		},
+	))
+
+	node, _ = s.GetNodeByID(node.ID())
+	require.True(t, node.AskRefused())
+	require.True(t, node.IsExpired())
+
+	openLink(t, s, node.MachineKey(), node.NodeKey())
+
+	got, err := s.SetNodeKeyExpiryDisabled(node.ID(), true)
+	require.NoError(t, err)
+	assert.NotEqual(t, node.NodeKey(), got.NodeKey())
+	assert.False(t, got.AskRefused())
+	assert.Empty(t, got.RequestTags())
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+	assert.False(t, row.AskRefused)
+	assert.Empty(t, row.RequestTags())
 }
 
 // TestExpiryOffLeavesOtherLogins: a login that may be another person's or machine's, or
@@ -610,7 +801,10 @@ func TestExpiryOffJudgesTheRoutesOfTheLogin(t *testing.T) {
 func TestExpiryOffLosesItsCommit(t *testing.T) {
 	t.Parallel()
 
-	for _, drop := range []bool{false, true} {
+	for _, tt := range []struct{ drop, tagged bool }{
+		{}, {drop: true}, {tagged: true}, {drop: true, tagged: true},
+	} {
+		drop := tt.drop
 		s, p, cfg := lostCommitState(t, nil)
 		s = withoutCommitStatus(t, s, cfg)
 		alice := s.CreateUserForTest("alice")
@@ -623,14 +817,22 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 		// The policy approves the route only since: the login enables it.
 		announce(t, s, node.ID(), netip.MustParsePrefix("10.0.0.0/24"))
 		_, err = s.SetPolicy([]byte(
-			`{"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@"]}}}`,
+			`{
+				"tagOwners": {"tag:a": ["alice@"]},
+				"autoApprovers": {"routes": {"10.0.0.0/8": ["alice@", "tag:a"]}}
+			}`,
 		))
 		require.NoError(t, err)
 
 		node, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 
-		waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
+		var tags []string
+		if tt.tagged {
+			tags = []string{"tag:a"}
+		}
+
+		waiting := openLink(t, s, node.MachineKey(), node.NodeKey(), tags...)
 
 		p.fault(commitFault{drop: drop})
 
@@ -643,12 +845,15 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 		assert.Equal(t, !drop, held.NodeKey() == waiting.nodeKey)
 		assert.Equal(t, drop, held.IsExpired())
 		assert.Equal(t, !drop, held.ApprovedRoutes().Len() == 1)
+		assert.Equal(t, !drop && tt.tagged, held.IsTagged())
+		assert.Equal(t, held.IsTagged(), !held.UserID().Valid())
 		// Its client is let in, or a person can still answer the login.
 		assert.Equal(t, !drop, waiting.req.IsFinished())
 
 		row, err := s.db.GetNodeByID(node.ID())
 		require.NoError(t, err)
 		assert.Equal(t, row.NodeKey, held.NodeKey())
+		assert.Equal(t, row.IsTagged(), held.IsTagged())
 		assert.Equal(t, row.KeyExpiryDisabled, held.KeyExpiryDisabled())
 		assert.True(t, sameApprovals(held, row))
 	}

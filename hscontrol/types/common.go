@@ -203,6 +203,10 @@ type AuthRequest struct {
 	// waiter is closed once a newer request parks on this session; see
 	// [AuthRequest.Park].
 	waiter atomic.Pointer[chan struct{}]
+
+	// refusal is what its client is told while nobody answers; see
+	// [AuthRequest.Refuse].
+	refusal atomic.Pointer[string]
 }
 
 // NewAuthRequest creates a pending auth request with no payload, suitable
@@ -501,6 +505,26 @@ func (rn *AuthRequest) Verdict() AuthVerdict {
 	<-rn.done
 
 	return rn.verdict
+}
+
+// Refuse has the client told of reason, each time it asks, and wakes the request that
+// waits. It decides nothing: a person can still answer, and that counts then.
+func (rn *AuthRequest) Refuse(reason string) {
+	rn.refusal.Store(&reason)
+
+	if waiter := rn.waiter.Swap(nil); waiter != nil {
+		close(*waiter)
+	}
+}
+
+// Refusal is the reason of [AuthRequest.Refuse], or empty. Who parks asks after that, or
+// it can miss one that came in between.
+func (rn *AuthRequest) Refusal() string {
+	if reason := rn.refusal.Load(); reason != nil {
+		return *reason
+	}
+
+	return ""
 }
 
 // Park makes the caller the one request waiting on [AuthRequest.WaitForAuth]

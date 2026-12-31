@@ -2278,6 +2278,7 @@ func (s *State) SetNodeKeyExpiryDisabled(
 			"",
 			func(_ *nodeEdit, node *types.Node) error {
 				node.KeyExpiryDisabled = true
+				node.IsOnline = new(node.ShouldBeOnline())
 
 				return nil
 			},
@@ -3553,8 +3554,6 @@ func (s *State) applyAuthNodeUpdate(
 		requestTags = regData.Hostinfo.RequestTags
 	}
 
-	oldTags := params.ExistingNode.Tags().AsSlice()
-
 	// The login gives its tags, whatever tags the node has: the node it takes
 	// over could be tagged by someone else (#3374).
 	var authUser types.UserView
@@ -3618,12 +3617,6 @@ func (s *State) applyAuthNodeUpdate(
 			return
 		}
 
-		if tags := refusedTags(owners, authUser, requestTags); len(tags) > 0 {
-			refused = &TagsNotPermittedError{Tags: tags}
-
-			return
-		}
-
 		node := prior.Clone()
 		node.NodeKey = regData.NodeKey
 		// A pending registration carries no disco key; the live one stays
@@ -3641,12 +3634,6 @@ func (s *State) applyAuthNodeUpdate(
 		// sent. The merged result must still pass the wire bounds.
 		node.Hostinfo = cmp.Or(prior.Hostinfo.Clone(), &tailcfg.Hostinfo{})
 		node.Hostinfo.Hostname = params.Hostname
-		node.Hostinfo.RequestTags = slices.Clone(requestTags)
-
-		refused = types.ValidateHostinfo(node.Hostinfo)
-		if refused != nil {
-			return
-		}
 
 		// The node's live endpoints stay: a register request carries none,
 		// and clearing them would advertise the re-keyed node with no way
@@ -3665,14 +3652,9 @@ func (s *State) applyAuthNodeUpdate(
 			node.RegisterMethod = params.RegisterMethod
 		}
 
-		processReauthTags(node, requestTags, params.User, oldTags)
-
-		node.AskRefused = false
-
-		// The login that keeps the device makes it its user's, as on
-		// Tailscale (tag-claim).
-		if params.User != nil {
-			node.CreatedByUserID = new(params.User.ID)
+		refused = takeAskedTags(owners, node, params.User, requestTags)
+		if refused != nil {
+			return
 		}
 
 		node.Expiry = s.takeoverExpiry(node, params.Expiry, regData.Expiry)
@@ -4206,6 +4188,39 @@ func refusedTags(owners tagOwners, user types.UserView, tags []string) []string 
 	}
 
 	return refused
+}
+
+// takeAskedTags gives node, a private copy, the tags that a login of user asks for, and
+// no others, or says why the login is refused.
+func takeAskedTags(
+	owners tagOwners,
+	node *types.Node,
+	user *types.User,
+	asked []string,
+) error {
+	if tags := refusedTags(owners, user.View(), asked); len(tags) > 0 {
+		return &TagsNotPermittedError{Tags: tags}
+	}
+
+	node.Hostinfo = cmp.Or(node.Hostinfo, &tailcfg.Hostinfo{})
+	node.Hostinfo.RequestTags = slices.Clone(asked)
+
+	err := types.ValidateHostinfo(node.Hostinfo)
+	if err != nil {
+		return err
+	}
+
+	processReauthTags(node, asked, user, node.Tags)
+
+	node.AskRefused = false
+
+	// The login that keeps the device makes it its user's, as on
+	// Tailscale (tag-claim).
+	if user != nil {
+		node.CreatedByUserID = new(user.ID)
+	}
+
+	return nil
 }
 
 // processReauthTags handles tag changes during node re-authentication.
