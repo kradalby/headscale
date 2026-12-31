@@ -938,6 +938,8 @@ func newReauthRun(
 		tellRefusal(step)
 	}
 
+	retireCells(c)
+
 	run := &reauthRun{
 		c: c,
 		r: newStepReplay(
@@ -2007,6 +2009,50 @@ func tellRefusal(step testcapture.Step) {
 		}
 
 		step.Register[node] = append(answers, testcapture.RegisterAttempt{Err: text})
+	}
+}
+
+// retireCells has each machine of a capture of ordered cells leave before the next cell:
+// the probe did so between two steps, and recorded only that the next device order lacks it.
+func retireCells(c *testcapture.Capture) {
+	machine := func(label string) string {
+		alias, _, _ := strings.Cut(
+			strings.Trim(strings.TrimPrefix(label, "{device:"), "}"),
+			"#",
+		)
+
+		return alias
+	}
+
+	var last []string
+
+	for i := range c.Steps {
+		step := &c.Steps[i]
+
+		at := slices.IndexFunc(
+			step.Actions,
+			func(a testcapture.Action) bool { return a.Kind == "device-order" },
+		)
+		if at < 0 {
+			continue
+		}
+
+		var now []string
+		for _, label := range step.Actions[at].Args {
+			now = append(now, machine(label))
+		}
+
+		for _, m := range slices.Compact(slices.Sorted(slices.Values(last))) {
+			if !slices.Contains(now, m) {
+				step.Actions = slices.Insert(
+					step.Actions,
+					0,
+					testcapture.Action{Kind: "retire", Node: m},
+				)
+			}
+		}
+
+		last = now
 	}
 }
 

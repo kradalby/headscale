@@ -1263,6 +1263,9 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 		case "token":
 			r.token(t, step.Name, a)
 
+		case "device-order":
+			// How the recorded numbers compare: see [stepReplay.recordedIDs].
+
 		case "wait", "barrier":
 			// SaaS settle time, and the probe's wait for SaaS to show the
 			// step's outcome; consumers hold their checks instead. Only a wait
