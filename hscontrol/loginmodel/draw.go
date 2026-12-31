@@ -60,10 +60,22 @@ func drawsOfLinks(w *World) []func(*rapid.T, *World) Op {
 		case n.Tagged():
 		case !named:
 			draws = append(draws, func(t *rapid.T, w *World) Op {
-				return Login{
+				l := Login{
 					Machine: n.Machine, User: rapid.SampledFrom(Users).Draw(t, "user"),
 					NodeKey: w.FreshNodeKey(), OldNodeKey: n.NodeKey, Tags: drawTags(t),
 				}
+
+				// Refused for who opens it, and granted to the user of the node.
+				own := slices.DeleteFunc(slices.Clone(Tags), func(tag string) bool {
+					tags := []string{tag}
+
+					return w.givesFor(l.User, nil, tags) || !w.givesFor(n.User, nil, tags)
+				})
+				if len(own) > 0 && rapid.Bool().Draw(t, "tags of the node's user") {
+					l.Tags = []string{rapid.SampledFrom(own).Draw(t, "tag")}
+				}
+
+				return l
 			})
 		case !n.Expired():
 			draws = append(draws, func(*rapid.T, *World) Op {

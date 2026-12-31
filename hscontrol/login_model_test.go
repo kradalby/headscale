@@ -1158,16 +1158,17 @@ func TestBrowserTakeoverArmsDeletion(t *testing.T) {
 	require.True(t, s.app.ephemeralGC.IsScheduled(id))
 }
 
-// TestExpiryOffFinishesAnOpenLogin: turning the key expiry of an expired node off gives it
-// the node key of the newest open login that is to replace its own.
+// TestExpiryOffFinishesAnOpenLogin: turning the key expiry of an expired node off finishes
+// the newest open login that is to replace its node key, as a login of the node's user.
 func TestExpiryOffFinishesAnOpenLogin(t *testing.T) {
 	alice := loginmodel.Alice
 	theirs := []string{loginmodel.TagBob}
 
-	// Refused for its tags, so its link stays open.
+	// Refused, as Bob may not give Alice's tag, so its link stays open.
 	opens := func(machine, asks, old int) loginmodel.Op {
 		return loginmodel.Login{
-			Machine: machine, User: alice, NodeKey: asks, OldNodeKey: old, Tags: theirs,
+			Machine: machine, User: loginmodel.Bob, NodeKey: asks, OldNodeKey: old,
+			Tags: []string{loginmodel.TagAlice},
 		}
 	}
 	ends := loginmodel.Expire{Node: 1, Enforce: true}
@@ -1175,69 +1176,112 @@ func TestExpiryOffFinishesAnOpenLogin(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		then []loginmodel.Op
-		has  int
+		// off is the node whose expiry goes off, 0 for the first, and has the node key
+		// that the first has then.
+		off, has int
 	}{
 		{
-			"no login",
-			[]loginmodel.Op{ends},
-			1,
+			name: "no login",
+			then: []loginmodel.Op{ends},
+			has:  1,
 		},
 		{
-			"a login",
-			[]loginmodel.Op{opens(1, 2, 1), ends},
-			2,
+			name: "a login",
+			then: []loginmodel.Op{opens(1, 2, 1), ends},
+			has:  2,
 		},
 		{
-			"the newest",
-			[]loginmodel.Op{ends, opens(1, 2, 1), opens(1, 3, 1)},
-			3,
+			name: "the newest",
+			then: []loginmodel.Op{ends, opens(1, 2, 1), opens(1, 3, 1)},
+			has:  3,
 		},
 		{
-			"one that names another key",
-			[]loginmodel.Op{ends, opens(1, 3, 2)},
-			1,
+			name: "one that names another key",
+			then: []loginmodel.Op{ends, opens(1, 3, 2)},
+			has:  1,
 		},
 		{
-			"one of another machine",
-			[]loginmodel.Op{ends, opens(2, 2, 1)},
-			1,
+			name: "one of another machine",
+			then: []loginmodel.Op{ends, opens(2, 2, 1)},
+			has:  1,
 		},
 		{
-			"a live node",
-			[]loginmodel.Op{opens(1, 2, 1)},
-			1,
+			name: "a live node",
+			then: []loginmodel.Op{opens(1, 2, 1)},
+			has:  1,
 		},
 		{
-			"forgotten",
-			[]loginmodel.Op{ends, opens(1, 2, 1), loginmodel.Reload{}},
-			1,
+			name: "forgotten",
+			then: []loginmodel.Op{ends, opens(1, 2, 1), loginmodel.Reload{}},
+			has:  1,
 		},
 		{
-			"tagged since",
-			[]loginmodel.Op{
+			name: "tagged since",
+			then: []loginmodel.Op{
 				opens(1, 2, 1),
 				ends,
 				loginmodel.Retag{Node: 1, Tags: theirs},
 			},
-			1,
+			has: 1,
 		},
 		{
-			"a node has its key, and an older one waits",
-			[]loginmodel.Op{
+			name: "a node has its key, and an older one waits",
+			then: []loginmodel.Op{
 				ends,
 				opens(1, 3, 1),
 				opens(1, 2, 1),
 				loginmodel.Login{Machine: 1, User: loginmodel.Bob, NodeKey: 2},
 			},
-			1,
+			has: 1,
 		},
 		{
-			"two at once",
-			[]loginmodel.Op{
+			name: "two at once",
+			then: []loginmodel.Op{
 				ends,
 				loginmodel.Together{A: opens(1, 2, 1), B: opens(1, 3, 1)},
 			},
-			0,
+			has: 0,
+		},
+		{
+			name: "tags that its user may not give",
+			then: []loginmodel.Op{
+				ends,
+				loginmodel.Login{
+					Machine:    1,
+					User:       alice,
+					NodeKey:    2,
+					OldNodeKey: 1,
+					Tags:       theirs,
+				},
+			},
+			has: 1,
+		},
+		{
+			name: "an older node that its user may take",
+			then: []loginmodel.Op{
+				loginmodel.Login{
+					Machine: 1,
+					User:    loginmodel.Bob,
+					NodeKey: 2,
+				},
+				loginmodel.Retag{
+					Node: 1,
+					Tags: theirs,
+				},
+				loginmodel.Expire{
+					Node:    2,
+					Enforce: true,
+				},
+				loginmodel.Login{
+					Machine:    1,
+					User:       alice,
+					NodeKey:    3,
+					OldNodeKey: 2,
+					Tags:       theirs,
+				},
+			},
+			off: 2,
+			has: 3,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1249,7 +1293,7 @@ func TestExpiryOffFinishesAnOpenLogin(t *testing.T) {
 					[]loginmodel.Op{loginmodel.Login{Machine: 1, User: alice, NodeKey: 1}},
 					tt.then...,
 				),
-				loginmodel.SetNoExpiry{Node: 1, Off: true},
+				loginmodel.SetNoExpiry{Node: max(tt.off, 1), Off: true},
 				loginmodel.Reload{},
 			) {
 				require.NoError(t, run.Do(op))

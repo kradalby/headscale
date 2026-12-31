@@ -173,6 +173,8 @@ type Link struct {
 	// NodeKey is the node key that the client asked for, and OldNodeKey the one that it
 	// is to replace.
 	NodeKey, OldNodeKey int
+	// Tags are those that it asks for.
+	Tags []string
 	// Step is when it was opened. Those of one race have the same: which came first
 	// does not show.
 	Step int
@@ -565,13 +567,13 @@ func (w *World) browserLogin(l Login) Answer {
 }
 
 // leavesRefusedLink keeps the link of l open, whose person may not give the tags that it asks
-// for: expiry off then lets its client in without them. That is Headscale's own, as nothing
-// recorded says what Tailscale does.
+// for: another can, and expiry off finishes it for the user of the node.
 func (w *World) leavesRefusedLink(l Login) { w.opens(l) }
 
 func (w *World) opens(l Login) {
 	w.Links = append(w.Links, Link{
-		Machine: l.Machine, NodeKey: l.NodeKey, OldNodeKey: l.OldNodeKey, Step: w.step,
+		Machine: l.Machine, NodeKey: l.NodeKey, OldNodeKey: l.OldNodeKey,
+		Tags: l.Tags, Step: w.step,
 	})
 }
 
@@ -593,18 +595,25 @@ func (w *World) waiting(n *Node) []Link {
 	return slices.DeleteFunc(links, func(l Link) bool { return l.Step != last.Step })
 }
 
-// finishes gives n to the client of the open login l, all else as it was. No node can have
-// its node key already, and no older one is finished instead.
+// finishes turns the key expiry of n off, and then has the open login l be one of the user
+// of n, which can take an older node of the machine. That one adds none, and takes no node
+// key that a node has. It stays open if it is not done, and no older one is instead.
 func (w *World) finishes(n *Node, l Link) {
 	n.NoExpiry = true
+	w.Touched[n.ID] = true
 
-	if w.byNodeKey(l.NodeKey) != nil {
+	if w.byNodeKey(l.NodeKey) != nil || w.Choose(l.Machine, n.User) == nil ||
+		!w.givesFor(n.User, nil, l.Tags) {
 		return
 	}
 
-	w.Links = slices.DeleteFunc(w.Links, func(o Link) bool { return o == l })
-	n.NodeKey, n.Expires = l.NodeKey, Stamp{}
-	w.seen(n)
+	w.Links = slices.DeleteFunc(
+		w.Links, func(o Link) bool { return o.Step == l.Step && o.NodeKey == l.NodeKey },
+	)
+	w.browserLogin(Login{
+		Machine: l.Machine, User: n.User, NodeKey: l.NodeKey, OldNodeKey: l.OldNodeKey,
+		Tags: l.Tags,
+	})
 }
 
 func (w *World) contact(n *Node, l Login) {
