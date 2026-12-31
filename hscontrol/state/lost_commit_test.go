@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/db"
@@ -369,16 +371,48 @@ func (p *commitProxy) breakAt(
 			go cancels(p.back, session, done)
 		}
 
-		// The answer ends with the server ready for more.
+		// The answer ends with the server ready for more, in a transaction that failed if a
+		// cancel request came before the COMMIT began.
 		for answer := range answers {
 			if f.answers {
 				_, _ = client.Write(answer)
 			}
 
-			if bytes.HasSuffix(answer, []byte("Z\x00\x00\x00\x05I")) {
+			if bytes.HasSuffix(answer, []byte("Z\x00\x00\x00\x05I")) ||
+				bytes.HasSuffix(answer, []byte("Z\x00\x00\x00\x05E")) {
 				break
 			}
 		}
+	}
+}
+
+// TestTheProxyKnowsEachEndOfAnAnswer: the session is idle after a COMMIT, or still in a
+// transaction that failed.
+func TestTheProxyKnowsEachEndOfAnAnswer(t *testing.T) {
+	for _, status := range []string{"I", "E"} {
+		synctest.Test(t, func(t *testing.T) {
+			client, near := net.Pipe()
+			server, far := net.Pipe()
+
+			defer client.Close()
+			defer server.Close()
+
+			go func() { _, _ = io.Copy(io.Discard, near) }()
+			go func() { _, _ = io.Copy(io.Discard, far) }()
+
+			answers := make(chan []byte, 1)
+			answers <- []byte("Z\x00\x00\x00\x05" + status)
+
+			// It would wait for more, which is a deadlock here.
+			(&commitProxy{}).breakAt(
+				commitFault{answers: true},
+				simpleQuery("COMMIT"),
+				"",
+				client,
+				server,
+				answers,
+			)
+		})
 	}
 }
 
