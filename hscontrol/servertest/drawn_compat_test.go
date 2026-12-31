@@ -967,10 +967,11 @@ var drawnAdminTags = map[string]string{
 	"draw-2378": "draw-2378-19-relogin",
 }
 
-// drawnWaitingMoved are the captures, by the step their replay ends at, whose later
-// steps depend on [waitingMoved]: which of two devices got a login.
-var drawnWaitingMoved = map[string]string{
+// drawnWaitingRole are the captures, by the step their replay ends at, whose later
+// steps depend on [waitingRole]: which of two devices got a login.
+var drawnWaitingRole = map[string]string{
 	"draw-2265": "draw-2265-15-admin-expiry-off",
+	"draw-4000": "draw-4000-08-admin-expiry-off",
 }
 
 // drawnWaitingTagged are the captures, by the step their replay ends at, whose later
@@ -1194,7 +1195,7 @@ func runDrawnHistory(t *testing.T, file string) {
 
 	last, ends := drawnAdminTags[c.TestID], "headscale has no owner or admin role"
 	if last == "" {
-		last, ends = drawnWaitingMoved[c.TestID], waitingMoved
+		last, ends = drawnWaitingRole[c.TestID], waitingRole
 	}
 
 	if last == "" {
