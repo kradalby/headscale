@@ -213,9 +213,17 @@ func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 		func() *op { return fd.deletionOp(n.ID) },
 	}
 	if !nd.loggedOut {
-		draws = append(draws, func() *op {
-			return fd.reportOp(n.ID, nd.tc, fd.keys[n.ID].node)
-		})
+		held := fd.keys[n.ID].node
+		logout := func() *op {
+			return fd.logoutOp("a logout", n.ID, nd.tc, held, nd.tc.LogoutAndDisconnect)
+		}
+
+		// A logout is told that the node is gone in words of its own.
+		draws = append(draws,
+			func() *op { return fd.reportOp(n.ID, nd.tc, held) },
+			logout,
+			logout,
+		)
 	}
 
 	changes := draws[uniform(fd.t, len(draws), "how it changes")]()
