@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,14 +57,20 @@ func TestNewUserAtProviderMeetsTaggedKey(t *testing.T) {
 
 				allowed := []string{first, second}
 				if !strings.Contains(second, "key of person") {
-					// The key's login may take the person's node before their first map.
-					allowed = append(allowed, strings.Replace(
-						second,
-						"person: <nil>",
-						"person: servertest: Login(person): node removed from tailnet: "+
+					// The key's login may take the person's node before their first map, or
+					// before they are told of it: they then start over.
+					for _, told := range []string{
+						"servertest: Login(person): node removed from tailnet: " +
 							"initial fetch failed 404: node not found",
-						1,
-					))
+						errLoginStartedOver.Error(),
+					} {
+						allowed = append(allowed, strings.Replace(
+							second,
+							"person: <nil>",
+							"person: "+told,
+							1,
+						))
+					}
 				}
 
 				for range rounds {
@@ -166,6 +173,11 @@ func newUserMeetsKey(t *testing.T, before string, asks []string, how int) string
 		both.Go(useKey)
 		person()
 		both.Wait()
+	}
+
+	// Its URL is another each time.
+	if errors.Is(byPerson, errLoginStartedOver) && !errors.Is(byPerson, errNotApproved) {
+		byPerson = errLoginStartedOver
 	}
 
 	nodes := make([]string, 0, 3)

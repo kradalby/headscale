@@ -472,6 +472,10 @@ type frontDoor struct {
 	waits []*fdWait
 	// asksMade are the requests for a new node key, in turn ([frontDoor.asksForKeys]).
 	asksMade *fdAsks
+	// asksBefore is how many of them were made before the race at hand.
+	asksBefore int
+	// gotKeys are the node keys that expiry off gave ([frontDoor.notesKey]).
+	gotKeys *fdGotKeys
 	// writer and reader are who can write and only read devices.
 	writer, reader fdToken
 	// finished are the logins that key expiry which was turned off finished, until their
@@ -949,7 +953,7 @@ func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOpt
 	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
 	fd.stores = fd.srv.cfg.Database
 	fd.listen()
-	fd.asksMade = &fdAsks{}
+	fd.asksMade, fd.gotKeys = &fdAsks{}, &fdGotKeys{}
 	fd.asksForKeys()
 	fd.http = &http.Client{
 		Transport: &http.Transport{
@@ -1142,6 +1146,7 @@ func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) 
 // memory still has it.
 func (fd *frontDoor) yield(point string) {
 	fd.sched.Yield(point)
+	fd.notesKey(point)
 
 	if comes := fd.between.Load(); comes != nil && point == "state: row deleted" {
 		(*comes)()
@@ -3337,6 +3342,12 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 	n, _ := fd.w.Topology.Node(id)
 	nd := fd.nodes[id]
 
+	if nd.loggedOut {
+		fd.staysOut(context.Background(), at, id)
+
+		return
+	}
+
 	// The server takes nothing of the client from a stream. One whose last report was
 	// cut off sends it once more, as tailscaled does.
 	if !nd.mapped || fd.keys[id].disco != nd.tc.discoKey {
@@ -3362,6 +3373,44 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 	}
 
 	fd.says(id)
+}
+
+// fdStaysOut counts the clients that ask for a stream under a node key that their node
+// has no more.
+const fdStaysOut = "a client polls under a key that its node lost"
+
+// staysOut has the client of node id, which has another key since expiry off finished a
+// link that nobody waits on, ask for a stream: a stream that it has goes on, but the
+// server knows no node of the old key, so the node is offline until a login.
+func (fd *frontDoor) staysOut(ctx context.Context, at string, id types.NodeID) {
+	tc := fd.nodes[id].tc
+
+	ctx, cancel := context.WithTimeout(ctx, fdHang)
+	defer cancel()
+
+	for range 3 {
+		err := cmp.Or(tc.RestartPoll(ctx), tc.AwaitStream(ctx))
+		if err != nil {
+			fd.t.Fatalf("%s: n%d asks for a stream: %v", at, id, err)
+		}
+
+		if tc.Polling() || !lostAnswer(tc.PollErr()) {
+			break
+		}
+	}
+
+	err := tc.PollErr()
+	if tc.Polling() || err == nil || !strings.Contains(err.Error(), "node not found") {
+		fd.t.Fatalf(
+			"%s: n%d has another key than its client, whose stream under the old one ends with %v",
+			at,
+			id,
+			err,
+		)
+	}
+
+	fd.counts(fdStaysOut)
+	fd.apply(policymodel.SetOnline{ID: id, Online: false})
 }
 
 // says notes a map request of node id's own client, which brings its disco key: a
@@ -3696,7 +3745,7 @@ func (fd *frontDoor) startsAndLeaves(at string, id types.NodeID) {
 // new one; the end for good must re-arm it. On the bubble's clock, for a
 // live key with no deadline that could fall while the client is away.
 func (fd *frontDoor) flapBeforeEnd(at string, n policymodel.Node) {
-	if n.Expired || dueSoon(n) {
+	if n.Expired || dueSoon(n) || fd.nodes[n.ID].loggedOut {
 		return
 	}
 
@@ -3726,6 +3775,12 @@ func (fd *frontDoor) weather(at string, kind int) {
 	n, ok := fd.pick("weathered", weathers)
 	if !ok {
 		fd.run.tally.steps[stepNames[kind]+" (no node)"]++
+
+		return
+	}
+
+	if fd.nodes[n.ID].loggedOut {
+		fd.staysOut(context.Background(), at, n.ID)
 
 		return
 	}
@@ -3885,7 +3940,7 @@ func (fd *frontDoor) clockStep(at string) {
 
 	n, ok := fd.pick("clocked", func(n policymodel.Node, nd *fdNode) bool {
 		if !nd.Ephemeral || n.Offline || n.Expired || dueSoon(n) ||
-			!nd.tc.Polling() {
+			nd.loggedOut || !nd.tc.Polling() {
 			return false
 		}
 
@@ -6889,21 +6944,19 @@ func (fd *frontDoor) restart(at string, turn bool) {
 
 	// A client may be away while the server restarts, as a device asleep
 	// is: its session ends with the old server and none follows. Only a
-	// patient case waits that out.
+	// patient case waits that out. One whose node has another key now cannot follow.
 	var away []types.NodeID
 
-	if fd.patient {
-		ids = slices.DeleteFunc(ids, func(id types.NodeID) bool {
-			if len(fd.nodes[id].extras) > 0 ||
-				uniform(fd.t, 2, "away at the restart") != 1 {
-				return false
-			}
+	ids = slices.DeleteFunc(ids, func(id types.NodeID) bool {
+		if !fd.nodes[id].loggedOut && (!fd.patient || len(fd.nodes[id].extras) > 0 ||
+			uniform(fd.t, 2, "away at the restart") != 1) {
+			return false
+		}
 
-			away = append(away, id)
+		away = append(away, id)
 
-			return true
-		})
-	}
+		return true
+	})
 
 	// A case running the short clock reconnects its ephemeral nodes
 	// first, with no quiet on the way: the restarted server schedules
@@ -6973,11 +7026,28 @@ func (fd *frontDoor) restart(at string, turn bool) {
 		}
 	}
 
+	fd.leftAway(ctx, at, away, stale)
+}
+
+// leftAway has the clients away stay offline after a restart: their streams, stale by
+// node, end with the old server.
+func (fd *frontDoor) leftAway(
+	ctx context.Context,
+	at string,
+	away []types.NodeID,
+	stale map[types.NodeID]chan struct{},
+) {
 	for _, id := range away {
 		select {
 		case <-stale[id]:
 		case <-ctx.Done():
 			fd.t.Fatalf("%s: n%d's map session outlived the server", at, id)
+		}
+
+		if fd.nodes[id].loggedOut {
+			fd.staysOut(ctx, at, id)
+
+			continue
 		}
 
 		fd.run.tally.steps[stepNames[stepServerRestart]+": a client away"]++
@@ -7158,7 +7228,9 @@ func (fd *frontDoor) startsAnew() {
 	clear(fd.unheld)
 
 	for _, w := range fd.waits {
-		w.lost = true
+		if !w.lost {
+			w.lost, w.lostAt = true, time.Now()
+		}
 	}
 
 	fd.listen()
@@ -7281,7 +7353,8 @@ func (fd *frontDoor) profileStep(at string) {
 			fd.quiet(at)
 
 			for _, m := range nodes {
-				if m, ok := fd.w.Topology.Node(m.ID); ok && weathers(m, fd.nodes[m.ID]) {
+				if m, ok := fd.w.Topology.Node(m.ID); ok && !fd.nodes[m.ID].loggedOut &&
+					weathers(m, fd.nodes[m.ID]) {
 					fd.weatherOn(at, stepFlap, m)
 					fd.quiet(at)
 					fd.elect()

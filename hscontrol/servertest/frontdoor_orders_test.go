@@ -1036,11 +1036,27 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 		return name
 	}
 
-	given := fd.namedAs(id)
-	if len(given) == 0 || slices.Contains(given, name) {
-		return name
+	for _, given := range fd.namedAs(id) {
+		if slices.Contains(given, name) {
+			return name
+		}
+
+		got, could := fd.nameGiven(o, id, host, given)
+		if could {
+			return got
+		}
 	}
 
+	return name
+}
+
+// nameGiven is the one of given that o can have given node id under host, if it can.
+func (fd *frontDoor) nameGiven(
+	o *op,
+	id types.NodeID,
+	host string,
+	given []string,
+) (string, bool) {
 	could := fd.lag.unanswered(o)
 	for misses := could; misses > 0; misses = (misses - 1) & could {
 		at := fd.missing(fd.lag.stored, misses)
@@ -1051,7 +1067,7 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 		if got := at.uniqueName(id, host); slices.Contains(given, got) {
 			fd.run.tally.steps["race: a login avoids a name that is free since"]++
 
-			return got
+			return got, true
 		}
 	}
 
@@ -1062,26 +1078,29 @@ func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 		case slices.Contains(given, got) && (has == 0 || has == id):
 			fd.run.tally.steps["race: a node gets no name that is held"]++
 
-			return got
+			return got, true
 		case has == 0 && fd.nameHeld(o, id, got):
 		case has == 0 || has == id:
-			return name
+			return "", false
 		}
 	}
 
-	return name
+	return "", false
 }
 
-// namedAs is the name that the server gives node id, or, if it has it no more, those
-// that the reads of the race show. It is of the server before a stop, but for what is
-// played to see what the start has of it.
-func (fd *frontDoor) namedAs(id types.NodeID) []string {
+// namedAs are the names that a login can have given node id, the likeliest first: the one
+// that the server gives it, those that the reads of the race show and the one that its row
+// began with, as another operation may have renamed or deleted it since. The first is of
+// the server before a stop, but for what is played to see what the start has of it.
+func (fd *frontDoor) namedAs(id types.NodeID) [][]string {
+	var names [][]string
+
 	if fd.stopped {
 		if name, ok := fd.had[id]; ok {
-			return []string{name}
+			names = append(names, []string{name})
 		}
 	} else if nv, ok := fd.srv.State().GetNodeByID(id); ok {
-		return []string{nv.GivenName()}
+		names = append(names, []string{nv.GivenName()})
 	}
 
 	var shown []string
@@ -1096,7 +1115,25 @@ func (fd *frontDoor) namedAs(id types.NodeID) []string {
 		}
 	}
 
-	return shown
+	names = append(names, shown)
+
+	if row, ok := fd.firstRowOf(id); ok {
+		names = append(names, []string{row.GivenName})
+	}
+
+	return names
+}
+
+// firstRowOf is node id as the race stored it first, if it did. A row that was not stored gives
+// its number to the next one.
+func (fd *frontDoor) firstRowOf(id types.NodeID) (types.Node, bool) {
+	for _, n := range slices.Backward(fd.firstRows) {
+		if n.ID == id {
+			return n, true
+		}
+	}
+
+	return types.Node{}, false
 }
 
 // namesOf are the names a node of hostname host may get, the first that is free.
@@ -1435,6 +1472,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	fd.births.forget()
+	fd.asksBefore = len(fd.asksMade.after(0))
 
 	// The quiet after them runs the sweep and the collector on the model.
 	before := fd.fork()
@@ -2577,9 +2615,10 @@ func (u fdUnsure) holds(row *types.Node, machine types.NodeID) bool {
 		return false
 	}
 
-	// A login chooses among the nodes of its user, and takes over a tagged one.
+	// A login chooses among the nodes of its user, and takes over a tagged one. One at the
+	// provider may not know its user yet.
 	return o.name == fdDecision ||
-		o.login != nil && (o.login.shares || o.login.byHand()) ||
+		o.login != nil && (o.user == 0 || o.login.shares || o.login.byHand()) ||
 		o.client != nil && o.user != 0 && (row.IsTagged() || ofUser(row.UserID))
 }
 
@@ -2605,6 +2644,7 @@ func TestALostCommitHoldsItsRows(t *testing.T) {
 		"a login of its user":     {op{client: client, user: 1, node: 5, machine: device}, mine, device, true},
 		"a login of another":      {op{client: client, user: 2, node: 5, machine: device}, mine, device, false},
 		"a login may take tagged": {op{client: client, user: 1, node: 5, machine: device}, made, device, true},
+		"a login at the provider": {op{client: client, login: &loginOp{}, node: 5, machine: device}, made, device, true},
 		"its user ends":           {op{user: 1}, mine, device, true},
 		"its maker ends":          {op{user: 2}, made, device, true},
 		"another user ends":       {op{user: 2}, mine, device, false},
@@ -2764,7 +2804,8 @@ type fdUntold struct {
 
 // stopsUnsure notes, of a server about to stop, the nodes whose last seen a restart
 // loses, as memory alone has it (DECISIONS.md, "What is durable is served"): those whose
-// row a lost write still holds, and all if the server stores nothing more.
+// row a lost write still holds, and all if the server stores nothing more. The first it
+// notes also of one that loses nothing: the start reads what that write stored.
 func (fd *frontDoor) stopsUnsure() {
 	// A fork has the same list.
 	unsure := slices.DeleteFunc(
@@ -2775,10 +2816,6 @@ func (fd *frontDoor) stopsUnsure() {
 	clear(fd.doubts)
 
 	fd.heldAtStop, fd.unsure, fd.userEndsLost = map[types.NodeID]bool{}, nil, nil
-
-	if !fd.loses {
-		return
-	}
 
 	st := fd.srv.State()
 
@@ -2795,7 +2832,7 @@ func (fd *frontDoor) stopsUnsure() {
 		)
 
 		nv, ok := st.GetNodeByID(row.ID)
-		if !ok || row.LastSeen == nil || !nv.LastSeen().Valid() {
+		if !fd.loses || !ok || row.LastSeen == nil || !nv.LastSeen().Valid() {
 			continue
 		}
 
@@ -3653,6 +3690,8 @@ func (fd *frontDoor) fork() *frontDoor {
 		waits:        fd.waits,
 		unsure:       fd.unsure,
 		asksMade:     fd.asksMade,
+		asksBefore:   fd.asksBefore,
+		gotKeys:      fd.gotKeys,
 	}
 
 	for id, nd := range fd.nodes {
@@ -4025,6 +4064,20 @@ func (g fdGoing) tells(err error) string {
 	return ""
 }
 
+// expires is what is accepted if a client is told that its key expired as the row of its
+// node is gone: others may see the node until the server knows of the user or the key.
+func (g fdGoing) expires() string {
+	switch {
+	case g.gone == nil:
+	case *g.gone:
+		return fdExcuse + fdGoesBeside
+	case *g.leaves:
+		return fdLeavesBeside
+	}
+
+	return ""
+}
+
 // nodeLeaving reports whether err is [state.ErrNodeLeaving], as an API or a map tells it.
 func nodeLeaving(err error) bool {
 	return err != nil &&
@@ -4045,17 +4098,19 @@ func TestANodeOnItsWayOut(t *testing.T) {
 		err error
 		// read is that a read between the write and the deletion began after the answer.
 		read, holds, stays, late, fine bool
+		// expires is that its client may be told that its key expired.
+		expires bool
 	}{
-		"gone":                           {err: gone, fine: true},
+		"gone":                           {err: gone, fine: true, expires: true},
 		"gone, and seen since":           {err: gone, read: true},
 		"gone, and never deleted":        {err: gone, stays: true},
-		"leaving with its user":          {err: leaving, holds: true, fine: true},
-		"leaving, and seen since":        {err: leaving, holds: true, read: true, fine: true},
-		"leaving, and no user is":        {err: leaving},
+		"leaving with its user":          {err: leaving, holds: true, fine: true, expires: true},
+		"leaving, and seen since":        {err: leaving, holds: true, read: true, fine: true, expires: true},
+		"leaving, and no user is":        {err: leaving, expires: true},
 		"leaving, and never deleted":     {err: leaving, holds: true, stays: true},
 		"leaving, before a user's end":   {err: leaving, holds: true, late: true},
-		"a node of a device in doubt":    {err: state.ErrDeviceUnsure, holds: true},
-		"a write that nobody has failed": {holds: true},
+		"a node of a device in doubt":    {err: state.ErrDeviceUnsure, holds: true, expires: true},
+		"a write that nobody has failed": {holds: true, expires: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := &op{sent: 1, began: 1, answered: 5, ended: 5}
@@ -4085,6 +4140,7 @@ func TestANodeOnItsWayOut(t *testing.T) {
 			}
 
 			assert.Equal(t, tt.fine, going.tells(tt.err) != "")
+			assert.Equal(t, tt.expires, going.expires() != "")
 		})
 	}
 }
@@ -4466,6 +4522,8 @@ func (fd *frontDoor) patchOf(id types.NodeID, expiry string) *op {
 		body["expiry"] = fdFiner(at)
 	case fdPatchNever:
 		body["expiry"] = nil
+
+		fd.gotKeys.watched.Store(true)
 	}
 
 	if renamed {
@@ -5156,9 +5214,9 @@ func (fd *frontDoor) logoutOp(
 				return name + " fails: " + err.Error()
 			}
 
-			if going.gone != nil && *going.gone &&
-				said == (registerAnswer{expired: true}) && said != want {
-				m.steps = append(m.steps, fdExcuse+fdGoesBeside+name)
+			excuse := going.expires()
+			if excuse != "" && said == (registerAnswer{expired: true}) && said != want {
+				m.steps = append(m.steps, excuse+name)
 
 				return ""
 			}
@@ -5635,6 +5693,8 @@ func (fd *frontDoor) noExpiryOp(id types.NodeID) *op {
 // offBy is [frontDoor.noExpiryOp] that send does.
 func (fd *frontDoor) offBy(id types.NodeID, send func() error) *op {
 	var o *op
+
+	fd.gotKeys.watched.Store(true)
 
 	o = fd.admin("no expiry", send, func(m *frontDoor) bool {
 		return m.nodes[id] != nil
@@ -7455,11 +7515,12 @@ func (fd *frontDoor) names() func(at string) {
 		fd.t.Fatalf("the rows of a server about to stop: %v", err)
 	}
 
-	// The name of the row may come back only if the server may lose something.
+	// The name of the row may come back only if the server may lose something, or did not
+	// know yet what is stored of the node.
 	had := map[types.NodeID][]string{}
 
 	for _, row := range rows {
-		if fd.loses && !fd.losesDoubted {
+		if fd.loses && !fd.losesDoubted || fd.heldAtStop[row.ID] {
 			had[row.ID] = append(had[row.ID], row.GivenName)
 		}
 	}
@@ -7471,7 +7532,7 @@ func (fd *frontDoor) names() func(at string) {
 	return func(at string) {
 		for _, nv := range fd.srv.State().ListNodes().All() {
 			was := had[nv.ID()]
-			if len(was) > 0 && !fd.heldAtStop[nv.ID()] &&
+			if len(was) > 0 && (!fd.losesDoubted || !fd.heldAtStop[nv.ID()]) &&
 				!slices.Contains(was, nv.GivenName()) {
 				fd.t.Fatalf(
 					"%s: the start names n%d %s, which had %v",
@@ -7872,7 +7933,10 @@ func (l *loginOp) join(
 		n.Pending = m.approval
 	}
 
-	if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
+	// Another operation may have given it others since, or deleted it.
+	if row, ok := m.firstRowOf(id); ok {
+		n.V4, n.V6 = row.View().IPv4().Get(), row.View().IPv6().Get()
+	} else if nv, ok := l.fd.srv.State().GetNodeByID(id); ok {
 		n.V4, n.V6 = nv.IPv4().Get(), nv.IPv6().Get()
 	} else {
 		// Gone by now, and nobody knows what addresses it had.
@@ -8496,8 +8560,9 @@ type fdWait struct {
 	// nodes must be there still for op to be drawn; client speaks for it.
 	nodes  []types.NodeID
 	client *TestClient
-	// lost: the server restarted since, and forgot it.
-	lost bool
+	// lost: the server restarted since, at lostAt, and forgot it.
+	lost   bool
+	lostAt time.Time
 	// shared is its client's node key, which another client may come under.
 	shared key.NodePrivate
 	// draws, if set, draws what the answer needs, when it comes.
@@ -15555,6 +15620,72 @@ func TestALostLoginJudgesTheRoutesAgain(t *testing.T) {
 
 	refused := &op{lost: true, refused: true}
 	assert.Equal(t, []bool{false}, refused.done(nil, nil), "the database refused it")
+}
+
+// TestALinkIsKnownOnceItsNodeWasTaken: a link that nobody waits on, finished by expiry off,
+// is known also if another login gave its node another node key since.
+func TestALinkIsKnownOnceItsNodeWasTaken(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	nv, ok := srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	require.True(t, ok)
+
+	id, old, gave := nv.ID(), key.NewNode().Public(), key.NewNode().Public()
+
+	fd := &frontDoor{
+		srv:   srv,
+		nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
+		asksMade: &fdAsks{all: []fdAsk{
+			{client: tc, old: old.ShortString(), key: gave.ShortString()},
+		}},
+		gotKeys: &fdGotKeys{},
+	}
+
+	_, left := fd.leftLink(id, old, 0)
+	assert.False(t, left, "it never had that key")
+
+	fd.gotKeys.keys = map[types.NodeID][]key.NodePublic{id: {old, gave}}
+
+	k, left := fd.leftLink(id, old, 0)
+	assert.True(t, left)
+	assert.Equal(t, gave, k)
+
+	_, left = fd.leftLink(id, gave, 0)
+	assert.False(t, left, "nobody asked to replace that one")
+}
+
+// TestAStartForgetsLinksFromThenOn: a login that waits is unknown to a server that started
+// again, but was known to what a race did before that.
+func TestAStartForgetsLinksFromThenOn(t *testing.T) {
+	old, started := key.NewNode().Public(), time.Now()
+	near := policymodel.Node{ID: 1}
+	asks := key.NewNode()
+	l := &loginOp{near: near, wait: &fdWait{
+		old:    old,
+		opened: started.Add(-time.Minute),
+		shared: asks,
+	}}
+	l.wait.login = l
+
+	for _, tt := range []struct {
+		name  string
+		lost  bool
+		at    time.Duration
+		known bool
+	}{
+		{"no start", false, time.Second, true},
+		{"before the start", true, -time.Second, true},
+		{"as it starts", true, 0, false},
+		{"after the start", true, time.Second, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l.wait.lost, l.wait.lostAt = tt.lost, started
+			m := &frontDoor{waits: []*fdWait{l.wait}, asOf: started.Add(tt.at)}
+
+			assert.Equal(t, tt.known, m.linkFor(old, near.Machine()) == l)
+			assert.Equal(t, asks.Public(), l.newKey())
+		})
+	}
 }
 
 // TestALoginStartedOverBringsItsOwnKey: a login that is told to start over, once another
