@@ -7714,8 +7714,13 @@ func (l *loginOp) takesKey(m *frontDoor, id types.NodeID) {
 			l.left = l.fd.sibling(o.tc, persist.Persist{})
 		}
 
-		o.extras = append(slices.Clone(o.extras), o.tc)
-		m.keyless = append(slices.Clone(m.keyless), o.tc)
+		// It was this login's own client: the node has the new one already, which has
+		// no stream to go on with, and is not to be closed as one that has.
+		if o.tc != l.left {
+			o.extras = append(slices.Clone(o.extras), o.tc)
+			m.keyless = append(slices.Clone(m.keyless), o.tc)
+		}
+
 		m.moved = append(m.moved, l)
 
 		if n, ok := m.w.Topology.Node(other); ok {
@@ -16071,6 +16076,36 @@ func TestAKeyTakenIsGivenBack(t *testing.T) {
 			assert.NotEmpty(t, shows(made))
 			assert.Empty(t, shows(held.Public()))
 		})
+	}
+}
+
+// TestAKeyTakenKeepsTheClientLeft: a login that expiry off had let in on another node
+// before leaves that one a new client, which is not a second session of it: those are
+// closed after the race.
+func TestAKeyTakenKeepsTheClientLeft(t *testing.T) {
+	const id types.NodeID = 1
+
+	held := key.NewNode().Public()
+	srv := NewServer(t)
+
+	for _, had := range []bool{true, false} {
+		was, left := &TestClient{}, &TestClient{}
+		if had {
+			was = left
+		}
+
+		m := &frontDoor{
+			srv:   srv,
+			keys:  map[types.NodeID]fdKeys{id: {node: held}},
+			nodes: map[types.NodeID]*fdNode{id: {tc: was}},
+		}
+
+		(&loginOp{fd: m, shares: true, held: held, left: left, op: &op{}}).
+			takesKey(m, id+1)
+
+		assert.Same(t, left, m.nodes[id].tc)
+		assert.Equal(t, !had, slices.Contains(m.nodes[id].extras, was))
+		assert.False(t, slices.Contains(m.nodes[id].extras, left))
 	}
 }
 
