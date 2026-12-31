@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
-	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/persist"
 )
@@ -69,14 +68,7 @@ func (r *stepReplay) startAgain(ctx context.Context, alias string) error {
 	ps.current, ps.fresh = ps.left, false
 	r.hostinfo[alias] = ps.current.info
 
-	return cl.Login(
-		ctx,
-		ps.current.login,
-		"",
-		controlclient.LoginDefault,
-		r.hostinfo[alias].Clone(),
-		nil,
-	)
+	return cl.RestartOn(ctx, ps.current.login, r.hostinfo[alias].Clone())
 }
 
 // running reports whether SaaS's client was logged in and running.

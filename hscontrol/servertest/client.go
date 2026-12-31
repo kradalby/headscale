@@ -1431,6 +1431,20 @@ func (c *TestClient) Restart(ctx context.Context, hi *tailcfg.Hostinfo) error {
 	return c.RestartWithKey(ctx, "", hi)
 }
 
+// RestartOn is [TestClient.Restart] for a client whose saved login is not the
+// one it last used: tailscaled saves no profile that never logged in.
+//
+// Safe to call from non-test goroutines.
+func (c *TestClient) RestartOn(
+	ctx context.Context,
+	login persist.Persist,
+	hi *tailcfg.Hostinfo,
+) error {
+	c.discoKey = key.NewDisco().Public()
+
+	return c.Login(ctx, login, "", controlclient.LoginDefault, hi, nil)
+}
+
 // RestartWithKey is [TestClient.Restart] for a client that hands authKey to
 // its backend on every start, as a tsnet program does with TS_AUTHKEY: the
 // key goes out under the node key the client already has.
