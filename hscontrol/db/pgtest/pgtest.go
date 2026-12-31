@@ -3,7 +3,10 @@ package pgtest
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"net/url"
 	"os/exec"
 	"testing"
 	"time"
@@ -19,12 +22,24 @@ const (
 	portLimit = 20 * time.Second
 )
 
-// Start is [postgrestest.Start] with a limit, once more with another port and more time if
-// the first try reached its own. The error has what the server logged.
+// startTries is how often [Start] begins again: another process can take a port again.
+const startTries = 4
+
+// errNotOurs: another test's server answers on the port that ours was to have.
+var errNotOurs = errors.New("another server has the port")
+
+// Start is [postgrestest.Start] with a limit, again with another port and more time if a
+// try reached its own, or if another server has the port. The error has what the server
+// logged.
 func Start(ctx context.Context) (*postgrestest.Server, error) {
 	srv, err := startWithin(ctx, portLimit)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return startWithin(ctx, startLimit)
+
+	for range startTries - 1 {
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errNotOurs) {
+			break
+		}
+
+		srv, err = startWithin(ctx, startLimit)
 	}
 
 	return srv, err
@@ -37,7 +52,56 @@ func startWithin(
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	return postgrestest.Start(ctx)
+	srv, err := postgrestest.Start(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	err = checkOurs(ctx, srv.DefaultDatabase())
+	if err != nil {
+		srv.Cleanup()
+
+		return nil, err
+	}
+
+	return srv, nil
+}
+
+// checkOurs reports [errNotOurs] unless the server at dsn is the one that was started
+// with its password. Such a server lets any password in, so a login proves nothing:
+// [postgrestest.Start] takes whoever answers for the server it started, and the test
+// would lose its database when the other test ends. The password is in a file beside
+// the data.
+func checkOurs(ctx context.Context, dsn string) error {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return err
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	var ours bool
+
+	want, _ := u.User.Password()
+
+	err = db.QueryRowContext(
+		ctx,
+		`SELECT pg_read_file(current_setting('data_directory') || '/../password') = $1`,
+		want,
+	).Scan(&ours)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotOurs, err)
+	}
+
+	if !ours {
+		return errNotOurs
+	}
+
+	return nil
 }
 
 // New starts the server of tb and stops it after. Only a machine without PostgreSQL's
