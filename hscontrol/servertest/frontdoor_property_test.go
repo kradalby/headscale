@@ -1072,9 +1072,8 @@ type fdLate struct {
 	// afterStart has it still be on its way when the server stops, and arrive only
 	// once another has started, or waits for it ([frontDoor.startsAgain]).
 	afterStart bool
-	// ofLogin has only the statements of logins count as points, and lands has the
-	// statement at the last of them wait until the COMMIT is done.
-	ofLogin, lands bool
+	// ofLogin has only the statements of logins count as points.
+	ofLogin bool
 	// over is the turn by which it was done, 0 before.
 	over atomic.Int64
 	// outlasts is how many reads that wait for what it holds give up before it arrives.
@@ -1168,11 +1167,16 @@ func (fd *frontDoor) drawLateInLogin() *fdLate {
 	}
 
 	l := newFDLate(2 + uniform(fd.t, 2, "after points"))
-	l.ofLogin, l.lands = true, rapid.Bool().Draw(fd.t, "it lands at once")
+	l.ofLogin = true
+
+	drawNoLanding(fd.t)
 	fd.tb.Cleanup(l.arrive)
 
 	return l
 }
+
+// drawNoLanding decides nothing: without its draw the stored cases would be others.
+func drawNoLanding(t *rapid.T) { rapid.Bool().Draw(t, "it lands at once") }
 
 // drawLate has the COMMIT without an answer arrive late, or not.
 func (fd *frontDoor) drawLate() *fdLate {
@@ -1191,7 +1195,9 @@ func (fd *frontDoor) drawLate() *fdLate {
 	// What waits for it would keep a case that fails from saying why.
 	fd.tb.Cleanup(l.arrive)
 
-	l.ofLogin, l.lands = ofLogin, rapid.Bool().Draw(fd.t, "it lands at once")
+	l.ofLogin = ofLogin
+
+	drawNoLanding(fd.t)
 
 	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
 		l.waitForStart()
@@ -1390,7 +1396,9 @@ func (f *fdFaults) failsRead(point string) bool {
 	return true
 }
 
-// lateArrives has the COMMIT that is on its way arrive at the point drawn for it.
+// lateArrives has the COMMIT that is on its way arrive at the point drawn for it. The
+// statement there waits until it is done: beside it, the clock of the database would
+// decide whether the statement sees it, and no seed could repeat that.
 func (f *fdFaults) lateArrives() {
 	if f.late == nil || !f.noAnswer.Load() || f.late.ofLogin && !loginCall() ||
 		f.late.points.Add(-1) != 0 {
@@ -1398,10 +1406,7 @@ func (f *fdFaults) lateArrives() {
 	}
 
 	f.late.arrive()
-
-	if f.late.lands {
-		<-f.late.landed
-	}
+	<-f.late.landed
 }
 
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
