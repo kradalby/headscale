@@ -272,8 +272,9 @@ const (
 		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
 	routeLate = "ROUTE_LATE: after a login that costs a router its approval, SaaS may tell open sessions which " +
 		"other router has the route only at a later change; a new session knows it, and headscale tells all at once"
-	nameReported = "NAME_REPORTED: a login finished by the expiry switch brings a new host name, but SaaS names the " +
-		"device after it only when a client on the device reports it; headscale does so with the login"
+	nameReported = "NAME_REPORTED: a login that nobody waits on any more, finished by the expiry switch, brings a new " +
+		"host name; SaaS names the device after it only when a client on the device reports it, headscale at once. " +
+		"After such a report the names must match"
 	waitingRole = "WAITING_ROLE: an admin may have any tag on SaaS and take any tagged device, so the login their " +
 		"device waits on gets a tag that is another user's when the key expiry goes off, or lands on the machine's " +
 		"other device that has one; headscale has no admin role"
