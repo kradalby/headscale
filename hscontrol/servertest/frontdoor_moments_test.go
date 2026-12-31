@@ -43,6 +43,10 @@ var (
 		name:  "the rows of a user and the nodes are gone and memory has them",
 		point: "db: committed", calls: []string{"(*State).DeleteUserIf("},
 	}
+	fdRowToWrite = fdMoment{
+		name:  "a node is changed in memory and its row is next",
+		point: "db: update nodes", calls: []string{"(*State).writeRowLocked("},
+	}
 	fdUserStored = fdMoment{
 		name:  "a user is written and memory has the old one",
 		point: "db: committed", calls: []string{"(*State).writeUser("},
@@ -179,6 +183,10 @@ func (fd *frontDoor) oneInside(ops []*op) {
 // server cannot tell which it was.
 const fdGoesWithOwner = "a node changes as its row goes with its user"
 
+// fdEndUnheard is what a change of a node goes beside that waits for its row, which the end
+// of its user has, whose COMMIT got no answer: all nodes of the user are to leave at once.
+const fdEndUnheard = "its user, whose end gets no answer"
+
 // goesWithOwner draws such a race.
 func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 	if !fd.comes(8, fdGoesWithOwner) {
@@ -217,14 +225,33 @@ func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 
 	with, k := "its user", ""
 
-	switch uniform(fd.t, 4, "what it goes beside") {
+	switch uniform(fd.t, 5, "what it goes beside") {
 	case 0:
 		k = fd.removable()
 	case 1:
 		with = "nothing"
+	case 2, 3: //nolint:mnd // two of the draws
+		// Only PostgreSQL has one write run while another has the row, and only the other
+		// nodes of the user tell that one left before them.
+		if fd.forgetful && len(fd.ownedBy(u.ID)) > 1 {
+			with = fdEndUnheard
+		}
 	}
 
 	switch {
+	case with == fdEndUnheard:
+		ends := fd.userEndOp(u, true)
+		changes.over = make(chan struct{})
+		fd.comesAt(&fdRowToWrite, changes, ends, ends.isOver)
+
+		late := newFDLate(math.MaxInt64)
+		fd.tb.Cleanup(late.arrive)
+
+		// It has the row until the change waits for that.
+		fd.faults = &fdFaults{loses: true, in: "(*State).DeleteUserIf(", late: late}
+		fd.faults.answers.Store(1)
+
+		ops = []*op{changes, ends}
 	case k != "":
 		with = "a key"
 		goes, removed := fd.deletionOp(n.ID), fd.keyEnds(k, "removed")
@@ -427,6 +454,7 @@ var fdMustMeet = []string{
 // fdMustMeetLost are those that take a database which loses an answer.
 var fdMustMeetLost = []string{
 	fdAtMoment + fdKeyRead.name,
+	fdAtMoment + fdRowToWrite.name,
 	fdDeletedTwice,
 	fdKeepsKey,
 }
