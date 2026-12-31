@@ -7617,10 +7617,14 @@ func (l *loginOp) holds(m *frontDoor, id types.NodeID) {
 		case l.shares && !l.renews(m):
 			m.keys[id] = fdKeys{node: l.held, disco: disco}
 		case ok && nv.NodeKey() != was:
-			m.sentKey(nv)
+			later := m.finishesKey(l.client, nv.NodeKey())
+			if !later {
+				m.sentKey(nv)
+			}
 
 			// The login of the client that sent it brings it, after this one.
-			if !m.registered(l.client, nv.NodeKey()) && m.sentByAny(nv.NodeKey()) {
+			if later ||
+				!m.registered(l.client, nv.NodeKey()) && m.sentByAny(nv.NodeKey()) {
 				m.nodes[id].madeKey = true
 				m.keys[id] = fdKeys{disco: disco}
 
@@ -16024,6 +16028,14 @@ func TestALinkIsKnownOnceItsNodeWasTaken(t *testing.T) {
 	assert.Equal(t, gave.ShortString(), left.key)
 
 	assert.Nil(t, fd.givenLink(id, gave, 0), "nobody asked to replace that one")
+
+	other := &TestClient{}
+	assert.False(t, fd.finishesKey(other, gave), "no expiry goes off")
+
+	fd.beside = []*op{{name: fdLetsIn}}
+	assert.True(t, fd.finishesKey(other, gave))
+	assert.False(t, fd.finishesKey(tc, gave), "its own client asked for it")
+	assert.False(t, fd.finishesKey(other, old), "nobody asked for it")
 }
 
 // TestAStartForgetsLinksFromThenOn: a login that waits is unknown to a server that started

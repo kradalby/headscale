@@ -55,6 +55,7 @@ const (
 	fdFinishesElsewhere = "expiry off finishes a login on an older node, whose client runs "
 	fdFinishesTagged    = "expiry off finishes a login that asks for tags"
 	fdFinishesAsked     = "expiry off finishes a login that asks for an expiry"
+	fdLeavesTaken       = "expiry off leaves a login: a node has its key, an older one waits "
 	fdRefusesLink       = "expiry off leaves a login: its user may not give the tags"
 	fdHearsNo           = "a client hears why expiry off did not finish its login"
 )
@@ -397,7 +398,14 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 
 	l := fd.finishedAs(o, off, u)
 	if _, taken := fd.holder(l.newKey()); taken {
-		fd.counts("expiry off leaves a login: a node has its key")
+		fd.counts(fmt.Sprintf(
+			"%s%t",
+			fdLeavesTaken,
+			slices.ContainsFunc(fd.waits, func(w *fdWait) bool {
+				return w.login != nil && w.login != off.link && w.old == off.has &&
+					!fd.isOver(w.login)
+			}),
+		))
 
 		return
 	}
@@ -849,6 +857,18 @@ func (fd *frontDoor) leftLink(
 	return nil
 }
 
+// finishesKey reports whether an expiry that goes off in the race can finish a login that
+// asked for node key k before it, of another client than c.
+func (fd *frontDoor) finishesKey(c *TestClient, k key.NodePublic) bool {
+	return slices.ContainsFunc(
+		fd.beside,
+		func(p *op) bool { return p.name == fdLetsIn },
+	) && slices.ContainsFunc(
+		fd.asksMade.after(0),
+		func(a fdAsk) bool { return a.client != c && a.key == k.ShortString() },
+	)
+}
+
 // comesIn is what the client of the login is told that was finished as f says, whatever
 // the person says to it.
 func (l *loginOp) comesIn(m *frontDoor, f fdLetIn) func(*frontDoor) string {
@@ -1258,13 +1278,22 @@ func (fd *frontDoor) besideExpiryOff(
 	case 3:
 		// Another client under the node key that the link is to give.
 		if w := fd.waits[len(fd.waits)-1]; !w.shared.IsZero() {
-			return fd.sharing(
+			o := fd.sharing(
 				at,
 				n,
 				nil,
 				persist.Persist{PrivateNodeKey: w.shared},
 				false,
-			), "another client under its node key"
+			)
+			if rapid.Bool().Draw(fd.t, "that one comes with it") {
+				return o, "another client under its node key"
+			}
+
+			ops := []*op{o}
+			fd.orders(at, ops, nil, n.ID)
+			fd.afterRace(at, ops, nil)
+
+			return nil, "a node that has its key"
 		}
 	default:
 		o := fd.opDraw(at, n)
