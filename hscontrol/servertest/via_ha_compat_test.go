@@ -876,6 +876,10 @@ type stepReplay struct {
 	// awaitsLogin are the nodes whose restart ended at an auth URL.
 	awaitsLogin map[string]bool
 
+	// cutOff are the nodes cut off from the server after a refused login: they send
+	// nothing until they ask for a login again.
+	cutOff map[string]bool
+
 	// paths, when set, gives each joining client a home DERP and an
 	// endpoint, as a running tailscaled reports them.
 	paths bool
@@ -1005,6 +1009,7 @@ func newStepReplay(
 		twins:       map[string]bool{},
 		refused:     map[string]error{},
 		awaitsLogin: map[string]bool{},
+		cutOff:      map[string]bool{},
 		runsOn:      map[string]bool{},
 	}
 }
@@ -1044,6 +1049,10 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 
 	if r.readAPI {
 		r.answers = map[int]apiAnswer{}
+	}
+
+	for alias, asked := range step.Register {
+		r.cutOff[alias] = r.cutOff[alias] && len(asked) == 0
 	}
 
 	for i, a := range step.Actions {
@@ -1144,7 +1153,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 			switch strings.Join(a.Args, " ") {
 			case "new":
 				ps := r.keepLogin(a.Node)
-				ps.left, ps.current = ps.current, &clientProfile{}
+				ps.left, ps.current, ps.fresh = ps.current, &clientProfile{}, true
 
 				r.hostinfo[a.Node] = r.hostinfo[a.Node].Clone()
 				r.hostinfo[a.Node].RoutableIPs = nil
@@ -1166,7 +1175,7 @@ func (r *stepReplay) apply(t *testing.T, step testcapture.Step) map[string]error
 					continue
 				}
 
-				ps.left, ps.current = ps.current, ps.left
+				ps.left, ps.current, ps.fresh = ps.current, ps.left, false
 				login := ps.current.login
 				r.hostinfo[a.Node] = ps.current.info
 
@@ -1528,8 +1537,7 @@ func (r *stepReplay) restart(
 
 	// Refused, the client asks again until it is stopped.
 	if !again && stillAsks(step) && registerOutcome(step.Register[a.Node]) == "refused" {
-		err := r.clients[a.Node].Restart(ctx, r.hostinfo[a.Node].Clone())
-		require.Error(t, err, step.Name)
+		require.Error(t, r.startAgain(ctx, a.Node), step.Name)
 
 		r.awaitsLogin[a.Node] = true
 
@@ -1563,7 +1571,7 @@ func (r *stepReplay) asksLogin(step testcapture.Step, node string) bool {
 }
 
 // silentUp reports whether node, brought up in the named step, asked the server for
-// nothing and still needs a login.
+// nothing, as it still needs a login or was cut off.
 func (r *stepReplay) silentUp(stepName, node string) bool {
 	i := slices.IndexFunc(r.c.Steps, func(s testcapture.Step) bool {
 		return s.Name == stepName
@@ -1571,7 +1579,7 @@ func (r *stepReplay) silentUp(stepName, node string) bool {
 	step := r.c.Steps[i]
 
 	return len(step.Register[node]) == 0 &&
-		step.Captures[node].BackendState == "NeedsLogin"
+		(step.Captures[node].BackendState == "NeedsLogin" || r.cutOff[node])
 }
 
 // unexpectedAuthURL starts the error of a [servertest.TestClient] login that
@@ -1587,8 +1595,7 @@ func (r *stepReplay) restartLoggedOut(
 ) {
 	t.Helper()
 
-	err := r.clients[alias].Restart(ctx, r.hostinfo[alias].Clone())
-	require.ErrorContains(t, err, unexpectedAuthURL, stepName)
+	require.ErrorContains(t, r.startAgain(ctx, alias), unexpectedAuthURL, stepName)
 
 	r.awaitsLogin[alias] = true
 }
@@ -1615,13 +1622,15 @@ func (r *stepReplay) daemon(
 	switch {
 	case a.Kind == "restart" || a.Kind == "start":
 		// start follows a kill: the daemon comes back on its state.
-		r.comesBack(t, stepName, a, cl.Restart(ctx, r.hostinfo[a.Node].Clone()))
+		r.comesBack(t, stepName, a, r.startAgain(ctx, a.Node))
 
 	case a.Kind == "kill", a.Kind == "disconnect_control",
 		a.Kind == "shutdown" && !r.memState[a.Node]:
 		// disconnect_control stops a refused login's retries; the next login
 		// starts a new control client, as every replayed login does.
 		cl.Disconnect(t)
+
+		r.cutOff[a.Node] = a.Kind == "disconnect_control"
 
 	case a.Kind == "shutdown", a.Kind == "logout", a.Kind == "cli" && args == "logout":
 		// tailscaled logs out on shutdown only with in-memory state.
@@ -2298,7 +2307,7 @@ func (r *stepReplay) announce(
 func (r *stepReplay) sendHostinfo(ctx context.Context, t *testing.T, alias string) {
 	t.Helper()
 
-	if r.awaitsLogin[alias] {
+	if r.awaitsLogin[alias] || r.cutOff[alias] {
 		return
 	}
 

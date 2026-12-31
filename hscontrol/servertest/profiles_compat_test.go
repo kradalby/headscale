@@ -1,10 +1,12 @@
 package servertest_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
+	"tailscale.com/control/controlclient"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/persist"
 )
@@ -28,6 +30,10 @@ type clientProfiles struct {
 
 	// current is in use, left the one the recording switches back to.
 	current, left *clientProfile
+
+	// fresh is set while the current profile is a new one no login was done in.
+	// Tailscale's client did not save it, so a restart goes back to left.
+	fresh bool
 
 	// replaced is the login the step's login took the place of, if it did.
 	replaced *persist.Persist
@@ -53,6 +59,26 @@ func (r *stepReplay) keepLogin(alias string) *clientProfiles {
 	return ps
 }
 
+// startAgain starts alias's client on the login it had saved.
+func (r *stepReplay) startAgain(ctx context.Context, alias string) error {
+	cl, ps := r.clients[alias], r.profiles[alias]
+	if ps == nil || !ps.fresh {
+		return cl.Restart(ctx, r.hostinfo[alias].Clone())
+	}
+
+	ps.current, ps.fresh = ps.left, false
+	r.hostinfo[alias] = ps.current.info
+
+	return cl.Login(
+		ctx,
+		ps.current.login,
+		"",
+		controlclient.LoginDefault,
+		r.hostinfo[alias].Clone(),
+		nil,
+	)
+}
+
 // running reports whether SaaS's client was logged in and running.
 func running(view testcapture.Node) bool {
 	return view.BackendState == "Running" && view.Netmap != nil &&
@@ -75,7 +101,7 @@ func (r *stepReplay) settleProfiles(step testcapture.Step) {
 			ps.stored,
 			func(p *clientProfile) bool { return p == out },
 		)
-		ps.current = &clientProfile{}
+		ps.current, ps.fresh = &clientProfile{}, false
 	}
 
 	for alias, view := range step.Captures {
@@ -117,7 +143,7 @@ func (r *stepReplay) settleProfiles(step testcapture.Step) {
 		}
 
 		into.node, into.user = self.ID(), self.User()
-		ps.current = into
+		ps.current, ps.fresh = into, false
 	}
 }
 
