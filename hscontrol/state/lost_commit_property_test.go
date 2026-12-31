@@ -117,7 +117,7 @@ func memoryDiff(s *State, before types.NodeID) string {
 // againIfUnreached does what an admin does whose request met a connection of the
 // pool from when the database was away: it does do again. Such a request
 // must have stored nothing.
-func againIfUnreached(rt *rapid.T, s *State, do func() error) error {
+func againIfUnreached(rt require.TestingT, s *State, do func() error) error {
 	unreached := func(err error) bool {
 		_, is := errors.AsType[*pgconn.ConnectError](err)
 

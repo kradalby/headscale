@@ -91,7 +91,7 @@ func TestLogoutSettlesALostLogin(t *testing.T) {
 
 			p.reach(true)
 
-			err = request()
+			err = againIfUnreached(t, s, request)
 			node, ok := s.GetNodeByID(before.ID())
 
 			if tt.stored {

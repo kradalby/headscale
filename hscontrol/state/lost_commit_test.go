@@ -1225,7 +1225,11 @@ func TestUnknownJoinIsFound(t *testing.T) {
 				p.reach(true)
 
 				// Another device takes the name, and what address is free.
-				_, err = bob.join(key.NewMachine().Public(), theirs)
+				err = againIfUnreached(t, s, func() error {
+					_, err := bob.join(key.NewMachine().Public(), theirs)
+
+					return err
+				})
 				require.NoError(t, err)
 
 				want := 2
@@ -1412,7 +1416,13 @@ func TestUnknownJoinEndsWithItsUser(t *testing.T) {
 	require.True(t, errorIsUnknown(err), "%v", err)
 	p.reach(true)
 
-	second, err := bob.join(key.NewMachine().Public(), theirs)
+	var second types.NodeView
+
+	err = againIfUnreached(t, s, func() error {
+		second, err = bob.join(key.NewMachine().Public(), theirs)
+
+		return err
+	})
 	require.NoError(t, err)
 
 	_, err = s.DeleteUserIf(types.UserID(l.user.ID), true, false, "")
@@ -2500,7 +2510,15 @@ func TestUnknownBackfillIsServed(t *testing.T) {
 			if fault.down {
 				p.reach(true)
 
-				changes, err := s.BackfillNodeIPs()
+				var changes []string
+
+				err := againIfUnreached(t, s, func() error {
+					var err error
+
+					changes, err = s.BackfillNodeIPs()
+
+					return err
+				})
 				require.NoError(t, err)
 				require.Empty(t, changes)
 			}
