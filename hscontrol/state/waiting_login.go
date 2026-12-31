@@ -25,8 +25,8 @@ func endsItsLogin(node types.NodeView) bool {
 
 // waitingLogin is the newest browser login without an answer that the machine of node
 // opened to replace the node key that node has, or nil. A login that names no key, or
-// another, can be of another person at the machine. None is finished under a node key
-// that some node has by now: its client can run as that node.
+// another, can be of another person at the machine. Some node can have its node key by
+// now: only under the claim is it known whether a person is just giving the answer.
 func (s *State) waitingLogin(
 	node types.NodeView,
 ) (types.AuthID, *types.AuthRequest, *types.RegistrationData) {
@@ -40,10 +40,6 @@ func (s *State) waitingLogin(
 		if data.OldNodeKey.IsZero() || data.OldNodeKey != node.NodeKey() ||
 			data.MachineKey != node.MachineKey() {
 			continue
-		}
-
-		if s.nodeKeyInUse(data.NodeKey, data.MachineKey) {
-			break
 		}
 
 		return id, req, data
@@ -181,6 +177,7 @@ func (s *State) finishWaitingLogin(
 
 	defer s.lockNodeKey(data.NodeKey)()
 
+	// The client of the login can run as the node that has the key.
 	if s.nodeKeyInUse(data.NodeKey, data.MachineKey) {
 		return types.NodeView{}, errWaitingLoginMoved
 	}

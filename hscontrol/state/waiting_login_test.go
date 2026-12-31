@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"runtime/debug"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,6 +203,7 @@ func TestExpiryOffLeavesOtherLogins(t *testing.T) {
 func TestExpiryOffLeavesAKeyInUse(t *testing.T) {
 	for _, meanwhile := range []bool{false, true} {
 		s, node, bob := waitingLoginNode(t, false)
+		older := openLink(t, s, node.MachineKey(), node.NodeKey())
 		waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
 
 		join := func() types.NodeView {
@@ -256,6 +260,7 @@ func TestExpiryOffLeavesAKeyInUse(t *testing.T) {
 
 		require.NotEqual(t, node.ID(), other.ID())
 		assert.False(t, waiting.req.IsFinished())
+		assert.False(t, older.req.IsFinished())
 
 		held, _ := s.GetNodeByID(node.ID())
 		assert.True(t, held.KeyExpiryDisabled())
@@ -265,6 +270,89 @@ func TestExpiryOffLeavesAKeyInUse(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, other.ID(), holder.ID())
 		assert.Equal(t, bob.ID, holder.UserID().Get())
+
+		_, err := s.HandleNodeFromAuthPath(
+			waiting.id,
+			types.UserID(bob.ID),
+			nil,
+			util.RegisterMethodOIDC,
+		)
+		require.NoError(t, err, "a person can still answer it")
+	}
+}
+
+// TestExpiryOffAsAnotherIsLetIn: another user answers the newer of two links. Between the
+// moment that their node is served and the answer to the link, key expiry goes off: it
+// finishes the older link, as after the answer.
+func TestExpiryOffAsAnotherIsLetIn(t *testing.T) {
+	for name, write := range expiryOffWrites {
+		t.Run(name, func(t *testing.T) {
+			s, node, bob := waitingLoginNode(t, false)
+			older := openLink(t, s, node.MachineKey(), node.NodeKey())
+			newer := openLink(t, s, node.MachineKey(), node.NodeKey())
+
+			var stopped, answered atomic.Bool
+
+			met, written := make(chan struct{}), make(chan struct{})
+
+			var writeErr error
+
+			newer.req.SetWaitHookForTesting(func() { close(met) })
+			t.Cleanup(util.SetYield(func(at string) {
+				if at != "unlock" || stopped.Load() {
+					return
+				}
+
+				// After takeOver the node is served. The owners are free next, and
+				// then comes the answer.
+				stack := string(debug.Stack())
+				if !strings.Contains(stack, "registerAuthRequest(") ||
+					strings.Contains(stack, "takeOver(") {
+					return
+				}
+
+				_, served := s.GetNodeByNodeKey(newer.nodeKey)
+				if !served || stopped.Swap(true) {
+					return
+				}
+
+				go func() {
+					defer close(written)
+
+					_, writeErr = write(s, node.ID())
+				}()
+
+				select {
+				case <-met:
+				case <-written:
+				case <-time.After(5 * time.Second):
+				}
+
+				answered.Store(newer.req.IsFinished())
+			}))
+
+			other, err := s.HandleNodeFromAuthPath(
+				newer.id,
+				types.UserID(bob.ID),
+				nil,
+				util.RegisterMethodOIDC,
+			)
+			require.NoError(t, err)
+			require.True(t, stopped.Load())
+			require.False(t, answered.Load(), "the write came before the answer")
+
+			<-written
+			require.NoError(t, writeErr)
+
+			assert.NotEqual(t, node.ID(), other.ID())
+			assert.Equal(t, newer.nodeKey, other.NodeKey())
+
+			held, _ := s.GetNodeByID(node.ID())
+			assert.True(t, held.KeyExpiryDisabled())
+			assert.Equal(t, older.nodeKey, held.NodeKey())
+			require.True(t, older.req.IsFinished())
+			assert.Equal(t, node.ID(), older.req.Verdict().Node.ID())
+		})
 	}
 }
 
