@@ -288,11 +288,11 @@ func (r *Run) compareNode(
 		Method:    n.Method,
 		Host:      n.Host,
 		// A host name is made from the node key, and so no two nodes say the same.
-		Name:      n.Host,
-		Contact:   g.Contact,
-		Deletes:   n.Ephemeral, // no client of the model stays connected
-		Fixed:     g.Fixed,
-		Raw:       g.Raw,
+		Name:    n.Host,
+		Contact: g.Contact,
+		Deletes: n.Ephemeral, // no client of the model stays connected
+		Fixed:   g.Fixed,
+		Raw:     g.Raw,
 	}
 
 	// The server knows no user for a node a key of no user made.
