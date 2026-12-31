@@ -969,6 +969,7 @@ var drawnWaitingMoved = map[string]string{
 // drawnWaitingTagged are the captures, by the step their replay ends at, whose later
 // steps have a user's device where headscale keeps a tagged one: see [waitingTagged].
 var drawnWaitingTagged = map[string]string{
+	"draw-3064": "draw-3064-06-admin-expiry-off",
 	"draw-3060": "draw-3060-16-admin-expiry-off",
 	"draw-3053": "draw-3053-04-admin-expiry-off",
 	"draw-3046": "draw-3046-11-admin-expiry-off",
