@@ -36,6 +36,49 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-4137/draw-4137-17-relogin/obs/filter":                  filterLate,
+	"draw-4137/draw-4137-18-switch-back/obs/filter":              filterLate,
+	"draw-4137/draw-4137-19-expire/obs/filter":                   filterLate,
+	"draw-4137/draw-4137-20-relogin/obs/filter":                  filterLate,
+	"draw-4144/draw-4144-17-relogin/dr-1/served-obs":             routeLate,
+	"draw-4144/draw-4144-19-delete-device/dr-1/served-obs":       routeLate,
+	"draw-4144/draw-4144-19-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4142/draw-4142-06-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4140/draw-4140-09-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4139/draw-4139-06-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4138/draw-4138-20-relogin/obs/filter-deleted":          deletedKept,
+	"draw-4138/draw-4138-19-switch-back/obs/filter-deleted":      deletedKept,
+	"draw-4138/draw-4138-18-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4136/draw-4136-06-logout/dr-1/expires-in":              logoutDate,
+	"draw-4135/draw-4135-22-bounce/obs/filter-deleted":           deletedKept,
+	"draw-4135/draw-4135-21-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4135/draw-4135-06-logout/dr-1/expires-in":              logoutDate,
+	"draw-4134/draw-4134-20-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4134/draw-4134-19-admin-expiry-off/dr-1-copy/key":      keyToldAtOnce,
+	"draw-4134/draw-4134-16-relogin/dr-1-copy/state":             keyToldAtOnce,
+	"draw-4134/draw-4134-16-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4134/draw-4134-09-logout/dr-1/expires-in":              logoutDate,
+	"draw-4134/draw-4134-07-logout/dr-1/expires-in":              logoutDate,
+	"draw-4133/draw-4133-03-logout/dr-1/expires-in":              logoutDate,
+	"draw-4132/draw-4132-20-join/dr-1/expiry-switch":             switchWorks,
+	"draw-4132/draw-4132-19-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4131/draw-4131-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4122/draw-4122-16-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4121/draw-4121-18-twin/dr-1/expiry-switch":             switchWorks,
+	"draw-4121/draw-4121-17-bounce/dr-1/expiry-switch":           switchWorks,
+	"draw-4121/draw-4121-16-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4121/draw-4121-11-bounce/obs/filter-deleted":           deletedKept,
+	"draw-4121/draw-4121-10-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4120/draw-4120-09-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4119/draw-4119-05-relogin/dr-1/addresses":              addressesBack,
+	"draw-4118/draw-4118-15-relogin/dr-1/addresses":              addressesBack,
+	"draw-4117/draw-4117-15-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4117/draw-4117-08-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4116/draw-4116-07-relogin/dr-2/addresses":              addressesBack,
+	"draw-4115/draw-4115-08-logout/dr-1/expires-in":              logoutDate,
+	"draw-4115/draw-4115-06-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4112/draw-4112-04-relogin/dr-1/addresses":              addressesBack,
+	"draw-4112/draw-4112-02-delete-device/obs/filter-deleted":    deletedKept,
 	"draw-4106/draw-4106-09-logout/dr-1/expires-in":              logoutDate,
 	"draw-4110/draw-4110-05-relogin/dr-1/addresses":              addressesBack,
 	"draw-4109/draw-4109-22-admin-expiry-off/dr-1-copy/self":     newNameLate,
@@ -1004,6 +1047,7 @@ var drawnAdminTags = map[string]string{
 var drawnWaitingRole = map[string]string{
 	"draw-2265": "draw-2265-15-admin-expiry-off",
 	"draw-4000": "draw-4000-08-admin-expiry-off",
+	"draw-4133": "draw-4133-19-admin-expiry-off",
 }
 
 // drawnWaitingTagged are the captures, by the step their replay ends at, whose later
@@ -1043,6 +1087,7 @@ var drawnAddressesBack = map[string]bool{
 	"draw-3026/draw-3026-09-relogin/dr-1": true,
 	"draw-7/draw-7-06-relogin/dr-1":       true,
 	"draw-4102/draw-4102-06-relogin/dr-1": true,
+	"draw-4144/draw-4144-08-relogin/dr-1": true,
 }
 
 // drawnCaptures are all the draw-* captures.
