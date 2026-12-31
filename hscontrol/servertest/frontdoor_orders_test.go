@@ -8878,7 +8878,15 @@ func (fd *frontDoor) linkTags(n policymodel.Node) []int {
 		tags = all
 	}
 
-	return []int{tags[uniform(fd.t, len(tags), "the tag")]}
+	one := tags[uniform(fd.t, len(tags), "the tag")]
+	if uniform(fd.t, 3, "one more tag") > 0 {
+		return []int{one}
+	}
+
+	// One that its user may not give spoils the others, and is named alone.
+	return slices.Compact(slices.Sorted(slices.Values(
+		[]int{one, all[uniform(fd.t, len(all), "the other tag")]},
+	)))
 }
 
 // unanswered is what a login failed with before its client was told who it is:
