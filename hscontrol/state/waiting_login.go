@@ -3,24 +3,25 @@ package state
 import (
 	"errors"
 	"slices"
-	"time"
+	"sync"
 
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog"
-	"gorm.io/gorm"
+	"github.com/rs/zerolog/log"
 	"tailscale.com/types/key"
 )
 
-// errWaitingLoginMoved is the end of a try to finish a login of a node that changed
-// meanwhile. No caller sees it.
+// errWaitingLoginMoved is why a login is not finished for a node that changed meanwhile, or
+// that another node of the machine has the node key of. No caller sees it.
 var errWaitingLoginMoved = errors.New("the node or its waiting login changed")
 
 // endsItsLogin reports whether turning the key expiry of node off finishes the browser
 // login that its client waits on. On Tailscale SaaS that login takes the tags of a tagged
 // node away, as one that a person finished: here such a node only has its expiry off.
 func endsItsLogin(node types.NodeView) bool {
-	return node.IsExpired() && !node.IsTagged()
+	return node.IsExpired() && !node.IsTagged() && node.UserID().Valid()
 }
 
 // waitingLogin is the newest browser login without an answer that the machine of node
@@ -29,7 +30,7 @@ func endsItsLogin(node types.NodeView) bool {
 // now: only under the claim is it known whether a person is just giving the answer.
 func (s *State) waitingLogin(
 	node types.NodeView,
-) (types.AuthID, *types.AuthRequest, *types.RegistrationData) {
+) (types.AuthID, *types.AuthRequest) {
 	for _, id := range slices.Backward(s.authCache.Keys()) {
 		req, ok := s.AuthRequest(id)
 		if !ok || !req.IsRegistration() {
@@ -42,10 +43,10 @@ func (s *State) waitingLogin(
 			continue
 		}
 
-		return id, req, data
+		return id, req
 	}
 
-	return "", nil, nil
+	return "", nil
 }
 
 // nodeKeyInUse is [State.nodeKeyTaken] that counts the nodes of machine too.
@@ -59,84 +60,147 @@ func (s *State) nodeKeyInUse(nodeKey key.NodePublic, machine key.MachinePublic) 
 	return ok
 }
 
-// expiryOff is [State.editNodeIf] with edit, which turns the key expiry of node id off,
-// for a caller that holds no lock. As on Tailscale SaaS, an expired node also gets the
-// node key of the browser login that its client waits on, and the login is accepted: all
-// of it is one change, stored before anyone sees it. It returns false if no such login
-// waits, and changes nothing then.
-//
-// The login gives the tags it asks for if the user of the node may, as if that user
-// finished it. If not, writeLocked, by which the caller does and stores the edit alone
-// under the row lock, is all that is done, and the client is told why. An older login is
-// not finished instead.
-func (s *State) expiryOff(
+// claimWaitingLogin claims the login that turning the key expiry of node id off finishes,
+// or returns nil.
+func (s *State) claimWaitingLogin(
 	id types.NodeID,
-	revision string,
-	edit func(*nodeEdit, *types.Node) error,
-	writeLocked func() (types.NodeView, error),
-) (types.NodeView, bool, error) {
-	// Each further try follows a change by someone else. A login that is not finished is
-	// better than a write that never ends.
+) (types.AuthID, *types.AuthRequest, error) {
+	// Each further try follows a person who answered one first. A login that is not
+	// finished is better than a write that never ends.
 	for range 3 {
 		node, ok := s.GetNodeByID(id)
 		if !ok || !endsItsLogin(node) {
-			return types.NodeView{}, false, nil
+			break
 		}
 
-		authID, req, data := s.waitingLogin(node)
+		authID, req := s.waitingLogin(node)
 		if req == nil {
-			return types.NodeView{}, false, nil
+			break
 		}
 
-		// A person who answers it at the same time does so before or not at all.
 		_, err := s.claimAuthRequest(s.closing, authID, req)
-		if errors.Is(err, hsdb.ErrNodeNotFoundRegistrationCache) {
-			continue
+		if !errors.Is(err, hsdb.ErrNodeNotFoundRegistrationCache) {
+			return authID, req, err
 		}
-
-		if err != nil {
-			return types.NodeView{}, false, err
-		}
-
-		node, finished, err := s.finishWaitingLogin(
-			id,
-			revision,
-			edit,
-			writeLocked,
-			req,
-			data,
-		)
-		if finished {
-			req.Deliver(types.AuthVerdict{Node: node})
-
-			return node, true, nil
-		}
-
-		s.releaseAuthRequest(authID, req)
-
-		if err != nil {
-			if errors.Is(err, hsdb.ErrCommitUnknown) {
-				s.startLearner(func() { s.learnWaitingLogin(id, authID, req, data) })
-			}
-
-			if errors.Is(err, errWaitingLoginMoved) {
-				continue
-			}
-
-			return types.NodeView{}, false, err
-		}
-
-		return node, true, nil
 	}
 
-	return types.NodeView{}, false, nil
+	return "", nil, nil
 }
 
-// learnWaitingLogin answers req, whose login with data [State.expiryOff] gave node id by
-// a write without an answer, once the database says that it was stored. Nobody else will,
+// expiryOff turns the key expiry of node id off by writeLocked, the write of the caller
+// for who holds the row lock. As on Tailscale SaaS, the browser login that the client of
+// an expired node waits on is then finished as if the user of the node did it. So it takes
+// the node that a login of that user takes, which can be another one of the machine.
+//
+// The answer is that of the switch: a login that fails after it waits on for a person, and
+// the client is told if its user may not give the tags. An older login is not finished
+// instead.
+func (s *State) expiryOff(
+	id types.NodeID,
+	writeLocked func() (types.NodeView, error),
+) (types.NodeView, error) {
+	// Held over both writes: a person who answers it at the same time does so before or
+	// not at all.
+	authID, req, err := s.claimWaitingLogin(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
+	claimed := req != nil
+
+	defer func() {
+		if claimed {
+			s.releaseAuthRequest(authID, req)
+		}
+	}()
+
+	unlock, err := s.lockRow(id)
+	if err != nil {
+		return types.NodeView{}, err
+	}
+
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+
+	before, _ := s.GetNodeByID(id)
+
+	node, err := writeLocked()
+	if err != nil || !claimed || !endsItsLogin(before) ||
+		before.NodeKey() != req.RegistrationData().OldNodeKey {
+		return node, err
+	}
+
+	unlock()
+
+	claimed = false
+
+	s.finishWaitingLogin(node, authID, req)
+
+	if held, ok := s.GetNodeByID(id); ok {
+		node = held
+	}
+
+	return node, nil
+}
+
+// finishWaitingLogin is the login of [State.expiryOff], which turned the key expiry of node
+// off and claimed req. It ends the claim.
+func (s *State) finishWaitingLogin(
+	node types.NodeView,
+	authID types.AuthID,
+	req *types.AuthRequest,
+) {
+	data := req.RegistrationData()
+
+	// The user did not look at this login. So it does not undo what someone else did with
+	// the node since, and takes no node key from another node of the machine: the client
+	// of the login can run as that one.
+	mayFinish := func() error {
+		now, ok := s.GetNodeByID(node.ID())
+		if !ok || now.IsTagged() || now.UserID().Get() != node.UserID().Get() ||
+			now.NodeKey() != node.NodeKey() || !now.KeyExpiryDisabled() ||
+			s.nodeKeyInUse(data.NodeKey, data.MachineKey) {
+			return errWaitingLoginMoved
+		}
+
+		return nil
+	}
+
+	var by *types.User
+
+	// Not as [util.RegisterMethodCLI], which approves the device.
+	_, err := s.registerAuthRequest(
+		authID,
+		req,
+		types.UserID(node.UserID().Get()),
+		nil,
+		util.RegisterMethodOIDC,
+		&by,
+		mayFinish,
+	)
+	if err == nil {
+		return
+	}
+
+	var tags *TagsNotPermittedError
+
+	switch {
+	case errors.As(err, &tags):
+		req.Refuse(tags.Error())
+	case errors.Is(err, types.ErrHostinfoTooLarge):
+		req.Refuse(err.Error())
+	case errors.Is(err, hsdb.ErrCommitUnknown):
+		s.startLearner(func() { s.learnWaitingLogin(authID, req, data) })
+	}
+
+	log.Warn().Err(err).EmbedObject(node).
+		Msg("key expiry is off, but the login that the client waits on was not finished")
+}
+
+// learnWaitingLogin answers req, a login with data that [State.expiryOff] finished by a
+// write without an answer, once the database says that it was stored. Nobody else will,
 // and a client that starts again has forgotten the node key it asked for.
 func (s *State) learnWaitingLogin(
-	id types.NodeID,
 	authID types.AuthID,
 	req *types.AuthRequest,
 	data *types.RegistrationData,
@@ -148,8 +212,8 @@ func (s *State) learnWaitingLogin(
 		func(e *zerolog.Event) { e.EmbedObject(dev) },
 	)
 
-	node, ok := s.GetNodeByID(id)
-	if !ok || node.NodeKey() != data.NodeKey {
+	node, ok := s.GetNodeByNodeKey(data.NodeKey)
+	if !ok || node.MachineKey() != data.MachineKey {
 		return
 	}
 
@@ -157,154 +221,4 @@ func (s *State) learnWaitingLogin(
 	if err == nil {
 		req.Deliver(types.AuthVerdict{Node: node})
 	}
-}
-
-// finishWaitingLogin is [State.expiryOff] under the claim of req, the login with data. It
-// returns false without an error if the login is refused and writeLocked did the edit.
-func (s *State) finishWaitingLogin(
-	id types.NodeID,
-	revision string,
-	edit func(*nodeEdit, *types.Node) error,
-	writeLocked func() (types.NodeView, error),
-	req *types.AuthRequest,
-	data *types.RegistrationData,
-) (_ types.NodeView, _ bool, err error) {
-	dev := device{machine: data.MachineKey}
-
-	err = s.askFirst(dev)
-	if err != nil {
-		return types.NodeView{}, false, err
-	}
-
-	defer s.lockRegistration(data.MachineKey)()
-
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-
-	s.ownersMu.RLock()
-	defer s.ownersMu.RUnlock()
-
-	err = s.settleDevice(dev)
-	if err != nil {
-		return types.NodeView{}, false, err
-	}
-
-	unlock, err := s.lockRow(id)
-	if err != nil {
-		return types.NodeView{}, false, err
-	}
-	defer unlock()
-
-	defer s.lockNodeKey(data.NodeKey)()
-
-	// The client of the login can run as the node that has the key.
-	if s.nodeKeyInUse(data.NodeKey, data.MachineKey) {
-		return types.NodeView{}, false, errWaitingLoginMoved
-	}
-
-	var (
-		prior, candidate *types.Node
-		refused          error
-		// loginRefused is why the login may not be finished, as its client is told.
-		loginRefused error
-	)
-
-	var asked []string
-	if data.Hostinfo != nil {
-		asked = data.Hostinfo.RequestTags
-	}
-
-	// Staged as in [State.applyAuthNodeUpdate].
-	s.world.update(func(nodes *nodeEdit) {
-		// A retried batch runs this again.
-		candidate, refused, loginRefused = nil, nil, nil
-
-		var ok bool
-
-		prior, ok = nodes.Get(id)
-
-		switch {
-		case !ok:
-			refused = nodeWriteRefused(id, ErrNodeNotFound)
-
-			return
-		case revision != "" && prior.View().Revision() != revision:
-			refused = ErrNodeRevisionChanged
-
-			return
-		case !endsItsLogin(prior.View()) || prior.NodeKey != data.OldNodeKey:
-			refused = errWaitingLoginMoved
-
-			return
-		}
-
-		node := prior.Clone()
-
-		loginRefused = takeAskedTags(s.policyManager(), node, prior.User, asked)
-		if loginRefused != nil {
-			return
-		}
-
-		refused = edit(nodes, node)
-		if refused != nil {
-			return
-		}
-
-		node.NodeKey = data.NodeKey
-		node.Expiry = nil
-		node.LastSeen = new(time.Now())
-
-		s.judgeRoutes(prior.View(), node)
-
-		candidate = node
-		nodes.holdLoginName(prior, candidate)
-	})
-
-	if refused != nil {
-		return types.NodeView{}, false, refused
-	}
-
-	if loginRefused != nil {
-		// Under the same locks, so for the same policy and owner.
-		node, err := writeLocked()
-
-		// An edit that is only not stored is in force too.
-		held, ok := s.GetNodeByID(id)
-		if ok && held.KeyExpiryDisabled() {
-			req.Refuse(loginRefused.Error())
-		}
-
-		return node, false, err
-	}
-
-	defer func() {
-		if !errors.Is(err, hsdb.ErrCommitUnknown) {
-			s.world.loginOver(candidate)
-		}
-	}()
-
-	columns := append(slices.Clone(nodeUpdateColumns), "CreatedByUserID")
-
-	stored, err := s.writeLogin(nil, candidate, func(tx *gorm.DB) (bool, error) {
-		return false, writeLoginRow(tx, columns, prior, candidate)
-	})
-	if err != nil {
-		s.deviceWriteEnded(
-			prior.MachineKey,
-			id,
-			&lostLogin{prior: prior, candidate: candidate},
-			err,
-		)
-
-		// As in [State.rowGone]; ownersMu is held since before the row was read.
-		if errors.Is(err, ErrNodeNotInNodeStore) {
-			s.removeNode(id)
-		}
-
-		return types.NodeView{}, false, err
-	}
-
-	node, err := s.publishRegistration(prior, candidate, stored)
-
-	return node, err == nil, err
 }

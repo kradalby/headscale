@@ -44,8 +44,8 @@ func openLink(
 		MachineKey: machine,
 		NodeKey:    l.nodeKey,
 		OldNodeKey: old,
-		Hostname:   "login",
-		Hostinfo:   &tailcfg.Hostinfo{Hostname: "login", RequestTags: tags},
+		Hostname:   "again",
+		Hostinfo:   &tailcfg.Hostinfo{Hostname: "again", RequestTags: tags},
 	})
 	require.NoError(t, s.SetAuthCacheEntry(l.id, l.req))
 
@@ -83,7 +83,8 @@ var expiryOffWrites = map[string]func(*State, types.NodeID) (types.NodeView, err
 }
 
 // TestExpiryOffFinishesTheWaitingLogin: key expiry that is turned off on an expired node
-// accepts the login that its client waits on, and nothing else of the node changes.
+// accepts the login that its client waits on, which brings its hostname, and nothing else
+// of the node changes.
 func TestExpiryOffFinishesTheWaitingLogin(t *testing.T) {
 	for name, write := range expiryOffWrites {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +108,7 @@ func TestExpiryOffFinishesTheWaitingLogin(t *testing.T) {
 
 			want := node.AsStruct()
 			want.NodeKey, want.Expiry, want.KeyExpiryDisabled = later.nodeKey, nil, true
+			want.Hostname, want.GivenName = "again", "again"
 
 			row, err := s.db.GetNodeByID(node.ID())
 			require.NoError(t, err)
@@ -555,7 +557,6 @@ func TestExpiryOffIsRefusedWhole(t *testing.T) {
 	require.NoError(t, err)
 
 	waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
-	failNodeWrite(t, s)
 
 	off := func(revision string, name *string) error {
 		_, err := s.PatchNode(
@@ -567,7 +568,6 @@ func TestExpiryOffIsRefusedWhole(t *testing.T) {
 		return err
 	}
 
-	require.ErrorIs(t, off("", nil), errInjectedNodeUpdate)
 	require.ErrorIs(t, off("stale", nil), ErrNodeRevisionChanged)
 	require.ErrorIs(t, off("", new(other.GivenName())), ErrNodeNameNotUnique)
 
@@ -586,6 +586,270 @@ func TestExpiryOffIsRefusedWhole(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "renamed", row.GivenName)
 	require.Equal(t, waiting.nodeKey, row.NodeKey)
+}
+
+// TestExpiryOffIsAnsweredByTheSwitch: the answer to an administrator is that of the switch
+// alone. Whichever of the two writes fails, a person can still answer the login.
+func TestExpiryOffIsAnsweredByTheSwitch(t *testing.T) {
+	for by, write := range expiryOffWrites {
+		for _, loginFails := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, login fails=%t", by, loginFails), func(t *testing.T) {
+				s, node, _ := waitingLoginNode(t, false)
+				waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
+
+				if loginFails {
+					s.SetAuthRequestClaimedHookForTesting(func() { failNodeWrite(t, s) })
+				} else {
+					failNodeWrite(t, s)
+				}
+
+				_, err := write(s, node.ID())
+				if loginFails {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, errInjectedNodeUpdate)
+				}
+
+				s.SetAuthRequestClaimedHookForTesting(nil)
+				require.False(t, waiting.req.IsFinished())
+				require.Empty(t, waiting.req.Refusal())
+
+				held, _ := s.GetNodeByID(node.ID())
+				assert.True(t, held.KeyExpiryDisabled())
+				assert.Equal(t, node.NodeKey(), held.NodeKey())
+
+				_, err = s.HandleNodeFromAuthPath(
+					waiting.id,
+					types.UserID(node.UserID().Get()),
+					nil,
+					util.RegisterMethodOIDC,
+				)
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+// TestExpiryOffTakesTheNodeOfALogin: the login that expiry off finishes takes the node that
+// a login of the user takes, the lowest of the machine that they may. Of the node that
+// was written, only the switch turns.
+func TestExpiryOffTakesTheNodeOfALogin(t *testing.T) {
+	const day = 24 * time.Hour
+
+	for name, tt := range map[string]struct {
+		// first is the tag of bob's older node, or empty.
+		first string
+		// targetOff is that its key expiry is off already.
+		targetOff bool
+		asked     []string
+		moves     bool
+	}{
+		"her tag, asks for tags":      {first: "tag:alice", asked: []string{"tag:alice"}, moves: true},
+		"her tag, asks for none":      {first: "tag:alice", moves: true},
+		"her tag, its switch is off":  {first: "tag:alice", targetOff: true, moves: true},
+		"a tag that she may not give": {first: "tag:bob"},
+		"another user's":              {},
+	} {
+		for _, by := range []string{"switch", "patch", "switch, postgres"} {
+			t.Run(name+", "+by, func(t *testing.T) {
+				write := expiryOffWrites[strings.TrimSuffix(by, ", postgres")]
+				s, alice, bob := loginState(t)
+
+				if strings.HasSuffix(by, ", postgres") {
+					s = newPostgresStateForTest(t)
+					alice, bob = s.CreateUserForTest("alice"), s.CreateUserForTest("bob")
+					require.NoError(t, s.UpdatePolicyManagerUsersForTest())
+
+					_, err := s.SetPolicy([]byte(loginPolicy))
+					require.NoError(t, err)
+				}
+
+				s.cfg.Node.Expiry = 180 * day
+
+				machine := key.NewMachine().Public()
+				first, err := s.loginForTest(machine, bob)
+				require.NoError(t, err)
+				node, err := s.loginForTest(machine, alice)
+				require.NoError(t, err)
+				require.Less(t, first.ID(), node.ID())
+
+				if tt.first != "" {
+					_, err = s.SetNodeTags(first.ID(), []string{tt.first})
+					require.NoError(t, err)
+				}
+
+				for _, id := range []types.NodeID{first.ID(), node.ID()} {
+					_, err = s.ExpireNodeAt(id, time.Now().Add(-time.Hour))
+					require.NoError(t, err)
+				}
+
+				if tt.targetOff {
+					_, err = s.SetNodeKeyExpiryDisabled(first.ID(), true)
+					require.NoError(t, err)
+				}
+
+				first, _ = s.GetNodeByID(first.ID())
+				node, _ = s.GetNodeByID(node.ID())
+				waiting := openLink(t, s, machine, node.NodeKey(), tt.asked...)
+
+				got, err := write(s, node.ID())
+				require.NoError(t, err)
+				assert.Equal(t, node.ID(), got.ID())
+				assert.True(t, got.KeyExpiryDisabled())
+				require.True(t, waiting.req.IsFinished())
+				require.Len(t, s.GetNodesByMachineKey(machine), 2)
+
+				target, other := node, first
+				if tt.moves {
+					target, other = first, node
+				}
+
+				assert.Equal(t, target.ID(), waiting.req.Verdict().Node.ID())
+
+				again := restart(t, s)
+
+				for where, state := range map[string]*State{"memory": s, "row": again} {
+					n, _ := state.GetNodeByID(target.ID())
+					assert.Equal(t, waiting.nodeKey, n.NodeKey(), where)
+					assert.Equal(t, "again", n.Hostname(), where)
+					assert.Equal(t, tt.asked, n.Tags().AsSlice(), where)
+					assert.Equal(t, alice.ID, n.CreatedByUserID().Get(), where)
+					assert.False(t, n.IsExpired(), where)
+
+					dated := tt.moves && !tt.targetOff
+					assert.Equal(t, dated, n.Expiry().Valid(), where)
+
+					if dated {
+						assert.Greater(t, time.Until(n.Expiry().Get()), 179*day, where)
+					}
+
+					off := !dated || tt.asked != nil
+					assert.Equal(t, off, n.KeyExpiryDisabled(), where)
+
+					n, _ = state.GetNodeByID(other.ID())
+					assert.Equal(t, other.NodeKey(), n.NodeKey(), where)
+					assert.Equal(t, other.Hostname(), n.Hostname(), where)
+					assert.Equal(t, other.UserID(), n.UserID(), where)
+					assert.Equal(t, other.Tags().AsSlice(), n.Tags().AsSlice(), where)
+					assert.True(t, other.Expiry().Get().Equal(n.Expiry().Get()), where)
+					assert.Equal(t, tt.moves, n.KeyExpiryDisabled(), where)
+				}
+			})
+		}
+	}
+}
+
+// TestExpiryOffBetweenItsWrites: the switch is stored before the login begins, so a stop
+// there loses only the login. What someone else does with the node there stays, and the
+// login waits on for a person.
+func TestExpiryOffBetweenItsWrites(t *testing.T) {
+	for name, tt := range map[string]struct {
+		do func(*State, types.NodeView) error
+		// left is how many nodes the machine has then.
+		left int
+	}{
+		"tags": {
+			do: func(s *State, n types.NodeView) error {
+				_, err := s.SetNodeTags(n.ID(), []string{"tag:alice"})
+
+				return err
+			},
+			left: 1,
+		},
+		"expiry on": {
+			do: func(s *State, n types.NodeView) error {
+				_, err := s.SetNodeKeyExpiryDisabled(n.ID(), false)
+
+				return err
+			},
+			left: 1,
+		},
+		"deleted": {
+			do: func(s *State, n types.NodeView) error {
+				return s.DeleteNode(n)
+			},
+		},
+	} {
+		for by, write := range expiryOffWrites {
+			t.Run(name+", "+by, func(t *testing.T) {
+				s, node, _ := waitingLoginNode(t, false)
+				waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
+
+				var did types.NodeView
+
+				s.SetAuthRequestClaimedHookForTesting(func() {
+					row, err := s.db.GetNodeByID(node.ID())
+					require.NoError(t, err)
+					assert.True(t, row.KeyExpiryDisabled)
+					assert.Equal(t, node.NodeKey(), row.NodeKey)
+
+					require.NoError(t, tt.do(s, node))
+
+					did, _ = s.GetNodeByID(node.ID())
+				})
+
+				_, err := write(s, node.ID())
+				require.NoError(t, err)
+				assert.False(t, waiting.req.IsFinished())
+				require.Len(t, s.GetNodesByMachineKey(node.MachineKey()), tt.left)
+
+				if tt.left > 0 {
+					held, _ := s.GetNodeByID(node.ID())
+					assert.Equal(t, did.AsStruct(), held.AsStruct())
+				}
+			})
+		}
+	}
+}
+
+// TestExpiryOffApprovesNoDevice: a login that expiry off finishes is not one that an
+// administrator looked at, however the node joined.
+func TestExpiryOffApprovesNoDevice(t *testing.T) {
+	for by, write := range expiryOffWrites {
+		t.Run(by, func(t *testing.T) {
+			s, alice, _ := loginState(t)
+			id := types.MustAuthID()
+			machine := key.NewMachine().Public()
+
+			require.NoError(t, s.SetAuthCacheEntry(
+				id,
+				types.NewRegisterAuthRequest(&types.RegistrationData{
+					MachineKey: machine,
+					NodeKey:    key.NewNode().Public(),
+					Hostname:   "login",
+				}),
+			))
+
+			node, err := s.HandleNodeFromAuthPath(
+				id,
+				types.UserID(alice.ID),
+				nil,
+				util.RegisterMethodCLI,
+			)
+			require.NoError(t, err)
+
+			s.SetDeviceApprovalForTesting(true)
+
+			_, err = s.SetNodeApproval(node.ID(), "", false)
+			require.NoError(t, err)
+			_, err = s.ExpireNodeAt(node.ID(), time.Now().Add(-time.Hour))
+			require.NoError(t, err)
+
+			waiting := openLink(t, s, machine, node.NodeKey())
+
+			_, err = write(s, node.ID())
+			require.NoError(t, err)
+			require.True(t, waiting.req.IsFinished())
+
+			held, _ := s.GetNodeByID(node.ID())
+			assert.Equal(t, waiting.nodeKey, held.NodeKey())
+			assert.False(t, held.Approved())
+
+			row, err := s.db.GetNodeByID(node.ID())
+			require.NoError(t, err)
+			assert.False(t, row.Approved)
+		})
+	}
 }
 
 // TestExpiryOffBesideThePerson: of a write and a person who answers the login at the same
@@ -796,8 +1060,8 @@ func TestExpiryOffJudgesTheRoutesOfTheLogin(t *testing.T) {
 	}
 }
 
-// TestExpiryOffLosesItsCommit: the login is finished once, with the switch, though the
-// COMMIT got no answer: nobody sees half of it.
+// TestExpiryOffLosesItsCommit: the COMMIT of the login gets no answer. The switch is on its
+// own, and the client is let in once the database says that it has the login.
 func TestExpiryOffLosesItsCommit(t *testing.T) {
 	t.Parallel()
 
@@ -834,16 +1098,16 @@ func TestExpiryOffLosesItsCommit(t *testing.T) {
 
 		waiting := openLink(t, s, node.MachineKey(), node.NodeKey(), tags...)
 
-		p.fault(commitFault{drop: drop})
+		s.SetAuthRequestClaimedHookForTesting(func() { p.fault(commitFault{drop: drop}) })
 
 		_, err = s.SetNodeKeyExpiryDisabled(node.ID(), true)
-		require.True(t, errorIsUnknown(err), "%v", err)
+		require.NoError(t, err)
+		require.True(t, p.happened())
 		s.WaitLearnedForTest()
 
 		held, _ := s.GetNodeByID(node.ID())
-		assert.Equal(t, !drop, held.KeyExpiryDisabled())
+		assert.True(t, held.KeyExpiryDisabled())
 		assert.Equal(t, !drop, held.NodeKey() == waiting.nodeKey)
-		assert.Equal(t, drop, held.IsExpired())
 		assert.Equal(t, !drop, held.ApprovedRoutes().Len() == 1)
 		assert.Equal(t, !drop && tt.tagged, held.IsTagged())
 		assert.Equal(t, held.IsTagged(), !held.UserID().Valid())

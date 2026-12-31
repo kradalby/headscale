@@ -173,9 +173,14 @@ node it gets no time. A login that gives the node tags, from the auth key or `--
 login that gives a tagged node back to a user leaves key expiry as it is: turn it on if the node should expire.
 
 An administrator who turns key expiry off for an expired node of a user also completes the login that its client waits
-on, if the client replaces the expired node key with it: the client is let in, and nobody has to open the link. The node
-gets the tags the login asks for with `--advertise-tags`. If the user may not give each of them, only key expiry is turned
-off, and the client is told which tags are refused. For a tagged node the login still needs a person.
+on, if the client replaces the expired node key with it: the client is let in, and nobody has to open the link. This is a
+login of that user as any other. It takes over the node that the rules above name, which can be another node of the
+machine: key expiry is then still turned off for the node the administrator chose, and nothing else of that one changes.
+The node that is taken over gets the tags the login asks for with `--advertise-tags`. If the user may not give each of
+them, only key expiry is turned off, and the client is told which tags are refused.
+
+The login never adds a node and approves no device. If it fails, key expiry stays off and a person can still open the
+link. For a tagged node the login still needs a person.
 
 A client can also ask for other tags without a login, with `tailscale set --advertise-tags`. If the user may give each of
 them, the node takes them at once. If not, the node key expires. The policy then no longer finds the device by its user:

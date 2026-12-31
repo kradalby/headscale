@@ -2279,20 +2279,7 @@ func (s *State) SetNodeKeyExpiryDisabled(
 	}
 
 	if disabled {
-		n, done, err := s.expiryOff(
-			nodeID,
-			"",
-			func(_ *nodeEdit, node *types.Node) error {
-				node.KeyExpiryDisabled = true
-				node.IsOnline = new(node.ShouldBeOnline())
-
-				return nil
-			},
-			writeLocked,
-		)
-		if done || err != nil {
-			return n, err
-		}
+		return s.expiryOff(nodeID, writeLocked)
 	}
 
 	unlock, err := s.lockRow(nodeID)
@@ -3490,6 +3477,8 @@ type authNodeUpdateParams struct {
 	Expiry *time.Time
 	// Only used when the node is tagged.
 	RegisterMethod string
+	// MayFinish is that of [State.registerAuthRequest].
+	MayFinish func() error
 }
 
 // loginExpiry is the expiry a login gives a node, as on Tailscale SaaS: the earlier
@@ -3599,6 +3588,13 @@ func (s *State) applyAuthNodeUpdate(
 	// key — re-authentications and fresh inserts alike — have published.
 	if s.nodeKeyTaken(regData.NodeKey, regData.MachineKey) {
 		return types.NodeView{}, ErrNodeKeyInUse
+	}
+
+	if params.MayFinish != nil {
+		err = params.MayFinish()
+		if err != nil {
+			return types.NodeView{}, err
+		}
 	}
 
 	s.world.update(func(nodes *nodeEdit) {
@@ -4361,6 +4357,7 @@ func (s *State) HandleNodeFromAuthPathBy(
 		expiry,
 		registrationMethod,
 		&by,
+		nil,
 	)
 
 	return nv, by.View(), err
@@ -4368,6 +4365,9 @@ func (s *State) HandleNodeFromAuthPathBy(
 
 // registerAuthRequest is [State.HandleNodeFromAuthPath] under the claim of
 // regEntry: it delivers the verdict, or releases the claim when it fails.
+//
+// mayFinish is nil for a person. Else nobody looks at the login: it adds no device, and
+// mayFinish can refuse it once the locks of its write are held.
 func (s *State) registerAuthRequest(
 	authID types.AuthID,
 	regEntry *types.AuthRequest,
@@ -4375,6 +4375,7 @@ func (s *State) registerAuthRequest(
 	expiry *time.Time,
 	registrationMethod string,
 	by **types.User,
+	mayFinish func() error,
 ) (types.NodeView, error) {
 	// An administrator who registers a device by hand has reviewed it.
 	approve := registrationMethod == util.RegisterMethodCLI
@@ -4459,6 +4460,7 @@ func (s *State) registerAuthRequest(
 		User:           user,
 		Expiry:         expiry,
 		RegisterMethod: registrationMethod,
+		MayFinish:      mayFinish,
 	}
 
 	var finalNode types.NodeView
@@ -4467,6 +4469,10 @@ func (s *State) registerAuthRequest(
 		var exists bool
 
 		updateParams.ExistingNode, exists = s.LoginNode(machineKey, user.View())
+		if !exists && mayFinish != nil {
+			return 0, errWaitingLoginMoved
+		}
+
 		if !exists {
 			finalNode, err = s.createNewNodeFromAuth(
 				logger,
@@ -6802,10 +6808,7 @@ func (s *State) editExpiry(
 	}
 
 	if off {
-		n, done, err := s.expiryOff(id, revision, edit, writeLocked)
-		if done || err != nil {
-			return n, err
-		}
+		return s.expiryOff(id, writeLocked)
 	}
 
 	unlock, err := s.lockRow(id)
