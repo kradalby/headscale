@@ -306,7 +306,7 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 		if !p.happened() {
 			require.ErrorIs(rt, err, db.ErrUserStillHasNodes)
 			require.False(rt, withNodes)
-			p.take([]byte("commit\x00"), "")
+			p.take([]byte("commit\x00"), "", p.database)
 			close(met)
 		}
 
@@ -494,7 +494,7 @@ func TestRapidLostLoginIsTakenWhole(t *testing.T) {
 		err = login()
 
 		if !p.happened() {
-			p.take([]byte("commit\x00"), "")
+			p.take([]byte("commit\x00"), "", p.database)
 			require.NoError(rt, err)
 		} else {
 			require.True(rt, errorIsUnknown(err), "%v", err)

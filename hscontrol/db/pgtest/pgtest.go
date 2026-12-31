@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os/exec"
 	"testing"
@@ -67,8 +68,9 @@ func startWithin(
 	return srv, nil
 }
 
-// checkOurs reports [errNotOurs] unless the server at dsn is the one that was started
-// with its password. Such a server lets any password in, so a login proves nothing:
+// checkOurs reports [errNotOurs] unless who answers at dsn is the server that was started
+// with its password, at each address of its name: it runs also if it got one of them alone,
+// and a client goes on to the other where the first is slow. Such a server lets any password in, so a login proves nothing:
 // [postgrestest.Start] takes whoever answers for the server it started, and the test
 // would lose its database when the other test ends. The password is in a file beside
 // the data.
@@ -78,7 +80,29 @@ func checkOurs(ctx context.Context, dsn string) error {
 		return err
 	}
 
-	db, err := sql.Open("postgres", dsn)
+	u.Host = net.JoinHostPort("127.0.0.1", u.Port())
+
+	err = checkAddress(ctx, u)
+	if err != nil {
+		return err
+	}
+
+	u.Host = net.JoinHostPort("::1", u.Port())
+
+	// Nobody is there, or the machine has no IPv6.
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", u.Host)
+	if err != nil {
+		return ctx.Err()
+	}
+
+	_ = conn.Close()
+
+	return checkAddress(ctx, u)
+}
+
+// checkAddress is [checkOurs] for the one address of u.
+func checkAddress(ctx context.Context, u *url.URL) error {
+	db, err := sql.Open("postgres", u.String())
 	if err != nil {
 		return err
 	}

@@ -57,6 +57,9 @@ type commitFault struct {
 // commitProxy is a PostgreSQL server whose connections can break at COMMIT.
 type commitProxy struct {
 	back string
+	// database is the one of the test: another test can take the proxy for its own server,
+	// whose port was free before.
+	database string
 
 	mu    sync.Mutex
 	next  *commitFault
@@ -110,8 +113,9 @@ func newCommitProxy(t *testing.T, cfg *types.Config) *commitProxy {
 
 	pg := &cfg.Database.Postgres
 	p := &commitProxy{
-		back:  net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port)),
-		conns: map[net.Conn]bool{}, broken: map[string]bool{},
+		back:     net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port)),
+		database: pg.Name,
+		conns:    map[net.Conn]bool{}, broken: map[string]bool{},
 	}
 
 	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -157,12 +161,24 @@ func (p *commitProxy) happened() bool {
 	return p.next == nil
 }
 
-// take is the fault that message of the session meets, if any.
-func (p *commitProxy) take(message []byte, session string) (commitFault, bool) {
+// databaseOf is the database that login, the first message of a session, asks for.
+func databaseOf(login []byte) string {
+	_, name, _ := bytes.Cut(login, []byte("\x00database\x00"))
+	name, _, _ = bytes.Cut(name, []byte("\x00"))
+
+	return string(name)
+}
+
+// take is the fault that message of the session on database meets, if any.
+func (p *commitProxy) take(
+	message []byte,
+	session, database string,
+) (commitFault, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.next == nil || !bytes.Contains(message, []byte("commit\x00")) {
+	if p.next == nil || database != p.database ||
+		!bytes.Contains(message, []byte("commit\x00")) {
 		return commitFault{}, false
 	}
 
@@ -265,7 +281,7 @@ func (p *commitProxy) serve(client net.Conn) {
 		}
 	}()
 
-	session := ""
+	session, database := "", ""
 
 	for {
 		select {
@@ -289,7 +305,9 @@ func (p *commitProxy) serve(client net.Conn) {
 				return
 			}
 
-			f, hit := p.take(ask, session)
+			database = cmp.Or(database, databaseOf(ask))
+
+			f, hit := p.take(ask, session, database)
 			if !hit {
 				_, _ = server.Write(ask)
 
@@ -414,6 +432,28 @@ func TestTheProxyKnowsEachEndOfAnAnswer(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestAStrangerLeavesTheFault: a COMMIT of a session on another database than the test's
+// does not use up the fault that the test waits for.
+func TestAStrangerLeavesTheFault(t *testing.T) {
+	t.Parallel()
+
+	s, p, cfg := lostCommitState(t, nil)
+	p.fault(commitFault{})
+
+	stranger := *cfg
+	stranger.Database.Postgres.Name = "postgres"
+
+	other, err := NewState(t.Context(), &stranger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+
+	other.CreateUserForTest("alice")
+	require.False(t, p.happened())
+
+	s.CreateUserForTest("alice")
+	require.True(t, p.happened())
 }
 
 // simpleQuery is the message that asks PostgreSQL for q.
