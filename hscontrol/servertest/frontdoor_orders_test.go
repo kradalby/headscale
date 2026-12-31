@@ -10261,8 +10261,9 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.looks = nil
 	fd.looked.Store(false)
 
-	fd.aims = rapid.Bool().Draw(fd.t, "aimed")
-	if fd.aims {
+	if fd.opens != "" {
+		fd.aims, fd.aim, fd.opens = true, fd.opens, ""
+	} else if fd.aims = rapid.Bool().Draw(fd.t, "aimed"); fd.aims {
 		fd.aim = fd.aimsAt[uniform(fd.t, len(fd.aimsAt), "aimed at")]
 	}
 
@@ -11040,6 +11041,10 @@ const fdBehindDoubt = "a stop with one node in doubt and others behind"
 func (fd *frontDoor) behindDoubt(at string) ([]*op, policymodel.Node) {
 	if !fd.forgetful || !fd.patient || !fd.comes(8, fdBehindDoubt) {
 		return nil, policymodel.Node{}
+	}
+
+	if !slices.ContainsFunc(fd.w.Topology.Nodes, fd.besides) {
+		fd.contest(at)
 	}
 
 	var profiles, others []policymodel.Node

@@ -425,6 +425,8 @@ type frontDoor struct {
 	aimsAt []string
 	aim    string
 	aims   bool
+	// opens is the one that the next race is to be of, whatever is drawn, or "".
+	opens string
 	// endLost is a user whose end the race before this one lost at its COMMIT, or 0.
 	endLost uint
 	// userEndsLost are such ends of users with nodes since the server started.
@@ -816,11 +818,25 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 		steps *= fdSmallSteps
 	}
 
+	// Some cases have hardly a race, and else a short run may miss what few cases aim at.
+	var opens []string
+	if rapid.Bool().Draw(rt, "it begins with what it aims at") {
+		opens = fd.aimsAt
+	}
+
 	for i := range steps {
 		at := fmt.Sprintf("step %d", i+1)
 		fd.at = at
 
-		switch drawStep(rt, weights) {
+		kind := stepRace
+
+		if i < len(opens) {
+			fd.opens = opens[i]
+		} else {
+			kind = drawStep(rt, weights)
+		}
+
+		switch kind {
 		case stepWorld:
 			fd.model()
 			fd.world(at, policymodel.Steps(fd.w).Draw(rt, "edits"))
