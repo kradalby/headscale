@@ -36,6 +36,7 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-3054/draw-3054-02-logout/dr-1/expires-in":              logoutDate,
 	"draw-3056/draw-3056-20-new-profile/dr-1/expires":            switchWorks,
 	"draw-3056/draw-3056-20-new-profile/dr-1/expires-in":         switchWorks,
 	"draw-3056/draw-3056-20-new-profile/dr-1/expiry":             switchWorks,

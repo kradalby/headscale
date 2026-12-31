@@ -270,6 +270,8 @@ const (
 		"headscale only turns the expiry off"
 	filterLate = "FILTER_LATE: a login after a refused ask for tags gives the device its rules back, but SaaS sends " +
 		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
+	routeLate = "ROUTE_LATE: after a login that costs a router its approval, SaaS may tell open sessions which " +
+		"other router has the route only at a later change; a new session knows it, and headscale tells all at once"
 	waitingMoved = "WAITING_MOVED: SaaS gives the login a client left behind to either of the machine's two devices, " +
 		"by chance; headscale always to the expired one, whose node key it names"
 	waitingRole = "WAITING_ROLE: an admin may have any tag on SaaS, so the login their device waits on gets a tag " +
@@ -367,6 +369,14 @@ var reauthDiffers = map[string]map[string]string{
 		"node-refused-ask-forced/ff-forced-2-quiet/obs/filter":             "ff-forced-2,ff-other => 1001-1001 on IPv4\nff-forced-2,ff-other => 1001-1001 on IPv6\nff-forced-2,ff-other => 1002-1002 on IPv4\nff-forced-2,ff-other => 1002-1002 on IPv6\nobs => 9-9 on IPv4\nobs => 9-9 on IPv6",
 		"draw-2287/draw-2287-13-admin-expiry-off/obs/filter":               "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
 		"draw-2287/draw-2287-14-relogin/obs/filter":                        "dr-1,dr-2#2 => 0-65535 on IPv4\ndr-1,dr-2#2 => 0-65535 on IPv6\nobs => 0-65535 on IPv4\nobs => 0-65535 on IPv6",
+	},
+	routeLate: {
+		"draw-3054/draw-3054-22-relogin/dr-1/served-obs":                              "allowed [10.21.1.0/24 10.23.1.0/24] primary [10.21.1.0/24 10.23.1.0/24]; allowed [] primary []",
+		"node-route-dropped-tags/rx-drop-wait/rx-one-gone-again/served-obs":           "allowed [10.21.5.0/24 10.23.5.0/24] primary [10.21.5.0/24 10.23.5.0/24]; allowed [] primary []",
+		"node-route-dropped-tags/rx-one-gone-again-drop/rx-one-gone-again/served-obs": "allowed [10.21.5.0/24 10.23.5.0/24] primary [10.21.5.0/24 10.23.5.0/24]; allowed [] primary []",
+		"node-route-dropped-tags/rx-two-drop/rx-two/served-obs":                       "allowed [10.23.1.0/24] primary [10.23.1.0/24]",
+		"node-route-dropped-tags/rx-two-gone-drop/rx-two-gone/served-obs":             "allowed [10.21.2.0/24 10.23.2.0/24] primary [10.21.2.0/24 10.23.2.0/24]",
+		"node-route-dropped-tags/rx-two-gone-drop/rx-two/served-obs":                  "allowed [10.23.1.0/24] primary [10.23.1.0/24]",
 	},
 	keyToldAtOnce: {
 		"node-expiry-off-stream-later/xt-join-write/xt-join/self":                        "xt-join, approved true, sees peers true",
