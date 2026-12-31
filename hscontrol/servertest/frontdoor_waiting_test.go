@@ -3,9 +3,11 @@ package servertest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"pgregory.net/rapid"
 	"tailscale.com/types/key"
@@ -23,9 +26,10 @@ import (
 )
 
 // An administrator who turns key expiry off for an expired device of a user finishes the
-// login in a browser that is to replace the node key it has: its client is let in, and
-// nobody opens the link. A login that names no such key may be another person's, and one
-// of another machine is not the device's: both wait on.
+// login in a browser that is to replace the node key it has, as if its user did it: the
+// login takes the node that this user's login takes, with the tags it asks for. A login
+// that names no such key may be another person's, and one of another machine is not the
+// device's: both wait on.
 
 // fdLinkFor is how long the server keeps a login that waits for a person.
 const fdLinkFor = 15 * time.Minute
@@ -47,6 +51,11 @@ const (
 	fdNoApprover   = "a route has no approver any more"
 	fdNewApprover  = "a route has an approver since"
 	fdByAdminAlone = "a route that only an administrator approves"
+
+	fdFinishesElsewhere = "expiry off finishes a login on an older node, whose client runs "
+	fdFinishesTagged    = "expiry off finishes a login that asks for tags"
+	fdRefusesLink       = "expiry off leaves a login: its user may not give the tags"
+	fdHearsNo           = "a client hears why expiry off did not finish its login"
 )
 
 // fdLinks are the kinds of a login that is left open beside a device.
@@ -120,7 +129,9 @@ func (fd *frontDoor) linkFor(k key.NodePublic, machine types.NodeID) *loginOp {
 	}
 
 	for _, o := range fd.beside {
-		sees(o.login)
+		if o.by == nil {
+			sees(o.login)
+		}
 	}
 
 	return newest
@@ -164,8 +175,9 @@ func (fd *frontDoor) linksDiffer(over map[*loginOp]bool) string {
 	for l, is := range over {
 		if fd.isOver(l) != is {
 			return fmt.Sprintf(
-				"the login left open on n%d's device is over %t, the model %t",
+				"the login left open on n%d's device, asking for %v, is over %t, the model %t",
 				l.near.ID,
+				tagNames(l.tags),
 				is,
 				!is,
 			)
@@ -204,87 +216,353 @@ func (fd *frontDoor) letIn(l *loginOp) (fdLetIn, bool) {
 	return fd.finished[i], true
 }
 
+// fdTurnedOff is a write that turned the key expiry of node id off, with the login that is
+// to be finished next: link, or left, which its client does not wait on, or neither.
+type fdTurnedOff struct {
+	id   types.NodeID
+	user uint
+	// has is the node key that the node had, and how names the login.
+	has  key.NodePublic
+	link *loginOp
+	left *fdAsk
+	how  string
+	// made is how many had asked for a new node key as link was opened.
+	made int
+}
+
 // neverExpires has o, nil for a write that runs alone, turn the key expiry of node id
-// off, and finish the login that its client waits on.
+// off. The login that its client waits on is finished by a write of its own, which others
+// can come before ([frontDoor.finishesNext]).
 func (fd *frontDoor) neverExpires(o *op, id types.NodeID) {
 	n, _ := fd.w.Topology.Node(id)
-	nd := fd.nodes[id]
-	has := fd.keys[id].node
+	off := fdTurnedOff{id: id, user: n.User, has: fd.keys[id].node, how: "of a link"}
 	ended := fd.expired(n) && !n.Tagged()
 
-	fd.editModel(policymodel.SetExpired{ID: id, Expired: false})
-	nd.life.NeverExpires()
+	off.link = fd.linkFor(off.has, n.Machine())
+	if !ended && off.link != nil {
+		fd.counts(fmt.Sprintf(
+			"expiry off leaves a login: tagged %t, expired %t",
+			n.Tagged(),
+			fd.expired(n),
+		))
+	}
 
-	if !ended {
-		if fd.linkFor(has, n.Machine()) != nil {
-			fd.counts(fmt.Sprintf(
-				"expiry off leaves a login: tagged %t, expired %t",
-				n.Tagged(),
-				fd.expired(n),
-			))
+	if ended {
+		fd.choosesLink(&off, n.Machine())
+	}
+
+	fd.editModel(policymodel.SetExpired{ID: id, Expired: false})
+	fd.nodes[id].life.NeverExpires()
+
+	if !ended || off.link == nil && off.left == nil {
+		if ended {
+			fd.judgesRoutes(id, false)
 		}
 
 		return
 	}
 
-	l, how := fd.linkFor(has, n.Machine()), "of a link"
+	if o == nil {
+		fd.finishesNext(fd.finishingOp(nil, id), off)
+		fd.gotKeys.forget()
 
-	made := 0
-	if l != nil {
-		made = l.wait.turn
+		return
+	}
+
+	fd.turnedOff = maps.Clone(fd.turnedOff)
+	if fd.turnedOff == nil {
+		fd.turnedOff = map[*op]fdTurnedOff{}
+	}
+
+	fd.turnedOff[o] = off
+}
+
+// choosesLink has off be of the login that is newest on machine, off.link that of those a
+// person has yet to answer.
+func (fd *frontDoor) choosesLink(off *fdTurnedOff, machine types.NodeID) {
+	if off.link != nil {
+		off.made = off.link.wait.turn
 	}
 
 	// Of those that a person answers in the same race only the client knows which came
 	// too late for them.
 	i := slices.IndexFunc(fd.beside, func(p *op) bool {
-		return p.login != nil && p.login.wait == nil && p.login.tooLate() &&
-			p.login.names == has && !fd.isOver(p.login)
+		return p.by == nil && p.login != nil && p.login.wait == nil &&
+			p.login.tooLate() && p.login.names == off.has && !fd.isOver(p.login)
 	})
 	if i >= 0 {
-		l, how = fd.beside[i].login, "that a person answers"
-	} else if k, left := fd.leftLink(id, has, made); left {
-		fd.counts(fdLinkOfNobody)
-
-		nd.life.Expiry, nd.loggedOut = statemodel.Expiry{}, true
-		fd.keys[id] = fdKeys{node: k, disco: fd.keys[id].disco}
-		fd.judgesRoutes(id, true)
-		fd.speaks(id)
-		nd.contact = fd.now()
+		off.link, off.how = fd.beside[i].login, "that a person answers"
 
 		return
 	}
 
-	if l == nil {
-		fd.judgesRoutes(id, false)
+	left := fd.givenLink(machine, off.has, off.made)
+	if left != nil {
+		off.link, off.left = nil, left
 
 		return
 	}
 
-	// No older one is taken instead.
+	if off.link == nil {
+		return
+	}
+
+	// Nobody is told that the tags of a newer one were refused: that the older one was not
+	// finished says so.
+	newer := fd.leftLink(machine, off.has, off.made, func(a fdAsk) bool {
+		return !a.at.Before(fd.restarted) && time.Since(a.at) < fdLinkFor &&
+			len(fd.mayNotGive(off.user, a.tags)) > 0
+	})
+	if _, given := fd.keyGiven(off.link.newKey().ShortString()); newer != nil && !given {
+		fd.counts("expiry off leaves a login: a newer one of nobody is refused")
+
+		off.link = nil
+	}
+}
+
+// givenLink is [frontDoor.leftLink] of those whose node key the server gave a node.
+func (fd *frontDoor) givenLink(machine types.NodeID, k key.NodePublic, n int) *fdAsk {
+	return fd.leftLink(machine, k, n, func(a fdAsk) bool {
+		k, given := fd.keyGiven(a.key)
+		// One that a node has in this model already was finished before.
+		_, before := fd.holder(k)
+
+		return given && !before
+	})
+}
+
+// keyGiven is the node key that a client logs as k, if the server gave it a node.
+func (fd *frontDoor) keyGiven(k string) (key.NodePublic, bool) {
+	keys := fd.gotKeys.all(fd.srv.State())
+
+	i := slices.IndexFunc(
+		keys,
+		func(has key.NodePublic) bool { return has.ShortString() == k },
+	)
+	if i < 0 {
+		return key.NodePublic{}, false
+	}
+
+	return keys[i], true
+}
+
+// mayNotGive are those of tags that user u may not give a device.
+func (fd *frontDoor) mayNotGive(u uint, tags []int) []int {
+	v := policymodel.NewView(fd.w)
+
+	return slices.DeleteFunc(slices.Clone(tags), func(t int) bool {
+		return fd.w.Policy.DefinesTag(t) && v.UserOwnsTag(u, t)
+	})
+}
+
+// fdLetsIn is the name of the write that finishes a login for key expiry that is off.
+const fdLetsIn = "the login that no expiry finishes"
+
+// finishingOp is the write that finishes the login which waits on the device that o turned
+// the key expiry of off. Nobody is told how it ended but the client of the login.
+func (fd *frontDoor) finishingOp(o *op, id types.NodeID) *op {
+	n, _ := fd.w.Topology.Node(id)
+	next := &op{name: fdLetsIn, by: o, then: &op{}, machine: n.Machine()}
+	next.at = statemodel.Window{From: time.Now(), To: time.Now()}
+	next.begins = func(*frontDoor) { next.login, next.node = nil, 0 }
+	next.apply = func(m *frontDoor) func(*frontDoor) string {
+		if off, ok := m.turnedOff[o]; ok {
+			m.finishesNext(next, off)
+		}
+
+		return func(*frontDoor) string { return "" }
+	}
+
+	return next
+}
+
+// finishesNext has o finish the login of off, as one of the user of the node: it takes the
+// node that this login takes, also one whose client runs, which that logs out, adds none and
+// approves none. It is dropped if the node is not as off left it, or if another node has the
+// node key by now.
+func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
+	n, there := fd.w.Topology.Node(off.id)
+	if !there || n.Tagged() || n.User != off.user || fd.keys[off.id].node != off.has ||
+		!fd.nodes[off.id].life.NoExpiry || off.link != nil && fd.isOver(off.link) {
+		fd.counts("expiry off leaves a login: the node changed since")
+
+		return
+	}
+
+	u, there := fd.w.Topology.User(off.user)
+	if !there {
+		return
+	}
+
+	l := fd.finishedAs(o, off, u)
 	if _, taken := fd.holder(l.newKey()); taken {
 		fd.counts("expiry off leaves a login: a node has its key")
 
 		return
 	}
 
-	fd.counts(fmt.Sprintf(
-		"expiry off finishes a login %s, at once %t",
-		how,
-		slices.ContainsFunc(fd.beside, func(p *op) bool { return p.login == l }),
-	))
+	if not := fd.mayNotGive(u.ID, l.tags); len(not) > 0 {
+		fd.counts(fdRefusesLink)
+
+		if off.link != nil {
+			fd.toldNo = append(
+				slices.Clone(fd.toldNo),
+				fdToldNo{login: off.link, why: tagsNotPermitted(not)},
+			)
+		}
+
+		return
+	}
+
+	var out loginOutcome
+
+	fd.beforeRename(o, u.ID, func() {
+		out = fd.beforeRetag(o, func() loginOutcome {
+			return fd.loginOutcome(n.Machine(), u, nil, l.tags)
+		})
+	})
+
+	if out.refused || out.id == 0 {
+		return
+	}
+
+	fd.countsFinished(off, out)
+
+	if was, _ := fd.w.Topology.Node(out.id); was.Tagged() {
+		out.method = util.RegisterMethodOIDC
+	}
+
+	o.login, o.node, o.user, o.machine = l, out.id, u.ID, n.Machine()
+
+	fd.judgesRoutes(out.id, true)
+	fd.beforeRename(o, u.ID, func() { l.renew(fd, out) })
+
+	if off.left != nil {
+		// The server knew the link, and gives the node its key, which no client has.
+		nd := fd.nodes[out.id]
+		nd.loggedOut, nd.asked, nd.unknownKey, nd.madeKey = true, l.tags, false, false
+		fd.keys[out.id] = fdKeys{node: l.held, disco: fd.keys[out.id].disco}
+	} else {
+		fd.finished = append(
+			slices.Clone(fd.finished),
+			fdLetIn{login: off.link, node: out.id, op: o},
+		)
+
+		if !fd.order {
+			fd.streamed = nil
+		}
+
+		l.holds(fd, out.id)
+	}
+
+	fd.speaks(out.id)
+	fd.nodes[out.id].contact = fd.now()
+}
+
+// finishedAs is the login of off as o finishes it for u.
+func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *loginOp {
+	n, _ := fd.w.Topology.Node(off.id)
+
+	l := &loginOp{fd: fd, near: n}
+
+	if off.left != nil {
+		l.held, _ = fd.keyGiven(off.left.key)
+		l.client, l.host, l.tags = off.left.client, off.left.host, off.left.tags
+	} else {
+		*l = *off.link
+		l.person = nil
+
+		if l.told == nil {
+			l.told = &persist.Persist{PrivateNodeKey: l.wait.shared}
+		}
+	}
+
+	l.op, l.user, l.as, l.named, l.unseen = o, u, u.ID, nil, true
+
+	return l
+}
+
+// countsFinished counts what the login of off does that out says.
+func (fd *frontDoor) countsFinished(off fdTurnedOff, out loginOutcome) {
+	if off.left != nil {
+		fd.counts(fdLinkOfNobody)
+	} else {
+		fd.counts(fmt.Sprintf(
+			"expiry off finishes a login %s, at once %t",
+			off.how,
+			slices.ContainsFunc(
+				fd.beside,
+				func(p *op) bool { return p.by == nil && p.login == off.link },
+			),
+		))
+	}
+
+	if out.id != off.id {
+		n, _ := fd.w.Topology.Node(out.id)
+		fd.counts(fmt.Sprintf("%s%t", fdFinishesElsewhere, !n.Offline))
+	}
+
+	if len(out.tags) > 0 {
+		fd.counts(fdFinishesTagged)
+	}
 
 	if slices.ContainsFunc(fd.beside, func(p *op) bool {
-		return p.login != nil && p.login.wait != nil && p.login.wait.old == has &&
-			p.login.wait.turn > made && slices.Contains(fd.over, p.login)
+		return p.by == nil && p.login != nil && p.login.wait != nil &&
+			p.login.wait.old == off.has && p.login.wait.turn > off.made &&
+			slices.Contains(fd.over, p.login)
 	}) {
 		fd.counts(fdOlderLink)
 	}
-
-	fd.finishes(l, o, id)
 }
 
-// judgesRoutes has the policy of now judge the announced routes of node id, whose login was
-// finished, as any login with a new node key does; without one it only counts what stays.
+// fdToldNo is a login that waits on, whose client is told why it was not finished, each
+// time it asks, until a person answers.
+type fdToldNo struct {
+	login *loginOp
+	why   string
+}
+
+// hearNo has the clients whose logins could not be finished ask how they stand.
+func (fd *frontDoor) hearNo(at string) {
+	told := fd.toldNo
+	fd.toldNo = nil
+
+	for _, r := range told {
+		w := r.login.wait
+		if w == nil || w.lost || !slices.Contains(fd.waits, w) || fd.isOver(r.login) ||
+			time.Since(w.opened) >= fdLinkFor {
+			continue
+		}
+
+		// Under the node key of a node it is that one, whatever waits.
+		if _, held := fd.holder(w.sharedKey()); held {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+		defer cancel()
+
+		c := r.login.client
+		c.silent = true
+		err := c.resumeLogin(ctx, r.login.url, func(string) error { return nil })
+		c.silent = false
+
+		if err == nil || !strings.Contains(err.Error(), r.why) {
+			fd.t.Fatalf(
+				"%s: the client of a login that expiry off could not finish is told %v, "+
+					"want %q",
+				at,
+				err,
+				r.why,
+			)
+		}
+
+		fd.run.tally.step(fdHearsNo)
+	}
+}
+
+// judgesRoutes counts what the policy of now says of the announced routes of node id, whose
+// login is finished, as any login with a new node key has it say, or is not.
 func (fd *frontDoor) judgesRoutes(id types.NodeID, finished bool) {
 	was, _ := fd.w.Topology.Node(id)
 	judged := fd.w.Apply(policymodel.Rekey{ID: id})
@@ -315,44 +593,6 @@ func (fd *frontDoor) judgesRoutes(id types.NodeID, finished bool) {
 	}) {
 		fd.counts(routes + fdByAdminAlone)
 	}
-
-	if finished {
-		fd.w = judged
-	}
-}
-
-// finishes gives node id to the client of the login l, which o finished: under its new
-// node key and without an end, and all else as it was.
-func (fd *frontDoor) finishes(l *loginOp, o *op, id types.NodeID) {
-	fd.finished = append(
-		slices.Clone(fd.finished),
-		fdLetIn{login: l, node: id, op: o},
-	)
-	fd.nodes[id].life.Expiry = statemodel.Expiry{}
-
-	tags := fd.nodes[id].asked
-
-	c := *l
-	c.op = &op{then: &op{}, client: l.client, node: id}
-
-	if c.told == nil {
-		c.told = &persist.Persist{PrivateNodeKey: l.wait.shared}
-	}
-
-	was := fd.keys[id].node
-	if !fd.order {
-		fd.streamed = nil
-	}
-
-	c.holds(fd, id)
-	fd.nodes[id].asked = tags
-
-	if !fd.holds(id, was) {
-		fd.judgesRoutes(id, true)
-	}
-
-	fd.speaks(id)
-	fd.nodes[id].contact = fd.now()
 }
 
 // newKey is the node key that the login's client asks for, zero if only its requests
@@ -361,6 +601,8 @@ func (l *loginOp) newKey() key.NodePublic {
 	switch {
 	case l.told != nil:
 		return l.told.PrivateNodeKey.Public()
+	case l.unseen:
+		return l.held
 	case l.wait != nil && !l.wait.shared.IsZero():
 		return l.wait.shared.Public()
 	}
@@ -390,14 +632,8 @@ func (l *loginOp) comesTooLate(authID string, err error) bool {
 		return false
 	}
 
-	// Another login may have the node by now.
-	if slices.ContainsFunc(l.fd.gotKeys.of(l.replaces), l.askedFor) {
-		return true
-	}
-
-	nv, ok := s.GetNodeByID(l.replaces)
-
-	return ok && !nv.IsExpired() && l.askedFor(nv.NodeKey())
+	// It can be of another node of the device, and another login may have that by now.
+	return slices.ContainsFunc(l.fd.gotKeys.all(s), l.askedFor)
 }
 
 // askedFor reports whether the login's client asked for node key k.
@@ -414,6 +650,10 @@ type fdAsk struct {
 	client *TestClient
 	old    string
 	key    string
+	// host and tags are what the client says of itself with it, at when.
+	host string
+	tags []int
+	at   time.Time
 }
 
 // fdAsks are the requests of a case, in turn.
@@ -436,7 +676,11 @@ func (fd *frontDoor) asksForKeys() {
 
 		asks.all = append(
 			asks.all,
-			fdAsk{client: tc, old: r.OldNodeKey, key: r.NodeKey},
+			fdAsk{
+				client: tc, old: r.OldNodeKey, key: r.NodeKey, at: time.Now(),
+				host: tc.saysOfItself.Hostname,
+				tags: tagsNamed(tc.saysOfItself.RequestTags),
+			},
 		)
 	}
 }
@@ -449,8 +693,8 @@ func (a *fdAsks) after(n int) []fdAsk {
 	return slices.Clone(a.all[n:])
 }
 
-// fdGotKeys are the node keys that expiry off gave nodes with a login, as it gave them: a
-// login that comes next can take the node, and the key is gone.
+// fdGotKeys are the node keys that expiry off gave nodes in a race with a login, as it gave
+// them: a login that comes next can take the node, and the key is gone.
 type fdGotKeys struct {
 	// watched: some operation of the case turns an expiry off, which is worth a look at
 	// the stack of each unlock.
@@ -497,33 +741,59 @@ func (g *fdGotKeys) notes(s *state.State) {
 	}
 }
 
-// of returns the node keys that were noted of node id.
-func (g *fdGotKeys) of(id types.NodeID) []key.NodePublic {
+// forget forgets what was noted, before the next race.
+func (g *fdGotKeys) forget() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.keys = nil
+}
+
+// all returns the node keys that were noted, and those that s has.
+func (g *fdGotKeys) all(s *state.State) []key.NodePublic {
+	nodes := s.ListNodes()
+	out := make([]key.NodePublic, 0, nodes.Len())
+
+	for _, nv := range nodes.All() {
+		out = append(out, nv.NodeKey())
+	}
+
 	if g == nil {
-		return nil
+		return out
 	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return slices.Clone(g.keys[id])
-}
-
-// leftLink is the node key that the server gave node id, which had node key k, if that is
-// what a client asked for that waits for no answer to it, after the first n that did.
-// Nobody has it then.
-func (fd *frontDoor) leftLink(
-	id types.NodeID,
-	k key.NodePublic,
-	n int,
-) (key.NodePublic, bool) {
-	if k.IsZero() {
-		return key.NodePublic{}, false
+	for _, id := range slices.Sorted(maps.Keys(g.keys)) {
+		out = append(out, g.keys[id]...)
 	}
 
-	got := fd.gotKeys.of(id)
-	if nv, ok := fd.srv.State().GetNodeByID(id); ok {
-		got = append(got, nv.NodeKey())
+	return out
+}
+
+// tagsNamed are the tags of those names.
+func tagsNamed(names []string) []int {
+	out := make([]int, 0, len(names))
+
+	for _, name := range names {
+		out = append(out, slices.Index(policymodel.Tags, name))
+	}
+
+	return out
+}
+
+// leftLink is the newest request on machine for a node key that is to replace k, after the
+// first n of all, whose client waits for no answer to it and of which is holds; nil for
+// none.
+func (fd *frontDoor) leftLink(
+	machine types.NodeID,
+	k key.NodePublic,
+	n int,
+	is func(a fdAsk) bool,
+) *fdAsk {
+	if k.IsZero() {
+		return nil
 	}
 
 	// What one asks that logs in in the same race is its login's, and a link that it left
@@ -531,27 +801,39 @@ func (fd *frontDoor) leftLink(
 	inRace := fd.asksBefore - n
 	logsIn := func(c *TestClient) bool {
 		return slices.ContainsFunc(fd.beside, func(p *op) bool {
-			return p.login != nil && p.login.wait == nil && p.client == c
+			return p.by == nil && p.login != nil && p.login.wait == nil && p.client == c
+		})
+	}
+	// Of a link that is known [frontDoor.linkFor] tells, also as a person answers it.
+	waits := func(c *TestClient) bool {
+		return slices.ContainsFunc(
+			fd.waits, func(w *fdWait) bool { return w.login != nil && w.client == c },
+		) || slices.ContainsFunc(fd.beside, func(p *op) bool {
+			return p.login != nil && p.login.wait != nil && p.login.client == c
+		})
+	}
+	letIn := func(a fdAsk) bool {
+		return a.client.told != nil &&
+			a.client.told.PrivateNodeKey.Public().ShortString() == a.key
+	}
+	own := func(c *TestClient) bool {
+		return slices.ContainsFunc(fd.w.Topology.Nodes, func(n policymodel.Node) bool {
+			return n.Machine() == machine &&
+				fd.nodes[n.ID].tc.MachineKey() == c.MachineKey()
 		})
 	}
 
-	machine := fd.nodes[id].tc.MachineKey()
-
 	for i, a := range slices.Backward(fd.asksMade.after(n)) {
-		if i >= inRace && logsIn(a.client) || a.old != k.ShortString() ||
-			a.client.MachineKey() != machine {
+		if i >= inRace && logsIn(a.client) || waits(a.client) || letIn(a) ||
+			a.old != k.ShortString() || a.key == k.ShortString() ||
+			!own(a.client) || !is(a) {
 			continue
 		}
 
-		i := slices.IndexFunc(got, func(g key.NodePublic) bool {
-			return g != k && g.ShortString() == a.key
-		})
-		if i >= 0 {
-			return got[i], true
-		}
+		return &a
 	}
 
-	return key.NodePublic{}, false
+	return nil
 }
 
 // comesIn is what the client of the login is told that was finished as f says, whatever
@@ -611,6 +893,8 @@ func (fd *frontDoor) rejects(at, authID string) {
 // answer, and returns those that are let in.
 func (fd *frontDoor) letsIn(at string) []*TestClient {
 	var in []*TestClient
+
+	fd.hearNo(at)
 
 	finished := fd.finished
 	fd.finished, fd.over = nil, nil
@@ -712,7 +996,7 @@ func (fd *frontDoor) lockedOut(at string, n policymodel.Node, l *loginOp) {
 
 // comesInAlone has the client go on that a write which ran alone let in.
 func (fd *frontDoor) comesInAlone(at string) {
-	if len(fd.finished) > 0 {
+	if len(fd.finished)+len(fd.toldNo) > 0 {
 		fd.afterRace(at, nil, nil)
 	}
 }
@@ -730,9 +1014,35 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 
 	whoever := uniform(fd.t, 6, "of any device") == 0
 
-	n, ok := fd.pick("its login waits", func(n policymodel.Node, nd *fdNode) bool {
+	may := func(n policymodel.Node, nd *fdNode) bool {
 		return !nd.loggedOut && !fd.keys[n.ID].node.IsZero() && (whoever || !n.Tagged())
-	})
+	}
+	// The login of its user takes an older node of the device.
+	elsewhere := func(n policymodel.Node, nd *fdNode) bool {
+		u, ok := fd.w.Topology.User(n.User)
+
+		return ok && !n.Tagged() && may(n, nd) &&
+			fd.loginOutcome(n.Machine(), u, nil, nil).id != n.ID
+	}
+
+	var (
+		n  policymodel.Node
+		ok bool
+	)
+
+	if uniform(fd.t, 3, "of a user who may take an older node") == 0 {
+		n, ok = fd.pick("whose user may", elsewhere)
+		if !ok {
+			fd.contest(at)
+
+			n, ok = fd.pick("whose user may now", elsewhere)
+		}
+	}
+
+	if !ok {
+		n, ok = fd.pick("its login waits", may)
+	}
+
 	if !ok {
 		return nil, n
 	}

@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,7 +48,9 @@ type TestClient struct {
 	server  *TestServer
 	direct  *controlclient.Direct
 	authKey string
-	user    *types.User
+	// saysOfItself is what it registers with.
+	saysOfItself *tailcfg.Hostinfo
+	user         *types.User
 
 	// machineKey survives every login and discoKey every login but
 	// [TestClient.Restart], as with tailscaled.
@@ -675,6 +678,8 @@ func (c *TestClient) newDirect(
 		direct.SetEndpoints(c.endpoints)
 	}
 
+	c.saysOfItself = cmp.Or(hi, &tailcfg.Hostinfo{})
+
 	return direct, err
 }
 
@@ -926,8 +931,10 @@ func (c *TestClient) waitLogin(
 	}
 
 	err = <-done
-	if err != nil && strings.Contains(err.Error(), errOtherMachine) {
-		// It asked while another device had its node key. As after every error,
+	if err != nil && (strings.Contains(err.Error(), errOtherMachine) ||
+		strings.Contains(err.Error(), errTagsRefused)) {
+		// It asked while another device had its node key, or before anyone answered a
+		// login that expiry off could not finish for its tags. As after every error,
 		// tailscaled asks again, and the approval has given it the key.
 		err = c.waitLoginURL(ctx, url)
 	}
@@ -937,6 +944,9 @@ func (c *TestClient) waitLogin(
 
 // errOtherMachine is how the server refuses a node key of another device's node.
 const errOtherMachine = "node exists with a different machine key"
+
+// errTagsRefused is how the server refuses tags that a login may not have.
+const errTagsRefused = "are invalid or not permitted"
 
 // waitLoginURL asks once how the login at url ended.
 func (c *TestClient) waitLoginURL(ctx context.Context, url string) error {

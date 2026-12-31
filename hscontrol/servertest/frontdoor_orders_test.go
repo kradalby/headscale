@@ -163,6 +163,10 @@ type op struct {
 	// the login got besides may lack there.
 	heals func()
 
+	// by is the operation whose request makes it too, once that is written; nil for none. It
+	// has no answer of its own. next is such a one of this.
+	by, next *op
+
 	// after is the operation it is sent after, whose end over says; nil for none.
 	after *op
 	over  chan struct{}
@@ -1488,6 +1492,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	fd.births.forget()
+	fd.gotKeys.forget()
 	fd.asksBefore = len(fd.asksMade.after(0))
 
 	// The quiet after them runs the sweep and the collector on the model.
@@ -1540,11 +1545,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	}
 
 	before.stopped = atOnce
-	before.had = map[types.NodeID]string{}
-
-	for _, nv := range fd.srv.State().ListNodes().All() {
-		before.had[nv.ID()] = nv.GivenName()
-	}
+	before.had = fd.givenNames()
 
 	if fd.faultMet() && !fd.faults.noAnswer.Load() && !atOnce {
 		fd.recovers(at)
@@ -1737,6 +1738,17 @@ func (fd *frontDoor) readsExpiries() {
 	}
 }
 
+// givenNames are the names that the server has for its nodes.
+func (fd *frontDoor) givenNames() map[types.NodeID]string {
+	out := map[types.NodeID]string{}
+
+	for _, nv := range fd.srv.State().ListNodes().All() {
+		out[nv.ID()] = nv.GivenName()
+	}
+
+	return out
+}
+
 // follow are the operations that follow from ops.
 func follow(ops []*op) []*op {
 	var out []*op
@@ -1744,6 +1756,10 @@ func follow(ops []*op) []*op {
 	for _, o := range ops {
 		if o.then != nil {
 			out = append(out, o.then)
+		}
+
+		if o.next != nil {
+			out = append(out, o.next)
 		}
 	}
 
@@ -1836,11 +1852,38 @@ func (fd *frontDoor) raceOne(o *op, turn *atomic.Int64) {
 	}
 
 	o.ends()
+	o.nexts(fd.faults)
 
 	if fd.faults.lastOfCommit(asked, o) {
 		go fd.faults.learns(fd.srv.State())
 	}
 }
+
+// nexts has the write that o's request makes too have run as long as o did.
+func (o *op) nexts(f *fdFaults) {
+	n := o.next
+	if n == nil {
+		return
+	}
+
+	n.at, n.sent, n.answered, n.began, n.ended = o.at, o.sent, o.answered, o.began, o.ended
+
+	// Nobody is told of a fault that it met.
+	n.lost = o.lost || f != nil && f.struckIn(o)
+}
+
+// struckIn reports whether a fault met anyone while o was under way.
+func (f *fdFaults) struckIn(o *op) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.ContainsFunc(f.struck, func(s fdStrike) bool {
+		return o.began < s.turn && s.turn < o.ended
+	})
+}
+
+// follows reports whether o can only come after p, by what they are.
+func (o *op) follows(p *op) bool { return p.leads == o || p == o.by }
 
 // begins notes that o is under way.
 func (f *fdFaults) begins(o *op) {
@@ -1972,6 +2015,9 @@ func (fd *frontDoor) notesClients(before *frontDoor, ops []*op) {
 
 // excuses fails if one of sent lost its answer and no fault is to blame.
 func (fd *frontDoor) excuses(at string, sent []*op) {
+	// Nobody is told of the second write of a request.
+	sent = slices.DeleteFunc(slices.Clone(sent), func(o *op) bool { return o.by != nil })
+
 	for _, o := range sent {
 		// Or no rule for a device in doubt sees it.
 		if d := fd.offDevice(o); d != "" {
@@ -2924,8 +2970,12 @@ func begin(order []*op, m *frontDoor) {
 // was not.
 func (o *op) done(order []*op, not map[*op]bool) []bool {
 	switch {
+	case o.by != nil && (not[o.by] || o.by.err() != nil && !lostAnswer(o.by.err())):
+		return []bool{false}
 	case !o.lost:
 		return []bool{true}
+	case o.by != nil:
+		return []bool{true, false}
 	case slices.ContainsFunc(
 		order,
 		func(p *op) bool { return p.leads == o && not[p] },
@@ -2944,6 +2994,42 @@ func (o *op) done(order []*op, not map[*op]bool) []bool {
 	}
 
 	return []bool{true, false}
+}
+
+// TestTheSecondWriteFollowsTheFirst: the second write of a request comes after the first
+// and only if that was made, and may be lost to a fault that nobody is told of.
+func TestTheSecondWriteFollowsTheFirst(t *testing.T) {
+	const began, ended = 2, 6
+
+	inside, after := fdStrike{turn: 4}, fdStrike{turn: 8}
+	eof := errors.New("EOF") //nolint:err113
+
+	for _, tt := range []struct {
+		name   string
+		told   error
+		not    bool
+		struck []fdStrike
+		want   []bool
+	}{
+		{"nothing met it", nil, false, []fdStrike{after}, []bool{true}},
+		{"a fault while it ran", nil, false, []fdStrike{inside}, []bool{true, false}},
+		{"the first was not made", nil, true, nil, []bool{false}},
+		{"the first was refused", errWriteFails, false, nil, []bool{false}},
+		{"no answer", eof, false, []fdStrike{inside}, []bool{true, false}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := &op{
+				began: began, ended: ended,
+				failed: func() error { return tt.told },
+			}
+			first.next = &op{by: first}
+			first.nexts(&fdFaults{struck: tt.struck})
+
+			assert.True(t, first.next.follows(first))
+			assert.False(t, first.follows(first.next))
+			assert.Equal(t, tt.want, first.next.done(nil, map[*op]bool{first: tt.not}))
+		})
+	}
 }
 
 // storedLater reports whether err says that a change was made, though its row
@@ -3225,7 +3311,7 @@ func (fd *frontDoor) explain(
 		for i, o := range rest {
 			if slices.ContainsFunc(
 				rest,
-				func(p *op) bool { return p.before(o) || p.leads == o },
+				func(p *op) bool { return p.before(o) || o.follows(p) },
 			) {
 				continue
 			}
@@ -3384,7 +3470,7 @@ func (fd *frontDoor) others(
 		for i, o := range rest {
 			if slices.ContainsFunc(
 				rest,
-				func(p *op) bool { return p.before(o) || p.leads == o },
+				func(p *op) bool { return p.before(o) || o.follows(p) },
 			) {
 				continue
 			}
@@ -3723,6 +3809,7 @@ func (fd *frontDoor) fork() *frontDoor {
 		had:          fd.had,
 		waits:        fd.waits,
 		unsure:       fd.unsure,
+		turnedOff:    fd.turnedOff,
 		asksMade:     fd.asksMade,
 		asksBefore:   fd.asksBefore,
 		gotKeys:      fd.gotKeys,
@@ -3785,7 +3872,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		}
 	}
 
-	fd.finished = m.finished
+	fd.finished, fd.toldNo = m.finished, m.toldNo
 	fd.whose = m.whose
 	fd.keyless, fd.onward, fd.outdated = m.keyless, m.onward, m.outdated
 	fd.streamed = m.streamed
@@ -4684,6 +4771,10 @@ func (fd *frontDoor) patchOf(id types.NodeID, expiry string) *op {
 			http.StatusConflict,
 		},
 	).stores(fd, id)
+
+	if expiry == fdPatchNever {
+		o.next = fd.finishingOp(o, id)
+	}
 
 	return o
 }
@@ -5773,6 +5864,7 @@ func (fd *frontDoor) offBy(id types.NodeID, send func() error) *op {
 	}, func(m *frontDoor, _ statemodel.Window) {
 		m.neverExpires(o, id)
 	}).stores(fd, id)
+	o.next = fd.finishingOp(o, id)
 
 	return o
 }
@@ -5865,6 +5957,8 @@ type loginOp struct {
 	// where the client was let in all the same.
 	answered bool
 	person   error
+	// unseen: key expiry that was turned off finishes it, and nobody looks at the device.
+	unseen bool
 	// rejects: the person asked says no.
 	rejects bool
 	// byID: an administrator answers it in v0, which names the user by their ID and
@@ -7857,7 +7951,7 @@ func (l *loginOp) byHand() bool {
 		return l.fd.authKeys[l.key.keyID].preapproved
 	}
 
-	return l.byID || !l.user.OIDC()
+	return !l.unseen && (l.byID || !l.user.OIDC())
 }
 
 // login is the login as the life of a node takes it: from n, tagged before or
@@ -8706,6 +8800,7 @@ func (fd *frontDoor) opensLink(
 	nd := fd.nodes[n.ID]
 	l := &loginOp{
 		fd: fd, near: n, host: nd.host, client: fd.sibling(nd.tc, p), fresh: true,
+		tags: fd.linkTags(n),
 	}
 
 	if kind == fdLinks[3] {
@@ -8716,7 +8811,7 @@ func (fd *frontDoor) opensLink(
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
 
-	url, err := l.client.openLogin(ctx, fd.loginHostinfo(n, nil))
+	url, err := l.client.openLogin(ctx, fd.loginHostinfo(n, l.tags))
 	if err != nil || url == "" {
 		fd.t.Fatalf("%s: a login on n%d's device: %q, %v", at, n.ID, url, err)
 	}
@@ -8764,6 +8859,26 @@ func (fd *frontDoor) opensLink(
 	}
 
 	return l.wait
+}
+
+// linkTags draws the tags that a login left open on n's device asks for, mostly some that
+// the user of n may give.
+func (fd *frontDoor) linkTags(n policymodel.Node) []int {
+	if uniform(fd.t, 2, "the link asks for tags") == 0 {
+		return nil
+	}
+
+	all := make([]int, len(policymodel.Tags))
+	for i := range all {
+		all[i] = i
+	}
+
+	tags := policymodel.Without(all, fd.mayNotGive(n.User, all))
+	if len(tags) == 0 || uniform(fd.t, 4, "tags that it may not have") == 0 {
+		tags = all
+	}
+
+	return []int{tags[uniform(fd.t, len(tags), "the tag")]}
 }
 
 // unanswered is what a login failed with before its client was told who it is:
@@ -15885,18 +16000,17 @@ func TestALinkIsKnownOnceItsNodeWasTaken(t *testing.T) {
 		}},
 		gotKeys: &fdGotKeys{},
 	}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: id}}
 
-	_, left := fd.leftLink(id, old, 0)
-	assert.False(t, left, "it never had that key")
+	assert.Nil(t, fd.givenLink(id, old, 0), "it never had that key")
 
 	fd.gotKeys.keys = map[types.NodeID][]key.NodePublic{id: {old, gave}}
 
-	k, left := fd.leftLink(id, old, 0)
-	assert.True(t, left)
-	assert.Equal(t, gave, k)
+	left := fd.givenLink(id, old, 0)
+	require.NotNil(t, left)
+	assert.Equal(t, gave.ShortString(), left.key)
 
-	_, left = fd.leftLink(id, gave, 0)
-	assert.False(t, left, "nobody asked to replace that one")
+	assert.Nil(t, fd.givenLink(id, gave, 0), "nobody asked to replace that one")
 }
 
 // TestAStartForgetsLinksFromThenOn: a login that waits is unknown to a server that started

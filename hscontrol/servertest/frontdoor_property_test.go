@@ -488,6 +488,10 @@ type frontDoor struct {
 	// clients are let in, and over those of an order that a person had answered.
 	finished []fdLetIn
 	over     []*loginOp
+	// turnedOff are the writes of an order that turned a key expiry off which a login waits
+	// for, and toldNo the logins that could not be finished so, until their clients hear it.
+	turnedOff map[*op]fdTurnedOff
+	toldNo    []fdToldNo
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// onlyIPv4: prefixes.v6 is not set.

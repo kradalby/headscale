@@ -449,6 +449,9 @@ var fdMustMeet = []string{
 	fdUserWritesMeet + ": " + fdUserRename + ", then " + fdUserShows +
 		", the users are read again true",
 	"names cross: a write fails true",
+	fdFinishesElsewhere,
+	fdFinishesTagged,
+	fdHearsNo,
 }
 
 // fdMustMeetLost are those that take a database which loses an answer.
