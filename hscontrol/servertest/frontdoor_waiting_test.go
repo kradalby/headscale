@@ -1229,7 +1229,7 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 
 	o, beside := fd.besideExpiryOff(at, n, asked)
 
-	off := fd.turnsOff(id)
+	off := fd.turnsOff(id, len(o) > 0)
 	off.machine, off.node = n.Machine(), id
 	ops := append([]*op{off}, o...)
 
@@ -1345,7 +1345,7 @@ func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
 	fd.waits = fd.waits[:len(fd.waits)-1]
 	w.notBy = n.User
 
-	answers, off := fd.answersWait(w, n), fd.turnsOff(id)
+	answers, off := fd.answersWait(w, n), fd.turnsOff(id, true)
 	off.machine, off.node = n.Machine(), id
 	fd.comesAt(&fdLoginServed, answers, off, off.isOver)
 	fd.run.tally.step(fdNewerAnswered)
@@ -1364,6 +1364,11 @@ const (
 func (fd *frontDoor) changesBetween(at string, n policymodel.Node) ([]*op, string) {
 	owner, owned := fd.w.Topology.User(n.User)
 	owned = owned && !n.Tagged()
+
+	w := fd.waits[len(fd.waits)-1]
+	if !owned || !fd.expired(n) || w.old != fd.keys[n.ID].node {
+		return []*op{fd.opDraw(at, n)}, "another write" // It finishes no login.
+	}
 
 	switch uniform(fd.t, 9, "what changes it between") {
 	case 0, 7:
@@ -1414,13 +1419,13 @@ func (fd *frontDoor) changesBetween(at string, n policymodel.Node) ([]*op, strin
 
 		return []*op{gives, fd.sureLogin(at, n, u).op}, "tags, and another user"
 	case 3, 4:
-		if owned && fd.loginUser(owner) {
+		if fd.loginUser(owner) &&
+			(fd.loginOutcome(n.Machine(), owner, nil, nil).id == n.ID ||
+				uniform(fd.t, 3, "of whichever node") == 0) {
 			return []*op{fd.sureLogin(at, n, owner).op}, "a login of its user"
 		}
 	case 5:
-		if owned {
-			return []*op{fd.userEndOp(owner, true)}, "the end of its user"
-		}
+		return []*op{fd.userEndOp(owner, true)}, "the end of its user"
 	case 6:
 		return []*op{fd.deletionOp(n.ID)}, fdItsDeletion
 	}
@@ -1560,8 +1565,9 @@ func (fd *frontDoor) approversMoveOp(n policymodel.Node) *op {
 }
 
 // turnsOff has any who can write the device turn its key expiry off: the login is
-// finished the same way, and the device keeps its owner. One who can only read is refused.
-func (fd *frontDoor) turnsOff(id types.NodeID) *op {
+// finished the same way, and the device keeps its owner. One who can only read is refused,
+// and is not drawn if it is sure to be off.
+func (fd *frontDoor) turnsOff(id types.NodeID, sure bool) *op {
 	byToken := func(tok *fdToken, scope string, tags []string) func() error {
 		bearer := fd.bearer(tok, []string{scope}, tags)
 
@@ -1585,6 +1591,10 @@ func (fd *frontDoor) turnsOff(id types.NodeID) *op {
 	case 2:
 		return fd.offBy(id, byToken(&fd.writer, "devices:core", []string{"tag:a"}))
 	case 3:
+		if sure {
+			break
+		}
+
 		return fd.admin(
 			"no expiry by one who only reads",
 			byToken(&fd.reader, "devices:core:read", nil),
