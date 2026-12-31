@@ -1502,6 +1502,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	if fd.faults != nil {
 		fd.faults.turn = &turn
+		fd.gotKeys.doubts.Store(true)
 	}
 
 	fd.racing, fd.raced = true, true

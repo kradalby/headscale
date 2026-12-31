@@ -720,6 +720,8 @@ type fdGotKeys struct {
 	// watched: some operation of the case turns an expiry off, which is worth a look at
 	// the stack of each unlock.
 	watched atomic.Bool
+	// doubts: a fault came in some race, so the server can learn later what is stored.
+	doubts atomic.Bool
 
 	mu   sync.Mutex
 	keys map[types.NodeID][]key.NodePublic
@@ -735,7 +737,7 @@ func (fd *frontDoor) notesKey(point string) {
 
 	switch {
 	case point == "unlock" && inCall("(*State).finishWaitingLogin("):
-	case point == "state: snapshot read" && fd.faults != nil &&
+	case point == "state: snapshot read" && got.doubts.Load() &&
 		inCall("(*State).settleDevice(") && !inCall("(*fdGotKeys).notes("):
 	default:
 		return

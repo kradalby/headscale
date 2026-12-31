@@ -949,6 +949,9 @@ func newFrontDoor(
 		tagTokens: map[string]*fdToken{},
 		profiles:  map[string]fdProfile{},
 		stacks:    make([]byte, 1<<20),
+		// The goroutines of the server read them from its start on.
+		asksMade: &fdAsks{},
+		gotKeys:  &fdGotKeys{},
 	}
 
 	// A short clock's case waits the grace out for free, and a session
@@ -963,7 +966,6 @@ func (fd *frontDoor) boot(opts policymodel.Options, oidc bool, more ...ServerOpt
 	fd.srv = NewServer(fd.tb, append(fd.serverOptions(opts, oidc), more...)...)
 	fd.stores = fd.srv.cfg.Database
 	fd.listen()
-	fd.asksMade, fd.gotKeys = &fdAsks{}, &fdGotKeys{}
 	fd.asksForKeys()
 	fd.http = &http.Client{
 		Transport: &http.Transport{
