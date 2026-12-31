@@ -169,9 +169,9 @@ func (fd *frontDoor) oneInside(ops []*op) {
 	fd.comesAt(&m, first, comes, comes.isOver)
 }
 
-// fdGoesWithOwner is a change of a node that finds no row, as a deletion of its user took
-// it, or one of its own while a key is removed: the server cannot tell which it was, and
-// memory still has the node.
+// fdGoesWithOwner is a change of a node that finds no row while memory still has the node:
+// a deletion of its user took it, or one of its own. As a key is removed beside that the
+// server cannot tell which it was.
 const fdGoesWithOwner = "a node changes as its row goes with its user"
 
 // goesWithOwner draws such a race.
@@ -210,25 +210,42 @@ func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 
 	var ops []*op
 
-	with := "its user"
+	with, k := "its user", ""
 
-	if k := fd.removable(); k != "" && uniform(fd.t, 3, "as a key goes") == 0 {
+	switch uniform(fd.t, 4, "what it goes beside") {
+	case 0:
+		k = fd.removable()
+	case 1:
+		with = "nothing"
+	}
+
+	switch {
+	case k != "":
 		with = "a key"
 		goes, removed := fd.deletionOp(n.ID), fd.keyEnds(k, "removed")
 		goes.machine, goes.node = n.Machine(), n.ID
 
 		// The removal waits for the deletion, which alone hides from the change who has
 		// the row.
-		fd.comesBetween(goes, changes, changes.isOver)
+		fd.comesBetween(goes, changes, fd.looked.Load)
 		removed.after = changes.after
 
 		ops = []*op{goes, removed, changes}
-	} else {
+	case with == "nothing":
+		goes := fd.deletionOp(n.ID)
+		goes.machine, goes.node = n.Machine(), n.ID
+		fd.comesBetween(goes, changes, fd.looked.Load)
+
+		ops = []*op{goes, changes}
+	default:
 		ends := fd.userEndOp(u, true)
-		fd.comesAt(&fdUserRowsGone, ends, changes, changes.isOver)
+		fd.comesAt(&fdUserRowsGone, ends, changes, fd.looked.Load)
 
 		ops = []*op{ends, changes}
 	}
+
+	// Who was told that the node is gone sees it no more, though memory waits still.
+	fd.looks = changes
 
 	fd.run.tally.step(fdGoesWithOwner + ": " + changes.name + ", beside " + with)
 

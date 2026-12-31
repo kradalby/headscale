@@ -845,6 +845,21 @@ func (w *fdStored) holdsBack(o *fdStored) bool {
 // shows reports whether a read can tell that w was done.
 func (w *fdStored) shows() bool { return len(w.nodes)+len(w.users) > 0 }
 
+// toldGone reports whether someone was told before o that a node which w changed is gone,
+// as it is in m: memory lacks it by then.
+func (w *fdStored) toldGone(m *frontDoor, o *op) bool {
+	return slices.ContainsFunc(m.beside, func(p *op) bool {
+		if !p.before(o) || !slices.Contains(w.nodes, p.node) {
+			return false
+		}
+
+		_, there := m.w.Topology.Node(p.node)
+		r, ok := errors.AsType[*fdRefusalError](p.err())
+
+		return !there && ok && r.status == http.StatusNotFound
+	})
+}
+
 // missing is this model as memory has it without those of stored that misses
 // says, or nil: who writes a node or a user waits until the write before it is
 // shown, and one sent after another was answered is not shown before that.
@@ -941,12 +956,13 @@ func (l *fdLag) stores(m *frontDoor, o *op, do func()) {
 	l.stored = append(l.stored, w)
 }
 
-// unanswered are the writes stored that memory may lack when o comes.
-func (l *fdLag) unanswered(o *op) uint {
+// unanswered are the writes stored that memory may lack when o comes, given m, the model
+// after them.
+func (l *fdLag) unanswered(m *frontDoor, o *op) uint {
 	var could uint
 
 	for i, w := range l.stored {
-		if !w.by.before(o) && w.shows() {
+		if !w.by.before(o) && w.shows() && !w.toldGone(m, o) {
 			could |= 1 << i
 		}
 	}
@@ -979,7 +995,7 @@ func (l *fdLag) answers(m *frontDoor, o *op) bool {
 
 	var missed []uint
 
-	could := l.unanswered(o)
+	could := l.unanswered(m, o)
 	for misses := could; misses > 0; misses = (misses - 1) & could {
 		// Else o may as well come before the write.
 		followed := slices.ContainsFunc(
@@ -1057,7 +1073,7 @@ func (fd *frontDoor) nameGiven(
 	host string,
 	given []string,
 ) (string, bool) {
-	could := fd.lag.unanswered(o)
+	could := fd.lag.unanswered(fd, o)
 	for misses := could; misses > 0; misses = (misses - 1) & could {
 		at := fd.missing(fd.lag.stored, misses)
 		if at == nil {
@@ -1237,7 +1253,7 @@ func (fd *frontDoor) chooses(o *op, is func(at *frontDoor) bool) bool {
 		return false
 	}
 
-	could := fd.lag.unanswered(o)
+	could := fd.lag.unanswered(fd, o)
 	for misses := could; misses > 0; misses = (misses - 1) & could {
 		if at := fd.missing(fd.lag.stored, misses); at != nil && is(at) {
 			return true
@@ -1348,7 +1364,7 @@ func (l *fdLag) differs(
 		return m.readDiffers(o.read, collected)
 	}
 
-	could := l.unanswered(o)
+	could := l.unanswered(m, o)
 
 	var (
 		missed []uint
@@ -3039,6 +3055,9 @@ func (fd *frontDoor) explain(
 					return m, nil, d
 				}
 
+				// What was answered before it was so by then.
+				saw(o)
+
 				continue
 			}
 
@@ -4147,6 +4166,44 @@ func TestANodeOnItsWayOut(t *testing.T) {
 
 			assert.Equal(t, tt.fine, going.tells(tt.err) != "")
 			assert.Equal(t, tt.expires, going.expires() != "")
+		})
+	}
+}
+
+// TestWhoIsToldThatANodeIsGoneSeesItNoMore: memory may have a node on after its row was
+// deleted, until somebody is told that it is gone.
+func TestWhoIsToldThatANodeIsGoneSeesItNoMore(t *testing.T) {
+	const id types.NodeID = 4
+
+	for name, tt := range map[string]struct {
+		err  error
+		node types.NodeID
+		sent int64
+		may  uint
+	}{
+		"told before":        {&fdRefusalError{status: http.StatusNotFound}, id, 6, 0},
+		"told meanwhile":     {&fdRefusalError{status: http.StatusNotFound}, id, 4, 1},
+		"another is gone":    {&fdRefusalError{status: http.StatusNotFound}, id + 1, 6, 1},
+		"told of a deletion": {&fdRefusalError{status: http.StatusServiceUnavailable}, id, 6, 1},
+		"told nothing":       {nil, id, 6, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			told := &op{
+				sent:     2,
+				answered: 5,
+				node:     tt.node,
+				failed:   func() error { return tt.err },
+			}
+			ends := &op{sent: 1, answered: 9, node: id}
+			l := &fdLag{
+				on:     true,
+				stored: []fdStored{{by: ends, nodes: []types.NodeID{id}}},
+			}
+
+			assert.Equal(t, tt.may, l.unanswered(
+				&frontDoor{beside: []*op{told, ends}},
+				&op{sent: tt.sent},
+			))
 		})
 	}
 }

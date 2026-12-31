@@ -7882,13 +7882,15 @@ func (fd *frontDoor) readFails(method, path string, status int, msg []byte) {
 // fault, so no request may fail on the server's side; outside 2xx it is
 // a refusal, which the caller judges.
 func (fd *frontDoor) answer(method, path string, status int, msg []byte) error {
-	if status/100 == 5 && fd.faults != nil && fd.faults.unread.Load() {
-		fd.readFails(method, path, status, msg)
-	}
-
-	// Whether it is, an order tells ([fdGoing.tells]).
+	// Whether it is, an order tells ([fdGoing.tells]), also as reads fail. The deletion of
+	// a user and that of any key keep all owners locked, so beside either the server
+	// cannot tell whose deletion took the row of a node.
 	leaving := fd.racing && status == http.StatusServiceUnavailable &&
 		nodeLeaving(errors.New(string(msg))) //nolint:err113 // what the server says
+
+	if status/100 == 5 && !leaving && fd.faults != nil && fd.faults.unread.Load() {
+		fd.readFails(method, path, status, msg)
+	}
 
 	if status/100 == 5 && !leaving && !fd.faultMet() {
 		fd.t.Fatalf(
