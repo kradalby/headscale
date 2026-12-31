@@ -1174,15 +1174,10 @@ func (fd *frontDoor) drawLateInLogin() *fdLate {
 
 	l := newFDLate(2 + uniform(fd.t, 2, "after points"))
 	l.ofLogin = true
-
-	drawNoLanding(fd.t)
 	fd.tb.Cleanup(l.arrive)
 
 	return l
 }
-
-// drawNoLanding decides nothing: without its draw the stored cases would be others.
-func drawNoLanding(t *rapid.T) { rapid.Bool().Draw(t, "it lands at once") }
 
 // drawLate has the COMMIT without an answer arrive late, or not.
 func (fd *frontDoor) drawLate() *fdLate {
@@ -1202,8 +1197,6 @@ func (fd *frontDoor) drawLate() *fdLate {
 	fd.tb.Cleanup(l.arrive)
 
 	l.ofLogin = ofLogin
-
-	drawNoLanding(fd.t)
 
 	if rapid.Bool().Draw(fd.t, "it arrives after the next start") {
 		l.waitForStart()
