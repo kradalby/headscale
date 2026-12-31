@@ -1901,16 +1901,23 @@ func (o *op) nexts(f *fdFaults) {
 	n.at, n.sent, n.answered, n.began, n.ended = o.at, o.sent, o.answered, o.began, o.ended
 
 	// Nobody is told of a fault that it met.
-	n.lost = o.lost || f != nil && f.struckIn(o)
+	n.lost = o.lost || f != nil && f.struckIn(o, func(fdStrike) bool { return true })
+
+	// The request is answered, and the server learns only later that it was stored.
+	if f != nil && f.struckIn(o, func(s fdStrike) bool {
+		return s.finishes && !s.refused && !s.read
+	}) {
+		n.answered = math.MaxInt64
+	}
 }
 
-// struckIn reports whether a fault met anyone while o was under way.
-func (f *fdFaults) struckIn(o *op) bool {
+// struckIn reports whether a fault that is one of which met anyone while o was under way.
+func (f *fdFaults) struckIn(o *op, which func(fdStrike) bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	return slices.ContainsFunc(f.struck, func(s fdStrike) bool {
-		return o.began < s.turn && s.turn < o.ended
+		return o.began < s.turn && s.turn < o.ended && which(s)
 	})
 }
 
@@ -3048,6 +3055,8 @@ func TestTheSecondWriteFollowsTheFirst(t *testing.T) {
 	const began, ended = 2, 6
 
 	inside, after := fdStrike{turn: 4}, fdStrike{turn: 8}
+	own := fdStrike{turn: 4, finishes: true}
+	refused := fdStrike{turn: 4, finishes: true, refused: true, commit: true}
 	eof := errors.New("EOF") //nolint:err113
 
 	for _, tt := range []struct {
@@ -3056,16 +3065,19 @@ func TestTheSecondWriteFollowsTheFirst(t *testing.T) {
 		not    bool
 		struck []fdStrike
 		want   []bool
+		later  bool
 	}{
-		{"nothing met it", nil, false, []fdStrike{after}, []bool{true}},
-		{"a fault while it ran", nil, false, []fdStrike{inside}, []bool{true, false}},
-		{"the first was not made", nil, true, nil, []bool{false}},
-		{"the first was refused", errWriteFails, false, nil, []bool{false}},
-		{"no answer", eof, false, []fdStrike{inside}, []bool{true, false}},
+		{"nothing met it", nil, false, []fdStrike{after}, []bool{true}, false},
+		{"a fault while it ran", nil, false, []fdStrike{inside}, []bool{true, false}, false},
+		{"no answer to it", nil, false, []fdStrike{own}, []bool{true, false}, true},
+		{"it was refused", nil, false, []fdStrike{refused}, []bool{true, false}, false},
+		{"the first was not made", nil, true, nil, []bool{false}, false},
+		{"the first was refused", errWriteFails, false, nil, []bool{false}, false},
+		{"no answer", eof, false, []fdStrike{inside}, []bool{true, false}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			first := &op{
-				began: began, ended: ended,
+				began: began, ended: ended, answered: ended,
 				failed: func() error { return tt.told },
 			}
 			first.next = &op{by: first}
@@ -3073,6 +3085,12 @@ func TestTheSecondWriteFollowsTheFirst(t *testing.T) {
 
 			assert.True(t, first.next.follows(first))
 			assert.False(t, first.follows(first.next))
+			assert.Equal(
+				t,
+				tt.later,
+				first.next.answered > ended,
+				"it may show after the answer",
+			)
 			assert.Equal(t, tt.want, first.next.done(nil, map[*op]bool{first: tt.not}))
 		})
 	}

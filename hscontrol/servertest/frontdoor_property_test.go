@@ -1351,6 +1351,8 @@ type fdStrike struct {
 	read bool
 	// commit says that it was a COMMIT that was refused, which the server cannot know.
 	commit bool
+	// finishes says that it was of the login that expiry off finishes ([op.next]).
+	finishes bool
 }
 
 // fdServedFirst are the writes of a node that memory has first: the one kind that may
@@ -1371,6 +1373,7 @@ func (f *fdFaults) strikes(s fdStrike) {
 
 	s.turn = f.turn.Add(1)
 	s.api, s.request = api, api || strings.Contains(stack, ".ServeHTTP(")
+	s.finishes = strings.Contains(stack, "(*State).finishWaitingLogin(")
 	s.served = slices.ContainsFunc(
 		fdServedFirst,
 		func(call string) bool { return strings.Contains(stack, call) },
