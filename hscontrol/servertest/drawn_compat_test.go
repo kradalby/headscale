@@ -36,6 +36,38 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-4106/draw-4106-09-logout/dr-1/expires-in":              logoutDate,
+	"draw-4110/draw-4110-05-relogin/dr-1/addresses":              addressesBack,
+	"draw-4109/draw-4109-22-admin-expiry-off/dr-1-copy/self":     newNameLate,
+	"draw-4109/draw-4109-21-new-profile/dr-1-copy/self":          newNameLate,
+	"draw-4108/draw-4108-22-relogin/dr-1/addresses":              addressesBack,
+	"draw-4108/draw-4108-20-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4106/draw-4106-22-policy/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-21-advertise/dr-1-copy/key":             keyToldAtOnce,
+	"draw-4106/draw-4106-20-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-19-expire/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-18-policy/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-17-advertise/dr-1-copy/key":             keyToldAtOnce,
+	"draw-4106/draw-4106-16-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-15-policy/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-14-advertise/dr-1-copy/key":             keyToldAtOnce,
+	"draw-4106/draw-4106-13-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-12-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-11-policy/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-10-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-09-logout/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-08-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4106/draw-4106-07-bounce/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4106/draw-4106-06-delete-device/dr-1-copy/key":         keyToldAtOnce,
+	"draw-4106/draw-4106-05-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4105/draw-4105-22-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4105/draw-4105-16-logout/dr-2/expires-in":              logoutDate,
+	"draw-4105/draw-4105-15-relogin/dr-2/addresses":              addressesBack,
+	"draw-4103/draw-4103-20-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4103/draw-4103-11-logout/dr-1/expires-in":              logoutDate,
+	"draw-4102/draw-4102-11-logout/dr-1/expires-in":              logoutDate,
+	"draw-4102/draw-4102-09-bounce/obs/filter-deleted":           deletedKept,
+	"draw-4102/draw-4102-08-delete-device/obs/filter-deleted":    deletedKept,
 	"draw-4101/draw-4101-08-relogin/dr-1/addresses":              addressesBack,
 	"draw-4100/draw-4100-20-wait/obs/filter-deleted":             deletedKept,
 	"draw-4100/draw-4100-19-delete-device/obs/filter-deleted":    deletedKept,
@@ -1010,6 +1042,7 @@ var drawnWaitingTagged = map[string]string{
 var drawnAddressesBack = map[string]bool{
 	"draw-3026/draw-3026-09-relogin/dr-1": true,
 	"draw-7/draw-7-06-relogin/dr-1":       true,
+	"draw-4102/draw-4102-06-relogin/dr-1": true,
 }
 
 // drawnCaptures are all the draw-* captures.
