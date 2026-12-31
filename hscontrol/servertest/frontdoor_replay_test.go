@@ -143,7 +143,7 @@ func playsFrontDoor(t *testing.T, args ...string) []byte {
 	require.NoError(t, err)
 
 	//nolint:gosec // this test's own binary
-	out, err := exec.CommandContext(
+	cmd := exec.CommandContext(
 		t.Context(),
 		self,
 		append(
@@ -155,7 +155,11 @@ func playsFrontDoor(t *testing.T, args ...string) []byte {
 			},
 			args...,
 		)...,
-	).CombinedOutput()
+	)
+	// rapid plays the fail files of a run before first, which are other cases.
+	cmd.Dir = t.TempDir()
+
+	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", failure(out))
 
 	return out
