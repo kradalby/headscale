@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
@@ -95,13 +96,13 @@ var faultCases = []struct {
 	{
 		fault: "a change of many nodes leaves one out",
 		seed:  "2790000091",
-		race:  "step 26: a login left open × no expiry",
+		race:  "step 45: a deletion × a decision on the device",
 	},
 	{
 		fault:    "a change of many nodes leaves one out",
 		seed:     "2796000000",
 		postgres: true,
-		race:     "step 29: a login with a key of a new profile × a rejected login",
+		race:     "step 31: a deletion × a decision on the device",
 	},
 }
 
@@ -156,8 +157,15 @@ func playsFrontDoor(t *testing.T, args ...string) []byte {
 			args...,
 		)...,
 	)
-	// rapid plays the fail files of a run before first, which are other cases.
-	cmd.Dir = t.TempDir()
+	// rapid plays the fail files of a run before first, which are other cases. The property
+	// reads the poll loop's source beside its own directory.
+	poll, err := filepath.Abs(filepath.Join("..", "poll.go"))
+	require.NoError(t, err)
+
+	beside := t.TempDir()
+	cmd.Dir = filepath.Join(beside, "servertest")
+	require.NoError(t, os.Mkdir(cmd.Dir, 0o700))
+	require.NoError(t, os.Symlink(poll, filepath.Join(beside, "poll.go")))
 
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", failure(out))

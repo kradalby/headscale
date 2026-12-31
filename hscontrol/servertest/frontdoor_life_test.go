@@ -353,7 +353,12 @@ func TestTheServerSaysWhenAKeyExpires(t *testing.T) {
 
 			n := m.w.Topology.Nodes[0]
 			assert.Equal(t, tt.want, m.nodes[nv.ID()].life.Expiry.At)
-			assert.Equal(t, tt.want.From, n.Deadline, "as its life has it")
+			assert.Equal(
+				t,
+				fdMicro(tt.want.From),
+				fdMicro(n.Deadline),
+				"as its life has it",
+			)
 		})
 	}
 }
