@@ -414,6 +414,8 @@ type frontDoor struct {
 	// goesOn: the server lost the answer to a COMMIT and did not start again since, so
 	// that memory alone can be wrong.
 	goesOn bool
+	// passed counts the points of the server that its goroutines went on from.
+	passed atomic.Int64
 	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
 	// now is to be one, and aim which ([frontDoor.comes]).
 	aimsAt []string
@@ -1145,6 +1147,7 @@ func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) 
 // yield is the schedule's, but for what a race has come at that moment.
 func (fd *frontDoor) yield(point string) {
 	fd.sched.Yield(point)
+	fd.passed.Add(1)
 	fd.notesKey(point)
 
 	between := fd.between.Load()

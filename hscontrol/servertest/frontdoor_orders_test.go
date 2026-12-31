@@ -6475,15 +6475,26 @@ func (o *op) isOver() bool {
 	}
 }
 
-// letGo lets others go on until done, for a while.
+// letGo lets others go on until done, for a while: a whole write and the reads after it
+// pass in it. What it lets go may wait for it, and then nobody else passes a point.
 func (fd *frontDoor) letGo(point string, done func() bool) {
-	// What it lets go may wait for it. Else a whole write and the reads after it pass here.
+	const stuck = 20
+
+	alone := 0
+
 	for range 400 {
-		if done() {
+		if done() || alone == stuck {
 			return
 		}
 
+		passed := fd.passed.Load()
 		fd.sched.Yield(point)
+
+		alone++
+
+		if fd.passed.Load() != passed {
+			alone = 0
+		}
 	}
 }
 
