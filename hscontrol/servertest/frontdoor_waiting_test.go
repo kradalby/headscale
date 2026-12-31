@@ -458,11 +458,22 @@ func (fd *frontDoor) finishingOp(o *op, id types.NodeID) *op {
 	next.at = statemodel.Window{From: time.Now(), To: time.Now()}
 	next.begins = func(*frontDoor) { next.login, next.node = nil, 0 }
 	next.apply = func(m *frontDoor) func(*frontDoor) string {
-		if off, ok := m.turnedOff[o]; ok {
+		off, ok := m.turnedOff[o]
+
+		// The write claims the login before the switch and until the login is finished, so a
+		// person answers it before both or after.
+		between := ok && !next.lost && off.link != nil && m.isOver(off.link)
+		if ok && !between {
 			m.finishesNext(next, off)
 		}
 
-		return func(*frontDoor) string { return "" }
+		return func(*frontDoor) string {
+			if between {
+				return "the login that expiry off is to finish is answered between its writes"
+			}
+
+			return ""
+		}
 	}
 
 	return next
