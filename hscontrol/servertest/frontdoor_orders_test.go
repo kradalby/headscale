@@ -228,6 +228,7 @@ func (o *op) unsureOf(err error) bool {
 		slices.ContainsFunc([]error{
 			hsdb.ErrNodeNotFoundRegistrationCache, hsdb.ErrUserNotFound,
 			state.ErrNodeKeyInUse, state.ErrLoginNodeChanged,
+			state.ErrRequestedTagsInvalidOrNotPermitted,
 		}, func(e error) bool { return errors.Is(err, e) })
 
 	return err != nil && o.unsure != nil && o.unsure.Load() &&
@@ -12452,6 +12453,7 @@ func TestAnUnknownNodeKeyIsAnAnswer(t *testing.T) {
 	// So is that a login is to start over, unless its approval failed.
 	assert.False(t, o.lostWith(errLoginStartedOver))
 	assert.False(t, o.lostWith(hsdb.ErrNodeNotFoundRegistrationCache))
+	assert.False(t, o.lostWith(&state.TagsNotPermittedError{Tags: []string{"tag:b"}}))
 	assert.False(t, o.lostWith(fmt.Errorf("Login(n1): %w", state.ErrNodeKeyInUse)))
 	assert.True(t, o.lostWith(
 		fmt.Errorf("%w, and %w: %w", errLoginStartedOver, errNotApproved, errWriteFails),

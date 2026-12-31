@@ -287,6 +287,7 @@ func (r *Run) compareNode(
 		Key:       n.Key,
 		Method:    n.Method,
 		Host:      n.Host,
+		// A host name is made from the node key, and so no two nodes say the same.
 		Name:      n.Host,
 		Contact:   g.Contact,
 		Deletes:   n.Ephemeral, // no client of the model stays connected
