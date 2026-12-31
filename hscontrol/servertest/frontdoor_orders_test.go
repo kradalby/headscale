@@ -2620,6 +2620,10 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 		fd.run.tally.step(fdStopsAtOnce + ": a COMMIT unanswered")
 
 		if l := fd.faults.late; l != nil && l.waitsForStart(fd.faults) {
+			if fd.faults.fails && fd.faults.servedFirst {
+				fd.run.tally.step(fdBehindDoubt)
+			}
+
 			for _, o := range ops {
 				if o.lost {
 					fd.run.tally.step("a COMMIT arrives after the stop, of " + o.kind())
@@ -2798,7 +2802,17 @@ func (fd *frontDoor) startsAgain(at string) {
 	}
 
 	// A start that waits for the COMMIT has it arrive ([policymodel.Schedule.Stuck]).
+	fd.outlastsStop.Store(f.late.outlastsAll())
 	fd.concurrently(at+": the start", nil, start)
+	fd.outlastsStop.Store(false)
+
+	if fd.stopWaits.Load() {
+		fd.t.Fatalf(
+			"%s: the stop waits without a limit for a row that a lost write has, and the others behind it are not stored",
+			at,
+		)
+	}
+
 	fd.startsAnew()
 	fd.run.tally.step(fmt.Sprintf(
 		"a COMMIT arrives after the stop: the start waits for it %t",
@@ -10145,6 +10159,11 @@ var fdAims = []struct {
 		func(fd *frontDoor) bool { return fd.patient },
 	},
 	{
+		fdBehindDoubt,
+		5,
+		func(fd *frontDoor) bool { return fd.forgetful },
+	},
+	{
 		"a write is lost",
 		5,
 		func(fd *frontDoor) bool { return fd.forgetful },
@@ -10183,7 +10202,8 @@ func (fd *frontDoor) drawAim() {
 	// Names cross for good only where a row fails, and a doubt lasts only where nobody asks
 	// of it in vain: a patient case has both.
 	fd.patient = fd.patient || slices.Contains(fd.aimsAt, "names cross") ||
-		slices.Contains(fd.aimsAt, fdStaysInDoubt)
+		slices.Contains(fd.aimsAt, fdStaysInDoubt) ||
+		slices.Contains(fd.aimsAt, fdBehindDoubt)
 }
 
 // comes draws whether a race is of kind, as one in n is, or all that are aimed at it.
@@ -10298,6 +10318,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		if ops, n := fd.doubted(at); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.behindDoubt(at); len(ops) > 0 {
 			return ops, n
 		}
 
@@ -10986,6 +11010,131 @@ func (fd *frontDoor) unsureThen(
 	}
 
 	return ops
+}
+
+// fdBehindDoubt is what [frontDoor.behindDoubt] draws.
+const fdBehindDoubt = "a stop with one node in doubt and others behind"
+
+// behindDoubt has the database refuse the rows of changes that memory serves first, then
+// give no answer to a write of another node, which is still on its way as the server stops.
+// What of the changes that write does not hold must be stored: of another profile of the
+// machine too, and also beside a row that it does hold.
+func (fd *frontDoor) behindDoubt(at string) ([]*op, policymodel.Node) {
+	if !fd.forgetful || !fd.patient || !fd.comes(8, fdBehindDoubt) {
+		return nil, policymodel.Node{}
+	}
+
+	var profiles, others []policymodel.Node
+
+	o, some := fd.pick("which is in doubt", func(o policymodel.Node, _ *fdNode) bool {
+		return len(fd.w.Topology.Nodes) > 1 &&
+			(fd.besides(o) || !slices.ContainsFunc(fd.w.Topology.Nodes, fd.besides))
+	})
+	if !some {
+		return nil, o
+	}
+
+	unsure, call := fd.unsureWrite(at, o)
+	unsure.machine, unsure.node = o.Machine(), o.ID
+
+	for _, n := range fd.w.Topology.Nodes {
+		switch {
+		case n.ID == o.ID:
+		case n.Machine() == o.Machine():
+			profiles = append(profiles, n)
+		default:
+			others = append(others, n)
+		}
+	}
+
+	var ops []*op
+
+	for range 1 + uniform(fd.t, orderLimit-1, "more fall behind") {
+		of := &others
+		if len(others) == 0 || len(profiles) > 0 && len(ops) == 0 {
+			of = &profiles
+		}
+
+		if len(*of) == 0 {
+			break
+		}
+
+		i := uniform(fd.t, len(*of), "which falls behind")
+		n := (*of)[i]
+		*of = slices.Delete(*of, i, i+1)
+
+		b := fd.patchOp(n.ID)
+		if rapid.Bool().Draw(fd.t, "by a rename") {
+			b = fd.renameOp(n.ID, fmt.Sprintf(
+				"behind%d-%d",
+				time.Now().UnixMilli(),
+				len(ops),
+			))
+		}
+
+		b.machine, b.node, b.over = n.Machine(), n.ID, make(chan struct{})
+		if len(ops) > 0 {
+			b.after = ops[len(ops)-1]
+		}
+
+		ops = append(ops, b)
+	}
+
+	if len(ops) == 0 {
+		return nil, o
+	}
+
+	unsure.after = ops[len(ops)-1]
+
+	late := newFDLate(0)
+	late.waitForStart()
+	fd.tb.Cleanup(late.arrive)
+
+	// The doubt of a write that the stop waits for is over by then.
+	late.outlasts.Store(math.MaxInt64)
+
+	if uniform(fd.t, 4, "the stop reads what became of it") == 0 {
+		fd.drawOutlasts(late)
+	}
+
+	fd.faults = &fdFaults{
+		fails: true, failsNodes: true, servedFirst: true,
+		loses: true, in: call, late: late,
+	}
+	fd.faults.writes.Store(1)
+	// The server soon tries again.
+	fd.faults.more.Store(math.MaxInt64)
+	fd.faults.answers.Store(1)
+
+	return append(ops, unsure), o
+}
+
+// besides reports whether n's machine has another profile.
+func (fd *frontDoor) besides(n policymodel.Node) bool {
+	return slices.ContainsFunc(fd.w.Topology.Nodes, func(o policymodel.Node) bool {
+		return o.ID != n.ID && o.Machine() == n.Machine()
+	})
+}
+
+// unsureWrite draws a write of n whose COMMIT is to get no answer, and the call that it is
+// in: of its row alone, of all rows of its device, or of all that joined with its key.
+func (fd *frontDoor) unsureWrite(at string, n policymodel.Node) (*op, string) {
+	nd := fd.nodes[n.ID]
+
+	switch uniform(fd.t, 7, "what is in doubt") {
+	case 0:
+		if len(fd.w.Topology.Users) > 0 {
+			return fd.loginOf(at, n, nil, false).op, "(*State).HandleNodeFrom"
+		}
+	case 1, 2:
+		return fd.decisionOp(n), "(*State).SetNodeApproval("
+	case 3:
+		if k := fd.authKeys[nd.keyID]; k != nil && nd.Key != "" && !k.gone {
+			return fd.keyEnds(nd.keyID, "removed"), "(*State).DeletePreAuthKey("
+		}
+	}
+
+	return fd.deletionOp(n.ID), "(*State).deleteRowLocked("
 }
 
 // refusedThen has the database refuse the row of a change that memory serves first, and

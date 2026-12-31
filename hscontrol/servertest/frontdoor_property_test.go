@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -510,8 +511,12 @@ type frontDoor struct {
 	killed       atomic.Bool
 	loses        bool
 	losesDoubted bool
-	heldAtStop   map[types.NodeID]bool
-	stopHow      string
+	// outlastsStop is that a COMMIT on its way comes later than any wait for it with a
+	// limit ends, and stopWaits is set once the last store of such a stop waited for a row
+	// without one.
+	outlastsStop, stopWaits atomic.Bool
+	heldAtStop              map[types.NodeID]bool
+	stopHow                 string
 	// cut is that the search for an order of a race on this model came to its bound.
 	cut bool
 	// watch looks at a fork after each operation done to it.
@@ -1123,6 +1128,28 @@ func waitsForOpen(tb testing.TB, cfg types.DatabaseConfig) bool {
 		WHERE w.datname = current_database() AND h.state = 'idle in transaction')`)
 }
 
+// lastStoreWaits reports whether a server that stops, and stores what is behind, waits in
+// cfg's database for the row of a node that another has. A session that ends before that
+// waits for its row as long as any write does.
+func lastStoreWaits(tb testing.TB, cfg types.DatabaseConfig) bool {
+	tb.Helper()
+
+	return storesLast() && asksDatabase[bool](tb, cfg, `
+		SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+		WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+		AND query LIKE 'UPDATE "nodes" SET "machine_key"%')`)
+}
+
+// storesLast reports whether a server that stops stores what is behind.
+func storesLast() bool {
+	stacks := make([]byte, 1<<23)
+
+	return bytes.Contains(
+		stacks[:runtime.Stack(stacks, true)],
+		[]byte("(*State).storeLast("),
+	)
+}
+
 // asksDatabase is the one value that query gives on a connection of its own to cfg's
 // PostgreSQL.
 func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) T {
@@ -1234,6 +1261,9 @@ func (fd *frontDoor) drawOutlasts(l *fdLate) {
 	l.outlasts.Store(tries[uniform(fd.t, len(tries), "waits that it outlasts")])
 }
 
+// outlastsAll reports whether every wait with a limit gives up before l arrives.
+func (l *fdLate) outlastsAll() bool { return l.outlasts.Load() > math.MaxInt64/2 }
+
 func (l *fdLate) waitForStart() {
 	l.afterStart = true
 	l.points.Store(math.MaxInt64)
@@ -1263,7 +1293,7 @@ type fdFaults struct {
 	// stops: the server stops at once after the race.
 	stops bool
 	// in is the call in which the COMMIT is that gets no answer, or that the database
-	// refuses, "" for any.
+	// refuses, "" for any. Where it does both, it is the call of the one unanswered.
 	in    string
 	meets []string
 	// stores, if set, is told that the row of a node is about to be written.
@@ -1370,7 +1400,7 @@ func readPoint(point string) bool {
 // one more.
 func (f *fdFaults) spares(point string, first bool) bool {
 	return !fdWrites(point) || f.failsNodes && point != "update nodes" ||
-		f.in != "" && (point != "commit" || !inCall(f.in)) ||
+		f.in != "" && !f.loses && (point != "commit" || !inCall(f.in)) ||
 		f.servedFirst && !inCall(fdServedFirst[0]) ||
 		first && f.writes.Add(-1) != 0 || !first && f.more.Add(-1) < 0
 }
@@ -1422,6 +1452,16 @@ func (fd *frontDoor) fault(point string) error {
 		return fmt.Errorf("%w: %s", errWriteFails, point)
 	}
 
+	if point == "limit" && fd.outlastsStop.Load() && storesLast() {
+		// Else who asks for the row again and who stores the others of the device meet at
+		// each try, as neither takes time.
+		if !inCall("(*State).storeBehind(") {
+			time.Sleep(fdRowWait) //nolint:forbidigo // the bubble's clock
+		}
+
+		return statemodel.ErrLimitEnds
+	}
+
 	f := fd.injected.Load()
 	if f == nil {
 		return nil
@@ -1452,11 +1492,10 @@ func (fd *frontDoor) fault(point string) error {
 		at = "commit"
 	}
 
-	if first := !f.met.Load(); f.fails && (first || f.more.Load() > 0) {
-		if f.spares(point, first) {
-			return nil
-		}
+	first := !f.met.Load()
+	refuses := f.fails && (first || f.more.Load() > 0) && !f.spares(point, first)
 
+	if refuses {
 		if bestEffort() {
 			f.onlyLogged.Store(true)
 		}
@@ -1469,7 +1508,8 @@ func (fd *frontDoor) fault(point string) error {
 		return fmt.Errorf("%w: %s", errWriteFails, point)
 	}
 
-	if f.fails && !f.loses {
+	// The answer that is lost is one after the write that failed.
+	if f.fails && (first || !f.loses) {
 		return nil
 	}
 
@@ -1533,6 +1573,10 @@ func (fd *frontDoor) serverOptions(opts policymodel.Options, oidc bool) []Server
 	// A statement can wait for a row of a COMMIT that is still on its way.
 	fd.sched.Stuck = func() {
 		if f := fd.faults; f != nil && f.late != nil && f.met.Load() {
+			if fd.outlastsStop.Load() && lastStoreWaits(fd.tb, fd.stores) {
+				fd.stopWaits.Store(true)
+			}
+
 			f.late.arrive()
 		}
 	}
@@ -3957,6 +4001,9 @@ func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 		fd.keyFirstUsed(at, n.ID)
 	}
 }
+
+// fdRowWait is how long the server waits for a row whose lost write may still have it.
+const fdRowWait = 500 * time.Millisecond
 
 // fdGrace is how long a map session's end waits for its node to come
 // back before it takes the node offline: SaaS tells peers a node left

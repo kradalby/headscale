@@ -469,6 +469,7 @@ var fdMustMeetLost = []string{
 	fdAtMoment + fdRowToWrite.name,
 	fdDeletedTwice,
 	fdKeepsKey,
+	fdBehindDoubt,
 }
 
 // unmet are those of must that no case of the run met.
