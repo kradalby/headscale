@@ -1519,6 +1519,11 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.racing = false
 	fd.injected.Store(nil)
+
+	if !atOnce {
+		before.linksOver = fd.readsLinks(at)
+	}
+
 	fd.faults.tallies(fd.run.tally)
 	fd.talliesMoments()
 
@@ -1683,6 +1688,10 @@ func (fd *frontDoor) endsAs(
 	}
 
 	m.collected(before, fd)
+
+	if d := m.linksDiffer(before.linksOver); d != "" && !reloaded {
+		return d
+	}
 
 	// A name that the collector freed is free for a login without an answer too.
 	if lost {

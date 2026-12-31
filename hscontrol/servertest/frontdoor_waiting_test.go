@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
@@ -15,6 +16,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
+	"github.com/stretchr/testify/assert"
 	"pgregory.net/rapid"
 	"tailscale.com/types/key"
 	"tailscale.com/types/persist"
@@ -129,6 +131,67 @@ func (fd *frontDoor) isOver(l *loginOp) bool {
 	_, finished := fd.letIn(l)
 
 	return finished || slices.Contains(fd.over, l)
+}
+
+// readsLinks has an administrator look at each login that is left open. Two orders of a
+// race can end with the same nodes, and one of them has finished such a login.
+func (fd *frontDoor) readsLinks(at string) map[*loginOp]bool {
+	over := map[*loginOp]bool{}
+
+	for _, w := range fd.waits {
+		if w.login == nil || w.lost || time.Since(w.opened) >= fdLinkFor {
+			continue
+		}
+
+		err := fd.send(
+			http.MethodGet,
+			"/api/headscale/v0/auth-requests/"+w.login.authID,
+			nil,
+			nil,
+		)
+		if err != nil && !notFound(err) {
+			fd.t.Fatalf("%s: a login left open is read: %v", at, err)
+		}
+
+		over[w.login] = err != nil
+	}
+
+	return over
+}
+
+// linksDiffer is what is wrong with this model if over says which logins left open are.
+func (fd *frontDoor) linksDiffer(over map[*loginOp]bool) string {
+	for l, is := range over {
+		if fd.isOver(l) != is {
+			return fmt.Sprintf(
+				"the login left open on n%d's device is over %t, the model %t",
+				l.near.ID,
+				is,
+				!is,
+			)
+		}
+	}
+
+	return ""
+}
+
+// TestOrdersDifferInWhichLoginIsOver: what an administrator reads of a login left open
+// tells two orders apart that end with the same nodes.
+func TestOrdersDifferInWhichLoginIsOver(t *testing.T) {
+	t.Parallel()
+
+	l := &loginOp{near: policymodel.Node{ID: 7}}
+	open, answered := &frontDoor{}, &frontDoor{over: []*loginOp{l}}
+	letIn := &frontDoor{finished: []fdLetIn{{login: l, node: 7}}}
+
+	for _, over := range []*frontDoor{answered, letIn} {
+		assert.Empty(t, over.linksDiffer(map[*loginOp]bool{l: true}))
+		assert.NotEmpty(t, over.linksDiffer(map[*loginOp]bool{l: false}))
+	}
+
+	assert.Empty(t, open.linksDiffer(map[*loginOp]bool{l: false}))
+	assert.NotEmpty(t, open.linksDiffer(map[*loginOp]bool{l: true}))
+	assert.Empty(t, open.linksDiffer(nil), "nobody read it")
 }
 
 // letIn is how key expiry that was turned off finished the login l, if it did.

@@ -416,6 +416,9 @@ type frontDoor struct {
 	goesOn bool
 	// passed counts the points of the server that its goroutines went on from.
 	passed atomic.Int64
+	// linksOver says of each login left open whether it was over after the race, as its
+	// administrator reads it.
+	linksOver map[*loginOp]bool
 	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
 	// now is to be one, and aim which ([frontDoor.comes]).
 	aimsAt []string
