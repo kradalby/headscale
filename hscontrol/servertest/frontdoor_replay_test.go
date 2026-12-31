@@ -101,9 +101,9 @@ var faultCases = []struct {
 	},
 	{
 		fault:    "a change of many nodes leaves one out",
-		seed:     "2796000000",
+		seed:     "2796000010",
 		postgres: true,
-		race:     "step 31: a deletion × a decision on the device",
+		race:     "step 8: a deletion × a decision on the device",
 	},
 }
 
