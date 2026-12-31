@@ -909,6 +909,40 @@ func TestExpiryBesideARefusedColumn(t *testing.T) {
 	assert.True(t, s.isBehind(node.ID()))
 }
 
+// TestExpiryOffBesideARefusedColumn: a login that waits and is refused leaves the switch of
+// the administrator as strong as if none waited.
+func TestExpiryOffBesideARefusedColumn(t *testing.T) {
+	s := newPostgresStateForTest(t)
+	node, err := namedDevices(t, s, s.CreateUserForTest("alice"))().login("laptop")
+	require.NoError(t, err)
+	require.Error(t, report(t, s, node, "lap\x00top"))
+
+	past := time.Now().Add(-time.Minute)
+	_, err = s.SetNodeExpiry(node.ID(), &past)
+	require.NoError(t, err)
+
+	waiting := openLink(t, s, node.MachineKey(), node.NodeKey(), "tag:nobody")
+
+	got, err := s.SetNodeKeyExpiryDisabled(node.ID(), true)
+	require.NoError(t, err)
+
+	row, err := s.db.GetNodeByID(node.ID())
+	require.NoError(t, err)
+
+	held, _ := s.GetNodeByID(node.ID())
+
+	for where, n := range map[string]types.NodeView{
+		"answer": got, "memory": held, "row": row.View(),
+	} {
+		assert.True(t, n.KeyExpiryDisabled(), where)
+		assert.Equal(t, node.NodeKey(), n.NodeKey(), where)
+	}
+
+	assert.True(t, s.isBehind(node.ID()))
+	assert.NotEmpty(t, waiting.req.Refusal())
+	assert.False(t, waiting.req.IsFinished())
+}
+
 // TestLaterWriteStoresWhatAFailedOneLeft: whichever write of a node comes after one that
 // failed, its answer says that the row has both.
 func TestLaterWriteStoresWhatAFailedOneLeft(t *testing.T) {

@@ -2272,6 +2272,12 @@ func (s *State) SetNodeKeyExpiryDisabled(
 	nodeID types.NodeID,
 	disabled bool,
 ) (types.NodeView, error) {
+	writeLocked := func() (types.NodeView, error) {
+		return s.updateNodeExpiryLocked(nodeID, func(node *types.Node) {
+			node.KeyExpiryDisabled = disabled
+		})
+	}
+
 	if disabled {
 		n, done, err := s.expiryOff(
 			nodeID,
@@ -2282,6 +2288,7 @@ func (s *State) SetNodeKeyExpiryDisabled(
 
 				return nil
 			},
+			writeLocked,
 		)
 		if done || err != nil {
 			return n, err
@@ -2294,9 +2301,7 @@ func (s *State) SetNodeKeyExpiryDisabled(
 	}
 	defer unlock()
 
-	return s.updateNodeExpiryLocked(nodeID, func(node *types.Node) {
-		node.KeyExpiryDisabled = disabled
-	})
+	return writeLocked()
 }
 
 // updateNodeExpiryLocked applies update, a change to the node's expiry or
@@ -6783,8 +6788,21 @@ func (s *State) editExpiry(
 	off bool,
 	edit func(*nodeEdit, *types.Node) error,
 ) (types.NodeView, error) {
+	writeLocked := func() (types.NodeView, error) {
+		n, err := s.editNodeIf(id, revision, false, edit)
+		if err != nil {
+			return types.NodeView{}, err
+		}
+
+		if n.IsExpired() {
+			s.clearSSHCheckAuthForNode(id)
+		}
+
+		return s.persistNodeLocked(n)
+	}
+
 	if off {
-		n, done, err := s.expiryOff(id, revision, edit)
+		n, done, err := s.expiryOff(id, revision, edit, writeLocked)
 		if done || err != nil {
 			return n, err
 		}
@@ -6796,16 +6814,7 @@ func (s *State) editExpiry(
 	}
 	defer unlock()
 
-	n, err := s.editNodeIf(id, revision, false, edit)
-	if err != nil {
-		return types.NodeView{}, err
-	}
-
-	if n.IsExpired() {
-		s.clearSSHCheckAuthForNode(id)
-	}
-
-	return s.persistNodeLocked(n)
+	return writeLocked()
 }
 
 type UserDeletion struct {

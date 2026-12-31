@@ -66,12 +66,14 @@ func (s *State) nodeKeyInUse(nodeKey key.NodePublic, machine key.MachinePublic) 
 // waits, and changes nothing then.
 //
 // The login gives the tags it asks for if the user of the node may, as if that user
-// finished it. If not, the edit is all that changes and the client is told why. An older
-// login is not finished instead.
+// finished it. If not, writeLocked, by which the caller does and stores the edit alone
+// under the row lock, is all that is done, and the client is told why. An older login is
+// not finished instead.
 func (s *State) expiryOff(
 	id types.NodeID,
 	revision string,
 	edit func(*nodeEdit, *types.Node) error,
+	writeLocked func() (types.NodeView, error),
 ) (types.NodeView, bool, error) {
 	// Each further try follows a change by someone else. A login that is not finished is
 	// better than a write that never ends.
@@ -96,7 +98,14 @@ func (s *State) expiryOff(
 			return types.NodeView{}, false, err
 		}
 
-		node, finished, err := s.finishWaitingLogin(id, revision, edit, req, data)
+		node, finished, err := s.finishWaitingLogin(
+			id,
+			revision,
+			edit,
+			writeLocked,
+			req,
+			data,
+		)
 		if finished {
 			req.Deliver(types.AuthVerdict{Node: node})
 
@@ -151,11 +160,12 @@ func (s *State) learnWaitingLogin(
 }
 
 // finishWaitingLogin is [State.expiryOff] under the claim of req, the login with data. It
-// returns false without an error if the login is refused and only the edit is done.
+// returns false without an error if the login is refused and writeLocked did the edit.
 func (s *State) finishWaitingLogin(
 	id types.NodeID,
 	revision string,
 	edit func(*nodeEdit, *types.Node) error,
+	writeLocked func() (types.NodeView, error),
 	req *types.AuthRequest,
 	data *types.RegistrationData,
 ) (_ types.NodeView, _ bool, err error) {
@@ -256,14 +266,13 @@ func (s *State) finishWaitingLogin(
 
 	if loginRefused != nil {
 		// Under the same locks, so for the same policy and owner.
-		node, err := s.editNodeIf(id, revision, false, edit)
-		if err != nil {
-			return types.NodeView{}, false, err
+		node, err := writeLocked()
+
+		// An edit that is only not stored is in force too.
+		held, ok := s.GetNodeByID(id)
+		if ok && held.KeyExpiryDisabled() {
+			req.Refuse(loginRefused.Error())
 		}
-
-		req.Refuse(loginRefused.Error())
-
-		node, err = s.persistNodeLocked(node)
 
 		return node, false, err
 	}
