@@ -56,6 +56,11 @@ var (
 		point: "db: query users",
 		calls: []string{"(*Headscale).handleRegister(", "db.authenticateCredential("},
 	}
+	fdLoginServed = fdMoment{
+		name:  "the node of a login is served and its client has no answer",
+		point: "unlock",
+		calls: []string{"(*State).registerAuthRequest(", "sync.OnceFunc."},
+	}
 	fdKeyHolderRead = fdMoment{
 		name:  "a request knows who has its node key and holds no lock",
 		point: "state: snapshot read",
@@ -402,6 +407,7 @@ var fdMustMeet = []string{
 	fdRoutesJudged + "true: " + fdNewApprover,
 	fdRoutesJudged + "true: " + fdByAdminAlone,
 	fdLinkOfNobody,
+	fdOlderLink,
 	fdClientGone,
 	fdExcuse + fdGoesBeside,
 	fdLeavesBeside,

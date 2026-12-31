@@ -38,6 +38,7 @@ type fdLetIn struct {
 
 // What becomes of a login that waits as key expiry goes off, and of the routes of its node.
 const (
+	fdOlderLink    = "expiry off finishes a login whose newer one a person answers beside it"
 	fdLinkOfNobody = "expiry off finishes a login that nobody waits on"
 	fdClientGone   = "a client was gone as expiry off finished its login"
 	fdRoutesJudged = "expiry off, a login finished "
@@ -208,6 +209,14 @@ func (fd *frontDoor) neverExpires(o *op, id types.NodeID) {
 		how,
 		slices.ContainsFunc(fd.beside, func(p *op) bool { return p.login == l }),
 	))
+
+	if slices.ContainsFunc(fd.beside, func(p *op) bool {
+		return p.login != nil && p.login.wait != nil && p.login.wait.old == has &&
+			p.login.wait.turn > made && slices.Contains(fd.over, p.login)
+	}) {
+		fd.counts(fdOlderLink)
+	}
+
 	fd.finishes(l, o, id)
 }
 
@@ -688,11 +697,7 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 			return nil, n
 		}
 
-		if len(fd.waits) >= fdWaits {
-			fd.closesLinks(at, []*op{fd.waits[0].op})
-			fd.waits = fd.waits[1:]
-		}
-
+		fd.closesOldest(at)
 		fd.waits = append(fd.waits, fd.loginWait(at, n, false))
 	}
 
@@ -724,6 +729,84 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.step(fdFinishes + ": beside " + beside)
 
 	return ops, n
+}
+
+// closesOldest makes room for one more login that is left open.
+func (fd *frontDoor) closesOldest(at string) {
+	if len(fd.waits) >= fdWaits {
+		fd.closesLinks(at, []*op{fd.waits[0].op})
+		fd.waits = fd.waits[1:]
+	}
+}
+
+// fdNewerAnswered is the switch of key expiry between the moment that the node of a login
+// is there and the answer to its client: another user answers the newer of two links of an
+// expired device, which leaves the older one to the switch.
+const fdNewerAnswered = "expiry off meets the answer of the newer of two links"
+
+// newerAnswered draws such a race.
+func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
+	other := func(n policymodel.Node) bool {
+		return slices.ContainsFunc(fd.w.Topology.Users, func(u policymodel.User) bool {
+			return u.ID != n.User && fd.loginUser(u)
+		})
+	}
+
+	if !fd.comes(12, fdNewerAnswered) {
+		return nil, policymodel.Node{}
+	}
+
+	n, ok := fd.pick("two logins wait", func(n policymodel.Node, nd *fdNode) bool {
+		return !nd.loggedOut && !n.Tagged() && !fd.keys[n.ID].node.IsZero() && other(n)
+	})
+	if !ok {
+		return nil, n
+	}
+
+	id := n.ID
+
+	if !fd.expired(n) {
+		fd.edit(at, policymodel.SetExpired{ID: id, Expired: true}, nil)
+		fd.quiet(at)
+		fd.elect()
+	}
+
+	for range 2 {
+		// It takes time, and the collector the node.
+		n, ok = fd.w.Topology.Node(id)
+		if !ok {
+			return nil, n
+		}
+
+		fd.closesOldest(at)
+		fd.waits = append(fd.waits, fd.opensLink(
+			at,
+			n,
+			persist.Persist{
+				PrivateNodeKey:    key.NewNode(),
+				OldPrivateNodeKey: fd.nodes[id].tc.Persist().PrivateNodeKey,
+			},
+			fdLinks[2],
+		))
+	}
+
+	fd.model()
+
+	n, ok = fd.w.Topology.Node(id)
+	if !ok || !other(n) {
+		return nil, n
+	}
+
+	w := fd.waits[len(fd.waits)-1]
+	fd.waits = fd.waits[:len(fd.waits)-1]
+	w.notBy = n.User
+
+	answers, off := fd.answersWait(w, n), fd.turnsOff(id)
+	off.machine, off.node = n.Machine(), id
+	fd.comesAt(&fdLoginServed, answers, off, off.isOver)
+	fd.run.tally.step(fdNewerAnswered)
+
+	return []*op{answers, off}, n
 }
 
 // besideExpiryOff draws what comes beside the write that turns the key expiry of n off, nil

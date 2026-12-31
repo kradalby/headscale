@@ -8640,6 +8640,8 @@ type fdWait struct {
 	shared key.NodePrivate
 	// draws, if set, draws what the answer needs, when it comes.
 	draws func()
+	// notBy is the user who does not answer it, 0 for none.
+	notBy uint
 	// login is the login it waits for, if it is one.
 	login *loginOp
 	// old is the node key that it is to replace, zero for none, and turn how many asked
@@ -8663,11 +8665,20 @@ func (w *fdWait) sharedKey() key.NodePublic {
 // leaves it open. Who the person logs in as is drawn once they answer. keyed: it has a
 // node key already.
 func (fd *frontDoor) loginWait(at string, n policymodel.Node, keyed bool) *fdWait {
-	nd := fd.nodes[n.ID]
-
 	// Another client can come under its node key meanwhile ([frontDoor.oneNodeKey]).
-	p, kind := fd.drawLink(nd, keyed)
+	p, kind := fd.drawLink(fd.nodes[n.ID], keyed)
 
+	return fd.opensLink(at, n, p, kind)
+}
+
+// opensLink is [frontDoor.loginWait] for a client that has p, a link of that kind.
+func (fd *frontDoor) opensLink(
+	at string,
+	n policymodel.Node,
+	p persist.Persist,
+	kind string,
+) *fdWait {
+	nd := fd.nodes[n.ID]
 	l := &loginOp{
 		fd: fd, near: n, host: nd.host, client: fd.sibling(nd.tc, p), fresh: true,
 	}
@@ -8714,7 +8725,9 @@ func (fd *frontDoor) loginWait(at string, n policymodel.Node, keyed bool) *fdWai
 	l.wait.draws = func() {
 		us := slices.DeleteFunc(
 			slices.Clone(fd.w.Topology.Users),
-			func(u policymodel.User) bool { return !fd.loginUser(u) },
+			func(u policymodel.User) bool {
+				return !fd.loginUser(u) || u.ID == l.wait.notBy
+			},
 		)
 		l.user = us[uniform(fd.t, len(us), "the open login as")]
 		l.op.user = l.user.ID
@@ -9927,6 +9940,11 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdNewerAnswered,
+		2,
+		nil,
+	},
+	{
 		"a join is decided on again",
 		1,
 		func(fd *frontDoor) bool { return fd.approval },
@@ -10070,6 +10088,10 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		if ops, n := fd.expiryOffMeets(at); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.newerAnswered(at); len(ops) > 0 {
 			return ops, n
 		}
 
