@@ -4408,7 +4408,7 @@ func (fd *frontDoor) overOp(n policymodel.Node, k key.NodePublic) *op {
 		direct, err := tc.newDirect(
 			nd.tc.Persist(),
 			fd.mint("an expiry that is over", fd.loginUserDraw(n), nil).Key,
-			&tailcfg.Hostinfo{BackendLogID: "frontdoor-sibling"},
+			tc.saysOfItself,
 		)
 		if err != nil {
 			fd.t.Fatal(err)
@@ -5161,7 +5161,7 @@ func (fd *frontDoor) reportAs(
 		"a report", id, tc, k,
 		func() {
 			// A login that was refused left its client asking for other tags.
-			tc.Direct().SetHostinfo(hi)
+			tc.says(hi)
 			tc.Direct().SetEndpoints(eps)
 		},
 		func(m *frontDoor, id types.NodeID, at statemodel.Window) {
@@ -5576,7 +5576,7 @@ func (fd *frontDoor) asksOp(
 
 	return fd.saysOp(
 		"tags asked for in a report", id, tc, k,
-		func() { tc.Direct().SetHostinfo(hi) },
+		func() { tc.says(hi) },
 		func(m *frontDoor, id types.NodeID, at statemodel.Window) {
 			m.asks(id, tags, at)
 		},
@@ -7206,14 +7206,19 @@ func (l *loginOp) outcome(m *frontDoor) func(*frontDoor) string {
 
 	l.op.node = id
 
-	// node.expiry's deadlines come from the lives; a token's, and one that the client
-	// asks for, only from here.
+	l.deadline(m, id)
+
+	return func(m *frontDoor) string { return l.judge(m, id, seen) }
+}
+
+// deadline has node id, which the login took, expire when the login says: node.expiry's
+// deadlines come from the lives; a token's, and one that the client asks for, only from
+// here.
+func (l *loginOp) deadline(m *frontDoor, id types.NodeID) {
 	if life := &m.nodes[id].life; (l.byToken() || !l.asks.IsZero()) &&
 		life.Expiry.Set && !life.NoExpiry {
 		m.editModel(policymodel.SetDeadline{ID: id, At: life.Expiry.At.From})
 	}
-
-	return func(m *frontDoor) string { return l.judge(m, id, seen) }
 }
 
 // looksUp has l know whom the name reaches that an administrator approves it by: the
@@ -7935,7 +7940,7 @@ func (fd *frontDoor) sentKey(nv types.NodeView) {
 // sibling is another client of tc's device, which holds the login p.
 func (fd *frontDoor) sibling(tc *TestClient, p persist.Persist) *TestClient {
 	c, err := idleClient(fd.tb, fd.srv, tc.Name+"-again", tc, p, &tailcfg.Hostinfo{
-		BackendLogID: "frontdoor-sibling",
+		BackendLogID: "frontdoor-sibling", Hostname: tc.saysOfItself.Hostname,
 	})
 	if err != nil {
 		fd.t.Fatalf("a client of %s's device: %v", tc.Name, err)
@@ -16634,7 +16639,7 @@ func TestAReportWithoutAnAnswerIsHeardOrNot(t *testing.T) {
 
 	hi := nv.Hostinfo().AsStruct()
 	hi.RequestTags = tagNames([]int{0})
-	tc.Direct().SetHostinfo(hi)
+	tc.says(hi)
 	require.NoError(t, tc.Direct().SendUpdate(t.Context()))
 
 	assert.NotEmpty(t, asks(nil).lastAsked(id))

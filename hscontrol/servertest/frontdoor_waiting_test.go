@@ -54,6 +54,7 @@ const (
 
 	fdFinishesElsewhere = "expiry off finishes a login on an older node, whose client runs "
 	fdFinishesTagged    = "expiry off finishes a login that asks for tags"
+	fdFinishesAsked     = "expiry off finishes a login that asks for an expiry"
 	fdRefusesLink       = "expiry off leaves a login: its user may not give the tags"
 	fdHearsNo           = "a client hears why expiry off did not finish its login"
 )
@@ -455,6 +456,7 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 		l.holds(fd, out.id)
 	}
 
+	l.deadline(fd, out.id)
 	fd.speaks(out.id)
 	fd.nodes[out.id].contact = fd.now()
 }
@@ -468,6 +470,7 @@ func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *log
 	if off.left != nil {
 		l.held, _ = fd.keyGiven(off.left.key)
 		l.client, l.host, l.tags = off.left.client, off.left.host, off.left.tags
+		l.asks = off.left.wants
 	} else {
 		*l = *off.link
 		l.person = nil
@@ -486,6 +489,10 @@ func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *log
 func (fd *frontDoor) countsFinished(off fdTurnedOff, out loginOutcome) {
 	if off.left != nil {
 		fd.counts(fdLinkOfNobody)
+
+		if !off.left.wants.IsZero() {
+			fd.counts(fdFinishesAsked)
+		}
 	} else {
 		fd.counts(fmt.Sprintf(
 			"expiry off finishes a login %s, at once %t",
@@ -650,10 +657,12 @@ type fdAsk struct {
 	client *TestClient
 	old    string
 	key    string
-	// host and tags are what the client says of itself with it, at when.
-	host string
-	tags []int
-	at   time.Time
+	// host and tags are what the client says of itself with it, wants the expiry that it
+	// asks for, or none, and at when.
+	host  string
+	tags  []int
+	wants time.Time
+	at    time.Time
 }
 
 // fdAsks are the requests of a case, in turn.
@@ -677,9 +686,13 @@ func (fd *frontDoor) asksForKeys() {
 		asks.all = append(
 			asks.all,
 			fdAsk{
-				client: tc, old: r.OldNodeKey, key: r.NodeKey, at: time.Now(),
-				host: tc.saysOfItself.Hostname,
-				tags: tagsNamed(tc.saysOfItself.RequestTags),
+				client: tc,
+				old:    r.OldNodeKey,
+				key:    r.NodeKey,
+				host:   tc.saysOfItself.Hostname,
+				tags:   tagsNamed(tc.saysOfItself.RequestTags),
+				wants:  fdMicro(tc.wantsExpiry),
+				at:     time.Now(),
 			},
 		)
 	}
@@ -1083,6 +1096,9 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		fd.waits = append(fd.waits, fd.loginWait(at, n, false))
 	}
 
+	asked := uniform(fd.t, 5, "the last asks for an expiry") == 0 &&
+		fd.leavesAsked(at, id)
+
 	if !early {
 		fd.approversMove(at, id)
 	}
@@ -1094,11 +1110,12 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		return nil, n
 	}
 
+	o, beside := fd.besideExpiryOff(at, n, asked)
+
 	off := fd.turnsOff(id)
 	off.machine, off.node = n.Machine(), id
 	ops := []*op{off}
 
-	o, beside := fd.besideExpiryOff(at, n)
 	if o != nil {
 		ops = append(ops, o)
 	}
@@ -1111,6 +1128,25 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 	fd.run.tally.step(fdFinishes + ": beside " + beside)
 
 	return ops, n
+}
+
+// leavesAsked has a client of node id, which is expired, ask for an expiry: it gets a link
+// and does not wait. It reports whether it did.
+func (fd *frontDoor) leavesAsked(at string, id types.NodeID) bool {
+	n, ok := fd.w.Topology.Node(id)
+	if !ok || !fd.expired(n) {
+		return false
+	}
+
+	tc := fd.nodes[id].tc
+	o := fd.soonerOp(id, fd.sibling(tc, tc.Persist()), fd.keys[id].node)
+	o.machine, o.node = n.Machine(), id
+	ops := []*op{o}
+
+	fd.orders(at, ops, nil, id)
+	fd.afterRace(at, ops, nil)
+
+	return true
 }
 
 // closesOldest makes room for one more login that is left open.
@@ -1193,7 +1229,15 @@ func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
 
 // besideExpiryOff draws what comes beside the write that turns the key expiry of n off, nil
 // for nothing, and its name.
-func (fd *frontDoor) besideExpiryOff(at string, n policymodel.Node) (*op, string) {
+func (fd *frontDoor) besideExpiryOff(
+	at string,
+	n policymodel.Node,
+	asked bool,
+) (*op, string) {
+	if asked {
+		return nil, "a client that asked for an expiry"
+	}
+
 	switch uniform(fd.t, 9, "what comes beside it") {
 	case 0:
 	case 7, 8:

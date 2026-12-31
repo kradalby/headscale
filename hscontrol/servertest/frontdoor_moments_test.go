@@ -451,6 +451,7 @@ var fdMustMeet = []string{
 	"names cross: a write fails true",
 	fdFinishesElsewhere,
 	fdFinishesTagged,
+	fdFinishesAsked,
 	fdHearsNo,
 }
 

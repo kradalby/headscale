@@ -3341,7 +3341,7 @@ func exitRoute(f int) int {
 // its own, as tailscaled does when they change.
 func (fd *frontDoor) report(at string, id types.NodeID, n policymodel.Node) {
 	nd := fd.nodes[id]
-	nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
+	nd.tc.says(fd.hostinfo(n, true))
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -3372,7 +3372,7 @@ func (fd *frontDoor) connect(at string, id types.NodeID) {
 		fd.report(at, id, n)
 	}
 
-	nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
+	nd.tc.says(fd.hostinfo(n, true))
 
 	ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 	defer cancel()
@@ -3901,7 +3901,7 @@ func (fd *frontDoor) weatherOn(at string, kind int, n policymodel.Node) {
 			err = nd.tc.Restart(ctx, fd.hostinfo(n, true))
 		case stepEndpoints:
 			// A login that was refused left its client asking for other tags.
-			nd.tc.Direct().SetHostinfo(fd.hostinfo(n, true))
+			nd.tc.says(fd.hostinfo(n, true))
 			nd.tc.Direct().SetEndpoints(eps)
 			err = nd.tc.Direct().SendUpdate(ctx)
 		}

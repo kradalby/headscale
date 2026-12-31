@@ -48,8 +48,10 @@ type TestClient struct {
 	server  *TestServer
 	direct  *controlclient.Direct
 	authKey string
-	// saysOfItself is what it registers with.
+	// saysOfItself is what it registers with, and wantsExpiry the expiry that the request
+	// under way asks for ([TestClient.SetExpirySooner]).
 	saysOfItself *tailcfg.Hostinfo
+	wantsExpiry  time.Time
 	user         *types.User
 
 	// machineKey survives every login and discoKey every login but
@@ -744,7 +746,7 @@ func (c *TestClient) tryLogin(
 	if c.asks.IsZero() {
 		url, err = c.direct.TryLogin(ctx, flags|c.loginFlags)
 	} else {
-		err = c.direct.SetExpirySooner(ctx, c.asks)
+		err = c.asksExpiry(ctx, c.asks)
 	}
 
 	switch {
@@ -1479,7 +1481,7 @@ func (c *TestClient) RotateDisco(ctx context.Context) error {
 //
 // Safe to call from non-test goroutines.
 func (c *TestClient) SetExpirySooner(ctx context.Context, expiry time.Time) error {
-	err := c.direct.SetExpirySooner(ctx, expiry)
+	err := c.asksExpiry(ctx, expiry)
 	if err != nil {
 		c.mu.Lock()
 		c.registers = append(c.registers, testcapture.RegisterAttempt{Err: err.Error()})
@@ -1487,6 +1489,30 @@ func (c *TestClient) SetExpirySooner(ctx context.Context, expiry time.Time) erro
 	}
 
 	return err
+}
+
+// asksExpiry sends the request of [TestClient.SetExpirySooner].
+func (c *TestClient) asksExpiry(ctx context.Context, expiry time.Time) error {
+	wants := func(t time.Time) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		c.wantsExpiry = t
+	}
+
+	wants(expiry)
+	defer wants(time.Time{})
+
+	return c.direct.SetExpirySooner(ctx, expiry)
+}
+
+// says has the client say hi of itself from now on.
+func (c *TestClient) says(hi *tailcfg.Hostinfo) {
+	c.mu.Lock()
+	c.saysOfItself = hi
+	c.mu.Unlock()
+
+	c.direct.SetHostinfo(hi)
 }
 
 // Persist returns the client's current login: its node keys and user.
