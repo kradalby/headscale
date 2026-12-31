@@ -272,6 +272,8 @@ const (
 		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
 	routeLate = "ROUTE_LATE: after a login that costs a router its approval, SaaS may tell open sessions which " +
 		"other router has the route only at a later change; a new session knows it, and headscale tells all at once"
+	nameReported = "NAME_REPORTED: a login finished by the expiry switch brings a new host name, but SaaS names the " +
+		"device after it only when a client on the device reports it; headscale does so with the login"
 	waitingRole = "WAITING_ROLE: an admin may have any tag on SaaS and take any tagged device, so the login their " +
 		"device waits on gets a tag that is another user's when the key expiry goes off, or lands on the machine's " +
 		"other device that has one; headscale has no admin role"
@@ -456,7 +458,35 @@ var reauthDiffers = map[string]map[string]string{
 		"node-route-dropped-tags/rx-two-gone-drop/rx-two-gone/served-obs":             "allowed [10.21.2.0/24 10.23.2.0/24] primary [10.21.2.0/24 10.23.2.0/24]",
 		"node-route-dropped-tags/rx-two-gone-drop/rx-two/served-obs":                  "allowed [10.23.1.0/24] primary [10.23.1.0/24]",
 	},
+	nameReported: {
+		"node-off-slot-runs/oz-exp1-10-bounce/oz-exp1/name":         "oz-exp1; oz-exp1-late",
+		"node-off-slot-runs/oz-exp1-8-idleoff/oz-exp1/name":         "oz-exp1; oz-exp1-late",
+		"node-off-slot-runs/oz-exp1-9-wait/oz-exp1/name":            "oz-exp1; oz-exp1-late",
+		"node-off-slot-runs/oz-exp2-10-bounce/oz-exp2r2/name":       "oz-exp2r2; oz-exp2r2-late",
+		"node-off-slot-runs/oz-exp2-8-idleoff/oz-exp2r2/name":       "oz-exp2r2; oz-exp2r2-late",
+		"node-off-slot-runs/oz-exp2-9-wait/oz-exp2r2/name":          "oz-exp2r2; oz-exp2r2-late",
+		"node-off-slot-runs/oz-gone1-10-start/oz-gone1r2/name":      "oz-gone1r2; oz-gone1r2-late",
+		"node-off-slot-runs/oz-gone1-8-idleoff/oz-gone1r2/name":     "oz-gone1r2; oz-gone1r2-late",
+		"node-off-slot-runs/oz-gone1-9-wait/oz-gone1r2/name":        "oz-gone1r2; oz-gone1r2-late",
+		"node-off-slot-runs/oz-gone2-10-start/oz-gone2r2/name":      "oz-gone2r2; oz-gone2r2-late",
+		"node-off-slot-runs/oz-gone2-8-idleoff/oz-gone2r2/name":     "oz-gone2r2; oz-gone2r2-late",
+		"node-off-slot-runs/oz-gone2-9-wait/oz-gone2r2/name":        "oz-gone2r2; oz-gone2r2-late",
+		"node-off-slot-runs/oz-switch1-7-idleoff/oz-switch1/name":   "oz-switch1; oz-switch1-late",
+		"node-off-slot-runs/oz-switch1-8-wait/oz-switch1/name":      "oz-switch1; oz-switch1-late",
+		"node-off-slot-runs/oz-switch1-9-bounce/oz-switch1/name":    "oz-switch1; oz-switch1-late",
+		"node-off-slot-runs/oz-switch2-7-idleoff/oz-switch2r3/name": "oz-switch2r3; oz-switch2r3-late",
+		"node-off-slot-runs/oz-switch2-8-wait/oz-switch2r3/name":    "oz-switch2r3; oz-switch2r3-late",
+		"node-off-slot-runs/oz-switch2-9-bounce/oz-switch2r3/name":  "oz-switch2r3; oz-switch2r3-late",
+	},
 	keyToldAtOnce: {
+		"node-off-slot-runs/oz-login1-7-idleoff/oz-login1r3/peer-key-obs":                "current",
+		"node-off-slot-runs/oz-login1-7-idleoff/oz-login1r3/self":                        "oz-login1r3#2, approved true, sees peers true",
+		"node-off-slot-runs/oz-login1-8-wait/oz-login1r3/peer-key-obs":                   "current",
+		"node-off-slot-runs/oz-login1-8-wait/oz-login1r3/self":                           "oz-login1r3#2, approved true, sees peers true",
+		"node-off-slot-runs/oz-login2-7-idleoff/oz-login2r2/peer-key-obs":                "current",
+		"node-off-slot-runs/oz-login2-7-idleoff/oz-login2r2/self":                        "oz-login2r2#2, approved true, sees peers true",
+		"node-off-slot-runs/oz-login2-8-wait/oz-login2r2/peer-key-obs":                   "current",
+		"node-off-slot-runs/oz-login2-8-wait/oz-login2r2/self":                           "oz-login2r2#2, approved true, sees peers true",
 		"node-expiry-off-stream-later/xt-join-write/xt-join/self":                        "xt-join, approved true, sees peers true",
 		"node-expiry-off-stream-later/xt-join-write/xt-join/peer-key-obs":                "current",
 		"node-expiry-off-stream-later/xt-policy-write/xt-policy/self":                    "xt-policy, approved true, sees peers false",
