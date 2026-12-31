@@ -95,7 +95,7 @@ var faultCases = []struct {
 	{
 		fault: "a change of many nodes leaves one out",
 		seed:  "2281000300",
-		race:  "step 42: a deletion × a decision on the device",
+		race:  "step 27: a deletion × a decision on the device",
 	},
 	{
 		fault:    "a change of many nodes leaves one out",
