@@ -737,11 +737,41 @@ func (o *op) firstLost(errs ...error) error {
 	return cmp.Or(errs...)
 }
 
-// cutBy reports whether o was under way when one of ops broke the connections.
+// cutBy reports whether o was under way when one of ops broke the connections, or is the
+// first request of its client after that, which can still go out on the broken one.
 func (o *op) cutBy(ops []*op) bool {
 	return slices.ContainsFunc(ops, func(p *op) bool {
-		return p.breaks && p.began < o.ended && o.began < p.ended
+		if !p.breaks || p.began >= o.ended {
+			return false
+		}
+
+		return o.began < p.ended ||
+			o.client != nil && !slices.ContainsFunc(ops, func(q *op) bool {
+				return q != o && q.client == o.client && p.began < q.ended &&
+					q.began < o.began
+			})
 	})
+}
+
+// TestABrokenConnectionCostsOneRequest: a client learns of it from one request, that
+// which was under way or its next. One that speaks on no connection it had loses none.
+func TestABrokenConnectionCostsOneRequest(t *testing.T) {
+	tc := &TestClient{}
+	breaks := &op{breaks: true, began: 3, ended: 4}
+	before := &op{client: tc, began: 1, ended: 2}
+	under := &op{client: tc, began: 2, ended: 5}
+	first := &op{client: tc, began: 6, ended: 7}
+	next := &op{client: tc, began: 8, ended: 9}
+	other := &op{client: &TestClient{}, began: 5, ended: 6}
+	admin := &op{began: 5, ended: 6}
+
+	assert.False(t, before.cutBy([]*op{before, breaks}))
+	assert.True(t, under.cutBy([]*op{under, breaks, first}))
+	assert.False(t, first.cutBy([]*op{under, breaks, first}))
+	assert.True(t, first.cutBy([]*op{before, breaks, other, first, next}))
+	assert.False(t, next.cutBy([]*op{breaks, first, next}))
+	assert.False(t, admin.cutBy([]*op{breaks, admin}))
+	assert.False(t, first.cutBy([]*op{first, next}), "nothing broke")
 }
 
 // lostAnswer reports whether err is a connection that broke, not an answer.
