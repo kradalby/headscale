@@ -23,6 +23,9 @@ const scheduleSteps = 192
 // rankedSteps is the bound of a ranked Run, whose choices are not drawn.
 const rankedSteps = 512
 
+// ranksDrawn is how many ranks a ranked Run draws from.
+const ranksDrawn = 8
+
 // networkReads is how often in a row every goroutine that is not waiting must
 // be read as waiting for the network, before the schedule takes it to wait for
 // one it holds: a statement does for a row another transaction has locked. Every
@@ -92,6 +95,8 @@ type hold struct {
 	// by names the goroutine held.
 	by      string
 	release chan struct{}
+	// gives is that it goes on after all others ([Schedule.GiveWay]).
+	gives bool
 }
 
 // NewSchedule is t's schedule. Make it inside the case's bubble.
@@ -111,6 +116,17 @@ func (s *Schedule) On() bool {
 // draw releases it. At "unlock", where it let go of a lock, it does so only if one waited
 // for a lock when all were last idle: that one has it then.
 func (s *Schedule) Yield(point string) {
+	s.yield(point, false)
+}
+
+// GiveWay is Yield for who waits for another to come: only a schedule that draws each step
+// has it go on while another can, or an op can start. A run whose ops go on one by one
+// would else have it wait in vain.
+func (s *Schedule) GiveWay(point string) {
+	s.yield(point, true)
+}
+
+func (s *Schedule) yield(point string, gives bool) {
 	s.mu.Lock()
 
 	if !s.on || s.observing || point == "unlock" && !s.locked {
@@ -119,7 +135,9 @@ func (s *Schedule) Yield(point string) {
 		return
 	}
 
-	h := hold{point: point, by: goroutineName(), release: make(chan struct{})}
+	h := hold{
+		point: point, by: goroutineName(), release: make(chan struct{}), gives: gives,
+	}
 	s.held = append(s.held, h)
 	s.mu.Unlock()
 
@@ -269,7 +287,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 	rank := func(name string) int {
 		r, ok := ranks[name]
 		if !ok {
-			r = rapid.IntRange(0, 7).Draw(s.t, label+": rank")
+			r = rapid.IntRange(0, ranksDrawn-1).Draw(s.t, label+": rank")
 			ranks[name] = r
 		}
 
@@ -355,10 +373,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 
 		switch {
 		case !on || steps > limit:
-			// The longest held first, and the next op once nobody is.
-			if next < len(ops) && len(held) > 0 {
-				i = 1
-			}
+			i = oneByOne(held, nil, next < len(ops))
 		case parkAt >= 0:
 			if parked == nil && len(held) > 0 && steps > parkAt {
 				parked = held[0].release
@@ -366,31 +381,25 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 				s.t.Logf("%s: park %s", label, held[0].point)
 			}
 
-			i = slices.IndexFunc(held, func(h hold) bool { return h.release != parked })
-
-			switch {
-			case i < 0:
-				i = 0 // the next op, or the parked goroutine
-			case next < len(ops):
-				i++
-			}
+			i = oneByOne(held, parked, next < len(ops))
 		case ranks == nil:
 			i = rapid.IntRange(0, choices-1).Draw(s.t, label)
 		default:
-			var names []string
+			var turns []int
 			if next < len(ops) {
-				names = append(names, fmt.Sprintf("op %d", next))
+				turns = append(turns, rank(fmt.Sprintf("op %d", next)))
 			}
 
 			for _, h := range held {
-				names = append(names, h.by)
+				turn := rank(h.by)
+				if h.gives {
+					turn += ranksDrawn
+				}
+
+				turns = append(turns, turn)
 			}
 
-			for j, name := range names {
-				if rank(name) < rank(names[i]) {
-					i = j
-				}
-			}
+			i = slices.Index(turns, slices.Min(turns))
 		}
 
 		if next < len(ops) {
@@ -419,6 +428,31 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 		)
 		close(h.release)
 	}
+}
+
+// oneByOne is the choice of a run whose ops go on one by one: the longest held, then the
+// next op, if there is one, then who gives way, and parked last. The next op is choice 0,
+// and each held one's index is one more then.
+func oneByOne(held []hold, parked chan struct{}, next bool) int {
+	i := slices.IndexFunc(held, func(h hold) bool {
+		return h.release != parked && !h.gives
+	})
+
+	if i < 0 && next {
+		return 0
+	}
+
+	if i < 0 {
+		i = max(0, slices.IndexFunc(held, func(h hold) bool {
+			return h.release != parked
+		}))
+	}
+
+	if next {
+		i++
+	}
+
+	return i
 }
 
 // order is who is held, the longest held first. One release can wake many, and

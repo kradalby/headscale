@@ -76,6 +76,45 @@ func TestScheduleReachesInterleavings(t *testing.T) {
 	}, "a1 a2 b1 b2", "a1 b1 a2 b2", "b1 b2 a1 a2")
 }
 
+// One that waits at a point for another to come meets it in every kind of run, and goes
+// on once the other waits for it.
+func TestScheduleHasOthersComeFirst(t *testing.T) {
+	for seed := range 200 {
+		rapid.Custom(func(rt *rapid.T) bool {
+			ClockCase(t, func() {
+				var (
+					s    = NewSchedule(rt)
+					mu   sync.Mutex
+					came atomic.Bool
+				)
+
+				s.Run("ab", nil, func() {
+					s.Yield("a1")
+					mu.Lock()
+					defer mu.Unlock()
+
+					for range 20 {
+						s.GiveWay("a waits for b")
+					}
+
+					if !came.Load() {
+						t.Errorf("seed %d: b did not come", seed)
+					}
+				}, func() {
+					s.Yield("b1")
+					came.Store(true)
+					mu.Lock()
+					defer mu.Unlock()
+
+					s.Yield("b2")
+				})
+			})
+
+			return true
+		}).Example(seed)
+	}
+}
+
 // The draws alone decide which goroutine goes on, whichever of those that one
 // release woke comes to its point first.
 func TestScheduleReplays(t *testing.T) {

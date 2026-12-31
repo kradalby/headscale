@@ -6656,7 +6656,7 @@ func (fd *frontDoor) letGo(point string, done func() bool) {
 		}
 
 		passed := fd.passed.Load()
-		fd.sched.Yield(point)
+		fd.sched.GiveWay(point)
 
 		alone++
 
