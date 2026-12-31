@@ -24,7 +24,6 @@ type fdMoment struct {
 	// skips is how often the race is there before.
 	skips atomic.Int64
 
-	once sync.Once
 	// comes reports whether what was to come then did, which reached keeps.
 	comes   func() bool
 	reached atomic.Bool
@@ -82,13 +81,14 @@ var (
 	}
 )
 
-// here reports whether m is now, at point of this goroutine.
+// here reports whether m is now, at point of this goroutine: for one of them only. Another
+// that waited there too might be what is to come, and all would go on at one time.
 func (m *fdMoment) here(point string) bool {
 	at := point == m.point || m.point == "" && slices.Contains(fdInsides, point)
 
 	return at &&
 		!slices.ContainsFunc(m.calls, func(call string) bool { return !inCall(call) }) &&
-		m.skips.Add(-1) < 0
+		m.skips.Add(-1) == -1
 }
 
 // comesBetween has o come once goes, a deletion, has the row and not the memory, which

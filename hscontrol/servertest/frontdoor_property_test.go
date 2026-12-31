@@ -1214,7 +1214,7 @@ func (fd *frontDoor) yield(point string) {
 
 	for _, m := range *between {
 		if m.here(point) {
-			m.once.Do(func() { m.reached.Store(m.comes()) })
+			m.reached.Store(m.comes())
 		}
 	}
 }
