@@ -65,6 +65,16 @@ var (
 		point: "unlock",
 		calls: []string{"(*State).registerAuthRequest(", "sync.OnceFunc."},
 	}
+	fdSwitchedOff = fdMoment{
+		name:  "expiry is off and the login of the node is not finished",
+		point: "unlock",
+		calls: []string{"(*State).expiryOff(", "sync.OnceFunc."},
+	}
+	fdFinishBegins = fdMoment{
+		name:  "expiry is off and the login of the node is being finished",
+		point: "db: query users",
+		calls: []string{"(*State).finishWaitingLogin("},
+	}
 	fdKeyHolderRead = fdMoment{
 		name:  "a request knows who has its node key and holds no lock",
 		point: "state: snapshot read",
@@ -107,6 +117,16 @@ func (fd *frontDoor) comesAt(m *fdMoment, first, o *op, done func() bool) {
 
 		return done()
 	})
+}
+
+// comeAt is [frontDoor.comesAt] for ops, one after another.
+func (fd *frontDoor) comeAt(m *fdMoment, first *op, ops []*op) {
+	last := ops[len(ops)-1]
+	fd.comesAt(m, first, ops[0], func() bool { return last.isOver() })
+
+	for i, o := range ops[1:] {
+		o.after, o.over = ops[i], make(chan struct{})
+	}
 }
 
 // waitsAt has whoever is first at the moment m do comes, which reports whether what was to
@@ -461,6 +481,9 @@ var fdMustMeet = []string{
 	fdFinishesTagged,
 	fdFinishesAsked,
 	fdHearsNo,
+	fdHearsNo + fdAsItWaits,
+	fdAtMoment + fdSwitchedOff.name,
+	fdAtMoment + fdFinishBegins.name,
 }
 
 // fdMustMeetLost are those that take a database which loses an answer.

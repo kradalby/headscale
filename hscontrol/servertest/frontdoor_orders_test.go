@@ -8843,6 +8843,8 @@ type fdWait struct {
 	turn int
 	// had is old as its client held it.
 	had key.NodePrivate
+	// hears is that its client waits for the answer already.
+	hears *fdHears
 }
 
 // sharedKey is the node key of the login that w waits for, zero for none.

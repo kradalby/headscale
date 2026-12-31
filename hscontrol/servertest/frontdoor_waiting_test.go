@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -557,10 +558,8 @@ func (fd *frontDoor) hearNo(at string) {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
-		c := r.login.client
-		c.silent = true
-		err := c.resumeLogin(ctx, r.login.url, func(string) error { return nil })
-		c.silent = false
+		waited := w.hears != nil
+		err := fd.hearsEnd(ctx, r.login)
 
 		if err == nil || !strings.Contains(err.Error(), r.why) {
 			fd.t.Fatalf(
@@ -573,6 +572,90 @@ func (fd *frontDoor) hearNo(at string) {
 		}
 
 		fd.run.tally.step(fdHearsNo)
+
+		if waited {
+			fd.run.tally.step(fdHearsNo + fdAsItWaits)
+		}
+	}
+}
+
+// fdAsItWaits ends the name of what a client is told that waited for the answer before it
+// was there.
+const fdAsItWaits = ", as it waits"
+
+// fdHears is a client that waits for the answer to its login while a race runs.
+type fdHears struct {
+	ended    chan error
+	stop     func()
+	since    time.Time
+	attempts int
+}
+
+// waitsNow has the client of w wait for the answer from now on.
+func (fd *frontDoor) waitsNow(w *fdWait) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fd.tb.Cleanup(cancel)
+
+	c := w.login.client
+	h := &fdHears{
+		ended: make(chan error, 1), stop: cancel, since: time.Now(),
+		attempts: len(c.RegisterAttempts()),
+	}
+	w.hears, c.silent = h, true
+
+	go func() {
+		h.ended <- c.resumeLogin(ctx, w.login.url, func(string) error { return nil })
+	}()
+
+	time.Sleep(time.Millisecond) //nolint:forbidigo // the bubble's clock
+}
+
+// hearsEnd is how l ends for its client, which waits for it already or asks now.
+func (fd *frontDoor) hearsEnd(ctx context.Context, l *loginOp) error {
+	h := l.wait.hears
+	l.wait.hears = nil
+
+	defer func() { l.client.silent = false }()
+
+	if h != nil {
+		defer h.stop()
+
+		select {
+		case err := <-h.ended:
+			// A server that ends takes the answer along.
+			if err == nil || !fd.restarted.After(h.since) {
+				return err
+			}
+		case <-ctx.Done():
+			h.stop()
+
+			return errors.Join(ctx.Err(), <-h.ended)
+		}
+	}
+
+	l.client.silent = true
+
+	return l.client.resumeLogin(ctx, l.url, func(string) error { return nil })
+}
+
+// stopsWaiting has the clients go that wait for the answer to one of waits still, which
+// nobody may have told of an end of theirs if it is open.
+func (fd *frontDoor) stopsWaiting(at string, over, open []*fdWait) {
+	for i, w := range slices.Concat(over, open) {
+		h := w.hears
+		if h == nil {
+			continue
+		}
+
+		h.stop()
+
+		err := <-h.ended
+		w.hears, w.login.client.silent = nil, false
+
+		if !errors.Is(err, context.Canceled) && !w.lost && i >= len(over) &&
+			!fd.restarted.After(h.since) && time.Since(w.opened) < fdLinkFor {
+			fd.t.Fatalf("%s: a client is told %v of its login, which is open", at, err)
+		}
 	}
 }
 
@@ -931,8 +1014,21 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 
 	fd.hearNo(at)
 
+	var over, open []*fdWait
+
+	for _, w := range fd.waits {
+		if w.login != nil && fd.isOver(w.login) {
+			over = append(over, w)
+		} else {
+			open = append(open, w)
+		}
+	}
+
+	defer fd.stopsWaiting(at, over, open)
+
 	finished := fd.finished
 	fd.finished, fd.over = nil, nil
+
 	fd.waits = slices.DeleteFunc(fd.waits, func(w *fdWait) bool {
 		return slices.ContainsFunc(
 			finished,
@@ -956,7 +1052,10 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 			continue
 		}
 
-		if uniform(fd.t, 3, "its client is gone") == 0 {
+		attempts := len(l.client.RegisterAttempts())
+		if h := l.wait.hears; h != nil {
+			attempts = h.attempts
+		} else if uniform(fd.t, 3, "its client is gone") == 0 {
 			fd.lockedOut(at, n, l)
 
 			continue
@@ -965,11 +1064,7 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
-		attempts := len(l.client.RegisterAttempts())
-		l.client.silent = true
-		l.err = l.client.resumeLogin(ctx, l.url, func(string) error { return nil })
-		l.client.silent = false
-
+		l.err = fd.hearsEnd(ctx, l)
 		if l.err != nil {
 			fd.t.Fatalf(
 				"%s: the login that n%d waited on was finished, and it is not let in: %v",
@@ -1118,7 +1213,7 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		fd.waits = append(fd.waits, fd.loginWait(at, n, false))
 	}
 
-	asked := uniform(fd.t, 5, "the last asks for an expiry") == 0 &&
+	asked := uniform(fd.t, 8, "the last asks for an expiry") == 0 &&
 		fd.leavesAsked(at, id)
 
 	if !early {
@@ -1136,10 +1231,19 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 
 	off := fd.turnsOff(id)
 	off.machine, off.node = n.Machine(), id
-	ops := []*op{off}
+	ops := append([]*op{off}, o...)
 
-	if o != nil {
-		ops = append(ops, o)
+	if len(o) > 0 && uniform(fd.t, 4, "between the two writes") > 0 {
+		// Most others wait for the locks that a login holds.
+		m := &fdSwitchedOff
+		if (beside == fdExpiryOn || beside == fdItsDeletion) &&
+			rapid.Bool().Draw(fd.t, "as the login is being finished") {
+			m = &fdFinishBegins
+		}
+
+		fd.comeAt(m, off, o)
+
+		beside += ", between the two writes"
 	}
 
 	if fd.forgetful && uniform(fd.t, 3, "its COMMIT is lost") == 0 {
@@ -1249,19 +1353,98 @@ func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
 	return []*op{answers, off}, n
 }
 
+// What [frontDoor.changesBetween] calls two of its changes.
+const (
+	fdExpiryOn    = "expiry on"
+	fdItsDeletion = "its deletion"
+)
+
+// changesBetween draws what may keep the login from being finished once the key expiry of n
+// is off, or change what it does: any write of the node, or of what the login asks for.
+func (fd *frontDoor) changesBetween(at string, n policymodel.Node) ([]*op, string) {
+	owner, owned := fd.w.Topology.User(n.User)
+	owned = owned && !n.Tagged()
+
+	switch uniform(fd.t, 9, "what changes it between") {
+	case 0, 7:
+		return []*op{fd.expiryOnOp(n.ID)}, fdExpiryOn
+	case 1, 2:
+		var tags []int
+
+		for t := range policymodel.Tags {
+			if fd.w.Policy.DefinesTag(t) {
+				tags = append(tags, t)
+			}
+		}
+
+		if len(tags) == 0 {
+			break
+		}
+
+		// Its user can still take the node with a tag of their own.
+		v := policymodel.NewView(fd.w)
+		theirs := slices.DeleteFunc(
+			slices.Clone(tags),
+			func(t int) bool { return !v.UserOwnsTag(n.User, t) },
+		)
+
+		if len(theirs) > 0 && uniform(fd.t, 3, "any tag") > 0 {
+			tags = theirs
+		}
+
+		t := tags[uniform(fd.t, len(tags), "the tag it gets")]
+		gives := fd.tagsOp(n.ID, []int{t})
+
+		others := slices.DeleteFunc(
+			slices.Clone(fd.w.Topology.Users),
+			func(u policymodel.User) bool {
+				return u.ID == n.User || !fd.loginUser(u) || !v.UserOwnsTag(u.ID, t)
+			},
+		)
+
+		if len(others) == 0 || rapid.Bool().Draw(fd.t, "tags alone") {
+			if v.UserOwnsTag(n.User, t) {
+				return []*op{gives}, "tags of its user"
+			}
+
+			return []*op{gives}, "tags"
+		}
+
+		u := others[uniform(fd.t, len(others), "who takes it")]
+
+		return []*op{gives, fd.sureLogin(at, n, u).op}, "tags, and another user"
+	case 3, 4:
+		if owned && fd.loginUser(owner) {
+			return []*op{fd.sureLogin(at, n, owner).op}, "a login of its user"
+		}
+	case 5:
+		if owned {
+			return []*op{fd.userEndOp(owner, true)}, "the end of its user"
+		}
+	case 6:
+		return []*op{fd.deletionOp(n.ID)}, fdItsDeletion
+	}
+
+	return []*op{fd.opDraw(at, n)}, "another write"
+}
+
 // besideExpiryOff draws what comes beside the write that turns the key expiry of n off, nil
 // for nothing, and its name.
 func (fd *frontDoor) besideExpiryOff(
 	at string,
 	n policymodel.Node,
 	asked bool,
-) (*op, string) {
+) ([]*op, string) {
 	if asked {
 		return nil, "a client that asked for an expiry"
 	}
 
-	switch uniform(fd.t, 9, "what comes beside it") {
+	switch uniform(fd.t, 24, "what comes beside it") {
 	case 0:
+	case 9, 10, 11, 12:
+		fd.waitsNow(fd.waits[len(fd.waits)-1])
+
+		return nil, "a client that waits"
 	case 7, 8:
 		// The server still knows the link, and gives the node its key, which no client has.
 		fd.waits = fd.waits[:len(fd.waits)-1]
@@ -1270,13 +1453,13 @@ func (fd *frontDoor) besideExpiryOff(
 	case 5, 6:
 		// Whose routes the write judges goes by the policy that it finds.
 		if o := fd.approversMoveOp(n); o != nil {
-			return o, "a policy that approves otherwise"
+			return []*op{o}, "a policy that approves otherwise"
 		}
 	case 1, 2:
 		w := fd.waits[len(fd.waits)-1]
 		fd.waits = fd.waits[:len(fd.waits)-1]
 
-		return fd.answersWait(w, n), "a person"
+		return []*op{fd.answersWait(w, n)}, "a person"
 	case 3:
 		// Another client under the node key that the link is to give.
 		if w := fd.waits[len(fd.waits)-1]; !w.shared.IsZero() {
@@ -1288,7 +1471,7 @@ func (fd *frontDoor) besideExpiryOff(
 				false,
 			)
 			if rapid.Bool().Draw(fd.t, "that one comes with it") {
-				return o, "another client under its node key"
+				return []*op{o}, "another client under its node key"
 			}
 
 			ops := []*op{o}
@@ -1298,12 +1481,20 @@ func (fd *frontDoor) besideExpiryOff(
 			return nil, "a node that has its key"
 		}
 	default:
-		o := fd.opDraw(at, n)
-		if o.node == 0 && o.machine == 0 && o.user == 0 && o.key == "" {
-			o.machine, o.node = n.Machine(), n.ID
+		wait := fd.waits[len(fd.waits)-1]
+		ops, name := fd.changesBetween(at, n)
+
+		if ops[0].login == nil && rapid.Bool().Draw(fd.t, "its client waits too") {
+			fd.waitsNow(wait)
 		}
 
-		return o, "another write"
+		for _, o := range ops {
+			if o.node == 0 && o.machine == 0 && o.user == 0 && o.key == "" {
+				o.machine, o.node = n.Machine(), n.ID
+			}
+		}
+
+		return ops, name
 	}
 
 	return nil, "nothing"
