@@ -190,6 +190,95 @@ func (fd *frontDoor) linksDiffer(over map[*loginOp]bool) string {
 	return ""
 }
 
+// asksLinks has the client of each login ask that over says is open. A login that was
+// refused leaves the nodes as one does that was dropped, as its node changed before.
+func (fd *frontDoor) asksLinks(over map[*loginOp]bool) map[*loginOp]string {
+	refused := map[*loginOp]string{}
+
+	for _, w := range fd.waits {
+		if is, read := over[w.login]; !read || is {
+			continue
+		}
+
+		// Under the node key of a node it is that one, whatever waits.
+		_, held := fd.srv.State().GetNodeByNodeKey(w.sharedKey())
+		if held {
+			continue
+		}
+
+		var err error
+
+		if w.hears != nil {
+			select {
+			case err = <-w.hears.ended:
+				w.hears.ended <- err
+			default:
+			}
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+			err = fd.hearsEnd(ctx, w.login)
+
+			cancel()
+		}
+
+		refused[w.login] = ""
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			refused[w.login] = err.Error()
+		}
+	}
+
+	return refused
+}
+
+// refusalsDiffer is what is wrong with this model if refused is what the clients of the
+// logins left open are told.
+func (fd *frontDoor) refusalsDiffer(refused map[*loginOp]string) string {
+	for l, is := range refused {
+		want := l.wait.refused
+
+		for _, r := range fd.toldNo {
+			if r.login == l {
+				want = r.why
+			}
+		}
+
+		if (is == "") != (want == "") || !strings.Contains(is, want) {
+			return fmt.Sprintf(
+				"the client of the login left open on n%d's device is told %q, the model %q",
+				l.near.ID,
+				is,
+				want,
+			)
+		}
+	}
+
+	return ""
+}
+
+// TestOrdersDifferInWhichLoginIsRefused: what the client of a login left open is told
+// tells two orders apart that end with the same nodes.
+func TestOrdersDifferInWhichLoginIsRefused(t *testing.T) {
+	t.Parallel()
+
+	l := &loginOp{near: policymodel.Node{ID: 7}, wait: &fdWait{}}
+	dropped := &frontDoor{}
+	refused := &frontDoor{toldNo: []fdToldNo{{login: l, why: "not a"}}}
+
+	assert.Empty(t, dropped.refusalsDiffer(map[*loginOp]string{l: ""}))
+	assert.NotEmpty(t, dropped.refusalsDiffer(map[*loginOp]string{l: "it is not a"}))
+	assert.Empty(t, refused.refusalsDiffer(map[*loginOp]string{l: "it is not a"}))
+	assert.NotEmpty(t, refused.refusalsDiffer(map[*loginOp]string{l: "it is not b"}))
+	assert.NotEmpty(t, refused.refusalsDiffer(map[*loginOp]string{l: ""}))
+	assert.Empty(t, refused.refusalsDiffer(nil), "nobody asked")
+
+	l.wait.refused = "not a"
+	assert.Empty(
+		t,
+		dropped.refusalsDiffer(map[*loginOp]string{l: "it is not a"}),
+		"before",
+	)
+}
+
 // TestOrdersDifferInWhichLoginIsOver: what an administrator reads of a login left open
 // tells two orders apart that end with the same nodes.
 func TestOrdersDifferInWhichLoginIsOver(t *testing.T) {
@@ -545,6 +634,10 @@ func (fd *frontDoor) hearNo(at string) {
 
 	for _, r := range told {
 		w := r.login.wait
+		if w != nil {
+			w.refused = r.why
+		}
+
 		if w == nil || w.lost || !slices.Contains(fd.waits, w) || fd.isOver(r.login) ||
 			time.Since(w.opened) >= fdLinkFor {
 			continue
@@ -1202,7 +1295,8 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		fd.approversMove(at, id)
 	}
 
-	for range 1 + uniform(fd.t, 2, "links") {
+	links := 1 + uniform(fd.t, 2, "links")
+	for i := range links {
 		// It takes time, and the collector the node.
 		n, ok = fd.w.Topology.Node(id)
 		if !ok {
@@ -1210,7 +1304,17 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		}
 
 		fd.closesOldest(at)
-		fd.waits = append(fd.waits, fd.loginWait(at, n, false))
+
+		p, kind := fd.drawLink(fd.nodes[id], false)
+		has := fd.nodes[id].tc.Persist().PrivateNodeKey
+
+		// The last is mostly the one that expiry off finishes.
+		if i == links-1 && !has.IsZero() && uniform(fd.t, 4, "of any kind") > 0 {
+			p = persist.Persist{PrivateNodeKey: key.NewNode(), OldPrivateNodeKey: has}
+			kind = fdLinks[2]
+		}
+
+		fd.waits = append(fd.waits, fd.opensLink(at, n, p, kind))
 	}
 
 	asked := uniform(fd.t, 8, "the last asks for an expiry") == 0 &&
@@ -1465,7 +1569,7 @@ func (fd *frontDoor) besideExpiryOff(
 		fd.waits = fd.waits[:len(fd.waits)-1]
 
 		return []*op{fd.answersWait(w, n)}, "a person"
-	case 3:
+	case 3, 13, 14:
 		// Another client under the node key that the link is to give.
 		if w := fd.waits[len(fd.waits)-1]; !w.shared.IsZero() {
 			o := fd.sharing(

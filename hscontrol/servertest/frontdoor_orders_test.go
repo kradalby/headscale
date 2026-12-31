@@ -1559,6 +1559,10 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	if !atOnce {
 		before.linksOver = fd.readsLinks(at)
+
+		if slices.ContainsFunc(ops, func(o *op) bool { return o.next != nil }) {
+			before.linksRefused = fd.asksLinks(before.linksOver)
+		}
 	}
 
 	fd.faults.tallies(fd.run.tally)
@@ -1723,6 +1727,10 @@ func (fd *frontDoor) endsAs(
 	m.collected(before, fd)
 
 	if d := m.linksDiffer(before.linksOver); d != "" && !reloaded {
+		return d
+	}
+
+	if d := m.refusalsDiffer(before.linksRefused); d != "" && !reloaded {
 		return d
 	}
 
@@ -8843,6 +8851,9 @@ type fdWait struct {
 	turn int
 	// had is old as its client held it.
 	had key.NodePrivate
+	// refused is why expiry off could not finish it, which its client is told each time
+	// that it asks.
+	refused string
 	// hears is that its client waits for the answer already.
 	hears *fdHears
 }
@@ -10160,7 +10171,7 @@ var fdAims = []struct {
 	},
 	{
 		fdFinishes,
-		3,
+		5,
 		nil,
 	},
 	{

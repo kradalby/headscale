@@ -420,6 +420,9 @@ type frontDoor struct {
 	// linksOver says of each login left open whether it was over after the race, as its
 	// administrator reads it.
 	linksOver map[*loginOp]bool
+	// linksRefused is what the clients of those that were not are told as they ask, "" if
+	// they wait.
+	linksRefused map[*loginOp]string
 	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
 	// now is to be one, and aim which ([frontDoor.comes]).
 	aimsAt []string
