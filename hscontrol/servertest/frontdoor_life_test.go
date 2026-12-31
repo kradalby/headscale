@@ -202,7 +202,7 @@ func (fd *frontDoor) deadlines() {
 	for _, n := range fd.w.Topology.Nodes {
 		life, at := fd.nodes[n.ID].life, time.Time{}
 		if life.Expiry.Set && !life.NoExpiry {
-			at = life.Expiry.At.From
+			at = fdMicro(life.Expiry.At.From)
 		}
 
 		switch {

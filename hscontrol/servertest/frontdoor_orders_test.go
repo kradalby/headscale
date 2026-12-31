@@ -5808,7 +5808,8 @@ func (fd *frontDoor) expiryOnOp(id types.NodeID) *op {
 		case !e.Set:
 			return
 		case e.At.From.Equal(e.At.To), e.At.From.After(m.now()):
-			m.editModel(policymodel.SetDeadline{ID: id, At: e.At.From})
+			// Of the moment at which it was given: it is stored cut, so already over.
+			m.editModel(policymodel.SetDeadline{ID: id, At: fdMicro(e.At.From)})
 		default:
 			// The moment of an administrator's "now".
 			m.editModel(policymodel.SetExpired{ID: id, Expired: true})
