@@ -266,11 +266,14 @@ const (
 	profileTagged = "PROFILE_TAGGED: a tagged key's login on a new profile makes a device of its own on SaaS; " +
 		"headscale turns the machine's only user node into the tagged one"
 	waitingTagged = "WAITING_TAGGED: SaaS finishes the login an expired tagged device waits on when an admin " +
-		"turns its key expiry off, and makes it the device of a user; headscale only turns the expiry off"
+		"turns its key expiry off, and gives it the tag it asks for, or makes it the device of a user; " +
+		"headscale only turns the expiry off"
 	filterLate = "FILTER_LATE: a login after a refused ask for tags gives the device its rules back, but SaaS sends " +
 		"other clients the filter with it at a later change or in a new stream; headscale sends it at once"
 	waitingMoved = "WAITING_MOVED: SaaS gives the login a client left behind to either of the machine's two devices, " +
 		"by chance; headscale always to the expired one, whose node key it names"
+	waitingRole = "WAITING_ROLE: an admin may have any tag on SaaS, so the login their device waits on gets a tag " +
+		"that is another user's when the key expiry goes off; headscale has no admin role"
 	foreignKey = "FOREIGN_KEY: SaaS refuses a node key that another machine holds with an HTTP status, so the " +
 		"client asks for ever; headscale refuses it in an answer, which ends the login and says why"
 	tagOnce = "TAG_ONCE: SaaS stores a tag as often as the request names it; headscale stores it once on purpose"
@@ -294,6 +297,30 @@ var reauthDiffers = map[string]map[string]string{
 	},
 	expiryFirst: {
 		"node-expired-gone/eg-tagged-login-none/eg-tagged/outcome": "node-key-expired, refused",
+	},
+	waitingRole: {
+		"node-expiry-off-ask-who/xj-user-again-later/obs/filter":                 "obs => 9-9 on IPv4\nobs => 9-9 on IPv6\nxj-user-again => 1001-1001 on IPv4\nxj-user-again => 1001-1001 on IPv6\nxj-user-again => 1002-1002 on IPv4\nxj-user-again => 1002-1002 on IPv6",
+		"node-expiry-off-ask-who/xj-user-again-later/xj-user-again/expires":      "set",
+		"node-expiry-off-ask-who/xj-user-again-later/xj-user-again/expires-in":   "unchanged",
+		"node-expiry-off-ask-who/xj-user-again-later/xj-user-again/owner":        "user thor",
+		"node-expiry-off-ask-who/xj-user-again-later/xj-user-again/self-expires": "true",
+		"node-expiry-off-ask-who/xj-user-again-write/obs/filter":                 "obs => 9-9 on IPv4\nobs => 9-9 on IPv6\nxj-user-again => 1001-1001 on IPv4\nxj-user-again => 1001-1001 on IPv6\nxj-user-again => 1002-1002 on IPv4\nxj-user-again => 1002-1002 on IPv6",
+		"node-expiry-off-ask-who/xj-user-again-write/xj-user-again/expires":      "set",
+		"node-expiry-off-ask-who/xj-user-again-write/xj-user-again/expires-in":   "unchanged",
+		"node-expiry-off-ask-who/xj-user-again-write/xj-user-again/node-key":     "kept",
+		"node-expiry-off-ask-who/xj-user-again-write/xj-user-again/owner":        "user thor",
+		"node-expiry-off-ask-who/xj-user-again-write/xj-user-again/self-expires": "true",
+		"node-expiry-off-ask-who/xj-user-later/obs/filter":                       "obs => 9-9 on IPv4\nobs => 9-9 on IPv6\nxj-user => 1001-1001 on IPv4\nxj-user => 1001-1001 on IPv6\nxj-user => 1002-1002 on IPv4\nxj-user => 1002-1002 on IPv6",
+		"node-expiry-off-ask-who/xj-user-later/xj-user/expires":                  "set",
+		"node-expiry-off-ask-who/xj-user-later/xj-user/expires-in":               "unchanged",
+		"node-expiry-off-ask-who/xj-user-later/xj-user/owner":                    "user thor",
+		"node-expiry-off-ask-who/xj-user-later/xj-user/self-expires":             "true",
+		"node-expiry-off-ask-who/xj-user-write/obs/filter":                       "obs => 9-9 on IPv4\nobs => 9-9 on IPv6\nxj-user => 1001-1001 on IPv4\nxj-user => 1001-1001 on IPv6\nxj-user => 1002-1002 on IPv4\nxj-user => 1002-1002 on IPv6",
+		"node-expiry-off-ask-who/xj-user-write/xj-user/expires":                  "set",
+		"node-expiry-off-ask-who/xj-user-write/xj-user/expires-in":               "unchanged",
+		"node-expiry-off-ask-who/xj-user-write/xj-user/node-key":                 "kept",
+		"node-expiry-off-ask-who/xj-user-write/xj-user/owner":                    "user thor",
+		"node-expiry-off-ask-who/xj-user-write/xj-user/self-expires":             "true",
 	},
 	foreignKey: {
 		"node-other-machine-asks/oa-deleted-again-bounce/oa-deleted-again/refused-by":               "answer",
@@ -363,6 +390,82 @@ var reauthDiffers = map[string]map[string]string{
 		"node-expiry-off-stream/xs-stream-again-wait/xs-stream-again/peer-key-obs":       "current",
 	},
 	waitingTagged: {
+		"node-expiry-off-client/xn-owner-own-again-bounce/xn-owner-own-again/expires":       "set",
+		"node-expiry-off-client/xn-owner-own-again-bounce/xn-owner-own-again/expires-in":    "unchanged",
+		"node-expiry-off-client/xn-owner-own-again-later/xn-owner-own-again/expires":        "set",
+		"node-expiry-off-client/xn-owner-own-again-later/xn-owner-own-again/expires-in":     "unchanged",
+		"node-expiry-off-client/xn-owner-own-again-later/xn-owner-own-again/self-expires":   "true",
+		"node-expiry-off-client/xn-owner-own-again-write/xn-owner-own-again/expires":        "set",
+		"node-expiry-off-client/xn-owner-own-again-write/xn-owner-own-again/expires-in":     "unchanged",
+		"node-expiry-off-client/xn-owner-own-again-write/xn-owner-own-again/node-key":       "kept",
+		"node-expiry-off-client/xn-owner-own-again-write/xn-owner-own-again/self-expires":   "true",
+		"node-expiry-off-client/xn-owner-own-bounce/xn-owner-own/expires":                   "set",
+		"node-expiry-off-client/xn-owner-own-bounce/xn-owner-own/expires-in":                "unchanged",
+		"node-expiry-off-client/xn-owner-own-later/xn-owner-own/expires":                    "set",
+		"node-expiry-off-client/xn-owner-own-later/xn-owner-own/expires-in":                 "unchanged",
+		"node-expiry-off-client/xn-owner-own-later/xn-owner-own/self-expires":               "true",
+		"node-expiry-off-client/xn-owner-own-write/xn-owner-own/expires":                    "set",
+		"node-expiry-off-client/xn-owner-own-write/xn-owner-own/expires-in":                 "unchanged",
+		"node-expiry-off-client/xn-owner-own-write/xn-owner-own/node-key":                   "kept",
+		"node-expiry-off-client/xn-owner-own-write/xn-owner-own/self-expires":               "true",
+		"node-expiry-off-ask-who/xj-by-owner-again-later/xj-by-owner-again/expires":         "set",
+		"node-expiry-off-ask-who/xj-by-owner-again-later/xj-by-owner-again/expires-in":      "unchanged",
+		"node-expiry-off-ask-who/xj-by-owner-again-later/xj-by-owner-again/owner":           "tags [tag:second]",
+		"node-expiry-off-ask-who/xj-by-owner-again-later/xj-by-owner-again/self-expires":    "true",
+		"node-expiry-off-ask-who/xj-by-owner-again-write/xj-by-owner-again/expires":         "set",
+		"node-expiry-off-ask-who/xj-by-owner-again-write/xj-by-owner-again/expires-in":      "unchanged",
+		"node-expiry-off-ask-who/xj-by-owner-again-write/xj-by-owner-again/node-key":        "kept",
+		"node-expiry-off-ask-who/xj-by-owner-again-write/xj-by-owner-again/owner":           "tags [tag:second]",
+		"node-expiry-off-ask-who/xj-by-owner-again-write/xj-by-owner-again/self-expires":    "true",
+		"node-expiry-off-ask-who/xj-by-owner-later/xj-by-owner/expires":                     "set",
+		"node-expiry-off-ask-who/xj-by-owner-later/xj-by-owner/expires-in":                  "unchanged",
+		"node-expiry-off-ask-who/xj-by-owner-later/xj-by-owner/owner":                       "tags [tag:second]",
+		"node-expiry-off-ask-who/xj-by-owner-later/xj-by-owner/self-expires":                "true",
+		"node-expiry-off-ask-who/xj-by-owner-write/xj-by-owner/expires":                     "set",
+		"node-expiry-off-ask-who/xj-by-owner-write/xj-by-owner/expires-in":                  "unchanged",
+		"node-expiry-off-ask-who/xj-by-owner-write/xj-by-owner/node-key":                    "kept",
+		"node-expiry-off-ask-who/xj-by-owner-write/xj-by-owner/owner":                       "tags [tag:second]",
+		"node-expiry-off-ask-who/xj-by-owner-write/xj-by-owner/self-expires":                "true",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/expires":                "set",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/expires-in":             "-23h59m58s",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/expiry":                 "past",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/expiry-switch":          "on",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/owner":                  "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/peer-obs":               "expired",
+		"node-expiry-off-ask/xk-tagged-again-bounce/xk-tagged-again/self-expires":           "true",
+		"node-expiry-off-ask/xk-tagged-again-later/xk-tagged-again/expires":                 "set",
+		"node-expiry-off-ask/xk-tagged-again-later/xk-tagged-again/expires-in":              "unchanged",
+		"node-expiry-off-ask/xk-tagged-again-later/xk-tagged-again/owner":                   "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-again-later/xk-tagged-again/self-expires":            "true",
+		"node-expiry-off-ask/xk-tagged-again-obs-restart/xk-tagged-again/expires":           "set",
+		"node-expiry-off-ask/xk-tagged-again-obs-restart/xk-tagged-again/expires-in":        "unchanged",
+		"node-expiry-off-ask/xk-tagged-again-obs-restart/xk-tagged-again/owner":             "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-again-obs-restart/xk-tagged-again/self-expires":      "true",
+		"node-expiry-off-ask/xk-tagged-again-write/xk-tagged-again/expires":                 "set",
+		"node-expiry-off-ask/xk-tagged-again-write/xk-tagged-again/expires-in":              "unchanged",
+		"node-expiry-off-ask/xk-tagged-again-write/xk-tagged-again/node-key":                "kept",
+		"node-expiry-off-ask/xk-tagged-again-write/xk-tagged-again/owner":                   "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-again-write/xk-tagged-again/self-expires":            "true",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/expires":                            "set",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/expires-in":                         "-23h59m58s",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/expiry":                             "past",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/expiry-switch":                      "on",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/owner":                              "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/peer-obs":                           "expired",
+		"node-expiry-off-ask/xk-tagged-bounce/xk-tagged/self-expires":                       "true",
+		"node-expiry-off-ask/xk-tagged-later/xk-tagged/expires":                             "set",
+		"node-expiry-off-ask/xk-tagged-later/xk-tagged/expires-in":                          "unchanged",
+		"node-expiry-off-ask/xk-tagged-later/xk-tagged/owner":                               "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-later/xk-tagged/self-expires":                        "true",
+		"node-expiry-off-ask/xk-tagged-obs-restart/xk-tagged/expires":                       "set",
+		"node-expiry-off-ask/xk-tagged-obs-restart/xk-tagged/expires-in":                    "unchanged",
+		"node-expiry-off-ask/xk-tagged-obs-restart/xk-tagged/owner":                         "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-obs-restart/xk-tagged/self-expires":                  "true",
+		"node-expiry-off-ask/xk-tagged-write/xk-tagged/expires":                             "set",
+		"node-expiry-off-ask/xk-tagged-write/xk-tagged/expires-in":                          "unchanged",
+		"node-expiry-off-ask/xk-tagged-write/xk-tagged/node-key":                            "kept",
+		"node-expiry-off-ask/xk-tagged-write/xk-tagged/owner":                               "tags [tag:second]",
+		"node-expiry-off-ask/xk-tagged-write/xk-tagged/self-expires":                        "true",
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/self-expires":                  "true",
 		"node-expiry-off-link-more/xm-tagged-again-write/xm-tagged-again/self-expires":      "true",
 		"node-expiry-off-link-more/xm-tagged-write/xm-tagged/owner":                         "tags [tag:client]",
@@ -572,6 +675,7 @@ func TestReauthCompat(t *testing.T) {
 //   - last-outcome: the answer a login ended with, which a restart before it
 //     in the step cannot give;
 //   - refused-by: an HTTP status or an answer, where SaaS refused the client;
+//   - waiting-refusal: how the tags of a login that waits were refused;
 //   - stream-refused: whether a client that asked for a new map stream got a 404;
 //   - online-<observer>: of a device whose client still has an old node key;
 //   - self-expires: whether the client was told that its node key expires;
@@ -1127,8 +1231,10 @@ func (run *reauthRun) followLogins(t *testing.T) {
 		case err := <-run.waiting[node]:
 			delete(run.waiting, node)
 
-			// Ended by the client itself, or asked to start over.
+			// Ended by the client itself, asked to start over, or refused.
 			if err != nil {
+				require.ErrorIs(t, r.clients[node].LoginRefused(err), err)
+
 				continue
 			}
 		default:
@@ -1427,6 +1533,14 @@ func (run *reauthRun) cellChecks(
 				)
 			},
 		)
+	}
+
+	// Tailscale's client goes on asking how its login ended, the replay's asks once.
+	waits := tagRefusal(step.Register[cell])
+	if !isLogin && !restarted && whole && waits != "" {
+		check("waiting-refusal", waits, func() string {
+			return tagRefusal(r.clients[cell].RegisterAttempts())
+		})
 	}
 
 	refusal := refusedBy(step.Register[cell])

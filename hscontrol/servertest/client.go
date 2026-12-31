@@ -825,6 +825,12 @@ func (c *TestClient) LoggedIn(ctx context.Context) error {
 	return c.RestartPoll(ctx)
 }
 
+// LoginRefused reports err, how the login of [TestClient.AwaitLogin] ended, as one of
+// the client's registrations.
+func (c *TestClient) LoginRefused(err error) error {
+	return c.loginEnds(context.Background(), err)
+}
+
 // followUp waits in the background for the end of the login at url, in place of
 // an earlier follow-up. It outlives ctx.
 func (c *TestClient) followUp(ctx context.Context, url string) <-chan error {
