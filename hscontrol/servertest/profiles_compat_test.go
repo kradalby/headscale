@@ -41,7 +41,13 @@ func (r *stepReplay) keepLogin(alias string) *clientProfiles {
 		r.profiles[alias] = ps
 	}
 
-	ps.current.login = r.clients[alias].Persist()
+	login := r.clients[alias].Persist()
+	if login.UserProfile.ID.IsZero() {
+		// Sent to a login page, the client's profile stays that of the user it had.
+		login.UserProfile = ps.current.login.UserProfile
+	}
+
+	ps.current.login = login
 	ps.current.info = r.hostinfo[alias]
 
 	return ps

@@ -36,6 +36,84 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-3056/draw-3056-20-new-profile/dr-1/expires":            switchWorks,
+	"draw-3056/draw-3056-20-new-profile/dr-1/expires-in":         switchWorks,
+	"draw-3056/draw-3056-20-new-profile/dr-1/expiry":             switchWorks,
+	"draw-3056/draw-3056-20-new-profile/dr-1/expiry-switch":      switchWorks,
+	"draw-3056/draw-3056-20-new-profile/dr-1/self-expires":       switchWorks,
+	"draw-3056/draw-3056-21-admin-expiry-off/dr-1/expires":       switchWorks,
+	"draw-3056/draw-3056-21-admin-expiry-off/dr-1/expires-in":    switchWorks,
+	"draw-3056/draw-3056-21-admin-expiry-off/dr-1/expiry":        switchWorks,
+	"draw-3056/draw-3056-21-admin-expiry-off/dr-1/expiry-switch": switchWorks,
+	"draw-3056/draw-3056-21-admin-expiry-off/dr-1/self-expires":  switchWorks,
+	"draw-3056/draw-3056-22-switch-back/dr-1/expires":            switchWorks,
+	"draw-3056/draw-3056-22-switch-back/dr-1/expires-in":         switchWorks,
+	"draw-3056/draw-3056-22-switch-back/dr-1/expiry":             switchWorks,
+	"draw-3056/draw-3056-22-switch-back/dr-1/expiry-switch":      switchWorks,
+	"draw-3062/draw-3062-21-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3062/draw-3062-05-logout/dr-1/expires-in":              logoutDate,
+	"draw-3062/draw-3062-04-relogin/dr-1/addresses":              addressesBack,
+	"draw-3062/draw-3062-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3060/draw-3060-12-admin-expiry-off/dr-1-copy/key":      keyToldAtOnce,
+	"draw-3059/draw-3059-15-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3059/draw-3059-06-relogin/dr-1/addresses":              addressesBack,
+	"draw-3058/draw-3058-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3057/draw-3057-17-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3056/draw-3056-19-set-expire/dr-1/expiry-switch":       switchWorks,
+	"draw-3056/draw-3056-18-relogin/dr-1/expiry-switch":          switchWorks,
+	"draw-3056/draw-3056-16-advertise/dr-1/expiry-switch":        switchWorks,
+	"draw-3056/draw-3056-15-new-profile/dr-1/expiry-switch":      switchWorks,
+	"draw-3056/draw-3056-14-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3055/draw-3055-12-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3055/draw-3055-08-wait/obs/filter-deleted":             deletedKept,
+	"draw-3055/draw-3055-07-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3055/draw-3055-03-logout/dr-1/expires-in":              logoutDate,
+	"draw-3051/draw-3051-17-bounce/dr-1/expiry-switch":           switchWorks,
+	"draw-3051/draw-3051-16-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3047/draw-3047-04-relogin/dr-1/addresses":              addressesBack,
+	"draw-3045/draw-3045-17-relogin/dr-1/addresses":              addressesBack,
+	"draw-3045/draw-3045-16-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3045/draw-3045-14-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3045/draw-3045-05-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3041/draw-3041-11-logout/dr-1/expires-in":              logoutDate,
+	"draw-3035/draw-3035-22-admin-expiry-on/dr-2/expiry-switch":  switchWorks,
+	"draw-3034/draw-3034-22-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3031/draw-3031-06-logout/dr-1/expires-in":              logoutDate,
+	"draw-3025/draw-3025-11-logout/dr-2/expires-in":              logoutDate,
+	"draw-3024/draw-3024-07-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3023/draw-3023-13-bounce/obs/filter-deleted":           deletedKept,
+	"draw-3023/draw-3023-12-wait/obs/filter-deleted":             deletedKept,
+	"draw-3023/draw-3023-11-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3021/draw-3021-19-wait/obs/filter-deleted":             deletedKept,
+	"draw-3021/draw-3021-18-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3021/draw-3021-16-bounce/obs/filter-deleted":           deletedKept,
+	"draw-3021/draw-3021-15-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3020/draw-3020-16-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3020/draw-3020-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3016/draw-3016-17-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3014/draw-3014-05-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3013/draw-3013-03-relogin/dr-1/addresses":              addressesBack,
+	"draw-3011/draw-3011-19-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3011/draw-3011-06-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3011/draw-3011-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3003/draw-3003-21-relogin/dr-1/expiry-switch":          switchWorks,
+	"draw-3003/draw-3003-20-switch-back/dr-1/expiry-switch":      switchWorks,
+	"draw-3003/draw-3003-19-admin-routes/dr-1/expiry-switch":     switchWorks,
+	"draw-3003/draw-3003-18-new-profile/dr-1/expiry-switch":      switchWorks,
+	"draw-3003/draw-3003-17-bounce/dr-1/expiry-switch":           switchWorks,
+	"draw-3003/draw-3003-16-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3003/draw-3003-11-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3003/draw-3003-03-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3002/draw-3002-05-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-3001/draw-3001-18-relogin/dr-2-copy/state":             keyToldAtOnce,
+	"draw-3001/draw-3001-18-relogin/dr-2-copy/key":               keyToldAtOnce,
+	"draw-3001/draw-3001-13-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3001/draw-3001-13-delete-device/dr-2-copy/filter":      deletedKept,
+	"draw-3001/draw-3001-10-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3001/draw-3001-10-delete-device/dr-2-copy/filter":      deletedKept,
+	"draw-3001/draw-3001-08-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-3001/draw-3001-08-delete-device/dr-2-copy/filter":      deletedKept,
+	"draw-3000/draw-3000-17-relogin/dr-1/addresses":              addressesBack,
 	"draw-2380/draw-2380-21-logout/dr-1/expires-in":              logoutDate,
 	"draw-2383/draw-2383-19-relogin/dr-1-copy/peers":             newNameLate,
 	"draw-2383/draw-2383-20-relogin/dr-1-copy/peers":             newNameLate,
@@ -888,11 +966,41 @@ var drawnWaitingMoved = map[string]string{
 	"draw-2265": "draw-2265-15-admin-expiry-off",
 }
 
+// drawnWaitingTagged are the captures, by the step their replay ends at, whose later
+// steps have a user's device where headscale keeps a tagged one: see [waitingTagged].
+var drawnWaitingTagged = map[string]string{
+	"draw-3060": "draw-3060-16-admin-expiry-off",
+	"draw-3053": "draw-3053-04-admin-expiry-off",
+	"draw-3046": "draw-3046-11-admin-expiry-off",
+	"draw-3044": "draw-3044-12-admin-expiry-off",
+	"draw-3043": "draw-3043-05-admin-expiry-off",
+	"draw-3042": "draw-3042-16-admin-expiry-off",
+	"draw-3040": "draw-3040-08-admin-expiry-off",
+	"draw-3037": "draw-3037-05-admin-expiry-off",
+	"draw-3036": "draw-3036-20-admin-expiry-off",
+	"draw-3032": "draw-3032-21-admin-expiry-off",
+	"draw-3030": "draw-3030-05-admin-expiry-off",
+	"draw-3029": "draw-3029-09-admin-expiry-off",
+	"draw-3028": "draw-3028-09-admin-expiry-off",
+	"draw-3019": "draw-3019-19-admin-expiry-off",
+	"draw-3018": "draw-3018-05-admin-expiry-off",
+	"draw-3017": "draw-3017-04-admin-expiry-off",
+	"draw-3015": "draw-3015-15-admin-expiry-off",
+	"draw-3012": "draw-3012-07-admin-expiry-off",
+	"draw-3010": "draw-3010-04-admin-expiry-off",
+	"draw-3008": "draw-3008-07-admin-expiry-off",
+	"draw-3007": "draw-3007-05-admin-expiry-off",
+	"draw-3006": "draw-3006-08-admin-expiry-off",
+	"draw-3005": "draw-3005-17-admin-expiry-off",
+	"draw-3004": "draw-3004-14-admin-expiry-off",
+}
+
 // drawnAddressesBack are the logins, by capture, step and machine, that get the
 // addresses of a deleted device back that was not the machine's oldest. The
 // addresses check knows the oldest only.
 var drawnAddressesBack = map[string]bool{
-	"draw-7/draw-7-06-relogin/dr-1": true,
+	"draw-3026/draw-3026-09-relogin/dr-1": true,
+	"draw-7/draw-7-06-relogin/dr-1":       true,
 }
 
 // drawnCaptures are all the draw-* captures.
@@ -1079,6 +1187,10 @@ func runDrawnHistory(t *testing.T, file string) {
 	last, ends := drawnAdminTags[c.TestID], "headscale has no owner or admin role"
 	if last == "" {
 		last, ends = drawnWaitingMoved[c.TestID], waitingMoved
+	}
+
+	if last == "" {
+		last, ends = drawnWaitingTagged[c.TestID], waitingTagged
 	}
 
 	require.True(
