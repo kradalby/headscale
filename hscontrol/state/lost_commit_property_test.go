@@ -313,6 +313,9 @@ func TestRapidUserDeletionOfUnknownEnd(t *testing.T) {
 		p.reach(true)
 		logins.Wait()
 
+		// The fault can have met the login, and taken the database away only now.
+		p.reach(true)
+
 		// What each finds depends on how the deletion ended.
 		others := []func(){
 			func() { background.away.Store(false) },
