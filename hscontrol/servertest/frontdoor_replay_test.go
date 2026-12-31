@@ -94,15 +94,14 @@ var faultCases = []struct {
 }{
 	{
 		fault: "a change of many nodes leaves one out",
-		seed:  "2074000028",
-		race: "step 45: a login with a key × a login left open × the collector × " +
-			"a login with a key at once",
+		seed:  "2281000300",
+		race:  "step 42: a deletion × a decision on the device",
 	},
 	{
 		fault:    "a change of many nodes leaves one out",
-		seed:     "2071000496",
+		seed:     "2281100496",
 		postgres: true,
-		race:     "step 15: a deletion × a decision on the device at once",
+		race:     "step 12: a deletion × a decision on the device",
 	},
 }
 
