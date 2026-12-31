@@ -1617,8 +1617,53 @@ func loginCall() bool {
 		inCall("(*State).HandleNodeFromAuthPathBy(")
 }
 
-// inCall reports whether call is under way on this goroutine.
-func inCall(call string) bool { return strings.Contains(string(debug.Stack()), call) }
+// inCall reports whether call is under way on this goroutine: a whole name with the bracket
+// of its arguments, or a part of one.
+func inCall(call string) bool {
+	// A printed stack costs many times as much, and the judge reads the state often.
+	pcs := make([]uintptr, 64)
+
+	n := runtime.Callers(2, pcs)
+	for n == len(pcs) {
+		pcs = make([]uintptr, 2*len(pcs))
+		n = runtime.Callers(2, pcs)
+	}
+
+	name, whole := strings.CutSuffix(call, "(")
+	frames := runtime.CallersFrames(pcs[:n])
+
+	for {
+		f, more := frames.Next()
+		if whole && strings.HasSuffix(f.Function, name) ||
+			!whole && strings.Contains(f.Function, name) {
+			return true
+		}
+
+		if !more {
+			return false
+		}
+	}
+}
+
+func TestInCallNamesWhatIsUnderWay(t *testing.T) {
+	var deep func(calls int) []bool
+
+	deep = func(calls int) []bool {
+		if calls > 0 {
+			return deep(calls - 1)
+		}
+
+		return []bool{
+			inCall("servertest.TestInCallNamesWhatIsUnderWay("),
+			inCall("TestInCallNames"),
+			inCall("TestInCallNames("),
+			inCall("servertest.TestAnother("),
+		}
+	}
+
+	// More calls than it reads at first.
+	assert.Equal(t, []bool{true, true, false, false}, deep(200))
+}
 
 // serverOptions builds the server a case runs: the options drawn, and
 // either the mock IdP or the schedule every database statement yields to.
