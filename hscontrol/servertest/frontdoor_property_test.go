@@ -461,8 +461,10 @@ type frontDoor struct {
 	// those that its logins gave them.
 	lag    *fdLag
 	beside []*op
-	gave   []fdNamed
-	chose  []fdNamed
+	// reported are the reports of new clients in the order so far.
+	reported []fdReported
+	gave     []fdNamed
+	chose    []fdNamed
 	// stopped is, of the models of a race, that the server stopped at once after it, had
 	// what it called its nodes until then, and meanwhile
 	// that a login leaves what a report said while it was stored, and decides before its

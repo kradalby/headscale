@@ -8485,6 +8485,8 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	// Of the node that has its node key by now, which another login may have taken.
 	n, held := l.holder(m)
 	id := n.ID
+	// If a start finds the report lost, it was still of this node, whoever has the key then.
+	m.reported = append(m.reported, fdReported{l.op.then, cmp.Or(id, l.op.node)})
 	going := m.goesBeside(l.op.then, cmp.Or(id, l.op.node))
 
 	if held {
@@ -8518,9 +8520,23 @@ func (l *loginOp) reports(m *frontDoor) func(*frontDoor) string {
 	}
 }
 
+// fdReported is a report of an order, and the node that it came to.
+type fdReported struct {
+	by *op
+	to types.NodeID
+}
+
 // callsHolder has the report break off once it came: to the node that has its node key by
 // then, whichever login gave it.
 func (l *loginOp) callsHolder(m *frontDoor) {
+	for _, r := range m.reported {
+		if r.by == l.op.then {
+			m.called(r.to)
+
+			return
+		}
+	}
+
 	id := l.op.node
 	if n, held := l.holder(m); held {
 		id = n.ID
@@ -16045,6 +16061,25 @@ func TestAReportIsOfWhoHoldsTheKey(t *testing.T) {
 
 	assert.True(t, m.nodes[id].called)
 	assert.False(t, m.nodes[restarted].called)
+
+	// One that a start finds lost came to the node that had the key at its turn, though a
+	// login gave the key to another later.
+	NewClient(t, srv, "second", WithUser(srv.CreateUser(t, "bob")))
+	later := srv.State().ListNodes().At(1).ID()
+	require.NotEqual(t, id, later)
+
+	l.op.then = &op{apply: l.reports, undone: l.callsHolder, lost: true}
+	m.nodes = map[types.NodeID]*fdNode{id: {}, later: {}}
+	m.reported = []fdReported{{l.op.then, id}}
+	m.keys = map[types.NodeID]fdKeys{id: {}, later: {node: k.Public()}}
+	m.w.Topology.Nodes = []policymodel.Node{{ID: id, User: 1}, {ID: later, User: 2}}
+	m.startsWithout(map[*op]bool{l.op.then: true}, nil, []*op{l.op.then})
+
+	assert.True(t, m.nodes[id].called)
+	assert.False(t, m.nodes[later].called)
+
+	m.reported = nil
+	m.keys = map[types.NodeID]fdKeys{id: {node: k.Public()}}
 
 	// One of another device that took the key is not spoken for.
 	l.client = &TestClient{machineKey: key.NewMachine()}

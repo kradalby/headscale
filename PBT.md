@@ -108,10 +108,11 @@ Each `main` commit that fixes a bug with a test:
   first check, not the failing one.
 - A front door case draws the same in every play, and its clock is the same
   at every step (`TestTheFrontDoorReplays`), but for a race in which
-  connections break. A case that repeats when played alone may not after
-  others in one process: play the run again too. If a case does not repeat,
-  play it with `-rapid.v` twice and compare the lines of the draws and
-  releases: the first that differs shows what the bubble does not own.
+  connections break, and from where the server stores several rows. A case
+  that repeats when played alone may not after others in one process: play
+  the run again too. If a case does not repeat, play it with `-rapid.v` twice
+  and compare the lines of the draws and releases: the first that differs
+  shows what the bubble does not own.
 - A seed builds the case of one set of options: the steps
   (`-rapid.steps`) and `HEADSCALE_TEST_JOINS_RACE` are part of it. Without
   `-rapid.steps` the race detector halves the steps of the front door, so a
@@ -638,3 +639,6 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - a login that expiry off refused for its tags and one that it dropped, as the node had changed before, leave the same nodes, and the model took the order that it found first: a client was then told of a refusal that the model did not know of (case seed 2780000406, PostgreSQL) | closed: observation, the clients of the open logins ask after such a race and `refusalsDiffer` holds each order to the answers (TestOrdersDifferInWhichLoginIsRefused) | done
 - expiry off that takes a login for unusable while a person is just answering it, and so leaves the older one, was red in every series as it was one write and in hardly one as it was two: the model let the person answer between the two | closed: model, such an order is none, as the write has claimed the login (`finishingOp`); plants older-link, older-beside-answer, answer-not-awaited | done
 - a client that waits as expiry off refuses its login for the tags, and a logout as the row of its node goes with its user, came too seldom for a series of 40 cases | closed: reach, a fifth of the races of expiry off are of such a client (`linkRefused`), and more of `goesWithOwner` are logouts | done
+- one that came to the moment of a race where another waited already waited there too, though it could be the operation that was to come in between; and as that wait ended, both went on at one time, so the next play of the seed could take another order (case seed 2051000000, PostgreSQL) | closed: harness and reach, only one waits at a moment (`here`), so "one runs inside another" comes more often | done
+- the server stores several rows that lack a change in an order of its own, which no seed keeps (case seed 2051000006, PostgreSQL) | closed: observation, the point has a name of its own (`fdStoresRow`), and a play is compared until then (`replayed`, TestAReplayLeavesOutWhatNoSeedKeeps) | done
+- "stored: n3: control address 127.0.0.1, the model invalid IP" (case seed 233321531096462526 of an earlier tree, SQLite): the database refused the first report of a login, and another user's login took the node key later in the race; the start took the report back after the whole order, so the address that it had left went to the node that had the key by then | closed: model, a report stays with the node that it came to at its turn (`reported`, TestAReportIsOfWhoHoldsTheKey); the address is still demanded there, and of the other node nothing | done
