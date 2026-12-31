@@ -191,8 +191,13 @@ func (fd *frontDoor) linksDiffer(over map[*loginOp]bool) string {
 }
 
 // asksLinks has the client of each login ask that over says is open. A login that was
-// refused leaves the nodes as one does that was dropped, as its node changed before.
-func (fd *frontDoor) asksLinks(over map[*loginOp]bool) map[*loginOp]string {
+// refused leaves the nodes as one does that was dropped, as its node changed before. If none
+// of ops can have finished one, nobody asks.
+func (fd *frontDoor) asksLinks(ops []*op, over map[*loginOp]bool) map[*loginOp]string {
+	if !slices.ContainsFunc(ops, func(o *op) bool { return o.next != nil }) {
+		return nil
+	}
+
 	refused := map[*loginOp]string{}
 
 	for _, w := range fd.waits {
@@ -1238,14 +1243,9 @@ func (fd *frontDoor) comesInAlone(at string) {
 // fdFinishes is a login left open that the switch of key expiry finishes, or leaves.
 const fdFinishes = "expiry off meets a login left open"
 
-// expiryOffMeets leaves logins open beside a device, most often an expired one of a user,
-// and has its key expiry turned off, most often as something else happens.
-func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(3, fdFinishes) ||
-		!slices.ContainsFunc(fd.w.Topology.Users, fd.loginUser) {
-		return nil, policymodel.Node{}
-	}
-
+// losesExpiry picks the device whose key expiry goes off, some of which have a user who may
+// take an older node of the machine.
+func (fd *frontDoor) losesExpiry(at string) (policymodel.Node, bool) {
 	whoever := uniform(fd.t, 6, "of any device") == 0
 
 	may := func(n policymodel.Node, nd *fdNode) bool {
@@ -1277,6 +1277,49 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		n, ok = fd.pick("its login waits", may)
 	}
 
+	return n, ok
+}
+
+// leavesLinks has clients of node id's device ask for one login or two, and reports whether
+// the node is there still. With refused, the last asks for a tag that its user may not give.
+func (fd *frontDoor) leavesLinks(at string, id types.NodeID, refused bool) bool {
+	links := 1 + uniform(fd.t, 2, "links")
+	for i := range links {
+		// It takes time, and the collector the node.
+		n, ok := fd.w.Topology.Node(id)
+		if !ok {
+			return false
+		}
+
+		fd.closesOldest(at)
+
+		p, kind := fd.drawLink(fd.nodes[id], false)
+		has := fd.nodes[id].tc.Persist().PrivateNodeKey
+
+		// The last is mostly the one that expiry off finishes.
+		if i == links-1 && !has.IsZero() &&
+			(refused || uniform(fd.t, 4, "of any kind") > 0) {
+			p = persist.Persist{PrivateNodeKey: key.NewNode(), OldPrivateNodeKey: has}
+			kind = fdLinks[2]
+		}
+
+		fd.linkRefused = refused && i == links-1
+		fd.waits = append(fd.waits, fd.opensLink(at, n, p, kind))
+		fd.linkRefused = false
+	}
+
+	return true
+}
+
+// expiryOffMeets leaves logins open beside a device, most often an expired one of a user,
+// and has its key expiry turned off, most often as something else happens.
+func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
+	if !fd.comes(3, fdFinishes) ||
+		!slices.ContainsFunc(fd.w.Topology.Users, fd.loginUser) {
+		return nil, policymodel.Node{}
+	}
+
+	n, ok := fd.losesExpiry(at)
 	if !ok {
 		return nil, n
 	}
@@ -1306,29 +1349,14 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		fd.approversMove(at, id)
 	}
 
-	links := 1 + uniform(fd.t, 2, "links")
-	for i := range links {
-		// It takes time, and the collector the node.
-		n, ok = fd.w.Topology.Node(id)
-		if !ok {
-			return nil, n
-		}
+	// Its client waits, and is to hear that at once.
+	refused := uniform(fd.t, 5, "its user may not give the tags") == 0
 
-		fd.closesOldest(at)
-
-		p, kind := fd.drawLink(fd.nodes[id], false)
-		has := fd.nodes[id].tc.Persist().PrivateNodeKey
-
-		// The last is mostly the one that expiry off finishes.
-		if i == links-1 && !has.IsZero() && uniform(fd.t, 4, "of any kind") > 0 {
-			p = persist.Persist{PrivateNodeKey: key.NewNode(), OldPrivateNodeKey: has}
-			kind = fdLinks[2]
-		}
-
-		fd.waits = append(fd.waits, fd.opensLink(at, n, p, kind))
+	if !fd.leavesLinks(at, id, refused) {
+		return nil, n
 	}
 
-	asked := uniform(fd.t, 8, "the last asks for an expiry") == 0 &&
+	asked := !refused && uniform(fd.t, 8, "the last asks for an expiry") == 0 &&
 		fd.leavesAsked(at, id)
 
 	if !early {
@@ -1342,7 +1370,15 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		return nil, n
 	}
 
-	o, beside := fd.besideExpiryOff(at, n, asked)
+	var o []*op
+
+	beside := "a client that waits for a refusal"
+
+	if refused {
+		fd.waitsNow(fd.waits[len(fd.waits)-1])
+	} else {
+		o, beside = fd.besideExpiryOff(at, n, asked)
+	}
 
 	off := fd.turnsOff(id, len(o) > 0)
 	off.machine, off.node = n.Machine(), id

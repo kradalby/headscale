@@ -417,6 +417,8 @@ type frontDoor struct {
 	goesOn bool
 	// passed counts the points of the server that its goroutines went on from.
 	passed atomic.Int64
+	// linkRefused has the next login left open ask for a tag that its user may not give.
+	linkRefused bool
 	// linksOver says of each login left open whether it was over after the race, as its
 	// administrator reads it.
 	linksOver map[*loginOp]bool

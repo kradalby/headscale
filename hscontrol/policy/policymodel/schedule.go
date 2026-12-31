@@ -369,7 +369,7 @@ func (s *Schedule) Run(label string, idle func(), ops ...func()) {
 
 		// Starting the next op is choice 0, so a schedule shrinks toward
 		// the ops started first and the held released oldest first.
-		i := 0
+		var i int
 
 		switch {
 		case !on || steps > limit:

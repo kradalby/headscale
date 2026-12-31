@@ -232,6 +232,7 @@ func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 		func() *op { return fd.deadlineOp(n.ID) },
 		func() *op { return fd.deletionOp(n.ID) },
 	}
+
 	if !nd.loggedOut {
 		held := fd.keys[n.ID].node
 		logout := func() *op {
@@ -241,6 +242,7 @@ func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
 		// A logout is told that the node is gone in words of its own.
 		draws = append(draws,
 			func() *op { return fd.reportOp(n.ID, nd.tc, held) },
+			logout,
 			logout,
 			logout,
 		)

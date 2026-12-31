@@ -1559,10 +1559,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	if !atOnce {
 		before.linksOver = fd.readsLinks(at)
-
-		if slices.ContainsFunc(ops, func(o *op) bool { return o.next != nil }) {
-			before.linksRefused = fd.asksLinks(before.linksOver)
-		}
+		before.linksRefused = fd.asksLinks(ops, before.linksOver)
 	}
 
 	fd.faults.tallies(fd.run.tally)
@@ -1726,12 +1723,12 @@ func (fd *frontDoor) endsAs(
 
 	m.collected(before, fd)
 
-	if d := m.linksDiffer(before.linksOver); d != "" && !reloaded {
-		return d
-	}
-
-	if d := m.refusalsDiffer(before.linksRefused); d != "" && !reloaded {
-		return d
+	links := cmp.Or(
+		m.linksDiffer(before.linksOver),
+		m.refusalsDiffer(before.linksRefused),
+	)
+	if links != "" && !reloaded {
+		return links
 	}
 
 	// A name that the collector freed is free for a login without an answer too.
@@ -2635,15 +2632,7 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 		fd.run.tally.step(fdStopsAtOnce + ": a COMMIT unanswered")
 
 		if l := fd.faults.late; l != nil && l.waitsForStart(fd.faults) {
-			if fd.faults.fails && fd.faults.servedFirst {
-				fd.run.tally.step(fdBehindDoubt)
-			}
-
-			for _, o := range ops {
-				if o.lost {
-					fd.run.tally.step("a COMMIT arrives after the stop, of " + o.kind())
-				}
-			}
+			fd.talliesLate(ops)
 		}
 
 		fd.startsAgain(at)
@@ -2671,6 +2660,20 @@ func (fd *frontDoor) reloads(at string, ops []*op, atOnce bool) (bool, bool) {
 	fd.startsAgain(at)
 
 	return true, true
+}
+
+// talliesLate counts the writes of ops whose COMMIT arrives after the stop, and that others
+// were behind it.
+func (fd *frontDoor) talliesLate(ops []*op) {
+	if fd.faults.fails && fd.faults.servedFirst {
+		fd.run.tally.step(fdBehindDoubt)
+	}
+
+	for _, o := range ops {
+		if o.lost {
+			fd.run.tally.step("a COMMIT arrives after the stop, of " + o.kind())
+		}
+	}
 }
 
 // fdStopsAtOnce is the stop that comes before the server did what it put off.
@@ -3099,7 +3102,11 @@ func TestTheSecondWriteFollowsTheFirst(t *testing.T) {
 				first.next.answered > ended,
 				"it may show after the answer",
 			)
-			assert.Equal(t, tt.want, first.next.done(nil, map[*op]bool{first: tt.not}))
+			assert.Equal(
+				t,
+				tt.want,
+				first.next.done(nil, map[*op]bool{first: tt.not}),
+			)
 		})
 	}
 }
@@ -8951,7 +8958,7 @@ func (fd *frontDoor) opensLink(
 // linkTags draws the tags that a login left open on n's device asks for, mostly some that
 // the user of n may give.
 func (fd *frontDoor) linkTags(n policymodel.Node) []int {
-	if uniform(fd.t, 2, "the link asks for tags") == 0 {
+	if !fd.linkRefused && uniform(fd.t, 2, "the link asks for tags") == 0 {
 		return nil
 	}
 
@@ -8960,7 +8967,12 @@ func (fd *frontDoor) linkTags(n policymodel.Node) []int {
 		all[i] = i
 	}
 
-	tags := policymodel.Without(all, fd.mayNotGive(n.User, all))
+	not := fd.mayNotGive(n.User, all)
+	if fd.linkRefused && len(not) > 0 {
+		return []int{not[uniform(fd.t, len(not), "the tag that it may not have")]}
+	}
+
+	tags := policymodel.Without(all, not)
 	if len(tags) == 0 || uniform(fd.t, 4, "tags that it may not have") == 0 {
 		tags = all
 	}
@@ -10131,7 +10143,7 @@ var fdAims = []struct {
 	},
 	{
 		fdGoesWithOwner,
-		2,
+		3,
 		nil,
 	},
 	{
