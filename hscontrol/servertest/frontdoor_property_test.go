@@ -3440,6 +3440,23 @@ func (fd *frontDoor) says(id types.NodeID) {
 	fd.heard(id)
 }
 
+// staysBehind holds what the logout of ephemeral node id's client under a key that its
+// node lost ([fdStaysOut]) was told: that key expired, and the node stays until its
+// idle timer takes it, which every look at the model judges ([frontDoor.mustCollect]).
+func (fd *frontDoor) staysBehind(at string, id types.NodeID, said registerAnswer) {
+	if said != (registerAnswer{expired: true}) {
+		fd.t.Fatalf(
+			"%s: n%d has another key than its client, whose logout is answered %v",
+			at,
+			id,
+			said,
+		)
+	}
+
+	fd.made("Leave", "logout under a key that its node lost: it stays")
+	fd.apply(policymodel.SetOnline{ID: id, Online: false})
+}
+
 // leave deletes id: through the API, or, for an ephemeral node in session,
 // sometimes as its client's logout does, its key expired or not.
 func (fd *frontDoor) leave(at string, id types.NodeID) {
@@ -3449,9 +3466,18 @@ func (fd *frontDoor) leave(at string, id types.NodeID) {
 		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
 		defer cancel()
 
+		before := len(nd.tc.RegisterAttempts())
+
 		err := nd.tc.LogoutAndDisconnect(ctx)
 		if err != nil {
 			fd.t.Fatalf("%s: n%d logs out: %v", at, id, err)
+		}
+
+		if nd.loggedOut {
+			said := firstAnswer(nd.tc.RegisterAttempts()[before:])
+			fd.staysBehind(at, id, said)
+
+			return
 		}
 
 		fd.made("Leave", "logout (ephemeral)")
