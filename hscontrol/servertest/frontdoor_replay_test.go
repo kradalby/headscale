@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -173,6 +174,32 @@ func playsFrontDoor(t *testing.T, args ...string) []byte {
 	return out
 }
 
+func TestAReplayLeavesOutWhatNoSeedKeeps(t *testing.T) {
+	const (
+		first  = "[rapid] test #1 start"
+		second = "[rapid] test #2 start"
+		drawn  = "draw step 1: a key: 1"
+		breaks = "draw step 1: the connections break: 1"
+		other  = "step 1: a stop: release unlock at 1s"
+		row    = "step 1: a stop: release " + fdStoresRow + " at 1s"
+		later  = "step 1: a stop: release " + fdStoresRow + " at 2s"
+	)
+
+	for name, tt := range map[string]struct{ out, want []string }{
+		"all is kept":              {[]string{first, drawn, other}, []string{drawn, other}},
+		"a row is tried again":     {[]string{first, row, later}, []string{row, later}},
+		"two rows at one moment":   {[]string{first, drawn, row, other, row, drawn}, []string{drawn}},
+		"the next case":            {[]string{first, row, row, second, drawn}, []string{drawn}},
+		"a row in each of two":     {[]string{first, row, second, row}, []string{row, row}},
+		"what comes after a break": {[]string{first, drawn, breaks, other}, []string{drawn, breaks}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := strings.ReplaceAll(strings.Join(tt.out, "\n"), "draw", "[rapid] draw")
+			assert.Equal(t, tt.want, replayed([]byte(out)))
+		})
+	}
+}
+
 // failure is what out says of the case that failed, or its end.
 func failure(out []byte) []byte {
 	const most = 4000
@@ -186,19 +213,22 @@ func failure(out []byte) []byte {
 }
 
 // replayed are the lines of out that another play has to repeat. Of a case in which
-// connections break, it has those before that is drawn.
+// connections break, it has those before that is drawn, and of one in which the server
+// stores several rows at one moment, those before the first.
 func replayed(out []byte) []string {
 	var (
 		lines []string
 		luck  bool
-		in    = bufio.NewScanner(bytes.NewReader(out))
+		// row is where the last row was that the server turned to.
+		row int
+		in  = bufio.NewScanner(bytes.NewReader(out))
 	)
 
 	in.Buffer(nil, len(out)+1)
 
 	for in.Scan() {
 		if replayCase.Match(in.Bytes()) {
-			luck = false
+			luck, row = false, len(lines)
 		}
 
 		m := replayLine.FindStringSubmatch(in.Text())
@@ -208,6 +238,16 @@ func replayed(out []byte) []string {
 
 		line := replayAddress.ReplaceAllString(m[1]+m[2], "")
 		luck = replayBreaks.MatchString(line)
+
+		if strings.Contains(line, fdStoresRow) {
+			if row < len(lines) && lines[row] == line {
+				lines, luck = lines[:row], true
+
+				continue
+			}
+
+			row = len(lines)
+		}
 
 		lines = append(lines, line)
 	}

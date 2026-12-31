@@ -1201,9 +1201,37 @@ func asksDatabase[T any](tb testing.TB, cfg types.DatabaseConfig, query string) 
 	return got
 }
 
+// fdStoresRow is the point at which the server turns to a row that lacks what memory has:
+// to several in an order of its own, which no seed keeps ([replayed]).
+const fdStoresRow = "state: snapshot, for a row to store"
+
+// storesRow reports whether the server is there. Snapshots are many, so it reads only the
+// next callers.
+func storesRow() bool {
+	var callers [6]uintptr
+
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, ").tryStoreRows") {
+			return true
+		}
+
+		if !more {
+			return false
+		}
+	}
+}
+
 // yield is the schedule's, but for what a race has come at that moment.
 func (fd *frontDoor) yield(point string) {
-	fd.sched.Yield(point)
+	held := point
+	if point == "state: snapshot" && storesRow() {
+		held = fdStoresRow
+	}
+
+	fd.sched.Yield(held)
 	fd.passed.Add(1)
 	fd.notesKey(point)
 
