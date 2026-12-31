@@ -26,6 +26,25 @@ func restart(t *testing.T, s *State) *State {
 
 	require.NoError(t, s.Close())
 
+	return startAgain(t, s)
+}
+
+// restartInTime is [restart] that holds the stop to its limit. How long the start takes
+// is not the stop's.
+func restartInTime(t *testing.T, s *State) *State {
+	t.Helper()
+
+	start := time.Now()
+
+	require.NoError(t, s.Close())
+	assert.Less(t, time.Since(start), lastStoreTimeout)
+
+	return startAgain(t, s)
+}
+
+func startAgain(t *testing.T, s *State) *State {
+	t.Helper()
+
 	next, err := NewState(t.Context(), s.cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = next.Close() })
@@ -82,10 +101,7 @@ func TestStopStoresWhatIsServed(t *testing.T) {
 					broken.Store(false)
 				}
 
-				start := time.Now()
-				next := restart(t, s)
-
-				assert.Less(t, time.Since(start), lastStoreTimeout)
+				next := restartInTime(t, s)
 
 				var lost []types.NodeID
 				if want != "wanted" {
@@ -253,10 +269,7 @@ func TestStopStoresBesideHungDoubts(t *testing.T) {
 	require.True(t, ok)
 	d.rowBehind(known.ID())
 
-	start := time.Now()
-	next := restart(t, d.State)
-
-	assert.Less(t, time.Since(start), lastStoreTimeout)
+	next := restartInTime(t, d.State)
 
 	close(release)
 	held.Wait()
