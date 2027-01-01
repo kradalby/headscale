@@ -79,9 +79,11 @@ var fdReads = []fdReadKind{
 	},
 }
 
-// tells reports whether kind shows what o did to each node. v1 knows no approval.
+// tells reports whether kind shows what o did to each node, also while o is under way. v1
+// knows no approval, and v0 waits for the end of a user.
 func (kind fdReadKind) tells(o *op) bool {
-	return !kind.one && (o.name != fdDecision || !strings.HasPrefix(kind.name, "v1"))
+	return !kind.one && (o.name != fdDecision || !strings.HasPrefix(kind.name, "v1")) &&
+		(o.name != fdUserEndsNodes || !strings.HasPrefix(kind.name, "v0"))
 }
 
 // fdRead is what one read showed: what it said of each node listed; for a read

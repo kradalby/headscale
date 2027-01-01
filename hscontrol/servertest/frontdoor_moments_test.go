@@ -175,12 +175,13 @@ var fdInsides = []string{
 const fdInside = "one runs inside another: "
 
 // oneInside draws that one of ops waits until another is at such a point, and has that one
-// wait there until it is done, or for a while if a lock keeps the two apart.
-func (fd *frontDoor) oneInside(ops []*op) {
+// wait there until it is done, or for a while if a lock keeps the two apart. Or the reads
+// are what runs then, if there are any.
+func (fd *frontDoor) oneInside(ops []*op, reads bool) {
 	free := slices.DeleteFunc(slices.Clone(ops), func(o *op) bool {
 		return o.after != nil || o.over != nil
 	})
-	if fd.between.Load() != nil || len(free) < 2 ||
+	if fd.between.Load() != nil || len(free) == 0 || len(free) < 2 && !reads ||
 		uniform(fd.t, 3, "one runs inside another") > 0 {
 		return
 	}
@@ -188,8 +189,6 @@ func (fd *frontDoor) oneInside(ops []*op) {
 	i := uniform(fd.t, len(free), "the one that waits")
 	first := free[i]
 	free = slices.Delete(free, i, i+1)
-	comes := free[uniform(fd.t, len(free), "the one inside")]
-
 	point := fdInsides[uniform(fd.t, len(fdInsides), "the point")]
 	m := fdMoment{name: fdInside + point, point: point}
 	m.skips.Store(int64(uniform(fd.t, 3, "how often it was there")))
@@ -200,6 +199,15 @@ func (fd *frontDoor) oneInside(ops []*op) {
 		m.skips.Store(int64(uniform(fd.t, 16, "how many points before it")))
 	}
 
+	if reads && fd.looks == nil &&
+		(len(free) == 0 || uniform(fd.t, 3, "the reads come there") == 0) {
+		m.name += ", the reads"
+		fd.readsAt(&m, first)
+
+		return
+	}
+
+	comes := free[uniform(fd.t, len(free), "the one inside")]
 	fd.comesAt(&m, first, comes, comes.isOver)
 }
 
@@ -492,6 +500,8 @@ var fdMustMeet = []string{
 	fdAtMoment + fdOffLooked.name,
 	fdAtMoment + fdSwitchedOff.name,
 	fdAtMoment + fdFinishBegins.name,
+	fdAtMoment + fdUserEndStores.name,
+	fdSeveralGo,
 }
 
 // fdMustMeetLost are those that take a database which loses an answer.

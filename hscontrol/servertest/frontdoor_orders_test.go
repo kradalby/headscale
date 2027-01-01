@@ -9969,7 +9969,7 @@ func (fd *frontDoor) race(at string) {
 		ops[0], ops[i] = ops[i], ops[0]
 	}
 
-	fd.oneInside(ops)
+	fd.oneInside(ops, len(reads) > 0)
 
 	held := map[types.NodeID]*TestClient{}
 
@@ -10269,6 +10269,16 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdUserEndFails,
+		1,
+		func(fd *frontDoor) bool { return fd.patient },
+	},
+	{
+		fdSeveralGo,
+		1,
+		nil,
+	},
+	{
 		fdFinishes,
 		5,
 		nil,
@@ -10427,6 +10437,14 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		}
 
 		if ops, n := fd.tagsMeet(); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.userEndFails(); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.severalGo(); len(ops) > 0 {
 			return ops, n
 		}
 
