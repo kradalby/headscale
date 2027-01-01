@@ -1402,7 +1402,7 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		)
 	}
 
-	if !fd.expired(n) && uniform(fd.t, 6, "its key is live") > 0 {
+	if !fd.expired(n) && uniform(fd.t, 4, "its key is live") > 0 {
 		fd.edit(at, policymodel.SetExpired{ID: id, Expired: true}, nil)
 		fd.quiet(at)
 		fd.elect()
@@ -1440,9 +1440,16 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 
 	beside := "a client that waits for a refusal"
 
-	if refused {
+	expires := !refused && !asked && !fd.expired(n) &&
+		uniform(fd.t, 4, "it expires just before") > 0
+
+	switch {
+	case refused:
 		fd.waitsNow(fd.waits[len(fd.waits)-1])
-	} else {
+	case expires:
+		o, beside = []*op{fd.deadlineIn(id, -time.Minute)}, "its expiry"
+		o[0].machine, o[0].node = n.Machine(), id
+	default:
 		o, beside = fd.besideExpiryOff(at, n, asked)
 	}
 
@@ -1450,7 +1457,9 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 	off.machine, off.node = n.Machine(), id
 	ops := append([]*op{off}, o...)
 
-	if len(o) > 0 && uniform(fd.t, 4, "between the two writes") > 0 {
+	if expires {
+		fd.comeAt(&fdOffLooked, off, o)
+	} else if len(o) > 0 && uniform(fd.t, 4, "between the two writes") > 0 {
 		// Most others wait for the locks that a login holds.
 		m := &fdSwitchedOff
 		if (beside == fdExpiryOn || beside == fdItsDeletion) &&

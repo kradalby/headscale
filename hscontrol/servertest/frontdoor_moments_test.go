@@ -64,6 +64,11 @@ var (
 		point: "unlock",
 		calls: []string{"(*State).registerAuthRequest(", "sync.OnceFunc."},
 	}
+	fdOffLooked = fdMoment{
+		name:  "expiry off has looked at the node and not yet locked it",
+		point: "state: snapshot read",
+		calls: []string{"(*State).claimWaitingLogin(", "(*State).GetNodeByID("},
+	}
 	fdSwitchedOff = fdMoment{
 		name:  "expiry is off and the login of the node is not finished",
 		point: "unlock",
@@ -484,6 +489,7 @@ var fdMustMeet = []string{
 	fdFinishesAsked,
 	fdHearsNo,
 	fdHearsNo + fdAsItWaits,
+	fdAtMoment + fdOffLooked.name,
 	fdAtMoment + fdSwitchedOff.name,
 	fdAtMoment + fdFinishBegins.name,
 }
