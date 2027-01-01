@@ -88,7 +88,7 @@ func (fd *frontDoor) severalGo(at string) ([]*op, policymodel.Node) {
 	ends := fd.userEndOp(u, true)
 	ops := []*op{ends}
 
-	switch uniform(fd.t, 3, "listed when") {
+	switch uniform(fd.t, 4, "listed when") {
 	case 0:
 		fd.readsAt(&fdUserRowsGone, ends)
 	case 1:

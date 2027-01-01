@@ -7,6 +7,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -172,7 +173,7 @@ func (fd *frontDoor) newsBeside(at string) ([]*op, policymodel.Node) {
 	var l *loginOp
 
 	// A login with a key says more of the client than one in a browser.
-	if uniform(fd.t, 3, "with a key") == 0 {
+	if rapid.Bool().Draw(fd.t, "with a key") {
 		l = fd.sureLogin(at, n, u)
 	} else {
 		fd.inBrowser = &u

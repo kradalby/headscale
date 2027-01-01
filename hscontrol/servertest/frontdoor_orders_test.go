@@ -10382,22 +10382,22 @@ var fdAims = []struct {
 	},
 	{
 		fdTagsAgain,
-		1,
+		6,
 		nil,
 	},
 	{
 		fdComesBack,
-		1,
-		func(fd *frontDoor) bool { return fd.patient },
+		4,
+		nil,
 	},
 	{
 		fdKeyLeaves,
-		1,
+		4,
 		nil,
 	},
 	{
 		fdNewsBeside,
-		1,
+		4,
 		nil,
 	},
 	{
@@ -10407,7 +10407,7 @@ var fdAims = []struct {
 	},
 	{
 		fdSeveralGo,
-		1,
+		3,
 		nil,
 	},
 	{
@@ -10472,10 +10472,11 @@ func (fd *frontDoor) drawAim() {
 	}
 
 	// Names cross for good only where a row fails, and a doubt lasts only where nobody asks
-	// of it in vain: a patient case has both.
+	// of it in vain: a patient case has both. In one a client is away for long enough too.
 	fd.patient = fd.patient || slices.Contains(fd.aimsAt, "names cross") ||
 		slices.Contains(fd.aimsAt, fdStaysInDoubt) ||
-		slices.Contains(fd.aimsAt, fdBehindDoubt)
+		slices.Contains(fd.aimsAt, fdBehindDoubt) ||
+		slices.Contains(fd.aimsAt, fdComesBack)
 }
 
 // comes draws whether a race is of kind, as one in n is, or all that are aimed at it.

@@ -202,6 +202,27 @@ func (fd *frontDoor) losesTag() (policymodel.Node, policymodel.Edit, bool) {
 	return nodes[i], edits[i], true
 }
 
+// hasLostTag reports whether the policy lost a tag that n has.
+func (fd *frontDoor) hasLostTag(n policymodel.Node) bool {
+	return slices.ContainsFunc(
+		n.Tags, func(t int) bool { return !fd.w.Policy.DefinesTag(t) },
+	)
+}
+
+// hasTags picks a node with a tag that the policy lost, or any tagged one.
+func (fd *frontDoor) hasTags() (policymodel.Node, bool) {
+	n, ok := fd.pick("has a lost tag", func(n policymodel.Node, _ *fdNode) bool {
+		return fd.hasLostTag(n)
+	})
+	if ok {
+		return n, true
+	}
+
+	return fd.pick("has tags", func(n policymodel.Node, _ *fdNode) bool {
+		return n.Tagged()
+	})
+}
+
 // fdTagsAgain is a device that is given the tags it has while the policy loses one of them,
 // or somebody gives it others.
 const fdTagsAgain = "tags are given again beside another write"
@@ -216,12 +237,12 @@ func (fd *frontDoor) tagsMeet(at string) ([]*op, policymodel.Node) {
 
 	var other *op
 
-	how := uniform(fd.t, 3, "another gives it others")
+	policy := uniform(fd.t, 3, "the policy loses the tag") == 0
 
 	switch {
-	case ok && how == 2:
+	case ok && policy:
 		other = fd.policyWrite(fd.w.Apply(e).Policy)
-	case ok && how == 1:
+	case ok:
 		// Without the lost one it has other tags, and may not have this one again.
 		fd.edit(at, e, nil)
 		fd.settle(at)
@@ -237,17 +258,17 @@ func (fd *frontDoor) tagsMeet(at string) ([]*op, policymodel.Node) {
 		other = fd.tagsOp(n.ID, []int{t})
 		other.machine, other.node = n.Machine(), n.ID
 	default:
-		n, ok = fd.pick("has tags", func(n policymodel.Node, _ *fdNode) bool {
-			return n.Tagged()
-		})
+		n, ok = fd.hasTags()
 		if !ok {
 			return nil, n
 		}
 
-		other = fd.tagsOp(
-			n.ID,
-			[]int{uniform(fd.t, len(policymodel.Tags), "another's tag")},
-		)
+		t, defined := fd.definedTag()
+		if !defined || uniform(fd.t, 4, "another's tag is any") == 0 {
+			t = uniform(fd.t, len(policymodel.Tags), "another's tag")
+		}
+
+		other = fd.tagsOp(n.ID, []int{t})
 		other.machine, other.node = n.Machine(), n.ID
 	}
 
@@ -272,13 +293,7 @@ func (fd *frontDoor) givesTagsAgain(at string) {
 		return
 	}
 
-	lost := func(n policymodel.Node) bool {
-		return slices.ContainsFunc(
-			n.Tags, func(t int) bool { return !fd.w.Policy.DefinesTag(t) },
-		)
-	}
-
-	if !slices.ContainsFunc(fd.w.Topology.Nodes, lost) &&
+	if !slices.ContainsFunc(fd.w.Topology.Nodes, fd.hasLostTag) &&
 		rapid.Bool().Draw(fd.t, "the policy loses one") {
 		if _, e, can := fd.losesTag(); can {
 			fd.edit(at, e, nil)
@@ -286,15 +301,7 @@ func (fd *frontDoor) givesTagsAgain(at string) {
 		}
 	}
 
-	n, ok := fd.pick("has a lost tag", func(n policymodel.Node, _ *fdNode) bool {
-		return lost(n)
-	})
-	if !ok {
-		n, ok = fd.pick("has tags", func(n policymodel.Node, _ *fdNode) bool {
-			return n.Tagged()
-		})
-	}
-
+	n, ok := fd.hasTags()
 	if !ok {
 		return
 	}
