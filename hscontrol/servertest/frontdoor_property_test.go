@@ -4280,19 +4280,27 @@ func (fd *frontDoor) sessionsStep(at string) {
 			fd.t.Fatalf("%s: n%d's evicted stream came back on its own", at, n.ID)
 		}
 
-		for _, extra := range nd.extras {
-			extra.Disconnect(fd.tb)
-		}
-
+		// The last of them leaves before the first comes back or after it: a draw says,
+		// for the server then waits for a client a second longer or not at all.
+		extras := nd.extras
 		nd.extras = nil
 
-		ctx, cancel := context.WithTimeout(context.Background(), fdHang)
-		defer cancel()
-
-		err := nd.tc.RestartPoll(ctx)
-		if err != nil {
-			fd.t.Fatalf("%s: n%d's evicted session does not come back: %v", at, n.ID, err)
+		leave := func() {
+			for _, extra := range extras {
+				extra.Disconnect(fd.tb)
+			}
 		}
+		comesBack := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), fdHang)
+			defer cancel()
+
+			err := nd.tc.RestartPoll(ctx)
+			if err != nil {
+				fd.t.Fatalf("%s: n%d's evicted one is not back: %v", at, n.ID, err)
+			}
+		}
+
+		fd.concurrently(at+": the evicted one comes back", nil, leave, comesBack)
 
 		fd.quiet(at)
 	}
