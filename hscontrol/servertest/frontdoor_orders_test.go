@@ -3311,6 +3311,10 @@ func (fd *frontDoor) explain(
 	// before its user was renamed.
 	meanwhile := false
 
+	// heardFirst is the login that read its node only after such a report, and so has
+	// its own host name win, whatever the others of the race do.
+	var heardFirst *op
+
 	// late has the reads miss what was stored and not shown yet.
 	late := false
 
@@ -3327,7 +3331,7 @@ func (fd *frontDoor) explain(
 		plays++
 		rows = nil
 		m.lag = &lag
-		m.beside, m.meanwhile = order, meanwhile
+		m.beside, m.meanwhile, m.heardFirst = order, meanwhile, heardFirst
 
 		saw := func(o *op) {
 			for _, see := range m.watch {
@@ -3572,6 +3576,13 @@ func (fd *frontDoor) explain(
 	}) {
 		meanwhile = true
 		won, order = walk(nil, append(slices.Clone(parts), ops...))
+
+		for _, o := range ops {
+			if won == nil && o.login != nil {
+				heardFirst = o
+				won, order = walk(nil, append(slices.Clone(parts), ops...))
+			}
+		}
 	}
 
 	if won != nil {
@@ -8550,7 +8561,7 @@ func (fd *frontDoor) rehosted(o *op, id types.NodeID, host string) {
 // while the login was being stored, in the orders tried so: what came meanwhile stays.
 // The logins of one device are stored in turn, so it came while the first after it was.
 func (fd *frontDoor) keepsHost(o *op, id types.NodeID) bool {
-	if !fd.meanwhile || o == nil || o.login == nil ||
+	if !fd.meanwhile || o == nil || o.login == nil || o == fd.heardFirst ||
 		!slices.ContainsFunc(fd.gave, func(g fdNamed) bool {
 			return g.node == id && g.by.renames && g.by.holds(o) &&
 				!fd.loginBetween(g.by, o)

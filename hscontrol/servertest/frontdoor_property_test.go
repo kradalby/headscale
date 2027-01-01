@@ -477,9 +477,11 @@ type frontDoor struct {
 	// that a login leaves what a report said while it was stored, and decides before its
 	// user is renamed or a node of its device gets tags: renamed and retagged are those.
 	stopped, meanwhile bool
-	renamed            []fdRenamed
-	retagged           []fdRetagged
-	had                map[types.NodeID]string
+	// heardFirst is a login that read its node after what came meanwhile.
+	heardFirst *op
+	renamed    []fdRenamed
+	retagged   []fdRetagged
+	had        map[types.NodeID]string
 	// usersDid are the writes of users in races, and how each ended.
 	usersDid []string
 	// sat are the nodes that had a session open since the last settle, noted
