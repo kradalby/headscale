@@ -25,8 +25,8 @@ const (
 	newNameLate = "NEW_NAME_LATE: a login that renames the device does not make SaaS send the new name, to its " +
 		"clients or its peers; they get it with the next change. headscale sends it at once"
 	expiredRouter = "EXPIRED_ROUTER: when a route's router expires, Tailscale gives the route to one whose key is " +
-		"valid, although that one is offline and the expired one may still count as online; headscale leaves " +
-		"the route with the last that served it"
+		"valid, although that one is offline and the expired one may still count as online, and with all " +
+		"expired to the device made first; headscale leaves the route with the last that served it"
 	stillTrying = "STILL_TRYING: Tailscale's client goes on trying a refused key and shows what it was before; " +
 		"the replay's client stops at the refusal"
 	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
@@ -40,6 +40,68 @@ const (
 // drawnDiffers are the checks where headscale differs from Tailscale, and why.
 // The replay goes on after them.
 var drawnDiffers = map[string]string{
+	"draw-4507/draw-4507-22-delete-device/dr-2/expiry-switch":    switchWorks,
+	"draw-4507/draw-4507-22-delete-device/dr-1-copy/key":         keyToldAtOnce,
+	"draw-4507/draw-4507-21-relogin/dr-2/expiry-switch":          switchWorks,
+	"draw-4507/draw-4507-21-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4507/draw-4507-20-policy/dr-2/expiry-switch":           switchWorks,
+	"draw-4507/draw-4507-19-relogin/dr-2/expiry-switch":          switchWorks,
+	"draw-4507/draw-4507-19-relogin/dr-1-copy/key":               keyToldAtOnce,
+	"draw-4507/draw-4507-18-policy/dr-2/expiry-switch":           switchWorks,
+	"draw-4507/draw-4507-17-advertise/dr-2/expiry-switch":        switchWorks,
+	"draw-4507/draw-4507-16-admin-expiry-on/dr-2/expiry-switch":  switchWorks,
+	"draw-4507/draw-4507-11-bounce/dr-1-copy/key":                keyToldAtOnce,
+	"draw-4507/draw-4507-10-admin-expiry-off/dr-1-copy/key":      keyToldAtOnce,
+	"draw-4507/draw-4507-08-bounce/obs/filter":                   filterLate,
+	"draw-4533/draw-4533-21-relogin/dr-1/addresses":              addressesBack,
+	"draw-4535/draw-4535-20-admin-routes/dr-1/served-obs":        expiredRouter,
+	"draw-4533/draw-4533-13-relogin/dr-1/expires-in":             switchWorks,
+	"draw-4533/draw-4533-13-relogin/dr-1/expires":                switchWorks,
+	"draw-4507/draw-4507-07-expire/obs/filter":                   filterLate,
+	"draw-4540/draw-4540-22-relogin/dr-1/self-expires":           switchWorks,
+	"draw-4540/draw-4540-22-relogin/dr-1/expiry-switch":          switchWorks,
+	"draw-4540/draw-4540-22-relogin/dr-1/expiry":                 switchWorks,
+	"draw-4540/draw-4540-22-relogin/dr-1/expires-in":             switchWorks,
+	"draw-4540/draw-4540-22-relogin/dr-1/expires":                switchWorks,
+	"draw-4535/draw-4535-19-bounce/dr-1/served-obs":              expiredRouter,
+	"draw-4533/draw-4533-11-advertise/dr-1/expires-in":           switchWorks,
+	"draw-4533/draw-4533-11-advertise/dr-1/expires":              switchWorks,
+	"draw-4507/draw-4507-06-twin/obs/filter":                     filterLate,
+	"draw-4547/draw-4547-14-relogin/obs/filter":                  filterLate,
+	"draw-4540/draw-4540-20-relogin/dr-1/self-expires":           switchWorks,
+	"draw-4540/draw-4540-20-relogin/dr-1/expiry-switch":          switchWorks,
+	"draw-4540/draw-4540-20-relogin/dr-1/expiry":                 switchWorks,
+	"draw-4540/draw-4540-20-relogin/dr-1/expires-in":             switchWorks,
+	"draw-4540/draw-4540-20-relogin/dr-1/expires":                switchWorks,
+	"draw-4535/draw-4535-18-expire/dr-1/served-obs":              expiredRouter,
+	"draw-4533/draw-4533-10-new-profile/dr-1/expires-in":         switchWorks,
+	"draw-4533/draw-4533-10-new-profile/dr-1/expires":            switchWorks,
+	"draw-4507/draw-4507-05-relogin/obs/filter":                  filterLate,
+	"draw-4497/draw-4497-07-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4540/draw-4540-18-advertise/dr-1/expiry-switch":        switchWorks,
+	"draw-4540/draw-4540-17-bounce/dr-1/expiry-switch":           switchWorks,
+	"draw-4547/draw-4547-08-bounce/obs/filter-deleted":           deletedKept,
+	"draw-4540/draw-4540-16-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4532/draw-4532-16-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4514/draw-4514-09-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4547/draw-4547-07-wait/obs/filter-deleted":             deletedKept,
+	"draw-4542/draw-4542-19-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4540/draw-4540-03-relogin/dr-1/addresses":              addressesBack,
+	"draw-4535/draw-4535-16-bounce/obs/filter-deleted":           deletedKept,
+	"draw-4533/draw-4533-09-bounce/dr-1/expiry-switch":           switchWorks,
+	"draw-4532/draw-4532-06-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4523/draw-4523-05-relogin/dr-1/addresses":              addressesBack,
+	"draw-4514/draw-4514-07-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4547/draw-4547-06-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4542/draw-4542-05-relogin/dr-1/addresses":              addressesBack,
+	"draw-4540/draw-4540-02-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4535/draw-4535-15-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4533/draw-4533-08-admin-expiry-on/dr-1/expiry-switch":  switchWorks,
+	"draw-4532/draw-4532-04-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4523/draw-4523-03-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4514/draw-4514-02-logout/dr-1/expires-in":              logoutDate,
+	"draw-4506/draw-4506-11-delete-device/obs/filter-deleted":    deletedKept,
+	"draw-4493/draw-4493-12-logout/dr-2/expires-in":              logoutDate,
 	"draw-4435/draw-4435-20-logout/dr-2/expires-in":              switchWorks,
 	"draw-4435/draw-4435-20-logout/dr-1/expiry-switch":           switchWorks,
 	"draw-4435/draw-4435-20-logout/dr-1/expiry":                  switchWorks,
@@ -1586,6 +1648,8 @@ var drawnAddressesBack = map[string]bool{
 	"draw-4417/draw-4417-22-relogin/dr-2": true,
 	"draw-4480/draw-4480-08-relogin/dr-1": true,
 	"draw-4480/draw-4480-13-relogin/dr-1": true,
+	"draw-4514/draw-4514-16-relogin/dr-1": true,
+	"draw-4520/draw-4520-22-relogin/dr-1": true,
 }
 
 // drawnCaptures are all the draw-* captures.

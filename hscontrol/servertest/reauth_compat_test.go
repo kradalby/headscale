@@ -928,7 +928,8 @@ type chanceName struct {
 // namesKept are the logins, by capture and step, that kept a device's name
 // where Tailscale gives the next free number to others like them: a forced
 // login that changes the device's host name, and most times its owner or tags.
-// Eight equal ones kept two. Headscale never keeps it.
+// Eight equal ones kept two. A stopped client keeps it most times, a running
+// one seldom. Headscale never keeps it.
 var namesKept = []string{
 	"draw-270/draw-270-11-relogin",
 	"node-name-kept/nk-nothing-change",
@@ -944,6 +945,7 @@ var namesKept = []string{
 	"draw-2082/draw-2082-05-relogin",
 	"draw-2194/draw-2194-03-relogin",
 	"draw-2294/draw-2294-05-relogin",
+	"draw-4497/draw-4497-06-relogin",
 }
 
 // keptByChance is the other outcome of a login in [namesKept].
