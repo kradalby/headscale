@@ -402,6 +402,8 @@ type frontDoor struct {
 	raceKeys []*fdNode
 	// goodKey has the key that is drawn next be good for every login.
 	goodKey bool
+	// inBrowser is who logs in next in a browser, nil for whoever is drawn, however.
+	inBrowser *policymodel.User
 	// restarts has the client that is drawn next to log in start again.
 	restarts bool
 	// raceUsers are the users its logins are of.

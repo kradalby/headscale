@@ -38,6 +38,8 @@ type Life struct {
 	Contact Window
 	// Endpoints are what its client last reported.
 	Endpoints []netip.AddrPort
+	// Home is the relay region that its client last reported, 0 for not known.
+	Home tailcfg.DERPRegionID
 	// CapVer is the version its client spoke to the running server, 0
 	// for one not heard since it started.
 	CapVer tailcfg.CapabilityVersion

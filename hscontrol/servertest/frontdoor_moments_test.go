@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 )
@@ -23,6 +24,9 @@ type fdMoment struct {
 	calls []string
 	// skips is how often the race is there before.
 	skips atomic.Int64
+	// early: who waits there has done nothing yet that lasts. What came then and has
+	// its answer came before all of it.
+	early bool
 
 	// comes reports whether what was to come then did, which reached keeps.
 	comes   func() bool
@@ -120,7 +124,15 @@ func (fd *frontDoor) comesAt(m *fdMoment, first, o *op, done func() bool) {
 		reached()
 		fd.letGo("another comes at a moment of it", done)
 
-		return done()
+		if !done() {
+			return false
+		}
+
+		if m.early {
+			first.at.From, first.sent = time.Now(), first.turn.Add(1)
+		}
+
+		return true
 	})
 }
 
@@ -502,6 +514,12 @@ var fdMustMeet = []string{
 	fdAtMoment + fdFinishBegins.name,
 	fdAtMoment + fdUserEndStores.name,
 	fdSeveralGo,
+	fdAtMoment + fdIdleFound.name,
+	fdAtMoment + fdTagsRead.name,
+	fdAtMoment + fdMapKeyRead.name,
+	fdAtMoment + fdStoresLogin.name,
+	fdNewsBeside,
+	fdLooks,
 }
 
 // fdMustMeetLost are those that take a database which loses an answer.

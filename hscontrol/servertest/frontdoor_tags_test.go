@@ -207,7 +207,7 @@ func (fd *frontDoor) losesTag() (policymodel.Node, policymodel.Edit, bool) {
 const fdTagsAgain = "tags are given again beside another write"
 
 // tagsMeet draws such a race.
-func (fd *frontDoor) tagsMeet() ([]*op, policymodel.Node) {
+func (fd *frontDoor) tagsMeet(at string) ([]*op, policymodel.Node) {
 	if !fd.comes(10, fdTagsAgain) {
 		return nil, policymodel.Node{}
 	}
@@ -216,9 +216,27 @@ func (fd *frontDoor) tagsMeet() ([]*op, policymodel.Node) {
 
 	var other *op
 
-	if ok && uniform(fd.t, 3, "another gives it others") > 0 {
+	how := uniform(fd.t, 3, "another gives it others")
+
+	switch {
+	case ok && how == 2:
 		other = fd.policyWrite(fd.w.Apply(e).Policy)
-	} else {
+	case ok && how == 1:
+		// Without the lost one it has other tags, and may not have this one again.
+		fd.edit(at, e, nil)
+		fd.settle(at)
+		fd.model()
+
+		n, ok = fd.w.Topology.Node(n.ID)
+		t, defined := fd.definedTag()
+
+		if !ok || !defined {
+			return nil, n
+		}
+
+		other = fd.tagsOp(n.ID, []int{t})
+		other.machine, other.node = n.Machine(), n.ID
+	default:
 		n, ok = fd.pick("has tags", func(n policymodel.Node, _ *fdNode) bool {
 			return n.Tagged()
 		})
@@ -235,6 +253,10 @@ func (fd *frontDoor) tagsMeet() ([]*op, policymodel.Node) {
 
 	again := fd.tagsOp(n.ID, fd.tagsAgain(n))
 	again.machine, again.node = n.Machine(), n.ID
+
+	if uniform(fd.t, 4, "at whichever moment") > 0 {
+		fd.comesAt(&fdTagsRead, again, other, other.isOver)
+	}
 
 	fd.run.tally.step(fdTagsAgain + ": " + other.name)
 

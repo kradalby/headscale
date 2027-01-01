@@ -168,6 +168,51 @@ func NodeDiff(
 	return storedDiff(nil, got, w.Topology.BuildNode(n), n, j, life)
 }
 
+// reportedFields are the fields of a node that a map request of its client writes.
+var reportedFields = []string{"Hostinfo", "Hostname", "DiscoKey", "Endpoints", "CapVer"}
+
+// Reported is how what got has of the reports of its client differs from model node n of w
+// and its life, or "".
+func Reported(
+	got *types.Node,
+	w policymodel.World,
+	n policymodel.Node,
+	life *Life,
+) string {
+	want := nodeWant{n: n, built: w.Topology.BuildNode(n), life: life, now: time.Now()}
+
+	var out []string
+
+	for _, r := range nodeFields.Rules {
+		if slices.ContainsFunc(r.Fields, func(f string) bool {
+			return slices.Contains(reportedFields, f)
+		}) {
+			out = append(out, r.Diff(got, want))
+		}
+	}
+
+	if life.Home != 0 {
+		have := tailcfg.DERPRegionID(0)
+		if got.Hostinfo != nil && got.Hostinfo.NetInfo != nil {
+			have = got.Hostinfo.NetInfo.PreferredDERP
+		}
+
+		out = append(out, same("home DERP", have, life.Home))
+	}
+
+	return all(out...)
+}
+
+// RowDiff is how the row of n in s differs from n in memory, or "".
+func RowDiff(s *state.State, n types.NodeView) string {
+	row, err := s.DB().GetNodeByID(n.ID())
+	if err != nil {
+		return err.Error()
+	}
+
+	return rowDiff(row, asStored(n.AsStruct()))
+}
+
 // Served holds the wire entries a client holds — its own first, then its
 // peers' — to what the State stores and the config fixed: the fields no
 // model judge reads (a stable ID, a name, endpoints, a home DERP, a last

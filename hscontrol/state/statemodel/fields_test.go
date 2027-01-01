@@ -2,13 +2,18 @@ package statemodel
 
 import (
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 // TestEveryFieldIsJudged fails when a field is added to what headscale
@@ -109,4 +114,44 @@ func runtimeOnly() []string {
 	}
 
 	return out
+}
+
+// TestReportedSeesEveryReport holds the judge of what a client reported to objecting to each
+// part of it that the node has not.
+func TestReportedSeesEveryReport(t *testing.T) {
+	t.Parallel()
+
+	var w policymodel.World
+
+	w.Topology.Nodes = []policymodel.Node{{ID: 1, Device: 1, Announced: []int{0}}}
+	n := w.Topology.Nodes[0]
+	disco := key.NewDisco().Public()
+
+	node := func() *types.Node {
+		got := w.Topology.BuildNode(n)
+		got.DiscoKey, got.CapVer = disco, 100
+		got.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:1")}
+		got.Hostinfo.NetInfo = &tailcfg.NetInfo{PreferredDERP: 2}
+
+		return got
+	}
+
+	life := &Life{
+		Disco: disco, CapVer: 100, Home: 2,
+		Host: node().Hostinfo, Endpoints: node().Endpoints,
+	}
+	require.Empty(t, Reported(node(), w, n, life))
+
+	for what, loses := range map[string]func(*types.Node){
+		"its disco key": func(n *types.Node) { n.DiscoKey = key.NewDisco().Public() },
+		"its endpoints": func(n *types.Node) { n.Endpoints = nil },
+		"its routes":    func(n *types.Node) { n.Hostinfo.RoutableIPs = nil },
+		"its home":      func(n *types.Node) { n.Hostinfo.NetInfo = nil },
+		"its system":    func(n *types.Node) { n.Hostinfo.OS = "another" },
+		"its hostname":  func(n *types.Node) { n.Hostname = "another" },
+	} {
+		got := node()
+		loses(got)
+		assert.NotEmpty(t, Reported(got, w, n, life), what)
+	}
 }

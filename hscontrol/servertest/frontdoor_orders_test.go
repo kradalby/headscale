@@ -1807,6 +1807,10 @@ func follow(ops []*op) []*op {
 		if o.next != nil {
 			out = append(out, o.next)
 		}
+
+		if o.login != nil && o.login.looks != nil {
+			out = append(out, o.login.looks)
+		}
 	}
 
 	return out
@@ -5010,7 +5014,10 @@ func sentAs(tc *TestClient, k *key.NodePublic) func() {
 // client has a stream while the node is its own, and its key lives. One whose
 // node another login took may keep it, as [loginOp.apply] says.
 func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePublic) *op {
-	var err error
+	var (
+		err    error
+		served bool
+	)
 
 	sends := sentAs(tc, &k)
 
@@ -5025,6 +5032,8 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 		err = tc.RestartPoll(ctx)
 		if err == nil {
 			err = tc.AwaitStream(ctx)
+			_, maps := tc.Stream()
+			served = maps > 0
 		}
 	}}
 	o.apply = func(m *frontDoor) func(*frontDoor) string {
@@ -5041,9 +5050,17 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 		// told that no node has it, and one before them that the node changed, or its
 		// stream ends. The client asks again ([frontDoor.afterRace]).
 		lost := false
+		// The collector leaves a node whose client has a stream.
+		streams, collected := there && served, false
 
-		m.watch = append(m.watch, func(*op) {
+		m.watch = append(m.watch, func(p *op) {
 			lost = lost || !m.holds(id, k)
+
+			if p.name == fdCollector && m.nodes[on] == nil {
+				collected = collected || streams
+			}
+
+			streams = streams && m.nodes[on] != nil && p.client == nil && !p.breaks
 		})
 
 		return func(m *frontDoor) string {
@@ -5052,8 +5069,15 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 			switch {
 			case err != nil:
 				return fmt.Sprintf("a reconnect fails: %v", err)
+			case collected:
+				return fmt.Sprintf("n%d is collected, and its client has a stream", on)
+			case !there && served:
+				return fmt.Sprintf(
+					"a stream opens under n%d's node key, which no node has",
+					id,
+				)
 			case !o.polls && tc.PollErr() != nil && slices.ContainsFunc(
-				reconnectEnds(there, lost),
+				reconnectEnds(there, lost, o.sent != o.began),
 				func(e string) bool { return strings.Contains(tc.PollErr().Error(), e) },
 			):
 			case !fd.breaks && m.holds(id, k) && !m.expired(n) &&
@@ -5069,9 +5093,12 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 }
 
 // reconnectEnds are the errors that a reconnect may end with, of a client whose node key
-// a node had or not when it asked, and lost to another node after that or not.
-func reconnectEnds(there, lost bool) []string {
+// a node had or not when it asked, and lost to another node after that or not. One that was
+// let in before the node lost it is overtaken.
+func reconnectEnds(there, lost, overtaken bool) []string {
 	switch {
+	case !there && overtaken:
+		return []string{"404", "503"}
 	case !there:
 		return []string{"404"}
 	case lost:
@@ -5140,6 +5167,9 @@ func TestAStreamGoesOnAsAnotherNode(t *testing.T) {
 	}
 }
 
+// fdCollector names the collector's deletion of a node.
+const fdCollector = "the collector"
+
 // collectorOp is the collector's deletion of n, whose timer fired: only while n
 // is ephemeral, and has no session. ends says whether another operation may end
 // the session n had before the race.
@@ -5151,7 +5181,7 @@ func (fd *frontDoor) collectorOp(n policymodel.Node, ends *bool) *op {
 		err     error
 	)
 
-	o := &op{name: "the collector", node: n.ID, machine: n.Machine(), run: func() {
+	o := &op{name: fdCollector, node: n.ID, machine: n.Machine(), run: func() {
 		deleted, err = fd.srv.App.CollectEphemeralForTest(n.ID)
 	}, failed: func() error { return err }}
 	// One that failed has the timer run for the whole timeout again.
@@ -6136,6 +6166,9 @@ type loginOp struct {
 
 	// pauses, if set, runs between its answer and its client's report.
 	pauses func()
+	// looks is what the server had once all else was over and before that report, nil if
+	// nobody looked.
+	looks *op
 	// parts: its report counts apart, answered or not.
 	parts bool
 	told  *persist.Persist
@@ -6359,6 +6392,10 @@ func (fd *frontDoor) loginOf(
 		user: fd.loginUserDraw(n),
 	}
 
+	if fd.inBrowser != nil {
+		l.user = *fd.inBrowser
+	}
+
 	if fresh {
 		l.client, l.fresh = fd.sibling(nd.tc, persist.Persist{}), true
 
@@ -6384,7 +6421,12 @@ func (fd *frontDoor) loginOf(
 	name := "a login in a browser"
 	t, defined := fd.definedTag()
 
-	switch how := rapid.IntRange(0, 2).Draw(fd.t, "login how"); {
+	how := 0
+	if fd.inBrowser == nil {
+		how = rapid.IntRange(0, 2).Draw(fd.t, "login how")
+	}
+
+	switch {
 	case k != nil:
 		l.key = k
 		// A token's key is no user's.
@@ -6397,7 +6439,7 @@ func (fd *frontDoor) loginOf(
 			name = "a login with a tagged key"
 			l.tags = fd.tagsBeside(k)
 		}
-	case how == 0 && !restarts && fd.idp != nil &&
+	case how == 0 && !restarts && fd.idp != nil && fd.inBrowser == nil &&
 		rapid.Bool().Draw(fd.t, "at the provider"):
 		l.throughProvider()
 
@@ -6417,7 +6459,7 @@ func (fd *frontDoor) loginOf(
 		l.tags = fd.tagsAsked(l.user)
 	}
 
-	if l.key == nil && uniform(fd.t, 5, "a person rejects") == 0 {
+	if l.key == nil && fd.inBrowser == nil && uniform(fd.t, 5, "a person rejects") == 0 {
 		l.rejects, name = true, "a rejected login"
 	}
 
@@ -7167,10 +7209,21 @@ func (l *loginOp) run() {
 	// apart only once its answer is lost, or if another report says another host name.
 	if l.op.then == nil && l.told != nil && (l.parts || l.op.lostWith(l.err)) {
 		l.thenReports()
-
-		l.op.at.To, l.op.answered, l.op.ended = toldAt, told, told
-		l.op.then.at.From, l.op.then.sent, l.op.then.began = toldAt, told+1, told+1
+		l.toldAt(toldAt, told)
 	}
+}
+
+// toldAt has the login end at the turn told, with its answer, and its report come after
+// that and whoever looked.
+func (l *loginOp) toldAt(at time.Time, told int64) {
+	l.op.at.To, l.op.answered, l.op.ended = at, told, told
+
+	if o := l.looks; o != nil {
+		at, told = o.at.To, o.answered
+	}
+
+	r := l.op.then
+	r.at.From, r.sent, r.began = at, told+1, told+1
 }
 
 // answersInV0 has an administrator read the waiting login authID and answer it.
@@ -9970,6 +10023,7 @@ func (fd *frontDoor) race(at string) {
 	}
 
 	fd.oneInside(ops, len(reads) > 0)
+	fd.looksBeforeReports(ops)
 
 	held := map[types.NodeID]*TestClient{}
 
@@ -10269,6 +10323,21 @@ var fdAims = []struct {
 		nil,
 	},
 	{
+		fdComesBack,
+		1,
+		func(fd *frontDoor) bool { return fd.patient },
+	},
+	{
+		fdKeyLeaves,
+		1,
+		nil,
+	},
+	{
+		fdNewsBeside,
+		1,
+		nil,
+	},
+	{
 		fdUserEndFails,
 		1,
 		func(fd *frontDoor) bool { return fd.patient },
@@ -10436,7 +10505,19 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
-		if ops, n := fd.tagsMeet(); len(ops) > 0 {
+		if ops, n := fd.tagsMeet(at); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.comesBack(at); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.keyLeaves(at); len(ops) > 0 {
+			return ops, n
+		}
+
+		if ops, n := fd.newsBeside(at); len(ops) > 0 {
 			return ops, n
 		}
 
@@ -16768,6 +16849,15 @@ func TestAReconnectBetweenTwoLogins(t *testing.T) {
 			assert.Equal(t, tt.fine, judge(m) == "", judge(m))
 		})
 	}
+}
+
+// TestWhatAReconnectIsTold: one that was let in, and overtaken by a login before it had a
+// session, is told that the node changed, and one that comes later that there is none.
+func TestWhatAReconnectIsTold(t *testing.T) {
+	assert.Equal(t, []string{"404", "503"}, reconnectEnds(false, false, true))
+	assert.Equal(t, []string{"404"}, reconnectEnds(false, false, false))
+	assert.Equal(t, []string{"503", "EOF"}, reconnectEnds(true, true, false))
+	assert.Empty(t, reconnectEnds(true, false, true))
 }
 
 // TestAReportOfAnotherNodesKey: a client whose node key another login of the device got
