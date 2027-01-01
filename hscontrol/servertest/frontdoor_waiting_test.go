@@ -1341,6 +1341,11 @@ func (fd *frontDoor) leavesLinks(at string, id types.NodeID, refused bool) bool 
 			(refused || uniform(fd.t, 4, "of any kind") > 0) {
 			p = persist.Persist{PrivateNodeKey: key.NewNode(), OldPrivateNodeKey: has}
 			kind = fdLinks[2]
+
+			// The server must not take one of another machine, also if it is the newest.
+			if !refused && uniform(fd.t, 6, "the last is of another machine") == 0 {
+				kind = fdLinks[3]
+			}
 		}
 
 		fd.linkRefused = refused && i == links-1
