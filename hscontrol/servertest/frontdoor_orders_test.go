@@ -7608,11 +7608,20 @@ func (l *loginOp) wakes(m *frontDoor, n policymodel.Node) func(*frontDoor) strin
 	l.op.node = n.ID
 
 	// Its report came with the answer, and says all that this client is: the node may be
-	// that of a login whose own client never reported.
+	// that of a login whose own client never reported. A start that sends an auth key
+	// says it as it asks, before any report; one that sends none does not.
 	reported := l.told != nil && l.err == nil && l.op.then == nil
-	if reported {
-		l.describes(m, n.ID)
+	if reported || l.told != nil && l.key != nil {
 		m.rehosted(l.op, n.ID, l.host)
+
+		if l.key != nil {
+			m.nodes[n.ID].bare = nil
+		}
+
+		l.describes(m, n.ID)
+	}
+
+	if reported {
 		m.heardOf(n.ID)
 		m.keys[n.ID] = fdKeys{node: m.keys[n.ID].node, disco: l.client.discoKey}
 	}
@@ -15773,6 +15782,39 @@ func TestAStartSaysWhatItsClientIs(t *testing.T) {
 		assert.Equal(t, told, slices.Equal(near.Announced, n.Announced))
 		assert.Equal(t, told, slices.Equal(l.tags, m.nodes[id].asked))
 		assert.Equal(t, told, m.nodes[id].host == l.host)
+	}
+}
+
+// TestAStartWithAnAuthKeySaysItsHost: the server takes what such a request says of the
+// client before its first report. A start without a key brings nothing of it.
+func TestAStartWithAnAuthKeySaysItsHost(t *testing.T) {
+	const id types.NodeID = 7
+
+	held := key.NewNode()
+
+	for _, keyed := range []bool{false, true} {
+		l := &loginOp{
+			op: &op{then: &op{}}, client: &TestClient{}, held: held.Public(),
+			host: "web", told: &persist.Persist{PrivateNodeKey: held},
+		}
+		if keyed {
+			l.key = &fdNode{}
+		}
+
+		m := &frontDoor{
+			order: true,
+			nodes: map[types.NodeID]*fdNode{id: {tc: l.client, host: "old", name: "old"}},
+			keys:  map[types.NodeID]fdKeys{id: {node: held.Public()}},
+			spoke: map[types.NodeID]bool{},
+			armed: map[types.NodeID]fdArm{},
+		}
+		n := policymodel.Node{ID: id}
+		m.w.Topology.Nodes = []policymodel.Node{n}
+
+		l.wakes(m, n)
+
+		assert.Equal(t, keyed, m.nodes[id].host == l.host)
+		assert.False(t, m.spoke[id], "its report is yet to come")
 	}
 }
 
