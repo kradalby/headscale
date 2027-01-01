@@ -12837,7 +12837,11 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 			}
 			(&fdFaults{struck: tt.struck}).judges(o)
 
-			assert.Equal(t, tt.want, o.done(nil, nil))
+			assert.Equal(
+				t,
+				tt.want,
+				o.done(nil, nil),
+			)
 			assert.Equal(
 				t,
 				slices.Equal(tt.want, done),
