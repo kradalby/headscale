@@ -472,6 +472,14 @@ func (m *mapSession) serveLongPoll() {
 				case <-m.cancelCh:
 					return
 				}
+
+				// A wake sent during the wait would open a second window. It
+				// is taken before the snapshot, never after: the hub wakes only
+				// for a commit that is published, so the snapshot holds it.
+				select {
+				case <-sess.Wakes():
+				default:
+				}
 			}
 
 			snap := m.h.state.Snapshot()
