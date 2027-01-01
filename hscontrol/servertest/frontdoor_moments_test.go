@@ -83,6 +83,11 @@ var (
 		point: "db: query users",
 		calls: []string{"(*State).finishWaitingLogin("},
 	}
+	fdFinishLooked = fdMoment{
+		name:  "expiry off found the node as it left it and finishes the login of another",
+		point: "state: snapshot read",
+		calls: []string{"(*State).finishWaitingLogin.", "(*State).GetNodeByID("},
+	}
 	fdKeyHolderRead = fdMoment{
 		name:  "a request knows who has its node key and holds no lock",
 		point: "state: snapshot read",
@@ -233,11 +238,10 @@ const fdGoesWithOwner = "a node changes as its row goes with its user"
 const fdEndUnheard = "its user, whose end gets no answer"
 
 // goesWithOwner draws such a race.
-func (fd *frontDoor) goesWithOwner() ([]*op, policymodel.Node) {
-	if !fd.comes(8, fdGoesWithOwner) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) goesWithOwner(
+	_ string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, some := fd.pick("goes with its user", func(n policymodel.Node, _ *fdNode) bool {
 		_, owned := fd.w.Topology.User(n.User)
 
@@ -364,12 +368,15 @@ func (fd *frontDoor) removable() string {
 const fdUserWritesMeet = "two writes of a user meet"
 
 // userWritesMeet draws such a race. The server keeps the two apart, so the second waits.
-func (fd *frontDoor) userWritesMeet() ([]*op, policymodel.Node) {
+func (fd *frontDoor) userWritesMeet(
+	_ string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	local := slices.DeleteFunc(
 		slices.Clone(fd.w.Topology.Users),
 		policymodel.User.OIDC,
 	)
-	if !fd.patient || len(local) == 0 || !fd.comes(12, fdUserWritesMeet) {
+	if len(local) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -412,9 +419,12 @@ func (fd *frontDoor) userWritesMeet() ([]*op, policymodel.Node) {
 const fdKeyLosesUser = "a key loses its user as a login reads it"
 
 // keyLosesUser draws such a race.
-func (fd *frontDoor) keyLosesUser(at string) ([]*op, policymodel.Node) {
+func (fd *frontDoor) keyLosesUser(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	users := fd.w.Topology.Users
-	if !fd.forgetful || len(users) == 0 || !fd.comes(12, fdKeyLosesUser) {
+	if len(users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -519,6 +529,12 @@ var fdMustMeet = []string{
 	fdAtMoment + fdStoresLogin.name,
 	fdNewsBeside,
 	fdLooks,
+	"aimed: " + fdKeyEndsUnanswered,
+	fdAtMoment + fdKeyLoginServed.name,
+	"aimed: " + fdRefusedAsks,
+	"aimed: " + fdBreaksBeside,
+	"aimed: " + fdChangesSwitched,
+	fdChangedLate,
 }
 
 // fdMustMeetLost are those that take a database which loses an answer, or one that reads,
@@ -530,6 +546,7 @@ var fdMustMeetLost = []string{
 	fdDeletedTwice,
 	fdKeepsKey,
 	fdBehindDoubt,
+	"aimed: " + fdEndedAgain,
 }
 
 // unmet are those of must that no case of the run met.

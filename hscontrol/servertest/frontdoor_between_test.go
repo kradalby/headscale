@@ -37,11 +37,10 @@ var (
 const fdComesBack = "a client comes back as its node is collected"
 
 // comesBack draws such a race.
-func (fd *frontDoor) comesBack(at string) ([]*op, policymodel.Node) {
-	if !fd.patient || !fd.comes(12, fdComesBack) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) comesBack(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, ok := fd.pick("comes back", func(n policymodel.Node, nd *fdNode) bool {
 		return nd.Ephemeral && n.Deadline.IsZero() && fd.keeps(n)
 	})
@@ -78,11 +77,10 @@ func (fd *frontDoor) comesBack(at string) ([]*op, policymodel.Node) {
 const fdKeyLeaves = "a login overtakes a map request"
 
 // keyLeaves draws such a race.
-func (fd *frontDoor) keyLeaves(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(12, fdKeyLeaves) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) keyLeaves(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, ok := fd.pick("is overtaken", func(n policymodel.Node, _ *fdNode) bool {
 		_, owned := fd.w.Topology.User(n.User)
 

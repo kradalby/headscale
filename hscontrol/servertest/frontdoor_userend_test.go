@@ -29,11 +29,10 @@ var (
 const fdUserEndFails = "the end of a user fails as one of the nodes is used"
 
 // userEndFails draws such a race.
-func (fd *frontDoor) userEndFails() ([]*op, policymodel.Node) {
-	if !fd.patient || !fd.comes(12, fdUserEndFails) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) userEndFails(
+	_ string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, ok := fd.pick(
 		"is used as its user ends",
 		func(n policymodel.Node, _ *fdNode) bool {
@@ -70,11 +69,10 @@ func (fd *frontDoor) userEndFails() ([]*op, policymodel.Node) {
 const fdSeveralGo = "the nodes are listed as the user of several ends"
 
 // severalGo draws such a race.
-func (fd *frontDoor) severalGo(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(12, fdSeveralGo) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) severalGo(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, ok := fd.pick("one of several", func(n policymodel.Node, _ *fdNode) bool {
 		_, owned := fd.w.Topology.User(n.User)
 

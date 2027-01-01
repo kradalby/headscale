@@ -228,11 +228,10 @@ func (fd *frontDoor) hasTags() (policymodel.Node, bool) {
 const fdTagsAgain = "tags are given again beside another write"
 
 // tagsMeet draws such a race.
-func (fd *frontDoor) tagsMeet(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(10, fdTagsAgain) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) tagsMeet(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, e, ok := fd.losesTag()
 
 	var other *op

@@ -1558,6 +1558,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 
 	fd.births.forget()
 	fd.gotKeys.forget()
+	fd.gotKeys.turn.Store(&turn)
 	fd.asksBefore = len(fd.asksMade.after(0))
 
 	// The quiet after them runs the sweep and the collector on the model.
@@ -6715,8 +6716,7 @@ func (fd *frontDoor) namesCross(
 	now := time.Now().UnixMilli()
 	first, next := fmt.Sprintf("crossed%d", now), fmt.Sprintf("between%d", now)
 
-	if fd.nodes[n.ID] == nil || len(fd.w.Topology.Users) == 0 ||
-		!fd.comes(3, "names cross") {
+	if fd.nodes[n.ID] == nil || len(fd.w.Topology.Users) == 0 {
 		return nil, n
 	}
 
@@ -6908,8 +6908,11 @@ func (fd *frontDoor) keeps(n policymodel.Node) bool {
 // know: those of one device, as of a client that runs twice, or of two, the second on a
 // copy of the first one's state. Or one comes under the node key that a client has. Of
 // two devices only the first gets in; on one, who logs in last has the key.
-func (fd *frontDoor) oneNodeKey(at string) ([]*op, policymodel.Node) {
-	if len(fd.w.Topology.Users) == 0 || !fd.comes(5, "one node key") {
+func (fd *frontDoor) oneNodeKey(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
+	if len(fd.w.Topology.Users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -10342,172 +10345,6 @@ const fdCheckWaits = "an ssh check waits"
 // fdStaysInDoubt is a login whose COMMIT got no answer, and what comes before the server knows.
 const fdStaysInDoubt = "a device stays in doubt"
 
-// fdAims are the races of a kind that a case can aim at: each is rare among the others, and
-// what it is there for rarer still. in says in which cases it can come, and weight how
-// often: more for those that must hit a moment within a login.
-var fdAims = []struct {
-	race   string
-	weight int
-	in     func(fd *frontDoor) bool
-}{
-	{
-		"names cross",
-		3,
-		nil,
-	},
-	{
-		"one node key",
-		2,
-		nil,
-	},
-	{
-		"a node goes as it starts again",
-		1,
-		nil,
-	},
-	{
-		fdGoesWithOwner,
-		3,
-		nil,
-	},
-	{
-		fdUserWritesMeet,
-		1,
-		func(fd *frontDoor) bool { return fd.patient },
-	},
-	{
-		fdKeyLosesUser,
-		2,
-		func(fd *frontDoor) bool { return fd.forgetful },
-	},
-	{
-		"the operator comes",
-		1,
-		nil,
-	},
-	{
-		"a key ends as its client asks",
-		1,
-		nil,
-	},
-	{
-		fdCheckWaits,
-		3,
-		nil,
-	},
-	{
-		fdChangesMany,
-		4,
-		nil,
-	},
-	{
-		fdTagsAgain,
-		6,
-		nil,
-	},
-	{
-		fdComesBack,
-		4,
-		nil,
-	},
-	{
-		fdKeyLeaves,
-		4,
-		nil,
-	},
-	{
-		fdNewsBeside,
-		4,
-		nil,
-	},
-	{
-		fdUserEndFails,
-		1,
-		func(fd *frontDoor) bool { return fd.patient },
-	},
-	{
-		fdSeveralGo,
-		3,
-		nil,
-	},
-	{
-		fdFinishes,
-		5,
-		nil,
-	},
-	{
-		fdNewerAnswered,
-		2,
-		nil,
-	},
-	{
-		"a join is decided on again",
-		1,
-		func(fd *frontDoor) bool { return fd.approval },
-	},
-	{
-		"a row fails, then another write",
-		1,
-		func(fd *frontDoor) bool { return fd.patient },
-	},
-	{
-		fdBehindDoubt,
-		5,
-		func(fd *frontDoor) bool { return fd.forgetful },
-	},
-	{
-		"a write is lost",
-		5,
-		func(fd *frontDoor) bool { return fd.forgetful },
-	},
-	{
-		fdStaysInDoubt,
-		4,
-		func(fd *frontDoor) bool { return fd.forgetful },
-	},
-	{
-		"the removal of a key is lost",
-		1,
-		func(fd *frontDoor) bool { return fd.patient },
-	},
-}
-
-// drawAim draws the kinds of race that half of the races of the case are. Of one kind a
-// short run would miss most.
-func (fd *frontDoor) drawAim() {
-	var can []string
-
-	for _, a := range fdAims {
-		if a.in == nil || a.in(fd) {
-			can = append(can, slices.Repeat([]string{a.race}, a.weight)...)
-		}
-	}
-
-	fd.aimsAt = nil
-	for range 3 {
-		fd.aimsAt = append(
-			fd.aimsAt,
-			can[uniform(fd.t, len(can), "the case aims at")],
-		)
-	}
-
-	// Names cross for good only where a row fails, and a doubt lasts only where nobody asks
-	// of it in vain: a patient case has both. In one a client is away for long enough too.
-	fd.patient = fd.patient || slices.Contains(fd.aimsAt, "names cross") ||
-		slices.Contains(fd.aimsAt, fdStaysInDoubt) ||
-		slices.Contains(fd.aimsAt, fdBehindDoubt) ||
-		slices.Contains(fd.aimsAt, fdComesBack)
-}
-
-// comes draws whether a race is of kind, as one in n is, or all that are aimed at it.
-func (fd *frontDoor) comes(n int, kind string) bool {
-	if fd.aims {
-		return fd.aim == kind
-	}
-
-	return uniform(fd.t, n, kind) == 0
-}
-
 // raceOps draws the operations of a race, and the node most of them are on.
 //
 //nolint:gocyclo // one draw after another, and their order is the race
@@ -10536,11 +10373,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.looks = nil
 	fd.looked.Store(false)
 
-	if fd.opens != "" {
-		fd.aims, fd.aim, fd.opens = true, fd.opens, ""
-	} else if fd.aims = rapid.Bool().Draw(fd.t, "aimed"); fd.aims {
-		fd.aim = fd.aimsAt[uniform(fd.t, len(fd.aimsAt), "aimed at")]
-	}
+	aimed := fd.opens || rapid.Bool().Draw(fd.t, "aimed")
+	fd.aim, fd.opens = "", false
 
 	// So a login under a new node key loses a route.
 	if uniform(fd.t, 3, "the approvers of a racer") == 0 {
@@ -10570,93 +10404,34 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		return nil, focus
 	}
 
-	var ops []*op
+	fd.faults, fd.breaks = nil, false
 
-	// A session that ends for good is offline only once the reconnect grace is
-	// over, which a patient case waits for.
-	fd.breaks = fd.patient && uniform(fd.t, 6, "the connections break") == 0
-	if fd.breaks {
-		ops = append(ops, fd.breakOp())
+	if ops, n := fd.afterLostEnd(); len(ops) > 0 {
+		return ops, n
 	}
 
-	fd.faults = nil
-	if !fd.breaks {
-		if ops, n := fd.afterLostEnd(); len(ops) > 0 {
-			return ops, n
-		}
+	var ops []*op
 
-		if ops, n := fd.changesMany(); len(ops) > 0 {
-			return ops, n
-		}
+	if aimed {
+		var joined bool
 
-		if ops, n := fd.tagsMeet(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.comesBack(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.keyLeaves(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.newsBeside(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.userEndFails(); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.severalGo(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.expiryOffMeets(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.newerAnswered(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.goesWithOwner(); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.userWritesMeet(); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.keyLosesUser(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.doubted(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.behindDoubt(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops, n := fd.refusedThen(at); len(ops) > 0 {
-			return ops, n
-		}
-
-		if ops := fd.lostWrite(at, focus); len(ops) > 0 {
+		ops, focus, joined = fd.aimedRace(at, focus)
+		if !joined {
 			return ops, focus
 		}
 
-		if ops, n := fd.lostKey(at); len(ops) > 0 {
-			return ops, n
+		_, ok = fd.w.Topology.Node(focus.ID)
+		if !ok {
+			return nil, focus
 		}
 	}
 
-	// What it aims at may have a fault of its own.
-	fd.faults = nil
-	if !fd.aims || rapid.Bool().Draw(fd.t, "a fault of any kind") {
+	if fd.aim == "" {
+		fd.breaks = fd.drawsBreak()
+		if fd.breaks {
+			ops = append(ops, fd.breakOp())
+		}
+
 		fd.drawFault()
 	}
 
@@ -10669,7 +10444,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 
 	if n, ok := fd.pick("collected", func(_ policymodel.Node, nd *fdNode) bool {
 		return nd.Ephemeral
-	}); ok && !fd.aims && uniform(fd.t, 4, "the collector comes") == 0 {
+	}); ok && fd.aim == "" && uniform(fd.t, 4, "the collector comes") == 0 {
 		// Its client goes away first, half the time, if the case waits for it.
 		if fd.patient && !n.Offline && !n.Expired && n.Deadline.IsZero() &&
 			fd.nodes[n.ID].tc.Polling() && rapid.Bool().Draw(fd.t, "its client goes") {
@@ -10688,60 +10463,23 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		device = n.Machine()
 	}
 
-	// What the race aims at comes first.
-	if !fd.aims || fd.aim == fdCheckWaits {
+	if fd.aim == "" {
 		var waits []*op
 
 		waits, focus = fd.raceWaits(at, focus)
 		ops = append(ops, waits...)
 	}
 
-	if !fd.aims && len(ops) < orderLimit &&
+	if fd.aim == "" && len(ops) < orderLimit &&
 		slices.ContainsFunc(fd.w.Topology.Nodes, fd.backfills) &&
 		uniform(fd.t, 3, "the addresses are backfilled") == 0 {
 		ops = append(ops, fd.backfillOp())
 	}
 
 	// Two write on the condition of one read.
-	if !fd.aims && len(ops) == 0 && fd.policyFile == "" &&
+	if fd.aim == "" && len(ops) == 0 && fd.policyFile == "" &&
 		uniform(fd.t, 6, "two write the policy") == 0 {
 		ops = append(ops, fd.policyWriteIf(fd.policyNext()), fd.policyOp())
-	}
-
-	if len(ops) == 0 {
-		if o, n := fd.operatorComes(at); o != nil {
-			ops, focus = append(ops, o), n
-		}
-	}
-
-	if len(ops) == 0 {
-		if asks, n := fd.asksAsItEnds(); len(asks) > 0 {
-			ops, focus = asks, n
-		}
-	}
-
-	if len(ops) == 0 {
-		if goes, n := fd.goesAsItRestarts(at); len(goes) > 0 {
-			ops, focus = goes, n
-		}
-	}
-
-	if len(ops) == 0 {
-		if join, n := fd.joinRedecided(at); len(join) > 0 {
-			ops, focus = join, n
-		}
-	}
-
-	if len(ops) == 0 {
-		if pair, n := fd.oneNodeKey(at); len(pair) > 0 {
-			ops, focus = pair, n
-		}
-	}
-
-	if len(ops) == 0 {
-		if crossed, n := fd.namesCross(at, focus); len(crossed) > 0 {
-			ops, focus = crossed, n
-		}
 	}
 
 	if o := fd.losesItsKey(ops); o != nil && len(ops) < orderLimit {
@@ -10811,10 +10549,12 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 // operatorComes has a client on another's tagged device log in with a key of the
 // operator, whose the device is not: one that a token's key made, one that a
 // person logged in since, or any.
-func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
+func (fd *frontDoor) operatorComes(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	t, defined := fd.definedTag()
-	if !defined || len(fd.w.Topology.Users) == 0 ||
-		!fd.comes(5, "the operator comes") {
+	if !defined || len(fd.w.Topology.Users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -10843,16 +10583,15 @@ func (fd *frontDoor) operatorComes(at string) (*op, policymodel.Node) {
 	o := fd.loginDraw(at, n, fd.mint(at, policymodel.User{}, []int{t}))
 	o.machine, o.node = n.Machine(), n.ID
 
-	return o, n
+	return []*op{o}, n
 }
 
 // asksAsItEnds has a client ask for an expiry while an administrator ends its key. The
 // server may find the key live as the request comes, and ended as it writes.
-func (fd *frontDoor) asksAsItEnds() ([]*op, policymodel.Node) {
-	if !fd.comes(8, "a key ends as its client asks") {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) asksAsItEnds(
+	_ string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, some := fd.pick("asks", func(n policymodel.Node, nd *fdNode) bool {
 		return !nd.loggedOut && !n.Expired
 	})
@@ -10877,11 +10616,10 @@ func (fd *frontDoor) asksAsItEnds() ([]*op, policymodel.Node) {
 
 // goesAsItRestarts has a client start again with a user's key while its node is deleted,
 // alone or with its user. The server then finds that it is a login after all.
-func (fd *frontDoor) goesAsItRestarts(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(6, "a node goes as it starts again") {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) goesAsItRestarts(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, some := fd.pick("starts again", func(n policymodel.Node, nd *fdNode) bool {
 		_, owned := fd.w.Topology.User(n.User)
 
@@ -10916,11 +10654,10 @@ const fdChangesMany = "a change of many nodes as one goes"
 // changesMany deletes a node, and changes what it shares with another node before memory
 // loses it: the decision on their device, the name of their user or the key they came by.
 // Or it changes one of the two alone.
-func (fd *frontDoor) changesMany() ([]*op, policymodel.Node) {
-	if !fd.comes(6, fdChangesMany) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) changesMany(
+	_ string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	var (
 		what  = uniform(fd.t, 7, "what they share")
 		key   = func(n policymodel.Node) string { return fd.nodes[n.ID].keyID }
@@ -11043,9 +10780,11 @@ const fdKeepsKey = "a login that keeps its node key gets no answer"
 // that is deleted, or after, and another node takes the name that the new one is
 // to get.
 // The server then decides on the join again, and stores that in a second write.
-func (fd *frontDoor) joinRedecided(at string) ([]*op, policymodel.Node) {
-	if !fd.approval || len(fd.w.Topology.Users) == 0 ||
-		!fd.comes(4, "a join is decided on again") {
+func (fd *frontDoor) joinRedecided(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
+	if len(fd.w.Topology.Users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -11127,9 +10866,11 @@ var doubtMeets = []string{
 // doubted has a login get no answer to its COMMIT, and what it depended on change or
 // go before the server can read whether it is stored ([fdFaults]). [frontDoor.recovers]
 // then holds memory to the rows.
-func (fd *frontDoor) doubted(at string) ([]*op, policymodel.Node) {
-	if !fd.forgetful || !fd.patient || len(fd.w.Topology.Users) == 0 ||
-		!fd.comes(3, fdStaysInDoubt) {
+func (fd *frontDoor) doubted(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
+	if len(fd.w.Topology.Users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -11335,11 +11076,10 @@ const fdBehindDoubt = "a stop with one node in doubt and others behind"
 // give no answer to a write of another node, which is still on its way as the server stops.
 // What of the changes that write does not hold must be stored: of another profile of the
 // machine too, and also beside a row that it does hold.
-func (fd *frontDoor) behindDoubt(at string) ([]*op, policymodel.Node) {
-	if !fd.forgetful || !fd.patient || !fd.comes(8, fdBehindDoubt) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) behindDoubt(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	if !slices.ContainsFunc(fd.w.Topology.Nodes, fd.besides) {
 		fd.contest(at)
 	}
@@ -11461,11 +11201,10 @@ func (fd *frontDoor) unsureWrite(at string, n policymodel.Node) (*op, string) {
 // may have another write of the node come after it, whose row may be refused as well: what
 // a stop leaves of the change tells whether the one or the other stored it. Or another
 // device wants the name that memory gave the node, and gets the next one, stop or not.
-func (fd *frontDoor) refusedThen(at string) ([]*op, policymodel.Node) {
-	if !fd.patient || !fd.comes(4, "a row fails, then another write") {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) refusedThen(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	// The end of a session stores the row.
 	offline := uniform(fd.t, 4, "it has a session") > 0
 
@@ -11568,11 +11307,10 @@ func (fd *frontDoor) refusedThenLogout(n policymodel.Node) []*op {
 // none: what every start reads, and no device waits for. The end of a user meets a login of
 // focus with a key of that user: it is stored without the locks that it held, so also
 // between two reads of the login.
-func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
-	if !fd.forgetful || !fd.comes(4, "a write is lost") {
-		return nil
-	}
-
+func (fd *frontDoor) lostWrite(
+	at string,
+	focus policymodel.Node,
+) ([]*op, policymodel.Node) {
 	loses := func(call string, late *fdLate) {
 		fd.faults = &fdFaults{loses: true, in: call, late: late}
 		fd.faults.answers.Store(1)
@@ -11618,6 +11356,10 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 		var late *fdLate
 
 		meets := fd.nodeEndsToo(u)
+		if meets == nil && uniform(fd.t, 3, "a node of the user is another's") == 0 {
+			meets = fd.nodeReowned(at, u)
+		}
+
 		if meets != nil {
 			late = fd.drawLate()
 		} else {
@@ -11645,18 +11387,18 @@ func (fd *frontDoor) lostWrite(at string, focus policymodel.Node) []*op {
 			fd.faults.doubt, fd.looks = true, meets
 		}
 
-		return []*op{end, meets}
+		return []*op{end, meets}, focus
 	case what < 8 && len(local) > 0:
 		u := local[uniform(fd.t, len(local), "the user written")]
 
 		loses("(*State).writeUser(", fd.drawLateForStart())
 
-		return []*op{fd.userRename(u)}
+		return []*op{fd.userRename(u)}, focus
 	}
 
 	loses("(*State).writePolicyLocked(", fd.drawLateForStart())
 
-	return []*op{fd.policyOp()}
+	return []*op{fd.policyOp()}, focus
 }
 
 // fdDeletedTwice is what [frontDoor.afterLostEnd] draws.
@@ -11778,9 +11520,11 @@ var lostKeyMeets = []string{
 // stored. Nobody has to ask again for the node to forget the key, nor to start the
 // server: [frontDoor.recovers] holds memory to the rows. On a database that loses no
 // answer the read after the COMMIT fails.
-func (fd *frontDoor) lostKey(at string) ([]*op, policymodel.Node) {
-	if !fd.patient || len(fd.w.Topology.Users) == 0 ||
-		!fd.comes(6, "the removal of a key is lost") {
+func (fd *frontDoor) lostKey(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
+	if len(fd.w.Topology.Users) == 0 {
 		return nil, policymodel.Node{}
 	}
 
@@ -11875,7 +11619,7 @@ func (fd *frontDoor) raceWaits(
 		fd.waits = append(fd.waits, fd.loginWait(at, focus, false))
 	}
 
-	if fd.comes(6, fdCheckWaits) {
+	if fd.aim == fdCheckWaits || uniform(fd.t, 6, fdCheckWaits) == 0 {
 		w, src := fd.checkOp(at)
 
 		switch {

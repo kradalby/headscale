@@ -432,13 +432,14 @@ type frontDoor struct {
 	// linksHeard is what the clients were told that waited through the race for a login that
 	// it finished.
 	linksHeard map[*loginOp]loginAnswer
-	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
-	// now is to be one, and aim which ([frontDoor.comes]).
-	aimsAt []string
-	aim    string
-	aims   bool
-	// opens is the one that the next race is to be of, whatever is drawn, or "".
-	opens string
+	// aim is the kind that the race drawn now aims at, "" for a free one, and deck what the
+	// next can aim at ([frontDoor.card]).
+	aim  string
+	deck []int
+	// opens is that the next race aims at something, whatever is drawn.
+	opens bool
+	// sureEphemeral is that the next join is an ephemeral one.
+	sureEphemeral bool
 	// endLost is a user whose end the race before this one lost at its COMMIT, or 0.
 	endLost uint
 	// userEndsLost are such ends of users with nodes since the server started.
@@ -809,7 +810,6 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 	fd.begin(start)
 	fd.settle("the start")
-	fd.drawAim()
 
 	weights := drawStepSwarm(rt)
 
@@ -839,9 +839,9 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 	}
 
 	// Some cases have hardly a race, and else a short run may miss what few cases aim at.
-	var opens []string
+	opens := 0
 	if rapid.Bool().Draw(rt, "it begins with what it aims at") {
-		opens = fd.aimsAt
+		opens = 3
 	}
 
 	for i := range steps {
@@ -850,9 +850,7 @@ func playFrontDoor(t *testing.T, rt *rapid.T, run *fdRun, oidc bool) {
 
 		kind := stepRace
 
-		if i < len(opens) {
-			fd.opens = opens[i]
-		} else {
+		if fd.opens = i < opens; !fd.opens {
 			kind = drawStep(rt, weights)
 		}
 
@@ -957,7 +955,7 @@ func newFrontDoor(
 		capSources: opts.CapabilitySources,
 		chunks:     opts.FilterChunks,
 		v2:         rapid.Bool().Draw(rt, "v2-api"),
-		patient:    rapid.IntRange(0, 3).Draw(rt, "patient") == 3,
+		patient:    rapid.IntRange(0, 2).Draw(rt, "patient") > 0,
 		magicDNS:   opts.MagicDNS,
 		approval:   rapid.Bool().Draw(rt, "device-approval"),
 		// The ephemeral inactivity clock, drawn short in a third of the
@@ -1513,6 +1511,12 @@ func (f *fdFaults) lateArrives() {
 	<-f.late.landed
 }
 
+// staysUnknown reports whether the server asks now what became of a COMMIT, and is to hear
+// nothing until the race is over.
+func (f *fdFaults) staysUnknown() bool {
+	return f.doubt && (f.noAnswer.Load() || f.unsaid.Load()) && inCall(").untilAnswered(")
+}
+
 // fault fails the write of the race that is drawn to fail, or the COMMIT whose
 // answer is lost. The server's own writes come here too, also once the race is over:
 // it reads nothing else of the test.
@@ -1536,7 +1540,7 @@ func (fd *frontDoor) fault(point string) error {
 		return nil
 	}
 
-	if f.doubt && f.noAnswer.Load() && inCall(").untilAnswered(") {
+	if f.staysUnknown() {
 		return errNoAnswerYet
 	}
 
@@ -2935,6 +2939,10 @@ func (fd *frontDoor) joinKind(
 	users []policymodel.User,
 	logins []policymodel.User,
 ) int {
+	if fd.sureEphemeral {
+		return joinEphemeral
+	}
+
 	var kinds []int
 
 	if n.Tagged() {

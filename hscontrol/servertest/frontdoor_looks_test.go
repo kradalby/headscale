@@ -35,7 +35,7 @@ func (fd *frontDoor) looksBeforeReports(ops []*op) {
 		return
 	}
 
-	news := fd.aims && fd.aim == fdNewsBeside
+	news := fd.aim == fdNewsBeside
 
 	for _, o := range ops {
 		l := o.login
@@ -237,11 +237,10 @@ var fdStoresLogin = fdMoment{
 const fdNewsBeside = "a report of news beside a login of its node"
 
 // newsBeside draws such a race.
-func (fd *frontDoor) newsBeside(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(12, fdNewsBeside) {
-		return nil, policymodel.Node{}
-	}
-
+func (fd *frontDoor) newsBeside(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	n, ok := fd.pick("has news", func(n policymodel.Node, _ *fdNode) bool {
 		u, owned := fd.w.Topology.User(n.User)
 

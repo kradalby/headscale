@@ -58,6 +58,7 @@ const (
 	fdByAdminAlone = "a route that only an administrator approves"
 
 	fdFinishesElsewhere = "expiry off finishes a login on an older node, whose client runs "
+	fdChangedLate       = "expiry off finishes a login of a node that changed as it did"
 	fdFinishesTagged    = "expiry off finishes a login that asks for tags"
 	fdFinishesAsked     = "expiry off finishes a login that asks for an expiry"
 	fdLeavesTaken       = "expiry off leaves a login: a node has its key, an older one waits "
@@ -566,10 +567,15 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 	changed := !there || n.Tagged() || n.User != off.user ||
 		fd.keys[off.id].node != off.has || !fd.nodes[off.id].life.NoExpiry
 
-	if off.link != nil && fd.isOver(off.link) || changed && !fd.cameThrough(off) {
+	if off.link != nil && fd.isOver(off.link) ||
+		changed && (!fd.cameThrough(off) || !fd.changedLate(o)) {
 		fd.counts("expiry off leaves a login: the node changed since")
 
 		return
+	}
+
+	if changed {
+		fd.counts(fdChangedLate)
 	}
 
 	if there {
@@ -683,6 +689,18 @@ func (fd *frontDoor) cameThrough(off fdTurnedOff) bool {
 	_, given := fd.keyGiven(off.link.newKey().ShortString())
 
 	return given
+}
+
+// changedLate reports whether what came before o, in the order that is tried, had not all
+// been answered as the server looked whether the switched node is as it left it. If it was,
+// the server saw the change, and the login should have stopped.
+func (fd *frontDoor) changedLate(o *op) bool {
+	looked := fd.gotKeys.looked.Load()
+
+	return looked == 0 || slices.ContainsFunc(
+		fd.beside[:max(0, slices.Index(fd.beside, o))],
+		func(p *op) bool { return p != o.by && p.ended > looked },
+	)
 }
 
 // finishedAs is the login of off as o finishes it for u.
@@ -1157,6 +1175,11 @@ type fdGotKeys struct {
 
 	mu   sync.Mutex
 	keys map[types.NodeID][]key.NodePublic
+
+	// turn counts the requests and answers of the race, and looked is how many there were
+	// as expiry off first looked whether the node is still as it left it; 0 if it did not.
+	turn   atomic.Pointer[atomic.Int64]
+	looked atomic.Int64
 }
 
 // notesKey notes the node keys as expiry off has given one, whose node is locked still, and
@@ -1168,6 +1191,13 @@ func (fd *frontDoor) notesKey(point string) {
 	}
 
 	switch {
+	case point == "state: snapshot read" && got.looked.Load() == 0 &&
+		inCall("(*State).finishWaitingLogin.") && inCall("(*State).GetNodeByID("):
+		if turn := got.turn.Load(); turn != nil {
+			got.looked.Store(turn.Load())
+		}
+
+		return
 	case point == "unlock" && inCall("(*State).finishWaitingLogin("):
 	case point == "state: snapshot read" && got.doubts.Load() &&
 		inCall("(*State).settleDevice(") && !inCall("(*fdGotKeys).notes("):
@@ -1202,6 +1232,7 @@ func (g *fdGotKeys) forget() {
 	defer g.mu.Unlock()
 
 	g.keys = nil
+	g.looked.Store(0)
 }
 
 // all returns the node keys that were noted, and those that s has.
@@ -1571,9 +1602,11 @@ func (fd *frontDoor) leavesLinks(at string, id types.NodeID, refused bool) bool 
 
 // expiryOffMeets leaves logins open beside a device, most often an expired one of a user,
 // and has its key expiry turned off, most often as something else happens.
-func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
-	if !fd.comes(3, fdFinishes) ||
-		!slices.ContainsFunc(fd.w.Topology.Users, fd.loginUser) {
+func (fd *frontDoor) expiryOffMeets(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
+	if !slices.ContainsFunc(fd.w.Topology.Users, fd.loginUser) {
 		return nil, policymodel.Node{}
 	}
 
@@ -1708,15 +1741,14 @@ func (fd *frontDoor) closesOldest(at string) {
 const fdNewerAnswered = "expiry off meets the answer of the newer of two links"
 
 // newerAnswered draws such a race.
-func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
+func (fd *frontDoor) newerAnswered(
+	at string,
+	_ policymodel.Node,
+) ([]*op, policymodel.Node) {
 	other := func(n policymodel.Node) bool {
 		return slices.ContainsFunc(fd.w.Topology.Users, func(u policymodel.User) bool {
 			return u.ID != n.User && fd.loginUser(u)
 		})
-	}
-
-	if !fd.comes(12, fdNewerAnswered) {
-		return nil, policymodel.Node{}
 	}
 
 	n, ok := fd.pick("two logins wait", func(n policymodel.Node, nd *fdNode) bool {
