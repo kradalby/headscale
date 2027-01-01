@@ -262,6 +262,23 @@ func TestSSHCheckAuthExpiresWithSource(t *testing.T) {
 	}
 }
 
+// TestSSHCheckAuthEndsAtTheDeadline: a source whose key ran out has no approval,
+// though nothing wrote the node since.
+func TestSSHCheckAuthEndsAtTheDeadline(t *testing.T) {
+	s := newTestStateForSSHCheck(t)
+	src, dst := types.NodeID(1), types.NodeID(2)
+	s.SetLastSSHAuthForTest(src, dst)
+
+	// Past [State], which drops the approvals of a node it expires.
+	_, ok := s.world.UpdateNode(src, func(n *types.Node) {
+		n.Expiry = new(time.Now().Add(-time.Second))
+	})
+	require.True(t, ok)
+
+	_, ok = s.GetLastSSHAuth(src, dst)
+	assert.False(t, ok)
+}
+
 func TestSSHCheckAuthKeepsApprovalOnExpiryExtension(t *testing.T) {
 	future := time.Now().Add(24 * time.Hour)
 
