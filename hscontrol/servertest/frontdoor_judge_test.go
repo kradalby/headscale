@@ -126,10 +126,9 @@ func (fd *frontDoor) quiet(at string) {
 	// reads.
 	const every = 100 * time.Millisecond
 
-	// Whether the last commits wake a session once or twice is the machine's matter,
-	// and an update just sent holds the next one back. Once for an update held back
-	// to be sent, once for the one behind it, once more for the next to be free.
-	rest := 3 * fd.srv.cfg.Tuning.BatchChangeDelay
+	// An update just sent holds the next one back: once for what was held back to be
+	// sent, once more for the next to be free.
+	window := fd.srv.cfg.Tuning.BatchChangeDelay + time.Millisecond
 
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -143,7 +142,9 @@ func (fd *frontDoor) quiet(at string) {
 		if before != rested && time.Since(start) <= fdQuietLimit {
 			rested = before
 
-			time.Sleep(rest) //nolint:forbidigo // synctest fake clock
+			time.Sleep(window) //nolint:forbidigo // synctest fake clock
+			fd.sentAll(at, before)
+			time.Sleep(window) //nolint:forbidigo // synctest fake clock
 
 			continue
 		}
@@ -179,6 +180,34 @@ func (fd *frontDoor) quiet(at string) {
 
 		<-tick.C
 	}
+}
+
+// sentAll fails if a session still holds an update back a window after rev, the last
+// commit: it has sent all there was, and the next change would wait for nothing.
+func (fd *frontDoor) sentAll(at string, rev uint64) {
+	synctest.Wait()
+
+	held := slices.DeleteFunc(goroutines(fd.dump()), func(g goroutine) bool {
+		return !waitsOutWindow(g, fd.run.loopLine)
+	})
+
+	if len(held) > 0 && fd.srv.State().Snapshot().Rev() == rev {
+		fd.t.Fatalf(
+			"%s: %d sessions hold an update back a whole window after the last change",
+			at,
+			len(held),
+		)
+	}
+}
+
+// waitsOutWindow reports whether g is a map session that holds an update back.
+func waitsOutWindow(g goroutine, loopLine int) bool {
+	return g.state == "select" && g.top == pollFunc && !atPollLoop(g, loopLine)
+}
+
+// atPollLoop reports whether g is where serveLongPoll waits between updates.
+func atPollLoop(g goroutine, loopLine int) bool {
+	return strings.Contains(g.at, "/poll.go:"+strconv.Itoa(loopLine)+" ")
 }
 
 // rests is quiet before a race if something was written since the last one: how long a
@@ -320,8 +349,7 @@ func pending(gs []goroutine, loopLine int) []string {
 		case strings.Contains(g.stack, pollFunc+".func"):
 			why = "a map session ending"
 		case strings.Contains(g.stack, pollFunc+"("):
-			if g.state != "select" || g.top != pollFunc ||
-				!strings.Contains(g.at, "/poll.go:"+strconv.Itoa(loopLine)+" ") {
+			if g.state != "select" || g.top != pollFunc || !atPollLoop(g, loopLine) {
 				why = "a map session between a wake and its write"
 			}
 		case strings.Contains(g.stack, watchFunc+"("):
