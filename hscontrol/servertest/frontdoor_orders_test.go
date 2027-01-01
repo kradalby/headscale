@@ -880,11 +880,20 @@ func (w *fdStored) holdsBack(o *fdStored) bool {
 // shows reports whether a read can tell that w was done.
 func (w *fdStored) shows() bool { return len(w.nodes)+len(w.users) > 0 }
 
+// keepsOut reports whether o waits until memory has w too: a read of v0 and the end of a
+// user with the nodes never run at one time, unless the COMMIT of that got no answer.
+func (w *fdStored) keepsOut(o *op) bool {
+	return w.by.name == fdUserEndsNodes && !w.by.lost && o.read != nil &&
+		strings.HasPrefix(o.read.kind.name, "v0")
+}
+
 // toldGone reports whether someone was told before o that a node which w changed is gone,
-// as it is in m: memory lacks it by then.
+// as it is in m: memory lacks it by then. That an auth key is gone says so of the
+// database alone, as the end of a user ends its keys before memory loses its nodes.
 func (w *fdStored) toldGone(m *frontDoor, o *op) bool {
 	return slices.ContainsFunc(m.beside, func(p *op) bool {
-		if !p.before(o) || !slices.Contains(w.nodes, p.node) {
+		if !p.before(o) || p.key != "" && p.client == nil ||
+			!slices.Contains(w.nodes, p.node) {
 			return false
 		}
 
@@ -997,7 +1006,7 @@ func (l *fdLag) unanswered(m *frontDoor, o *op) uint {
 	var could uint
 
 	for i, w := range l.stored {
-		if !w.by.before(o) && w.shows() && !w.toldGone(m, o) {
+		if !w.by.before(o) && w.shows() && !w.toldGone(m, o) && !w.keepsOut(o) {
 			could |= 1 << i
 		}
 	}
@@ -2784,6 +2793,33 @@ func TestALostCommitHoldsItsRows(t *testing.T) {
 	} {
 		assert.Equal(t, tt.holds, fdUnsure{op: &tt.op}.holds(tt.row, tt.on), name)
 	}
+}
+
+// TestAUsersEndHasTwoMoments: its keys end before memory loses its nodes, so that a key is
+// gone says nothing of a node, and a read of v0 waits for both.
+func TestAUsersEndHasTwoMoments(t *testing.T) {
+	const id types.NodeID = 7
+
+	w := &fdStored{
+		by:    &op{name: fdUserEndsNodes, sent: 1, answered: 9},
+		nodes: []types.NodeID{id},
+	}
+	reads := func(kind string) *op {
+		return &op{sent: 4, answered: 5, read: &fdRead{kind: fdReadKind{name: kind}}}
+	}
+	gone := func() error { return &fdRefusalError{status: http.StatusNotFound} }
+	keyEnds := &op{key: "36", node: id, sent: 2, answered: 3, failed: gone}
+	deletes := &op{node: id, sent: 2, answered: 3, failed: gone}
+
+	assert.False(t, w.toldGone(&frontDoor{beside: []*op{keyEnds}}, reads("v2 list")))
+	assert.True(t, w.toldGone(&frontDoor{beside: []*op{deletes}}, reads("v2 list")))
+
+	assert.False(t, w.keepsOut(reads("v2 list")))
+	assert.False(t, w.keepsOut(reads("v1 node")))
+	assert.True(t, w.keepsOut(reads("v0 list")))
+
+	w.by.lost = true
+	assert.False(t, w.keepsOut(reads("v0 list")), "memory hears of it later")
 }
 
 // startsAgain stops the server and starts it from its database.
