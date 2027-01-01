@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 )
 
@@ -89,6 +92,35 @@ func (fd *frontDoor) takesTags(by fdTagsBy, id types.NodeID, tags []int) int {
 	return by.lost
 }
 
+// refusesTags reports whether by is refused the tags for what they are, also where node id
+// is gone: v0 looks at them first, the others for the node.
+func (fd *frontDoor) refusesTags(by fdTagsBy, id types.NodeID, tags []int) bool {
+	return fd.nodes[id] != nil || by.name == "v0" &&
+		slices.ContainsFunc(tags, func(t int) bool { return !fd.w.Policy.DefinesTag(t) })
+}
+
+// TestV0LooksAtTagsBeforeTheNode: a node that is gone is a 404 all the same if the policy
+// has each tag.
+func TestV0LooksAtTagsBeforeTheNode(t *testing.T) {
+	const there, gone types.NodeID = 1, 2
+
+	fd := &frontDoor{nodes: map[types.NodeID]*fdNode{there: {}}}
+	fd.w = fd.w.Apply(policymodel.SetTagOwners{Tag: 0, Defined: true})
+	require.True(t, fd.w.Policy.DefinesTag(0))
+	require.False(t, fd.w.Policy.DefinesTag(1))
+
+	for _, by := range []string{"v0", "v1", "v2"} {
+		assert.True(t, fd.refusesTags(fdTagsBy{name: by}, there, []int{1}), by)
+		assert.False(t, fd.refusesTags(fdTagsBy{name: by}, gone, []int{0}), by)
+		assert.Equal(
+			t,
+			by == "v0",
+			fd.refusesTags(fdTagsBy{name: by}, gone, []int{0, 1}),
+			by,
+		)
+	}
+}
+
 // tagsAgain draws a write of the tags that n has, seldom with one of them twice.
 func (fd *frontDoor) tagsAgain(n policymodel.Node) []int {
 	tags := slices.Clone(n.Tags)
@@ -125,7 +157,9 @@ func (fd *frontDoor) tagsOp(id types.NodeID, tags []int) *op {
 		m.editModel(policymodel.Retag{
 			ID: id, Tags: slices.Compact(slices.Sorted(slices.Values(tags))),
 		})
-	}, refusal{present, by.lost}).stores(fd, id)
+	}, refusal{func(m *frontDoor) bool {
+		return m.refusesTags(by, id, tags)
+	}, by.lost}).stores(fd, id)
 
 	if by.name == "v1" {
 		// As main's v1 does, and so v1's contract: it answers 400 for any error of the
