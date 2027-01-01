@@ -10332,6 +10332,8 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 		fd.comesFirst(at, n)
 	}
 
+	fd.rests(at)
+
 	// The time that passed may have ended it.
 	focus, ok = fd.w.Topology.Node(focus.ID)
 	if !ok {

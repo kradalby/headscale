@@ -1408,6 +1408,7 @@ func (fd *frontDoor) expiryOffMeets(at string) ([]*op, policymodel.Node) {
 		fd.approversMove(at, id)
 	}
 
+	fd.rests(at)
 	fd.model()
 
 	n, ok = fd.w.Topology.Node(id)

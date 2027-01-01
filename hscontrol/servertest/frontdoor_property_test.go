@@ -490,6 +490,8 @@ type frontDoor struct {
 	asksMade *fdAsks
 	// asksBefore is how many of them were made before the race at hand.
 	asksBefore int
+	// restedAt is the revision of the server at the last [frontDoor.quiet].
+	restedAt uint64
 	// gotKeys are the node keys that expiry off gave ([frontDoor.notesKey]).
 	gotKeys *fdGotKeys
 	// writer and reader are who can write and only read devices.

@@ -126,19 +126,28 @@ func (fd *frontDoor) quiet(at string) {
 	// reads.
 	const every = 100 * time.Millisecond
 
-	// Whether a commit made while a session starts wakes it too is the machine's
-	// matter, and an update just sent holds the next one back. Once for an update
-	// held back to be sent, once more for the next to be free.
-	//nolint:forbidigo // synctest fake clock
-	time.Sleep(2 * fd.srv.cfg.Tuning.BatchChangeDelay)
+	// Whether the last commits wake a session once or twice is the machine's matter,
+	// and an update just sent holds the next one back. Once for an update held back
+	// to be sent, once for the one behind it, once more for the next to be free.
+	rest := 3 * fd.srv.cfg.Tuning.BatchChangeDelay
 
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+
+	var rested uint64
 
 	for {
 		synctest.Wait()
 
 		before := fd.srv.State().Snapshot().Rev()
+		if before != rested && time.Since(start) <= fdQuietLimit {
+			rested = before
+
+			time.Sleep(rest) //nolint:forbidigo // synctest fake clock
+
+			continue
+		}
+
 		busy := fd.busy()
 
 		if len(busy) == 0 && fd.srv.State().Snapshot().Rev() == before &&
@@ -154,6 +163,8 @@ func (fd *frontDoor) quiet(at string) {
 				fd.t.Fatalf("%s: the server is at rest, and %s", at, d)
 			}
 
+			fd.restedAt = before
+
 			return
 		}
 
@@ -167,6 +178,15 @@ func (fd *frontDoor) quiet(at string) {
 		}
 
 		<-tick.C
+	}
+}
+
+// rests is quiet before a race if something was written since the last one: how long a
+// session that is just sent it holds back what the race writes can be the machine's matter.
+func (fd *frontDoor) rests(at string) {
+	if fd.srv.State().Snapshot().Rev() != fd.restedAt {
+		fd.quiet(at)
+		fd.elect()
 	}
 }
 
