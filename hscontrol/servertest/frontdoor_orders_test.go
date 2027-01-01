@@ -16521,7 +16521,8 @@ func TestALinkIsKnownOnceItsNodeWasTaken(t *testing.T) {
 		srv:   srv,
 		nodes: map[types.NodeID]*fdNode{id: {tc: tc}},
 		asksMade: &fdAsks{all: []fdAsk{
-			{client: tc, old: old.ShortString(), key: gave.ShortString()},
+			// It got no answer.
+			{client: tc, old: old.ShortString(), key: gave.ShortString(), nth: 9},
 		}},
 		gotKeys: &fdGotKeys{},
 	}

@@ -961,7 +961,7 @@ func (l *loginOp) askedFor(k key.NodePublic) bool {
 }
 
 // fdAsk is a request for a new node key that is to replace another: its client, and the
-// two as it logs them. The server makes a link of one that brings no key.
+// two as it logs them. It may leave a link ([fdAsk.left]).
 type fdAsk struct {
 	client *TestClient
 	old    string
@@ -972,8 +972,25 @@ type fdAsk struct {
 	tags  []int
 	wants time.Time
 	at    time.Time
-	// nth is which registration of its client it is.
-	nth int
+	// nth is which registration of its client it is, and keyed that it brings an auth key.
+	nth   int
+	keyed bool
+}
+
+// left reports whether a left a link: its client was given one. Where no answer came, the
+// server made one unless the request brought an auth key, as that is let in or refused.
+func (a fdAsk) left() bool {
+	rs := a.client.RegisterAttempts()
+	if a.nth >= len(rs) {
+		return !a.keyed
+	}
+
+	// An error is noted after the request that it is of.
+	refused := a.nth+1 < len(rs) &&
+		strings.Contains(rs[a.nth+1].Err, "register request: http ")
+	lost := rs[a.nth].NodeKeyExpired == nil && !refused
+
+	return rs[a.nth].AuthURL != "" || lost && !a.keyed
 }
 
 // authID is what the link names that the client got for it, empty for none.
@@ -1035,9 +1052,7 @@ func (a *fdAsks) over(ask fdAsk) bool {
 func (fd *frontDoor) asksForKeys() {
 	asks := fd.asksMade
 	fd.srv.onRegister = func(tc *TestClient, r testcapture.RegisterAttempt) {
-		// The server lets one with an auth key in or refuses it, and makes no link.
-		if r.Followup || r.OldNodeKey == "" || r.OldNodeKey == r.NodeKey ||
-			tc.authKey != "" {
+		if r.Followup || r.OldNodeKey == "" || r.OldNodeKey == r.NodeKey {
 			return
 		}
 
@@ -1055,42 +1070,72 @@ func (fd *frontDoor) asksForKeys() {
 				wants:  fdMicro(tc.wantsExpiry),
 				at:     time.Now(),
 				// Its client has its lock and noted this one last.
-				nth: len(tc.registers) - 1,
+				nth:   len(tc.registers) - 1,
+				keyed: tc.authKey != "",
 			},
 		)
 	}
 }
 
-// TestOnlyALoginWithoutAKeyLeavesALink: one with an auth key is not the newest link of its
-// device, nor is a request of a client that waits or keeps its node key.
-func TestOnlyALoginWithoutAKeyLeavesALink(t *testing.T) {
-	fd := &frontDoor{srv: &TestServer{}, asksMade: &fdAsks{}}
-	fd.asksForKeys()
-
-	says := &tailcfg.Hostinfo{}
-	browser := &TestClient{saysOfItself: says}
-	keyed := &TestClient{saysOfItself: says, authKey: "one that is used up"}
+// TestWhatLeavesALink: a request whose client was given one, and one without an auth key
+// that got no answer.
+func TestWhatLeavesALink(t *testing.T) {
 	asks := testcapture.RegisterAttempt{OldNodeKey: "[a]", NodeKey: "[b]"}
+	given, alone := asks, asks
+	given.NodeKeyExpired, given.AuthURL = new(false), "https://hs.test/register/1"
+	alone.NodeKeyExpired = new(true)
 
-	fd.srv.onRegister(browser, asks)
-	fd.srv.onRegister(keyed, asks)
+	for name, tt := range map[string]struct {
+		authKey string
+		then    []testcapture.RegisterAttempt
+		left    bool
+	}{
+		"given a link": {
+			"",
+			[]testcapture.RegisterAttempt{given},
+			true,
+		},
+		"told that its key expired": {
+			"",
+			[]testcapture.RegisterAttempt{alone},
+			false,
+		},
+		"no answer": {
+			"",
+			[]testcapture.RegisterAttempt{asks},
+			true,
+		},
+		"the connection broke": {
+			"",
+			[]testcapture.RegisterAttempt{asks, {Err: "register request: EOF"}},
+			true,
+		},
+		"refused": {
+			"",
+			[]testcapture.RegisterAttempt{asks, {Err: "register request: http 503: x"}},
+			false,
+		},
+		"with an auth key": {
+			"used up",
+			[]testcapture.RegisterAttempt{asks},
+			false,
+		},
+	} {
+		fd := &frontDoor{srv: &TestServer{}, asksMade: &fdAsks{}}
+		fd.asksForKeys()
 
-	asks.Followup = true
-	fd.srv.onRegister(
-		browser,
-		asks,
-	)
-	fd.srv.onRegister(
-		browser,
-		testcapture.RegisterAttempt{OldNodeKey: "[b]", NodeKey: "[b]"},
-	)
+		tc := &TestClient{
+			saysOfItself: &tailcfg.Hostinfo{}, authKey: tt.authKey,
+			registers: tt.then[:1],
+		}
+		fd.srv.onRegister(tc, tt.then[0])
+		tc.registers = tt.then
 
-	made := fd.asksMade.after(0)
-	if !assert.Len(t, made, 1) {
-		return
+		made := fd.asksMade.after(0)
+		if assert.Len(t, made, 1, name) {
+			assert.Equal(t, tt.left, made[0].left(), name)
+		}
 	}
-
-	assert.Same(t, browser, made[0].client)
 }
 
 // after returns the requests after the first n.
@@ -1236,7 +1281,7 @@ func (fd *frontDoor) leftLink(
 	for i, a := range slices.Backward(fd.asksMade.after(n)) {
 		if i >= inRace && logsIn(a.client) || waits(a.client) || letIn(a) ||
 			a.old != k.ShortString() || a.key == k.ShortString() ||
-			fd.asksMade.over(a) || !own(a.client) || !is(a) {
+			!a.left() || fd.asksMade.over(a) || !own(a.client) || !is(a) {
 			continue
 		}
 
@@ -1254,7 +1299,9 @@ func (fd *frontDoor) finishesKey(c *TestClient, k key.NodePublic) bool {
 		func(p *op) bool { return p.name == fdLetsIn },
 	) && slices.ContainsFunc(
 		fd.asksMade.after(0),
-		func(a fdAsk) bool { return a.client != c && a.key == k.ShortString() },
+		func(a fdAsk) bool {
+			return a.client != c && a.key == k.ShortString() && a.left()
+		},
 	)
 }
 
