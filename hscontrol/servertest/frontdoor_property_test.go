@@ -2618,9 +2618,7 @@ func (fd *frontDoor) approveNow(u policymodel.User) func(authID string) error {
 
 			_, err = fd.srv.State().
 				HandleNodeFromAuthPath(id, types.UserID(u.ID), nil, util.RegisterMethodOIDC)
-			if err == nil {
-				fd.asksMade.answers(authID)
-			}
+			fd.asksMade.answers(authID, err)
 
 			return err
 		}
@@ -2631,10 +2629,8 @@ func (fd *frontDoor) approveNow(u policymodel.User) func(authID string) error {
 			map[string]any{"authId": authID, "user": u.Name},
 			nil,
 		)
-		if err == nil {
-			fd.byHand = true
-			fd.asksMade.answers(authID)
-		}
+		fd.byHand = fd.byHand || err == nil
+		fd.asksMade.answers(authID, err)
 
 		return err
 	}

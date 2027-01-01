@@ -885,8 +885,13 @@ type fdAsks struct {
 	answered map[string]bool
 }
 
-// answers notes that a person answered the link that names authID.
-func (a *fdAsks) answers(authID string) {
+// answers notes that a person answered the link that names authID, unless err refused the
+// answer.
+func (a *fdAsks) answers(authID string, err error) {
+	if err != nil {
+		return
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -1153,7 +1158,7 @@ func (fd *frontDoor) rejects(at, authID string) {
 		fd.t.Fatalf("%s: a person says no to a login: %v", at, err)
 	}
 
-	fd.asksMade.answers(authID)
+	fd.asksMade.answers(authID, nil)
 }
 
 // letsIn has the clients whose logins were finished without a person ask for their

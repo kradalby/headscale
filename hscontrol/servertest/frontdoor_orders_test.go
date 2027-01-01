@@ -7028,10 +7028,7 @@ func (l *loginOp) run() {
 
 			err := answers(authID)
 			l.approved, l.answered = err == nil && !l.rejects, err == nil
-
-			if l.answered {
-				fd.asksMade.answers(authID)
-			}
+			fd.asksMade.answers(authID, err)
 
 			if l.comesTooLate(authID, err) {
 				l.person, err = err, nil
@@ -16354,7 +16351,7 @@ func TestALinkThatAPersonAnsweredIsOver(t *testing.T) {
 
 	for _, want := range []string{"newest", "newer", "older"} {
 		assert.Equal(t, want, left())
-		fd.asksMade.answers(want)
+		fd.asksMade.answers(want, nil)
 	}
 
 	assert.Empty(t, left())
