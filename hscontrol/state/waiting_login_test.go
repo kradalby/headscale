@@ -852,64 +852,156 @@ func TestExpiryOffApprovesNoDevice(t *testing.T) {
 	}
 }
 
+// TestExpiryOffBesideTheExpiry: the expiry of another request is stored after expiry off
+// looked for the login and before it has the row. Expiry off finishes the login as if the
+// node had been expired before, unless the node is then one whose login it leaves.
+func TestExpiryOffBesideTheExpiry(t *testing.T) {
+	for name, tt := range map[string]struct {
+		also     func(*types.Node)
+		finishes bool
+	}{
+		"expired": {
+			also:     func(*types.Node) {},
+			finishes: true,
+		},
+		"expired and tagged": {also: func(n *types.Node) {
+			n.Tags, n.UserID, n.User = []string{"tag:alice"}, nil, nil
+		}},
+		"expired under another node key": {also: func(n *types.Node) {
+			n.NodeKey = key.NewNode().Public()
+		}},
+	} {
+		for by, write := range expiryOffWrites {
+			t.Run(name+", "+by, func(t *testing.T) {
+				s, node, _ := waitingLoginNode(t, true)
+				waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
+				unlock := s.rows.lock(node.ID())
+				written := make(chan error, 1)
+
+				go func() {
+					_, err := write(s, node.ID())
+					written <- err
+				}()
+
+				require.Eventually(t, func() bool {
+					s.rows.mu.Lock()
+					defer s.rows.mu.Unlock()
+
+					return s.rows.nodes[node.ID()].refs == 2
+				}, 5*time.Second, time.Millisecond, "expiry off does not wait for the row")
+
+				expire := expireAt(time.Now().Add(-time.Hour))
+				_, err := s.updateNodeExpiryLocked(node.ID(), func(n *types.Node) {
+					expire(n)
+					tt.also(n)
+				})
+				require.NoError(t, err)
+				unlock()
+				require.NoError(t, <-written)
+
+				held, _ := s.GetNodeByID(node.ID())
+				assert.True(t, held.KeyExpiryDisabled())
+				require.Equal(t, tt.finishes, waiting.req.IsFinished())
+				assert.Equal(t, tt.finishes, held.NodeKey() == waiting.nodeKey)
+
+				if !tt.finishes {
+					_, err = s.HandleNodeFromAuthPath(
+						waiting.id,
+						types.UserID(node.UserID().Get()),
+						nil,
+						util.RegisterMethodOIDC,
+					)
+					require.NoError(t, err, "a person can still answer it")
+				}
+			})
+		}
+	}
+}
+
 // TestExpiryOffBesideThePerson: of a write and a person who answers the login at the same
-// time, one finishes it, and the write turns the switch either way.
+// time, one finishes it, and the write turns the switch either way. Of a node that is not
+// expired that one is always the person, who at most waits for the write.
 func TestExpiryOffBesideThePerson(t *testing.T) {
-	for _, personFirst := range []bool{true, false} {
-		s, node, bob := waitingLoginNode(t, false)
-		waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
-
-		written := make(chan error, 1)
-		write := func() {
-			_, err := s.SetNodeKeyExpiryDisabled(node.ID(), true)
-			written <- err
+	for _, live := range []bool{false, true} {
+		for _, personFirst := range []bool{true, false} {
+			for by, write := range expiryOffWrites {
+				name := fmt.Sprintf("live=%t, person first=%t, %s", live, personFirst, by)
+				t.Run(name, func(t *testing.T) {
+					expiryOffBesideThePerson(t, live, personFirst, write)
+				})
+			}
 		}
-		person := func() error {
-			_, err := s.HandleNodeFromAuthPath(
-				waiting.id,
-				types.UserID(node.UserID().Get()),
-				nil,
-				util.RegisterMethodOIDC,
-			)
+	}
+}
 
-			return err
-		}
+func expiryOffBesideThePerson(
+	t *testing.T,
+	live, personFirst bool,
+	off func(*State, types.NodeID) (types.NodeView, error),
+) {
+	t.Helper()
 
-		if personFirst {
-			met := make(chan struct{})
+	s, node, bob := waitingLoginNode(t, live)
+	waiting := openLink(t, s, node.MachineKey(), node.NodeKey())
 
-			waiting.req.SetWaitHookForTesting(func() { close(met) })
-			s.SetAuthRequestClaimedHookForTesting(func() {
-				go write()
+	written := make(chan error, 1)
+	write := func() {
+		_, err := off(s, node.ID())
+		written <- err
+	}
+	person := func() error {
+		_, err := s.HandleNodeFromAuthPath(
+			waiting.id,
+			types.UserID(node.UserID().Get()),
+			nil,
+			util.RegisterMethodOIDC,
+		)
 
-				meet(t, met)
-			})
-			require.NoError(t, person())
-			require.NoError(t, <-written)
+		return err
+	}
+
+	met := make(chan struct{})
+
+	waiting.req.SetWaitHookForTesting(func() { close(met) })
+
+	if personFirst {
+		s.SetAuthRequestClaimedHookForTesting(func() {
+			go write()
+
+			meet(t, met)
+		})
+		require.NoError(t, person())
+		require.NoError(t, <-written)
+	} else {
+		answered := make(chan error, 1)
+
+		onNodeUpdate(t, s, func() {
+			go func() { answered <- person() }()
+
+			meet(t, met)
+		})
+		write()
+		require.NoError(t, <-written)
+
+		if live {
+			require.NoError(t, <-answered)
 		} else {
-			met, answered := make(chan struct{}), make(chan error, 1)
-
-			waiting.req.SetWaitHookForTesting(func() { close(met) })
-			onNodeUpdate(t, s, func() {
-				go func() { answered <- person() }()
-
-				meet(t, met)
-			})
-			write()
-			require.NoError(t, <-written)
 			require.ErrorIs(t, <-answered, db.ErrNodeNotFoundRegistrationCache)
 		}
-
-		held, _ := s.GetNodeByID(node.ID())
-		assert.Equal(t, waiting.nodeKey, held.NodeKey())
-		assert.True(t, held.KeyExpiryDisabled())
-		assert.False(t, held.IsExpired())
-		assert.Equal(t, node.UserID().Get(), held.UserID().Get())
-
-		// Another machine of another user is not held up.
-		_, err := s.loginForTest(key.NewMachine().Public(), bob)
-		require.NoError(t, err)
 	}
+
+	require.True(t, waiting.req.IsFinished())
+	require.True(t, waiting.req.Verdict().Accept())
+
+	held, _ := s.GetNodeByID(node.ID())
+	assert.Equal(t, waiting.nodeKey, held.NodeKey())
+	assert.True(t, held.KeyExpiryDisabled())
+	assert.False(t, held.IsExpired())
+	assert.Equal(t, node.UserID().Get(), held.UserID().Get())
+
+	// Another machine of another user is not held up.
+	_, err := s.loginForTest(key.NewMachine().Public(), bob)
+	require.NoError(t, err)
 }
 
 // meet waits until one who answers the login finds it held by the other.

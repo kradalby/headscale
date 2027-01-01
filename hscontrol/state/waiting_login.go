@@ -60,8 +60,9 @@ func (s *State) nodeKeyInUse(nodeKey key.NodePublic, machine key.MachinePublic) 
 	return ok
 }
 
-// claimWaitingLogin claims the login that turning the key expiry of node id off finishes,
-// or returns nil.
+// claimWaitingLogin claims the login that turning the key expiry of node id off can
+// finish, or returns nil. Whether it does is for who holds the row lock: the node can
+// expire until then, and a claim under that lock could wait for a person who waits for it.
 func (s *State) claimWaitingLogin(
 	id types.NodeID,
 ) (types.AuthID, *types.AuthRequest, error) {
@@ -69,7 +70,7 @@ func (s *State) claimWaitingLogin(
 	// finished is better than a write that never ends.
 	for range 3 {
 		node, ok := s.GetNodeByID(id)
-		if !ok || !endsItsLogin(node) {
+		if !ok {
 			break
 		}
 
