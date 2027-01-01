@@ -4021,7 +4021,7 @@ func (fd *frontDoor) adopt(m, before *frontDoor) {
 		}
 	}
 
-	fd.finished, fd.toldNo = m.finished, m.toldNo
+	fd.finished, fd.toldNo, fd.usedUp = m.finished, m.toldNo, m.usedUp
 	fd.whose = m.whose
 	fd.keyless, fd.onward, fd.outdated = m.keyless, m.onward, m.outdated
 	fd.streamed = m.streamed
@@ -16417,7 +16417,11 @@ func TestALinkThatAPersonAnsweredIsOver(t *testing.T) {
 		return a.authID()
 	}
 
-	assert.Empty(t, fd.asksMade.all[3].authID(), "its answer was lost")
+	lost := fd.asksMade.all[3]
+	assert.Empty(t, lost.authID(), "its answer was lost")
+	assert.False(t, fd.asksMade.over(lost))
+	fd.asksMade.answers(lost.link(), nil)
+	assert.True(t, fd.asksMade.over(lost), "expiry off finished it")
 
 	for _, want := range []string{"newest", "newer", "older"} {
 		assert.Equal(t, want, left())

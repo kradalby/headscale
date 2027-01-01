@@ -555,6 +555,8 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 	fd.judgesRoutes(out.id, true)
 	fd.beforeRename(o, u.ID, func() { l.renew(fd, out) })
 
+	fd.usedUp = append(slices.Clone(fd.usedUp), l.authID)
+
 	if off.left != nil {
 		// The server knew the link, and gives the node its key, which no client has.
 		nd := fd.nodes[out.id]
@@ -590,7 +592,7 @@ func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *log
 	if off.left != nil {
 		l.held, _ = fd.keyGiven(off.left.key)
 		l.client, l.host, l.tags = off.left.client, off.left.host, off.left.tags
-		l.asks = off.left.wants
+		l.asks, l.authID = off.left.wants, off.left.link()
 	} else {
 		*l = *off.link
 		l.person = nil
@@ -882,12 +884,21 @@ func (a fdAsk) authID() string {
 	return ""
 }
 
+// link names the link of a, also one whose client was never told of it.
+func (a fdAsk) link() string {
+	if id := a.authID(); id != "" {
+		return id
+	}
+
+	return fmt.Sprintf("of request %d of %p", a.nth, a.client)
+}
+
 // fdAsks are the requests of a case, in turn.
 type fdAsks struct {
 	mu  sync.Mutex
 	all []fdAsk
-	// answered are the links that a person said yes or no to. One whose answer was
-	// refused stays open.
+	// answered are the links that a person said yes or no to, or that expiry off
+	// finished. One whose answer was refused stays open.
 	answered map[string]bool
 }
 
@@ -910,7 +921,7 @@ func (a *fdAsks) answers(authID string, err error) {
 
 // over reports whether a person answered the link of ask.
 func (a *fdAsks) over(ask fdAsk) bool {
-	id := ask.authID()
+	id := ask.link()
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1186,8 +1197,13 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 
 	defer fd.stopsWaiting(at, over, open)
 
+	// A link that was finished is over, also if its client never hears of it.
+	for _, id := range fd.usedUp {
+		fd.asksMade.answers(id, nil)
+	}
+
 	finished := fd.finished
-	fd.finished, fd.over = nil, nil
+	fd.finished, fd.over, fd.usedUp = nil, nil, nil
 
 	fd.waits = slices.DeleteFunc(fd.waits, func(w *fdWait) bool {
 		return slices.ContainsFunc(
@@ -1198,11 +1214,6 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 
 	for _, f := range finished {
 		l, id := f.login, f.node
-
-		// Its link is used up, also if its client is gone and never hears of it.
-		if l.authID != "" {
-			fd.asksMade.answers(l.authID, nil)
-		}
 
 		n, there := fd.w.Topology.Node(id)
 		if !there || l.told != nil || l.wait == nil || fd.nodes[id].tc != l.client ||
@@ -1295,7 +1306,7 @@ func (fd *frontDoor) lockedOut(at string, n policymodel.Node, l *loginOp) {
 
 // comesInAlone has the client go on that a write which ran alone let in.
 func (fd *frontDoor) comesInAlone(at string) {
-	if len(fd.finished)+len(fd.toldNo) > 0 {
+	if len(fd.usedUp)+len(fd.toldNo) > 0 {
 		fd.afterRace(at, nil, nil)
 	}
 }

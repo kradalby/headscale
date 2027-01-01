@@ -504,6 +504,8 @@ type frontDoor struct {
 	// for, and toldNo the logins that could not be finished so, until their clients hear it.
 	turnedOff map[*op]fdTurnedOff
 	toldNo    []fdToldNo
+	// usedUp names the links that it finished, until the clients hear it.
+	usedUp []string
 	// breaks: the connections break in the race that is drawn.
 	breaks bool
 	// onlyIPv4: prefixes.v6 is not set.
