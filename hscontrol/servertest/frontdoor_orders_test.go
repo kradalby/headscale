@@ -10353,6 +10353,11 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 	fd.model()
 	fd.readNodes()
 
+	if len(fd.w.Topology.Nodes) == 0 {
+		fd.provides(at, fdNeedsOwned)
+		fd.readNodes()
+	}
+
 	focus, ok := fd.pick("racer", func(policymodel.Node, *fdNode) bool { return true })
 	if !ok {
 		fd.run.tally.steps[stepNames[stepRace]+" (no node)"]++

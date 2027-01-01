@@ -37,6 +37,8 @@ const (
 	fdNeedsUser
 	// fdNeedsOwned is a node of a user who can log in.
 	fdNeedsOwned
+	// fdNeedsAnother is such a node, and another user who can log in.
+	fdNeedsAnother
 	// fdNeedsSeveral is two nodes of such a user.
 	fdNeedsSeveral
 	// fdNeedsEphemeral is an ephemeral node.
@@ -52,17 +54,40 @@ func (fd *frontDoor) provides(at string, need fdNeed) {
 		return
 	}
 
-	if len(fd.w.Topology.Users) == 0 {
-		names := []string{"alice", "bob", "carol"}
-		u := policymodel.User{
-			ID: fd.nextUserID(), Name: names[uniform(fd.t, len(names), "who it needs")],
+	users := 1
+	if need == fdNeedsAnother {
+		users = 2
+	}
+
+	for _, name := range []string{"alice", "bob", "carol"} {
+		can := 0
+		taken := false
+
+		for _, u := range fd.w.Topology.Users {
+			taken = taken || u.Name == name
+
+			if fd.loginUser(u) {
+				can++
+			}
+		}
+
+		if can >= users {
+			break
+		}
+
+		if taken {
+			continue
 		}
 
 		fd.run.tally.step("a race gets its user")
+
+		u := policymodel.User{ID: fd.nextUserID(), Name: name}
 		fd.edit(at, policymodel.AddUser{User: u}, nil)
 	}
 
-	want := map[fdNeed]int{fdNeedsOwned: 1, fdNeedsSeveral: 2, fdNeedsEphemeral: 1}[need]
+	want := map[fdNeed]int{
+		fdNeedsOwned: 1, fdNeedsAnother: 1, fdNeedsSeveral: 2, fdNeedsEphemeral: 1,
+	}[need]
 
 	for range want {
 		of, owns := policymodel.User{}, 0
@@ -136,8 +161,8 @@ func fdAims() []fdAim {
 		{fdNewsBeside, 4, (*frontDoor).newsBeside, false, nil, fdNeedsOwned},
 		{fdUserEndFails, 2, (*frontDoor).userEndFails, false, patient, fdNeedsOwned},
 		{fdSeveralGo, 3, (*frontDoor).severalGo, false, nil, fdNeedsSeveral},
-		{fdFinishes, 6, (*frontDoor).expiryOffMeets, false, nil, fdNeedsOwned},
-		{fdNewerAnswered, 3, (*frontDoor).newerAnswered, false, nil, fdNeedsOwned},
+		{fdFinishes, 8, (*frontDoor).expiryOffMeets, false, nil, fdNeedsOwned},
+		{fdNewerAnswered, 4, (*frontDoor).newerAnswered, false, nil, fdNeedsAnother},
 		{fdKeyEndsUnanswered, 3, (*frontDoor).keyEndsUnanswered, false, nil, fdNeedsUser},
 		{fdRefusedAsks, 3, (*frontDoor).refusedAsks, false, nil, fdNeedsOwned},
 		{fdJoinAgain, 1, (*frontDoor).joinRedecided, true, approves, fdNeedsSeveral},
@@ -147,6 +172,8 @@ func fdAims() []fdAim {
 		{fdEndedAgain, 2, (*frontDoor).endedAgain, false, doubts, fdNeedsSeveral},
 		{fdStaysInDoubt, 4, (*frontDoor).doubted, false, doubts, fdNeedsUser},
 		{fdBreaksBeside, 4, (*frontDoor).breaksBeside, true, patient, fdNeedsOwned},
+		// The cards that only a database with doubts has thin it out.
+		{fdBreaksBeside, 4, (*frontDoor).breaksBeside, true, doubts, fdNeedsOwned},
 		{fdChangesSwitched, 4, (*frontDoor).changesSwitched, false, nil, fdNeedsOwned},
 		{fdLostKey, 2, (*frontDoor).lostKey, false, patient, fdNeedsOwned},
 	}
