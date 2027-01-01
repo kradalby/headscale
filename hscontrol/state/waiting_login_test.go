@@ -764,6 +764,19 @@ func TestExpiryOffBetweenItsWrites(t *testing.T) {
 			},
 			left: 1,
 		},
+		"logged in again": {
+			do: func(s *State, n types.NodeView) error {
+				user, err := s.GetUserByID(types.UserID(n.UserID().Get()))
+				if err != nil {
+					return err
+				}
+
+				_, err = s.loginForTest(n.MachineKey(), user)
+
+				return err
+			},
+			left: 1,
+		},
 		"deleted": {
 			do: func(s *State, n types.NodeView) error {
 				return s.DeleteNode(n)
@@ -778,6 +791,9 @@ func TestExpiryOffBetweenItsWrites(t *testing.T) {
 				var did types.NodeView
 
 				s.SetAuthRequestClaimedHookForTesting(func() {
+					// A login in between claims its own.
+					s.SetAuthRequestClaimedHookForTesting(nil)
+
 					row, err := s.db.GetNodeByID(node.ID())
 					require.NoError(t, err)
 					assert.True(t, row.KeyExpiryDisabled)
