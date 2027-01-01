@@ -1374,7 +1374,7 @@ func (fd *frontDoor) leavesLinks(at string, id types.NodeID, refused bool) bool 
 			kind = fdLinks[2]
 
 			// The server must not take one of another machine, also if it is the newest.
-			if !refused && uniform(fd.t, 6, "the last is of another machine") == 0 {
+			if !refused && uniform(fd.t, 4, "the last is of another machine") == 0 {
 				kind = fdLinks[3]
 			}
 		}
@@ -1592,6 +1592,8 @@ func (fd *frontDoor) newerAnswered(at string) ([]*op, policymodel.Node) {
 
 // What [frontDoor.changesBetween] calls two of its changes.
 const (
+	// fdOthersLink is nothing beside it, as the newest login is of another machine.
+	fdOthersLink  = "nothing, a link of another machine"
 	fdExpiryOn    = "expiry on"
 	fdItsDeletion = "its deletion"
 )
@@ -1679,6 +1681,13 @@ func (fd *frontDoor) besideExpiryOff(
 ) ([]*op, string) {
 	if asked {
 		return nil, "a client that asked for an expiry"
+	}
+
+	last := fd.waits[len(fd.waits)-1].login
+	if last != nil &&
+		last.client.MachineKey() != fd.nodes[n.ID].tc.MachineKey() &&
+		uniform(fd.t, 3, "alone, as the last is of another machine") > 0 {
+		return nil, fdOthersLink
 	}
 
 	switch uniform(fd.t, 24, "what comes beside it") {
