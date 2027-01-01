@@ -1136,7 +1136,7 @@ func (l *fdLag) answers(m *frontDoor, o *op) bool {
 // rename is stored already, and none that is held ([frontDoor.nameHeld]).
 func (fd *frontDoor) nameFor(o *op, id types.NodeID, host string) string {
 	name := fd.uniqueName(id, host)
-	if o == nil || fd.lag == nil || !fd.lag.on {
+	if o == nil || fd.lag == nil || !fd.lag.on && !fd.meanwhile {
 		return name
 	}
 
@@ -3582,18 +3582,13 @@ func (fd *frontDoor) explain(
 		won, order = walk(nil, append(slices.Clone(parts), ops...))
 	}
 
-	if won == nil {
-		late = true
-		won, order = walk(nil, append(slices.Clone(parts), ops...))
-
-		if won != nil {
-			fd.run.tally.steps["race: a read misses what is stored"]++
+	besideLogin := func() {
+		if won != nil || !slices.ContainsFunc(ops, func(o *op) bool {
+			return o.renames || o.name == fdUserRename || o.name == fdTags
+		}) {
+			return
 		}
-	}
 
-	if won == nil && slices.ContainsFunc(ops, func(o *op) bool {
-		return o.renames || o.name == fdUserRename || o.name == fdTags
-	}) {
 		meanwhile = true
 		won, order = walk(nil, append(slices.Clone(parts), ops...))
 
@@ -3603,7 +3598,26 @@ func (fd *frontDoor) explain(
 				won, order = walk(nil, append(slices.Clone(parts), ops...))
 			}
 		}
+
+		if won == nil {
+			meanwhile, heardFirst = false, nil
+		}
 	}
+
+	// Without late reads first: with them so many orders fit what was read that the
+	// bound ends the search before it comes to these.
+	besideLogin()
+
+	if won == nil {
+		late = true
+		won, order = walk(nil, append(slices.Clone(parts), ops...))
+
+		if won != nil {
+			fd.run.tally.steps["race: a read misses what is stored"]++
+		}
+	}
+
+	besideLogin()
 
 	if won != nil {
 		others := fd.others(order, func(other []*op, skips map[*op]bool) *frontDoor {
@@ -14798,6 +14812,14 @@ func TestLoginAvoidsNameFreeSince(t *testing.T) {
 	}}}
 	assert.Equal(t, "web-1", now.nameFor(beside, since, "web"), "a read shows it")
 	assert.Equal(t, "web", now.nameFor(after, since, "web"), "after a rename")
+
+	// Nor does it take late reads for a name to be held, but what comes beside a login.
+	now.lag = &fdLag{}
+	assert.Equal(t, "web", now.nameFor(beside, since, "web"), "nothing beside it")
+
+	now.meanwhile = true
+	assert.Equal(t, "web-1", now.nameFor(beside, since, "web"), "held, with no late read")
+	assert.Equal(t, "web", now.nameFor(after, since, "web"), "after it was held")
 
 	// What its client said of its host in the browser goes with the name.
 	nd := &fdNode{host: "old", name: "given", bare: &tailcfg.Hostinfo{Hostname: "old"}}
