@@ -910,6 +910,24 @@ func (w *fdStored) toldGone(m *frontDoor, o *op) bool {
 	})
 }
 
+// toldNoKey reports whether a login was told before o that its auth key is gone, which w
+// ended with its user. A login waits until memory has all of w, unless the COMMIT of that
+// got no answer.
+func (w *fdStored) toldNoKey(m *frontDoor, o *op) bool {
+	return w.by.name == fdUserEndsNodes && !w.by.lost &&
+		slices.ContainsFunc(m.beside, func(p *op) bool {
+			if p.login == nil || p.login.mistyped != nil || !p.before(o) {
+				return false
+			}
+
+			k := w.was.authKeys[p.key]
+			err := p.err()
+
+			return k != nil && !k.gone && k.user == w.by.user && err != nil &&
+				strings.Contains(err.Error(), "invalid pre auth key")
+		})
+}
+
 // missing is this model as memory has it without those of stored that misses
 // says, or nil: who writes a node or a user waits until the write before it is
 // shown, and one sent after another was answered is not shown before that.
@@ -1012,7 +1030,8 @@ func (l *fdLag) unanswered(m *frontDoor, o *op) uint {
 	var could uint
 
 	for i, w := range l.stored {
-		if !w.by.before(o) && w.shows() && !w.toldGone(m, o) && !w.keepsOut(o) {
+		if !w.by.before(o) && w.shows() && !w.toldGone(m, o) &&
+			!w.toldNoKey(m, o) && !w.keepsOut(o) {
 			could |= 1 << i
 		}
 	}
@@ -2851,7 +2870,7 @@ func TestALostCommitHoldsItsRows(t *testing.T) {
 }
 
 // TestAUsersEndHasTwoMoments: its keys end before memory loses its nodes, so that a key is
-// gone says nothing of a node, and a read of v0 waits for both.
+// gone says nothing of a node, and a read of v0 and a login wait for both.
 func TestAUsersEndHasTwoMoments(t *testing.T) {
 	const id types.NodeID = 7
 
@@ -2873,8 +2892,26 @@ func TestAUsersEndHasTwoMoments(t *testing.T) {
 	assert.False(t, w.keepsOut(reads("v1 node")))
 	assert.True(t, w.keepsOut(reads("v0 list")))
 
+	w.by.user = 3
+	w.was = &frontDoor{authKeys: map[string]*fdKey{"36": {user: 3}, "37": {user: 4}}}
+	login := func(key string) *frontDoor {
+		return &frontDoor{beside: []*op{{
+			key:      key,
+			sent:     2,
+			answered: 3,
+			login:    &loginOp{},
+			failed: func() error {
+				return errors.New("401: invalid pre auth key") //nolint:err113
+			},
+		}}}
+	}
+
+	assert.True(t, w.toldNoKey(login("36"), reads("v2 list")))
+	assert.False(t, w.toldNoKey(login("37"), reads("v2 list")), "another user's key")
+
 	w.by.lost = true
 	assert.False(t, w.keepsOut(reads("v0 list")), "memory hears of it later")
+	assert.False(t, w.toldNoKey(login("36"), reads("v2 list")), "as of its keys")
 }
 
 // startsAgain stops the server and starts it from its database.
@@ -10551,7 +10588,7 @@ func (fd *frontDoor) raceOps(at string) ([]*op, policymodel.Node) {
 			return ops, n
 		}
 
-		if ops, n := fd.severalGo(); len(ops) > 0 {
+		if ops, n := fd.severalGo(at); len(ops) > 0 {
 			return ops, n
 		}
 

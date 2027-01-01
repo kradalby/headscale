@@ -22,6 +22,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"pgregory.net/rapid"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/persist"
 )
@@ -1034,7 +1035,9 @@ func (a *fdAsks) over(ask fdAsk) bool {
 func (fd *frontDoor) asksForKeys() {
 	asks := fd.asksMade
 	fd.srv.onRegister = func(tc *TestClient, r testcapture.RegisterAttempt) {
-		if r.Followup || r.OldNodeKey == "" || r.OldNodeKey == r.NodeKey {
+		// The server lets one with an auth key in or refuses it, and makes no link.
+		if r.Followup || r.OldNodeKey == "" || r.OldNodeKey == r.NodeKey ||
+			tc.authKey != "" {
 			return
 		}
 
@@ -1056,6 +1059,38 @@ func (fd *frontDoor) asksForKeys() {
 			},
 		)
 	}
+}
+
+// TestOnlyALoginWithoutAKeyLeavesALink: one with an auth key is not the newest link of its
+// device, nor is a request of a client that waits or keeps its node key.
+func TestOnlyALoginWithoutAKeyLeavesALink(t *testing.T) {
+	fd := &frontDoor{srv: &TestServer{}, asksMade: &fdAsks{}}
+	fd.asksForKeys()
+
+	says := &tailcfg.Hostinfo{}
+	browser := &TestClient{saysOfItself: says}
+	keyed := &TestClient{saysOfItself: says, authKey: "one that is used up"}
+	asks := testcapture.RegisterAttempt{OldNodeKey: "[a]", NodeKey: "[b]"}
+
+	fd.srv.onRegister(browser, asks)
+	fd.srv.onRegister(keyed, asks)
+
+	asks.Followup = true
+	fd.srv.onRegister(
+		browser,
+		asks,
+	)
+	fd.srv.onRegister(
+		browser,
+		testcapture.RegisterAttempt{OldNodeKey: "[b]", NodeKey: "[b]"},
+	)
+
+	made := fd.asksMade.after(0)
+	if !assert.Len(t, made, 1) {
+		return
+	}
+
+	assert.Same(t, browser, made[0].client)
 }
 
 // after returns the requests after the first n.

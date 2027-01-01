@@ -130,6 +130,9 @@ func (fd *frontDoor) looksAt(l *loginOp) {
 		}
 	}
 	look.ends()
+	// The report after it is sent at a turn of its own, as after a login that nobody
+	// looks at ([loginOp.toldAt]).
+	l.op.turn.Add(1)
 
 	if r := l.op.then; r != nil {
 		r.starts()

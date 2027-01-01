@@ -70,7 +70,7 @@ func (fd *frontDoor) userEndFails() ([]*op, policymodel.Node) {
 const fdSeveralGo = "the nodes are listed as the user of several ends"
 
 // severalGo draws such a race.
-func (fd *frontDoor) severalGo() ([]*op, policymodel.Node) {
+func (fd *frontDoor) severalGo(at string) ([]*op, policymodel.Node) {
 	if !fd.comes(12, fdSeveralGo) {
 		return nil, policymodel.Node{}
 	}
@@ -86,11 +86,28 @@ func (fd *frontDoor) severalGo() ([]*op, policymodel.Node) {
 
 	u, _ := fd.w.Topology.User(n.User)
 	ends := fd.userEndOp(u, true)
-	m := []*fdMoment{&fdUserRowsGone, &fdNodesGoing}[uniform(fd.t, 2, "listed when")]
-	fd.readsAt(m, ends)
+	ops := []*op{ends}
+
+	switch uniform(fd.t, 3, "listed when") {
+	case 0:
+		fd.readsAt(&fdUserRowsGone, ends)
+	case 1:
+		fd.readsAt(&fdNodesGoing, ends)
+	default:
+		// Who is told that the key is gone finds the nodes gone too.
+		login := fd.sureLogin(at, n, u).op
+		if fd.collectible(n.ID) {
+			return nil, n
+		}
+
+		login.machine, login.node = n.Machine(), n.ID
+		fd.comesAt(&fdUserRowsGone, ends, login, fd.looked.Load)
+		fd.looks, ops = login, append(ops, login)
+	}
+
 	fd.run.tally.step(fdSeveralGo)
 
-	return []*op{ends}, n
+	return ops, n
 }
 
 // readsAt has the reads of the race come once first is at the moment m, where it waits for
