@@ -863,12 +863,48 @@ type fdAsk struct {
 	tags  []int
 	wants time.Time
 	at    time.Time
+	// nth is which registration of its client it is.
+	nth int
+}
+
+// authID is what the link names that the client got for it, empty for none.
+func (a fdAsk) authID() string {
+	if rs := a.client.RegisterAttempts(); a.nth < len(rs) && rs[a.nth].AuthURL != "" {
+		return path.Base(rs[a.nth].AuthURL)
+	}
+
+	return ""
 }
 
 // fdAsks are the requests of a case, in turn.
 type fdAsks struct {
 	mu  sync.Mutex
 	all []fdAsk
+	// answered are the links that a person said yes or no to. One whose answer was
+	// refused stays open.
+	answered map[string]bool
+}
+
+// answers notes that a person answered the link that names authID.
+func (a *fdAsks) answers(authID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.answered == nil {
+		a.answered = map[string]bool{}
+	}
+
+	a.answered[authID] = true
+}
+
+// over reports whether a person answered the link of ask.
+func (a *fdAsks) over(ask fdAsk) bool {
+	id := ask.authID()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.answered[id]
 }
 
 // asksForKeys notes what the clients of the case ask for: a login that got no answer, and
@@ -893,6 +929,8 @@ func (fd *frontDoor) asksForKeys() {
 				tags:   tagsNamed(tc.saysOfItself.RequestTags),
 				wants:  fdMicro(tc.wantsExpiry),
 				at:     time.Now(),
+				// Its client has its lock and noted this one last.
+				nth: len(tc.registers) - 1,
 			},
 		)
 	}
@@ -999,8 +1037,8 @@ func tagsNamed(names []string) []int {
 }
 
 // leftLink is the newest request on machine for a node key that is to replace k, after the
-// first n of all, whose client waits for no answer to it and of which is holds; nil for
-// none.
+// first n of all, whose client waits for no answer to it, which no person answered and of
+// which is holds; nil for none.
 func (fd *frontDoor) leftLink(
 	machine types.NodeID,
 	k key.NodePublic,
@@ -1041,7 +1079,7 @@ func (fd *frontDoor) leftLink(
 	for i, a := range slices.Backward(fd.asksMade.after(n)) {
 		if i >= inRace && logsIn(a.client) || waits(a.client) || letIn(a) ||
 			a.old != k.ShortString() || a.key == k.ShortString() ||
-			!own(a.client) || !is(a) {
+			fd.asksMade.over(a) || !own(a.client) || !is(a) {
 			continue
 		}
 
@@ -1114,6 +1152,8 @@ func (fd *frontDoor) rejects(at, authID string) {
 	if err != nil && !refused(err) {
 		fd.t.Fatalf("%s: a person says no to a login: %v", at, err)
 	}
+
+	fd.asksMade.answers(authID)
 }
 
 // letsIn has the clients whose logins were finished without a person ask for their

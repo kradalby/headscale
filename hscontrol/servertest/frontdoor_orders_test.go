@@ -7029,6 +7029,10 @@ func (l *loginOp) run() {
 			err := answers(authID)
 			l.approved, l.answered = err == nil && !l.rejects, err == nil
 
+			if l.answered {
+				fd.asksMade.answers(authID)
+			}
+
 			if l.comesTooLate(authID, err) {
 				l.person, err = err, nil
 			}
@@ -16302,6 +16306,56 @@ func TestALinkIsKnownOnceItsNodeWasTaken(t *testing.T) {
 	assert.True(t, fd.finishesKey(other, gave))
 	assert.False(t, fd.finishesKey(tc, gave), "its own client asked for it")
 	assert.False(t, fd.finishesKey(other, old), "nobody asked for it")
+}
+
+// TestALinkThatAPersonAnsweredIsOver: expiry off then finishes the older link that nobody
+// waits on, also if the client with the newer one asked twice for the same node key.
+func TestALinkThatAPersonAnsweredIsOver(t *testing.T) {
+	srv := NewServer(t)
+	tc := NewClient(t, srv, "first", WithUser(srv.CreateUser(t, "alice")))
+	nv, ok := srv.State().GetNodeByNodeKey(tc.Persist().PrivateNodeKey.Public())
+	require.True(t, ok)
+
+	old := key.NewNode().Public()
+	link := func(id string) testcapture.RegisterAttempt {
+		return testcapture.RegisterAttempt{
+			AuthURL: "https://headscale.test/register/" + id,
+		}
+	}
+	gone := &TestClient{machineKey: tc.machineKey}
+	gone.registers = []testcapture.RegisterAttempt{link("older")}
+	twice := &TestClient{machineKey: tc.machineKey}
+	twice.registers = []testcapture.RegisterAttempt{{}, link("newer"), link("newest")}
+
+	fd := &frontDoor{
+		srv:   srv,
+		nodes: map[types.NodeID]*fdNode{nv.ID(): {tc: tc}},
+		asksMade: &fdAsks{all: []fdAsk{
+			{client: gone, old: old.ShortString(), key: "a"},
+			{client: twice, old: old.ShortString(), key: "b", nth: 1},
+			{client: twice, old: old.ShortString(), key: "b", nth: 2},
+			{client: twice, old: old.ShortString(), key: "c", nth: 3},
+		}},
+	}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: nv.ID()}}
+
+	left := func() string {
+		a := fd.leftLink(nv.ID(), old, 0, func(a fdAsk) bool { return a.key != "c" })
+		if a == nil {
+			return ""
+		}
+
+		return a.authID()
+	}
+
+	assert.Empty(t, fd.asksMade.all[3].authID(), "its answer was lost")
+
+	for _, want := range []string{"newest", "newer", "older"} {
+		assert.Equal(t, want, left())
+		fd.asksMade.answers(want)
+	}
+
+	assert.Empty(t, left())
 }
 
 // TestAStartForgetsLinksFromThenOn: a login that waits is unknown to a server that started
