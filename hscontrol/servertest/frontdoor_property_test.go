@@ -367,6 +367,8 @@ type frontDoor struct {
 	restarted time.Time
 	// failedAt is when a write last failed.
 	failedAt time.Time
+	// keptAt is when a deletion by the collector last failed.
+	keptAt time.Time
 	// gone is when each node the model holds was first seen deleted.
 	gone map[types.NodeID]time.Time
 	// at is the step running, for what the clock's moves judge.
@@ -427,6 +429,9 @@ type frontDoor struct {
 	// linksRefused is what the clients of those that were not are told as they ask, "" if
 	// they wait.
 	linksRefused map[*loginOp]string
+	// linksHeard is what the clients were told that waited through the race for a login that
+	// it finished.
+	linksHeard map[*loginOp]loginAnswer
 	// aimsAt are the kinds of race that the case has most of, aims whether the race drawn
 	// now is to be one, and aim which ([frontDoor.comes]).
 	aimsAt []string
@@ -1377,6 +1382,8 @@ type fdFaults struct {
 	// durable is served").
 	failed     atomic.Int64
 	onlyLogged atomic.Bool
+	// kept is when a deletion by the collector failed, 0 for none.
+	kept atomic.Int64
 	// joined: the COMMIT unanswered was of a new node.
 	joined atomic.Bool
 
@@ -1483,7 +1490,7 @@ func (f *fdFaults) failsRead(point string) bool {
 
 	f.unreadOfLogin.Store(loginCall())
 
-	f.failed.Store(time.Now().UnixNano())
+	f.fell()
 	f.strikes(fdStrike{read: true})
 	f.unread.Store(true)
 	f.met.Store(true)
@@ -1560,7 +1567,7 @@ func (fd *frontDoor) fault(point string) error {
 			f.onlyLogged.Store(true)
 		}
 
-		f.failed.Store(time.Now().UnixNano())
+		f.fell()
 		f.strikes(fdStrike{refused: true, commit: point == "commit"})
 		f.unsaid.Store(point == "commit")
 		f.met.Store(true)
@@ -1598,6 +1605,26 @@ func (fd *frontDoor) fault(point string) error {
 	}
 
 	return errCommitAnswer
+}
+
+// fell notes when what is under way failed.
+func (f *fdFaults) fell() {
+	now := time.Now().UnixNano()
+	f.failed.Store(now)
+
+	if inCall("(*Headscale).collectEphemeral(") {
+		f.kept.Store(now)
+	}
+}
+
+// lastKept is when a deletion by the collector last failed, zero for never: its timer then
+// runs for the whole timeout again.
+func (fd *frontDoor) lastKept() time.Time {
+	if f := fd.faults; f != nil && f.kept.Load() != 0 {
+		return time.Unix(0, f.kept.Load())
+	}
+
+	return fd.keptAt
 }
 
 // lastFailure is when a write of a race last failed, zero for never.
@@ -3555,6 +3582,15 @@ const fdStaysOut = "a client polls under a key that its node lost"
 // server knows no node of the old key, so the node is offline until a login.
 func (fd *frontDoor) staysOut(ctx context.Context, at string, id types.NodeID) {
 	tc := fd.nodes[id].tc
+
+	// A login of a new profile can have brought its old key to another node of the device:
+	// under it the client is that node.
+	if n, held := fd.holder(tc.Persist().PrivateNodeKey.Public()); held && n.ID != id {
+		fd.counts(fdStaysOut + ": another node has it")
+		fd.apply(policymodel.SetOnline{ID: id, Online: false})
+
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, fdHang)
 	defer cancel()
@@ -8620,10 +8656,16 @@ func (fd *frontDoor) elect() {
 		fd.elections.Started[nv.ID()] = uint64(i + 1) //nolint:gosec // small
 	}
 
-	fd.elections.Commit(statemodel.ElectionNodes(snap))
+	nodes, unhealthy := statemodel.ElectionNodes(snap)
+	fd.elections.Commit(nodes, unhealthy)
 
+	// A client that is gone before it connects is online in the model alone: nobody took
+	// the route then.
 	for q := range fd.unheld {
-		if fd.served(q) {
+		if slices.ContainsFunc(nodes, func(n policymodel.RefNode) bool {
+			return !n.Unavailable && !unhealthy[n.ID] &&
+				slices.Contains(n.Announced, q) && slices.Contains(n.Approved, q)
+		}) {
 			delete(fd.unheld, q)
 		}
 	}
@@ -8797,6 +8839,11 @@ func (fd *frontDoor) mustCollect(
 		armed = failed
 	}
 
+	// Its timer can have begun before armed, which is the latest that it did.
+	if kept := fd.lastKept(); kept.After(armed) {
+		armed = kept
+	}
+
 	// The answer to its deletion may be the one that was lost ([frontDoor.reloads]).
 	if due := armed.Add(
 		fdGrace + timeout + time.Second,
@@ -8865,12 +8912,13 @@ func (fd *frontDoor) ledger() {
 		if n.Offline && fd.live[n.ID] && (fd.held[n.ID] || fd.opened(n.ID)) {
 			ended := statemodel.Window{From: fd.settled, To: now}
 
-			// The end of the session was not stored: the row says what it said before,
-			// and the start shows that.
+			// The end of the session was not stored: the row says what it or memory said
+			// before, and the start shows that.
 			seen, untold := fd.untold[n.ID]
 			if nv, ok := fd.srv.State().GetNodeByID(n.ID); untold && ok &&
-				leftAt(nv).Equal(seen.at) {
-				ended = statemodel.Window{From: seen.at, To: seen.at}
+				(leftAt(nv).Equal(seen.at) ||
+					!seen.mem.IsZero() && leftAt(nv).Equal(seen.mem)) {
+				ended = statemodel.Window{From: leftAt(nv), To: leftAt(nv)}
 
 				if fd.run != nil {
 					fd.run.tally.step(

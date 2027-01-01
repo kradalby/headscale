@@ -1569,6 +1569,7 @@ func (fd *frontDoor) orders(at string, ops []*op, reads []int, focus types.NodeI
 	if !atOnce {
 		before.linksOver = fd.readsLinks(at)
 		before.linksRefused = fd.asksLinks(ops, before.linksOver)
+		before.linksHeard = fd.hearAlready()
 	}
 
 	fd.faults.tallies(fd.run.tally)
@@ -1735,6 +1736,7 @@ func (fd *frontDoor) endsAs(
 	links := cmp.Or(
 		m.linksDiffer(before.linksOver),
 		m.refusalsDiffer(before.linksRefused),
+		m.heardDiffers(before.linksHeard),
 	)
 	if links != "" && !reloaded {
 		return links
@@ -1991,6 +1993,14 @@ func (f *fdFaults) knownBefore(o *op) bool {
 	known := f.known.Load()
 
 	return known != 0 && o.began > known
+}
+
+// stillAsks reports whether o may have been sent before the server knew what became of p,
+// which has its answer: the one to its COMMIT was lost, or the read after it failed.
+func (f *fdFaults) stillAsks(p, o *op) bool {
+	return f != nil && !f.knownBefore(o) && f.struckIn(p, func(s fdStrike) bool {
+		return !s.refused || s.commit
+	})
 }
 
 // learns notes when the server has nothing more to learn.
@@ -3012,10 +3022,11 @@ func usersNamed(us []types.User) []string {
 const fdAsksAgain = 15 * time.Second
 
 // fdUntold is when the row of a node said that it was last seen, as the server stopped
-// in the way that stop says, and memory knew better.
+// in the way that stop says, and memory knew better. mem is what that said, if a write that
+// got no answer has the row, as it can bring it there after this look; zero else.
 type fdUntold struct {
-	at   time.Time
-	stop string
+	at, mem time.Time
+	stop    string
 }
 
 // stopsUnsure notes, of a server about to stop, the nodes whose last seen a restart
@@ -3054,7 +3065,12 @@ func (fd *frontDoor) stopsUnsure() {
 		if (fd.heldAtStop[row.ID] || fd.killed.Load()) &&
 			(nv.ActiveSessions() > 0 ||
 				row.LastSeen.Before(nv.LastSeen().Get().Truncate(time.Microsecond))) {
-			fd.untold[row.ID] = fdUntold{at: *row.LastSeen, stop: fd.stopHow}
+			u := fdUntold{at: *row.LastSeen, stop: fd.stopHow}
+			if fd.heldAtStop[row.ID] {
+				u.mem = nv.LastSeen().Get().Truncate(time.Microsecond)
+			}
+
+			fd.untold[row.ID] = u
 		}
 	}
 }
@@ -4458,10 +4474,12 @@ func TestWhoIsToldThatANodeIsGoneSeesItNoMore(t *testing.T) {
 }
 
 // ownersHeld reports whether a deletion of a user or a key can run beside o, or one that
-// lost its COMMIT is not known yet: the server then cannot tell who took a row.
+// lost its COMMIT is not known yet: the server then cannot tell who took a row. It can
+// still read whether that one was stored after the answer to it.
 func (fd *frontDoor) ownersHeld(o *op) bool {
 	return slices.ContainsFunc(fd.beside, func(p *op) bool {
-		return p.holdsOwners && !p.before(o) && !o.before(p)
+		return p.holdsOwners && !o.before(p) &&
+			(!p.before(o) || fd.faults.stillAsks(p, o))
 	}) || slices.ContainsFunc(fd.unsure, func(u fdUnsure) bool {
 		return u.op.holdsOwners && !u.until.Before(o.at.From)
 	})
@@ -10040,6 +10058,7 @@ func (fd *frontDoor) race(at string) {
 	// What broke the connections was the server's end, half the time. One whose
 	// database failed starts again as often.
 	unsure := fd.faultMet()
+	fd.keptAt = fd.lastKept()
 	fd.failedAt, fd.faults = fd.lastFailure(), nil
 
 	if (unsure || fd.breaks) && rapid.Bool().Draw(fd.t, "it was a restart") {

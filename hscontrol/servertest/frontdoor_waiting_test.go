@@ -41,9 +41,9 @@ type fdLetIn struct {
 	login *loginOp
 	node  types.NodeID
 	op    *op
-	// was is what its client could be told as it was finished: one that waits then hears
-	// that, whatever another operation does to the node behind it.
-	was loginAnswer
+	// was is what its client could be told since it was finished: one that waits then hears
+	// one of it, whatever another operation does to the node behind it.
+	was *[]loginAnswer
 }
 
 // What becomes of a login that waits as key expiry goes off, and of the routes of its node.
@@ -263,6 +263,67 @@ func (fd *frontDoor) refusalsDiffer(refused map[*loginOp]string) string {
 	return ""
 }
 
+// hearAlready is what each client that waited through the race for a login was told of it.
+func (fd *frontDoor) hearAlready() map[*loginOp]loginAnswer {
+	heard := map[*loginOp]loginAnswer{}
+
+	for _, w := range fd.waits {
+		if w.login == nil || w.hears == nil {
+			continue
+		}
+
+		select {
+		case err := <-w.hears.ended:
+			w.hears.ended <- err
+
+			if c := w.login.client; err == nil && c.told != nil {
+				heard[w.login] = loginAnswer{
+					registerAnswer: answeredSince(c, w.hears.attempts),
+					user:           uint(c.told.UserProfile.ID), //nolint:gosec // small
+				}
+			}
+		default:
+		}
+	}
+
+	return heard
+}
+
+// heardDiffers is what is wrong with this model if heard is what the clients of logins that
+// were finished were told.
+func (fd *frontDoor) heardDiffers(heard map[*loginOp]loginAnswer) string {
+	for _, f := range fd.finished {
+		got, told := heard[f.login]
+		if told && !slices.Contains(*f.was, got) {
+			return fmt.Sprintf(
+				"the client of the login finished on n%d is told %+v, the model %+v",
+				f.node,
+				got,
+				*f.was,
+			)
+		}
+	}
+
+	return ""
+}
+
+// TestOrdersDifferInWhatAFinishedLoginHears: the client of a login that was finished tells
+// whether its node was approved then, which another operation can change after.
+func TestOrdersDifferInWhatAFinishedLoginHears(t *testing.T) {
+	t.Parallel()
+
+	l := &loginOp{}
+	yes := loginAnswer{authorized: true, user: 1}
+	no := loginAnswer{user: 1}
+	refused := &frontDoor{finished: []fdLetIn{{login: l, was: &[]loginAnswer{no}}}}
+	between := &frontDoor{finished: []fdLetIn{{login: l, was: &[]loginAnswer{yes, no}}}}
+
+	assert.NotEmpty(t, refused.heardDiffers(map[*loginOp]loginAnswer{l: yes}))
+	assert.Empty(t, between.heardDiffers(map[*loginOp]loginAnswer{l: yes}))
+	assert.Empty(t, refused.heardDiffers(map[*loginOp]loginAnswer{l: no}))
+	assert.Empty(t, refused.heardDiffers(nil), "it did not wait")
+}
+
 // TestOrdersDifferInWhichLoginIsRefused: what the client of a login left open is told
 // tells two orders apart that end with the same nodes.
 func TestOrdersDifferInWhichLoginIsRefused(t *testing.T) {
@@ -321,6 +382,8 @@ func (fd *frontDoor) letIn(l *loginOp) (fdLetIn, bool) {
 type fdTurnedOff struct {
 	id   types.NodeID
 	user uint
+	// was is the node before.
+	was policymodel.Node
 	// has is the node key that the node had, and how names the login.
 	has  key.NodePublic
 	link *loginOp
@@ -335,7 +398,9 @@ type fdTurnedOff struct {
 // can come before ([frontDoor.finishesNext]).
 func (fd *frontDoor) neverExpires(o *op, id types.NodeID) {
 	n, _ := fd.w.Topology.Node(id)
-	off := fdTurnedOff{id: id, user: n.User, has: fd.keys[id].node, how: "of a link"}
+	off := fdTurnedOff{
+		id: id, user: n.User, was: n, has: fd.keys[id].node, how: "of a link",
+	}
 	ended := fd.expired(n) && !n.Tagged()
 
 	off.link = fd.linkFor(off.has, n.Machine())
@@ -491,14 +556,26 @@ func (fd *frontDoor) finishingOp(o *op, id types.NodeID) *op {
 // node that this login takes, also one whose client runs, which that logs out, adds none and
 // approves none. It is dropped if the node is not as off left it, or if another node has the
 // node key by now.
+//
+// The server holds the row of the node that the login takes. If that is another one, the
+// switched node can change after the server looked at it and before the login is stored:
+// then that the node key was given says that the login came through.
 func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 	n, there := fd.w.Topology.Node(off.id)
-	if !there || n.Tagged() || n.User != off.user || fd.keys[off.id].node != off.has ||
-		!fd.nodes[off.id].life.NoExpiry || off.link != nil && fd.isOver(off.link) {
+	changed := !there || n.Tagged() || n.User != off.user ||
+		fd.keys[off.id].node != off.has || !fd.nodes[off.id].life.NoExpiry
+
+	if off.link != nil && fd.isOver(off.link) || changed && !fd.cameThrough(off) {
 		fd.counts("expiry off leaves a login: the node changed since")
 
 		return
 	}
+
+	if there {
+		off.was = n
+	}
+
+	n = off.was
 
 	u, there := fd.w.Topology.User(off.user)
 	if !there {
@@ -540,8 +617,12 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 		})
 	})
 
-	if out.refused || out.id == 0 {
+	if out.refused || out.id == 0 || changed && out.id == off.id {
 		return
+	}
+
+	if changed {
+		fd.counts("expiry off finishes a login on another node: the switched one changed")
 	}
 
 	fd.countsFinished(off, out)
@@ -575,7 +656,14 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 		l.holds(fd, out.id)
 
 		n, _ := fd.w.Topology.Node(out.id)
-		fd.finished[len(fd.finished)-1].was = answerOf(n)
+		was := &[]loginAnswer{answerOf(n)}
+		fd.finished[len(fd.finished)-1].was = was
+
+		fd.watch = append(fd.watch, func(*op) {
+			if n, there := fd.w.Topology.Node(out.id); there {
+				*was = append(*was, answerOf(n))
+			}
+		})
 	}
 
 	l.deadline(fd, out.id)
@@ -583,11 +671,20 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 	fd.nodes[out.id].contact = fd.now()
 }
 
+// cameThrough reports whether the server gave a node the node key of the login of off.
+func (fd *frontDoor) cameThrough(off fdTurnedOff) bool {
+	if off.left != nil {
+		return true
+	}
+
+	_, given := fd.keyGiven(off.link.newKey().ShortString())
+
+	return given
+}
+
 // finishedAs is the login of off as o finishes it for u.
 func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *loginOp {
-	n, _ := fd.w.Topology.Node(off.id)
-
-	l := &loginOp{fd: fd, near: n}
+	l := &loginOp{fd: fd, near: off.was}
 
 	if off.left != nil {
 		l.held, _ = fd.keyGiven(off.left.key)
@@ -595,7 +692,8 @@ func (fd *frontDoor) finishedAs(o *op, off fdTurnedOff, u policymodel.User) *log
 		l.asks, l.authID = off.left.wants, off.left.link()
 	} else {
 		*l = *off.link
-		l.person = nil
+		// Nobody logs in at the provider for it: no token says when its key ends.
+		l.person, l.claims = nil, nil
 
 		if l.told == nil {
 			l.told = &persist.Persist{PrivateNodeKey: l.wait.shared}
@@ -1234,7 +1332,7 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 		if h := l.wait.hears; h != nil {
 			attempts = h.attempts
 
-			could = append(could, f.was)
+			could = append(could, *f.was...)
 		} else if uniform(fd.t, 3, "its client is gone") == 0 {
 			fd.lockedOut(at, n, l)
 
