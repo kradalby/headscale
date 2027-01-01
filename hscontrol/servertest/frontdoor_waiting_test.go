@@ -41,6 +41,9 @@ type fdLetIn struct {
 	login *loginOp
 	node  types.NodeID
 	op    *op
+	// was is what its client could be told as it was finished: one that waits then hears
+	// that, whatever another operation does to the node behind it.
+	was loginAnswer
 }
 
 // What becomes of a login that waits as key expiry goes off, and of the routes of its node.
@@ -568,6 +571,9 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 		}
 
 		l.holds(fd, out.id)
+
+		n, _ := fd.w.Topology.Node(out.id)
+		fd.finished[len(fd.finished)-1].was = answerOf(n)
 	}
 
 	l.deadline(fd, out.id)
@@ -1206,9 +1212,13 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 			continue
 		}
 
+		could := []loginAnswer{answerOf(n)}
+
 		attempts := len(l.client.RegisterAttempts())
 		if h := l.wait.hears; h != nil {
 			attempts = h.attempts
+
+			could = append(could, f.was)
 		} else if uniform(fd.t, 3, "its client is gone") == 0 {
 			fd.lockedOut(at, n, l)
 
@@ -1230,7 +1240,7 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 
 		l.told, l.said = l.client.told, answeredSince(l.client, attempts)
 
-		d := l.saidOne([]loginAnswer{answerOf(n)})
+		d := l.saidOne(could)
 		if d != "" {
 			fd.t.Fatalf("%s: a login that was finished: %s", at, d)
 		}
