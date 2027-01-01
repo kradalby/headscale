@@ -683,4 +683,5 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - two logins of a race were both taken to read their node before a report, or neither | closed: model, `heardFirst` | done
 - one race in four was none, as the world had no node by then, and the newer of two links waited in vain for a second user | closed: reach, the race gets its node and that user first. Breaks and expiry off have more cards, for they had thinned out | done
 - a case of the front door does more than one before the deck, and the package is near its time limit in CI | 70 cases in place of Rapid's 100 when the run does not say how many (`fdChecks`) | done
+- an earlier expiry is told that its device is in doubt if another write of the device loses its COMMIT between the look for a doubt and the row lock (case seed 139904338824941270 on 349f1b966, PostgreSQL); the model had only a logout, which asks again | closed: model, `doubtBeside`, for a write of the same device while the request ran | done
 - who may ask for the answer to an SSH check is not judged | oracle: a fault there was green | the next batch

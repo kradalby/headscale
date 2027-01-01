@@ -1449,6 +1449,8 @@ type fdStrike struct {
 	commit bool
 	// finishes says that it was of the login that expiry off finishes ([op.next]).
 	finishes bool
+	// under are the operations under way then, one of which met it.
+	under map[*op]bool
 }
 
 // fdServedFirst are the writes of a node that memory has first: the one kind that may
@@ -1474,6 +1476,7 @@ func (f *fdFaults) strikes(s fdStrike) {
 		fdServedFirst,
 		func(call string) bool { return strings.Contains(stack, call) },
 	)
+	s.under = maps.Clone(f.underWay)
 	f.struck = append(f.struck, s)
 
 	if !s.read && !s.refused {

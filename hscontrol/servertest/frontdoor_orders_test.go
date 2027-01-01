@@ -261,7 +261,7 @@ func (f *fdFaults) leavesInDoubt(o *op) bool {
 		return false
 	}
 
-	if !o.settles {
+	if !o.settles || !o.asksOn && f.doubtBeside(o) {
 		return true
 	}
 
@@ -272,6 +272,25 @@ func (f *fdFaults) leavesInDoubt(o *op) bool {
 	over := f.late.over.Load()
 
 	return over == 0 || o.began <= over
+}
+
+// doubtBeside reports whether a COMMIT of the device of o, or of one that nobody can tell,
+// lost its answer while o was under way: o had looked for a doubt by then, and the row it
+// locks next is in one. Who asks again is not told so.
+func (f *fdFaults) doubtBeside(o *op) bool {
+	return f.struckIn(o, func(s fdStrike) bool {
+		if s.read || s.refused && !s.commit {
+			return false
+		}
+
+		for p := range s.under {
+			if p != o && (p.machine == 0 || o.machine == 0 || p.machine == o.machine) {
+				return true
+			}
+		}
+
+		return false
+	})
 }
 
 // unexcused is the first of ops whose answer was lost to no fault that it met, nil
@@ -12516,6 +12535,32 @@ func TestALogoutIsInDoubtTillTheCommitArrives(t *testing.T) {
 
 	f.late = nil
 	assert.False(t, f.leavesInDoubt(o), "none is on its way")
+
+	beside := func(at int64, s fdStrike, machine types.NodeID) *fdFaults {
+		s.turn, s.under = at, map[*op]bool{o: true, {machine: machine}: true}
+		f := &fdFaults{struck: []fdStrike{s}}
+		f.unsaid.Store(true)
+
+		return f
+	}
+	o.machine = 1
+
+	for _, tt := range []struct {
+		name   string
+		f      *fdFaults
+		asksOn bool
+		want   bool
+	}{
+		{"a COMMIT of its device", beside(7, fdStrike{}, 1), false, true},
+		{"and it asks again", beside(7, fdStrike{}, 1), true, false},
+		{"one of another device", beside(7, fdStrike{}, 2), false, false},
+		{"one before it", beside(5, fdStrike{}, 1), false, false},
+		{"a write refused", beside(7, fdStrike{refused: true}, 1), false, false},
+		{"a read", beside(7, fdStrike{read: true}, 1), false, false},
+	} {
+		o.asksOn = tt.asksOn
+		assert.Equal(t, tt.want, tt.f.leavesInDoubt(o), tt.name)
+	}
 }
 
 // TestALoginIsInDoubtTillTheServerKnows: a login may be told that the server does not know
