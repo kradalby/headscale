@@ -24,8 +24,9 @@ const (
 		"login; the replay gave it the recorded name in between, which headscale keeps"
 	newNameLate = "NEW_NAME_LATE: a login that renames the device does not make SaaS send the new name, to its " +
 		"clients or its peers; they get it with the next change. headscale sends it at once"
-	expiredRouter = "EXPIRED_ROUTER: of a route's routers that are all down, Tailscale prefers one whose key has " +
-		"not expired; headscale leaves the route with the last that served it"
+	expiredRouter = "EXPIRED_ROUTER: when a route's router expires, Tailscale gives the route to one whose key is " +
+		"valid, although that one is offline and the expired one may still count as online; headscale leaves " +
+		"the route with the last that served it"
 	stillTrying = "STILL_TRYING: Tailscale's client goes on trying a refused key and shows what it was before; " +
 		"the replay's client stops at the refusal"
 	expirySeen = "EXPIRY_SEEN: read seconds after the key ran out, when Tailscale's client had not noticed yet; " +
