@@ -75,7 +75,7 @@ func (fd *frontDoor) looksBeforeReports(ops []*op) {
 			fd.letGo("a client reports late", over)
 
 			if over() {
-				fd.looksAt(l)
+				fd.looksAt(l, beside)
 			}
 		}
 
@@ -83,8 +83,9 @@ func (fd *frontDoor) looksBeforeReports(ops []*op) {
 	}
 }
 
-// looksAt notes what the server holds of the node that l was let in on.
-func (fd *frontDoor) looksAt(l *loginOp) {
+// looksAt notes what the server holds of the node that l was let in on, once those beside
+// it are over.
+func (fd *frontDoor) looksAt(l *loginOp, beside []*op) {
 	look := &op{
 		name: fdLooks, turn: l.op.turn, unsure: l.op.unsure, machine: l.op.machine,
 		newDevice: l.op.machine == 0,
@@ -131,6 +132,20 @@ func (fd *frontDoor) looksAt(l *loginOp) {
 		}
 	}
 	look.ends()
+
+	// The server may still be at a write whose client is gone: its row is there before
+	// memory has it, and it is the same once that is done.
+	if row != "" && slices.ContainsFunc(beside, func(p *op) bool { return p.lost }) {
+		fd.letGo("a write goes on without its client", func() bool {
+			row = ""
+			if nv, there := fd.srv.State().GetNodeByID(nv.ID()); there {
+				row = statemodel.RowDiff(fd.srv.State(), nv)
+			}
+
+			return row == ""
+		})
+	}
+
 	// The report after it is sent at a turn of its own, as after a login that nobody
 	// looks at ([loginOp.toldAt]).
 	l.op.turn.Add(1)
