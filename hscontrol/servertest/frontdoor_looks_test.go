@@ -86,7 +86,7 @@ func (fd *frontDoor) looksBeforeReports(ops []*op) {
 func (fd *frontDoor) looksAt(l *loginOp) {
 	look := &op{
 		name: fdLooks, turn: l.op.turn, unsure: l.op.unsure, machine: l.op.machine,
-		newDevice: l.op.newDevice,
+		newDevice: l.op.machine == 0,
 	}
 	look.starts()
 
