@@ -4778,6 +4778,11 @@ func BenchmarkHubPollStyle(b *testing.B) {
 							case <-time.After(delay):
 							}
 
+							select {
+							case <-sess.Wakes():
+							default:
+							}
+
 							snap := s.Snapshot()
 
 							_, err := st.Update(snap)

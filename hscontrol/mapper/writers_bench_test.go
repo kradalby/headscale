@@ -240,6 +240,11 @@ func (r *writersRun) connect(b *testing.B, cfg *types.Config) func() {
 				case <-time.After(cfg.Tuning.BatchChangeDelay - time.Since(last)):
 				}
 
+				select {
+				case <-sess.Wakes():
+				default:
+				}
+
 				last = time.Now()
 
 				_, err := st.Update(r.s.Snapshot())
