@@ -1199,6 +1199,11 @@ func (fd *frontDoor) letsIn(at string) []*TestClient {
 	for _, f := range finished {
 		l, id := f.login, f.node
 
+		// Its link is used up, also if its client is gone and never hears of it.
+		if l.authID != "" {
+			fd.asksMade.answers(l.authID, nil)
+		}
+
 		n, there := fd.w.Topology.Node(id)
 		if !there || l.told != nil || l.wait == nil || fd.nodes[id].tc != l.client ||
 			!fd.holds(id, l.wait.sharedKey()) {
