@@ -48,7 +48,7 @@ var twoClientsDiffers = map[string]map[string]string{
 
 const (
 	keyToldAtOnce = "headscale tells the device's other client the new node key " +
-		"at once, Tailscale with the next update"
+		"at once, Tailscale with a later update"
 )
 
 // TestTwoClientsCompat replays clients that run on copies of one state. After
