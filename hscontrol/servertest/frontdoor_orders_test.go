@@ -2737,8 +2737,9 @@ type fdUnsure struct {
 
 // holds reports whether the transaction of the operation can have the row of a node, which
 // nothing else then writes: that of the node itself, of all that refer to a user or a key
-// that ends, or of all of a device that it approves or takes a node key from.
-func (u fdUnsure) holds(row *types.Node, machine types.NodeID) bool {
+// that ends, or of all of a device that it approves or takes a node key from. here says
+// that it is on the device of the row.
+func (u fdUnsure) holds(row *types.Node, here bool) bool {
 	o := u.op
 
 	ofUser := func(id *uint) bool { return id != nil && *id == o.user }
@@ -2751,7 +2752,7 @@ func (u fdUnsure) holds(row *types.Node, machine types.NodeID) bool {
 			row.AuthKey != nil && ofUser(row.AuthKey.UserID)
 	case o.client == nil && o.key != "":
 		return row.AuthKeyID != nil && *row.AuthKeyID == keyID(o.key)
-	case o.machine != machine:
+	case !here:
 		return false
 	}
 
@@ -2760,6 +2761,35 @@ func (u fdUnsure) holds(row *types.Node, machine types.NodeID) bool {
 	return o.name == fdDecision ||
 		o.login != nil && (o.user == 0 || o.login.shares || o.login.byHand()) ||
 		o.client != nil && o.user != 0 && (row.IsTagged() || ofUser(row.UserID))
+}
+
+// onDevice reports whether o is on the device that row is of. It goes by the machine key,
+// as the race that the server stops after can have made the node of the row.
+func (fd *frontDoor) onDevice(o *op, row *types.Node) bool {
+	if o.client != nil {
+		return o.client.MachineKey() == row.MachineKey
+	}
+
+	return slices.ContainsFunc(fd.w.Topology.Nodes, func(n policymodel.Node) bool {
+		return n.Machine() == o.machine &&
+			fd.nodes[n.ID].tc.MachineKey() == row.MachineKey
+	})
+}
+
+// TestALostCommitIsOnADeviceByItsKey: also of a node that the model does not know yet.
+func TestALostCommitIsOnADeviceByItsKey(t *testing.T) {
+	const node, added types.NodeID = 1, 2
+
+	mine := &TestClient{machineKey: key.NewMachine()}
+	other := &TestClient{machineKey: key.NewMachine()}
+	fd := &frontDoor{nodes: map[types.NodeID]*fdNode{node: {tc: mine}}}
+	fd.w.Topology.Nodes = []policymodel.Node{{ID: node}}
+	row := &types.Node{ID: added, MachineKey: mine.MachineKey()}
+
+	assert.True(t, fd.onDevice(&op{machine: node}, row), "a decision")
+	assert.True(t, fd.onDevice(&op{client: mine, machine: node}, row), "a login")
+	assert.False(t, fd.onDevice(&op{client: other, machine: node}, row))
+	assert.False(t, fd.onDevice(&op{}, row), "no device")
 }
 
 // TestALostCommitHoldsItsRows: a stop stores each row that the lost write does not hold.
@@ -2791,7 +2821,12 @@ func TestALostCommitHoldsItsRows(t *testing.T) {
 		"its key ends":            {op{key: "7"}, byKey, device, true},
 		"another key ends":        {op{key: "8"}, byKey, device, false},
 	} {
-		assert.Equal(t, tt.holds, fdUnsure{op: &tt.op}.holds(tt.row, tt.on), name)
+		assert.Equal(
+			t,
+			tt.holds,
+			fdUnsure{op: &tt.op}.holds(tt.row, tt.op.machine == tt.on),
+			name,
+		)
 	}
 }
 
@@ -3002,10 +3037,9 @@ func (fd *frontDoor) stopsUnsure() {
 	}
 
 	for _, row := range rows {
-		n, known := fd.w.Topology.Node(row.ID)
-		fd.heldAtStop[row.ID] = known && slices.ContainsFunc(
+		fd.heldAtStop[row.ID] = slices.ContainsFunc(
 			unsure,
-			func(u fdUnsure) bool { return u.holds(row, n.Machine()) },
+			func(u fdUnsure) bool { return u.holds(row, fd.onDevice(u.op, row)) },
 		)
 
 		nv, ok := st.GetNodeByID(row.ID)
