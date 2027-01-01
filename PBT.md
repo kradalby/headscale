@@ -682,4 +682,5 @@ One line per gap: `bug or fault | missing reach, observation or oracle | plan`.
 - the old sessions of a client left and the evicted one came back in an order that the machine chose, a second apart on PostgreSQL | closed: harness, both run under the schedule | done
 - two logins of a race were both taken to read their node before a report, or neither | closed: model, `heardFirst` | done
 - one race in four was none, as the world had no node by then, and the newer of two links waited in vain for a second user | closed: reach, the race gets its node and that user first. Breaks and expiry off have more cards, for they had thinned out | done
+- a case of the front door does more than one before the deck, and the package is near its time limit in CI | 70 cases in place of Rapid's 100 when the run does not say how many (`fdChecks`) | done
 - who may ask for the answer to an SSH check is not judged | oracle: a fault there was green | the next batch

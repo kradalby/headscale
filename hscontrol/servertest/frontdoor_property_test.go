@@ -709,6 +709,8 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 	// A run that fails met states too.
 	defer run.cells.end(t)
 
+	fdDefaultChecks(t)
+
 	rapid.Check(t, func(rt *rapid.T) {
 		oidc := rapid.Bool().Draw(rt, "oidc")
 
@@ -736,6 +738,36 @@ func TestRapidFrontDoorClientsFollowTheModel(t *testing.T) {
 	if run.tally.cases >= 1000 && !util.RaceEnabled {
 		run.tally.require(t, &run.held)
 	}
+}
+
+// fdChecks is how many cases a run makes that does not say: fewer than Rapid's default, as
+// each is a server and real clients.
+const fdChecks = 70
+
+// fdDefaultChecks has the property of t make that many, unless the run says how many.
+func fdDefaultChecks(t *testing.T) {
+	t.Helper()
+
+	// Rapid takes it as the default of its flag.
+	_, asked := os.LookupEnv("RAPID_CHECKS")
+
+	flag.Visit(func(f *flag.Flag) { asked = asked || f.Name == "rapid.checks" })
+
+	if asked {
+		return
+	}
+
+	// Set through its value, the flag does not count as given.
+	checks := flag.Lookup("rapid.checks").Value
+	before := checks.String()
+
+	err := checks.Set(strconv.Itoa(fdChecks))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The properties after it keep theirs.
+	t.Cleanup(func() { _ = checks.Set(before) })
 }
 
 // fdSteps is how many steps a case draws at most: a few at rapid's
