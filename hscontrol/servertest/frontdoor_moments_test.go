@@ -512,7 +512,6 @@ var fdMustMeet = []string{
 	fdAtMoment + fdOffLooked.name,
 	fdAtMoment + fdSwitchedOff.name,
 	fdAtMoment + fdFinishBegins.name,
-	fdAtMoment + fdUserEndStores.name,
 	fdSeveralGo,
 	fdAtMoment + fdIdleFound.name,
 	fdAtMoment + fdTagsRead.name,
@@ -522,8 +521,10 @@ var fdMustMeet = []string{
 	fdLooks,
 }
 
-// fdMustMeetLost are those that take a database which loses an answer.
+// fdMustMeetLost are those that take a database which loses an answer, or one that reads,
+// as each request that says who asks, while another has a write to store.
 var fdMustMeetLost = []string{
+	fdAtMoment + fdUserEndStores.name,
 	fdAtMoment + fdKeyRead.name,
 	fdAtMoment + fdRowToWrite.name,
 	fdDeletedTwice,

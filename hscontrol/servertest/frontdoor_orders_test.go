@@ -458,6 +458,12 @@ func (f *fdFaults) judges(o *op) {
 		slices.Clone(met), func(s fdStrike) bool { return !s.served },
 	)
 	o.refused, o.inForce = len(served) == 0, len(served) == len(met)
+
+	// Memory had it before its answer, so nothing that was sent after that came first.
+	if o.inForce {
+		o.answered = o.ended
+	}
+
 	o.untold = o.refused &&
 		slices.ContainsFunc(met, func(s fdStrike) bool { return s.commit })
 }
@@ -5078,7 +5084,8 @@ func (fd *frontDoor) reconnectOp(id types.NodeID, tc *TestClient, k key.NodePubl
 				collected = collected || streams
 			}
 
-			streams = streams && m.nodes[on] != nil && p.client == nil && !p.breaks
+			streams = streams && m.nodes[on] != nil && !p.breaks &&
+				(p == o || p.client == nil)
 		})
 
 		return func(m *frontDoor) string {
@@ -12787,11 +12794,18 @@ func TestARefusedWriteWasNotMade(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			o := &op{
 				client: &TestClient{}, began: 1, ended: 9, lost: true,
-				failed: func() error { return tt.err },
+				answered: math.MaxInt64,
+				failed:   func() error { return tt.err },
 			}
 			(&fdFaults{struck: tt.struck}).judges(o)
 
 			assert.Equal(t, tt.want, o.done(nil, nil))
+			assert.Equal(
+				t,
+				slices.Equal(tt.want, done),
+				o.before(&op{sent: 10}),
+				"only what memory had first was there by its answer",
+			)
 		})
 	}
 }

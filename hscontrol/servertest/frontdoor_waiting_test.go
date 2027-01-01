@@ -639,9 +639,11 @@ func (fd *frontDoor) finishesNext(o *op, off fdTurnedOff) {
 	fd.usedUp = append(slices.Clone(fd.usedUp), l.authID)
 
 	if off.left != nil {
-		// The server knew the link, and gives the node its key, which no client has.
+		// The server knew the link, and gives the node its key, which no client has, unless
+		// it is the one that the node had.
 		nd := fd.nodes[out.id]
-		nd.loggedOut, nd.asked, nd.unknownKey, nd.madeKey = true, l.tags, false, false
+		nd.loggedOut = nd.loggedOut || fd.keys[out.id].node != l.held
+		nd.asked, nd.unknownKey, nd.madeKey = l.tags, false, false
 		fd.keys[out.id] = fdKeys{node: l.held, disco: fd.keys[out.id].disco}
 	} else {
 		fd.finished = append(
