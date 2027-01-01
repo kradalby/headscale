@@ -3,10 +3,15 @@ package servertest
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
+	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/policy/policymodel"
 	"github.com/juanfont/headscale/hscontrol/state/statemodel"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -155,6 +160,69 @@ func (fd *frontDoor) looksAt(l *loginOp, beside []*op) {
 	}
 
 	l.looks = look
+}
+
+// TestALookWaitsForAWriteWithoutItsClient: a row that differs from memory is that write's
+// only if the two are the same in the end.
+func TestALookWaitsForAWriteWithoutItsClient(t *testing.T) {
+	srv := NewServer(t)
+	says := (&frontDoor{}).hostinfo(policymodel.Node{}, true)
+	tc := NewClient(t, srv, "n", WithHostinfo(says), WithoutPoll())
+	k := tc.Persist().PrivateNodeKey.Public()
+
+	nv, ok := srv.State().GetNodeByNodeKey(k)
+	require.True(t, ok)
+
+	id := nv.ID()
+	stores := func(name string) {
+		assert.NoError(t, srv.State().DB().DB.Exec(
+			"UPDATE nodes SET given_name = ? WHERE id = ?",
+			name,
+			id.Uint64(),
+		).Error)
+	}
+
+	for _, tt := range []struct {
+		name            string
+		lost, ends, red bool
+	}{
+		{"it ends", true, true, false},
+		{"it never ends", true, false, true},
+		{"every client has its answer", false, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fd := &frontDoor{srv: srv, sched: policymodel.NewSchedule(nil)}
+			l := &loginOp{client: tc, op: &op{turn: &atomic.Int64{}}}
+
+			stores("another")
+
+			var ended atomic.Bool
+
+			defer util.SetYield(func(string) {
+				if tt.ends && inCall("(*frontDoor).letGo(") && !ended.Swap(true) {
+					stores(nv.GivenName())
+				}
+			})()
+
+			fd.looksAt(l, []*op{{}, {lost: tt.lost}})
+
+			nd := &fdNode{tc: tc}
+			nd.life.Unsaid = map[string]string{"Host": "", "Endpoints": "", "CapVer": ""}
+			m := &frontDoor{
+				order: true,
+				keys:  map[types.NodeID]fdKeys{id: {node: k, disco: nv.DiscoKey()}},
+				nodes: map[types.NodeID]*fdNode{id: nd},
+			}
+			m.w.Topology.Nodes = []policymodel.Node{{ID: id}}
+
+			d := l.looks.apply(m)(m)
+			if tt.red {
+				assert.Contains(t, d, "its row differs from memory: ")
+			} else {
+				assert.Empty(t, d)
+			}
+		})
+	}
 }
 
 // fdStoresLogin is a login that the node of a client that runs is renewed by, and is being
