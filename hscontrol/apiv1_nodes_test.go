@@ -3,15 +3,20 @@
 package hscontrol
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/db/sqliteconfig"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/testcapture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -182,6 +187,127 @@ func TestAPIV1NodeGet(t *testing.T) {
 	})
 }
 
+// TestAPIV1NodeShowsItsKeyExpired: a node shows the auth key it joined with as
+// it is now, not as it was at the join.
+func TestAPIV1NodeShowsItsKeyExpired(t *testing.T) {
+	h := newAPIV1Harness(t)
+	user := h.app.state.CreateUserForTest("dave")
+
+	pak, err := h.app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	_, err = h.app.handleRegisterWithAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  key.NewNode().Public(),
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "node-d"},
+		},
+		key.NewMachine().Public(),
+	)
+	require.NoError(t, err)
+
+	type node struct {
+		PreAuthKey struct {
+			ID         string     `json:"id"`
+			Expiration *time.Time `json:"expiration"`
+		} `json:"preAuthKey"`
+	}
+
+	shown := func() []node {
+		var (
+			one struct{ Node node }
+			all struct{ Nodes []node }
+		)
+
+		res := h.callHuma(http.MethodGet, "/api/v1/node/1", nil)
+		require.Equal(t, http.StatusOK, res.status)
+		require.NoError(t, json.Unmarshal(res.body, &one))
+
+		res = h.callHuma(http.MethodGet, "/api/v1/node", nil)
+		require.Equal(t, http.StatusOK, res.status)
+		require.NoError(t, json.Unmarshal(res.body, &all))
+		require.Len(t, all.Nodes, 1)
+
+		return []node{one.Node, all.Nodes[0]}
+	}
+
+	for _, n := range shown() {
+		assert.Equal(t, pak.StringID(), n.PreAuthKey.ID)
+		assert.Nil(t, n.PreAuthKey.Expiration)
+	}
+
+	require.NoError(t, h.app.state.ExpirePreAuthKey(pak.ID))
+
+	for _, n := range shown() {
+		assert.Equal(t, pak.StringID(), n.PreAuthKey.ID)
+		assert.NotNil(t, n.PreAuthKey.Expiration)
+	}
+}
+
+var errKeyReadFails = errors.New("the read of an auth key fails")
+
+// TestAPIV1StoredChangeIsNoError: a write reads the auth key that its answer
+// shows before it changes anything, so a failed read changes nothing; a login,
+// whose node is known only once it is stored, is answered without the key.
+func TestAPIV1StoredChangeIsNoError(t *testing.T) {
+	h := newAPIV1Harness(t)
+	s := h.app.state
+	user := s.CreateUserForTest("dave")
+	machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+
+	pak, err := s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	_, err = h.app.handleRegisterWithAuthKey(
+		tailcfg.RegisterRequest{
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+			NodeKey:  nodeKey,
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "node-d"},
+		},
+		machine,
+	)
+	require.NoError(t, err)
+
+	authID := types.MustAuthID()
+	require.NoError(t, s.SetAuthCacheEntry(
+		authID,
+		types.NewRegisterAuthRequest(&types.RegistrationData{
+			MachineKey: machine,
+			NodeKey:    key.NewNode().Public(),
+			Hostname:   "node-d",
+			Hostinfo:   &tailcfg.Hostinfo{Hostname: "node-d"},
+		}),
+	))
+
+	// The harness itself reads credentials of its own.
+	require.NoError(t, s.DB().DB.Callback().Query().After("gorm:query").
+		Register("fail_auth_key_reads", func(tx *gorm.DB) {
+			cred, ok := tx.Statement.Dest.(*types.Credential)
+			if ok && cred.Kind == types.CredentialPreAuthKey {
+				_ = tx.AddError(errKeyReadFails)
+			}
+		}))
+
+	res := h.callHuma(http.MethodPost, "/api/v1/node/1/rename/renamed", nil)
+	assert.Equal(t, http.StatusInternalServerError, res.status, string(res.body))
+
+	node, ok := s.GetNodeByID(1)
+	require.True(t, ok)
+	assert.Equal(t, "node-d", node.GivenName())
+
+	res = h.callHuma(
+		http.MethodPost,
+		"/api/v1/auth/register",
+		[]byte(`{"user":"dave","authId":"`+authID.Raw()+`"}`),
+	)
+	require.Equal(t, http.StatusOK, res.status, string(res.body))
+
+	var got struct{ Node map[string]any }
+	require.NoError(t, json.Unmarshal(res.body, &got))
+	assert.Equal(t, "1", got.Node["id"])
+	assert.Nil(t, got.Node["preAuthKey"])
+}
+
 func TestAPIV1NodeList(t *testing.T) {
 	t.Run("empty returns empty array", func(t *testing.T) {
 		h := newAPIV1Harness(t)
@@ -290,7 +416,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		h := newAPIV1Harness(t)
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
-		_, _, err := h.app.state.SetNodeKeyExpiryDisabled(1, true)
+		_, err := h.app.state.SetNodeKeyExpiryDisabled(1, true)
 		require.NoError(t, err)
 
 		res := h.callHuma(http.MethodPost, "/api/v1/node/1/expire", nil)
@@ -309,7 +435,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
 
 		future := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		_, _, err := h.app.state.ExpireNodeAt(1, future)
+		_, err := h.app.state.ExpireNodeAt(1, future)
 		require.NoError(t, err)
 
 		res := h.callHuma(
@@ -330,7 +456,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 		assert.True(t, node.KeyExpiryDisabled())
 		assert.False(t, node.IsExpiredAt(future.Add(time.Hour)))
 
-		node, _, err = h.app.state.SetNodeKeyExpiryDisabled(1, false)
+		node, err = h.app.state.SetNodeKeyExpiryDisabled(1, false)
 		require.NoError(t, err)
 
 		exp, ok := node.KeyExpiry()
@@ -454,7 +580,7 @@ func TestAPIV1NodeExpire(t *testing.T) {
 				query:  "expiry=2030-01-02T03:04:05.123456789%2B01:30",
 				status: http.StatusOK,
 				want:   set,
-				at:     at("2030-01-02T01:34:05.123456789Z"),
+				at:     at("2030-01-02T01:34:05.123456Z"),
 			},
 			{
 				name:   "semicolon",
@@ -677,10 +803,10 @@ func TestAPIV1NodeExpire(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				_, _, err := h.app.state.SetNodeKeyExpiryDisabled(1, false)
+				_, err := h.app.state.SetNodeKeyExpiryDisabled(1, false)
 				require.NoError(t, err)
 
-				_, _, err = h.app.state.SetNodeExpiry(1, &start)
+				_, err = h.app.state.SetNodeExpiry(1, &start)
 				require.NoError(t, err)
 
 				var body []byte
@@ -830,6 +956,64 @@ func TestAPIV1NodeSetTags(t *testing.T) {
 			[]byte(`{"tags":["tag:foo"]}`),
 		)
 		assertStatus(t, res, http.StatusBadRequest)
+	})
+
+	t.Run("the tags it has, one no longer in the policy", func(t *testing.T) {
+		h := newAPIV1Harness(t)
+		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
+
+		set := func(tags string) int {
+			return h.callHuma(
+				http.MethodPost,
+				"/api/v1/node/1/tags",
+				[]byte(`{"tags":[`+tags+`]}`),
+			).status
+		}
+
+		for _, policy := range []string{
+			`{"tagOwners": {"tag:gone": [], "tag:prod": []}}`,
+			`{"tagOwners": {"tag:prod": []}}`,
+		} {
+			_, err := h.app.state.SetPolicy([]byte(policy))
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, set(`"tag:prod", "tag:gone"`), policy)
+		}
+
+		require.Equal(t, http.StatusBadRequest, set(`"tag:gone"`))
+	})
+
+	// A write the database refuses is the server's fault, not the caller's.
+	t.Run("database fault", func(t *testing.T) {
+		h := newAPIV1Harness(t)
+		seedNodes(newNodeSeed("alice", "node-a"))(t, h.app)
+
+		_, err := h.app.state.SetPolicy([]byte(`{
+			"tagOwners": {"tag:server": ["alice@"]},
+			"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+		}`))
+		require.NoError(t, err)
+
+		url, err := sqliteconfig.Default(h.app.cfg.Database.Sqlite.Path).ToURL()
+		require.NoError(t, err)
+
+		conn, err := sql.Open("sqlite", url)
+		require.NoError(t, err)
+
+		defer conn.Close()
+
+		_, err = conn.ExecContext(
+			t.Context(),
+			`CREATE TRIGGER refuse BEFORE UPDATE ON nodes
+			BEGIN SELECT RAISE(ABORT, 'the database refuses the write'); END`,
+		)
+		require.NoError(t, err)
+
+		res := h.callHuma(
+			http.MethodPost,
+			"/api/v1/node/1/tags",
+			[]byte(`{"tags":["tag:server"]}`),
+		)
+		assert.Equal(t, http.StatusInternalServerError, res.status, "%s", res.body)
 	})
 }
 
@@ -988,6 +1172,20 @@ func TestAPIV1NodeBackfillIPs(t *testing.T) {
 		res := h.callHuma(http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil)
 		require.Equal(t, http.StatusOK, res.status)
 		assert.JSONEq(t, `{"changes":[]}`, string(res.body))
+	})
+
+	t.Run("to be sent again", func(t *testing.T) {
+		h := newAPIV1Harness(t)
+		require.NoError(t, h.app.state.DB().DB.Callback().Query().
+			Before("gorm:query").
+			Register("unsure", func(tx *gorm.DB) {
+				if tx.Statement.Table == "nodes" {
+					_ = tx.AddError(state.ErrDeviceUnsure)
+				}
+			}))
+
+		res := h.callHuma(http.MethodPost, "/api/v1/node/backfillips?confirmed=true", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, res.status, "%s", res.body)
 	})
 
 	t.Run("unconfirmed parity", func(t *testing.T) {

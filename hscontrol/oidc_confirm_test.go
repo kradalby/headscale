@@ -2,14 +2,20 @@ package hscontrol
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/oauth2-proxy/mockoidc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -225,4 +231,95 @@ func TestRegisterConfirmReloadOfASpentLink(t *testing.T) {
 	spent := pending()
 	require.NoError(t, app.state.AnswerAuthRequest(t.Context(), spent, nil, false))
 	require.Equal(t, http.StatusGone, get(spent), "a rejected link is spent")
+}
+
+// TestLoginPagesWhileAWriteIsInDoubt: a login that meets a device or a user whose
+// earlier write may be stored changes nothing. The page says so and what to do,
+// which works; the cause stays in the log.
+func TestLoginPagesWhileAWriteIsInDoubt(t *testing.T) {
+	refuse := func(
+		t *testing.T,
+		gdb *gorm.DB,
+		table string,
+		told error,
+		learned func(),
+	) func() {
+		t.Helper()
+
+		const name = "in_doubt"
+
+		require.NoError(t, gdb.Callback().
+			Create().
+			Before("gorm:create").
+			Register(name, func(tx *gorm.DB) {
+				if tx.Statement.Table == table {
+					_ = tx.AddError(fmt.Errorf("%w: %w", told, db.ErrCommitUnknown))
+				}
+			}))
+
+		return func() {
+			require.NoError(t, gdb.Callback().Create().Remove(name))
+			learned()
+		}
+	}
+
+	unsure := func(t *testing.T, status int, body, advice string) {
+		t.Helper()
+
+		assert.Equal(t, http.StatusServiceUnavailable, status)
+		assert.Contains(t, body, "Nothing was changed.")
+		assert.Contains(t, body, advice)
+		assert.NotContains(t, body, "database")
+	}
+
+	run := func(t *testing.T, options ...func(*types.Config)) {
+		t.Helper()
+
+		b := newOIDCBrowser(t, options...)
+		gdb := b.app.state.DB().DB
+		learned := b.app.state.WaitLearnedForTest
+
+		confirm := func(page string, form url.Values) (int, string) {
+			//nolint:noctx // test client
+			resp, err := b.client.PostForm(page, form)
+			require.NoError(t, err)
+
+			defer resp.Body.Close()
+
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			return resp.StatusCode, string(body)
+		}
+
+		_, link := b.pendingNode(t)
+
+		settled := refuse(t, gdb, "users", state.ErrUserUnsure, learned)
+
+		b.idp.QueueUser(&mockoidc.MockUser{Subject: "a", PreferredUsername: "a"})
+
+		status, _, body := b.get(t, link)
+		unsure(t, status, body, "Start the login again on your device")
+		settled()
+
+		// The link the device shows is still good.
+		page, form := b.confirmForm(t, link, "a")
+
+		settled = refuse(t, gdb, "nodes", state.ErrDeviceUnsure, learned)
+
+		status, body = confirm(page.String(), form)
+		unsure(t, status, body, "Go back and try again")
+		assert.Zero(t, b.app.state.ListNodes().Len())
+		settled()
+
+		status, _, body = b.get(t, page.String())
+		require.Equal(t, http.StatusOK, status, body)
+
+		status, body = confirm(page.String(), form)
+		require.Equal(t, http.StatusOK, status, body)
+		assert.Equal(t, 1, b.app.state.ListNodes().Len())
+	}
+
+	t.Run("sqlite", func(t *testing.T) { run(t) })
+	t.Run("postgres", func(t *testing.T) { run(t, onPostgres(t)) })
 }

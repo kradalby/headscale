@@ -1,6 +1,7 @@
 package hscontrol
 
 import (
+	"github.com/juanfont/headscale/hscontrol/graph"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"tailscale.com/envknob"
@@ -50,4 +51,9 @@ var (
 		},
 		[]string{"reason"},
 	)
+	_ = promauto.NewCounterFunc(prometheus.CounterOpts{
+		Namespace: prometheusNamespace,
+		Name:      "graph_map_log_misses_total",
+		Help:      "Map diffs whose reader was beyond the edit log and compared every key.",
+	}, func() float64 { return float64(graph.MapLogMisses()) })
 )

@@ -56,6 +56,11 @@ func TestProblemSentence(t *testing.T) {
 			"the server is not healthy:\n  " + `db\x0afake`,
 		},
 		{
+			"a change that is made and stored later",
+			clientv0.Problem{Code: clientv0.ProblemCodeUnhealthy, Details: map[string]any{"reasons": []any{map[string]any{"code": "device_unsure", "message": "the change is in force"}}}},
+			"the change is in force",
+		},
+		{
 			"a field message with a line break",
 			clientv0.Problem{Code: clientv0.ProblemCodeInvalidField, Errors: []clientv0.FieldError{{Location: "body.x", Message: "bad\nError: fake"}}},
 			"the server refused a value:\n  body.x (as the server names it): " + `bad\x0aError: fake`,

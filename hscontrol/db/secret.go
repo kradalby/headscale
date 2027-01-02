@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +71,13 @@ var (
 // read: the credential was not checked, neither refused nor accepted.
 var ErrCredentialStore = errors.New("credential store failed")
 
+// CredentialUnchecked reports whether err, from the check of a credential, left it
+// unchecked: [ErrCredentialStore] or [ErrLegacyHashBusy]. Such a credential is not
+// known to be bad, and its caller is not let in either.
+func CredentialUnchecked(err error) bool {
+	return errors.Is(err, ErrCredentialStore) || errors.Is(err, ErrLegacyHashBusy)
+}
+
 // generateSecret builds a new credential string prefix+identifier+"-"+secret,
 // returning the full string (shown ONCE to the user), the public identifier
 // used for lookup, and the hash of the secret to store.
@@ -108,8 +116,21 @@ func authenticateCredential(
 
 	// Session lets the legacy reload below reuse the preloads.
 	query = query.Session(&gorm.Session{})
+	find := func(cred *types.Credential, where ...any) error {
+		err := query.First(cred, where...).Error
 
-	err := query.First(&cred, "kind = ? AND identifier = ?", kind, identifier).Error
+		// The user was deleted between the two reads, and the credential with it,
+		// or its owner.
+		if err == nil && cred.UserID != nil && cred.User == nil &&
+			slices.Contains(preloads, "User") {
+			*cred = types.Credential{}
+			err = query.First(cred, where...).Error
+		}
+
+		return err
+	}
+
+	err := find(&cred, "kind = ? AND identifier = ?", kind, identifier)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, notFound
 	}
@@ -146,7 +167,7 @@ func authenticateCredential(
 		// Validity may change while legacy verification waits for a slot.
 		var current types.Credential
 
-		err = query.First(&current, "id = ?", cred.ID).Error
+		err = find(&current, "id = ?", cred.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, notFound
 		}

@@ -21,18 +21,24 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/juanfont/headscale/hscontrol/capver"
-	"github.com/juanfont/headscale/hscontrol/dns"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/dns/dnstest"
+	"github.com/juanfont/headscale/hscontrol/mapper"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/control/ts2021"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/netutil"
@@ -573,6 +579,337 @@ func TestRegistrationHandler_AdmissionRetry(t *testing.T) {
 	require.NotEmpty(t, response.Error)
 }
 
+// A client shows and ends on an error that comes with HTTP 200, so a fault of
+// the server comes without, and does not say what the database said. A full
+// address range stays until an admin acts, so the user is told.
+func TestRegistrationHandler_ServerFault(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		fault func(t *testing.T, app *Headscale)
+		code  int
+		text  string
+		// level is how the operator is told, once.
+		level string
+	}{
+		{
+			name: "no-database",
+			fault: func(t *testing.T, app *Headscale) {
+				t.Helper()
+				require.NoError(t, app.state.Close())
+			},
+			code:  http.StatusInternalServerError,
+			text:  "internal server error",
+			level: "error",
+		},
+		{
+			name:  "no-address-left",
+			fault: func(*testing.T, *Headscale) {},
+			code:  http.StatusOK,
+			text:  db.ErrCouldNotAllocateIP.Error(),
+			level: "warn",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := createTestApp(t, func(cfg *types.Config) {
+				// No address for a node.
+				cfg.Prefixes.V4 = new(netip.MustParsePrefix("100.64.0.0/31"))
+				cfg.Prefixes.V6 = nil
+			})
+			user := app.state.CreateUserForTest("user")
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+			require.NoError(t, err)
+			tt.fault(t, app)
+
+			var logged bytes.Buffer
+
+			old, oldLevel := log.Logger, zerolog.GlobalLevel()
+			log.Logger = zerolog.New(zerolog.SyncWriter(&logged))
+
+			zerolog.SetGlobalLevel(zerolog.WarnLevel)
+
+			t.Cleanup(func() {
+				log.Logger = old
+
+				zerolog.SetGlobalLevel(oldLevel)
+			})
+
+			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+			rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+				Version:  tailcfg.CurrentCapabilityVersion,
+				NodeKey:  key.NewNode().Public(),
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+			})
+			assert.Equal(t, tt.code, rec.Code)
+
+			var resp tailcfg.RegisterResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Contains(t, resp.Error, tt.text)
+
+			require.Equal(t, 1, strings.Count(logged.String(), "\n"), logged.String())
+
+			var line struct{ Level, Error, Message string }
+			require.NoError(t, json.Unmarshal(logged.Bytes(), &line))
+			assert.Equal(t, tt.level, line.Level)
+			assert.Equal(t, "registration refused", line.Message)
+			assert.NotEmpty(t, line.Error)
+			assert.NotEqual(t, tt.text, line.Error, "the operator is told the cause")
+		})
+	}
+}
+
+// TestPostgresLoginWithAKeyThatGoes: a deletion of the auth key that ended
+// without an answer commits after the login read the key. The login changes
+// nothing and is answered as one that comes after the deletion.
+func TestPostgresLoginWithAKeyThatGoes(t *testing.T) {
+	postgres := onPostgres(t)
+
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("has a node %t", again), func(t *testing.T) {
+			app := createTestApp(t, postgres)
+			user := app.state.CreateUserForTest("user")
+			ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+			dbase := app.state.DB().DB
+
+			authKey := func() *types.PreAuthKeyNew {
+				pak, err := app.state.CreatePreAuthKey(
+					user.TypedID(),
+					true,
+					false,
+					nil,
+					nil,
+				)
+				require.NoError(t, err)
+
+				return pak
+			}
+			login := func(authKey string) (int, string) {
+				rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+					Version:  tailcfg.CurrentCapabilityVersion,
+					NodeKey:  key.NewNode().Public(),
+					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: authKey},
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+				})
+
+				return rec.Code, rec.Body.String()
+			}
+			nodeKeys := func() []string {
+				var keys []string
+
+				err := dbase.Model(&types.Node{}).Pluck("node_key", &keys).Error
+				require.NoError(t, err)
+
+				return keys
+			}
+
+			if again {
+				login(authKey().Key)
+				require.Len(t, nodeKeys(), 1)
+			}
+
+			before, pak := nodeKeys(), authKey()
+
+			var gone sync.Once
+
+			goes := func(tx *gorm.DB) {
+				if tx.Statement.Table != "nodes" {
+					return
+				}
+
+				gone.Do(func() {
+					// On a connection of its own.
+					err := dbase.Delete(&types.Credential{}, pak.ID).Error
+					assert.NoError(t, err)
+				})
+			}
+
+			on := dbase.Callback()
+			err := on.Create().Before("gorm:create").Register("test:key_goes", goes)
+			require.NoError(t, err)
+			err = on.Update().Before("gorm:update").Register("test:key_goes", goes)
+			require.NoError(t, err)
+
+			code, body := login(pak.Key)
+			goneCode, goneBody := login(pak.Key)
+
+			assert.Contains(t, goneBody, "invalid pre auth key")
+			assert.Equal(t, goneCode, code)
+			assert.Equal(t, goneBody, body)
+			assert.Equal(t, before, nodeKeys())
+		})
+	}
+}
+
+func TestServerFault(t *testing.T) {
+	cause := db.ErrCommitUnknown
+
+	for _, told := range []error{
+		state.ErrDeviceUnsure, state.ErrStoredLater, state.ErrNodeLeaving,
+	} {
+		code, text := serverFault(fmt.Errorf("%w: %w", told, cause))
+		assert.Equal(t, http.StatusServiceUnavailable, code)
+		assert.Equal(t, told.Error(), text)
+	}
+
+	code, text := serverFault(cause)
+	assert.Equal(t, http.StatusInternalServerError, code)
+	assert.Equal(t, "internal server error", text)
+
+	// As a map report without a stream answers.
+	rec := httptest.NewRecorder()
+	httpError(rec, fmt.Errorf("%w: %w", state.ErrDeviceUnsure, cause))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, state.ErrDeviceUnsure.Error(), strings.TrimSpace(rec.Body.String()))
+}
+
+// An error a retry cannot end, the client's or the admin's, comes with HTTP 200
+// and a text, which the client shows and ends the login on.
+func TestRegistrationHandler_ClientErrors(t *testing.T) {
+	join := func(t *testing.T, app *Headscale, secret string, mk key.MachinePublic) key.NodePublic {
+		t.Helper()
+
+		nk := key.NewNode().Public()
+		_, err := app.handleRegister(
+			t.Context(),
+			tailcfg.RegisterRequest{
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+				NodeKey:  nk,
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+			},
+			mk,
+		)
+		require.NoError(t, err)
+
+		return nk
+	}
+
+	userKey := func(t *testing.T, app *Headscale, name string) string {
+		t.Helper()
+
+		user := app.state.CreateUserForTest(name)
+		pak, err := app.state.CreatePreAuthKey(user.TypedID(), false, false, nil, nil)
+		require.NoError(t, err)
+
+		return pak.Key
+	}
+
+	byKey := func(secret string) tailcfg.RegisterRequest {
+		return tailcfg.RegisterRequest{
+			NodeKey:  key.NewNode().Public(),
+			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
+			Hostinfo: &tailcfg.Hostinfo{Hostname: "node"},
+		}
+	}
+
+	for _, tt := range []struct {
+		name string
+		// setup returns the request the machine mk sends.
+		setup func(t *testing.T, app *Headscale, mk key.MachinePublic) tailcfg.RegisterRequest
+		text  string
+	}{
+		{
+			name: "malformed-key",
+			setup: func(*testing.T, *Headscale, key.MachinePublic) tailcfg.RegisterRequest {
+				return byKey("hskey-auth-short")
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "unknown-key",
+			setup: func(*testing.T, *Headscale, key.MachinePublic) tailcfg.RegisterRequest {
+				return byKey("nonsense")
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "used-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				secret := userKey(t, app, "user")
+				join(t, app, secret, key.NewMachine().Public())
+
+				return byKey(secret)
+			},
+			text: "authkey already used",
+		},
+		{
+			name: "expired-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				user := app.state.CreateUserForTest("user")
+				pak, err := app.state.CreatePreAuthKey(
+					user.TypedID(),
+					false,
+					false,
+					new(time.Now().Add(-time.Hour)),
+					nil,
+				)
+				require.NoError(t, err)
+
+				return byKey(pak.Key)
+			},
+			text: "authkey expired",
+		},
+		{
+			name: "undefined-tag",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				_, err := app.state.SetPolicy([]byte(`{"tagOwners": {"tag:a": []}}`))
+				require.NoError(t, err)
+
+				pak, err := app.state.CreatePreAuthKey(nil, false, false, nil, []string{"tag:a"})
+				require.NoError(t, err)
+
+				_, err = app.state.SetPolicy([]byte(`{}`))
+				require.NoError(t, err)
+
+				return byKey(pak.Key)
+			},
+			text: "key tagged with non-existent tag: tag:a",
+		},
+		{
+			name: "tags-not-permitted",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				req := byKey(userKey(t, app, "user"))
+				req.Hostinfo.RequestTags = []string{"tag:nobody"}
+
+				return req
+			},
+			text: "requested tags [tag:nobody] are invalid or not permitted",
+		},
+		{
+			name: "other-machine-key",
+			setup: func(t *testing.T, app *Headscale, _ key.MachinePublic) tailcfg.RegisterRequest {
+				t.Helper()
+
+				nk := join(t, app, userKey(t, app, "user"), key.NewMachine().Public())
+
+				return tailcfg.RegisterRequest{NodeKey: nk, Expiry: time.Now().Add(-time.Hour)}
+			},
+			text: "node exists with a different machine key",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := createTestApp(t)
+			mk := key.NewMachine().Public()
+			req := tt.setup(t, app, mk)
+			req.Version = tailcfg.CurrentCapabilityVersion
+
+			rec := serveRegister(t, &noiseServer{headscale: app, machineKey: mk}, req)
+			assert.Equal(t, http.StatusOK, rec.Code)
+
+			var resp tailcfg.RegisterResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, tt.text, resp.Error)
+		})
+	}
+}
+
 func TestRegistrationHandler_RegistrationPayloadLimit(t *testing.T) {
 	app := createTestApp(t)
 	defer func() { require.NoError(t, app.state.Close()) }()
@@ -593,12 +930,7 @@ func TestRegistrationHandler_RegistrationPayloadLimit(t *testing.T) {
 		NodeKey:  key.NewNode().Public(),
 		Hostinfo: hostinfo,
 	})
-	require.Equal(
-		t,
-		http.StatusOK,
-		rec.Code,
-		"controlclient only surfaces RegisterResponse.Error with HTTP 200",
-	)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%q", rec.Body.String())
 	require.Empty(t, rec.Header().Get("Retry-After"))
 
 	var response tailcfg.RegisterResponse
@@ -634,6 +966,298 @@ func requireBelowFloorRejected(t *testing.T, rec *httptest.ResponseRecorder) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code, "body=%q", rec.Body.String())
 	assert.Contains(t, rec.Body.String(), ErrUnsupportedClientVersion.Error())
+}
+
+// TestRegistrationHandler_LogoutOfAChangedRegistration pins the wire shape of
+// a logout whose node changed under it: HTTP 200 with the named key expired,
+// as when no node holds it, and nothing a client could act on — no AuthURL,
+// no authorization, no cache entry.
+func TestRegistrationHandler_LogoutOfAChangedRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, app *Headscale, node types.NodeView)
+	}{
+		{
+			"deleted",
+			func(t *testing.T, app *Headscale, node types.NodeView) {
+				t.Helper()
+				require.NoError(t, app.state.DeleteNode(node))
+			},
+		},
+		{
+			"rekeyed",
+			func(t *testing.T, app *Headscale, node types.NodeView) {
+				t.Helper()
+
+				rekeyed := node.AsStruct()
+				rekeyed.NodeKey = key.NewNode().Public()
+				app.state.PutNodeInStoreForTest(*rekeyed)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := createTestApp(t)
+			defer func() { require.NoError(t, app.state.Close()) }()
+
+			user := app.state.CreateUserForTest("logout-wire")
+			pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+			require.NoError(t, err)
+
+			machine := key.NewMachine().Public()
+			nodeKey := key.NewNode().Public()
+			node, err := app.state.HandleNodeFromPreAuthKey(
+				tailcfg.RegisterRequest{
+					Auth: &tailcfg.RegisterResponseAuth{
+						AuthKey: pak.Key,
+					},
+					NodeKey:  nodeKey,
+					Hostinfo: &tailcfg.Hostinfo{Hostname: "logout-wire"},
+				},
+				machine,
+			)
+			require.NoError(t, err)
+
+			app.state.SetBeforeLogoutWriteForTest(func() { tc.change(t, app, node) })
+
+			ns := &noiseServer{headscale: app, machineKey: machine}
+			rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+				Version: capver.MinSupportedCapabilityVersion,
+				NodeKey: nodeKey,
+				Expiry:  time.Unix(123, 0),
+			})
+			require.Equal(t, http.StatusOK, rec.Code, "body=%q", rec.Body.String())
+
+			var response tailcfg.RegisterResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			assert.Equal(t, tailcfg.RegisterResponse{NodeKeyExpired: true}, response)
+			assert.Zero(
+				t,
+				app.state.DebugRegistrationCache()["current_len"],
+				"a refused logout must not start a registration",
+			)
+		})
+	}
+}
+
+// TestLogoutEndsTheNodeThatHasTheKey: a login of another user takes the node key for a
+// new node of the machine, after a request with that key has found the old one. The
+// request is then for the new node, as if it had come after the login.
+func TestLogoutEndsTheNodeThatHasTheKey(t *testing.T) {
+	t.Parallel()
+
+	later := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+	for name, tt := range map[string]struct {
+		ephemeral bool
+		oldGone   bool
+		expiry    time.Time
+	}{
+		"logout":                                   {expiry: time.Unix(123, 0)},
+		"logout, the old one deleted":              {expiry: time.Unix(123, 0), oldGone: true},
+		"logout, ephemeral":                        {expiry: time.Unix(123, 0), ephemeral: true},
+		"an expiry asked for":                      {expiry: later},
+		"an expiry asked for, the old one deleted": {expiry: later, oldGone: true},
+	} {
+		for _, approved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, approved=%t", name, approved), func(t *testing.T) {
+				t.Parallel()
+
+				app := createTestApp(t)
+				defer func() { require.NoError(t, app.state.Close()) }()
+
+				app.state.SetDeviceApprovalForTesting(!approved)
+
+				machine, nodeKey := key.NewMachine().Public(), key.NewNode().Public()
+				alice := app.state.CreateUserForTest("alice")
+				bob := app.state.CreateUserForTest("bobby")
+				join := func(user *types.User, under key.NodePublic, ephemeral bool) types.NodeView {
+					t.Helper()
+
+					pak, err := app.state.CreatePreAuthKey(
+						user.TypedID(),
+						true,
+						ephemeral,
+						nil,
+						nil,
+					)
+					require.NoError(t, err)
+
+					node, err := app.state.HandleNodeFromPreAuthKey(
+						tailcfg.RegisterRequest{
+							Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+							NodeKey:  under,
+							Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+						},
+						machine,
+					)
+					require.NoError(t, err)
+
+					return node
+				}
+
+				if tt.ephemeral {
+					join(bob, key.NewNode().Public(), true)
+				}
+
+				found := join(alice, nodeKey, false)
+
+				// Bob logs in in a browser: a login with a key would wake Alice's node up.
+				authID := types.MustAuthID()
+				require.NoError(t, app.state.SetAuthCacheEntry(
+					authID,
+					types.NewRegisterAuthRequest(&types.RegistrationData{
+						MachineKey: machine,
+						NodeKey:    nodeKey,
+						Hostname:   "device",
+						Hostinfo:   &tailcfg.Hostinfo{Hostname: "device"},
+					}),
+				))
+
+				holder, err := app.state.HandleNodeFromAuthPath(
+					authID,
+					types.UserID(bob.ID),
+					nil,
+					util.RegisterMethodOIDC,
+				)
+				require.NoError(t, err)
+				require.NotEqual(t, found.ID(), holder.ID())
+				require.Equal(t, nodeKey, holder.NodeKey())
+				require.Equal(t, approved, holder.Approved())
+				require.Equal(t, tt.ephemeral, holder.IsEphemeral())
+
+				if tt.oldGone {
+					require.NoError(t, app.state.DeleteNode(found))
+				}
+
+				resp, err := app.handleLogout(
+					t.Context(),
+					found,
+					tailcfg.RegisterRequest{NodeKey: nodeKey, Expiry: tt.expiry},
+					machine,
+				)
+				require.NoError(t, err)
+				assert.Equal(t, !tt.expiry.Equal(later), resp.NodeKeyExpired)
+				assert.Equal(t, approved, resp.MachineAuthorized)
+
+				if old, ok := app.state.GetNodeByID(found.ID()); ok {
+					assert.False(t, old.IsExpired(), "the old node has another key")
+				}
+
+				now, ok := app.state.GetNodeByID(holder.ID())
+				require.Equal(t, !tt.ephemeral, ok)
+
+				if !ok {
+					return
+				}
+
+				assert.Equal(t, resp.NodeKeyExpired, now.IsExpired())
+				require.True(t, now.Expiry().Valid())
+
+				if tt.expiry.Equal(later) {
+					assert.True(t, now.Expiry().Get().Equal(later))
+				}
+			})
+		}
+	}
+}
+
+// TestAskedExpiryOfANodeThatExpires: an admin ends a node after a request for an expiry
+// has found it live. The client gets the answer of a node that was expired before.
+func TestAskedExpiryOfANodeThatExpires(t *testing.T) {
+	t.Parallel()
+
+	past := types.StoredExpiry(time.Now().Add(-time.Hour))
+
+	for name, tt := range map[string]struct {
+		before, ends func(*testing.T, *state.State, types.NodeID)
+	}{
+		"a time that is past": {
+			ends: func(t *testing.T, s *state.State, id types.NodeID) {
+				t.Helper()
+
+				_, err := s.SetNodeExpiry(id, &past)
+				require.NoError(t, err)
+			},
+		},
+		"key expiry on, with the time it kept": {
+			before: func(t *testing.T, s *state.State, id types.NodeID) {
+				t.Helper()
+
+				_, err := s.SetNodeKeyExpiryDisabled(id, true)
+				require.NoError(t, err)
+				_, err = s.SetNodeExpiry(id, &past)
+				require.NoError(t, err)
+			},
+			ends: func(t *testing.T, s *state.State, id types.NodeID) {
+				t.Helper()
+
+				_, err := s.SetNodeKeyExpiryDisabled(id, false)
+				require.NoError(t, err)
+			},
+		},
+	} {
+		for _, approved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, approved=%t", name, approved), func(t *testing.T) {
+				t.Parallel()
+
+				app := createTestApp(t)
+				defer func() { require.NoError(t, app.state.Close()) }()
+
+				app.state.SetDeviceApprovalForTesting(!approved)
+
+				machine := key.NewMachine().Public()
+				pak, err := app.state.CreatePreAuthKey(
+					app.state.CreateUserForTest("alice").TypedID(),
+					true,
+					false,
+					nil,
+					nil,
+				)
+				require.NoError(t, err)
+
+				node, err := app.state.HandleNodeFromPreAuthKey(
+					tailcfg.RegisterRequest{
+						Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+						NodeKey:  key.NewNode().Public(),
+						Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+					},
+					machine,
+				)
+				require.NoError(t, err)
+
+				if tt.before != nil {
+					tt.before(t, app.state, node.ID())
+				}
+
+				found, ok := app.state.GetNodeByID(node.ID())
+				require.True(t, ok)
+				require.False(t, found.IsExpired())
+
+				tt.ends(t, app.state, node.ID())
+
+				ended, ok := app.state.GetNodeByID(node.ID())
+				require.True(t, ok)
+				require.True(t, ended.IsExpired())
+
+				ask := tailcfg.RegisterRequest{
+					NodeKey: node.NodeKey(),
+					Expiry:  time.Now().Add(time.Hour),
+				}
+
+				got, err := app.handleLogout(t.Context(), found, ask, machine)
+				require.NoError(t, err)
+
+				want, err := app.handleLogout(t.Context(), ended, ask, machine)
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+				assert.Equal(t, approved, got.MachineAuthorized)
+
+				now, ok := app.state.GetNodeByID(node.ID())
+				require.True(t, ok)
+				assert.True(t, now.Expiry().Get().Equal(past), "the ask changes nothing")
+			})
+		}
+	}
 }
 
 // TestRegistrationHandler_BelowFloorLeavesNoStateChange pins that the
@@ -932,8 +1556,8 @@ func newSSHActionRequest(t *testing.T, src, dst types.NodeID) *http.Request {
 }
 
 // putTestNodeInStore creates a node via the database test helper and
-// also stages it into the in-memory [state.NodeStore] so handlers that read
-// [state.NodeStore]-backed APIs (e.g. [state.State.GetNodeByID]) can see it.
+// also stages it in memory so handlers that read the snapshot (e.g.
+// [state.State.GetNodeByID]) can see it.
 func putTestNodeInStore(
 	t *testing.T,
 	app *Headscale,
@@ -942,7 +1566,7 @@ func putTestNodeInStore(
 ) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, hostname)
+	node := app.state.CreateRegisteredNodeForTest(user, hostname)
 	app.state.PutNodeInStoreForTest(*node)
 
 	return node
@@ -1067,65 +1691,146 @@ func TestSSHActionHandler_RejectsUnknownDst(t *testing.T) {
 	)
 }
 
-// TestSSHActionFollowUp_RejectsBindingMismatch verifies that the
-// follow-up handler refuses to honour an auth_id whose cached binding
-// does not match the (src, dst) pair on the request URL. Without this
-// check an attacker holding any auth_id could route its verdict to a
-// different node pair.
+// TestSSHActionFollowUp_RejectsBindingMismatch: an approval is for the pair it was
+// asked for. A follow-up for another source, or from another destination, gets no
+// answer, and the approval stays for who asked. Without this check an approved
+// auth_id lets any source in, and lets in to any destination that learns it.
 func TestSSHActionFollowUp_RejectsBindingMismatch(t *testing.T) {
 	t.Parallel()
 
-	app := createTestApp(t)
-	nodes := putSSHCheckNodes(
-		t,
-		app,
-		"ssh-binding-user",
-		"src-cached",
-		"dst-cached",
-		"src-other",
-		"dst-other",
-	)
-	srcCached, dstCached, srcOther, dstOther := nodes[0], nodes[1], nodes[2], nodes[3]
+	for name, tc := range map[string]struct {
+		// src and dst are the nodes the follow-up is for: 0 and 1 asked.
+		src, dst int
+	}{
+		"other source":      {2, 1},
+		"other destination": {0, 3},
+		"both other":        {2, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	// Mint an SSH-check auth request bound to (srcCached, dstCached).
-	authID := types.MustAuthID()
-	require.NoError(t, app.state.SetAuthCacheEntry(
-		authID,
-		types.NewSSHCheckAuthRequest(srcCached.ID, dstCached.ID),
-	))
+			app := createTestApp(t)
+			nodes := putSSHCheckNodes(
+				t,
+				app,
+				"ssh-binding-user",
+				"src-cached",
+				"dst-cached",
+				"src-other",
+				"dst-other",
+			)
 
-	// Build a follow-up that claims to be for (srcOther, dstOther) but
-	// reuses the bound auth_id. The Noise machineKey matches dstOther so
-	// the outer machine-key check passes — only the binding check
-	// should reject it.
-	ns := &noiseServer{
-		headscale:  app,
-		machineKey: dstOther.MachineKey,
+			authID := types.MustAuthID()
+			auth := askedSSHCheck(app, nodes[0].ID, nodes[1].ID)
+			require.NoError(t, app.state.SetAuthCacheEntry(authID, auth))
+			auth.FinishAuth(types.AuthVerdict{})
+
+			// The session is of the destination the follow-up names, so only the
+			// binding can refuse it.
+			followUp := func(src, dst *types.Node) *httptest.ResponseRecorder {
+				ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
+				rec := httptest.NewRecorder()
+				ns.SSHActionHandler(
+					rec,
+					newSSHActionFollowUpRequest(t, src.ID, dst.ID, authID),
+				)
+
+				return rec
+			}
+
+			rec := followUp(nodes[tc.src], nodes[tc.dst])
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, "body=%s", rec.Body)
+
+			action := sshActionFromRecorder(t, followUp(nodes[0], nodes[1]))
+			assert.True(t, action.Accept, "who asked gets the answer, got %+v", action)
+		})
 	}
+}
 
-	url := fmt.Sprintf(
-		"/machine/ssh/action/%d/to/%d?local_user=%s&auth_id=%s",
-		srcOther.ID.Uint64(),
-		dstOther.ID.Uint64(),
-		sshTestLocalUser,
-		authID.Raw(),
-	)
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+// TestSSHActionFollowUp_GoneAsksOnlyWhatIsChecked: the policy changes while a follow-up
+// waits, and its session goes. It is not asked again for a login that no check rule
+// covers any more: nobody could pass that check.
+func TestSSHActionFollowUp_GoneAsksOnlyWhatIsChecked(t *testing.T) {
+	t.Parallel()
 
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("src_node_id", strconv.FormatUint(srcOther.ID.Uint64(), 10))
-	rctx.URLParams.Add("dst_node_id", strconv.FormatUint(dstOther.ID.Uint64(), 10))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	const userName = "ssh-gone-user"
 
-	rec := httptest.NewRecorder()
-	ns.SSHActionHandler(rec, req)
+	for name, tc := range map[string]struct {
+		policy    string // in force once the session is gone
+		localUser string
+		asked     bool
+	}{
+		"rule kept":    {sshCheckPolicy(userName), sshTestLocalUser, true},
+		"rule removed": {`{}`, sshTestLocalUser, false},
+		// A check rule still covers the pair, but not for root.
+		"not for root": {sshCheckPolicy(userName), "root", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(
-		t,
-		http.StatusUnauthorized,
-		rec.Code,
-		"binding mismatch must be rejected with 401",
-	)
+			app := createTestApp(t)
+			nodes := putSSHCheckNodes(t, app, userName, "src-node", "dst-node")
+			_, err := app.state.SetPolicy([]byte(tc.policy))
+			require.NoError(t, err)
+
+			// Called directly: the rule was there when the request came in.
+			ns := &noiseServer{headscale: app, machineKey: nodes[1].MachineKey}
+			action, err := ns.sshActionFollowUp(
+				t.Context(),
+				zerolog.Nop(),
+				&tailcfg.SSHAction{},
+				types.MustAuthID().Raw(),
+				nodes[0].ID,
+				nodes[1].ID,
+				tc.localUser,
+			)
+			require.NoError(t, err)
+
+			assert.Equal(t, !tc.asked, action.Reject, "got %+v", action)
+			assert.Equal(t, tc.asked, action.HoldAndDelegate != "", "got %+v", action)
+		})
+	}
+}
+
+// TestSSHActionHandler_ApprovalLastsItsPeriod: an approval lets a later login in
+// unasked for the period of its rule, and not after it.
+func TestSSHActionHandler_ApprovalLastsItsPeriod(t *testing.T) {
+	t.Parallel()
+
+	const userName = "ssh-period-user"
+
+	for period, accepted := range map[string]bool{
+		"1h":     true,
+		"1ms":    false,
+		"always": false,
+	} {
+		t.Run(period, func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t)
+			nodes := putSSHCheckNodes(t, app, userName, "src-node", "dst-node")
+			src, dst := nodes[0], nodes[1]
+
+			_, err := app.state.SetPolicy([]byte(strings.Replace(
+				sshCheckPolicy(userName),
+				`"action": "check",`,
+				fmt.Sprintf(`"action": "check", "checkPeriod": %q,`, period),
+				1,
+			)))
+			require.NoError(t, err)
+
+			app.state.SetLastSSHAuthForTest(src.ID, dst.ID)
+			<-time.After(2 * time.Millisecond)
+
+			ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
+			rec := httptest.NewRecorder()
+			ns.SSHActionHandler(rec, newSSHActionRequest(t, src.ID, dst.ID))
+
+			action := sshActionFromRecorder(t, rec)
+			assert.Equal(t, accepted, action.Accept, "got %+v", action)
+			assert.Equal(t, !accepted, action.HoldAndDelegate != "", "got %+v", action)
+		})
+	}
 }
 
 // TestOverrideRemoteAddr asserts the middleware used inside the Noise
@@ -1274,7 +1979,7 @@ func TestSSHActionFollowUp_RejectsVerdictAfterCheckRemoved(t *testing.T) {
 				t,
 				app.state.SetAuthCacheEntry(
 					authID,
-					types.NewSSHCheckAuthRequest(src.ID, dst.ID),
+					askedSSHCheck(app, src.ID, dst.ID),
 				),
 			)
 
@@ -1310,6 +2015,313 @@ func TestSSHActionFollowUp_RejectsVerdictAfterCheckRemoved(t *testing.T) {
 			assert.Equal(t, kept, recorded, "auth recorded for auto-approval")
 		})
 	}
+}
+
+// TestSSHActionFollowUp_HoldsForTheOwnerAsked: an SSH check is for the owner
+// and the login the source node had when it was asked. Once either is another,
+// the approval lets nobody in and is not remembered: the source is checked
+// again, and that check ends.
+func TestSSHActionFollowUp_HoldsForTheOwnerAsked(t *testing.T) {
+	t.Parallel()
+
+	const alice, bob = "ssh-owner-alice", "ssh-owner-bob"
+
+	expire := func(src *types.Node, _ *types.User) {
+		src.Expiry = new(time.Now().Add(-time.Hour))
+	}
+
+	for name, tc := range map[string]struct {
+		// before is what the source node was when the check was asked, after
+		// what became of it since.
+		before func(src *types.Node, bob *types.User)
+		after  func(src *types.Node, bob *types.User)
+		holds  bool
+	}{
+		"unchanged": {
+			nil,
+			nil,
+			true,
+		},
+		"renamed": {
+			nil,
+			func(src *types.Node, _ *types.User) { src.GivenName = "other" },
+			true,
+		},
+		"another user's": {
+			nil,
+			func(src *types.Node, bob *types.User) {
+				src.UserID, src.User = &bob.ID, bob
+			},
+			false,
+		},
+		"logged in again": {
+			nil,
+			func(src *types.Node, _ *types.User) {
+				src.NodeKey = key.NewNode().Public()
+			},
+			false,
+		},
+		"expired": {
+			nil,
+			expire,
+			false,
+		},
+		"expired by itself": {
+			func(src *types.Node, _ *types.User) {
+				src.Expiry = new(time.Now().Add(time.Second))
+			},
+			func(src *types.Node, _ *types.User) {
+				<-time.After(time.Until(*src.Expiry) + time.Millisecond)
+			},
+			false,
+		},
+		"expired when asked": {
+			expire,
+			nil,
+			true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			app := createTestApp(t)
+			nodes := putSSHCheckNodes(t, app, alice, "src-node", "dst-node")
+			src, dst := nodes[0], nodes[1]
+			other := app.state.CreateUserForTest(bob)
+			require.NoError(t, app.state.UpdatePolicyManagerUsersForTest())
+
+			dst.UserID, dst.User, dst.Tags = nil, nil, []string{"tag:dst"}
+			app.state.PutNodeInStoreForTest(*dst)
+			require.NoError(t, app.state.UpdatePolicyManagerNodesForTest())
+
+			// The policy checks every source alike, so only the approval differs.
+			_, err := app.state.SetPolicy(fmt.Appendf(
+				nil,
+				`{
+				"tagOwners": {"tag:dst": []},
+				"ssh": [{
+					"action": "check",
+					"src": [%q, %q],
+					"dst": ["tag:dst"],
+					"users": ["autogroup:nonroot"]
+				}]
+			}`,
+				alice+"@",
+				bob+"@",
+			))
+			require.NoError(t, err)
+
+			if tc.before != nil {
+				tc.before(src, other)
+				app.state.PutNodeInStoreForTest(*src)
+			}
+
+			authID := types.MustAuthID()
+			require.NoError(
+				t,
+				app.state.SetAuthCacheEntry(
+					authID,
+					askedSSHCheck(app, src.ID, dst.ID),
+				),
+			)
+
+			if tc.after != nil {
+				tc.after(src, other)
+			}
+
+			app.state.PutNodeInStoreForTest(*src)
+			require.NoError(t, app.state.UpdatePolicyManagerNodesForTest())
+
+			_, checked := app.state.SSHCheckParams(src.ID, dst.ID, sshTestLocalUser)
+			require.True(t, checked, "test setup: the policy still checks the source")
+
+			ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
+			approve := func(authID types.AuthID) *tailcfg.SSHAction {
+				t.Helper()
+
+				require.NoError(
+					t,
+					app.state.AnswerAuthRequest(t.Context(), authID, nil, true),
+				)
+
+				action, err := ns.sshActionFollowUp(
+					t.Context(),
+					zerolog.Nop(),
+					&tailcfg.SSHAction{},
+					authID.Raw(),
+					src.ID,
+					dst.ID,
+					sshTestLocalUser,
+				)
+				require.NoError(t, err)
+				assert.False(t, action.Reject)
+
+				return action
+			}
+
+			action := approve(authID)
+			assert.Equal(t, tc.holds, action.Accept)
+
+			if tc.holds {
+				assert.Empty(t, action.HoldAndDelegate)
+			} else {
+				_, recorded := app.state.GetLastSSHAuth(src.ID, dst.ID)
+				assert.False(t, recorded)
+
+				hold, err := url.Parse(action.HoldAndDelegate)
+				require.NoError(t, err)
+				next, err := types.AuthIDFromString(hold.Query().Get("auth_id"))
+				require.NoError(t, err)
+				require.NotEqual(t, authID, next, "a new check")
+
+				action = approve(next)
+				assert.True(t, action.Accept, "nothing changed since the new check")
+			}
+
+			// A longer expiry must not bring back an approval of an expired source.
+			expired := src.IsExpired()
+			src.Expiry = nil
+			app.state.PutNodeInStoreForTest(*src)
+
+			_, recorded := app.state.GetLastSSHAuth(src.ID, dst.ID)
+			assert.Equal(t, !expired, recorded, "auth recorded for auto-approval")
+		})
+	}
+}
+
+// askedSSHCheck is the request of the check src has to pass to log in to dst.
+func askedSSHCheck(app *Headscale, src, dst types.NodeID) *types.AuthRequest {
+	check, _ := app.state.SSHCheck(src, dst, sshTestLocalUser)
+
+	return check.AuthRequest()
+}
+
+// TestSSHCheckIsOfThePolicyThatAsked: a policy that comes between the rule and the
+// session does not take over the check.
+func TestSSHCheckIsOfThePolicyThatAsked(t *testing.T) {
+	t.Parallel()
+
+	const userName = "ssh-asked-user"
+
+	app := createTestApp(t)
+	nodes := putSSHCheckNodes(t, app, userName, "src-node", "dst-node")
+	src, dst := nodes[0].ID, nodes[1].ID
+	ns := &noiseServer{headscale: app, machineKey: nodes[1].MachineKey}
+
+	check, ok := app.state.SSHCheck(src, dst, sshTestLocalUser)
+	require.True(t, ok)
+
+	changed, err := app.state.SetPolicy([]byte(strings.Replace(
+		sshCheckPolicy(userName),
+		`"action": "check",`,
+		`"action": "check", "checkPeriod": "1h",`,
+		1,
+	)))
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	action, err := ns.sshActionHoldAndDelegate(
+		zerolog.Nop(),
+		&tailcfg.SSHAction{},
+		check,
+		sshTestLocalUser,
+	)
+	require.NoError(t, err)
+
+	hold, err := url.Parse(action.HoldAndDelegate)
+	require.NoError(t, err)
+
+	authID := types.AuthID(hold.Query().Get("auth_id"))
+	auth, ok := app.state.GetAuthCacheEntry(authID)
+	require.True(t, ok)
+	auth.FinishAuth(types.AuthVerdict{})
+
+	action, err = ns.sshActionFollowUp(
+		t.Context(),
+		zerolog.Nop(),
+		&tailcfg.SSHAction{},
+		authID.Raw(),
+		src,
+		dst,
+		sshTestLocalUser,
+	)
+	require.NoError(t, err)
+	require.True(t, action.Accept)
+
+	_, counts := app.state.GetLastSSHAuth(src, dst)
+	require.False(t, counts, "the approval is of the policy before")
+}
+
+// TestSSHActionFollowUp_ApprovalHeldToItsPolicy changes the policy after a check
+// was asked: before its approval, or between the follow-up's check of the rule and the
+// record. A later login under the new policy is asked again.
+func TestSSHActionFollowUp_ApprovalHeldToItsPolicy(t *testing.T) {
+	t.Parallel()
+
+	for _, approvedFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved-first=%v", approvedFirst), func(t *testing.T) {
+			t.Parallel()
+			sshApprovalUnderAnotherPolicy(t, approvedFirst)
+		})
+	}
+}
+
+func sshApprovalUnderAnotherPolicy(t *testing.T, approvedFirst bool) {
+	t.Helper()
+
+	const userName = "ssh-policy-user"
+
+	app := createTestApp(t)
+	nodes := putSSHCheckNodes(t, app, userName, "src-node", "dst-node")
+	src, dst := nodes[0], nodes[1]
+
+	authID := types.MustAuthID()
+	require.NoError(
+		t,
+		app.state.SetAuthCacheEntry(authID, askedSSHCheck(app, src.ID, dst.ID)),
+	)
+
+	auth, ok := app.state.GetAuthCacheEntry(authID)
+	require.True(t, ok)
+	// Another check rule for the pair, which nobody approved.
+	after := strings.Replace(
+		sshCheckPolicy(userName),
+		`"action": "check",`,
+		`"action": "check", "checkPeriod": "1h",`,
+		1,
+	)
+	require.NotEqual(t, sshCheckPolicy(userName), after)
+
+	change := func() {
+		_, err := app.state.SetPolicy([]byte(after))
+		require.NoError(t, err)
+	}
+
+	if approvedFirst {
+		app.state.SetSSHCheckRecordedHookForTesting(change)
+	} else {
+		change()
+	}
+
+	auth.FinishAuth(types.AuthVerdict{})
+
+	ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
+
+	action, err := ns.sshActionFollowUp(
+		t.Context(),
+		zerolog.Nop(),
+		&tailcfg.SSHAction{},
+		authID.Raw(),
+		src.ID,
+		dst.ID,
+		sshTestLocalUser,
+	)
+	require.NoError(t, err)
+	require.True(t, action.Accept, "the login asked under the policy before: %+v", action)
+
+	rec := httptest.NewRecorder()
+	ns.SSHActionHandler(rec, newSSHActionRequest(t, src.ID, dst.ID))
+	requireSSHHold(t, sshActionFromRecorder(t, rec))
 }
 
 // TestTS2021Route_AcceptsGETAndPOST reproduces a regression where the
@@ -1448,10 +2460,8 @@ func newSSHVerdictFixture(
 		// autogroup:self compares hydrated users.
 		node.User = user
 
-		// SaveNode refreshes the policy manager's nodes, which
-		// SSHCheckParams resolves against.
-		_, _, err := app.state.SaveNode(node.View())
-		require.NoError(t, err)
+		// SSHCheckParams resolves against the nodes in memory.
+		app.state.PutNodeInStoreForTest(*node)
 
 		ids[i] = node.ID
 	}
@@ -1882,7 +2892,7 @@ func TestSSHActionFollowUp_RetiresOnlyItsOwnSession(t *testing.T) {
 
 	f.ns.headscale.state.DeleteAuthCacheEntryForTest(authID)
 
-	replacement := types.NewSSHCheckAuthRequest(f.src, f.dst)
+	replacement := askedSSHCheck(f.ns.headscale, f.src, f.dst)
 	require.NoError(t, f.ns.headscale.state.SetAuthCacheEntry(authID, replacement))
 
 	auth.Deliver(types.AuthVerdict{})
@@ -1895,6 +2905,45 @@ func TestSSHActionFollowUp_RetiresOnlyItsOwnSession(t *testing.T) {
 
 	_, recorded := f.ns.headscale.state.GetLastSSHAuth(f.src, f.dst)
 	assert.False(t, recorded, "a retired session's verdict must not record auth")
+}
+
+// TestNULInAHostnameIsDropped: PostgreSQL would refuse the row, and with it every other
+// change of the node; the client would repeat a report that was refused.
+func TestNULInAHostnameIsDropped(t *testing.T) {
+	app := createTestApp(t)
+	user := app.state.CreateUserForTest("user")
+	pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	ns := &noiseServer{headscale: app, machineKey: key.NewMachine().Public()}
+	nodeKey := key.NewNode().Public()
+
+	rec := serveRegister(t, ns, tailcfg.RegisterRequest{
+		Version:  tailcfg.CurrentCapabilityVersion,
+		NodeKey:  nodeKey,
+		Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+		Hostinfo: &tailcfg.Hostinfo{Hostname: "lap\x00top"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	node, ok := app.state.GetNodeByNodeKey(nodeKey)
+	require.True(t, ok)
+	assert.Equal(t, "laptop", node.Hostname())
+
+	rec = httptest.NewRecorder()
+	ns.PollNetMapHandler(rec, newMapRequest(t, tailcfg.MapRequest{
+		Version:   tailcfg.CurrentCapabilityVersion,
+		NodeKey:   nodeKey,
+		DiscoKey:  key.NewDisco().Public(),
+		OmitPeers: true,
+		Hostinfo:  &tailcfg.Hostinfo{Hostname: "desk\x00top"},
+	}))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	node, ok = app.state.GetNodeByID(node.ID())
+	require.True(t, ok)
+	assert.Equal(t, "desktop", node.Hostname())
+	assert.Equal(t, "desktop", node.Hostinfo().Hostname())
 }
 
 // newMapRequest builds a streaming [tailcfg.MapRequest] POST for
@@ -1936,7 +2985,7 @@ func TestPollNetMapHandler_DeletedNodeGetsNotFound(t *testing.T) {
 			nodeView, ok := app.state.GetNodeByID(node.ID)
 			require.True(t, ok)
 
-			_, err := app.state.DeleteNode(nodeView)
+			err := app.state.DeleteNode(nodeView)
 			require.NoError(t, err)
 
 			ns := &noiseServer{headscale: app, machineKey: node.MachineKey}
@@ -1991,16 +3040,17 @@ func challengeValue(seed string) string {
 func setDNSTestApp(t *testing.T) (*Headscale, *dnstest.Provider) {
 	t.Helper()
 
-	app := createTestApp(t)
-	app.cfg.DNSConfig.BaseDomain = setDNSZone
-	app.cfg.DNSConfig.Certificates = types.CertificatesConfig{
-		Enabled: true,
-		Zone:    setDNSZone,
-	}
-
 	provider := &dnstest.Provider{}
-	app.challenges = dns.NewChallenges(provider, setDNSZone, nil, 0)
-
+	app := createTestApp(t, func(cfg *types.Config) {
+		cfg.DNSConfig.BaseDomain = setDNSZone
+		cfg.DNSConfig.Certificates = types.CertificatesConfig{
+			Enabled: true,
+			Zone:    setDNSZone,
+		}
+		cfg.DNSConfig.Challenge.Provider = provider
+		cfg.DNSConfig.Challenge.PropagationTimeout = 0
+		cfg.DNSConfig.MagicDNS = true
+	})
 	t.Cleanup(func() { app.challenges.Close(context.Background()) })
 
 	return app, provider
@@ -2015,7 +3065,7 @@ func putCertNode(
 ) *types.Node {
 	t.Helper()
 
-	node := app.state.CreateNodeForTest(user, name)
+	node := app.state.CreateRegisteredNodeForTest(user, name)
 	node.GivenName = name
 
 	for _, m := range modify {
@@ -2247,6 +3297,38 @@ func TestSetDNSHandler(t *testing.T) {
 	}
 }
 
+func TestSetDNSHandlerExtraRecordsReload(t *testing.T) {
+	app, provider := setDNSTestApp(t)
+	app.cfg.DNSConfig.BaseDomain = "changed.example.com"
+	app.cfg.DNSConfig.Certificates.Enabled = false
+	user := app.state.CreateUserForTest("set-dns-reload")
+	laptop := putCertNode(t, app, user, "laptop")
+	ns := &noiseServer{headscale: app, machineKey: laptop.MachineKey}
+	req := tailcfg.SetDNSRequest{
+		Version: tailcfg.CurrentCapabilityVersion,
+		NodeKey: laptop.NodeKey,
+		Name:    "_acme-challenge.laptop." + setDNSZone,
+		Type:    "TXT",
+		Value:   challengeValue("reload"),
+	}
+
+	app.state.SetExtraRecords(
+		[]tailcfg.DNSRecord{
+			{Name: "www.LAPTOP." + setDNSZone + ".", Type: "A", Value: "100.64.0.99"},
+		},
+	)
+
+	denied := setDNS(t, ns, req)
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	assert.Empty(t, provider.Calls())
+
+	app.state.SetExtraRecords(nil)
+
+	allowed := setDNS(t, ns, req)
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	assert.Equal(t, []string{req.Value}, provider.Values(req.Name+"."))
+}
+
 // TestSetDNSHandlerProviderErrors pins the status codes the client shows
 // when publishing fails after validation passed.
 func TestSetDNSHandlerProviderErrors(t *testing.T) {
@@ -2361,7 +3443,9 @@ func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 
 	app := createTestApp(t)
 	user := app.state.CreateUserForTest("report-map-user")
-	node := putTestNodeInStore(t, app, user, "report-map-node")
+	// Registered, so it has addresses and its peer below sees it.
+	node := app.state.CreateRegisteredNodeForTest(user, "report-map-node")
+	app.state.PutNodeInStoreForTest(*node)
 
 	endpoints := make([]netip.AddrPort, types.MaxEndpoints+1)
 	for i := range endpoints {
@@ -2408,14 +3492,38 @@ func TestPollNetMapHandler_AcceptsClientReport(t *testing.T) {
 		"accepted Hostinfo must remain unchanged, including lists longer than 256 entries",
 	)
 
-	c, err := app.state.UpdateNodeFromMapRequest(node.ID, report)
-	require.NoError(t, err)
-	assert.True(
-		t,
-		c.IsEmpty(),
-		"an unchanged report must not be a change, got %s",
-		c.Type(),
+	// Online, as a reporting client is: a disconnected node's render
+	// carries the LastSeen every report stamps.
+	app.state.Connect(node.ID)
+
+	peer := app.state.CreateRegisteredNodeForTest(user, "report-map-peer")
+	app.state.PutNodeInStoreForTest(*peer)
+
+	stream := mapper.NewStream(
+		app.cfg,
+		app.MapHub(),
+		peer.ID,
+		tailcfg.CurrentCapabilityVersion,
 	)
+	_, err := stream.Initial(app.state.Snapshot())
+	require.NoError(t, err)
+
+	var rowWrites atomic.Int32
+
+	require.NoError(t, app.state.DB().DB.Callback().Update().Before("gorm:update").
+		Register("count_node_update", func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" {
+				rowWrites.Add(1)
+			}
+		}))
+
+	err = app.state.UpdateNodeFromMapRequest(t.Context(), node.ID, report)
+	require.NoError(t, err)
+
+	resps, err := stream.Update(app.state.Snapshot())
+	require.NoError(t, err)
+	assert.Empty(t, resps, "an unchanged report must not be a change")
+	assert.Zero(t, rowWrites.Load(), "an unchanged report must not rewrite the row")
 }
 
 func TestPollNetMapHandler_RejectsOversizedClientReport(t *testing.T) {
@@ -2850,7 +3958,7 @@ func TestSSHActionFollowUp_ParksOneRequestPerSession(t *testing.T) {
 	src, dst := nodes[0], nodes[1]
 
 	authID := types.MustAuthID()
-	auth := types.NewSSHCheckAuthRequest(src.ID, dst.ID)
+	auth := askedSSHCheck(app, src.ID, dst.ID)
 	require.NoError(t, app.state.SetAuthCacheEntry(authID, auth))
 
 	ns := &noiseServer{headscale: app, machineKey: dst.MachineKey}
@@ -3101,3 +4209,138 @@ func TestTunnelsCloseWaitsForHandlers(t *testing.T) {
 	)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
+
+// TestRegistrationHandler_KeyBeforeTags: as on Tailscale SaaS, a login with a bad
+// auth key that also asks for a tag it may not have is told of the key. A restart
+// uses neither, and goes on with both.
+func TestRegistrationHandler_KeyBeforeTags(t *testing.T) {
+	const tagsText = "requested tags [tag:nobody] are invalid or not permitted"
+
+	for _, state := range []struct {
+		name string
+		// spoil makes a good key bad.
+		spoil func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, join joinFunc)
+		text  string
+	}{
+		{
+			name:  "good",
+			spoil: func(*testing.T, *Headscale, *types.PreAuthKeyNew, joinFunc) {},
+			text:  tagsText,
+		},
+		{
+			name: "deleted",
+			spoil: func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, _ joinFunc) {
+				t.Helper()
+				require.NoError(t, app.state.DeletePreAuthKey(pak.ID))
+			},
+			text: "invalid pre auth key",
+		},
+		{
+			name: "expired",
+			spoil: func(t *testing.T, app *Headscale, pak *types.PreAuthKeyNew, _ joinFunc) {
+				t.Helper()
+				require.NoError(t, app.state.ExpirePreAuthKey(pak.ID))
+			},
+			text: "authkey expired",
+		},
+		{
+			name: "used",
+			spoil: func(t *testing.T, _ *Headscale, pak *types.PreAuthKeyNew, join joinFunc) {
+				t.Helper()
+				join(key.NewMachine().Public(), key.NewNode().Public(), pak.Key)
+			},
+			text: "authkey already used",
+		},
+	} {
+		for _, tagged := range []bool{false, true} {
+			for _, node := range []string{"none", "live", "expired", "restarts"} {
+				name := fmt.Sprintf("%s/tagged=%t/%s", state.name, tagged, node)
+				t.Run(name, func(t *testing.T) {
+					app := createTestApp(t)
+					_, err := app.state.SetPolicy([]byte(`{"tagOwners": {"tag:a": []}}`))
+					require.NoError(t, err)
+
+					send := func(
+						mk key.MachinePublic,
+						nk key.NodePublic,
+						secret string,
+						tags ...string,
+					) string {
+						rec := serveRegister(
+							t,
+							&noiseServer{headscale: app, machineKey: mk},
+							tailcfg.RegisterRequest{
+								Version: tailcfg.CurrentCapabilityVersion,
+								NodeKey: nk,
+								Auth:    &tailcfg.RegisterResponseAuth{AuthKey: secret},
+								Hostinfo: &tailcfg.Hostinfo{
+									Hostname:    "node",
+									RequestTags: tags,
+								},
+							},
+						)
+						require.Equal(t, http.StatusOK, rec.Code)
+
+						var resp tailcfg.RegisterResponse
+						require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+						return resp.Error
+					}
+					join := func(mk key.MachinePublic, nk key.NodePublic, secret string) {
+						require.Empty(t, send(mk, nk, secret))
+					}
+
+					user := app.state.CreateUserForTest("user").TypedID()
+					newKey := func() *types.PreAuthKeyNew {
+						owner, tags := user, []string(nil)
+						if tagged {
+							owner, tags = nil, []string{"tag:a"}
+						}
+
+						pak, err := app.state.CreatePreAuthKey(
+							owner,
+							false,
+							false,
+							nil,
+							tags,
+						)
+						require.NoError(t, err)
+
+						return pak
+					}
+
+					mk, nk := key.NewMachine().Public(), key.NewNode().Public()
+
+					if node != "none" {
+						join(mk, nk, newKey().Key)
+					}
+
+					if node == "expired" {
+						n, ok := app.state.GetNodeByNodeKey(nk)
+						require.True(t, ok)
+
+						_, err := app.state.ExpireNodeAt(n.ID(), time.Now())
+						require.NoError(t, err)
+					}
+
+					pak := newKey()
+					state.spoil(t, app, pak, join)
+
+					if node == "restarts" {
+						assert.Empty(t, send(mk, nk, pak.Key, "tag:nobody"))
+
+						return
+					}
+
+					next := key.NewNode().Public()
+					assert.Equal(t, state.text, send(mk, next, pak.Key, "tag:nobody"))
+
+					_, ok := app.state.GetNodeByNodeKey(next)
+					assert.False(t, ok, "a refused login takes no node")
+				})
+			}
+		}
+	}
+}
+
+type joinFunc = func(key.MachinePublic, key.NodePublic, string)

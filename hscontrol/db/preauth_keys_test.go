@@ -827,6 +827,52 @@ func TestGetPreAuthKeyUnknownMapsToRecordNotFound(t *testing.T) {
 	)
 }
 
+// TestGetPreAuthKeyWhileItsUserIsDeleted: a deletion of the user is committed between the
+// read of the key and that of its user. The key is not there any more, or is nobody's.
+func TestGetPreAuthKeyWhileItsUserIsDeleted(t *testing.T) {
+	for name, tags := range map[string][]string{"user's": nil, "tagged": {"tag:a"}} {
+		t.Run(name, func(t *testing.T) {
+			db, err := newSQLiteTestDB(t)
+			require.NoError(t, err)
+
+			uid := types.UserID(db.CreateUserForTest("alice").ID)
+			pak, err := db.CreatePreAuthKey(&uid, true, false, nil, tags)
+			require.NoError(t, err)
+
+			var deleted atomic.Bool
+
+			require.NoError(t, db.DB.Callback().Query().Before("gorm:query").Register(
+				"user deleted",
+				func(tx *gorm.DB) {
+					if tx.Statement.Table != "users" || deleted.Swap(true) {
+						return
+					}
+
+					assert.NoError(t, db.DB.Transaction(func(tx *gorm.DB) error {
+						c, err := LockUserContents(tx, uid)
+						if err != nil {
+							return err
+						}
+
+						return DestroyUserContents(tx, c)
+					}))
+				},
+			))
+
+			got, err := db.GetPreAuthKey(pak.Key)
+			if tags == nil {
+				require.ErrorIs(t, err, ErrPreAuthKeyNotFound)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Nil(t, got.UserID)
+			assert.Nil(t, got.User)
+		})
+	}
+}
+
 // TestPreAuthKeyLazyRehashesBcrypt seeds a new-format key whose secret is stored
 // as a legacy bcrypt hash and asserts that authenticating it upgrades the stored
 // hash to SHA-256, while continuing to authenticate.
@@ -1054,4 +1100,30 @@ func TestClaimPreAuthKeyWaitsForAnEnd(t *testing.T) {
 		test(t, db)
 	})
 	t.Run("postgres", func(t *testing.T) { test(t, newPostgresTestDB(t)) })
+}
+
+// TestPreAuthKeysByID: a key is found also if no row of a node refers to it any more,
+// as the node that is answered can.
+func TestPreAuthKeysByID(t *testing.T) {
+	db, err := newSQLiteTestDB(t)
+	require.NoError(t, err)
+
+	user := db.CreateUserForTest("user")
+	pak, err := db.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
+	require.NoError(t, err)
+
+	keys, err := db.PreAuthKeysByID([]uint64{pak.ID, pak.ID + 1})
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, pak.ID, keys[pak.ID].ID)
+
+	// More than one statement can name, and the stored one last.
+	many := make([]uint64, 0, 40000)
+	for i := range uint64(cap(many)) {
+		many = append(many, pak.ID+uint64(cap(many))-1-i)
+	}
+
+	keys, err = db.PreAuthKeysByID(many)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
 }

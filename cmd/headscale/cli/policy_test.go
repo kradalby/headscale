@@ -22,6 +22,7 @@ import (
 	"github.com/juanfont/headscale/cmd/headscale/cli/command"
 	"github.com/juanfont/headscale/hscontrol/config"
 	hsdb "github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/db/pgtest"
 	"github.com/juanfont/headscale/hscontrol/offline"
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -30,7 +31,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"zombiezen.com/go/postgrestest"
 )
 
 const v0Policy = "/api/headscale/v0/policy"
@@ -265,10 +265,10 @@ func ambiguous(tb testing.TB, f *fixture) {
 
 	st := f.srv.State()
 
-	_, _, err := st.CreateUser(types.User{Name: "alice"})
+	_, err := st.CreateUser(types.User{Name: "alice"})
 	require.NoError(tb, err)
 
-	_, _, err = st.CreateUser(types.User{
+	_, err = st.CreateUser(types.User{
 		Name:     "alice",
 		Provider: util.RegisterMethodOIDC,
 		ProviderIdentifier: sql.NullString{
@@ -581,7 +581,8 @@ func stopped(mode, text string, env ...string) func(testing.TB, *fixture) {
 		)
 		f.env = append(
 			f.env,
-			env...)
+			env...,
+		)
 
 		d := openStopped(tb, f)
 		defer d.Close()
@@ -1759,7 +1760,7 @@ func TestPolicyHealth(t *testing.T) {
 
 				st := f.srv.State()
 
-				_, _, err := st.CreateUser(types.User{Name: "alice"})
+				_, err := st.CreateUser(types.User{Name: "alice"})
 				require.NoError(tb, err)
 				inForce(
 					`{"acls": [{"action": "accept", "src": ["alice@"], "dst": ["*:*"]}]}`,
@@ -1768,7 +1769,7 @@ func TestPolicyHealth(t *testing.T) {
 					f,
 				)
 
-				_, _, err = st.CreateUser(types.User{
+				_, err = st.CreateUser(types.User{
 					Name:     "alice",
 					Provider: util.RegisterMethodOIDC,
 					ProviderIdentifier: sql.NullString{
@@ -1957,12 +1958,7 @@ func TestPolicyBypassAsAProcess(t *testing.T) {
 func TestPolicyBypassPostgres(t *testing.T) {
 	t.Parallel()
 
-	srv, err := postgrestest.Start(t.Context())
-	if err != nil {
-		t.Skipf("start postgres: %s", err)
-	}
-
-	t.Cleanup(srv.Cleanup)
+	srv := pgtest.New(t)
 
 	raw, err := srv.CreateDatabase(t.Context())
 	require.NoError(t, err)

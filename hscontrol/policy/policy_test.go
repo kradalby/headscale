@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
+	policyv2 "github.com/juanfont/headscale/hscontrol/policy/v2"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
@@ -274,7 +275,10 @@ func TestBuildPeerMapFromPolicy(t *testing.T) {
 				pm, err = pmf(nil, tt.nodes.ViewSlice())
 				require.NoError(t, err)
 
-				matchers, err := pm.MatchersForNode(tt.node.View())
+				compiled, ok := pm.(*policyv2.PolicyManager)
+				require.True(t, ok, "test sanity: a v2 policy")
+
+				matchers, err := compiled.MatchersForNode(tt.node.View())
 				require.NoError(t, err)
 				assert.Len(t, matchers, tt.wantMatchers)
 
@@ -283,7 +287,7 @@ func TestBuildPeerMapFromPolicy(t *testing.T) {
 					want = append(want, n.ID)
 				}
 
-				got := pm.BuildPeerMap(tt.nodes.ViewSlice())[tt.node.ID]
+				got := compiled.BuildPeerMap(tt.nodes.ViewSlice())[tt.node.ID]
 				if !assert.ElementsMatch(t, want, got) {
 					t.Log("Matchers: ")
 
@@ -1259,19 +1263,21 @@ func TestReduceRoutes(t *testing.T) {
 					{
 						SrcIPs: []string{"100.64.0.2"}, // node
 						DstPorts: []tailcfg.NetPortRange{
+							// Only SSH
 							{
 								IP:    "10.10.10.0/24",
 								Ports: tailcfg.PortRange{First: 22, Last: 22},
-							}, // Only SSH
+							},
 						},
 					},
 					{
 						SrcIPs: []string{"100.64.0.2"}, // node
 						DstPorts: []tailcfg.NetPortRange{
+							// Only HTTP
 							{
 								IP:    "10.10.11.0/24",
 								Ports: tailcfg.PortRange{First: 80, Last: 80},
-							}, // Only HTTP
+							},
 						},
 					},
 				},
@@ -1482,8 +1488,9 @@ func TestReduceRoutes(t *testing.T) {
 					{
 						// Policy allows 192.168.1.0/24 (part of /14) and group:routers to access *:*
 						SrcIPs: []string{
-							"192.168.1.0/24", // Subnet behind router (part of the larger /14 network)
-							"100.123.45.67",  // Node A (router, part of group:routers)
+							// Subnet behind router (part of the larger /14 network)
+							"192.168.1.0/24",
+							"100.123.45.67", // Node A (router, part of group:routers)
 						},
 						DstPorts: []tailcfg.NetPortRange{
 							// Access to everything
@@ -1654,12 +1661,10 @@ func TestReduceRoutesDerivesNodeRoutesOnce(t *testing.T) {
 	}
 	matchers := matcher.MatchesFromFilterRules([]tailcfg.FilterRule{{
 		SrcIPs: []string{"*"},
-		DstPorts: []tailcfg.NetPortRange{
-			{
-				IP:    "192.0.2.0/24",
-				Ports: tailcfg.PortRangeAny,
-			},
-		},
+		DstPorts: []tailcfg.NetPortRange{{
+			IP:    "192.0.2.0/24",
+			Ports: tailcfg.PortRangeAny,
+		}},
 	}})
 
 	var reduced []netip.Prefix
@@ -1699,12 +1704,10 @@ func BenchmarkReduceRoutesOwnPrimaries(b *testing.B) {
 	}
 	matchers := matcher.MatchesFromFilterRules([]tailcfg.FilterRule{{
 		SrcIPs: []string{"*"},
-		DstPorts: []tailcfg.NetPortRange{
-			{
-				IP:    "192.0.2.0/24",
-				Ports: tailcfg.PortRangeAny,
-			},
-		},
+		DstPorts: []tailcfg.NetPortRange{{
+			IP:    "192.0.2.0/24",
+			Ports: tailcfg.PortRangeAny,
+		}},
 	}})
 
 	var reduced []netip.Prefix

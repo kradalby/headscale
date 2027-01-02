@@ -264,7 +264,7 @@ func registerAuthRequests(api huma.API, b Backend) {
 
 			uid, _ := pathID[types.UserID](in.Body.UserID) // checked in fieldErrors
 
-			nv, by, c, err := b.State.HandleNodeFromAuthPathBy(
+			nv, by, err := b.State.HandleNodeFromAuthPathBy(
 				ctx,
 				id,
 				req,
@@ -272,7 +272,6 @@ func registerAuthRequests(api huma.API, b Backend) {
 				nil,
 				util.RegisterMethodCLI,
 			)
-			b.Change(c)
 
 			switch {
 			case errors.Is(err, db.ErrUserNotFound):

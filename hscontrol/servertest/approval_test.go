@@ -1,7 +1,10 @@
 package servertest_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/servertest"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/netmap"
 )
 
@@ -246,9 +250,8 @@ func TestDeviceApprovalLogout(t *testing.T) {
 			id := types.NodeID(self)
 
 			if approved {
-				_, c, err := srv.State().SetNodeApproval(id, "", true)
+				_, err := srv.State().SetNodeApproval(id, "", true)
 				require.NoError(t, err)
-				srv.App.Change(c)
 			}
 
 			authorized := func(nm *netmap.NetworkMap) bool {
@@ -279,4 +282,61 @@ func TestDeviceApprovalLogout(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestDeviceApprovalServesAutoApprovedRoutes holds that a route a waiting
+// device announced, and the auto-approvers approve, is served once an
+// administrator approves the device, with no new report from its client:
+// Tailscale's auto-approvers meet a route when it is announced (KB 1337),
+// and its client sends nothing on approval.
+func TestDeviceApprovalServesAutoApprovedRoutes(t *testing.T) {
+	srv := servertest.NewServer(t)
+	user := srv.CreateUser(t, "approval")
+	c := v0Client(t, srv)
+	route := netip.MustParsePrefix("198.51.100.0/24")
+
+	_, err := srv.State().SetPolicy(fmt.Appendf(
+		nil,
+		`{
+		"autoApprovers": {"routes": {%q: [%q]}},
+		"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]
+	}`,
+		route,
+		user.Name+"@",
+	))
+	require.NoError(t, err)
+
+	observer := servertest.NewClient(t, srv, "observer", servertest.WithUser(user))
+
+	srv.State().SetDeviceApprovalForTesting(true)
+
+	router := servertest.NewClient(t, srv, "router", servertest.WithUser(user))
+	require.False(t, router.Netmap().SelfNode.MachineAuthorized())
+
+	router.Direct().SetHostinfo(&tailcfg.Hostinfo{
+		BackendLogID: "servertest-router",
+		Hostname:     "router",
+		RoutableIPs:  []netip.Prefix{route},
+	})
+	require.NoError(t, router.Direct().SendUpdate(t.Context()))
+
+	id := strconv.FormatInt(int64(router.Netmap().SelfNode.ID()), 10)
+
+	resp, err := c.SetNodeApprovalWithResponse(
+		t.Context(),
+		id,
+		nil,
+		clientv0.SetNodeApprovalBody{Approved: true},
+	)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode(), "%s", resp.Body)
+
+	observer.WaitForCondition(t, "the router's route", 10*time.Second,
+		func(nm *netmap.NetworkMap) bool {
+			p, ok := nm.PeerByTailscaleIP(
+				router.Netmap().SelfNode.Addresses().At(0).Addr(),
+			)
+
+			return ok && slices.Contains(p.PrimaryRoutes().AsSlice(), route)
+		})
 }

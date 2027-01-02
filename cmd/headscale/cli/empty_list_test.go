@@ -56,7 +56,7 @@ func TestRapidEmptyListCatalogue(t *testing.T) {
 					early++
 				}
 
-				size := rapid.IntRange(1, 4).Draw(rt, "page size")
+				size := drawPageSize(rt, 4)
 
 				r := f.run(t, cliCase{args: strings.Join(argv, " "), pageSize: size})
 				if r.code != 0 || r.stderr != "" || r.stdout != "[]\n" {

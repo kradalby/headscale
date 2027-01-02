@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,12 +21,12 @@ import (
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/juanfont/headscale/hscontrol/util/zlog/zf"
 	"github.com/rs/zerolog/log"
 	"github.com/sasha-s/go-deadlock"
 	"tailscale.com/envknob"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -93,9 +92,10 @@ type Headscale struct {
 	challenges *dns.Challenges
 
 	// Things that generate changes
-	extraRecordMan *dns.ExtraRecordsMan
-	authProvider   AuthProvider
-	mapBatcher     *mapper.Batcher
+	extraRecordMan   *dns.ExtraRecordsMan
+	authProvider     AuthProvider
+	mapHub           *mapper.Hub
+	beforeMapRequest atomic.Pointer[func(types.NodeID, tailcfg.MapRequest)]
 
 	// One per long-poll session, held through its Disconnect cleanup, so
 	// shutdown can close state after waiting on it.
@@ -185,6 +185,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		cfg:             cfg,
 		noisePrivateKey: noisePrivateKey,
 		state:           s,
+		mapHub:          mapper.NewHub(),
 	}
 	// A later failure must not leave the database or the OIDC cache open.
 	defer func() {
@@ -218,59 +219,18 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	// Initialize ephemeral garbage collector
 	ephemeralGC := db.NewEphemeralGarbageCollector(func(ni types.NodeID) {
-		glog := log.With().Caller().Str(zf.Component, "ephemeral-gc").Logger()
-
-		node, ok := app.state.GetNodeByID(ni)
-		if !ok {
-			// A delete that raced this timer already did its job.
-			glog.Debug().
-				Uint64(zf.NodeID, ni.Uint64()).
-				Msg("node already deleted, skipping")
-
-			return
-		}
-
-		glog = glog.With().EmbedObject(node).Logger()
-
-		// Schedule and Cancel run outside the session transition, so a
-		// disconnecting session can arm a timer after a reconnect already
-		// cancelled it. The session count is authoritative; a stale timer
-		// is dropped and the next disconnect arms a fresh one. Not Online():
-		// an expired node keeps polling while offline.
-		// ponytail: a Connect between this check and DeleteNode still loses
-		// the node; only reachable after a full inactivity timeout. Needs a
-		// delete-if-idle in State if that edge matters.
-		if node.ActiveSessions() > 0 {
-			glog.Debug().Msg("node has a live session, skipping")
-
-			return
-		}
-
-		// A user claiming a tagged node can clear its ephemeral flag after
-		// the timer is armed.
-		if !node.IsEphemeral() {
-			glog.Debug().Msg("node is no longer ephemeral, skipping")
-
-			return
-		}
-
-		changes, err := app.state.DeleteNode(node)
-		app.Change(changes...)
-
-		if errors.Is(err, state.ErrNodeNotInNodeStore) {
-			glog.Debug().Msg("node already deleted")
-
-			return
-		}
-
-		if err != nil {
-			glog.Error().Err(err).Msg("node deletion failed")
-			return
-		}
-
-		glog.Debug().Msg("node deleted after inactivity timeout")
+		_, _ = app.collectEphemeral(ni)
 	})
 	app.ephemeralGC = ephemeralGC
+
+	// A deleted node's inactivity timer has nothing left to collect.
+	app.state.OnNodeDeleted(ephemeralGC.Cancel)
+	app.state.UseEphemeralTimers(state.EphemeralTimers{
+		Arm: func(id types.NodeID) {
+			ephemeralGC.Schedule(id, cfg.Node.Ephemeral.InactivityTimeout)
+		},
+		Armed: ephemeralGC.IsScheduled,
+	})
 
 	app.authProvider, err = app.newAuthProvider(ctx, oidcClientSecret)
 	if err != nil {
@@ -306,6 +266,36 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 	}
 
 	return &app, nil
+}
+
+// collectEphemeral deletes node ni, whose inactivity timer ran out, if it is still
+// idle, and reports whether it did.
+func (h *Headscale) collectEphemeral(ni types.NodeID) (bool, error) {
+	glog := log.With().
+		Caller().
+		Str(zf.Component, "ephemeral-gc").
+		Uint64(zf.NodeID, ni.Uint64()).
+		Logger()
+
+	// Schedule and Cancel run outside the session transition, so a
+	// disconnecting session can arm a timer after a reconnect already
+	// cancelled it. State rechecks lifetime and sessions against deletion.
+	deleted, err := h.state.DeleteEphemeralNode(ni)
+	if err != nil {
+		glog.Error().Err(err).Msg("node deletion failed")
+
+		// Its timer is spent, and a client that stays away arms no other. The
+		// full timeout, as this may replace the timer of a login since.
+		h.ephemeralGC.Schedule(ni, h.cfg.Node.Ephemeral.InactivityTimeout)
+
+		return false, err
+	}
+
+	if deleted {
+		glog.Debug().Msg("node deleted after inactivity timeout")
+	}
+
+	return deleted, nil
 }
 
 func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {
@@ -345,21 +335,6 @@ func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {
 	return machineKey, err
 }
 
-// Change is used to send changes to nodes.
-// All change should be enqueued here and empty will be automatically
-// ignored.
-func (h *Headscale) Change(cs ...change.Change) {
-	// Every delete path publishes its removal here; a deleted node's
-	// inactivity timer has nothing left to collect.
-	for _, c := range cs {
-		for _, id := range c.DeletedNodes {
-			h.ephemeralGC.Cancel(id)
-		}
-	}
-
-	h.mapBatcher.AddWork(slices.Concat(cs, h.state.DrainSelfRefreshes())...)
-}
-
 // NoisePublicKey returns the server's Noise protocol public key.
 func (h *Headscale) NoisePublicKey() key.MachinePublic {
 	return h.noisePrivateKey.Public()
@@ -371,15 +346,9 @@ func (h *Headscale) GetState() *state.State {
 	return h.state
 }
 
-// MapBatcher returns the map response batcher (for test use).
-func (h *Headscale) MapBatcher() *mapper.Batcher {
-	return h.mapBatcher
-}
-
-// isConnected reads mapBatcher on each call: tests build the HTTP handler
-// before they start the batcher.
-func (h *Headscale) isConnected(id types.NodeID) bool {
-	return h.mapBatcher.IsConnected(id)
+// MapHub returns the registry of live map sessions (for test use).
+func (h *Headscale) MapHub() *mapper.Hub {
+	return h.mapHub
 }
 
 // derpVerify is the verify handler of the newest server; the default

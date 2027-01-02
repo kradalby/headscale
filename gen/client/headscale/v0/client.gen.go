@@ -197,6 +197,7 @@ const (
 	HealthMessageCodeAuthRequestsFull    HealthMessageCode = "auth_requests_full"
 	HealthMessageCodeCredentialCheckBusy HealthMessageCode = "credential_check_busy"
 	HealthMessageCodeDatabaseUnreachable HealthMessageCode = "database_unreachable"
+	HealthMessageCodeDeviceUnsure        HealthMessageCode = "device_unsure"
 	HealthMessageCodeNodeExpiryInvalid   HealthMessageCode = "node_expiry_invalid"
 	HealthMessageCodeNodeNameInvalid     HealthMessageCode = "node_name_invalid"
 	HealthMessageCodePolicyCheckBusy     HealthMessageCode = "policy_check_busy"
@@ -214,6 +215,8 @@ func (e HealthMessageCode) Valid() bool {
 	case HealthMessageCodeCredentialCheckBusy:
 		return true
 	case HealthMessageCodeDatabaseUnreachable:
+		return true
+	case HealthMessageCodeDeviceUnsure:
 		return true
 	case HealthMessageCodeNodeExpiryInvalid:
 		return true
@@ -665,7 +668,7 @@ type Authorization struct {
 	// Scopes The scopes the request has. An API key and the unix socket have all.
 	Scopes []string `json:"scopes"`
 
-	// Tags The tags the caller may give, with those they own in the policy. null: tags do not limit the caller.
+	// Tags The tags the caller holds, with those they own in the policy. It gives all it holds, or only owned ones. null: tags do not limit the caller.
 	Tags nullable.Nullable[[]string] `json:"tags"`
 }
 
@@ -1256,7 +1259,7 @@ type SetNodeRoutesBody struct {
 
 // SetNodeTagsBody defines model for SetNodeTagsBody.
 type SetNodeTagsBody struct {
-	// Tags At least one tag, each in tagOwners of the policy.
+	// Tags At least one tag, each in tagOwners of the policy, or exactly the tags the node has.
 	Tags []string `json:"tags"`
 }
 

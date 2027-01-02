@@ -519,14 +519,20 @@ func fieldErrors(errs []clientv0.FieldError) string {
 }
 
 // unhealthy is the sentence of unhealthy, with its reasons. A cache of auth
-// requests that is full, alone, is no fault of the server's health.
+// requests that is full, or a device in doubt, alone, is no fault of the server's
+// health.
 func unhealthy(reasons any) string {
 	list, _ := reasons.([]any)
 	if len(list) == 1 {
-		if m, _ := list[0].(map[string]any); m["code"] == string(
-			clientv0.HealthMessageCodeAuthRequestsFull,
-		) {
+		m, _ := list[0].(map[string]any)
+
+		switch m["code"] {
+		case string(clientv0.HealthMessageCodeAuthRequestsFull):
 			return "the server holds as many auth requests as it takes. Answer some, or wait until they time out, then run the command again."
+		case string(clientv0.HealthMessageCodeDeviceUnsure):
+			text, _ := m["message"].(string)
+
+			return table.Visible(text, "")
 		}
 	}
 

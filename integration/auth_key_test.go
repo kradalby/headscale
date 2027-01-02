@@ -54,6 +54,7 @@ func TestAuthKeyLogoutAndReloginSameUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		true,
 		"all clients should be connected",
@@ -116,6 +117,7 @@ func TestAuthKeyLogoutAndReloginSameUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		false,
 		"all nodes should have logged out",
@@ -192,6 +194,7 @@ func TestAuthKeyLogoutAndReloginSameUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		true,
 		"all clients should be connected to batcher",
@@ -297,6 +300,7 @@ func TestAuthKeyLogoutAndReloginNewUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		true,
 		"all clients should be connected after initial login",
@@ -340,6 +344,7 @@ func TestAuthKeyLogoutAndReloginNewUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		false,
 		"all nodes should be offline after logout",
@@ -400,6 +405,7 @@ func TestAuthKeyLogoutAndReloginNewUser(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedUser1Nodes,
 		true,
 		"all user1 nodes should be connected after relogin",
@@ -444,21 +450,7 @@ func TestAuthKeyLogoutAndReloginNewUser(t *testing.T) {
 
 	for _, client := range allClients {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			status, err := client.Status()
-			assert.NoError(
-				ct,
-				err,
-				"Failed to get status for client %s",
-				client.Hostname(),
-			)
-			assert.Equal(
-				ct,
-				"user1@test.no",
-				status.User[status.Self.UserID].LoginName,
-				"Client %s should be logged in as user1 after user switch, got %s",
-				client.Hostname(),
-				status.User[status.Self.UserID].LoginName,
-			)
+			assertClientLogin(ct, client, "user1@test.no")
 		}, integrationutil.StatusReadyTimeout, 2*time.Second, "validating %s is logged in as user1 after auth key user switch", client.Hostname())
 	}
 }
@@ -512,6 +504,7 @@ func TestAuthKeyLogoutAndReloginSameUserRevokedKey(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		true,
 		"all clients should be connected after initial login",
@@ -555,6 +548,7 @@ func TestAuthKeyLogoutAndReloginSameUserRevokedKey(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		allClients,
 		expectedNodes,
 		false,
 		"all nodes should be offline after logout",
@@ -666,6 +660,7 @@ func TestAuthKeyDeleteKey(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		[]TailscaleClient{client},
 		[]types.NodeID{types.NodeID(nodeID)},
 		true,
 		"node should be online initially",
@@ -687,8 +682,11 @@ func TestAuthKeyDeleteKey(t *testing.T) {
 
 	// Wait for client to fully stop before bringing it back up
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(c, err)
+		status := assertClientStatus(c, client)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(c, "Stopped", status.BackendState)
 	}, integrationutil.ScaledTimeout(10*time.Second), integrationutil.FastPoll, "client should be stopped")
 
@@ -701,6 +699,7 @@ func TestAuthKeyDeleteKey(t *testing.T) {
 	requireAllClientsOnline(
 		t,
 		headscale,
+		[]TailscaleClient{client},
 		[]types.NodeID{types.NodeID(nodeID)},
 		true,
 		"node should reconnect after restart despite deleted key",
@@ -852,8 +851,11 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 
 	// Wait for logout to complete
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"NeedsLogin",
@@ -890,8 +892,11 @@ func TestAuthKeyLogoutAndReloginRoutesPreserved(t *testing.T) {
 
 	// Wait for client to be running
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		status, err := client.Status()
-		assert.NoError(ct, err)
+		status := assertClientStatus(ct, client)
+		if status == nil {
+			return
+		}
+
 		assert.Equal(
 			ct,
 			"Running",

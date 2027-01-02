@@ -78,6 +78,7 @@ are configured, a user needs to pass all of them.
     - Check the email domain of each authenticating user against the list of allowed domains and only authorize users
       whose email domain matches `example.com`.
     - A verified email address is required [unless email verification is disabled](#control-email-verification).
+    - Domains match in any case: `alice@Example.COM` is allowed too.
     - Access allowed: `alice@example.com`
     - Access denied: `bob@example.net`
 
@@ -155,9 +156,9 @@ reauthenticate. The default node expiration can be configured via the top-level 
       expiry: 30d   # Use 0 to disable node expiration
     ```
 
-=== "Use expiration from Access Token"
+=== "Use expiration from ID token"
 
-    Please keep in mind that the Access Token is typically a short-lived token that expires within a few minutes. You
+    Please keep in mind that the ID token is typically a short-lived token that expires within a few minutes. You
     will have to configure token expiration in your identity provider to avoid frequent re-authentication.
 
     ```yaml hl_lines="5"

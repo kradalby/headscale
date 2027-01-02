@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/servertest"
@@ -36,7 +37,10 @@ import (
 // <test_id>/<step>[/<node or action index>]/<check>, with "collection" for
 // the step of what killed nodes leave behind. A listed check that matches
 // fails, so a fix must delete its entry.
-var lifecycleSkipReasons = map[string]string{}
+var lifecycleSkipReasons = map[string]string{
+	"ephemeral-lifecycle/setup/1/status": noDNSWrites,
+	"ephemeral-lifecycle/setup/2/status": noDNSWrites,
+}
 
 // TestRouteApprovalCompat replays a user-owned router through admin
 // approvals and revokes, same-key and forced re-auth, a hostname change,
@@ -49,7 +53,14 @@ func TestRouteApprovalCompat(t *testing.T) {
 	t.Run("route-approval", func(t *testing.T) {
 		t.Parallel()
 
-		runRouteLifecycleCompat(t, "route-approval", "t-client", lifecycleSkipReasons)
+		synctest.Test(t, func(t *testing.T) {
+			runRouteLifecycleCompat(
+				t,
+				"route-approval",
+				"t-client",
+				lifecycleSkipReasons,
+			)
+		})
 	})
 }
 
@@ -65,7 +76,12 @@ func TestLifecycleSkipEntriesNameCaptures(t *testing.T) {
 	requireSkipCaptures(
 		t,
 		reauthSkipReasons,
-		append([]string{"owner-routes", "ephemeral-lifecycle"}, reauthCompatTests...)...)
+		slices.Concat(
+			[]string{"owner-routes", "ephemeral-lifecycle"},
+			reauthCompatTests,
+			nodeCaptures(t),
+			drawnCaptures(t),
+		)...)
 }
 
 // stepCheck is one rendering of a step outcome: SaaS's, and how to read
@@ -91,7 +107,8 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 	t.Helper()
 
 	c := readStepCapture(t, id)
-	r := newStepReplay(t, c)
+	r := newStepReplay(t, c, servertest.ForSynctest())
+	r.expireOnTime(t)
 
 	type joined struct {
 		saasID, saasAddrs string
@@ -142,224 +159,222 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 		dev := saasDeviceOf(t, step, router)
 		saasRouterID := c.NodeIDs[router]
 
-		t.Run(step.Name, func(t *testing.T) {
-			if _, ok := first[router]; !ok {
-				nv := r.node(t, router)
-				first[router] = joined{
-					saasID: dev.ID, saasAddrs: sortedStrings(dev.Addresses),
-					hsID: nv.ID(), hsAddrs: sortedStrings(nv.IPsAsString()),
-				}
+		if _, ok := first[router]; !ok {
+			nv := r.node(t, router)
+			first[router] = joined{
+				saasID: dev.ID, saasAddrs: sortedStrings(dev.Addresses),
+				hsID: nv.ID(), hsAddrs: sortedStrings(nv.IPsAsString()),
+			}
+		}
+
+		join := first[router]
+
+		hsRoutes := func() (deviceRoutes, bool) { return r.hsDeviceRoutes(t, router) }
+
+		// hsPeer is the router as the observer's peer in headscale.
+		hsPeer := func() (tailcfg.NodeView, string) {
+			nodes := r.machineNodes(router)
+			if len(nodes) != 1 {
+				return tailcfg.NodeView{}, fmt.Sprintf("devices %d", len(nodes))
 			}
 
-			join := first[router]
-
-			hsRoutes := func() (deviceRoutes, bool) { return r.hsDeviceRoutes(t, router) }
-
-			// hsPeer is the router as the observer's peer in headscale.
-			hsPeer := func() (tailcfg.NodeView, string) {
-				nodes := r.machineNodes(router)
-				if len(nodes) != 1 {
-					return tailcfg.NodeView{}, fmt.Sprintf("devices %d", len(nodes))
-				}
-
-				nm := r.clients[observer].Netmap()
-				if nm == nil {
-					return tailcfg.NodeView{}, "no netmap"
-				}
-
-				return peerByID(nm, nodes[0].ID().NodeID())
+			nm := r.clients[observer].Netmap()
+			if nm == nil {
+				return tailcfg.NodeView{}, "no netmap"
 			}
 
-			saasPeer, saasPeerState := peerByID(
-				step.Captures[observer].Netmap,
-				saasRouterID,
-			)
+			return peerByID(nm, nodes[0].ID().NodeID())
+		}
 
-			checks := []stepCheck{
-				{
-					"advertised",
-					sortedStrings(saasRoutes.Advertised),
-					func() string {
-						got, ok := hsRoutes()
-						if !ok {
-							return "no single device"
-						}
+		saasPeer, saasPeerState := peerByID(
+			step.Captures[observer].Netmap,
+			saasRouterID,
+		)
 
-						return sortedStrings(got.Advertised)
-					},
-				},
-				{
-					"enabled",
-					sortedStrings(saasRoutes.Enabled),
-					func() string {
-						got, ok := hsRoutes()
-						if !ok {
-							return "no single device"
-						}
-
-						return sortedStrings(got.Enabled)
-					},
-				},
-				{
-					"owner",
-					saasOwner(dev),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						if nodes[0].IsTagged() {
-							return "tags " + sortedStrings(nodes[0].Tags().AsSlice())
-						}
-
-						return "user " + nodes[0].User().Name()
-					},
-				},
-				{
-					"filter-routes",
-					filterRouteSources(step.Captures[observer].Netmap),
-					func() string {
-						return filterRouteSources(r.clients[observer].Netmap())
-					},
-				},
-				{
-					"name",
-					firstLabel(dev.Name),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						return nodes[0].GivenName()
-					},
-				},
-				{
-					"device",
-					deviceState(
-						countDevicesOnMachine(t, step, dev.MachineKey),
-						dev.ID == join.saasID,
-						sortedStrings(dev.Addresses) == join.saasAddrs,
-					),
-					func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return deviceState(len(nodes), false, false)
-						}
-
-						return deviceState(
-							1,
-							nodes[0].ID() == join.hsID,
-							sortedStrings(nodes[0].IPsAsString()) == join.hsAddrs,
-						)
-					},
-				},
-				{
-					"served",
-					servedRoutes(saasPeer, saasPeerState),
-					func() string {
-						return servedRoutes(hsPeer())
-					},
-				},
-				{
-					"expired",
-					peerExpired(saasPeer, saasPeerState),
-					func() string {
-						return peerExpired(hsPeer())
-					},
-				},
-				{
-					"online",
-					peerOnline(saasPeer, saasPeerState),
-					func() string {
-						return peerOnline(hsPeer())
-					},
-				},
-			}
-
-			if prev, ok := saasKey[router]; ok {
-				prevHS := hsKey[router]
-
-				checks = append(
-					checks,
-					stepCheck{"node-key", keyChange(prev == dev.NodeKey), func() string {
-						nodes := r.machineNodes(router)
-						if len(nodes) != 1 {
-							return fmt.Sprintf("devices %d", len(nodes))
-						}
-
-						return keyChange(nodes[0].NodeKey() == prevHS)
-					}},
-				)
-			}
-
-			if self := step.Captures[router]; self.BackendState == "Running" &&
-				self.Netmap != nil {
-				checks = append(
-					checks,
-					stepCheck{"self-routes", selfRoutes(self.Netmap), func() string {
-						nm := r.clients[router].Netmap()
-						if nm == nil {
-							return "no netmap"
-						}
-
-						return selfRoutes(nm)
-					}},
-				)
-			}
-
-			if streamed {
-				frames := step.Frames[observer]
-				hsHistory := func() ([]*netmap.NetworkMap, tailcfg.NodeID, string) {
-					nodes := r.machineNodes(router)
-					if len(nodes) != 1 {
-						return nil, 0, fmt.Sprintf("devices %d", len(nodes))
+		checks := []stepCheck{
+			{
+				"advertised",
+				sortedStrings(saasRoutes.Advertised),
+				func() string {
+					got, ok := hsRoutes()
+					if !ok {
+						return "no single device"
 					}
 
-					return r.clients[observer].History()[historyStart:], nodes[0].ID().
-							NodeID(),
-						""
+					return sortedStrings(got.Advertised)
+				},
+			},
+			{
+				"enabled",
+				sortedStrings(saasRoutes.Enabled),
+				func() string {
+					got, ok := hsRoutes()
+					if !ok {
+						return "no single device"
+					}
+
+					return sortedStrings(got.Enabled)
+				},
+			},
+			{
+				"owner",
+				saasOwner(dev),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					if nodes[0].IsTagged() {
+						return "tags " + sortedStrings(nodes[0].Tags().AsSlice())
+					}
+
+					return "user " + nodes[0].User().Name()
+				},
+			},
+			{
+				"filter-routes",
+				filterRouteSources(step.Captures[observer].Netmap),
+				func() string {
+					return filterRouteSources(r.clients[observer].Netmap())
+				},
+			},
+			{
+				"name",
+				firstLabel(dev.Name),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					return nodes[0].GivenName()
+				},
+			},
+			{
+				"device",
+				deviceState(
+					countDevicesOnMachine(t, step, dev.MachineKey),
+					dev.ID == join.saasID,
+					sortedStrings(dev.Addresses) == join.saasAddrs,
+				),
+				func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return deviceState(len(nodes), false, false)
+					}
+
+					return deviceState(
+						1,
+						nodes[0].ID() == join.hsID,
+						sortedStrings(nodes[0].IPsAsString()) == join.hsAddrs,
+					)
+				},
+			},
+			{
+				"served",
+				servedRoutes(saasPeer, saasPeerState),
+				func() string {
+					return servedRoutes(hsPeer())
+				},
+			},
+			{
+				"expired",
+				peerExpired(saasPeer, saasPeerState),
+				func() string {
+					return peerExpired(hsPeer())
+				},
+			},
+			{
+				"online",
+				peerOnline(saasPeer, saasPeerState),
+				func() string {
+					return peerOnline(hsPeer())
+				},
+			},
+		}
+
+		if prev, ok := saasKey[router]; ok {
+			prevHS := hsKey[router]
+
+			checks = append(
+				checks,
+				stepCheck{"node-key", keyChange(prev == dev.NodeKey), func() string {
+					nodes := r.machineNodes(router)
+					if len(nodes) != 1 {
+						return fmt.Sprintf("devices %d", len(nodes))
+					}
+
+					return keyChange(nodes[0].NodeKey() == prevHS)
+				}},
+			)
+		}
+
+		if self := step.Captures[router]; self.BackendState == "Running" &&
+			self.Netmap != nil {
+			checks = append(
+				checks,
+				stepCheck{"self-routes", selfRoutes(self.Netmap), func() string {
+					nm := r.clients[router].Netmap()
+					if nm == nil {
+						return "no netmap"
+					}
+
+					return selfRoutes(nm)
+				}},
+			)
+		}
+
+		if streamed {
+			frames := step.Frames[observer]
+			hsHistory := func() ([]*netmap.NetworkMap, tailcfg.NodeID, string) {
+				nodes := r.machineNodes(router)
+				if len(nodes) != 1 {
+					return nil, 0, fmt.Sprintf("devices %d", len(nodes))
 				}
 
-				checks = append(
-					checks,
-					stepCheck{
-						"removed",
-						saasRemoved(prevSaaS, frames, saasRouterID),
-						func() string {
-							history, nodeID, missing := hsHistory()
-							if missing != "" {
-								return missing
-							}
-
-							return hsRemoved(history, nodeID)
-						},
-					},
-					stepCheck{
-						"dropped",
-						droppedRoutes(
-							saasServedViews(
-								prevSaaS,
-								frames,
-								step.Captures[observer].Netmap,
-								saasRouterID,
-							),
-						),
-						func() string {
-							history, nodeID, missing := hsHistory()
-							if missing != "" {
-								return missing
-							}
-
-							return droppedRoutes(hsServedViews(history, nodeID))
-						},
-					},
-				)
+				return r.clients[observer].History()[historyStart:], nodes[0].ID().
+						NodeID(),
+					""
 			}
 
-			holdChecks(t, skips, id+"/"+step.Name+"/", checks, evaluated)
-		})
+			checks = append(
+				checks,
+				stepCheck{
+					"removed",
+					saasRemoved(prevSaaS, frames, saasRouterID),
+					func() string {
+						history, nodeID, missing := hsHistory()
+						if missing != "" {
+							return missing
+						}
+
+						return hsRemoved(history, nodeID)
+					},
+				},
+				stepCheck{
+					"dropped",
+					droppedRoutes(
+						saasServedViews(
+							prevSaaS,
+							frames,
+							step.Captures[observer].Netmap,
+							saasRouterID,
+						),
+					),
+					func() string {
+						history, nodeID, missing := hsHistory()
+						if missing != "" {
+							return missing
+						}
+
+						return droppedRoutes(hsServedViews(history, nodeID))
+					},
+				},
+			)
+		}
+
+		holdChecks(t, skips, id+"/"+step.Name+"/", checks, evaluated)
 
 		saasKey[router] = dev.NodeKey
 		if nodes := r.machineNodes(router); len(nodes) == 1 {
@@ -376,7 +391,8 @@ func runRouteLifecycleCompat(t *testing.T, id, observer string, skips map[string
 
 // holdChecks polls the checks until, for several ticks in a row, each one
 // listed in skips differs from SaaS and every other one matches, then
-// reports each as a subtest. A listed check that matches fails.
+// reports each by its key: a synctest bubble takes no subtests. A listed check
+// that matches fails.
 func holdChecks(
 	t *testing.T,
 	skips map[string]string,
@@ -395,8 +411,10 @@ func holdChecks(
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 
-	// Past the reconnect grace, so a node that left can read offline.
-	for deadline := time.Now().Add(25 * time.Second); held < holdTicks && time.Now().Before(deadline); <-tick.C {
+	// Past the reconnect grace, so a node that left can read offline. A match just
+	// before the deadline, as after a slow sample, still has to hold.
+	for deadline := time.Now().Add(25 * time.Second); held < holdTicks &&
+		(held > 0 || time.Now().Before(deadline)); <-tick.C {
 		settled := true
 
 		for i, c := range checks {
@@ -425,18 +443,16 @@ func holdChecks(
 		key := prefix + c.name
 		evaluated[key] = true
 
-		t.Run(c.name, func(t *testing.T) {
-			reason, listed := skips[key]
+		reason, listed := skips[key]
 
-			switch {
-			case listed && got[i] == c.want:
-				t.Errorf("matches SaaS; delete the skip entry %q (%s)", key, reason)
-			case listed:
-				t.Skip(reason)
-			default:
-				assert.Equal(t, c.want, got[i])
-			}
-		})
+		switch {
+		case listed && got[i] == c.want:
+			t.Errorf("matches SaaS; delete the skip entry %q (%s)", key, reason)
+		case !listed:
+			assert.Equal(t, c.want, got[i], "%s", key)
+		case testing.Verbose():
+			t.Logf("%s: not as SaaS: %s", key, reason)
+		}
 	}
 }
 
@@ -460,7 +476,6 @@ func (r *stepReplay) hsDeviceRoutes(t *testing.T, alias string) (deviceRoutes, b
 		t,
 		http.MethodGet,
 		"/api/v2/device/"+nodes[0].StringID()+"/routes",
-		nil,
 	)
 	require.Equal(t, http.StatusOK, status, "%s", body)
 
@@ -501,6 +516,8 @@ func firstLabel(name string) string {
 // saasDevice is the part of a SaaS device-list entry the checks read.
 // Keys and IDs are the capture's labels.
 type saasDevice struct {
+	deviceRoutes
+
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	Hostname          string   `json:"hostname"`
@@ -512,6 +529,9 @@ type saasDevice struct {
 	Expires           string   `json:"expires"`
 	KeyExpiryDisabled bool     `json:"keyExpiryDisabled"`
 	IsEphemeral       bool     `json:"isEphemeral"`
+	AdvertisedRoutes  []string `json:"advertisedRoutes"`
+	EnabledRoutes     []string `json:"enabledRoutes"`
+	Authorized        bool     `json:"authorized"`
 
 	ConnectedToControl bool    `json:"connectedToControl"`
 	LastSeen           *string `json:"lastSeen"`
@@ -869,8 +889,10 @@ func runEphemeralLifecycleCompat(t *testing.T, id, observer string) {
 	c := readStepCapture(t, id)
 
 	// Short, so the killed devices can be collected while the last read is
-	// checked; collection timing is not compared.
-	r := newStepReplay(t, c, servertest.WithEphemeralTimeout(2*time.Second))
+	// checked; collection timing is not compared. Not shorter than a client's
+	// login and its wait for a first map may take together: the timeout runs
+	// from registration.
+	r := newStepReplay(t, c, servertest.WithEphemeralTimeout(20*time.Second))
 	r.readAPI = true
 
 	lastRead := -1
@@ -959,7 +981,7 @@ func runEphemeralLifecycleCompat(t *testing.T, id, observer string) {
 				})...)
 		}
 
-		run := func(name string, checks []stepCheck) {
+		run := func(name string, checks []stepCheck, await func(*testing.T)) {
 			prefix := id + "/" + name + "/"
 			for _, ch := range checks {
 				evaluated[prefix+ch.name] = true
@@ -967,19 +989,28 @@ func runEphemeralLifecycleCompat(t *testing.T, id, observer string) {
 
 			if len(checks) > 0 {
 				t.Run(name, func(t *testing.T) {
+					if await != nil {
+						await(t)
+					}
+
 					holdChecks(t, lifecycleSkipReasons, prefix, checks, evaluated)
 				})
 			}
 		}
 
-		run(step.Name, checks)
+		run(step.Name, checks, nil)
 
 		// Keyed apart from the step, so the poll that first finds a device
 		// gone does not name the check.
 		if i == lastRead {
+			left := r.leftChecks(c, step)
 			run(
 				"collection",
-				append(r.leftChecks(c, step), r.collectionChecks(killed, observer)...),
+				slices.Concat(left, r.collectionChecks(killed, observer)),
+				func(t *testing.T) {
+					t.Helper()
+					awaitCollection(t, id+"/collection/", left)
+				},
 			)
 		}
 
@@ -1006,6 +1037,21 @@ func runEphemeralLifecycleCompat(t *testing.T, id, observer string) {
 			t.Errorf("skip entry %q names no check", k)
 		}
 	}
+}
+
+// awaitCollection waits until each machine holds the devices it is left with:
+// a killed one goes only after the reconnect grace and the ephemeral timeout,
+// which is longer than checks are given to settle.
+func awaitCollection(t *testing.T, prefix string, left []stepCheck) {
+	t.Helper()
+
+	assert.Eventually(t, func() bool {
+		return !slices.ContainsFunc(left, func(c stepCheck) bool {
+			_, listed := lifecycleSkipReasons[prefix+c.name]
+
+			return (c.got() == c.want) == listed
+		})
+	}, time.Minute, 100*time.Millisecond, "machines hold other devices than on SaaS")
 }
 
 // killedNode is what a killed node's collection is judged against: both

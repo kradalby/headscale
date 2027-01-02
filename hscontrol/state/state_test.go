@@ -1,7 +1,7 @@
 package state
 
 import (
-	"errors"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -11,9 +11,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/config"
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/juanfont/headscale/hscontrol/types"
-	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,43 +55,8 @@ func eachDatabaseWith(
 	t.Run("postgres", func(t *testing.T) { run(t, postgresTestConfig(t)) })
 }
 
-// usersPM records the users the policy manager was last given.
-type usersPM struct {
-	policy.PolicyManager
-
-	mu    sync.Mutex
-	users []types.User
-}
-
-func (p *usersPM) SetUsers(users []types.User) (bool, bool, error) {
-	p.mu.Lock()
-	p.users = slices.Clone(users)
-	p.mu.Unlock()
-
-	return p.PolicyManager.SetUsers(users)
-}
-
-func (p *usersPM) has(id uint) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return slices.ContainsFunc(p.users, func(u types.User) bool { return u.ID == id })
-}
-
-func recordUsers(s *State) *usersPM {
-	pm := &usersPM{}
-
-	s.WrapPolicyManagerForTest(func(inner policy.PolicyManager) policy.PolicyManager {
-		pm.PolicyManager = inner
-
-		return pm
-	})
-
-	return pm
-}
-
 func registerWithKey(s *State, secret string) (types.NodeView, error) {
-	nv, _, err := s.HandleNodeFromPreAuthKey(
+	nv, err := s.HandleNodeFromPreAuthKey(
 		tailcfg.RegisterRequest{
 			Auth:     &tailcfg.RegisterResponseAuth{AuthKey: secret},
 			NodeKey:  key.NewNode().Public(),
@@ -109,13 +72,7 @@ func registerWithKey(s *State, secret string) (types.NodeView, error) {
 // in the database, the NodeStore, the address allocator or the policy
 // manager; that every node it removed was announced as removed; and that
 // every node that is left keeps its addresses.
-func requireUserGone(
-	t *testing.T,
-	s *State,
-	pm *usersPM,
-	del *UserDeletion,
-	changes []change.Change,
-) {
+func requireUserGone(t *testing.T, s *State, del *UserDeletion, before *Snapshot) {
 	t.Helper()
 
 	uid := del.User.ID
@@ -158,15 +115,17 @@ func requireUserGone(
 		)
 
 		for _, ip := range n.IPs() {
-			require.True(t, s.ipAlloc.InUseForTesting(ip), "node %d keeps %s", n.ID(), ip)
+			require.True(
+				t,
+				s.ipAlloc.InUseForTesting(ip),
+				"node %d keeps %s",
+				n.ID(),
+				ip,
+			)
 		}
 	}
 
-	removed := set.Set[types.NodeID]{}
-
-	for _, c := range changes {
-		removed.AddSlice(c.DeletedNodes)
-	}
+	removed := set.SetOf(s.Snapshot().Since(before).Nodes)
 
 	for _, n := range del.Nodes {
 		_, ok := s.GetNodeByID(n.ID)
@@ -184,7 +143,14 @@ func requireUserGone(
 		}
 	}
 
-	require.False(t, pm.has(uid), "the policy manager forgot the user")
+	require.False(
+		t,
+		slices.ContainsFunc(
+			s.Snapshot().Users(),
+			func(u types.User) bool { return u.ID == uid },
+		),
+		"the policy manager forgot the user",
+	)
 }
 
 // loginNewNode registers a new node for user through the login path.
@@ -204,7 +170,7 @@ func loginNewNode(s *State, user *types.User) (types.NodeView, error) {
 		return types.NodeView{}, err
 	}
 
-	nv, _, err := s.HandleNodeFromAuthPath(
+	nv, err := s.HandleNodeFromAuthPath(
 		authID,
 		types.UserID(user.ID),
 		nil,
@@ -231,8 +197,6 @@ func TestDeleteUserTakesANodeThatRegisters(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
 
-		pm := recordUsers(s)
-
 		for name, join := range joins {
 			user := s.CreateUserForTest(strings.ReplaceAll(name, " ", "-"))
 
@@ -243,9 +207,9 @@ func TestDeleteUserTakesANodeThatRegisters(t *testing.T) {
 			require.NoError(t, err)
 
 			type result struct {
-				del     *UserDeletion
-				changes []change.Change
-				err     error
+				del    *UserDeletion
+				before *Snapshot
+				err    error
 			}
 
 			done := make(chan result, 1)
@@ -261,13 +225,10 @@ func TestDeleteUserTakesANodeThatRegisters(t *testing.T) {
 				}
 
 				go func() {
-					del, changes, err := s.DeleteUserIf(
-						types.UserID(user.ID),
-						true,
-						false,
-						"",
-					)
-					done <- result{del, changes, err}
+					before := s.Snapshot()
+
+					del, err := s.DeleteUserIf(types.UserID(user.ID), true, false, "")
+					done <- result{del, before, err}
 				}()
 
 				// Until the delete waits for the lock, or, with no lock, ends.
@@ -293,7 +254,7 @@ func TestDeleteUserTakesANodeThatRegisters(t *testing.T) {
 				"%s: the delete reports both",
 				name,
 			)
-			requireUserGone(t, s, pm, r.del, r.changes)
+			requireUserGone(t, s, r.del, r.before)
 		}
 	})
 }
@@ -305,8 +266,6 @@ func TestDeleteUserTakesANodeThatRegisters(t *testing.T) {
 func TestDeleteUserRaces(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
-
-		pm := recordUsers(s)
 
 		for round := range 10 {
 			user := s.CreateUserForTest("u" + strconv.Itoa(round))
@@ -326,7 +285,7 @@ func TestDeleteUserRaces(t *testing.T) {
 				deleted    bool
 				nodeErr    error
 				del        *UserDeletion
-				changes    []change.Change
+				before     *Snapshot
 				userDelErr error
 			)
 
@@ -360,15 +319,16 @@ func TestDeleteUserRaces(t *testing.T) {
 			wg.Go(func() {
 				<-start
 
-				var cs []change.Change
-
-				cs, nodeErr = s.DeleteNode(first)
-				deleted = len(cs) > 0
+				s.ownersMu.RLock()
+				_, deleted = s.GetNodeByID(first.ID())
+				nodeErr = s.deleteNode(first)
+				s.ownersMu.RUnlock()
 			})
 			wg.Go(func() {
 				<-start
 
-				del, changes, userDelErr = s.DeleteUserIf(uid, true, false, "")
+				before = s.Snapshot()
+				del, userDelErr = s.DeleteUserIf(uid, true, false, "")
 			})
 
 			close(start)
@@ -415,7 +375,7 @@ func TestDeleteUserRaces(t *testing.T) {
 				)
 			}
 
-			requireUserGone(t, s, pm, del, changes)
+			requireUserGone(t, s, del, before)
 			require.Zero(t, s.ListNodes().Len(), "round %d: no node is left", round)
 		}
 	})
@@ -434,8 +394,6 @@ func TestDeleteUserHoldsOthersForATick(t *testing.T) {
 		cfg.Tuning.NodeStoreBatchTimeout = tick
 	}, func(t *testing.T, s *State) {
 		t.Helper()
-
-		pm := recordUsers(s)
 
 		victim := s.CreateUserForTest("victim")
 		pak, err := s.CreatePreAuthKey(victim.TypedID(), true, false, nil, nil)
@@ -458,10 +416,10 @@ func TestDeleteUserHoldsOthersForATick(t *testing.T) {
 		require.NoError(t, g.Wait())
 
 		type result struct {
-			del     *UserDeletion
-			changes []change.Change
-			err     error
-			took    time.Duration
+			del    *UserDeletion
+			before *Snapshot
+			err    error
+			took   time.Duration
 		}
 
 		done := make(chan result, 1)
@@ -469,8 +427,10 @@ func TestDeleteUserHoldsOthersForATick(t *testing.T) {
 		go func() {
 			start := time.Now()
 
-			del, changes, err := s.DeleteUserIf(types.UserID(victim.ID), true, false, "")
-			done <- result{del, changes, err, time.Since(start)}
+			before := s.Snapshot()
+
+			del, err := s.DeleteUserIf(types.UserID(victim.ID), true, false, "")
+			done <- result{del, before, err, time.Since(start)}
 		}()
 
 		// Until the delete holds or waits for the owners lock, or ended.
@@ -488,7 +448,7 @@ func TestDeleteUserHoldsOthersForATick(t *testing.T) {
 		r := <-done
 		require.NoError(t, r.err)
 		require.Len(t, r.del.Nodes, 50)
-		requireUserGone(t, s, pm, r.del, r.changes)
+		requireUserGone(t, s, r.del, r.before)
 
 		assert.Less(t, registered, 8*tick, "another user's registration")
 		assert.Less(t, r.took, 8*tick, "the delete")
@@ -528,7 +488,7 @@ func TestDeleteUserDryRunLocksNothing(t *testing.T) {
 		done := make(chan *UserDeletion, 1)
 
 		go func() {
-			del, _, err := s.DeleteUserIf(uid, true, true, "")
+			del, err := s.DeleteUserIf(uid, true, true, "")
 			assert.NoError(t, err)
 
 			done <- del
@@ -558,8 +518,6 @@ func TestDeleteUserBesideATagWrite(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, s *State) {
 		t.Helper()
 
-		pm := recordUsers(s)
-
 		s.CreateUserForTest("keeper")
 
 		_, err := s.SetPolicy([]byte(`{"tagOwners":{"tag:a":["keeper@"]}}`))
@@ -580,13 +538,14 @@ func TestDeleteUserBesideATagWrite(t *testing.T) {
 		t.Run("tagged before the read", func(t *testing.T) {
 			uid, node := owner("tagged-first")
 
-			_, _, err = s.SetNodeTags(node.ID(), []string{"tag:a"})
+			_, err = s.SetNodeTags(node.ID(), []string{"tag:a"})
 			require.NoError(t, err)
 
-			del, changes, err := s.DeleteUserIf(uid, true, false, "")
+			before := s.Snapshot()
+			del, err := s.DeleteUserIf(uid, true, false, "")
 			require.NoError(t, err)
 			require.Empty(t, del.Nodes, "a node tagged before the delete is the tags'")
-			requireUserGone(t, s, pm, del, changes)
+			requireUserGone(t, s, del, before)
 
 			nv, ok := s.GetNodeByID(node.ID())
 			require.True(t, ok, "the tagged node stays")
@@ -614,7 +573,7 @@ func TestDeleteUserBesideATagWrite(t *testing.T) {
 
 						once.Do(func() {
 							go func() {
-								_, _, err := s.SetNodeTags(node.ID(), []string{"tag:a"})
+								_, err := s.SetNodeTags(node.ID(), []string{"tag:a"})
 								tagged <- err
 							}()
 
@@ -626,15 +585,15 @@ func TestDeleteUserBesideATagWrite(t *testing.T) {
 									parkedIn(
 										"(*State).SetNodeTagsIf",
 										"sync.RWMutex.RLock",
-									) ||
-									persistingTag(s, node.ID())
+									)
 							}, 5*time.Second, time.Millisecond)
 						})
 					}),
 			)
 			t.Cleanup(func() { _ = s.db.DB.Callback().Delete().Remove(hook) })
 
-			del, changes, err := s.DeleteUserIf(uid, true, false, "")
+			before := s.Snapshot()
+			del, err := s.DeleteUserIf(uid, true, false, "")
 			require.NoError(t, err)
 			require.Equal(
 				t,
@@ -648,7 +607,7 @@ func TestDeleteUserBesideATagWrite(t *testing.T) {
 				ErrNodeNotFound,
 				"the tag write finds the node gone",
 			)
-			requireUserGone(t, s, pm, del, changes)
+			requireUserGone(t, s, del, before)
 
 			var rows int64
 
@@ -680,36 +639,6 @@ func parkedIn(fn, reason string) bool {
 	return false
 }
 
-// persistingTag reports whether, on SQLite, a tag write of id is in the
-// NodeStore and holds persistMu, so it waits for the connection.
-func persistingTag(s *State, id types.NodeID) bool {
-	if s.cfg.Database.Type != types.DatabaseSqlite {
-		return false
-	}
-
-	nv, ok := s.nodeStore.GetNode(id)
-	if !ok || !nv.IsTagged() {
-		return false
-	}
-
-	if s.persistMu.TryLock() {
-		s.persistMu.Unlock()
-
-		return false
-	}
-
-	return true
-}
-
-// failingUsersPM fails every SetUsers.
-type failingUsersPM struct {
-	policy.PolicyManager
-}
-
-func (failingUsersPM) SetUsers([]types.User) (bool, bool, error) {
-	return false, false, errors.New("policy manager down") //nolint:err113
-}
-
 // TestDeleteUserAfterTheCommit: a step that fails after the transaction
 // committed is logged, not answered: the delete happened, and its answer
 // is what it removed.
@@ -722,14 +651,27 @@ func TestDeleteUserAfterTheCommit(t *testing.T) {
 	_, err = s.CreatePreAuthKey(user.TypedID(), true, false, nil, nil)
 	require.NoError(t, err)
 
-	s.WrapPolicyManagerForTest(func(inner policy.PolicyManager) policy.PolicyManager {
-		return failingUsersPM{inner}
-	})
+	var failed bool
 
-	del, changes, err := s.DeleteUserIf(types.UserID(user.ID), false, false, "")
+	require.NoError(
+		t,
+		s.db.DB.Callback().
+			Query().
+			Before("gorm:query").
+			Register("test:refresh_after_delete", func(tx *gorm.DB) {
+				_, users := tx.Statement.Dest.(*[]types.User)
+
+				_, transaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+				if users && !transaction {
+					failed = true
+					_ = tx.AddError(errInjectedNodeDelete)
+				}
+			}),
+	)
+	del, err := s.DeleteUserIf(types.UserID(user.ID), false, false, "")
 	require.NoError(t, err)
 	require.Len(t, del.AuthKeys, 1)
-	require.NotEmpty(t, changes)
+	require.True(t, failed)
 
 	_, err = s.GetUserByID(types.UserID(user.ID))
 	require.Error(t, err, "the user is gone")
@@ -748,7 +690,7 @@ func TestDeletePreAuthKeyForgetsItOnNodes(t *testing.T) {
 			k, err := s.CreatePreAuthKey(user.TypedID(), true, ephemeral, nil, nil)
 			require.NoError(t, err)
 
-			n, _, err := s.HandleNodeFromPreAuthKey(
+			n, err := s.HandleNodeFromPreAuthKey(
 				tailcfg.RegisterRequest{
 					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
 					NodeKey:  key.NewNode().Public(),
@@ -801,35 +743,68 @@ func TestNodeExpiryWriteThatChangesNothingSendsNothing(t *testing.T) {
 	node := s.CreateRegisteredNodeForTest(s.CreateUserForTest("alice"), "quiet")
 	s.PutNodeInStoreForTest(*node)
 
-	_, c, err := s.ExpireNodeAt(node.ID, time.Now().Add(time.Hour))
-	require.NoError(t, err)
-	assert.False(t, c.IsEmpty(), "a new expiry reaches peers")
+	// wakes reports whether the commits since before reach any session: the
+	// streams skip a commit of nodes alone whose render is the same.
+	wakes := func(before *Snapshot) bool {
+		after := s.Snapshot()
+		if after.Rev() == before.Rev() {
+			return false
+		}
 
-	_, c, err = s.SetNodeKeyExpiryDisabled(node.ID, false)
-	require.NoError(t, err)
-	assert.True(t, c.IsEmpty(), "key expiry was already on")
+		c := after.Since(before)
+		nodes := c.Nodes
+		c.Nodes = nil
 
-	_, c, err = s.SetNodeKeyExpiryDisabled(node.ID, true)
+		if !reflect.DeepEqual(c, Change{}) || after.Rev() != before.Rev()+1 {
+			return true
+		}
+
+		for _, id := range nodes {
+			was, _ := before.GetNode(id)
+			is, _ := after.GetNode(id)
+
+			if !was.SameRender(is) {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	before := s.Snapshot()
+	_, err := s.ExpireNodeAt(node.ID, time.Now().Add(time.Hour))
 	require.NoError(t, err)
-	assert.False(t, c.IsEmpty(), "turning key expiry off reaches peers")
+	assert.True(t, wakes(before), "a new expiry reaches peers")
+
+	before = s.Snapshot()
+	_, err = s.SetNodeKeyExpiryDisabled(node.ID, false)
+	require.NoError(t, err)
+	assert.False(t, wakes(before), "key expiry was already on")
+
+	before = s.Snapshot()
+	_, err = s.SetNodeKeyExpiryDisabled(node.ID, true)
+	require.NoError(t, err)
+	assert.True(t, wakes(before), "turning key expiry off reaches peers")
 
 	// An expire while key expiry is off writes the time only.
 	now := time.Now()
-	_, c, err = s.SetNodeExpiry(node.ID, &now)
+	before = s.Snapshot()
+	_, err = s.SetNodeExpiry(node.ID, &now)
 	require.NoError(t, err)
-	assert.True(t, c.IsEmpty(), "peers still see no expiry")
+	assert.False(t, wakes(before), "peers still see no expiry")
 
 	// v1 stores a literal zero expiry, which peers see as none: turning key
 	// expiry off then changes nothing they see.
 	zero := s.CreateRegisteredNodeForTest(s.CreateUserForTest("bob"), "zero")
 	s.PutNodeInStoreForTest(*zero)
 
-	_, _, err = s.ExpireNodeAt(zero.ID, time.Time{})
+	_, err = s.ExpireNodeAt(zero.ID, time.Time{})
 	require.NoError(t, err)
 
-	_, c, err = s.SetNodeKeyExpiryDisabled(zero.ID, true)
+	before = s.Snapshot()
+	_, err = s.SetNodeKeyExpiryDisabled(zero.ID, true)
 	require.NoError(t, err)
-	assert.True(t, c.IsEmpty(), "a zero expiry and no expiry look the same to peers")
+	assert.False(t, wakes(before), "a zero expiry and no expiry look the same to peers")
 
 	stored, err := s.DB().GetNodeByID(node.ID)
 	require.NoError(t, err)
@@ -840,75 +815,19 @@ func TestNodeExpiryWriteThatChangesNothingSendsNothing(t *testing.T) {
 	)
 }
 
-// TestRegistrationCachesFirstUse: the node's copy of its auth key holds the
-// first use the claim stored, after a first registration and after a rekey
-// onto another key, without a restart.
-func TestRegistrationCachesFirstUse(t *testing.T) {
-	eachDatabase(t, func(t *testing.T, s *State) {
-		t.Helper()
-
-		user := s.CreateUserForTest("first-use")
-		machine := key.NewMachine().Public()
-
-		register := func(reusable bool) types.NodeView {
-			k, err := s.CreatePreAuthKey(user.TypedID(), reusable, false, nil, nil)
-			require.NoError(t, err)
-
-			n, _, err := s.HandleNodeFromPreAuthKey(
-				tailcfg.RegisterRequest{
-					Auth:     &tailcfg.RegisterResponseAuth{AuthKey: k.Key},
-					NodeKey:  key.NewNode().Public(),
-					Hostinfo: &tailcfg.Hostinfo{Hostname: "first-use"},
-				},
-				machine,
-			)
-			require.NoError(t, err)
-
-			stored, err := s.GetPreAuthKeyByID(k.ID)
-			require.NoError(t, err)
-			require.NotNil(t, stored.FirstUsed, "the claim stores the first use")
-
-			cached, ok := s.GetNodeByID(n.ID())
-			require.True(t, ok)
-			require.Equal(t, k.ID, cached.AuthKeyID().Get())
-
-			got, ok := cached.AuthKey().FirstUsed().GetOk()
-			require.True(
-				t,
-				ok,
-				"the NodeStore's key holds it",
-			)
-			require.True(
-				t,
-				stored.FirstUsed.Equal(got),
-				"as stored: %s, cached %s",
-				stored.FirstUsed,
-				got,
-			)
-
-			return n
-		}
-
-		first := register(true)
-		rekeyed := register(false)
-		require.Equal(t, first.ID(), rekeyed.ID(), "a rekey keeps the node")
-	})
-}
-
 // TestMergeWriteKeepsALoginsKeyOverACopyChange: a login committed a new key;
-// before it was published, the node's copy of its old key changed, as a write
-// of the key's own state would change it. The publish still takes the
+// before it was published, the owner of its old key was deleted. The publish still takes the
 // login's key; a write that replaced the key keeps its own.
 func TestMergeWriteKeepsALoginsKeyOverACopyChange(t *testing.T) {
 	oldID, newID, otherID := uint64(1), uint64(2), uint64(3)
-	prior := &types.Node{AuthKeyID: &oldID, AuthKey: &types.Credential{ID: oldID}}
-	candidate := &types.Node{AuthKeyID: &newID, AuthKey: &types.Credential{ID: newID}}
+	prior := &types.Node{AuthKeyID: &oldID, AuthKey: &types.JoinKey{ID: oldID}}
+	candidate := &types.Node{AuthKeyID: &newID, AuthKey: &types.JoinKey{ID: newID}}
 
 	stamped := &types.Node{
 		AuthKeyID: &oldID,
-		AuthKey:   &types.Credential{ID: oldID, FirstUsed: new(time.Now())},
+		AuthKey:   &types.JoinKey{ID: oldID, CreatedByUserID: new(types.MakerGone)},
 	}
-	mergeWrite(stamped, prior, candidate)
+	mergeRegistrationKey(stamped, prior, candidate)
 	require.Equal(
 		t,
 		newID,
@@ -916,8 +835,11 @@ func TestMergeWriteKeepsALoginsKeyOverACopyChange(t *testing.T) {
 		"a change to the old key's copy does not undo the login",
 	)
 
-	replaced := &types.Node{AuthKeyID: &otherID, AuthKey: &types.Credential{ID: otherID}}
-	mergeWrite(replaced, prior, candidate)
+	replaced := &types.Node{
+		AuthKeyID: &otherID,
+		AuthKey:   &types.JoinKey{ID: otherID},
+	}
+	mergeRegistrationKey(replaced, prior, candidate)
 	require.Equal(t, otherID, *replaced.AuthKeyID, "a later login's key stays")
 }
 
@@ -951,7 +873,7 @@ func TestPersistLockSurvivesAPanic(t *testing.T) {
 				return db.Callback().Delete().Before("gorm:delete").Register
 			},
 			remove: func(db *gorm.DB) error { return db.Callback().Delete().Remove("test:panic") },
-			hold:   func() { _, _ = s.DeleteNode(nv) },
+			hold:   func() { _ = s.DeleteNode(nv) },
 		},
 		{
 			name: "an address backfill",
@@ -959,7 +881,7 @@ func TestPersistLockSurvivesAPanic(t *testing.T) {
 				return db.Callback().Query().Before("gorm:query").Register
 			},
 			remove: func(db *gorm.DB) error { return db.Callback().Query().Remove("test:panic") },
-			hold:   func() { _, _, _ = s.BackfillNodeIPs() },
+			hold:   func() { _, _ = s.BackfillNodeIPs() },
 		},
 	}
 
@@ -969,11 +891,11 @@ func TestPersistLockSurvivesAPanic(t *testing.T) {
 			require.Panics(t, h.hold)
 			require.NoError(t, h.remove(s.db.DB))
 
-			if !s.persistMu.TryLock() {
+			if !s.rows.all.TryLock() {
 				t.Fatal("persistMu is held after a panic inside it")
 			}
 
-			s.persistMu.Unlock()
+			s.rows.all.Unlock()
 		})
 		// A lock left held would hang every later hold.
 		if !ok {

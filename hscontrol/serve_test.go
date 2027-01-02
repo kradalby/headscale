@@ -25,15 +25,18 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/config"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"tailscale.com/control/ts2021"
 	"tailscale.com/derp/derphttp"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsdial"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tstest"
 	"tailscale.com/types/key"
 )
@@ -321,7 +324,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 }
 
 // TestServeWaitsForScheduledTasks: shutdown lets a scheduled task in flight
-// end before it closes the batcher or the state, and Serve returns after it.
+// end before it closes the map hub or the state, and Serve returns after it.
 // A log hook holds the task, in its own goroutine, as it stops.
 func TestServeWaitsForScheduledTasks(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
@@ -394,22 +397,22 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 		t.Fatal("the scheduled tasks never saw the cancel")
 	}
 
-	batcher := app.MapBatcher()
+	hub := app.MapHub()
 
 	// Judge only once shutdown is parked waiting for the task, or has closed
-	// the batcher without waiting.
+	// the map hub without waiting.
 	require.Eventually(t, func() bool {
 		select {
-		case <-batcher.Done():
+		case <-hub.Done():
 			return true
 		default:
 			return serveParkedInWait()
 		}
-	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the batcher")
+	}, 10*time.Second, time.Millisecond, "shutdown neither waited for its scheduled tasks nor closed the map hub")
 
 	select {
-	case <-batcher.Done():
-		t.Fatal("the batcher closed while a scheduled task was running")
+	case <-hub.Done():
+		t.Fatal("the map hub closed while a scheduled task was running")
 	default:
 	}
 
@@ -432,7 +435,7 @@ func TestServeWaitsForScheduledTasks(t *testing.T) {
 // serveParkedInWait reports whether a goroutine of [Headscale.Serve] is
 // blocked in a [sync.WaitGroup.Wait] it calls itself. It matches by frame
 // name: moving tasks.Wait out of startTasks's stop needs a new prefix here,
-// or the test passes only because the batcher closed.
+// or the test passes only because the map hub closed.
 func serveParkedInWait() bool {
 	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]
@@ -976,6 +979,107 @@ func TestServeClosesNoiseTunnels(t *testing.T) {
 	require.NoError(t, whoami(), "the tunnel works before the stop")
 	require.NoError(t, stop())
 	require.Error(t, whoami(), "a tunnel outlived Serve")
+}
+
+// TestServeStopsAWaitingLogout: a logout that waits for the database to say how a lost
+// login ended does not hold up the stop.
+func TestServeStopsAWaitingLogout(t *testing.T) {
+	cfg := serveTestConfig(t, "127.0.0.1:0")
+	cfg.Addr = types.ListenAddr(net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t))))
+
+	app, stop := startServe(t, cfg)
+	machine := key.NewMachine()
+
+	pak, err := app.state.CreatePreAuthKey(
+		app.state.CreateUserForTest("user").TypedID(),
+		true,
+		false,
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+
+	login := func() (key.NodePublic, error) {
+		nodeKey := key.NewNode().Public()
+		_, err := app.state.HandleNodeFromPreAuthKey(
+			tailcfg.RegisterRequest{
+				NodeKey:  nodeKey,
+				Auth:     &tailcfg.RegisterResponseAuth{AuthKey: pak.Key},
+				Hostinfo: &tailcfg.Hostinfo{Hostname: "device"},
+			},
+			machine.Public(),
+		)
+
+		return nodeKey, err
+	}
+
+	nodeKey, err := login()
+	require.NoError(t, err)
+
+	// The next login is lost, and the database does not say how it ended.
+	fails := func(tx *gorm.DB) {
+		if tx.Statement.Table == "nodes" {
+			_ = tx.AddError(db.ErrCommitUnknown)
+		}
+	}
+	on := app.state.DB().DB.Callback()
+	require.NoError(t, on.Query().Before("gorm:query").Register("test:away", fails))
+	require.NoError(t, on.Update().Before("gorm:update").Register("test:lost", fails))
+
+	_, err = login()
+	require.ErrorIs(t, err, db.ErrCommitUnknown)
+
+	dialer := tsdial.NewDialer(netmon.NewStatic())
+
+	t.Cleanup(func() { _ = dialer.Close() })
+
+	client, err := ts2021.NewClient(ts2021.ClientOpts{
+		ServerURL:    "http://" + string(cfg.Addr),
+		PrivKey:      machine,
+		ServerPubKey: app.NoisePublicKey(),
+		Dialer:       dialer,
+		Logf:         t.Logf,
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	answered := make(chan error, 1)
+
+	go func() {
+		resp, err := client.Post(
+			t.Context(),
+			"/machine/register",
+			nodeKey,
+			tailcfg.RegisterRequest{
+				Version: tailcfg.CurrentCapabilityVersion,
+				NodeKey: nodeKey,
+				Expiry:  time.Unix(123, 0),
+			},
+		)
+		if err == nil {
+			err = fmt.Errorf("answered %d: %w", resp.StatusCode, resp.Body.Close())
+		}
+
+		answered <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		buf := make([]byte, 1<<20)
+
+		return strings.Contains(
+			string(buf[:runtime.Stack(buf, true)]),
+			"(*State).LogoutClient(",
+		)
+	}, 5*time.Second, time.Millisecond)
+	require.Empty(t, answered, "the logout waits")
+
+	stopping := time.Now()
+
+	require.NoError(t, stop())
+	// The state takes 5 seconds to learn how the login ended, and the logout would wait for 15.
+	assert.Less(t, time.Since(stopping), 10*time.Second)
+	require.Error(t, <-answered)
 }
 
 // TestServeRefusesASocketInUse: a second server on the same unix_socket

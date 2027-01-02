@@ -37,9 +37,8 @@ func TestACLGroupMembershipChanges(t *testing.T) {
 			extra,
 			port,
 		)
-		_, changes, err := st.UpdatePolicy([]byte(pol))
+		_, _, err := st.UpdatePolicy([]byte(pol))
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 	policy(`,"unknown@"`, 80)
 
@@ -66,17 +65,14 @@ func TestACLGroupMembershipChanges(t *testing.T) {
 	check(82, "c")
 
 	node := srvNodeView(t, srv, findNodeID(t, srv, c.Name))
-	changes, err := st.DeleteNode(node)
+	err := st.DeleteNode(node)
 	require.NoError(t, err)
-	srv.App.Change(changes...)
-	changes, err = st.DeleteUser(types.UserID(carol.ID))
+	err = st.DeleteUser(types.UserID(carol.ID))
 	require.NoError(t, err)
-	srv.App.Change(changes...)
 	check(82)
 
-	dave, change, err := st.CreateUser(types.User{Name: "dave"})
+	dave, err := st.CreateUser(types.User{Name: "dave"})
 	require.NoError(t, err)
-	srv.App.Change(change)
 	servertest.NewClient(t, srv, "d", servertest.WithUser(dave))
 	check(82, "d")
 	policy(`,"carol@","dave@","unknown@"`, 83)
@@ -136,9 +132,8 @@ func TestACLTagPortChange(t *testing.T) {
 	setTags := func(tags ...string) {
 		t.Helper()
 
-		_, change, err := srv.State().SetNodeTags(id, tags)
+		_, err := srv.State().SetNodeTags(id, tags)
 		require.NoError(t, err)
-		srv.App.Change(change)
 		requireDeviceTags(t, srv, server, id, tags...)
 	}
 	setTags("tag:ssh")
@@ -167,9 +162,8 @@ func TestACLAutogroupChanges(t *testing.T) {
 		}`,
 			rules,
 		)
-		_, changes, err := srv.State().UpdatePolicy([]byte(pol))
+		_, _, err := srv.State().UpdatePolicy([]byte(pol))
 		require.NoError(t, err)
-		srv.App.Change(changes...)
 	}
 
 	const all = `{"action":"accept","src":["*"],"dst":["*:*"]}`
@@ -314,7 +308,14 @@ func localPacketFilter(
 	require.NoError(t, err)
 
 	return func(nm *netmap.NetworkMap) *filter.Filter {
-		return filter.New(nm.PacketFilter, nil, local, nil, nil, logger.Discard)
+		return filter.New(
+			nm.PacketFilter,
+			servertest.CapLookup(nm),
+			local,
+			nil,
+			nil,
+			logger.Discard,
+		)
 	}
 }
 

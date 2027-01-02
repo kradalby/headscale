@@ -96,6 +96,7 @@ CREATE TABLE nodes(
   last_seen datetime,
   expiry datetime,
   key_expiry_disabled numeric DEFAULT false,
+  ask_refused numeric DEFAULT false,
   approved_routes text,
   auto_approved_routes text,
   approved numeric NOT NULL DEFAULT false,

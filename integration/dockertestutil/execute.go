@@ -135,7 +135,8 @@ func ExecuteCommand(
 	case <-time.After(execConfig.timeout):
 		return stdout.String(), stderr.String(), Redactf(
 			ErrDockertestCommandTimeout,
-			"command failed, stderr: %s: %v",
+			"command failed after %s, stderr: %s: %v",
+			execConfig.timeout,
 			stderr.String(),
 			ErrDockertestCommandTimeout,
 		)

@@ -618,7 +618,7 @@ headscale nodes expire mynode
 
 ### headscale nodes approve
 
-Let the device of a node join the tailnet. A device that waits for approval is registered but reaches no peer. Every node registered from the same device, one for each user that logged in on it, is approved with it. nodes list `--filter` approved=false shows the nodes that wait.
+Let the device of a node join the tailnet. A device that waits for approval is registered but reaches no peer. Every node registered from the same device is approved with it. nodes list `--filter` approved=false shows the nodes that wait.
 
 With `-o` json the command prints the node after the change.
 
@@ -917,7 +917,7 @@ headscale nodes tags ls --filter in-policy=no
 
 ### headscale nodes tags set
 
-Replace the tags of a node with the given list. A tag that tagOwners of the policy does not name is refused.
+Replace the tags of a node with the given list. A tag that tagOwners of the policy does not name is refused, unless the list is exactly the tags that the node has: that changes nothing.
 
 A node is owned by a user or by its tags. Tagging a node that a user owns ends that ownership for good, so the command asks first; `--force` does not ask. A tagged node needs at least one tag.
 

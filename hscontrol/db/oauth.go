@@ -160,7 +160,7 @@ func CreateOAuthClientFrom(
 		cred.UserID = &maker.ID
 	}
 
-	err = tx.Create(&cred).Error
+	err = insertCredential(tx, &cred)
 	if err != nil {
 		return nil, "", fmt.Errorf("saving oauth client: %w", err)
 	}
@@ -377,7 +377,7 @@ func (hsdb *HSDatabase) MintAccessToken(
 			return err
 		}
 
-		err = tx.Save(&cred).Error
+		err = insertCredential(tx, &cred)
 		if err != nil {
 			return err
 		}

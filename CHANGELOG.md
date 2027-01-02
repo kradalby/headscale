@@ -1,5 +1,104 @@
 # CHANGELOG
 
+## Unreleased
+
+### Licence changed to EUPL-1.2
+
+Headscale is now licensed under the European Union Public Licence v. 1.2
+(`EUPL-1.2`), no longer the BSD 3-Clause License. Read [`LICENSE`](./LICENSE) for
+what it asks of those who distribute a modified Headscale or offer one as a
+service. Contributions made before the change stay available under the BSD
+3-Clause License, kept in `LICENSE.BSD-3-Clause`.
+
+### Upgrade notes
+
+- **Policy memberships are visible to peers by default.** Clients can read their own and visible peers' source memberships and `autogroup:self` owner IDs in `tailscale debug netmap`. Set `policy.capability_sources: false` to keep these off the wire. [Policy reference](docs/ref/policy.md#what-peers-can-read)
+- **ICMP can bypass destination rules when a node starts advertising routes or becomes an app connector.** This lasts until the client installs its address filter and can persist if Headscale is unreachable or rejects the update. Set `policy.capability_sources: false` before restarting to avoid it. [Policy reference](docs/ref/policy.md#icmp-window-when-a-node-starts-announcing-routes)
+- Remove capabilities under `https://headscale.net/cap/src/` from `nodeAttrs` and app grants. Stored policies using this prefix stop startup in either mode.
+- Remove `tuning.batcher_workers` and `tuning.node_mapsession_buffered_chan_size` from your config. Both stop startup.
+- Raw map readers must handle source capabilities in filters and `CapMap`, and named chunks in `PacketFilters`. At startup, set `policy.capability_sources: false` for address rules and `policy.filter_chunks: false` for the whole filter under `"base"`. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+- Replace `headscale_nodestore_*` and `headscale_mapper_changes_dropped_total` in dashboards. [Metrics reference](docs/ref/debug.md#checking-control-plane-progress)
+
+### Map updates
+
+Headscale builds maps from one consistent view and scopes wakeups to affected sessions. Slow clients catch up to the latest state. [#37](https://github.com/kradalby/headscale/pull/37)
+
+- An offline peer that contacts the server without going online wakes no viewer. Maps keep its disconnect time as `LastSeen`.
+
+### Policy
+
+Supported clients match source identities by capability and receive only changed filter chunks. Membership changes travel with peer updates. [Policy reference](docs/ref/policy.md#how-filters-reach-clients)
+
+- The first response of every map stream carries `"PacketFilters": {"*": null, …}`, clearing what the client held, with either policy option on or off. Both options can be switched between restarts.
+- Grant `app` values are sent compact, without the policy's spacing.
+- `sshTests.accept` no longer holds where a `check` rule matches: assert those logins under `check`. Where both an accept and a check rule match, the login is checked. As on Tailscale.
+- `tests` without `proto` check TCP or UDP, no longer ICMP. `tests` take any protocol, and port `0`: use `"proto": "icmp"` with port `0` for ping. As on Tailscale.
+- `tests` reach a dual-stack node over either address family: a rule naming only `100.64.0.0/10` was read as reaching nobody, so a `deny` passed.
+- `tests` read the destinations of `via` grants, which they ignored, so a `deny` passed.
+- `tests` and `sshTests` refuse `*`, autogroups and `user:*@domain` on either side, and `tests` a source written as a prefix. Name one user, group, tag, host or IP address. A write checks it; a stored policy that uses them still loads at startup, with a warning. As on Tailscale.
+- Rolling back to an earlier release leaves no stale chunks: the restart starts new map sessions, which replace the whole filter and drop the capability entries and `cap:` rules. Only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
+
+### Subnet routing
+
+A client steered to one subnet by several `via` grants is served it by one router, elected over the union of their tags. Grant sources can also match approved source subnets. [Routes reference](docs/ref/routes.md#high-availability) · [#44](https://github.com/kradalby/headscale/pull/44)
+
+- A router whose key expires stays elected until the expiry sweep marks it offline.
+- A router of a `via` grant that is also among the grant's sources is not given other nodes' exit routes and public subnet routes through that grant, as on Tailscale.
+
+### Logins on a shared device
+
+A login takes over the node Tailscale would: the oldest one on the device that its user last logged in or owns every tag of, else a new node. [Registration reference](docs/ref/registration.md#log-in-again-on-the-same-device) [#3930](https://github.com/juanfont/headscale/pull/3930)
+
+- Before, any user's browser login took over a tagged node that had joined in a browser, and a tagged auth key took over the tagged node of the device or its only user-owned one.
+- A tagged auth key takes over nodes for the user who made it. A key made with `headscale auth keys create tag:<tag>` records no user: it takes over only a node that such a key made, and adds a node beside a user's. Use `headscale nodes tags set` to turn a user's node into a tagged one.
+- An auth key made by an OAuth client always adds a new node, as Tailscale does. A client that restarts with its state kept stays the same node, whatever auth key it sends.
+- When two logins on one device take over the same node at once, the client of the browser login that lost it is asked to log in again. Before, it was told that it was logged in as the user of the other login.
+- A tagged node that joined in a browser before this upgrade does not record who logged it in. Only a user who owns every tag on it can take it over.
+- A login on a tagged node that stays tagged replaces its expiry time, as Tailscale does. The node gets no time while its key expiry is off, else a new one, and its key expiry is off after it. A time from `headscale nodes set --expiry` is lost at the next login, so set it again after one.
+- A login with the tagged auth key a node joined with gives the node the tags of the key again, as Tailscale does. Tags set with `headscale nodes tags set` are lost at such a login. A client that restarts with its state kept is not a new login, and keeps them.
+- A browser login on a tagged node cannot give it a tag that only `autogroup:tagged` owns, as a login with a user's auth key already could not. Before, the tags the node had allowed it.
+
+These 0.30 notes below no longer hold as written:
+
+- "A user claim that removes tags makes the node permanent": a node keeps the ephemeral flag of the key it first joined with, whoever takes it over, as Tailscale does. A user who takes over an ephemeral tagged node loses it once it has been offline for `node.ephemeral.inactivity_timeout`.
+- "A user who takes back a tagged node with a key of their own keeps its key expiry off": a browser login that takes it back does the same.
+- "A login on a device with several tagged nodes renews the node its client is, by its node key": a login takes the node the rule above chooses; only a client that restarts with its state kept stays the node it was.
+- "A login with a tagged key turns key expiry off and keeps the time": the node gets no expiry time.
+
+### Changes
+
+- A peer whose key expires is shown expired once the expiry sweep or a write to it applies the expiry, in every map; a write that changes nothing else a map shows of an expired peer reaches no client.
+- Streaming map requests are read-only. Non-streaming reports apply endpoint changes and removals, including STUN-only changes.
+- Tailscale v1.86–v1.94 receive a full peer update when endpoints and DERP change together.
+- Reconnects use bounded peer history. Clients before v1.104 can keep stale peers when that history is gone. [Debugging reference](docs/ref/debug.md#offline-peer-history-memory)
+- File policies reload through symlinked directories, including Kubernetes ConfigMap mounts. Identical policy writes leave the revision and maps alone.
+- Fix concurrent registration deadlock and reject writes from replaced node keys. A logout read before the device logged in again under a new node key answers that key expired.
+- Reject expiry writes after node deletion and persist node reports retried after a failed write.
+- Read the HTTPS certificates setting from live DNS in API v2.
+- Preserve API v1 user name rules for OIDC collisions. API v0 rejects collisions and v2 users remain read-only.
+- Skip database file locking for in-memory SQLite.
+- Node writes wait to be batched only during an HA subnet route outage; `tuning.node_store_batch_timeout` and `tuning.node_store_batch_size` bound that wait.
+- Embedded nodes reauthenticate when sent a login URL, even with a cached map.
+- Split-DNS zones with an empty resolver list are sent as an empty route, handled by the client's built-in resolver, instead of `null`.
+- OIDC `allowed_domains` matches email domains in any case, folding ASCII letters only: `alice@Example.COM` is allowed too. [#3919](https://github.com/juanfont/headscale/pull/3919)
+- An SSH check approval that is still pending counts only for the owner and login the source node had when it was asked. After a change, the user is asked again. [#3932](https://github.com/juanfont/headscale/pull/3932)
+- A map request that arrives late no longer replaces the endpoints, disco key or host information of a newer one. Before, peers could keep old addresses until the client's next change. [#3934](https://github.com/juanfont/headscale/pull/3934)
+- A tag change right after a login, or right after another tag change, no longer loses the route approvals that `autoApprovers` gives. [#3937](https://github.com/juanfont/headscale/pull/3937)
+- On PostgreSQL, a write whose connection breaks at the moment it is saved is no longer taken as failed when the database did save it. Before, a device could be refused for a used auth key, a withdrawn approval could stay in force until a restart, and in rare cases Headscale did not start again because two nodes had the same address. [#3936](https://github.com/juanfont/headscale/pull/3936)
+- If PostgreSQL drops the connection while Headscale saves a change to a device, more changes to that device answer `503` until Headscale has read the database again: `unhealthy` with reason `device_unsure` in API v0, with `Retry-After` in v1 and v2. The refused change was not made. Try again.
+- Approving or unapproving a device no longer answers `404` when the user of the named node is deleted at the same time. The decision was made for the other nodes of the device. [#3938](https://github.com/juanfont/headscale/pull/3938)
+- A user renamed while one of their devices logs in is shown with the new name on that device. Before, the old name stayed until the user changed again or Headscale restarted. [#3940](https://github.com/juanfont/headscale/pull/3940)
+- A device that logs in again with the host name of another device keeps the name it got after a restart. Before, the two devices could trade names. [#3939](https://github.com/juanfont/headscale/pull/3939)
+- Joins, tag changes and deletes on large tailnets are faster: the policy compiles again only for the nodes that changed.
+
+### Observability
+
+- `headscale_world_nodes` replaces `headscale_nodestore_nodes`. `headscale_world_commits_total` counts published graph transactions after the initial snapshot, and `headscale_world_write_batch_size` records completed node batch sizes. Neither proves database persistence or client delivery.
+- `headscale_mapresponse_generated_total` counts the responses rendered for each session, by response type, instead of each change once.
+- New: `headscale_policy_compiles_total` by result, `headscale_world_commit_panics_total` and `headscale_graph_map_log_misses_total`.
+- `/debug/capability-sources`, the `headscale_policy_address_form_*` metrics and `headscale_policy_filter_deliveries_total` show which nodes and rules are sent addresses, and why. `headscale_policy_capability_sources_enabled` is 1 while `policy.capability_sources` is on. [Debugging reference](docs/ref/debug.md#capability-sources-and-filter-delivery)
+- `HEADSCALE_DEBUG_POLICY_AUDIT=1` holds every policy recompile, and what is served, against a compile from scratch and logs any difference.
+
 ## 0.30.0 (202x-xx-xx)
 
 **Minimum supported Tailscale client version: v1.86.0**

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -172,19 +173,6 @@ func policyRefusal(err error) (string, []apiErrorData) {
 	return "test(s) failed", data
 }
 
-// unownedTags returns the tags a token holding tokenTags may not apply.
-func unownedTags(pol state.TagPolicy, tags, tokenTags []string) []string {
-	var out []string
-
-	for _, tag := range tags {
-		if !pol.TagOwnedByTags(tag, tokenTags) {
-			out = append(out, tag)
-		}
-	}
-
-	return out
-}
-
 // undefinedTagsRefused refuses the tags no policy defines, as Tailscale does
 // for any caller (probe-A A1, probe-R).
 func undefinedTagsRefused(pol state.TagPolicy, tags []string) error {
@@ -201,6 +189,26 @@ func undefinedTagsRefused(pol state.TagPolicy, tags []string) error {
 	}
 
 	return nil
+}
+
+// currentTagsRefused is which of current, the tags of a device, a token with held may
+// not take from it. As on Tailscale the tags that the policy defines are judged
+// alone: a token that holds them beside a tag the policy has lost does not hold just
+// them. A refusal names them alone too, if one of them is refused.
+func currentTagsRefused(pol state.TagPolicy, held, current []string) []string {
+	defined := slices.DeleteFunc(
+		slices.Clone(current),
+		func(tag string) bool { return !pol.TagExists(tag) },
+	)
+
+	if len(defined) < len(current) {
+		refused := pol.TagsRefused(held, defined)
+		if len(refused) > 0 {
+			return refused
+		}
+	}
+
+	return pol.TagsRefused(held, current)
 }
 
 // tagsRefused is Tailscale's 400 for tags a token may not apply.
@@ -246,6 +254,12 @@ func mapError(msg string, err error) error {
 	case errors.Is(err, state.ErrPolicyCheckBusy):
 		return huma.ErrorWithHeaders(
 			huma.Error503ServiceUnavailable(err.Error(), err),
+			http.Header{"Retry-After": {"10"}},
+		)
+
+	case state.Unsure(err) != nil:
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(state.Unsure(err).Error()),
 			http.Header{"Retry-After": {"10"}},
 		)
 

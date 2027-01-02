@@ -2,14 +2,19 @@ package apiv2
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/db"
 	"github.com/juanfont/headscale/hscontrol/scope"
+	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/rs/zerolog/log"
 )
 
 // accessTokenTTL is the fixed lifetime of a minted access token, matching
@@ -96,6 +101,18 @@ func oauthTokenHandler(b Backend) http.HandlerFunc {
 		}
 
 		client, err := b.State.AuthenticateOAuthClient(secret)
+		if db.CredentialUnchecked(err) {
+			log.Error().Err(err).Msg("api v2: an OAuth client could not be checked")
+			writeOAuthError(
+				w,
+				http.StatusInternalServerError,
+				"server_error",
+				"the client credentials could not be checked",
+			)
+
+			return
+		}
+
 		if err != nil {
 			writeOAuthError(
 				w,
@@ -124,13 +141,17 @@ func oauthTokenHandler(b Backend) http.HandlerFunc {
 			return
 		}
 
-		tags, badTag, ok := narrowTags(client, strings.Fields(r.PostForm.Get("tags")))
-		if !ok {
+		tags, refused := narrowTags(
+			b.State,
+			client,
+			strings.Fields(r.PostForm.Get("tags")),
+		)
+		if len(refused) > 0 {
 			writeOAuthError(
 				w,
 				http.StatusBadRequest,
 				"invalid_target",
-				"requested tags ["+badTag+"] are invalid or not permitted",
+				fmt.Sprintf("requested tags %v are invalid or not permitted", refused),
 			)
 
 			return
@@ -144,6 +165,19 @@ func oauthTokenHandler(b Backend) http.HandlerFunc {
 			tags,
 			&expiry,
 		)
+		// The client ended after it was authenticated above.
+		if errors.Is(err, db.ErrOAuthClientNotFound) ||
+			errors.Is(err, db.ErrOAuthClientRevoked) {
+			writeOAuthError(
+				w,
+				http.StatusUnauthorized,
+				"invalid_client",
+				"invalid client credentials",
+			)
+
+			return
+		}
+
 		if err != nil {
 			writeOAuthError(
 				w,
@@ -199,32 +233,33 @@ func narrowScopes(granted, requested []string) ([]string, string, bool) {
 	return requested, "", true
 }
 
-// narrowTags returns the requested tags if each is within the client's grant (an
-// empty request means "the client's full tag set"), otherwise the offending tag
-// and false. Only an untagged client with the "all" scope may assign any tag;
-// a tagged one stays inside its tags, matching Tailscale.
-func narrowTags(client *types.OAuthClient, requested []string) ([]string, string, bool) {
+// narrowTags returns the tags of a token of client that asks for requested, all of the
+// client's if it asks for none, or else those it may not have. The token then holds what
+// it got, so it can be made for a tag that the client's tags own. Only an untagged client
+// with the "all" scope may ask for any tag, as on Tailscale SaaS.
+func narrowTags(
+	s *state.State,
+	client *types.OAuthClient,
+	requested []string,
+) ([]string, []string) {
 	if len(requested) == 0 {
-		return client.Tags, "", true
+		return client.Tags, nil
 	}
 
-	anyTag := canAssignAnyTag(client.Tags, client.Scopes)
+	if !canAssignAnyTag(client.Tags, client.Scopes) {
+		return requested, s.TagsRefused(client.Tags, requested)
+	}
 
-	for _, req := range requested {
-		// Reject malformed tags at the trust boundary. A client's own tags are
-		// validated at creation, so this only matters for an any-tag client,
-		// whose tags would otherwise skip the membership check below and flow
-		// unvalidated into auth-key creation.
-		if !strings.HasPrefix(req, "tag:") {
-			return nil, req, false
-		}
+	var refused []string
 
-		if !anyTag && !slices.Contains(client.Tags, req) {
-			return nil, req, false
+	for _, tag := range requested {
+		// Nothing else checks these before an auth key gets them.
+		if !strings.HasPrefix(tag, "tag:") {
+			refused = append(refused, tag)
 		}
 	}
 
-	return requested, "", true
+	return requested, refused
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

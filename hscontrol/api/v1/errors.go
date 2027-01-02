@@ -153,7 +153,17 @@ func routingError(b Backend, routing, status int, code int32) http.HandlerFunc {
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		local := r.Context().Value(localTrustKey{}) != nil
-		if !authorized(local, r.Header.Get("Authorization"), b) {
+
+		ok, err := authorized(local, r.Header.Get("Authorization"), b)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write(credentialFault)
+
+			return
+		}
+
+		if !ok {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte("Unauthorized"))
@@ -237,6 +247,12 @@ func mapError(msg string, err error) error {
 			http.Header{"Retry-After": {"10"}},
 		)
 
+	case state.Unsure(err) != nil:
+		return huma.ErrorWithHeaders(
+			huma.Error503ServiceUnavailable(msg, state.Unsure(err)),
+			http.Header{"Retry-After": {"10"}},
+		)
+
 	case errors.Is(err, gorm.ErrRecordNotFound),
 		errors.Is(err, state.ErrNodeNotFound),
 		errors.Is(err, state.ErrNodeNotInNodeStore),
@@ -251,8 +267,10 @@ func mapError(msg string, err error) error {
 		errors.Is(err, state.ErrNodeMarkedTaggedButHasNoTags),
 		errors.Is(err, state.ErrNodeHasNeitherUserNorTags),
 		errors.Is(err, state.ErrRequestedTagsInvalidOrNotPermitted),
+		errors.Is(err, types.ErrCannotRemoveAllTags),
 		errors.Is(err, types.ErrExpiryOutOfRange),
 		errors.Is(err, types.ErrHostinfoTooLarge),
+		errors.Is(err, db.ErrUserNotUnique),
 		errors.Is(err, db.ErrUserStillHasNodes),
 		errors.Is(err, db.ErrCannotChangeOIDCUser),
 		errors.Is(err, types.ErrUsernameTooShort),
@@ -267,9 +285,10 @@ func mapError(msg string, err error) error {
 
 	// A unique index refused the write, e.g. a racing create or a rename to a
 	// taken user name.
-	case errors.Is(err, gorm.ErrDuplicatedKey),
+	case errors.Is(err, db.ErrUserExists),
+		errors.Is(err, gorm.ErrDuplicatedKey),
 		errors.Is(err, state.ErrNodeKeyInUse),
-		errors.Is(err, state.ErrAmbiguousNodeOwnership),
+		errors.Is(err, state.ErrLoginNodeChanged),
 		errors.Is(err, state.ErrAuthCacheEntryExists):
 		return huma.Error409Conflict(msg, err)
 

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/juanfont/headscale/hscontrol/policy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -15,14 +14,12 @@ import (
 // meetAtDelete holds every DeleteNode at its start until two have arrived,
 // so both handlers have looked the node up before either deletes it.
 type meetAtDelete struct {
-	policy.PolicyManager
-
 	mu      sync.Mutex
 	arrived int
 	met     chan struct{}
 }
 
-func (m *meetAtDelete) NodesGeneration() uint64 {
+func (m *meetAtDelete) arrive() {
 	m.mu.Lock()
 
 	m.arrived++
@@ -35,8 +32,6 @@ func (m *meetAtDelete) NodesGeneration() uint64 {
 	case <-m.met:
 	case <-time.After(10 * time.Second):
 	}
-
-	return m.PolicyManager.NodesGeneration()
 }
 
 // TestAPIDeleteNodeRace: two admins delete one node at once. As on
@@ -75,13 +70,7 @@ func TestAPIDeleteNodeRace(t *testing.T) {
 
 			meet := &meetAtDelete{met: make(chan struct{})}
 
-			app.state.WrapPolicyManagerForTest(
-				func(pm policy.PolicyManager) policy.PolicyManager {
-					meet.PolicyManager = pm
-
-					return meet
-				},
-			)
+			app.state.SetDeleteNodeHookForTesting(meet.arrive)
 
 			target := baseURL + tc.path + view.StringID()
 			statuses := make([]int, 2)

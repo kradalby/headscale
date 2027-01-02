@@ -77,6 +77,32 @@ policy:
   # One of: `file`, `database`.
   mode: file
 
+  # Sends a rule's users, groups, tags and autogroups as node capabilities their
+  # members are stamped with: a member joining or leaving changes the
+  # capabilities its peers are sent with it, not the packet filter nodes in
+  # capability form are sent. Every peer then sees the selectors a node is in,
+  # group names included. Sources the client cannot match this way, and nodes
+  # that cannot be sent them (nodes announcing routes, approved or not, app
+  # connectors, service hosts, clients other than Tailscale's), stay as
+  # addresses. Off sends every source as addresses and stamps nothing. Read at
+  # startup only. In either mode a policy naming a capability under
+  # `https://headscale.net/cap/src/` is refused, a stored one at startup.
+  capability_sources: true
+
+  # Sends each node's packet filter as named chunks, so a change sends what
+  # changed instead of the whole filter: a chunk per rule, but one chunk for
+  # every app capability rule, sent whole again when any of them changes, since
+  # their order is what an application reads. Only Tailscale's own client is
+  # sent chunks; any other, tailscale-rs among them, is sent the whole filter.
+  # Off sends every client the whole filter. Independent of
+  # `policy.capability_sources`. Read at startup only. Every map session starts
+  # by clearing what the client held, so this can be turned on and off between
+  # restarts. Tailscale's client holds chunks per map session, so even a
+  # rollback to a headscale release that sends no such clear leaves none behind;
+  # only a client reporting itself as Tailscale's while keeping chunks across
+  # sessions could hold stale ones.
+  filter_chunks: true
+
 # Headscale's own log output. See
 # [Debugging](https://headscale.net/stable/ref/debug/#application-logging).
 log:
@@ -98,11 +124,12 @@ node:
   # approved at once.
   device_approval: false
 
-  # The key expiry given to a node that registers without one, whatever the
-  # method (auth key, CLI, web, OIDC). An expiry the client asks for,
-  # `oidc.use_expiry_from_token` and an admin's `headscale nodes expire` still
-  # apply. A tagged node registers with key expiry turned off and keeps this
-  # time for when it is turned on. Zero or negative disables the default.
+  # The longest key expiry a login gives a node, whatever the method (auth key,
+  # CLI, web, OIDC). A client that asks for an earlier expiry gets that one, and
+  # a later one is cut to this. `oidc.use_expiry_from_token` replaces it for
+  # OIDC logins, and an admin can set any time with `headscale nodes set
+  # --expiry`. A tagged node registers with key expiry turned off and keeps this
+  # time for when it is turned on. Zero or negative sets no expiry and no limit.
   expiry: 0s
 
   # Covers ephemeral nodes, which register with an ephemeral auth key and are
@@ -262,7 +289,9 @@ database:
   # `name`, `user`, `pass` or `ssl` leaves that setting to the driver, which
   # reads the `PG*` environment variables and falls back to the defaults of
   # libpq, PostgreSQL's client library: a local socket, the OS user, and TLS if
-  # the server offers it.
+  # the server offers it. A connection pooler in front of PostgreSQL must run in
+  # session mode: the lock that keeps a second server off the database belongs
+  # to a session.
   postgres:
 
     # The server's host name or IP, or the directory of its Unix socket (a path
@@ -597,14 +626,6 @@ tuning:
   # positive.
   batch_change_delay: 800ms
 
-  # How many map updates are queued per connected client.
-  node_mapsession_buffered_chan_size: 30
-
-  # The number of workers building map updates for connected clients. Zero picks
-  # the number from the CPU count.
-  # Default: three quarters of the CPU cores, at least one.
-  batcher_workers: 0
-
   # How long a pending registration waits to be completed. Zero uses the
   # default.
   register_cache_expiration: 15m
@@ -614,13 +635,13 @@ tuning:
   # Zero uses the default.
   register_cache_max_entries: 1024
 
-  # How many node changes are batched before the in-memory node state, peer
-  # relationships included, is rebuilt; must be positive. Higher values save CPU
-  # on bulk changes but delay each change until its batch is full or
-  # `tuning.node_store_batch_timeout` passes.
+  # The maximum number of writes a graph commit waits to collect during an HA
+  # route outage; must be positive. Outside an outage, commits do not wait for a
+  # batch. Writes arriving during a commit can share the next one, with affected
+  # graph inputs and derived values updated together.
   node_store_batch_size: 100
 
-  # The longest a partial batch of node changes waits before the rebuild; must
-  # be positive. Lower values answer single changes faster at the cost of more
-  # rebuilds.
+  # The longest a graph commit waits to collect writes during an HA route
+  # outage; must be positive. Outside an outage, commits do not wait for this
+  # timeout.
   node_store_batch_timeout: 500ms

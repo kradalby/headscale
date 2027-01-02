@@ -159,6 +159,9 @@ var (
 	ErrNodeAttrTargetUnsupported = errors.New(
 		"nodeAttrs target alias type is not supported",
 	)
+	ErrCapReserved = errors.New(
+		"capabilities under " + selectorCapPrefix + " are reserved for headscale's source capabilities",
+	)
 )
 
 // NextDNSAttrPrefix is the form Tailscale uses for per-node NextDNS profile
@@ -266,9 +269,6 @@ var (
 	)
 	ErrTestEmptyAssertions = errors.New(
 		"test entry must have at least one of \"accept\" or \"deny\"",
-	)
-	ErrTestProtocolNotAllowed = errors.New(
-		"test protocol must be tcp, udp, sctp, or empty",
 	)
 	ErrTestDestinationMultiPort = errors.New(
 		"test destination port must be a single port",
@@ -519,18 +519,6 @@ func approvedSubnetRoutes(nodes views.Slice[types.NodeView]) []string {
 	return routes
 }
 
-// approvedSubnetPrefixes is [approvedSubnetRoutes] as prefixes.
-func approvedSubnetPrefixes(nodes views.Slice[types.NodeView]) []netip.Prefix {
-	routes := approvedSubnetRoutes(nodes)
-	prefixes := make([]netip.Prefix, 0, len(routes))
-
-	for _, route := range routes {
-		prefixes = append(prefixes, netip.MustParsePrefix(route))
-	}
-
-	return prefixes
-}
-
 // Username is a string that represents a username, it must contain an @.
 type Username string
 
@@ -663,11 +651,11 @@ func (u *Username) resolve(
 		}
 
 		for _, node := range nodes.All() {
-			if node.IsTagged() || !node.User().Valid() {
+			if !node.PolicyUser().Valid() {
 				continue
 			}
 
-			if matchingUsers[node.User().ID()] {
+			if matchingUsers[node.PolicyUser().ID()] {
 				node.AppendToIPSet(&ips)
 			}
 		}
@@ -685,17 +673,8 @@ func (u *Username) resolve(
 	}
 
 	for _, node := range nodes.All() {
-		// Skip tagged nodes - they are identified by tags, not users
-		if node.IsTagged() {
-			continue
-		}
-
-		// Skip nodes without a user (defensive check for tests)
-		if !node.User().Valid() {
-			continue
-		}
-
-		if node.User().ID() == user.ID {
+		// Tagged nodes are identified by tags, not users.
+		if u := node.PolicyUser(); u.Valid() && u.ID() == user.ID {
 			node.AppendToIPSet(&ips)
 		}
 	}
@@ -842,7 +821,7 @@ func (t *Tag) resolve(
 	var ips netipx.IPSetBuilder
 
 	if p != nil && p.nodesByTag != nil {
-		for _, node := range p.nodesByTag[string(*t)] {
+		for _, node := range p.nodesByTag()[string(*t)] {
 			node.AppendToIPSet(&ips)
 		}
 
@@ -1103,18 +1082,16 @@ func (ag *AutoGroup) resolve(
 	var build netipx.IPSetBuilder
 
 	switch *ag {
+	// An address set like any other, as on SaaS: a subnet router serving a
+	// public prefix takes rules to it.
 	case AutoGroupInternet:
 		return util.TheInternet(), nil
 
 	case AutoGroupMember:
 		for _, node := range nodes.All() {
-			// Skip if node is tagged
-			if node.IsTagged() {
-				continue
+			if node.IsMember() {
+				node.AppendToIPSet(&build)
 			}
-
-			// Node is a member if it is not tagged
-			node.AppendToIPSet(&build)
 		}
 
 		return build.IPSet()
@@ -1891,9 +1868,53 @@ func (ap AutoApproverPolicy) MarshalJSON() ([]byte, error) {
 	return json.Marshal(&obj)
 }
 
+// hasAutoApprovers reports whether pol names any auto-approver.
+func (pol *Policy) hasAutoApprovers() bool {
+	return pol != nil &&
+		(len(pol.AutoApprovers.Routes) > 0 || len(pol.AutoApprovers.ExitNode) > 0)
+}
+
+// countRefused returns how many of nodes have their client ask for refused tags.
+func countRefused(nodes views.Slice[types.NodeView]) int {
+	nodeWalks.Add(1)
+
+	refused := 0
+
+	for _, n := range nodes.All() {
+		if n.AskRefused() {
+			refused++
+		}
+	}
+
+	return refused
+}
+
+// withoutRefusals returns nodes, and pol to resolve against them, as the
+// auto-approvers take them: a node serves the routes of its user also while the
+// tags it asks for are refused, as on Tailscale SaaS.
+func (pol *Policy) withoutRefusals(
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+) (*Policy, views.Slice[types.NodeView]) {
+	all := nodes.AsSlice()
+	for i, n := range all {
+		all[i] = n.WithoutRefusal()
+	}
+
+	nodes = views.SliceOf(all)
+
+	// What pol has resolved already is for the refused nodes, and the rest of the
+	// compile must not find what is resolved here.
+	pol = pol.withNodesByTag(nodes).withResolvedGroups(users, nodes)
+	pol.aliases = nil
+
+	return pol, nodes
+}
+
 // resolveAutoApprovers resolves the [AutoApprovers] to a map of [netip.Prefix] to [netipx.IPSet].
 // The resulting map can be used to quickly look up if a node can self-approve a route.
-// It is intended for internal use in a [PolicyManager].
+// It is intended for internal use in a [PolicyManager]. The nodes are to be without
+// their refusals: see [Policy.withoutRefusals].
 func resolveAutoApprovers(
 	p *Policy,
 	users types.Users,
@@ -1923,8 +1944,8 @@ func resolveAutoApprovers(
 				)
 			}
 			// If it does not resolve, that means the autoApprover is not associated with any IP addresses.
-			ips, _ := aa.resolve(p, users, nodes)
-			routes[prefix].AddSet(ips)
+			ips, _ := p.resolveAlias(aa, users, nodes)
+			addResolved(routes[prefix], ips)
 		}
 	}
 
@@ -2371,6 +2392,8 @@ func uniqueDestinations(dsts []AliasWithPorts) []AliasWithPorts {
 // Everything referred to in [ACL]s exists in other
 // entities.
 type Policy struct {
+	aliases aliasCache
+
 	// validated is set if the policy has been validated.
 	// It is not safe to use before it is validated, and
 	// callers using it should panic if not
@@ -2399,7 +2422,7 @@ type Policy struct {
 
 	// nodesByTag is set only on the copy [Policy.withNodesByTag] makes for
 	// one compile, and indexes the nodes that compile resolves against.
-	nodesByTag map[string][]types.NodeView
+	nodesByTag func() map[string][]types.NodeView
 }
 
 // withNodesByTag returns a copy of pol to resolve against nodes, and only
@@ -2411,16 +2434,21 @@ func (pol *Policy) withNodesByTag(nodes views.Slice[types.NodeView]) *Policy {
 		return nil
 	}
 
-	byTag := make(map[string][]types.NodeView)
-
-	for _, node := range nodes.All() {
-		for _, tag := range node.Tags().All() {
-			byTag[tag] = append(byTag[tag], node)
-		}
-	}
-
 	indexed := *pol
-	indexed.nodesByTag = byTag
+	// On first use: a compile that carries every tag resolves none.
+	indexed.nodesByTag = sync.OnceValue(func() map[string][]types.NodeView {
+		nodeWalks.Add(1)
+
+		byTag := make(map[string][]types.NodeView)
+
+		for _, node := range nodes.All() {
+			for _, tag := range node.Tags().All() {
+				byTag[tag] = append(byTag[tag], node)
+			}
+		}
+
+		return byTag
+	})
 
 	return &indexed
 }
@@ -3129,6 +3157,12 @@ func (p *Policy) validate() error {
 		// Tailscale requires cap names to be {domain}/{path} (no URL scheme)
 		// and rejects caps in the tailscale.com domain.
 		for capName := range grant.App {
+			if IsSourceCap(string(capName)) {
+				errs = append(errs, fmt.Errorf("%w: app %q", ErrCapReserved, capName))
+
+				continue
+			}
+
 			err := validateCapabilityName(string(capName))
 			if err != nil {
 				errs = append(errs, err)
@@ -3332,6 +3366,10 @@ func (p *Policy) validate() error {
 		}
 
 		for _, attr := range na.Attrs {
+			if IsSourceCap(string(attr)) {
+				errs = append(errs, fmt.Errorf("%w: nodeAttrs %q", ErrCapReserved, attr))
+			}
+
 			issue, ok := nodeAttrUnsupportedCaps[attr]
 			if ok {
 				errs = append(
@@ -3460,7 +3498,8 @@ func (p *Policy) validate() error {
 // SSHCheckPeriod represents the check period for SSH "check" mode rules.
 // nil means not specified (runtime default of 12h applies).
 // [SSHCheckPeriod.Always]=true means "always" (check on every request).
-// [SSHCheckPeriod.Duration] is an explicit period (min 1m, max 168h).
+// [SSHCheckPeriod.Duration] is an explicit period, at most 168h; the
+// hosted service takes one under a minute.
 type SSHCheckPeriod struct {
 	Always   bool
 	Duration time.Duration
@@ -3874,11 +3913,29 @@ func unmarshalPolicy(b []byte) (*Policy, error) {
 		return nil, fmt.Errorf("parsing policy from bytes: %w", semanticPlaced(err))
 	}
 
+	policy.compactAppValues()
+
 	if err := policy.validate(); err != nil { //nolint:noinlineerr
 		return nil, err
 	}
 
 	return &policy, nil
+}
+
+// compactAppValues drops the spacing the author put in grants' app values:
+// clients are sent them compact, and the filter chunks they land in are
+// named by their bytes.
+func (pol *Policy) compactAppValues() {
+	for _, g := range pol.Grants {
+		for _, vals := range g.App {
+			for i := range vals {
+				v := jsontext.Value(vals[i])
+				if v.Compact() == nil {
+					vals[i] = tailcfg.RawMessage(v)
+				}
+			}
+		}
+	}
 }
 
 // validateProtocolPortCompatibility checks that only TCP, UDP, and SCTP [Protocol]s
@@ -3979,10 +4036,10 @@ func validateDERPMap(dm *tailcfg.DERPMap) []error {
 	return errs
 }
 
-// validateTests enforces the four shape rules a tests-block entry must
+// validateTests enforces the shape rules a tests-block entry must
 // follow: a tests entry describes one connection attempt to one specific
-// destination port over a connection-oriented protocol and asserts
-// whether that attempt is allowed or denied. The same shapes remain
+// destination port and asserts whether that attempt is allowed or denied.
+// The same shapes remain
 // valid inside [ACL] or [Grant] destinations where the rule does not apply.
 func validateTests(pol *Policy, tests []PolicyTest) error {
 	var errs []error
@@ -3990,21 +4047,6 @@ func validateTests(pol *Policy, tests []PolicyTest) error {
 	for i, t := range tests {
 		if len(t.Accept) == 0 && len(t.Deny) == 0 {
 			errs = append(errs, testEntryErr("tests", i, "", ErrTestEmptyAssertions))
-		}
-
-		if t.Proto != "" &&
-			t.Proto != ProtocolNameTCP &&
-			t.Proto != ProtocolNameUDP &&
-			t.Proto != ProtocolNameSCTP {
-			errs = append(
-				errs,
-				testEntryErr(
-					"tests",
-					i,
-					"",
-					fmt.Errorf("%w: %q", ErrTestProtocolNotAllowed, t.Proto),
-				),
-			)
 		}
 
 		for _, dst := range t.Accept {
@@ -4114,6 +4156,22 @@ func validateSSHTests(pol *Policy, tests []SSHPolicyTest) error {
 	return nil
 }
 
+// namesOne reports whether alias is what a test may name: one user, group,
+// tag, host or address. Tailscale SaaS refuses a range, "*", an autogroup and
+// the users of a domain on either side of a tests or sshTests entry. Running
+// the tests checks it, not the parse, so that a stored policy with such a
+// test still loads.
+func namesOne(pol *Policy, alias Alias) bool {
+	switch a := alias.(type) {
+	case Asterix, *AutoGroup:
+		return false
+	case *Username:
+		return !strings.HasPrefix(string(*a), "user:*@")
+	}
+
+	return !isAddressRange(pol, alias)
+}
+
 // isAddressRange reports whether alias is a CIDR, or a hosts: entry
 // holding one, that names more than one address. A bare IP parses as a
 // `/BitLen` prefix and names one.
@@ -4160,7 +4218,7 @@ func validateSSHTestDestination(pol *Policy, alias Alias) error {
 
 	switch a := alias.(type) {
 	case *AutoGroup:
-		// tagged/self/nonroot pass to engine evaluation.
+		// The rest are refused when the test runs, see [namesOne].
 		if *a == AutoGroupInternet || *a == AutoGroupMember {
 			return fmt.Errorf("%w %q", ErrSSHTestDstDisallowedElement, dst)
 		}

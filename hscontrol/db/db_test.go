@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/config"
@@ -135,13 +136,14 @@ func TestSQLiteMigrationAndDataValidation(t *testing.T) {
 				}
 
 				requireUpgradeKeepsAdmission(t, hsdb, nodes)
+				requireAwaitsInserts(t, hsdb)
 
 				// Pre-auth key ids are preserved, so every node keeps its key.
 				for _, n := range nodes {
 					require.NotNil(t, n.AuthKeyID, "node %d", n.ID)
 					assert.Equal(t, uint64(n.ID), *n.AuthKeyID, "node %d", n.ID)
 					require.NotNil(t, n.AuthKey, "node %d", n.ID)
-					assert.Equal(t, types.CredentialPreAuthKey, n.AuthKey.Kind)
+					assert.Equal(t, *n.AuthKeyID, n.AuthKey.ID)
 				}
 
 				used, err := hsdb.GetPreAuthKeyByID(2)
@@ -550,6 +552,23 @@ func TestConstraints(t *testing.T) {
 	}
 }
 
+// requireAwaitsInserts holds that the database takes the insert of [AwaitInsert]
+// for a free ID and a used one: a column that must have a value would have the
+// server try for ever.
+func requireAwaitsInserts(t *testing.T, hsdb *HSDatabase) {
+	t.Helper()
+
+	for _, table := range []string{"nodes", "users", "policies"} {
+		tx := hsdb.DB.Begin()
+		require.NoError(t, AwaitInsert(tx, table, 1<<40), table)
+		require.NoError(t, AwaitInsert(tx, table, 1<<40), table)
+		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
+// TestAwaitInsertIsTaken is requireAwaitsInserts for a new database.
+func TestAwaitInsertIsTaken(t *testing.T) { eachDB(t, requireAwaitsInserts) }
+
 // TestPostgresMigrationAndDataValidation tests specific PostgreSQL migration scenarios
 // and validates data integrity after migration. All migrations that require data validation
 // should be added here.
@@ -587,6 +606,7 @@ func TestPostgresMigrationAndDataValidation(t *testing.T) {
 				}
 
 				requireUpgradeKeepsAdmission(t, hsdb, nodes)
+				requireAwaitsInserts(t, hsdb)
 
 				legacy, err := hsdb.GetPreAuthKey(legacyPlaintextKey)
 				require.NoError(t, err)
@@ -1172,6 +1192,26 @@ func sqliteTestConfig(path string) *types.Config {
 		},
 		Policy: types.PolicyConfig{Mode: types.PolicyModeDB},
 	}
+}
+
+// TestSQLiteMemoryOutlivesIdleHours: a :memory: database lives as long as its
+// one connection, so a server that stays quiet for hours keeps its data.
+func TestSQLiteMemoryOutlivesIdleHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hsdb, err := NewHeadscaleDatabase(t.Context(), sqliteTestConfig(":memory:"))
+		require.NoError(t, err)
+
+		defer func() { require.NoError(t, hsdb.Close()) }()
+
+		created := hsdb.CreateUserForTest("quiet")
+
+		time.Sleep(2 * time.Hour) //nolint:forbidigo // synctest fake clock
+		synctest.Wait()
+
+		got, err := hsdb.GetUserByID(types.UserID(created.ID))
+		require.NoError(t, err)
+		require.Equal(t, "quiet", got.Name)
+	})
 }
 
 // TestSQLiteMigrationKeepsPreAuthKeySequence deletes keys before the upgrade
@@ -1851,7 +1891,13 @@ func TestCreatedByUserMigration(t *testing.T) {
 
 			var cred types.Credential
 			require.NoError(t, hsdb.DB.First(&cred, key.ID).Error)
-			assert.Nil(t, cred.CreatedByUserID, "the user is forgotten")
+			require.NotNil(t, cred.CreatedByUserID)
+			assert.Equal(
+				t,
+				types.MakerGone,
+				*cred.CreatedByUserID,
+				"the user is forgotten",
+			)
 		})
 	}
 }

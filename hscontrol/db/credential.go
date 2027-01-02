@@ -11,12 +11,32 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// revokedNow is the time a revoke stores: in UTC, because SQLite compares
-// stored times as text and the removal compares them with its cutoff; and
-// to the microsecond, which PostgreSQL keeps, so every database answers the
+// storedNow is now as a write to a credential stores it: in UTC, because SQLite
+// compares stored times as text and the removal compares them with its cutoff;
+// and to the microsecond, which PostgreSQL keeps, so every database answers the
 // same time.
-func revokedNow() time.Time {
+func storedNow() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
+}
+
+// insertCredential stores the new cred, of any kind, with its times cut to the
+// microsecond: PostgreSQL would round them, and the API shows them cut, so an
+// uncut credential works after the end that is shown. Both times are cut, so its
+// lifetime stays as asked. cred holds what is stored; the caller's times are not
+// written to.
+func insertCredential(tx *gorm.DB, cred *types.Credential) error {
+	created := storedNow()
+	if cred.CreatedAt != nil {
+		created = cred.CreatedAt.Truncate(time.Microsecond)
+	}
+
+	cred.CreatedAt = &created
+
+	if cred.Expiration != nil {
+		cred.Expiration = new(cred.Expiration.Truncate(time.Microsecond))
+	}
+
+	return tx.Create(cred).Error
 }
 
 // revokeCredential ends the credential of kind that cond matches, every kind
@@ -32,7 +52,7 @@ func revokeCredential(
 	notFound error,
 ) error {
 	res := tx.Model(&types.Credential{}).Where("kind = ?", kind).Where(cond, arg).
-		Update("revoked", gorm.Expr("COALESCE(revoked, ?)", revokedNow()))
+		Update("revoked", gorm.Expr("COALESCE(revoked, ?)", storedNow()))
 	if res.Error != nil {
 		return res.Error
 	}
@@ -42,6 +62,43 @@ func revokeCredential(
 	}
 
 	return nil
+}
+
+// expireCredential ends the credential of kind with id now. One that has ended
+// already keeps its end: a later one would let it work again until then. The end is
+// compared here and not in SQL, as in [HSDatabase.DestroyRevokedCredentialsBefore],
+// with the row locked. No such credential is notFound.
+func expireCredential(
+	tx *gorm.DB,
+	kind types.CredentialKind,
+	id uint64,
+	notFound error,
+) error {
+	var rows []types.Credential
+
+	err := tx.Select("expiration").
+		Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		Where("kind = ? AND id = ?", kind, id).
+		Find(&rows).
+		Error
+	if err != nil {
+		return err
+	}
+
+	if len(rows) == 0 {
+		return notFound
+	}
+
+	// Cut down, never up: the credential has ended when this answers.
+	now := storedNow()
+	if end := rows[0].Expiration; end != nil && !end.After(now) {
+		return nil
+	}
+
+	return tx.Model(&types.Credential{}).
+		Where("kind = ? AND id = ?", kind, id).
+		Update("expiration", now).
+		Error
 }
 
 // DestroyRevokedCredentialsBefore removes every credential revoked before

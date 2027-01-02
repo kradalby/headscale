@@ -2,6 +2,7 @@ package apiv2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
+	"gorm.io/gorm"
 )
 
 func init() {
@@ -218,6 +220,10 @@ func registerKeys(api huma.API, b Backend) {
 			if err == nil {
 				return &keyOutput{Body: oauthClientToKey(client, "")}, nil
 			}
+
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, mapError("reading oauth client", err)
+			}
 		}
 
 		err = requireKeyScope(ctx, scope.AuthKeysRead)
@@ -269,6 +275,10 @@ func registerKeys(api huma.API, b Backend) {
 				}
 
 				return &deleteKeyOutput{}, nil
+			}
+
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, mapError("reading oauth client", err)
 			}
 		}
 
@@ -442,9 +452,9 @@ func createAuthKey(
 	switch {
 	case len(create.Tags) > 0:
 		// Every tag must be defined in policy, also for an admin key (probe-A
-		// A1). A key minted by an OAuth token may only carry tags within the
-		// token's grant (held directly, or owned by a held tag), matching
-		// SetNodeTags. An admin key records its user as the key's creator.
+		// A1). A key minted by an OAuth token may only carry the tags of the
+		// token, or tags they own, matching SetNodeTags. An admin key records
+		// its user as the key's creator.
 		checkTags = func(pol state.TagPolicy) error {
 			err := undefinedTagsRefused(pol, create.Tags)
 			if err != nil {
@@ -452,7 +462,7 @@ func createAuthKey(
 			}
 
 			if isOAuth {
-				if refused := unownedTags(pol, create.Tags, tokenTags); len(refused) > 0 {
+				if refused := pol.TagsRefused(tokenTags, create.Tags); len(refused) > 0 {
 					return tagsRefused("", refused)
 				}
 			}
@@ -482,7 +492,9 @@ func createAuthKey(
 		userID = &uid
 	}
 
-	expiration := time.Now().Add(expiryDuration(body.ExpirySeconds))
+	// One clock reading for both: Terraform fails on a lifetime it did not ask for.
+	created := time.Now().UTC()
+	expiration := created.Add(expiryDuration(body.ExpirySeconds))
 
 	k := db.NewPreAuthKey{
 		User:        userID,
@@ -493,6 +505,7 @@ func createAuthKey(
 		Expiration:  &expiration,
 		Description: body.Description,
 		ByToken:     isOAuth,
+		Created:     created,
 	}
 
 	// The maker, for /api/headscale/v0's createdBy; no answer here shows it.
@@ -590,7 +603,7 @@ func createOAuthClient(
 			// tokens then take any tag: Tailscale allows it (probe-U U1a,
 			// U1h-U1j).
 			if tokenTags, isOAuth := principalTags(ctx); isOAuth {
-				if unowned := unownedTags(pol, body.Tags, tokenTags); len(unowned) > 0 {
+				if unowned := pol.TagsRefused(tokenTags, body.Tags); len(unowned) > 0 {
 					refused = tagsRefused("", unowned)
 				}
 			}

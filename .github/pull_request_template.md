@@ -13,6 +13,7 @@ If you find mistakes in the documentation, please submit a fix to the documentat
 <!-- Please tick if the following things apply. You… -->
 
 - [ ] have read the [CONTRIBUTING.md](./CONTRIBUTING.md) file
+- [ ] agree that this contribution is licensed under the [EUPL-1.2](https://github.com/juanfont/headscale/blob/main/LICENSE), and have the right to give it under that licence
 - [ ] raised a GitHub issue or discussed it on the projects chat beforehand
 - [ ] added unit tests
 - [ ] added integration tests

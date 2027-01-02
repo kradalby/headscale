@@ -58,9 +58,7 @@ func oidcUser(id uint, issuer, name, email string) types.User {
 // SaaS cannot have. The ambiguous ones match nobody by the #3160 rule
 // (never pick one of two equal matches), not by SaaS evidence.
 var userTokenOverlays = []userTokenOverlay{
-	{
-		name: "",
-	},
+	{name: ""},
 	{
 		name: "name-is-owner-email",
 		add: types.Users{
@@ -329,11 +327,11 @@ func runUserTokenCompat(
 	// already running the policy.
 	runtime, runtimeErr := NewPolicyManager(policyJSON, saasUsers, saasNodes.ViewSlice())
 	if runtimeErr == nil {
-		_, _, runtimeErr = runtime.SetUsers(users)
+		_, _, runtimeErr = replaceUsers(&runtime, users)
 	}
 
 	if runtimeErr == nil {
-		_, runtimeErr = runtime.SetNodes(nodes.ViewSlice())
+		_, runtimeErr = replaceNodes(&runtime, nodes.ViewSlice())
 	}
 
 	managers := []struct {
@@ -492,7 +490,7 @@ func userTokenCaptureMismatch(
 			append(cmpOptions(), cmpopts.EquateEmpty())...)
 	case "capmap":
 		tn, err := node.View().
-			TailNode(0, noRoutes, nodeAttrsCompatConfig(c), pm.NodeCapMap(node.ID))
+			TailNode(0, noRoutes, nodeAttrsCompatConfig(c), nodeAttrsCompatConfig(c).DNSView(), pm.NodeCapMap(node.ID))
 		if err != nil {
 			return err.Error()
 		}
@@ -588,7 +586,7 @@ func userTokenOverlayMismatch(
 		}
 	case "tag-owner":
 		for tag := range pol.TagOwners {
-			if pm.NodeCanHaveTag(node.View(), string(tag)) {
+			if deviceMayGive(pm, node.View(), string(tag)) {
 				got = append(got, string(tag))
 			}
 		}

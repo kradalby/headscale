@@ -197,20 +197,25 @@ func TestSchemaTypes(t *testing.T) {
 			def: true,
 		},
 		{
-			path: "tuning.batcher_workers",
+			path: "tuning.node_store_batch_size",
 			want: typeInfo{
 				Label:  "integer",
 				Anchor: "#type-integer",
 				Nix:    "lib.types.int",
 			},
-			def:     0,
-			defText: "three quarters of the CPU cores, at least one",
+			def:     100,
+			defText: "chosen at start",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			k, ok := byPath[tt.path]
 			require.True(t, ok)
+
+			if tt.defText != "" {
+				k.Field.Tag += ` defaulttext:"chosen at start"`
+				require.NoError(t, k.describeLeaf(tt.def, nil))
+			}
 
 			if diff := gocmp.Diff(tt.want, k.Type); diff != "" {
 				t.Errorf("type (-want +got):\n%s", diff)
@@ -458,7 +463,9 @@ func TestExamples(t *testing.T) {
 
 			l, err := Load(writeConfig(t, string(file)), true, nil)
 			require.NoError(t, err)
+
 			require.Empty(t, l.Warnings)
+
 			require.JSONEq(
 				t,
 				example,
@@ -471,7 +478,9 @@ func TestExamples(t *testing.T) {
 
 			l, err = Load(empty, true, []string{env})
 			require.NoError(t, err)
+
 			require.Empty(t, l.Warnings)
+
 			require.JSONEq(
 				t,
 				example,
@@ -579,7 +588,7 @@ func TestEnvValue(t *testing.T) {
 			name: "int",
 			v:    5,
 			want: "5",
-			keys: []string{"tuning.batcher_workers"},
+			keys: []string{"tuning.node_store_batch_size"},
 		},
 	}
 
@@ -593,7 +602,9 @@ func TestEnvValue(t *testing.T) {
 			for _, key := range tt.keys {
 				l, err := Load(empty, true, []string{configEnvName(key) + "=" + got})
 				require.NoError(t, err)
+
 				require.Empty(t, l.Warnings)
+
 				require.JSONEq(
 					t,
 					jsonText(t, tt.v),

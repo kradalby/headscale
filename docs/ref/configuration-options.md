@@ -414,6 +414,8 @@ Where the access control policy is kept: in a file headscale reads, or in the da
     policy:
       path: ""
       mode: file
+      capability_sources: true
+      filter_chunks: true
     ```
 
 ### `policy.path` { #policy.path data-toc-label="path" }
@@ -475,6 +477,60 @@ Where the policy is kept: in the file [`policy.path`](#policy.path), or in the d
 
     ```nix
     services.headscale.settings.policy.mode = "database";
+    ```
+
+### `policy.capability_sources` { #policy.capability_sources data-toc-label="capability_sources" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `true`
+- **Env:** `HEADSCALE_POLICY_CAPABILITY_SOURCES`
+
+Sends a rule's users, groups, tags and autogroups as node capabilities their members are stamped with: a member joining or leaving changes the capabilities its peers are sent with it, not the packet filter nodes in capability form are sent. Every peer then sees the selectors a node is in, group names included. Sources the client cannot match this way, and nodes that cannot be sent them (nodes announcing routes, approved or not, app connectors, service hosts, clients other than Tailscale's), stay as addresses. Off sends every source as addresses and stamps nothing. Read at startup only. In either mode a policy naming a capability under `https://headscale.net/cap/src/` is refused, a stored one at startup.
+
+=== "YAML"
+
+    ```yaml
+    policy:
+      capability_sources: false
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_POLICY_CAPABILITY_SOURCES=false
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.policy.capability_sources = false;
+    ```
+
+### `policy.filter_chunks` { #policy.filter_chunks data-toc-label="filter_chunks" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `true`
+- **Env:** `HEADSCALE_POLICY_FILTER_CHUNKS`
+
+Sends each node's packet filter as named chunks, so a change sends what changed instead of the whole filter: a chunk per rule, but one chunk for every app capability rule, sent whole again when any of them changes, since their order is what an application reads. Only Tailscale's own client is sent chunks; any other, tailscale-rs among them, is sent the whole filter. Off sends every client the whole filter. Independent of [`policy.capability_sources`](#policy.capability_sources). Read at startup only. Every map session starts by clearing what the client held, so this can be turned on and off between restarts. Tailscale's client holds chunks per map session, so even a rollback to a headscale release that sends no such clear leaves none behind; only a client reporting itself as Tailscale's while keeping chunks across sessions could hold stale ones.
+
+=== "YAML"
+
+    ```yaml
+    policy:
+      filter_chunks: false
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_POLICY_FILTER_CHUNKS=false
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.policy.filter_chunks = false;
     ```
 
 ## `log` { #log data-toc-label="log" }
@@ -603,7 +659,7 @@ Makes each new device wait for an administrator's approval before it joins the t
 - **Default:** `0s`
 - **Env:** `HEADSCALE_NODE_EXPIRY`
 
-The key expiry given to a node that registers without one, whatever the method (auth key, CLI, web, OIDC). An expiry the client asks for, [`oidc.use_expiry_from_token`](#oidc.use_expiry_from_token) and an admin's `headscale nodes expire` still apply. A tagged node registers with key expiry turned off and keeps this time for when it is turned on. Zero or negative disables the default.
+The longest key expiry a login gives a node, whatever the method (auth key, CLI, web, OIDC). A client that asks for an earlier expiry gets that one, and a later one is cut to this. [`oidc.use_expiry_from_token`](#oidc.use_expiry_from_token) replaces it for OIDC logins, and an admin can set any time with `headscale nodes set --expiry`. A tagged node registers with key expiry turned off and keeps this time for when it is turned on. Zero or negative sets no expiry and no limit.
 
 === "YAML"
 
@@ -1508,7 +1564,7 @@ The number of WAL frames after which the WAL is checkpointed automatically; zero
 
 ### `database.postgres` { #database.postgres data-toc-label="postgres" }
 
-PostgreSQL, read only when [`database.type`](#database.type) is `postgres`. An empty `host`, `name`, `user`, `pass` or `ssl` leaves that setting to the driver, which reads the `PG*` environment variables and falls back to the defaults of libpq, PostgreSQL's client library: a local socket, the OS user, and TLS if the server offers it.
+PostgreSQL, read only when [`database.type`](#database.type) is `postgres`. An empty `host`, `name`, `user`, `pass` or `ssl` leaves that setting to the driver, which reads the `PG*` environment variables and falls back to the defaults of libpq, PostgreSQL's client library: a local socket, the OS user, and TLS if the server offers it. A connection pooler in front of PostgreSQL must run in session mode: the lock that keeps a second server off the database belongs to a session.
 
 ??? example "All `database.postgres` keys and defaults"
 
@@ -3466,8 +3522,6 @@ Holds performance settings that rarely need changing.
     ```yaml
     tuning:
       batch_change_delay: 800ms
-      node_mapsession_buffered_chan_size: 30
-      batcher_workers: 0
       register_cache_expiration: 15m
       register_cache_max_entries: 1024
       node_store_batch_size: 100
@@ -3499,60 +3553,6 @@ How often queued changes are sent to clients as one update; must be positive.
 
     ```nix
     services.headscale.settings.tuning.batch_change_delay = "500ms";
-    ```
-
-### `tuning.node_mapsession_buffered_chan_size` { #tuning.node_mapsession_buffered_chan_size data-toc-label="node_mapsession_buffered_chan_size" }
-
-- **Type:** [integer](#type-integer)
-- **Default:** `30`
-- **Env:** `HEADSCALE_TUNING_NODE_MAPSESSION_BUFFERED_CHAN_SIZE`
-
-How many map updates are queued per connected client.
-
-=== "YAML"
-
-    ```yaml
-    tuning:
-      node_mapsession_buffered_chan_size: 60
-    ```
-
-=== "Environment"
-
-    ```shell
-    export HEADSCALE_TUNING_NODE_MAPSESSION_BUFFERED_CHAN_SIZE=60
-    ```
-
-=== "NixOS"
-
-    ```nix
-    services.headscale.settings.tuning.node_mapsession_buffered_chan_size = 60;
-    ```
-
-### `tuning.batcher_workers` { #tuning.batcher_workers data-toc-label="batcher_workers" }
-
-- **Type:** [integer](#type-integer)
-- **Default:** `0` (three quarters of the CPU cores, at least one)
-- **Env:** `HEADSCALE_TUNING_BATCHER_WORKERS`
-
-The number of workers building map updates for connected clients. Zero picks the number from the CPU count.
-
-=== "YAML"
-
-    ```yaml
-    tuning:
-      batcher_workers: 8
-    ```
-
-=== "Environment"
-
-    ```shell
-    export HEADSCALE_TUNING_BATCHER_WORKERS=8
-    ```
-
-=== "NixOS"
-
-    ```nix
-    services.headscale.settings.tuning.batcher_workers = 8;
     ```
 
 ### `tuning.register_cache_expiration` { #tuning.register_cache_expiration data-toc-label="register_cache_expiration" }
@@ -3615,7 +3615,7 @@ Bounds pending registrations. At capacity, new registrations are refused without
 - **Default:** `100`
 - **Env:** `HEADSCALE_TUNING_NODE_STORE_BATCH_SIZE`
 
-How many node changes are batched before the in-memory node state, peer relationships included, is rebuilt; must be positive. Higher values save CPU on bulk changes but delay each change until its batch is full or [`tuning.node_store_batch_timeout`](#tuning.node_store_batch_timeout) passes.
+The maximum number of writes a graph commit waits to collect during an HA route outage; must be positive. Outside an outage, commits do not wait for a batch. Writes arriving during a commit can share the next one, with affected graph inputs and derived values updated together.
 
 === "YAML"
 
@@ -3642,7 +3642,7 @@ How many node changes are batched before the in-memory node state, peer relation
 - **Default:** `500ms`
 - **Env:** `HEADSCALE_TUNING_NODE_STORE_BATCH_TIMEOUT`
 
-The longest a partial batch of node changes waits before the rebuild; must be positive. Lower values answer single changes faster at the cost of more rebuilds.
+The longest a graph commit waits to collect writes during an HA route outage; must be positive. Outside an outage, commits do not wait for this timeout.
 
 === "YAML"
 
@@ -3733,4 +3733,6 @@ one logs a warning, each saying what to do instead, as the table does.
 | <span id="tls_letsencrypt_challenge_type"></span>`tls_letsencrypt_challenge_type`                                         | 0.30       | use [`tls.acme.challenge_type`](#tls.acme.challenge_type)                                                                                                                                                                                      |
 | <span id="tls_letsencrypt_hostname"></span>`tls_letsencrypt_hostname`                                                     | 0.30       | use [`tls.acme.hostname`](#tls.acme.hostname)                                                                                                                                                                                                  |
 | <span id="tls_letsencrypt_listen"></span>`tls_letsencrypt_listen`                                                         | 0.30       | use [`tls.acme.http_listen_addr`](#tls.acme.http_listen_addr)                                                                                                                                                                                  |
+| <span id="tuning.batcher_workers"></span>`tuning.batcher_workers`                                                         | 0.30       | remove it: graph map streams do not use worker counts                                                                                                                                                                                          |
+| <span id="tuning.node_mapsession_buffered_chan_size"></span>`tuning.node_mapsession_buffered_chan_size`                   | 0.30       | remove it: graph map streams do not use this queue size                                                                                                                                                                                        |
 | <span id="tuning.notifier_send_timeout"></span>`tuning.notifier_send_timeout`                                             | 0.30       | remove it: it had no effect                                                                                                                                                                                                                    |

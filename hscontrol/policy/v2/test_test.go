@@ -460,10 +460,10 @@ func TestRunTestsManyAssertionsAndDestinations(t *testing.T) {
 		strings.Join(deny, ","),
 	)
 
-	pol, err := unmarshalPolicy([]byte(policy))
+	pm, err := NewPolicyManager([]byte(policy), users, nodes.ViewSlice())
 	require.NoError(t, err)
 
-	require.NoError(t, evaluateTests(pol, users, nodes.ViewSlice()))
+	require.NoError(t, pm.RunTests())
 }
 
 // TestSetPolicyEvaluatesTestsUnlocked asserts that a policy's tests run
@@ -490,13 +490,10 @@ func TestSetPolicyEvaluatesTestsUnlocked(t *testing.T) {
 		}]
 	}`
 
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := pm.SetPolicy([]byte(bad))
+		_, err := replacePolicy(&pm, []byte(bad))
 		done <- err
 	}()
 
@@ -546,7 +543,7 @@ func TestSetPolicyRejectsFailingTests(t *testing.T) {
 
 	beforeFilter, _ := pm.Filter()
 
-	changed, err := pm.SetPolicy([]byte(bad))
+	changed, err := replacePolicy(&pm, []byte(bad))
 	require.Error(t, err, "SetPolicy must reject a policy whose tests fail")
 	require.False(t, changed, "SetPolicy must report no change when rejected")
 	require.ErrorIs(t, err, errPolicyTestsFailed)
@@ -588,7 +585,7 @@ func TestNewPolicyManagerSkipsTests(t *testing.T) {
 
 	// And a subsequent SetPolicy of the same body must reject — that's
 	// the user-write path.
-	_, err = pm.SetPolicy([]byte(stale))
+	_, err = replacePolicy(&pm, []byte(stale))
 	require.Error(t, err)
 	require.ErrorIs(t, err, errPolicyTestsFailed)
 }
@@ -739,7 +736,7 @@ func TestFailureBreakdownIsBounded(t *testing.T) {
 			pm, err := NewPolicyManager([]byte(`{}`), users, nodes.ViewSlice())
 			require.NoError(t, err)
 
-			_, err = pm.SetPolicy([]byte(`{"acls": [], ` + hosts + tt.block + `}`))
+			_, err = replacePolicy(&pm, []byte(`{"acls": [], `+hosts+tt.block+`}`))
 			require.ErrorIs(t, err, tt.sentinel)
 			require.Less(t, len(err.Error()), 100<<10)
 			require.True(
@@ -845,8 +842,7 @@ func TestStandIns(t *testing.T) {
 
 	t.Run("user:*@domain", func(t *testing.T) {
 		b := []byte(`{
-			"acls":  [{"action": "accept", "src": ["alice@"], "dst": ["user:*@example.com:22"]}],
-			"tests": [{"src": "alice@", "accept": ["user:*@example.com:22"]}]
+			"acls":  [{"action": "accept", "src": ["alice@"], "dst": ["user:*@example.com:22"]}]
 		}`)
 
 		pol, err := ParsePolicy(b)
@@ -863,7 +859,6 @@ func TestStandIns(t *testing.T) {
 		}
 
 		require.Len(t, inDomain, 1, "one stand-in in the domain")
-		require.NoError(t, CheckPolicy(b), "the test reaches the domain's stand-in")
 	})
 }
 

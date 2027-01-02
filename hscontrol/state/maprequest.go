@@ -1,6 +1,5 @@
-// Package state provides pure functions for processing [tailcfg.MapRequest] data.
-// These functions are extracted from [State.UpdateNodeFromMapRequest] to improve
-// testability and maintainability.
+// Pure functions for processing [tailcfg.MapRequest] data, extracted from
+// [State.UpdateNodeFromMapRequest] so they can be tested alone.
 
 package state
 
@@ -10,41 +9,28 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/views"
 )
 
-// mapRequestDelta carries the classified facts extracted from one MapRequest
-// against the currently-stored node. It separates the raw wire-level peer
-// change (what the client actually sent) from the broadcast/persist/policy
-// decisions made from it, so that each downstream decision (broadcast, persist,
-// policy refresh, relation rebuild) sees only its own input.
+// mapRequestDelta carries the facts compared from one MapRequest against the
+// currently-stored node. It separates the raw wire-level peer change (what
+// the client actually sent) from the store, persist and route-approval
+// decisions made from it.
 //
-// Construction happens once per MapRequest inside the NodeStore write callback
-// (so comparisons run against serialized current state); classification happens
-// after the write succeeds. Splitting these avoids redoing comparisons and
-// avoids having the broadcast classifier depend on incidental branch order.
+// It is built inside the writer closure, so comparisons run against the node
+// the write replaces.
 type mapRequestDelta struct {
 	// peerChange is the wire-level delta produced by
 	// [types.Node.PeerChangeFromMapRequest] - LastSeen is always stamped.
 	peerChange tailcfg.PeerChange
 
+	// hostinfo is the Hostinfo of the request with the NetInfo to keep; nil if the
+	// request has none.
+	hostinfo *tailcfg.Hostinfo
+
 	// hostinfoChanged reports whether anything in Hostinfo changed apart
 	// from PreferredDERP (tracked by derpChanged) and DERP latency jitter.
 	// It gates storing and persisting the new Hostinfo.
 	hostinfoChanged bool
-
-	// peerHostinfoChanged reports whether a Hostinfo field that peers read
-	// changed (see [peerHostinfoEqual]). Only that forces a whole-node resend.
-	peerHostinfoChanged bool
-
-	// capVerChanged reports whether the client's capability version
-	// changed. Peers read it as [tailcfg.Node.Cap], so it forces a
-	// whole-node resend.
-	capVerChanged bool
-
-	// dnsMetadataChanged reports whether a Hostinfo field feeding the
-	// node's NextDNS device metadata (Hostname, OS) changed.
-	dnsMetadataChanged bool
 
 	// routesChanged reports whether announced routes (RoutableIPs)
 	// changed. Routes are policy and election inputs, so they are tracked
@@ -52,21 +38,15 @@ type mapRequestDelta struct {
 	routesChanged bool
 
 	// derpChanged reports whether PreferredDERP changed. oldDERP/newDERP
-	// carry the values; DERP zero means "unchanged" on the wire, so
-	// clearing DERP to zero cannot be sent as a patch and forces a
-	// whole-peer update.
+	// carry the values; DERP zero means "unchanged" on the wire, so a
+	// clear-to-zero is invisible to the peer change.
 	derpChanged      bool
 	oldDERP, newDERP tailcfg.DERPRegionID
 
-	// endpointBroadcast reports whether the endpoint delta is worth fanning
-	// out (i.e., a newly-added useful non-STUN endpoint). Storage still
-	// happens regardless; this gates only broadcast.
-	endpointBroadcast bool
-
-	// discoKeyChanged reports whether the node's discovery key changed.
-	// Key patches already carry the resulting endpoints/expiry,
-	// so a key change subsumes endpoint/DERP patches.
-	discoKeyChanged bool
+	// renamed reports whether the hostname changed. That is no part of
+	// hostinfoChanged: older versions stored the Hostinfo as reported, with a
+	// hostname they had rewritten.
+	renamed bool
 
 	// persistWorthy reports whether the request carries data that should
 	// hit the database. LastSeen-only updates are not persist-worthy.
@@ -76,15 +56,70 @@ type mapRequestDelta struct {
 // MarshalZerologObject implements [zerolog.LogObjectMarshaler].
 func (d mapRequestDelta) MarshalZerologObject(e *zerolog.Event) {
 	e.Bool("hostinfo.changed", d.hostinfoChanged).
-		Bool("hostinfo.peer_changed", d.peerHostinfoChanged).
-		Bool("capver.changed", d.capVerChanged).
 		Bool("routes.changed", d.routesChanged).
 		Bool("derp.changed", d.derpChanged).
 		Int("derp.old", int(d.oldDERP)).
 		Int("derp.new", int(d.newDERP)).
-		Bool("endpoint.broadcast", d.endpointBroadcast).
-		Bool("disco_key.changed", d.discoKeyChanged).
 		Bool("persist", d.persistWorthy)
+}
+
+// mapRequestDeltaOf classifies req against what the server has of node.
+func mapRequestDeltaOf(node *types.Node, req tailcfg.MapRequest) mapRequestDelta {
+	var d mapRequestDelta
+
+	// Capture the raw wire-level peer change; LastSeen is always
+	// stamped.
+	d.peerChange = node.PeerChangeFromMapRequest(req)
+
+	// Normalize before comparing. A nil req.Hostinfo means the client
+	// did not send one (e.g., endpoint-only/lite requests); we must NOT
+	// clobber the stored Hostinfo with a shell containing only NetInfo.
+	// When Hostinfo is present but NetInfo is omitted (Tailscale >= 1.66
+	// sends NetInfo only when it changed), the stored NetInfo is carried
+	// over. Every comparison below runs against this normalized value,
+	// otherwise an omitted NetInfo reads as a Hostinfo change.
+	if req.Hostinfo != nil {
+		// Copy so the comparison never mutates the caller's request.
+		hi := *req.Hostinfo
+		hi.NetInfo = netInfoFromMapRequest(node.ID, node.Hostinfo, req.Hostinfo)
+		d.hostinfo = &hi
+	}
+
+	// DERP comparison is independent of the rest of Hostinfo: DERP zero
+	// on the wire means "unchanged", so a clear-to-zero must be detected
+	// here. A request without Hostinfo says nothing about DERP, so it
+	// compares equal.
+	storedDERP := hostinfoDERP(node.Hostinfo)
+	requestedDERP := storedDERP
+
+	if d.hostinfo != nil {
+		requestedDERP = hostinfoDERP(d.hostinfo)
+	}
+
+	d.oldDERP = storedDERP
+	d.newDERP = requestedDERP
+	d.derpChanged = requestedDERP != storedDERP
+
+	// Routes are policy and election inputs, so they are compared on
+	// their own.
+	d.routesChanged = d.hostinfo != nil &&
+		routesChanged(node.View(), d.hostinfo)
+	d.hostinfoChanged = d.hostinfo != nil &&
+		!hostinfoEqual(node.Hostinfo, d.hostinfo)
+
+	d.renamed = d.hostinfo != nil && d.hostinfo.Hostname != "" &&
+		d.hostinfo.Hostname != node.Hostname
+
+	// A change carrying only an updated LastSeen is not worth a
+	// full-row database UPDATE: LastSeen is best-effort and rides
+	// along the next substantive write. DERP is called out because
+	// peerChangePersistWorthy cannot see a clear-to-zero.
+	d.persistWorthy = peerChangePersistWorthy(d.peerChange) ||
+		d.hostinfoChanged ||
+		d.derpChanged ||
+		d.renamed
+
+	return d
 }
 
 // netInfoFromMapRequest determines the correct [tailcfg.NetInfo] to use.
@@ -157,18 +192,6 @@ func hostinfoEqual(oldHI, newHI *tailcfg.Hostinfo) bool {
 	newCopy.NetInfo = nil
 
 	return oldCopy.Equal(&newCopy)
-}
-
-// peerHostinfoEqual reports whether a and b agree on what peers are sent of
-// them ([types.PeerHostinfo]) and on the routes this server feeds into policy.
-// Everything else is stored but never fanned out.
-func peerHostinfoEqual(a, b tailcfg.HostinfoView) bool {
-	if !a.Valid() || !b.Valid() {
-		return a.Valid() == b.Valid()
-	}
-
-	return types.PeerHostinfo(a).Equal(types.PeerHostinfo(b)) &&
-		views.SliceEqual(a.RoutableIPs(), b.RoutableIPs())
 }
 
 // netInfoEqualIgnoringDERP compares two NetInfo values via

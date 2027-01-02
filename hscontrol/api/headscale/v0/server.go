@@ -78,9 +78,9 @@ type OAuthClientReference struct {
 }
 
 type Authorization struct {
-	Scopes    []string  `doc:"The scopes the request has. An API key and the unix socket have all."                                         json:"scopes"  nullable:"false"`
-	Tags      []string  `doc:"The tags the caller may give, with those they own in the policy. null: tags do not limit the caller."         json:"tags"    nullable:"true"`
-	Resources Resources `doc:"The resources the scopes apply to. own is reserved; a client that does not know a value must act as limited." enum:"all,own" json:"resources"`
+	Scopes    []string  `doc:"The scopes the request has. An API key and the unix socket have all."                                                                         json:"scopes"  nullable:"false"`
+	Tags      []string  `doc:"The tags the caller holds, with those they own in the policy. It gives all it holds, or only owned ones. null: tags do not limit the caller." json:"tags"    nullable:"true"`
+	Resources Resources `doc:"The resources the scopes apply to. own is reserved; a client that does not know a value must act as limited."                                 enum:"all,own" json:"resources"`
 }
 
 // Health answers GET /health when the server is healthy.
@@ -189,7 +189,7 @@ func registerConfig(api huma.API, b Backend) {
 		},
 	}, needs(scope.All), nil, func(_ context.Context, in *getConfigInput) (*getConfigOutput, error) {
 		out, err := config.GenerateExample(
-			b.Cfg,
+			b.State.DebugConfig(),
 			config.ExampleOptions{Docs: in.Docs, Redact: true, OmitClientOnly: true},
 		)
 		if err != nil {
@@ -332,9 +332,14 @@ func credentialCheckBusy() *Problem {
 }
 
 func unhealthy(detail string, reason HealthCode) *Problem {
+	return unhealthyFor(detail, reason, healthReasons[reason])
+}
+
+// unhealthyFor is [unhealthy] with a message of its own for the reason.
+func unhealthyFor(detail string, reason HealthCode, message string) *Problem {
 	p := newProblem(CodeUnhealthy, detail)
 	p.Details["reasons"] = []HealthMessage{
-		{Code: reason, Message: healthReasons[reason], Details: map[string]any{}},
+		{Code: reason, Message: message, Details: map[string]any{}},
 	}
 
 	return p

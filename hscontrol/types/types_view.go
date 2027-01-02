@@ -20,7 +20,7 @@ import (
 	"tailscale.com/types/views"
 )
 
-//go:generate go run tailscale.com/cmd/cloner  -clonefunc=false -type=User,Node,PreAuthKey,Credential
+//go:generate go run tailscale.com/cmd/cloner  -clonefunc=false -type=User,Node,PreAuthKey,Credential,JoinKey
 
 // View returns a read-only view of User.
 func (p *User) View() UserView {
@@ -245,13 +245,11 @@ func (v NodeView) CreatedByUserID() views.ValuePointer[uint] {
 // Tags cannot be removed once set (one-way transition).
 func (v NodeView) Tags() views.Slice[string] { return views.SliceOf(v.ж.Tags) }
 
-// When a node has been created with a pre-auth key, we keep the key
-// credential around: it can define the node's tags and must not be deleted
-// before the node. The association is to the unified [Credential] (kind
-// authkey), which is what auth_key_id references.
+// The pre-auth key the node joined with, and what a login asks of it. Whatever
+// else a key has can change without the node: read its row.
 func (v NodeView) AuthKeyID() views.ValuePointer[uint64] { return views.ValuePointerOf(v.ж.AuthKeyID) }
 
-func (v NodeView) AuthKey() CredentialView { return v.ж.AuthKey.View() }
+func (v NodeView) AuthKey() JoinKeyView { return v.ж.AuthKey.View() }
 
 // Ephemeral is taken from the key the node was created with. Logging in
 // again with another key keeps it, as Tailscale does; a user claiming a
@@ -264,6 +262,11 @@ func (v NodeView) Expiry() views.ValuePointer[time.Time] { return views.ValuePoi
 // is kept, and counts again once it is cleared. Tailscale stores the two
 // apart the same way.
 func (v NodeView) KeyExpiryDisabled() bool { return v.ж.KeyExpiryDisabled }
+
+// AskRefused says that the client of a user's device last asked for tags the
+// device may not have. As on Tailscale SaaS it is then nobody's to the policy,
+// until its client asks for others or logs in; see [Node.PolicyUser].
+func (v NodeView) AskRefused() bool { return v.ж.AskRefused }
 
 // LastSeen is when the node was last in contact with
 // headscale. It is best effort and not persisted.
@@ -280,12 +283,16 @@ func (v NodeView) ApprovedRoutes() views.Slice[netip.Prefix] {
 }
 
 // AutoApprovedRoutes are the approved routes only auto-approval granted.
-// The node loses one when it stops announcing it; a route an admin
-// approved stays.
+// A new node key, another announced set and another owner each have them judged
+// again: the node loses those that the policy does not approve then. A route an
+// admin approved stays.
 func (v NodeView) AutoApprovedRoutes() views.Slice[netip.Prefix] {
 	return views.SliceOf(v.ж.AutoApprovedRoutes)
 }
 func (v NodeView) CreatedAt() time.Time { return v.ж.CreatedAt }
+
+// UpdatedAt is the time of the last login, by which the State knows whether
+// one is stored. gorm would have every other write change it.
 func (v NodeView) UpdatedAt() time.Time { return v.ж.UpdatedAt }
 func (v NodeView) DeletedAt() views.ValuePointer[time.Time] {
 	return views.ValuePointerOf(v.ж.DeletedAt)
@@ -315,11 +322,36 @@ func (v NodeView) ActiveSessions() int { return v.ж.ActiveSessions }
 // and Disconnect logs it. Runtime-only.
 func (v NodeView) SessionEpoch() uint64 { return v.ж.SessionEpoch }
 
+// KeyLosses counts the logins that took the node's key for another node of
+// its device. A session tells by it that its client is that node now, whoever
+// has the key since; after a login of the node itself the client ends its old
+// session. Runtime-only.
+func (v NodeView) KeyLosses() uint64 { return v.ж.KeyLosses }
+
 // SessionStart is when the node's current run of control sessions
 // began: [State.Connect] sets it as the first of them opens, and an
 // overlapping reconnect keeps it. Primary election prefers the
 // oldest. Runtime-only.
 func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
+
+// OfflineSince is the LastSeen peers render while the node is offline:
+// its LastSeen as it went offline, or as its last session ended after
+// its key expired; zero for none. Contact while offline, a re-register
+// or a map request before the stream reopens, moves LastSeen alone, so
+// peers learn it only with the next of those. Main patches peers the
+// same way but renders the current LastSeen in full maps; see
+// DECISIONS.md. Nil until the world writes the node offline: a node
+// loaded offline renders LastSeen. Runtime-only.
+func (v NodeView) OfflineSince() views.ValuePointer[time.Time] {
+	return views.ValuePointerOf(v.ж.OfflineSince)
+}
+
+// ExpiryApplied is the key's expiry as the node's last write or the
+// expiry sweep found it, which maps render: renders never read the
+// clock, so a snapshot renders the same whenever it is read, and a key
+// that expires with nothing written reaches viewers with the sweep's
+// commit (DECISIONS.md, "Maps follow the expiry sweep"). Runtime-only.
+func (v NodeView) ExpiryApplied() bool { return v.ж.ExpiryApplied }
 
 // CapVer is the capability version from the node's latest MapRequest,
 // sent to peers as [tailcfg.Node.Cap]. Clients gate peer protocol
@@ -328,7 +360,12 @@ func (v NodeView) SessionStart() time.Time { return v.ж.SessionStart }
 // MapRequest, which clients read as "nothing new supported".
 // Runtime-only.
 func (v NodeView) CapVer() tailcfg.CapabilityVersion { return v.ж.CapVer }
-func (v NodeView) String() string                    { return v.ж.String() }
+
+// ReportGen orders the map reports applied to the node: each report
+// worth persisting takes a new, increasing value, published with it, so
+// a row write can say which reports it made durable. Memory only.
+func (v NodeView) ReportGen() uint64 { return v.ж.ReportGen }
+func (v NodeView) String() string    { return v.ж.String() }
 
 // A compilation failure here means this code must be regenerated, with the command at the top of this file.
 var _NodeViewNeedsRegeneration = Node(struct {
@@ -349,11 +386,12 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	CreatedByUserID    *uint
 	Tags               Strings
 	AuthKeyID          *uint64
-	AuthKey            *Credential
+	AuthKey            *JoinKey
 	Ephemeral          bool
 	Approved           bool
 	Expiry             *time.Time
 	KeyExpiryDisabled  bool
+	AskRefused         bool
 	LastSeen           *time.Time
 	ApprovedRoutes     Prefixes
 	AutoApprovedRoutes Prefixes
@@ -364,8 +402,12 @@ var _NodeViewNeedsRegeneration = Node(struct {
 	Unhealthy          bool
 	ActiveSessions     int
 	SessionEpoch       uint64
+	KeyLosses          uint64
 	SessionStart       time.Time
+	OfflineSince       *time.Time
+	ExpiryApplied      bool
 	CapVer             tailcfg.CapabilityVersion
+	ReportGen          uint64
 }{})
 
 // View returns a read-only view of PreAuthKey.
@@ -609,8 +651,9 @@ func (v CredentialView) ClientID() string { return v.ж.ClientID }
 func (v CredentialView) CreatedByToken() bool { return v.ж.CreatedByToken }
 
 // CreatedByUserID is the user who made the credential, apart from UserID,
-// which is the owner of a user's key. Nil when unknown: the credential is
-// older than the column, or that user was deleted.
+// which is the owner of a user's key. Nil when no user is known to have made
+// it: it is older than the column, or was made over the socket. [MakerGone]
+// for a pre-auth key whose maker was deleted.
 func (v CredentialView) CreatedByUserID() views.ValuePointer[uint] {
 	return views.ValuePointerOf(v.ж.CreatedByUserID)
 }
@@ -656,4 +699,91 @@ var _CredentialViewNeedsRegeneration = Credential(struct {
 	CreatedAt       *time.Time
 	Expiration      *time.Time
 	Revoked         *time.Time
+}{})
+
+// View returns a read-only view of JoinKey.
+func (p *JoinKey) View() JoinKeyView {
+	return JoinKeyView{ж: p}
+}
+
+// JoinKeyView provides a read-only view over JoinKey.
+//
+// Its methods should only be called if `Valid()` returns true.
+type JoinKeyView struct {
+	// ж is the underlying mutable value, named with a hard-to-type
+	// character that looks pointy like a pointer.
+	// It is named distinctively to make you think of how dangerous it is to escape
+	// to callers. You must not let callers be able to mutate it.
+	ж *JoinKey
+}
+
+// Valid reports whether v's underlying value is non-nil.
+func (v JoinKeyView) Valid() bool { return v.ж != nil }
+
+// AsStruct returns a clone of the underlying value which aliases no memory with
+// the original.
+func (v JoinKeyView) AsStruct() *JoinKey {
+	if v.ж == nil {
+		return nil
+	}
+	return v.ж.Clone()
+}
+
+// MarshalJSON implements [jsonv1.Marshaler].
+func (v JoinKeyView) MarshalJSON() ([]byte, error) {
+	return jsonv1.Marshal(v.ж)
+}
+
+// MarshalJSONTo implements [jsonv2.MarshalerTo].
+func (v JoinKeyView) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return jsonv2.MarshalEncode(enc, v.ж)
+}
+
+// UnmarshalJSON implements [jsonv1.Unmarshaler].
+func (v *JoinKeyView) UnmarshalJSON(b []byte) error {
+	if v.ж != nil {
+		return errors.New("already initialized")
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	var x JoinKey
+	if err := jsonv1.Unmarshal(b, &x); err != nil {
+		return err
+	}
+	v.ж = &x
+	return nil
+}
+
+// UnmarshalJSONFrom implements [jsonv2.UnmarshalerFrom].
+func (v *JoinKeyView) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if v.ж != nil {
+		return errors.New("already initialized")
+	}
+	var x JoinKey
+	if err := jsonv2.UnmarshalDecode(dec, &x); err != nil {
+		return err
+	}
+	v.ж = &x
+	return nil
+}
+
+func (v JoinKeyView) ID() uint64                       { return v.ж.ID }
+func (v JoinKeyView) UserID() views.ValuePointer[uint] { return views.ValuePointerOf(v.ж.UserID) }
+
+func (v JoinKeyView) Tags() views.Slice[string] { return views.SliceOf(v.ж.Tags) }
+func (v JoinKeyView) CreatedByToken() bool      { return v.ж.CreatedByToken }
+
+// CreatedByUserID can be [MakerGone]; see [Credential.CreatedByUserID].
+func (v JoinKeyView) CreatedByUserID() views.ValuePointer[uint] {
+	return views.ValuePointerOf(v.ж.CreatedByUserID)
+}
+
+// A compilation failure here means this code must be regenerated, with the command at the top of this file.
+var _JoinKeyViewNeedsRegeneration = JoinKey(struct {
+	ID              uint64
+	UserID          *uint
+	Tags            Strings
+	CreatedByToken  bool
+	CreatedByUserID *uint
 }{})

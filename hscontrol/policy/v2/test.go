@@ -1,6 +1,8 @@
 package v2
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"go4.org/netipx"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
+	"tailscale.com/util/multierr"
 )
 
 // Tailscale's policy file `tests` block validates a policy against operator
@@ -37,6 +40,9 @@ var (
 	errSSHPolicyTestsFailed = errors.New("test(s) failed")
 	errTestDestinationNoIP  = errors.New("destination resolved to no IP addresses")
 	errTestSourceUnknown    = errors.New("unknown user or host")
+	errTestDestinationMany  = errors.New(
+		"a test destination must be one user, group, tag, host or IP address",
+	)
 )
 
 // PolicyTest is one entry in the policy's `tests` block.
@@ -45,8 +51,7 @@ type PolicyTest struct {
 	// Tailscale only supports a single src per test entry.
 	Src string `json:"src"`
 
-	// Proto restricts the test to one protocol. Empty matches the default
-	// set the client applies when proto is omitted (TCP/UDP/ICMP).
+	// Proto restricts the test to one protocol. Empty asks for TCP or UDP.
 	Proto Protocol `json:"proto,omitempty"`
 
 	// Accept lists destinations in `host:port` form that must be reachable
@@ -70,15 +75,13 @@ type SSHPolicyTest struct {
 	// rejected at parse time.
 	Dst SSHTestDestinations `json:"dst"`
 
-	// Accept lists users that must reach every Dst via an accept- or
-	// check-action rule.
+	// Accept lists users that must reach every Dst without a check.
 	Accept []SSHUser `json:"accept,omitempty"`
 
 	// Deny lists users that must NOT reach any Dst.
 	Deny []SSHUser `json:"deny,omitempty"`
 
-	// Check lists users that must reach every Dst via a check-action
-	// rule specifically; an accept-action rule does not satisfy this.
+	// Check lists users that must reach every Dst through a check.
 	Check []SSHUser `json:"check,omitempty"`
 }
 
@@ -383,47 +386,88 @@ func (r PolicyTestResults) data() ([]FailedTest, []testError) {
 	return failed, unevaluated
 }
 
-// RunTests evaluates the policy's own `tests` block against the live compiled
-// filter and returns a wrapped error when any test fails. Callers that need
-// the per-test breakdown can call runPolicyTests directly.
+// RunTests evaluates the policy's own `tests` block against its global
+// filter, expanded from the templates and the membership of pm's users and
+// nodes, built here for callers without a snapshot holding it, and returns
+// a wrapped error when any test fails. Callers that need the per-test
+// breakdown can call runPolicyTests directly.
 func (pm *PolicyManager) RunTests() error {
 	if pm == nil || pm.pol == nil || len(pm.pol.Tests) == 0 {
 		return nil
 	}
 
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
+	return pm.RunTestsAgainst(pm.expandedFilter)
+}
 
-	results := runPolicyTests(pm.resolvedPol, pm.filter, pm.users, pm.nodes)
+// RunTestsAgainst is [PolicyManager.RunTests] against the filter global
+// gives, called only when there are tests: pm's global filter expanded over
+// pm's users and nodes ([Filters.Global]), as a snapshot holding them
+// already has it. It is the one evaluator: the tests read the rules as the
+// server serves them, in IP form whatever form the wire takes, not the
+// compile's own.
+func (pm *PolicyManager) RunTestsAgainst(
+	global func() ([]tailcfg.FilterRule, error),
+) error {
+	if pm == nil || pm.pol == nil || len(pm.pol.Tests) == 0 {
+		return nil
+	}
+
+	filter, err := global()
+	if err != nil {
+		return err
+	}
+
+	rules := slices.Concat(filter, pm.pol.viaTestRules(pm.users, pm.nodes))
+	results := runPolicyTests(pm.pol, rules, pm.users, pm.nodes)
 
 	return wrapTestResult(errPolicyTestsFailed, results.AllPassed, results)
 }
 
-// evaluateTests runs the `tests` block against a fresh compilation of pol.
-// It is the user-write sandbox: the live [PolicyManager] state is left
-// untouched, so a failing test rejects the write without side effects.
-func evaluateTests(
-	pol *Policy,
-	users []types.User,
+// viaTestRules are the rules of pol's via grants for its tests. Which router
+// serves such a grant is routing: the global filter leaves its rules out, but
+// it does let its sources reach its destinations.
+func (pol *Policy) viaTestRules(
+	users types.Users,
 	nodes views.Slice[types.NodeView],
-) error {
-	if pol == nil || len(pol.Tests) == 0 {
-		return nil
+) []tailcfg.FilterRule {
+	var rules []tailcfg.FilterRule
+
+	for _, g := range pol.Grants {
+		if !g.HasVia() {
+			continue
+		}
+
+		g.Via, g.App = nil, nil
+
+		// The compile refused what fails here before the tests run.
+		cg, err := pol.compileOneGrant(g, users, nodes, sourceCache{})
+		if err == nil && cg != nil {
+			rules = append(rules, cg.rules...)
+		}
 	}
 
-	pol = pol.withResolvedGroups(users, nodes)
-	grants := pol.compileGrants(users, nodes)
+	return rules
+}
 
-	var filter []tailcfg.FilterRule
-	if pol.ACLs == nil && pol.Grants == nil {
-		filter = noRulesFilter(users, nodes)
-	} else {
-		filter = globalFilterRules(grants)
-	}
+// expandedFilter is pm's global filter expanded from its document's
+// templates over the membership of its users and nodes, from scratch.
+func (pm *PolicyManager) expandedFilter() ([]tailcfg.FilterRule, error) {
+	list := pm.nodes.AsSlice()
+	slices.SortFunc(
+		list,
+		func(a, b types.NodeView) int { return cmp.Compare(a.ID(), b.ID()) },
+	)
+	nodes := views.SliceOf(list)
 
-	results := runPolicyTests(pol, filter, users, nodes)
+	sel := SelectorsFor(nil, pm)
+	roles := rolesOfViews(NewUserSets(nil, sel, pm.users), nodes)
 
-	return wrapTestResult(errPolicyTestsFailed, results.AllPassed, results)
+	return NewFilters(
+		BuildTemplates(nil, sel),
+		Postings{}.Update(roles),
+		approvalsOfViews(nodes),
+		nodes,
+	).Global()
 }
 
 // runPolicyTests is the pure evaluation function: given a policy, the
@@ -469,7 +513,7 @@ func runPolicyTest(
 		Passed: true,
 	}
 
-	srcPrefixes, err := resolveTestSource(test.Src, pol, users, nodes)
+	srcs, err := resolveTestSource(test.Src, pol, users, nodes)
 	if err != nil {
 		res.Passed = false
 		res.Errors = append(
@@ -481,7 +525,7 @@ func runPolicyTest(
 		return res
 	}
 
-	if len(srcPrefixes) == 0 {
+	if len(srcs) == 0 {
 		res.Passed = false
 		res.Errors = append(
 			res.Errors,
@@ -494,7 +538,7 @@ func runPolicyTest(
 	check := func(dsts []string, wantAllowed bool, ok, fail *[]string) {
 		for _, dst := range dsts {
 			allowed, err := evalReachability(
-				srcPrefixes,
+				srcs,
 				dst,
 				test.Proto,
 				pol,
@@ -529,15 +573,16 @@ func runPolicyTest(
 	return res
 }
 
-// resolveTestSource resolves the Src alias of a [PolicyTest] into a slice of
-// [netip.Prefix]. [parseAlias] + [Alias.Resolve] cover every alias type the rest
+// resolveTestSource resolves the Src alias of a [PolicyTest] into the
+// addresses of each node behind it, see [nodeTargets].
+// [parseAlias] + [Alias.Resolve] cover every alias type the rest
 // of the policy engine supports, so tests inherit alias semantics for free.
 func resolveTestSource(
 	src string,
 	pol *Policy,
 	users []types.User,
 	nodes views.Slice[types.NodeView],
-) ([]netip.Prefix, error) {
+) ([][]netip.Prefix, error) {
 	alias, err := parseAlias(src)
 	if err != nil {
 		return nil, fmt.Errorf("invalid alias: %w", err)
@@ -545,16 +590,8 @@ func resolveTestSource(
 
 	// Tailscale SaaS finds no user or host behind these, so a test from
 	// them fails, whether it accepts or denies.
-	unknown := isAddressRange(pol, alias)
-
-	switch a := alias.(type) {
-	case Asterix:
-		unknown = true
-	case *AutoGroup:
-		unknown = a.Is(AutoGroupTagged) || a.Is(AutoGroupMember)
-	}
-
-	if unknown {
+	_, prefix := alias.(*Prefix)
+	if !namesOne(pol, alias) || prefix && strings.Contains(src, "/") {
 		return nil, fmt.Errorf("%w: %q", errTestSourceUnknown, src)
 	}
 
@@ -576,20 +613,18 @@ func resolveTestSource(
 		return nil, nil
 	}
 
-	return addrs.Prefixes(), nil
+	return nodeTargets(addrs, nodes), nil
 }
 
-// evalReachability reports whether traffic from every srcPrefix to dst (in
+// evalReachability reports whether traffic from every source to dst (in
 // `host:port` form) is allowed by rules for the requested protocol. With
 // everyNode, as an accept asks, each node behind dst must be reached, as on
 // Tailscale SaaS; otherwise any address of dst will do, so a deny passes only
 // when none is reached.
 //
-// Empty proto means the default set the client applies when proto is
-// omitted (TCP/UDP/ICMP) — we accept a rule whose IPProto list contains
-// any of those, or rules with no IPProto restriction at all.
+// Empty proto asks for either TCP or UDP, as on Tailscale SaaS.
 func evalReachability(
-	srcPrefixes []netip.Prefix,
+	srcs [][]netip.Prefix,
 	dst string,
 	proto Protocol,
 	pol *Policy,
@@ -601,6 +636,10 @@ func evalReachability(
 	awp, err := parseDestinationAlias(dst)
 	if err != nil {
 		return false, fmt.Errorf("invalid destination %q: %w", dst, err)
+	}
+
+	if !namesOne(pol, awp.Alias) {
+		return false, errTestDestinationMany
 	}
 
 	dstAddrs, err := awp.Resolve(pol, users, nodes)
@@ -617,9 +656,10 @@ func evalReachability(
 		targets = nodeTargets(dstAddrs, nodes)
 	}
 
-	// Tailscale's tests semantics: ALL src prefixes must reach the dst for
-	// the test to consider it allowed. A partial allow is a fail.
-	for _, src := range srcPrefixes {
+	// Tailscale's tests semantics: ALL sources must reach the dst for the
+	// test to consider it allowed. A partial allow is a fail. A node reaches
+	// it from any of its addresses.
+	for _, src := range srcs {
 		for _, target := range targets {
 			if !srcReachesDst(src, target, awp.Ports, proto, rules) {
 				return false, nil
@@ -671,14 +711,24 @@ func nodeTargets(
 
 // parseDestinationAlias is a thin wrapper over [AliasWithPorts.UnmarshalJSON]
 // so callers can hand it a bare `"host:port"` string without re-implementing
-// the parse logic.
+// the parse logic. A test may name port 0, as one of a protocol without ports
+// does; a rule may not.
 func parseDestinationAlias(dst string) (*AliasWithPorts, error) {
 	var awp AliasWithPorts
+
+	host, zero := strings.CutSuffix(dst, ":0")
+	if zero {
+		dst = host + ":1"
+	}
 
 	// [AliasWithPorts.UnmarshalJSON] expects a quoted JSON string, so wrap.
 	err := awp.UnmarshalJSON([]byte(`"` + dst + `"`))
 	if err != nil {
 		return nil, err
+	}
+
+	if zero {
+		awp.Ports = []tailcfg.PortRange{{}}
 	}
 
 	return &awp, nil
@@ -785,91 +835,80 @@ func buildTestAddrs(b *netipx.IPSetBuilder) testAddrs {
 	return set.Ranges()
 }
 
-// srcReachesDst walks the parsed filter rules and reports whether
-// traffic from src to any prefix in dstPrefixes on at least one of ports
-// (or any port when ports is empty) is allowed under proto.
+// srcReachesDst reports whether rules allow traffic under proto from any
+// prefix in srcPrefixes to any in dstPrefixes on one of ports, as the
+// client's packet filter would, which Tailscale SaaS answers alike:
 //
-// An empty test proto means the Tailscale client default set
-// {TCP, UDP, ICMP, ICMPv6} — the protocols the client tries when proto
-// is omitted. The captured Tailscale matches show these four IANA
-// numbers explicitly when no proto is set, so a rule restricted to any
-// of them satisfies an empty-proto test.
+//   - an empty proto asks for either TCP or UDP;
+//   - ICMP of the packet's own family passes wherever any rule reaches,
+//     whatever its protocols and ports;
+//   - another protocol without ports needs a rule for all of them.
+//
+// A packet has one address family, so only prefixes of the same one pair.
 func srcReachesDst(
-	src netip.Prefix,
+	srcPrefixes []netip.Prefix,
 	dstPrefixes []netip.Prefix,
 	ports []tailcfg.PortRange,
 	proto Protocol,
 	rules []testRule,
 ) bool {
-	requestedProtos := proto.toIANAProtocolNumbers()
-	if len(requestedProtos) == 0 {
-		requestedProtos = []int{ProtocolTCP, ProtocolUDP, ProtocolICMP, ProtocolIPv6ICMP}
+	protos := proto.toIANAProtocolNumbers()
+
+	switch proto { //nolint:exhaustive // the rest have no ports
+	case "":
+		protos = []int{ProtocolTCP, ProtocolUDP}
+	case ProtocolNameTCP, ProtocolNameUDP, ProtocolNameSCTP:
+	default:
+		ports = []tailcfg.PortRange{tailcfg.PortRangeAny}
 	}
 
 	for _, rule := range rules {
-		if !rule.srcs.overlapsPrefix(src) {
-			continue
-		}
+		matches := ruleMatchesProto(rule, protos)
 
-		if !ruleMatchesProto(rule, requestedProtos) {
-			continue
-		}
+		for _, src := range srcPrefixes {
+			if !rule.srcs.overlapsPrefix(src) {
+				continue
+			}
 
-		if ruleAllowsAnyDest(rule, dstPrefixes, ports) {
-			return true
-		}
-	}
+			is4 := src.Addr().Is4()
+			icmp := proto == ProtocolNameICMP && is4 ||
+				proto == ProtocolNameIPv6ICMP && !is4
 
-	return false
-}
+			for _, dst := range rule.dsts {
+				if !icmp && (!matches || !portsAllowed(ports, dst.ports)) {
+					continue
+				}
 
-// ruleMatchesProto reports whether the rule permits any of requestedProtos.
-// An unset [tailcfg.FilterRule.IPProto] means "any protocol" and matches
-// everything. requestedProtos is the per-test protocol set: a single proto
-// for an explicit [PolicyTest.Proto], or the default set when
-// [PolicyTest.Proto] is empty.
-func ruleMatchesProto(rule testRule, requestedProtos []int) bool {
-	if len(rule.protos) == 0 {
-		return true
-	}
-
-	for _, ruleProto := range rule.protos {
-		if slices.Contains(requestedProtos, ruleProto) {
-			return true
+				if slices.ContainsFunc(dstPrefixes, func(p netip.Prefix) bool {
+					return p.Addr().Is4() == is4 && dst.ips.overlapsPrefix(p)
+				}) {
+					return true
+				}
+			}
 		}
 	}
 
 	return false
 }
 
-// ruleAllowsAnyDest reports whether at least one destination prefix in
-// dstPrefixes is allowed by at least one of the rule's destinations
-// for at least one of ports (or any port when ports is empty).
-func ruleAllowsAnyDest(
-	rule testRule,
-	dstPrefixes []netip.Prefix,
-	ports []tailcfg.PortRange,
-) bool {
-	for _, dst := range rule.dsts {
-		if !portsAllowed(ports, dst.ports) {
-			continue
-		}
-
-		if slices.ContainsFunc(dstPrefixes, dst.ips.overlapsPrefix) {
-			return true
-		}
+// ruleMatchesProto reports whether the rule permits any of protos. An unset
+// [tailcfg.FilterRule.IPProto] means the client's default set, TCP, UDP and
+// ICMP of either family.
+func ruleMatchesProto(rule testRule, protos []int) bool {
+	allowed := rule.protos
+	if len(allowed) == 0 {
+		allowed = []int{ProtocolTCP, ProtocolUDP, ProtocolICMP, ProtocolIPv6ICMP}
 	}
 
-	return false
+	return slices.ContainsFunc(
+		allowed,
+		func(p int) bool { return slices.Contains(protos, p) },
+	)
 }
 
 // portsAllowed reports whether at least one requested port is contained
-// in allowed. Empty requested means "any port".
+// in allowed.
 func portsAllowed(requested []tailcfg.PortRange, allowed tailcfg.PortRange) bool {
-	if len(requested) == 0 {
-		return true
-	}
-
 	for _, r := range requested {
 		if r.First >= allowed.First && r.Last <= allowed.Last {
 			return true
@@ -909,16 +948,121 @@ func CheckPolicy(b []byte) error {
 }
 
 // ValidatePolicy reports whether a policy write of b would be accepted
-// against users and nodes. It runs the [PolicyManager.SetPolicy] write
-// boundary, `tests` and `sshTests` included, on a throwaway manager.
+// against users and nodes, including its `tests` and `sshTests`.
 func ValidatePolicy(
 	b []byte,
 	users types.Users,
 	nodes views.Slice[types.NodeView],
 ) error {
-	_, err := PreparePolicy(b, users, nodes)
+	return ValidatePolicyAgainst(b, users, nodes, nil)
+}
 
+// ValidatePolicyAgainst is [ValidatePolicy] with the tests run against the
+// global filter global gives for the candidate compile, as a snapshot of
+// the same users and nodes expands it; nil expands it from scratch.
+func ValidatePolicyAgainst(
+	b []byte,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+	global func(*PolicyManager) ([]tailcfg.FilterRule, error),
+) error {
+	_, err := preparePolicyAgainst(b, users, nodes, global)
 	return err
+}
+
+// PreparedPolicy holds the immutable compile that passed the write checks.
+type PreparedPolicy struct {
+	pol *Policy
+	src []byte
+}
+
+// ValidateUsers checks whether the users at install still name each user
+// unambiguously. The document and its tests were checked during preparation.
+func (p *PreparedPolicy) ValidateUsers(users types.Users) error {
+	_, err := validateUserReferences(p.pol, users)
+	if err != nil {
+		return &contextError{context: "validating policy user references", err: err}
+	}
+
+	return nil
+}
+
+// CheckResolvedDstPorts refuses the policy when its destinations resolve
+// past [maxResolvedDstPorts] on the users and nodes pm is compiled against.
+func (pm *PolicyManager) CheckResolvedDstPorts() error {
+	if pm.pol == nil {
+		return nil
+	}
+
+	users := types.Users(pm.users)
+
+	err := pm.pol.withNodesByTag(pm.nodes).
+		withResolvedGroups(users, pm.nodes).
+		checkResolvedDstPorts(users, pm.nodes)
+	if err != nil {
+		return &contextError{
+			context:     "resolving policy destinations",
+			err:         err,
+			beforeTests: true,
+		}
+	}
+
+	return nil
+}
+
+// PreparePolicy checks the document and its tests against users and nodes.
+func PreparePolicy(
+	b []byte,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+) (*PreparedPolicy, error) {
+	return preparePolicyAgainst(b, users, nodes, nil)
+}
+
+func preparePolicyAgainst(
+	b []byte,
+	users types.Users,
+	nodes views.Slice[types.NodeView],
+	global func(*PolicyManager) ([]tailcfg.FilterRule, error),
+) (*PreparedPolicy, error) {
+	if len(b) == 0 {
+		return nil, ErrPolicyEmpty
+	}
+
+	pm, err := NewPolicyManagerFrom(nil, b, users, nodes)
+	if err != nil {
+		return nil, err
+	}
+
+	err = pm.ValidateUserReferences()
+	if err != nil {
+		return nil, err
+	}
+
+	// Before the tests, which compile the policy too.
+	err = pm.CheckResolvedDstPorts()
+	if err != nil {
+		return nil, err
+	}
+
+	filter := pm.expandedFilter
+	if global != nil {
+		filter = func() ([]tailcfg.FilterRule, error) { return global(pm) }
+	}
+
+	err = multierr.New(pm.RunTestsAgainst(filter), pm.RunSSHTests())
+	if err != nil {
+		return nil, err
+	}
+
+	if nodes.Len() > 0 {
+		_, err = pm.SSHPolicy("", nodes.At(0))
+		if err != nil {
+			return nil, fmt.Errorf("verifying SSH rules: %w", err)
+		}
+	}
+
+	return &PreparedPolicy{pol: pm.pol, src: bytes.Clone(b)}, nil
 }
 
 // standIns returns the users and nodes [CheckPolicy] evaluates pol

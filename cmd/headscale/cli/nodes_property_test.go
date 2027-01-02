@@ -115,7 +115,7 @@ func TestRapidNodeQuery(t *testing.T) {
 		args := append(
 			[]string{"nodes", leaf},
 			argtest.Interleave(rt, nil, options...)...)
-		size := rapid.IntRange(1, len(page.Nodes)+1).Draw(rt, "page size")
+		size := drawPageSize(rt, len(page.Nodes)+1)
 		r := f.run(t, cliCase{args: strings.Join(args, " "), pageSize: size})
 
 		var got []queryNode
@@ -136,12 +136,13 @@ func TestRapidNodeQuery(t *testing.T) {
 		}
 
 		wire := make([]queryNode, 0, len(page.Nodes))
+		walked := walkedPageSize(rt, r, nodesPath, size)
 
 		for i, body := range r.answers[nodesPath] {
 			var result struct{ Nodes []queryNode }
 			if json.Unmarshal(body, &result) != nil || len(result.Nodes) == 0 ||
-				len(result.Nodes) > size {
-				fatalf(rt, "page %d: invalid rows for size %d", i, size)
+				len(result.Nodes) > walked {
+				fatalf(rt, "page %d: invalid rows for size %d", i, walked)
 			}
 
 			wire = append(wire, result.Nodes...)

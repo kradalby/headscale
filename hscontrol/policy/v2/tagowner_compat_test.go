@@ -2,7 +2,7 @@
 // auth key and an OAuth client may apply under tagOwners, as
 // Tailscale SaaS answered joins, relogins and key mints.
 //
-// Test data source: ../../servertest/testdata/steps/{tag-owner-chain,tag-member,tag-tagged}.hujson,
+// Test data source: ../../servertest/testdata/steps/{tag-owner-chain,tag-member,tag-tagged,tag-part}.hujson,
 // loaded by name; the servertest step captures live there.
 // Source format:    github.com/juanfont/headscale/hscontrol/types/testcapture
 
@@ -25,19 +25,15 @@ import (
 // tagOwnerSkipReasons lists checks where headscale differs from SaaS, keyed
 // <test_id>/<step>/<function>. A listed check that matches fails, so a fix
 // must delete its entry.
-var tagOwnerSkipReasons = map[string]string{
-	"tag-owner-chain/C-two-mint-subset/TagOwnedByTags": clientTagSubset,
-}
-
-const clientTagSubset = "CLIENT_TAG_SUBSET: headscale lets an OAuth client mint a key with a subset of its tags; SaaS needs that subset owned by the client's tags"
+var tagOwnerSkipReasons = map[string]string{}
 
 // TestTagOwnerChainCompat compares each SaaS verdict on a tag request with
 // the policy function headscale asks for that request:
 //   - a join with a user's untagged key and requested tags: UserCanHaveTag,
-//     and NodeCanHaveTag for a node the policy does not know yet;
+//     and deviceMayGive for a node the policy does not know yet;
 //   - a relogin of the user's existing node with requested tags:
-//     NodeCanHaveTag for that node;
-//   - an OAuth client's key mint: TagOwnedByTags with the client's tags.
+//     deviceMayGive for that node;
+//   - an OAuth client's key mint: TagsRefused with the client's tags.
 //
 // A forced login with a key checks the presented credential even when
 // the device already has tags. TestReauthCompat also checks the resulting
@@ -45,7 +41,12 @@ const clientTagSubset = "CLIENT_TAG_SUBSET: headscale lets an OAuth client mint 
 func TestTagOwnerChainCompat(t *testing.T) {
 	t.Parallel()
 
-	for _, id := range []string{"tag-owner-chain", "tag-member", "tag-tagged"} {
+	for _, id := range []string{
+		"tag-owner-chain",
+		"tag-member",
+		"tag-tagged",
+		"tag-part",
+	} {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			runTagOwnerCompat(t, id)
@@ -56,10 +57,10 @@ func TestTagOwnerChainCompat(t *testing.T) {
 func runTagOwnerCompat(t *testing.T, id string) {
 	t.Helper()
 
-	c, err := testcapture.Read(
+	c := readCapture(
+		t,
 		filepath.Join("..", "..", "servertest", "testdata", "steps", id+".hujson"),
 	)
-	require.NoError(t, err)
 	require.NotEmpty(t, c.Steps, "%s: not a step capture", id)
 
 	users := setupGrantsCompatUsers()
@@ -136,7 +137,7 @@ func runTagOwnerCompat(t *testing.T, id string) {
 						rows,
 						row{
 							step.Name,
-							"TagOwnedByTags",
+							"TagsRefused",
 							a.Status == http.StatusOK,
 							func() bool {
 								return ownedByTags(pm, tags, owners)
@@ -161,7 +162,7 @@ func runTagOwnerCompat(t *testing.T, id string) {
 				if held, tagged := credentialTags[a.Key]; tagged {
 					rows = append(
 						rows,
-						row{step.Name, "TagOwnedByTags", want, func() bool {
+						row{step.Name, "TagsRefused", want, func() bool {
 							return ownedByTags(pm, tags, held)
 						}},
 					)
@@ -202,10 +203,10 @@ func runTagOwnerCompat(t *testing.T, id string) {
 					}
 				}
 
-				rows = append(rows, row{step.Name, "NodeCanHaveTag", want, func() bool {
+				rows = append(rows, row{step.Name, "deviceMayGive", want, func() bool {
 					return allTags(
 						tags,
-						func(tag string) bool { return pm.NodeCanHaveTag(node.View(), tag) },
+						func(tag string) bool { return deviceMayGive(pm, node.View(), tag) },
 					)
 				}})
 			}
@@ -298,10 +299,7 @@ func tagsGranted(t *testing.T, step testcapture.Step, node string, tags []string
 }
 
 func ownedByTags(pm *PolicyManager, tags, ownerTags []string) bool {
-	return allTags(
-		tags,
-		func(tag string) bool { return pm.TagOwnedByTags(tag, ownerTags) },
-	)
+	return len(pm.TagsRefused(ownerTags, tags)) == 0
 }
 
 func allTags(tags []string, ok func(string) bool) bool {
@@ -314,7 +312,8 @@ func allTags(tags []string, ok func(string) bool) bool {
 func TestTagOwnerWildcardCompat(t *testing.T) {
 	t.Parallel()
 
-	c, err := testcapture.Read(
+	c := readCapture(
+		t,
 		filepath.Join(
 			"..",
 			"..",
@@ -324,7 +323,6 @@ func TestTagOwnerWildcardCompat(t *testing.T) {
 			"tag-wildcard.hujson",
 		),
 	)
-	require.NoError(t, err)
 
 	refused := 0
 

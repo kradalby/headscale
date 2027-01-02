@@ -80,7 +80,7 @@ type UpdateNodeBody struct {
 
 // SetNodeTagsBody is the body of PUT /nodes/{id}/tags.
 type SetNodeTagsBody struct {
-	Tags []string `doc:"At least one tag, each in tagOwners of the policy." json:"tags" maxItems:"256" nullable:"false"`
+	Tags []string `doc:"At least one tag, each in tagOwners of the policy, or exactly the tags the node has." json:"tags" maxItems:"256" nullable:"false"`
 }
 
 func (b *SetNodeTagsBody) problem() *Problem {
@@ -185,11 +185,10 @@ func (b *SetNodeRoutesBody) fieldErrors() []FieldError {
 // tokenMustOwnTags keeps a token from putting a tag on a node, or taking
 // one off, or making an auth key or an OAuth client for one, that its grant
 // does not reach.
-// The tags of a node are its owner and decide what it may reach. Its check
-// is the function GET /me shows as authorization.tags.
+// The tags of a node are its owner and decide what it may reach.
 var tokenMustOwnTags = tokenRule{
 	name: "token_must_own_tags",
-	why:  "An OAuth access token must hold, or own in the policy's tagOwners, every tag it gives: to a node, where it must also own every tag the node has now, and to an auth key or an OAuth client. GET /me lists these tags as authorization.tags. An API key may give any tag of the policy.",
+	why:  "An OAuth access token gives a node, an auth key or an OAuth client all the tags it holds, or tags that each are owned by one of these in the policy's tagOwners: not a part of its own tags, and none of them beside a tag it owns. To set the tags of a node it must also be one that may give the node the tags it has now. An API key may give any tag of the policy.",
 }
 
 type (
@@ -386,7 +385,8 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			{code: CodeNameTaken},
 			{code: CodeExpiryInPast},
 		},
-		nodeNotFound...), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
+		nodeNotFound...,
+	), func(ctx context.Context, in *updateNodeInput) (*nodeOutput, error) {
 		var patch state.NodePatch
 
 		body := in.Body
@@ -422,8 +422,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.PatchNode(id, rev, patch)
-		b.Change(c)
+		nv, err := b.State.PatchNode(id, rev, patch)
 
 		switch {
 		case errors.Is(err, state.ErrNodeNameNotUnique):
@@ -461,9 +460,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 
 		obj := nodeObject(id, b.State)
 
-		cs, err := b.State.DeleteNodeIf(id, rev)
-		b.Change(cs...)
-
+		err = b.State.DeleteNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, obj)
 		}
@@ -484,9 +481,7 @@ func registerNodeWrites(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.ExpireNodeIf(id, rev)
-		b.Change(c)
-
+		nv, err := b.State.ExpireNodeIf(id, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -511,9 +506,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
-		b.Change(c)
-
+		nv, err := b.State.SetNodeApproval(id, rev, in.Body.Approved)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -534,7 +527,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Change)
+		err = b.State.RequestClientUpdate(ctx, id, b.Connected(id), b.Ping)
 		if refused, ok := errors.AsType[*state.ClientUpdateRefusedError](err); ok {
 			p := newProblem(
 				CodeUpdateRefused,
@@ -567,7 +560,8 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			{code: CodeTagsRequired},
 			{code: CodeTagsNotPermitted},
 		},
-		nodeNotFound...), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
+		nodeNotFound...,
+	), func(ctx context.Context, in *setTagsInput) (*nodeOutput, error) {
 		want := in.Body.Tags
 
 		// Answered in the check, after the tags.
@@ -582,8 +576,12 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return "", p
 			}
 
+			// No node for an ID that is none. The write judges this again on the
+			// node as it is then.
+			nv, ok := b.State.GetNodeByID(id)
+
 			p = tagsNotPermitted(pol, want)
-			if p != nil {
+			if p != nil && !nv.HasExactlyTags(want) {
 				return "", p
 			}
 
@@ -591,7 +589,6 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return sent, idErr
 			}
 
-			nv, ok := b.State.GetNodeByID(id)
 			if !ok {
 				return "", about(
 					state.ErrNodeNotInNodeStore,
@@ -616,9 +613,12 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 		}
 
 		// The check's errors are answered as it made them.
-		var refused error
+		var (
+			refused      error
+			notPermitted *state.TagsNotPermittedError
+		)
 
-		nv, c, err := b.State.SetNodeTagsIf(
+		nv, err := b.State.SetNodeTagsIf(
 			id,
 			want,
 			func(pol state.TagPolicy) (string, error) {
@@ -628,19 +628,20 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 				return rev, err
 			},
 		)
-		b.Change(c)
 
 		switch {
 		case refused != nil:
 			return nil, refused
-		case errors.Is(err, state.ErrRequestedTagsInvalidOrNotPermitted):
-			// Only a policy installed without the lock, as a test harness
-			// does, can drop a tag after the check.
+		case errors.As(err, &notPermitted):
+			// The node had these tags at the check, or a policy was installed
+			// without the lock, as a test harness does.
 			p := newProblem(
 				CodeTagsNotPermitted,
 				"Every tag must be in tagOwners of the policy; details.tags names the others.",
 			)
-			p.Details["tags"] = want
+			p.Details["tags"] = slices.Compact(
+				slices.Sorted(slices.Values(notPermitted.Tags)),
+			)
 
 			return nil, p
 		case err != nil:
@@ -678,9 +679,7 @@ func registerNodeActions(api huma.API, b Backend, tags []string) {
 			return nil, err
 		}
 
-		nv, c, err := b.State.SetApprovedRoutesIf(id, routes, rev)
-		b.Change(c)
-
+		nv, err := b.State.SetApprovedRoutesIf(id, routes, rev)
 		if err != nil {
 			return nil, about(err, nodeObject(id, b.State))
 		}
@@ -697,25 +696,16 @@ func isToken(ctx context.Context) bool {
 	return c != nil && c.credential != nil && c.credential.kind == CredentialOAuthToken
 }
 
-// tokenMayGive is the rule token_must_own_tags for tags, which a token may
-// give only when it holds each, or owns it in the policy: the tags GET /me
-// lists as authorization.tags. Nil for an API key and the socket. A check
-// before a write that the policy must still allow runs under the policy's
-// lock, in the check of a State …If call.
+// tokenMayGive is the rule token_must_own_tags for tags that a token gives, or that a
+// node it gives others has now. Nil for an API key and the socket. A check before a
+// write that the policy must still allow runs under the policy's lock, in the check of a
+// State …If call.
 func (b Backend) tokenMayGive(
 	ctx context.Context,
 	pol state.TagPolicy,
 	tags []string,
 ) *Problem {
-	if !isToken(ctx) {
-		return nil
-	}
-
-	owned := pol.TagsOwnedByTags(callerFrom(ctx).tags)
-	if slices.ContainsFunc(
-		tags,
-		func(t string) bool { return !slices.Contains(owned, t) },
-	) {
+	if isToken(ctx) && len(pol.TagsRefused(callerFrom(ctx).tags, tags)) > 0 {
 		return ruleForbidden(&tokenMustOwnTags)
 	}
 
@@ -864,7 +854,7 @@ func ifMatchTags(h string) ([]string, bool) {
 	}
 }
 
-// nameTaken is name_taken naming the node that has name.
+// nameTaken is name_taken naming the node that has name, if one has it already.
 func (b Backend) nameTaken(name string) error {
 	p := newProblem(CodeNameTaken, "Another node has this name; object names it.")
 	p.Details["name"] = name
@@ -877,9 +867,12 @@ func (b Backend) nameTaken(name string) error {
 				Name: nv.GivenName(),
 			}
 
-			break
+			return p
 		}
 	}
+
+	p.Detail = "Another node had this name or is getting it, and that is not stored yet; " +
+		"try again."
 
 	return p
 }

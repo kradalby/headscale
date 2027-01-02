@@ -2,12 +2,12 @@ package db
 
 import (
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/netip"
 	"sync"
+	"testing"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
@@ -49,13 +49,11 @@ type IPAllocator struct {
 	usedIPs netipx.IPSetBuilder
 }
 
-// NewIPAllocator returns a new [IPAllocator] singleton which
-// can be used to hand out unique IP addresses within the
-// provided IPv4 and IPv6 prefix. It needs to be created
-// when headscale starts and needs to finish its read
-// transaction before any writes to the database occur.
+// NewIPAllocator returns the [IPAllocator] of prefix4 and prefix6, which hands out
+// no address that one of nodes has. There must be no write of a node between the
+// read of nodes and its use.
 func NewIPAllocator(
-	db *HSDatabase,
+	nodes types.Nodes,
 	prefix4, prefix6 *netip.Prefix,
 	strategy types.IPAllocationStrategy,
 ) (*IPAllocator, error) {
@@ -64,27 +62,6 @@ func NewIPAllocator(
 		prefix6: prefix6,
 
 		strategy: strategy,
-	}
-
-	var (
-		v4s []sql.NullString
-		v6s []sql.NullString
-	)
-
-	if db != nil {
-		err := db.Read(func(rx *gorm.DB) error {
-			return rx.Model(&types.Node{}).Pluck("ipv4", &v4s).Error
-		})
-		if err != nil {
-			return nil, fmt.Errorf("reading IPv4 addresses from database: %w", err)
-		}
-
-		err = db.Read(func(rx *gorm.DB) error {
-			return rx.Model(&types.Node{}).Pluck("ipv6", &v6s).Error
-		})
-		if err != nil {
-			return nil, fmt.Errorf("reading IPv6 addresses from database: %w", err)
-		}
 	}
 
 	var ips netipx.IPSetBuilder
@@ -110,15 +87,8 @@ func NewIPAllocator(
 		ret.prev6 = network6
 	}
 
-	// Fetch all the IP Addresses currently handed out from the Database
-	// and add them to the used IP set.
-	for _, addrStr := range append(v4s, v6s...) {
-		if addrStr.Valid {
-			addr, err := netip.ParseAddr(addrStr.String)
-			if err != nil {
-				return nil, fmt.Errorf("parsing IP address from database: %w", err)
-			}
-
+	for _, node := range nodes {
+		for _, addr := range node.IPs() {
 			ips.Add(addr)
 		}
 	}
@@ -346,24 +316,31 @@ func isTailscaleReservedIP(ip netip.Addr) bool {
 // If a prefix type has been removed (IPv4 or IPv6), it
 // will remove the IPs in that family from the node.
 //
+// It returns what it changed, and every node with the addresses that its row has
+// now: the write is stored, so that its caller must not depend on another read. With
+// [ErrCommitUnknown] it is what the rows may have, and those addresses stay taken.
+//
 // TODO(0.33): remove with /api/v1, the only caller of State.BackfillNodeIPs.
-func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
+func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, types.Nodes, error) {
 	var (
-		err error
-		ret []string
+		ret   []string
+		given []netip.Addr
 	)
 
-	err = db.Write(func(tx *gorm.DB) error {
+	stored, err := Write(db.DB, func(tx *gorm.DB) (types.Nodes, error) {
 		if i == nil {
-			return fmt.Errorf("backfilling IPs: %w", errIPAllocatorNil)
+			return nil, fmt.Errorf("backfilling IPs: %w", errIPAllocatorNil)
 		}
 
 		log.Trace().Caller().Msgf("starting to backfill IPs")
 
-		nodes, err := ListNodes(tx)
+		// In ID order, as every write of several nodes locks them.
+		nodes, err := ListNodes(tx.Order("id"))
 		if err != nil {
-			return fmt.Errorf("listing nodes to backfill IPs: %w", err)
+			return nil, fmt.Errorf("listing nodes to backfill IPs: %w", err)
 		}
+
+		rows := make(types.Nodes, 0, len(nodes))
 
 		for _, node := range nodes {
 			log.Trace().
@@ -371,19 +348,29 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				EmbedObject(node).
 				Msg("ip backfill check started because node found in database")
 
-			changed := false
+			var (
+				changed bool
+				taken   []netip.Addr
+				done    []string
+			)
+
 			// IPv4 prefix is set, but node ip is missing, alloc
 			if i.prefix4 != nil && node.IPv4 == nil {
 				ret4, err := i.allocateNext(&i.prev4, i.prefix4)
 				if err != nil {
-					return fmt.Errorf("allocating IPv4 for node(%d): %w", node.ID, err)
+					return nil, fmt.Errorf(
+						"allocating IPv4 for node(%d): %w",
+						node.ID,
+						err,
+					)
 				}
 
 				node.IPv4 = ret4
+				taken = append(taken, *ret4)
 				changed = true
 
-				ret = append(
-					ret,
+				done = append(
+					done,
 					fmt.Sprintf(
 						"assigned IPv4 %q to Node(%d) %q",
 						ret4.String(),
@@ -397,14 +384,21 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 			if i.prefix6 != nil && node.IPv6 == nil {
 				ret6, err := i.allocateNext(&i.prev6, i.prefix6)
 				if err != nil {
-					return fmt.Errorf("allocating IPv6 for node(%d): %w", node.ID, err)
+					i.FreeIPs(taken)
+
+					return nil, fmt.Errorf(
+						"allocating IPv6 for node(%d): %w",
+						node.ID,
+						err,
+					)
 				}
 
 				node.IPv6 = ret6
+				taken = append(taken, *ret6)
 				changed = true
 
-				ret = append(
-					ret,
+				done = append(
+					done,
 					fmt.Sprintf(
 						"assigned IPv6 %q to Node(%d) %q",
 						ret6.String(),
@@ -416,8 +410,8 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 			// IPv4 prefix is not set, but node has IP, remove
 			if i.prefix4 == nil && node.IPv4 != nil {
-				ret = append(
-					ret,
+				done = append(
+					done,
 					fmt.Sprintf(
 						"removing IPv4 %q from Node(%d) %q",
 						node.IPv4.String(),
@@ -431,8 +425,8 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 
 			// IPv6 prefix is not set, but node has IP, remove
 			if i.prefix6 == nil && node.IPv6 != nil {
-				ret = append(
-					ret,
+				done = append(
+					done,
 					fmt.Sprintf(
 						"removing IPv6 %q from Node(%d) %q",
 						node.IPv6.String(),
@@ -448,21 +442,39 @@ func (db *HSDatabase) BackfillNodeIPs(i *IPAllocator) ([]string, error) {
 				// Use Updates() with Select() to only update IP fields, avoiding overwriting
 				// other fields like Expiry. We need Select() because Updates() alone skips
 				// zero values, but we DO want to update IPv4/IPv6 to nil when removing them.
-				err := tx.Model(node).Select("ipv4", "ipv6").Updates(node).Error
-				if err != nil {
-					return fmt.Errorf(
+				result := tx.Model(node).Select("ipv4", "ipv6").Updates(node)
+				if result.Error != nil {
+					i.FreeIPs(taken)
+
+					return nil, fmt.Errorf(
 						"saving node(%d) after adding IPs: %w",
 						node.ID,
-						err,
+						result.Error,
 					)
 				}
+
+				// It was deleted meanwhile, which also cannot tell what is stored.
+				if result.RowsAffected == 0 {
+					i.FreeIPs(taken)
+
+					continue
+				}
+
+				given = append(given, taken...)
+				ret = append(ret, done...)
 			}
+
+			rows = append(rows, node)
 		}
 
-		return nil
+		return rows, nil
 	})
+	// If the outcome is unknown, a row may have them.
+	if err != nil && !errors.Is(err, ErrCommitUnknown) && i != nil {
+		i.FreeIPs(given)
+	}
 
-	return ret, err
+	return ret, stored, err
 }
 
 // InUseForTesting reports whether ip is handed out.
@@ -482,4 +494,22 @@ func (i *IPAllocator) FreeIPs(ips []netip.Addr) {
 	for _, ip := range ips {
 		i.usedIPs.Remove(ip)
 	}
+}
+
+// IsUsedForTest reports whether ip is currently handed out, for tests asserting
+// which addresses a node's teardown freed.
+func (i *IPAllocator) IsUsedForTest(ip netip.Addr) (bool, error) {
+	if !testing.Testing() {
+		panic("IsUsedForTest can only be called during tests")
+	}
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	set, err := i.usedIPs.IPSet()
+	if err != nil {
+		return false, err
+	}
+
+	return set.Contains(ip), nil
 }

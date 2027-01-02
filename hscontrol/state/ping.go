@@ -1,9 +1,9 @@
 package state
 
 import (
-	"sync"
 	"time"
 
+	"github.com/juanfont/headscale/hscontrol/lockorder"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/util/rands"
 )
@@ -20,7 +20,7 @@ const clientUpdateWindow = 10 * time.Minute
 // channel within their own timeout. It also remembers the client updates
 // nodes started over c2n.
 type pingTracker struct {
-	mu      sync.Mutex
+	mu      lockorder.Mutex[lockorder.Leaf]
 	pending map[string]*pendingPing
 	c2n     map[string]*pendingC2N
 	updates map[types.NodeID]startedUpdate

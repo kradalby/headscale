@@ -247,9 +247,8 @@ func (r *pendingReplay) apply(t *testing.T, step testcapture.Step) {
 			r.stopWaiting(a.Node)
 
 			for _, nv := range r.nodes(a.Node) {
-				changes, err := r.app.state.DeleteNode(nv)
+				err := r.app.state.DeleteNode(nv)
 				require.NoError(t, err, "%s: retire %s", step.Name, a.Node)
-				r.app.Change(changes...)
 			}
 
 		case "wait":
@@ -333,9 +332,8 @@ func (r *pendingReplay) setExpiry(
 	nodes := r.nodes(alias)
 	require.Len(t, nodes, 1, "%s: %s", step.Name, a.Path)
 
-	_, changes, err := r.app.state.SetNodeExpiry(nodes[0].ID(), expiry)
+	_, err := r.app.state.SetNodeExpiry(nodes[0].ID(), expiry)
 	require.NoError(t, err, "%s: %s", step.Name, a.Path)
-	r.app.Change(changes)
 }
 
 // request builds the register request a client sent: its node keys, the
@@ -662,9 +660,7 @@ func (r *pendingReplay) nodes(alias string) []types.NodeView {
 		return nil
 	}
 
-	return slices.Collect(
-		maps.Values(r.app.state.GetNodesByMachineKeyAllUsers(mk.Public())),
-	)
+	return r.app.state.GetNodesByMachineKey(mk.Public())
 }
 
 // registerFlags renders an answer as the client logged it: its

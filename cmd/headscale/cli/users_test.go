@@ -67,7 +67,7 @@ func people(tb testing.TB, f *fixture) {
 			ProviderIdentifier: sql.NullString{String: "https://idp.example.com/d", Valid: true},
 		},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 
@@ -646,7 +646,7 @@ Created:          100d ago ({aliceCreated})
 func escapes(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.DisplayName = "Alice\x1b[2J\u202e\\x1b\u0085"
 
 		return nil
@@ -660,7 +660,7 @@ func marked(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint64]string{3: "Ω", 4: "\u0301x"} {
-		_, _, err := f.srv.State().
+		_, err := f.srv.State().
 			UpdateUser(types.UserID(id), func(u *types.User) error {
 				u.DisplayName = name
 
@@ -681,7 +681,7 @@ func forged(tb testing.TB, f *fixture) {
 		// or an old row can hold one.
 		{ID: 24, Name: "y\nfake line"},
 	} {
-		_, _, err := f.srv.State().CreateUser(u)
+		_, err := f.srv.State().CreateUser(u)
 		require.NoError(tb, err)
 	}
 }
@@ -691,7 +691,7 @@ func forged(tb testing.TB, f *fixture) {
 func namedLikeProviderID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().
+	_, err := f.srv.State().
 		CreateUser(types.User{ID: 12, Name: "https://idp.example.com/d"})
 	require.NoError(tb, err)
 }
@@ -708,7 +708,7 @@ func namedLikeID(tb testing.TB, f *fixture) {
 	tb.Helper()
 
 	for id, name := range map[uint]string{10: "3", 11: "33"} {
-		_, _, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
+		_, err := f.srv.State().CreateUser(types.User{ID: id, Name: name})
 		require.NoError(tb, err)
 	}
 }
@@ -975,7 +975,7 @@ func usersToken(tb testing.TB, f *fixture) {
 func picture(tb testing.TB, f *fixture) {
 	tb.Helper()
 
-	_, _, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
+	_, err := f.srv.State().UpdateUser(3, func(u *types.User) error {
 		u.ProfilePicURL = "https://example.com/a.png"
 
 		return nil
@@ -1174,8 +1174,8 @@ var crowdNames = func() []string {
 }()
 
 // crowd gives alice the twenty nodes of crowdNames more, put in the node
-// store at once so that the setup waits one batch, not twenty; the node
-// store's batch count once done is the var batches.
+// store at once so that the setup waits one batch, not twenty; the
+// graph's revision once done is the var rev.
 func crowd(tb testing.TB, f *fixture) {
 	tb.Helper()
 
@@ -1199,7 +1199,7 @@ func crowd(tb testing.TB, f *fixture) {
 		keyless(tb, f, n)
 	}
 
-	f.vars["batches"] = strconv.FormatUint(st.NodeStoreBatchesForTest(), 10)
+	f.vars["rev"] = strconv.FormatUint(st.Snapshot().Rev(), 10)
 }
 
 const aliceQuestion = "Delete User 3 (alice), 3 nodes and 2 auth keys?\n  mynode, laptop, phone\n[y/N] "
@@ -1269,15 +1269,15 @@ var usersDeleteCases = []cliCase{
 			func(tb testing.TB, f *fixture, _ result) {
 				tb.Helper()
 
-				before, err := strconv.ParseUint(f.vars["batches"], 10, 64)
+				before, err := strconv.ParseUint(f.vars["rev"], 10, 64)
 				require.NoError(tb, err)
-				// One write takes the nodes, one rebuilds the peer maps
-				// for the user gone; a tick each, whatever the node count.
-				require.Equal(
+				// Main counts node store ticks; the graph's equivalent is
+				// commits, a fixed few whatever the node count.
+				require.LessOrEqual(
 					tb,
-					uint64(2),
-					f.srv.State().NodeStoreBatchesForTest()-before,
-					"the delete waits two ticks, not a tick for each node",
+					f.srv.State().Snapshot().Rev()-before,
+					uint64(3),
+					"the delete commits a fixed few times, not once for each node",
 				)
 			},
 		),

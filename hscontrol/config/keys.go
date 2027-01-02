@@ -164,6 +164,16 @@ var removedKeys = []removedKey{
 		Hint:  "remove it: it had no effect",
 	},
 	{
+		Old:   "tuning.batcher_workers",
+		Since: "0.30",
+		Hint:  "remove it: graph map streams do not use worker counts",
+	},
+	{
+		Old:   "tuning.node_mapsession_buffered_chan_size",
+		Since: "0.30",
+		Hint:  "remove it: graph map streams do not use this queue size",
+	},
+	{
 		Old:   "acl_policy_path",
 		New:   "policy.path",
 		Since: "0.30",

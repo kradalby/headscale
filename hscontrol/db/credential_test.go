@@ -851,3 +851,148 @@ func TestRevokedRemovalOfAnyOffset(t *testing.T) {
 		require.Equal(t, int64(1), n, "the old row behind a piece of kept ones")
 	})
 }
+
+// TestExpiringAgainKeepsTheEnd: a key that has ended keeps its end, in whichever zone
+// it was stored, when it is expired again; a later end is brought forward.
+func TestExpiringAgainKeepsTheEnd(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		_, api, err := db.CreateAPIKey(nil)
+		require.NoError(t, err)
+		auth, err := db.CreatePreAuthKey(nil, true, false, nil, []string{"tag:end"})
+		require.NoError(t, err)
+
+		for name, tt := range map[string]struct {
+			id     uint64
+			expire func() error
+		}{
+			"api key":  {api.ID, func() error { return db.ExpireAPIKey(api) }},
+			"auth key": {auth.ID, func() error { return db.ExpirePreAuthKey(auth.ID) }},
+		} {
+			row := func() *gorm.DB {
+				return db.DB.Model(&types.Credential{}).Where("id = ?", tt.id)
+			}
+
+			for _, zone := range []int{-5, 0, 9} {
+				loc := time.FixedZone("zone", zone*60*60)
+				end := time.Now().Add(-time.Hour).Truncate(time.Microsecond).In(loc)
+
+				require.NoError(t, row().Update("expiration", end).Error)
+				require.NoError(t, tt.expire(), name)
+
+				var got types.Credential
+
+				require.NoError(t, row().First(&got).Error)
+				require.True(
+					t,
+					end.Equal(*got.Expiration),
+					"%s: %s",
+					name,
+					got.Expiration,
+				)
+
+				require.NoError(t, row().Update("expiration", end.Add(2*time.Hour)).Error)
+				require.NoError(t, tt.expire(), name)
+
+				got = types.Credential{}
+
+				require.NoError(t, row().First(&got).Error)
+				require.False(
+					t,
+					got.Expiration.After(time.Now()),
+					"%s: %s",
+					name,
+					got.Expiration,
+				)
+			}
+		}
+	})
+}
+
+// TestCredentialTimesAreStoredToTheMicrosecond: whatever makes a credential, its row
+// and the answer hold the expiry cut to the microsecond, as the API shows it, and one
+// that is expired now has ended when the expire answers.
+func TestCredentialTimesAreStoredToTheMicrosecond(t *testing.T) {
+	eachDB(t, func(t *testing.T, db *HSDatabase) {
+		t.Helper()
+
+		// The last nanosecond of a microsecond, which PostgreSQL rounds up.
+		created := time.Now().UTC().Truncate(time.Second).Add(time.Second - 1)
+		asked := created.Add(time.Hour)
+		want := asked.Truncate(time.Microsecond)
+
+		row := func(id uint64) types.Credential {
+			var got types.Credential
+
+			require.NoError(t, db.DB.First(&got, id).Error)
+
+			return got
+		}
+
+		check := func(name string, id uint64, answered *time.Time) {
+			require.True(t, want.Equal(*answered), "%s: answered %s", name, answered)
+
+			stored := row(id).Expiration
+			require.True(t, want.Equal(*stored), "%s: stored %s", name, stored)
+		}
+
+		_, api, err := db.CreateAPIKey(&asked)
+		require.NoError(t, err)
+		check("v1 API key", api.ID, api.Expiration)
+
+		auth, err := db.CreatePreAuthKey(nil, true, false, &asked, []string{"tag:end"})
+		require.NoError(t, err)
+		check("v1 auth key", auth.ID, auth.Expiration)
+
+		_, client, err := db.CreateOAuthClient([]string{"all"}, nil, "", nil)
+		require.NoError(t, err)
+
+		_, token, err := db.MintAccessToken(client.ClientID, nil, nil, &asked)
+		require.NoError(t, err)
+		check("access token", token.ID, token.Expiration)
+
+		require.NoError(t, db.Write(func(tx *gorm.DB) error {
+			cred, _, err := CreateAPIKeyFrom(
+				tx,
+				NewAPIKey{Expiration: &asked, Created: created},
+			)
+			if err != nil {
+				return err
+			}
+
+			api.ID = cred.ID
+			api.Expiration, api.CreatedAt = cred.Expiration, cred.CreatedAt
+
+			return nil
+		}))
+		check("API key", api.ID, api.Expiration)
+		require.Equal(t, time.Hour, api.Expiration.Sub(*api.CreatedAt), "the lifetime")
+
+		require.Equal(t, created.Add(time.Hour), asked, "the caller's own time")
+
+		pak := &types.PreAuthKey{ID: auth.ID}
+
+		require.NoError(
+			t,
+			db.Write(func(tx *gorm.DB) error { return ClaimPreAuthKey(tx, pak, false) }),
+		)
+		require.Zero(
+			t,
+			pak.FirstUsed.Nanosecond()%int(time.Microsecond),
+			"first used %s",
+			pak.FirstUsed,
+		)
+
+		require.NoError(t, db.ExpireAPIKey(api))
+		require.NoError(t, db.ExpirePreAuthKey(auth.ID))
+
+		now := time.Now()
+
+		for _, id := range []uint64{api.ID, auth.ID} {
+			end := *row(id).Expiration
+			require.True(t, types.ExpiredAt(end, now), "%s is not over at %s", end, now)
+			require.Zero(t, end.Nanosecond()%int(time.Microsecond), "stored %s", end)
+		}
+	})
+}

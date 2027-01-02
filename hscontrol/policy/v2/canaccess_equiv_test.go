@@ -8,6 +8,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
 	"github.com/juanfont/headscale/hscontrol/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go4.org/netipx"
 	"pgregory.net/rapid"
@@ -216,21 +217,23 @@ func peerMapPrefixReference(
 	pm *PolicyManager,
 	nodes types.Nodes,
 ) map[types.NodeID][]types.NodeID {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
 	nodeMatchers := make(map[types.NodeID][]matcher.Match, len(nodes))
 	for _, n := range nodes {
-		if pm.needsPerNodeFilter {
+		if pm.addresses().needsPerNodeFilter {
 			nodeMatchers[n.ID] = matcher.MatchesFromFilterRules(
 				pm.peerRulesForNodeLocked(n.View()),
 			)
 		} else {
-			nodeMatchers[n.ID] = pm.matchers
+			nodeMatchers[n.ID] = pm.addresses().matchers
 		}
 	}
 
 	peers := make(map[types.NodeID][]types.NodeID)
+
+	var siblings map[uint]map[types.NodeID]bool
+	if pm.addresses().needsPerNodeFilter {
+		siblings = pm.siblingSelfSources(nodes.ViewSlice())
+	}
 
 	for i, a := range nodes {
 		for _, b := range nodes[i+1:] {
@@ -240,16 +243,6 @@ func peerMapPrefixReference(
 				canAccessPrefixReference(b, a, mi) ||
 				canAccessPrefixReference(a, b, mj) ||
 				canAccessPrefixReference(b, a, mj)
-
-			if pm.needsPerNodeFilter {
-				linkedByEitherPolicy = linkedByEitherPolicy ||
-					isViaSourcePrefixReference(
-						viaSources(pm.compiledGrants, a.View()),
-						b,
-					) ||
-					isViaSourcePrefixReference(viaSources(pm.compiledGrants, b.View()), a)
-			}
-
 			if linkedByEitherPolicy || sameUser(a.View(), b.View()) {
 				peers[a.ID] = append(peers[a.ID], b.ID)
 				peers[b.ID] = append(peers[b.ID], a.ID)
@@ -257,24 +250,11 @@ func peerMapPrefixReference(
 				continue
 			}
 
-			if listsOnlyReference(pm, nodes.ViewSlice(), a.View(), b.View()) {
-				peers[a.ID] = append(peers[a.ID], b.ID)
-			}
-
-			if listsOnlyReference(pm, nodes.ViewSlice(), b.View(), a.View()) {
-				peers[b.ID] = append(peers[b.ID], a.ID)
-			}
+			appendListedOnly(peers, pm, siblings, a.View(), b.View())
 		}
 	}
 
 	return peers
-}
-
-func isViaSourcePrefixReference(srcs []matcher.Match, n *types.Node) bool {
-	return slices.ContainsFunc(srcs, func(m matcher.Match) bool {
-		return m.SrcsContainsIPs(n.IPs()...) ||
-			m.SrcsOverlapsPrefixes(n.SubnetRoutes()...)
-	})
 }
 
 func canAccessPrefixReference(a, b *types.Node, matchers []matcher.Match) bool {
@@ -337,6 +317,51 @@ func BenchmarkBuildPeerMapManyRoutes(b *testing.B) {
 					pm.BuildPeerMap(views)
 				}
 			})
+		}
+	}
+}
+
+func TestCanAccessWithRoutesMatchesCanAccess(t *testing.T) {
+	user := types.User{Name: "u"}
+
+	subnetRouter := node("subnet", "100.64.0.1", "fd7a:115c:a1e0::1", user)
+	subnetRouter.Hostinfo = &tailcfg.Hostinfo{
+		RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
+	}
+	subnetRouter.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+
+	exitNode := node("exit", "100.64.0.2", "fd7a:115c:a1e0::2", user)
+	exitNode.Hostinfo = &tailcfg.Hostinfo{
+		RoutableIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+	}
+	exitNode.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+
+	plain := node("plain", "100.64.0.3", "fd7a:115c:a1e0::3", user)
+
+	matchers := matcher.MatchesFromFilterRules([]tailcfg.FilterRule{
+		{
+			SrcIPs:   []string{"*"},
+			DstPorts: []tailcfg.NetPortRange{{IP: "*", Ports: tailcfg.PortRangeAny}},
+		},
+	})
+
+	views := []types.NodeView{subnetRouter.View(), exitNode.View(), plain.View()}
+
+	for _, a := range views {
+		for _, b := range views {
+			if a.ID() == b.ID() {
+				continue
+			}
+
+			want := a.CanAccess(matchers, b)
+			got := a.CanAccessWithRoutes(
+				matchers,
+				b,
+				types.RouteRanges(a.SubnetRoutes()),
+				types.RouteRanges(b.SubnetRoutes()),
+				b.IsExitNode(),
+			)
+			assert.Equalf(t, want, got, "%s -> %s", a.Hostname(), b.Hostname())
 		}
 	}
 }
