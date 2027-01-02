@@ -1,0 +1,12 @@
+# Draft of projects/headscale/project.yaml in google/oss-fuzz.
+homepage: "https://headscale.net/"
+main_repo: "https://github.com/juanfont/headscale"
+# PLACEHOLDER: a maintainer with commits here and a Google account.
+primary_contact: "PLACEHOLDER@example.com"
+language: go
+fuzzing_engines:
+  - libfuzzer
+sanitizers:
+  - address
+base_os_version: ubuntu-24-04
+disable_remediation: true
