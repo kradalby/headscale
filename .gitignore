@@ -57,6 +57,9 @@ result
 __debug_bin
 
 node_modules/
+/hscontrol/assets/debug-graph/elm-stuff/
+/hscontrol/assets/debug-graph/.elm/
+/hscontrol/assets/debug-graph/elm.js
 package-lock.json
 package.json
 
